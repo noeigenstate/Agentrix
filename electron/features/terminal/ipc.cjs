@@ -58,7 +58,7 @@ function registerTerminalIpc({
     if (!s || s.status === 'exited') return;
     if (!response) {
       const wasReady = s.ready && !s.inputDirty;
-      s.inputDirty = true; if (data.includes('\r') || data.includes('\n')) s.ready = false;
+      s.inputDirty = s.ownerTyped = true; if (data.includes('\r') || data.includes('\n')) s.ready = false;
       if (wasReady) scheduleState();
     }
     s.gate.input(data);

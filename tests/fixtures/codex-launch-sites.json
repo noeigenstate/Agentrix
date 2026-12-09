@@ -24,14 +24,6 @@
     "id": "electron/app/lead-switch-handoff.cjs:5c24355bd061257885bd20db"
   },
   {
-    "text": "spawnProcess(file, args, {\n        cwd, env, windowsHide: true, shell: false,\n        detached: process.platform !== 'win32',\n        stdio: ['pipe', 'pipe', 'pipe'],\n      })",
-    "id": "electron/app/memory-seat.cjs:c0913708dc5e3bb7d39e86e5"
-  },
-  {
-    "text": "spawnProcess(file, ['app-server', '--listen', 'stdio://'], {\n        cwd: spec.cwd, env, windowsHide: true, shell: false,\n        detached: process.platform !== 'win32',\n        stdio: ['pipe', 'pipe', 'pipe'],\n      })",
-    "id": "electron/app/memory-seat.cjs:7b96ee1c24738f2934dba79c"
-  },
-  {
     "text": "execFile(path.join(process.env.SystemRoot || 'C:\\\\Windows', 'System32/ie4uinit.exe'), ['-show'], { windowsHide: true, timeout: 5000 }, () => {})",
     "id": "electron/app/platform-startup.cjs:49ddd8fb24835a8236eeaec1"
   },
@@ -448,54 +440,6 @@
     "id": "electron/features/lab-aa/container.cjs:26ab6bd89a8b508b03ea74de"
   },
   {
-    "text": "execFileSync('git', ['--git-dir', gitDir, 'ls-tree', '-r', '--name-only', repoHead], {\n      ...gitExecOptions(), maxBuffer: 32 * 1024 * 1024,\n    })",
-    "id": "electron/features/memory/consolidate.cjs:63dbb14d47122b64d0506765"
-  },
-  {
-    "text": "rowStatement(db, `INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)\n    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`).run(key, raw, now)",
-    "id": "electron/features/memory/consolidate.cjs:12a4d0a58143630166f73f98"
-  },
-  {
-    "text": "rowStatement(db, `INSERT INTO memory_annotations\n    (entity_type,entity_id,annotation_kind,status,detail_json,evidence_type,evidence_id,repo_head,updated_at)\n    VALUES(?,?,?,?,?,?,?,?,?)\n    ON CONFLICT(entity_type,entity_id,annotation_kind) DO UPDATE SET\n      status=excluded.status, detail_json=excluded.detail_json, evidence_type=excluded.evidence_type,\n      evidence_id=excluded.evidence_id, repo_head=excluded.repo_head, updated_at=excluded.updated_at`)\n    .run(row.entity_type, row.entity_id, row.annotation_kind, nextStatus, detail,\n      row.evidence_type ?? null, row.evidence_id ?? null, row.repo_head ?? null, row.updated_at)",
-    "id": "electron/features/memory/consolidate.cjs:d41999b4b331a9bac9f60dc3"
-  },
-  {
-    "text": "rowStatement(db, `UPDATE memory_annotations SET status='cleared', repo_head=coalesce(?,repo_head), updated_at=?\n    WHERE entity_type=? AND entity_id=? AND annotation_kind=?`).run(repoHead, now, entityType, entityId, kind)",
-    "id": "electron/features/memory/consolidate.cjs:f2fa1246532f2dbc898a5dba"
-  },
-  {
-    "text": "rowStatement(db, `INSERT INTO memory_digests\n    (id,kind,tier,scope_key,status,title,body,paths_json,meta_json,confidence,source_watermark,superseded_by,promoted_rule_id,model_id,created_at,updated_at)\n    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)\n    ON CONFLICT(id) DO UPDATE SET\n      scope_key=excluded.scope_key, status=excluded.status, title=excluded.title, body=excluded.body,\n      paths_json=excluded.paths_json, meta_json=excluded.meta_json, confidence=excluded.confidence,\n      source_watermark=excluded.source_watermark, updated_at=excluded.updated_at`)\n    .run(digest.id, digest.kind, digest.tier ?? 1, digest.scope_key, status, digest.title, digest.body, pathsJson, metaJson,\n      digest.confidence ?? 1, digest.source_watermark ?? null, null, null, null, createdAt, digest.updated_at)",
-    "id": "electron/features/memory/consolidate.cjs:64a82e35cee64cadfaaf776a"
-  },
-  {
-    "text": "rowStatement(db, 'DELETE FROM memory_digest_sources WHERE digest_id=?').run(digest.id)",
-    "id": "electron/features/memory/consolidate.cjs:75c156679001390a138ba5b7"
-  },
-  {
-    "text": "insertSource.run(digest.id, src.source_type, src.source_id, src.role, src.source_at)",
-    "id": "electron/features/memory/consolidate.cjs:8b54cfae5aecf19b083125b9"
-  },
-  {
-    "text": "del.run(row.id)",
-    "id": "electron/features/memory/consolidate.cjs:78f73378b9475878f02d2ec8"
-  },
-  {
-    "text": "updateOld.run(survivor.id, ctx.now, old.id)",
-    "id": "electron/features/memory/consolidate.cjs:be56e37de6bba2e92e0b56d6"
-  },
-  {
-    "text": "updateFact.run(ctx.repoHead, JSON.stringify(meta), ctx.now, row.id)",
-    "id": "electron/features/memory/consolidate.cjs:18e91f021119c5fa894cb909"
-  },
-  {
-    "text": "markStatus.run('fulfilled', ctx.now, row.id)",
-    "id": "electron/features/memory/consolidate.cjs:843ea9944ce5d60e678495a1"
-  },
-  {
-    "text": "markStatus.run('stale', ctx.now, row.id)",
-    "id": "electron/features/memory/consolidate.cjs:9bdbc0f35e568c3327683462"
-  },
-  {
     "text": "execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {\n      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' },\n    })",
     "id": "electron/features/memory/db.cjs:dc03dc2bba84912dbc81e568"
   },
@@ -536,18 +480,6 @@
     "id": "electron/features/memory/db.cjs:7c55299f231f61e836e2b435"
   },
   {
-    "text": "rowStatement(db, `INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)\n    ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)\n    .run(key, JSON.stringify(value), now)",
-    "id": "electron/features/memory/extract.cjs:97e4b143c590d6b578e01c9c"
-  },
-  {
-    "text": "updateOld.run(record.id, record.updated_at, oldId)",
-    "id": "electron/features/memory/extract.cjs:5688699045b7c98d1b14dc9c"
-  },
-  {
-    "text": "rowStatement(db, \"UPDATE memory_extractions SET status='retracted', updated_at=? WHERE id=?\").run(now, row.id)",
-    "id": "electron/features/memory/extract.cjs:52975e484c0aeccd8cb294b2"
-  },
-  {
     "text": "execFile(file, args, { cwd, env, encoding: 'utf8', windowsHide: true, maxBuffer: 32 * 1024 * 1024, timeout: 10000 })",
     "id": "electron/features/memory/git-ci-sync.cjs:ef6c56eea18396db7fc6053c"
   },
@@ -562,18 +494,6 @@
   {
     "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n            .run(key, stamp, Date.now())",
     "id": "electron/features/memory/ipc.cjs:7cd7d7936ba5a04367ec32ad"
-  },
-  {
-    "text": "db.prepare(`INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)\n      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)\n      .run('extract.last_error', JSON.stringify(String(error?.message ?? error)), now)",
-    "id": "electron/features/memory/ipc.cjs:d5a05a1d01a7c6bd97b3ca00"
-  },
-  {
-    "text": "db.prepare(`INSERT INTO consolidation_state(key,value,updated_at) VALUES(?,?,?)\n      ON CONFLICT(key) DO UPDATE SET value=excluded.value, updated_at=excluded.updated_at`)\n      .run('extract.last_error_at', JSON.stringify(now), now)",
-    "id": "electron/features/memory/ipc.cjs:a1a77fa0ec4cc6bb69f5242c"
-  },
-  {
-    "text": "update.run(extractedKey(row.title, row.id), row.id)",
-    "id": "electron/features/memory/keyed-schema.cjs:d73f90c0ea5d4537542b158f"
   },
   {
     "text": "db.prepare('INSERT INTO meta(key,value,updated_at) VALUES(?,?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value,updated_at=excluded.updated_at')\n    .run(cleanupKey, value, Date.now())",

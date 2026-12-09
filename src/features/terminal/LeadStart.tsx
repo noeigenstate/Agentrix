@@ -92,12 +92,18 @@ async function startLead(terminalId: string, projectId: string, agent: AgentProv
   const id = free ? terminalId : terminal ? await onAction(window.agentrix.addTerminal(projectId, false)) : undefined;
   if (!id) return { notice: failed(), id: terminalId };
   if (words !== null) holdFirstMessage(id, words);
-  const notice = await startIn(id, agent, remote, terminals);
+  const notice = await startIn(id, agent, remote, terminals, words === null);
   if (!notice) noteLeadStarted(id);
   return { notice, id };
 }
 
-async function startIn(id: string, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[]): Promise<Notice | null> {
+async function startIn(id: string, agent: AgentProvider, remote: boolean, terminals: ProjectTerminal[], own: boolean): Promise<Notice | null> {
+  // A remote pane's own start opens its terminal: main looks at the server's network there and then opens the conversation in the
+  // pane (electron/features/ssh/view.cjs). The owner's first message is the owner asking: the conversation starts at once.
+  if (remote && own) {
+    const opened = await window.agentrix.startTerminal(id).catch(refusal);
+    return opened.ok ? null : { text: failedWords(opened.error), retry: true };
+  }
   // The latest conversation is continued only where no other split of the project already runs this CLI: never one conversation twice.
   const fresh = terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
   const bridge = nativeBridge();

@@ -870,7 +870,7 @@ test('the MCP server lists the role tools and answers a call as an error result'
   assert.match(start.description, /never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
   assert.match(start.inputSchema.properties.readOnly.description, /Leave project files untouched.*Claude roles can run commands and tests/);
   assert.deepEqual(replies[1].result.tools.filter(tool => tool.annotations?.readOnlyHint).map(tool => tool.name),
-    ['suggest_scope', 'roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'memory_recall', 'task_board', 'file_history', 'check_result']);
+    ['suggest_scope', 'roles_status', 'wait_roles', 'role_result', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result']);
   assert.equal(replies[2].result.isError, true);
   assert.match(replies[2].result.content[0].text, /Conductor mode is off/);
   assert.equal(replies[3].error.code, -32601);

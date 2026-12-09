@@ -6,7 +6,7 @@ const { retainAccount, retainLimits } = require('../electron/features/agents/usa
 const { dispatchAccount, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
 const { mergeLimits, restrictedLimits } = require('../electron/features/codex-app-server/account.cjs');
 const { subscriptionLimits } = require('../electron/features/native-session/usage.cjs');
-const { createServiceRunner, createCooldownObserver, isQuotaExhausted, isUsingCredits } = require('../electron/features/native-session/service-runner.cjs');
+const { createMemberAvailability, isQuotaExhausted, isUsingCredits } = require('../electron/features/native-session/member-availability.cjs');
 const modelSeats = require('../electron/features/routing/model-seats.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
 
@@ -33,18 +33,10 @@ function codexPayload(overrides = {}) {
   };
 }
 
-function makeRunner(quota, extra = {}) {
-  let called = 0;
-  const runner = createServiceRunner({
-    now: () => NOW,
-    getAccountState: () => ({ loggedIn: true, billingPath: 'subscription' }),
-    getQuotaState: () => quota,
-    routing: { memorySeat: () => ({ enabled: true, chain: [{ agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', fast: false }] }) },
-    caller: { async call() { called++; return { ok: true, text: 'ok', observedModel: 'gpt-6.2-sol', durationMs: 10 }; } },
-    ...extra,
-  });
-  return { runner, calls: () => called };
-}
+// The presence of a signed-in Codex member whose quota reads as given.
+const presenceWith = quota => createMemberAvailability({
+  now: () => NOW, getAccountState: () => ({ loggedIn: true, billingPath: 'subscription' }), getQuotaState: () => quota,
+}).presence({ agent: 'codex', model: 'gpt-6.2-sol' });
 
 test('Codex window exhausted with available credits stays available and reports usingCredits', async () => {
   const account = { ...accountResult(codexPayload(), NOW), connection: { kind: 'subscription', observedAt: NOW, scopeId: 'acct-1' } };
@@ -56,11 +48,7 @@ test('Codex window exhausted with available credits stays available and reports 
   assert.equal(isQuotaExhausted(limits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW }), null);
   assert.equal(isUsingCredits(limits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW }), true);
 
-  const { runner, calls } = makeRunner(limits);
-  assert.deepEqual(runner.presence({ agent: 'codex', model: 'gpt-6.2-sol' }), { state: 'online', usingCredits: true });
-  const call = await runner.runMemoryCall({ projectId: 'p1', prompt: 'hi' });
-  assert.equal(call.ok, true);
-  assert.equal(calls(), 1);
+  assert.deepEqual(presenceWith(limits), { state: 'online', usingCredits: true });
 
   // Unlimited credits also keep Codex available.
   const unlimitedLimits = subscriptionLimits({
@@ -68,7 +56,7 @@ test('Codex window exhausted with available credits stays available and reports 
     connection: account.connection,
   }, 'codex-account', 60_000, NOW);
   assert.equal(isQuotaExhausted(unlimitedLimits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW }), null);
-  assert.deepEqual(makeRunner(unlimitedLimits).runner.presence({ agent: 'codex', model: 'gpt-6.2-sol' }), { state: 'online', usingCredits: true });
+  assert.deepEqual(presenceWith(unlimitedLimits), { state: 'online', usingCredits: true });
 });
 
 test('Codex window exhausted without usable credits or after server rejection is marked quota_exhausted with reset time', async () => {
@@ -86,11 +74,7 @@ test('Codex window exhausted without usable credits or after server rejection is
     assert.equal(limits.usingCredits, undefined, item.name);
     const exhausted = isQuotaExhausted(limits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW });
     assert.deepEqual(exhausted, { reason: 'quota_exhausted', detail: 'quota_window_exhausted', resetsAt: RESET_MS }, item.name);
-    const { runner, calls } = makeRunner(limits);
-    assert.deepEqual(runner.presence({ agent: 'codex', model: 'gpt-6.2-sol' }), { state: 'offline', reason: 'quota_exhausted', resetsAt: RESET_MS }, item.name);
-    const res = await runner.runMemoryCall({ projectId: 'p1', prompt: 'hi' });
-    assert.equal(res.ok, false, item.name);
-    assert.equal(calls(), 0, item.name);
+    assert.deepEqual(presenceWith(limits), { state: 'offline', reason: 'quota_exhausted', resetsAt: RESET_MS }, item.name);
   }
 
   // Explicit server refusal overrides credits.
@@ -115,10 +99,10 @@ test('Codex with available included window is online without usingCredits', () =
   assert.equal(limits.usingCredits, undefined);
   assert.equal(isQuotaExhausted(limits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW }), null);
   assert.equal(isUsingCredits(limits, { agent: 'codex', model: 'gpt-6.2-sol', now: NOW }), false);
-  assert.deepEqual(makeRunner(limits).runner.presence({ agent: 'codex', model: 'gpt-6.2-sol' }), { state: 'online' });
+  assert.deepEqual(presenceWith(limits), { state: 'online' });
 });
 
-test('credits survive sparse rolling updates, retention, native refresh, dispatch frames and clear quota cooldowns', async t => {
+test('credits survive sparse rolling updates, retention, native refresh and dispatch frames', async t => {
   const initial = mergeLimits(null, codexPayload(), 'scope-1', NOW);
   assert.equal(initial.state, 'ready');
   assert.equal(initial.usingCredits, true);
@@ -166,12 +150,9 @@ test('credits survive sparse rolling updates, retention, native refresh, dispatc
   });
   assert.deepEqual(observed.credits, initial.credits);
   assert.equal(observed.ordinaryUsageAllowed, false);
-
-  // Observing credits-backed Codex limits clears any stale quota_exhausted cooldown.
-  const clearedFilters = [];
-  const observer = createCooldownObserver({ clearCooldown: filter => clearedFilters.push(filter), now: () => NOW });
-  observer.observeQuota('codex', initial);
-  assert.deepEqual(clearedFilters, [{ agent: 'codex', reason: 'quota_exhausted' }]);
+  // The presence reads the limits as they are now: once credits back the window the member is online again at once.
+  assert.deepEqual(presenceWith(cleared), { state: 'offline', reason: 'quota_exhausted', resetsAt: RESET_MS });
+  assert.deepEqual(presenceWith(initial), { state: 'online', usingCredits: true });
 });
 
 test('explicitly configured unavailable lead CLI is never silently replaced by another CLI', () => {

@@ -1439,11 +1439,9 @@ function appendRunSteps(db, runId, steps, removed = []) {
   }
 }
 
-const { prepareRemember, remember } = require('./keyed.cjs');
 const operations = {
   planTask: plan, createRun, confirmRun, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
-  remember,
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
@@ -1451,7 +1449,11 @@ const operations = {
   },
 };
 
+// A durable queue written by an older release can still hold writes to the removed keyed memories: replay drops them.
+const RETIRED_OPERATIONS = new Set(['remember']);
+
 function applySpoolOperation(db, op, payload) {
+  if (RETIRED_OPERATIONS.has(op)) return null;
   if (!Object.hasOwn(operations, op) || !Array.isArray(payload?.args) || typeof payload.id !== 'string' || !Number.isSafeInteger(payload.at)) {
     fail('invalid_spool', 'Unknown or invalid memory write');
   }
@@ -1477,7 +1479,6 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
     writer[op] = (...args) => {
       if (op === 'confirmRule' || op === 'revokeRule') ownerEvidence(args[0], op === 'revokeRule' ? 'revoked' : 'active');
       if (op === 'run_fact' && !runFactRow(args[0])) return { added: 0, dropped: 1 };
-      if (op === 'remember') args = [prepareRemember(...args)];
       const payload = { id: randomUUID(), at: Date.now(), args };
       let file, seq;
       if (isUnavailable(db)) return buffered(spoolDir, op, payload, db, file, null, onWarning);

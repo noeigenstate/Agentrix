@@ -327,115 +327,8 @@ test('untrusted askpass requests are rejected without displaying a credential pr
   assert.equal(auth.getPending().length, 0);
 });
 
-const claudeRoutingStub = `#!/usr/bin/env python3
-import json,os,subprocess,sys
-args=sys.argv[1:]
-references=os.path.expanduser("~/.local/state/agentrix/ssh-routing")
-original=os.path.join(references,"a"*64,"model-routing.md")
-changed=args[-2:]==["--resume","next"] or "--version" in args
-guide=os.path.join(references,"b"*64,"model-routing.md") if changed else original
-note_prefix="You run inside Agentrix. SSH reading note. Read "
-assert args.count("--append-system-prompt")==1 and args[2]=="--append-system-prompt"
-assert args[3].startswith(note_prefix) and args[3].endswith(".")
-assert os.path.realpath(args[3][len(note_prefix):-1])==os.path.realpath(guide)
-with open(guide,encoding="utf-8") as source:
-    assert source.read() == ("Updated SSH routing rules." if changed else "SSH routing rules.")
-with open(original,encoding="utf-8") as source:
-    assert source.read() == "SSH routing rules."
-if "--version" in args:
-    assert args[4:]==["--version"]
-    sys.exit(7)
-settings_file=args[args.index("--settings")+1]
-assert "AGENTRIX_READING_NOTE_FILE" not in os.environ
-assert os.path.isfile(os.path.join(os.path.dirname(settings_file),"launch-note.txt"))
-assert os.path.basename(settings_file).startswith("claude-settings.")
-with open(settings_file,encoding="utf-8") as source: settings=json.load(source)
-with open("claude-settings.json","w",encoding="utf-8") as output: json.dump({"path":settings_file,"settings":settings},output)
-if args[-2:]==["--resume","next"]:
-    assert args[4:]==["--model","sonnet","--effort","medium","--resume","next"]
-    assert "fastMode" not in settings and "hooks" in settings
-    sys.exit(8)
-assert args[4:]==["--model","claude-opus-5-5[1m]","--effort","high","--resume","fixture"]
-assert settings["fastMode"] is True
-folder=os.path.join(os.path.expanduser("~/.claude"),"projects","fixture")
-os.makedirs(folder,exist_ok=True)
-filename=os.path.join(folder,"session.jsonl")
-def write(record):
-    with open(filename,"a") as output: output.write(json.dumps(record)+"\\n")
-def hook(name,**values):
-    payload=dict(session_id="session",transcript_path=filename,**values)
-    command=settings["hooks"][name][0]["hooks"][0]["command"]
-    result=subprocess.run(command,shell=True,input=json.dumps(payload).encode(),stdout=subprocess.PIPE,check=True)
-    return result.stdout
-write({"type":"user","uuid":"prompt","message":{"content":"Remote work"}})
-write({"type":"assistant","uuid":"reply","effort":"high","message":{"model":"claude-test","usage":{"speed":"fast"},"content":[{"type":"tool_use","id":"read","name":"Read","input":{"file_path":"/srv/project/a.py"}}]}})
-for source in ("startup","resume","compact"):
-    assert hook("SessionStart",source=source)==b""
-hook("UserPromptSubmit",prompt="Remote work")
-hook("Notification",notification_type="idle_prompt",message="Idle")
-hook("Notification",notification_type="permission_prompt",message="Permission")
-write({"type":"user","message":{"content":[{"type":"tool_result","tool_use_id":"read","is_error":True,"content":"hidden output"}]}})
-hook("Stop")
-`;
-
-test('Linux SSH Claude wrapper forwards hooks and reads compacted transcripts over the worker', { timeout: 40000, skip: process.platform === 'win32' }, async t => {
-  const fixture = await fixtureFor(t, { nativeWorker: true });
-  const auth = await new SSHAuthServer().start(), events = [];
-  const project = { id: randomUUID(), kind: 'ssh', path: fixture.project, ssh: { host: 'fixture', configFile: fixture.configFile } };
-  await fs.writeFile(path.join(fixture.home, 'bin', 'claude'), claudeRoutingStub, { mode: 0o755 });
-  const guide = { key: 'a'.repeat(64), text: 'SSH routing rules.' };
-  let currentGuide = guide;
-  const readingNote = 'You run inside Agentrix. SSH reading note. Read {AGENTRIX_ROUTING}.';
-  const claudeLead = { model: 'claude-opus-5-5[1m]', effort: 'high', fast: true };
-  const noteUpdates = [];
-  const connection = new RemoteConnection(project, { integrationDir, auth, sshPath, sessionKey: 'test-claude-key', readingNote, guide, claudeLead, onEvent: event => {
-    events.push(event);
-    if (event.type === 'agent-started' && event.agent === 'claude') {
-      noteUpdates.push(connection.request('launch-note', { sequence: event.sequence, note: readingNote, guide: currentGuide }).then(
-        value => ({ value }), error => ({ error })));
-    }
-  } });
-  let output = '';
-  connection.onData(data => { output += data; });
-  t.after(async () => { connection.close(); auth.close(); await fixture.close(); }, { timeout: 12000 });
-  await connection.ready;
-  await waitFor(() => events.some(event => event.type === 'shell-prompt' && event.claudeAvailable));
-  connection.write('claude --resume fixture\r');
-  await waitFor(() => events.some(event => event.type === 'agent-exited' && event.agent === 'claude'));
-  const exited = events.find(event => event.type === 'agent-exited' && event.agent === 'claude');
-  assert.equal(exited.exitCode, 0, output);
-  const settings = JSON.parse(await fs.readFile(path.join(fixture.project, 'claude-settings.json'), 'utf8'));
-  await assert.rejects(fs.stat(settings.path), { code: 'ENOENT' }, 'the SSH wrapper removes its settings file after exit');
-  const started = events.find(event => event.type === 'agent-started');
-  assert.equal(started.agent, 'claude'); assert.equal(started.command, '--resume');
-  const hooks = events.filter(event => event.type === 'agent-activity');
-  assert.deepEqual(hooks.map(event => event.state), ['session', 'session', 'session', 'working', 'attention', 'complete']);
-  assert.equal(hooks[3].prompt, 'Remote work'); assert.equal(hooks[4].message, 'Permission');
-  assert.ok(hooks.every(event => event.projectId === project.id && event.sessionKey === 'test-claude-key'));
-  const args = { path: hooks[0].transcriptPath, since: started.sentAt };
-  const status = await connection.request('claude-status', args);
-  assert.equal(status.reset, true); assert.equal(status.historyDone, true);
-  assert.deepEqual(status.records.map(record => record.type), ['user', 'assistant', 'user']);
-  assert.equal(status.records[1].message.model, 'claude-test');
-  assert.equal(status.records[2].message.content[0].is_error, true); assert.equal(status.records[2].message.content[0].content, '');
-  assert.deepEqual((await connection.request('claude-status', args)).records, []);
-  await assert.rejects(connection.request('claude-status', { ...args, path: path.join(fixture.project, 'outside.jsonl') }));
-  await connection.setClaudeLead({ model: 'sonnet', effort: 'medium', fast: false });
-  connection.write('claude --model=manual; printf "MODEL_STATUS=%d\\n" $?\r');
-  await waitFor(() => /\r?\nMODEL_STATUS=2\b/.test(output), 'the SSH wrapper to refuse the model override');
-  connection.write('claude --effort low; printf "EFFORT_STATUS=%d\\n" $?\r');
-  await waitFor(() => /\r?\nEFFORT_STATUS=2\b/.test(output), 'the SSH wrapper to refuse the effort override');
-  assert.equal(events.filter(event => event.type === 'agent-started').length, 1);
-  currentGuide = { key: 'b'.repeat(64), text: 'Updated SSH routing rules.' };
-  connection.write('claude --resume next\r');
-  await waitFor(() => events.some(event => event.type === 'agent-exited' && event.agent === 'claude' && event.exitCode === 8), 'the new seat and hook settings on the resumed launch');
-  connection.write('claude --version\r');
-  await waitFor(() => events.some(event => event.type === 'agent-exited' && event.agent === 'claude' && event.exitCode === 7));
-  assert.ok(events.some(event => event.type === 'agent-started' && event.command === '--version' && event.agent === 'claude'));
-  assert.deepEqual(await Promise.all(noteUpdates), [{ value: null }, { value: null }, { value: null }]);
-});
-
-test('Linux remote worker reads real files, enforces boundaries and hands a typed codex to the native host', { timeout: 40000, skip: process.platform === 'win32' }, async t => {
+test('Linux remote worker reads real files, enforces boundaries, runs a typed CLI as the owner’s own and asks for the Agentrix view on agentrix',
+  { timeout: 40000, skip: process.platform === 'win32' }, async t => {
   const fixture = await fixtureFor(t, { nativeWorker: true });
   const auth = await new SSHAuthServer().start();
   const project = { id: randomUUID(), kind: 'ssh', path: fixture.project, ssh: { host: 'fixture', configFile: fixture.configFile } };
@@ -444,9 +337,15 @@ test('Linux remote worker reads real files, enforces boundaries and hands a type
   await fs.copyFile(path.join(__dirname, '..', 'assets', 'icon.png'), path.join(fixture.project, 'image.png'));
   await fs.writeFile(path.join(fixture.project, 'page.html'), '<h1>Remote preview</h1>');
   await fs.writeFile(path.join(fixture.project, 'README.md'), '# SSH Markdown');
-  // The host's Codex is only looked up, never run by the shell: running it would leave this file.
+  // A Codex the owner types is the CLI itself: it runs with its arguments and leaves this file.
   const executed = path.join(fixture.home, 'bin', 'codex-executed');
   await fs.writeFile(path.join(fixture.home, 'bin', 'codex'), '#!/bin/sh\nprintf \'%s\n\' "$@" > "$0-executed"\nexit 3\n', { mode: 0o755 });
+  // The login file's folder holds a tool of the owner's and a stand-in curl: the look at the network asks nothing outside.
+  const loginOnly = path.join(fixture.home, 'login-only'), curl = path.join(loginOnly, 'curl');
+  await fs.mkdir(loginOnly);
+  await fs.writeFile(path.join(fixture.home, '.profile'), 'export PATH="$HOME/login-only:$PATH"\n');
+  await fs.writeFile(path.join(loginOnly, 'login-word'), '#!/bin/sh\nprintf LOGIN\n', { mode: 0o755 });
+  await fs.writeFile(curl, '#!/bin/sh\nprintf \'%s\\n\' "$*" > "$0-asked"\necho "curl: (6) Could not resolve host: www.google.com" >&2\nexit 6\n', { mode: 0o755 });
   const connection = new RemoteConnection(project, { integrationDir, auth, sshPath, sessionKey: 'test-linux-key', onEvent: event => events.push(event) });
   connection.onData(data => { output += data; });
   t.after(async () => { connection.close(); auth.close(); await fixture.close(); }, { timeout: 12000 });
@@ -471,38 +370,34 @@ test('Linux remote worker reads real files, enforces boundaries and hands a type
   connection.write('\r');
   await waitFor(async () => fs.readFile(path.join(fixture.project, 'shift-second.txt'), 'utf8').then(value => value === 'SECOND', () => false));
   assert.equal(await fs.readFile(path.join(fixture.project, 'shift-first.txt'), 'utf8'), 'FIRST');
-  // Codex has no terminal run: typing it asks the host for a native session (over app-server, whose turns report
-  // completion) and returns to the prompt.
-  connection.write('codex resume --last\r');
-  await waitFor(() => events.some(event => event.type === 'agent-started'), 'the native Codex request');
-  const started = events.find(event => event.type === 'agent-started');
-  assert.equal(started.agent, 'codex'); assert.deepEqual(started.args, ['resume', '--last']);
-  assert.equal(started.cwd, await fs.realpath(fixture.project));
-  await waitFor(() => events.some(event => event.type === 'shell-prompt' && event.sequence > started.sequence), 'the prompt after the native request');
-  await waitFor(() => output.includes('已请求在原生模式打开 Codex。'), 'the shell to say where Codex opens');
-  const activityThread = randomUUID(), activitySince = Date.now();
-  const sessions = path.join(fixture.home, '.codex', 'sessions');
-  await fs.mkdir(sessions, { recursive: true });
-  const activityFile = path.join(sessions, `rollout-${activityThread}.jsonl`);
-  const activityRecord = type => JSON.stringify({ type: 'event_msg', timestamp: new Date().toISOString(), payload: { type, turn_id: 'parent-turn' } }) + '\n';
-  await fs.writeFile(activityFile, JSON.stringify({ type: 'session_meta', payload: { id: activityThread, cwd: fixture.project, source: 'cli' } }) + '\n' + activityRecord('task_started'));
-  // The status comes with the conversation's records, compacted, for the reading view here.
-  const working = await connection.request('codex-status', { since: activitySince });
-  assert.equal(working.snapshot.state, 'working');
-  assert.equal(working.reset, true); assert.equal(working.historyDone, true);
-  assert.deepEqual(working.records.map(record => record.type + ':' + (record.payload.type || '')), ['session_meta:', 'event_msg:task_started']);
-  await fs.appendFile(activityFile, activityRecord('task_complete'));
-  const complete = await connection.request('codex-status', { since: activitySince });
-  assert.equal(complete.snapshot.state, 'complete');
-  assert.equal(complete.reset, false);
-  assert.deepEqual(complete.records.map(record => record.payload.type), ['task_complete']);
-  assert.equal(events.some(event => ['turn-complete', 'agent-exited'].includes(event.type)), false, 'no terminal Codex run and no completion made up for one');
-  await assert.rejects(fs.stat(executed), { code: 'ENOENT' }, 'the shell never executes Codex');
-  // A management command is the CLI itself on that host, with its arguments and exit status and no request to this one.
-  connection.write('codex mcp add "中文 name" -- tool; echo "status=$?" > codex-status.txt\r');
-  await waitFor(async () => fs.readFile(path.join(fixture.project, 'codex-status.txt'), 'utf8').then(value => value.trim() === 'status=3', () => false), 'the management command to return its exit status');
-  assert.equal(await fs.readFile(executed, 'utf8'), 'mcp\nadd\n中文 name\n--\ntool\n');
-  assert.equal(events.filter(event => event.type === 'agent-started').length, 1, 'a management command asks for no native session');
+  const wrote = (name, value) => waitFor(async () => fs.readFile(path.join(fixture.project, name), 'utf8').then(text => text.trim() === value, () => false), name);
+  // The terminal reads the host's login files, as a plain `ssh host` login does, and the rc file after them.
+  connection.write('login-word > login-word.txt\r');
+  await wrote('login-word.txt', 'LOGIN');
+  // A CLI typed there runs as typed, with its arguments and exit status: nothing is asked of this computer and nothing is tracked.
+  connection.write('codex resume --last "中文 name"; echo "status=$?" > codex-status.txt\r');
+  await wrote('codex-status.txt', 'status=3');
+  assert.equal(await fs.readFile(executed, 'utf8'), 'resume\n--last\n中文 name\n');
+  connection.write('type -t codex agentrix > kinds.txt\r');
+  await wrote('kinds.txt', 'file\nfunction');
+  assert.deepEqual([...new Set(events.map(event => event.type))], ['shell-prompt'], 'the shell reports its prompt and nothing else');
+  // The one word Agentrix takes: it says so in the terminal, asks this computer for the view and returns to the prompt.
+  connection.write('agentrix\r');
+  await waitFor(() => events.some(event => event.type === 'open-view'), 'the request for the view');
+  const asked = events.find(event => event.type === 'open-view');
+  assert.deepEqual(Object.keys(asked).sort(), ['projectId', 'sentAt', 'sequence', 'sessionKey', 'type', 'v']);
+  assert.deepEqual([asked.projectId, asked.sessionKey], [project.id, 'test-linux-key']);
+  await waitFor(() => events.some(event => event.type === 'shell-prompt' && event.sequence > asked.sequence), 'the prompt after the request');
+  await waitFor(() => output.includes('已请求进入 Agentrix 版面。'), 'the shell to say what it asked');
+  connection.write('agentrix now; echo "status=$?" > agentrix-status.txt\r');
+  await wrote('agentrix-status.txt', 'status=2');
+  assert.equal(events.filter(event => event.type === 'open-view').length, 1, 'agentrix takes no arguments');
+  // The look at the outside network runs curl in the login shell and is asked again each time.
+  const refused = await connection.request('network-probe', {}, { timeout: 25000 });
+  assert.deepEqual(refused, { reachable: false, reason: 'unreachable', detail: 'curl: (6) Could not resolve host: www.google.com' });
+  assert.equal(await fs.readFile(curl + '-asked', 'utf8'), '-sS -I --max-time 8 www.google.com\n');
+  await fs.writeFile(curl, '#!/bin/sh\nprintf "HTTP/1.1 200 OK\\r\\n"\n', { mode: 0o755 });
+  assert.deepEqual(await connection.request('network-probe', {}, { timeout: 25000 }), { reachable: true, reason: 'ok', detail: '' });
   let clipboard = [];
   const operations = new FileOperations({ cacheRoot: path.join(fixture.directory, 'clipboard-cache'), remote: () => connection,
     clipboard: async (action, paths) => action === 'copy' ? (clipboard = paths) : clipboard, confirmDelete: async () => true,

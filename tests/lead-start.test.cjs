@@ -17,7 +17,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {},
+  hooks = {}, terminalError = null,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -39,7 +39,7 @@ function leadStart(calls, {
       getState: async () => { readAt = changes; return success({ projects: [{ id: 'p', terminals }] }); },
       addTerminal: async (...args) => { calls.push(['add', ...args]); return success('new'); },
       // Main's own receipt for a started terminal carries no value.
-      startTerminal: async id => { calls.push(['terminal', id]); return success(undefined); },
+      startTerminal: async id => { calls.push(['terminal', id]); return terminalError ? { ok: false, error: terminalError } : success(undefined); },
       nativeSession: native ? bridge : undefined,
     },
   } });
@@ -279,16 +279,38 @@ test('a history that could not be read is told with 重试 and never starts a ne
 });
 
 test('a start main refuses is told once, in the pane and in main’s words, and can be tried again', async () => {
-  const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, routing: routingOf('gpt-6.2-sol'), startError: '远端未找到 Codex 程序。' });
+  const calls = [], view = leadStart(calls, { routing: routingOf('gpt-6.2-sol'), startError: 'Codex 还没有登录。' });
   try {
-    await view.waitFor(text => text.includes('远端未找到 Codex 程序。'));
-    assert.deepEqual([calls, view.errors], [[['resume', 't1', { agent: 'codex' }], ['refresh', 't1']], []],
-      'another computer’s install is not checked here, and no message goes to the corner');
-    assert.match(view.text(), /<p class="lead-start-notice" role="alert">远端未找到 Codex 程序。<\/p>/);
+    await view.waitFor(text => text.includes('Codex 还没有登录。'));
+    assert.deepEqual([calls, view.errors], [[['resume', 't1', { agent: 'codex' }], ['refresh', 't1']], []], 'no message goes to the corner');
+    assert.match(view.text(), /<p class="lead-start-notice" role="alert">Codex 还没有登录。<\/p>/);
     view.button('重试').props.onClick(); await view.waitFor(() => calls.filter(([kind]) => kind === 'refresh').length === 2);
     assert.equal(calls.filter(([kind]) => kind === 'resume').length, 2);
     assert.equal(calls.filter(([kind]) => kind === 'start').length, 0, 'a refused resume never starts a new conversation');
   } finally { view.done(); }
+});
+
+test('a remote pane’s own start asks main for the pane’s terminal and starts no conversation itself; the first message starts one at once', async () => {
+  // Main opens the conversation in that terminal after its look at the server's network; a seat that cannot run there is said in the terminal.
+  for (const model of ['gpt-6.2-sol', 'opus']) {
+    const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, routing: routingOf(model) });
+    try {
+      await view.waitFor(() => calls.length > 0); await view.settled();
+      assert.deepEqual([calls, view.errors], [[['terminal', 't1']], []], `${model}: another computer’s install is not checked here`);
+    } finally { view.done(); }
+  }
+  const refused = [], pane = leadStart(refused, { kind: 'ssh', agents: null, routing: routingOf('gpt-6.2-sol'), terminalError: '项目目录不存在，请重新添加。' });
+  try {
+    await pane.waitFor(text => text.includes('项目目录不存在，请重新添加。'));
+    pane.button('重试').props.onClick(); await pane.waitFor(() => refused.length === 2);
+    assert.deepEqual([refused, pane.errors], [[['terminal', 't1'], ['terminal', 't1']], []], 'a refusal is told in the pane and tried again by 重试');
+  } finally { pane.done(); }
+  const asked = [], box = leadStart(asked, { kind: 'ssh', agents: null, armed: false, routing: routingOf('gpt-6.2-sol') });
+  try {
+    await box.run();
+    box.type('hello'); box.press(); await box.started();
+    assert.deepEqual(asked, [['resume', 't1', { agent: 'codex' }], ['refresh', 't1']], 'the owner’s words ask for the conversation: no terminal first');
+  } finally { box.done(); }
 });
 
 test('a pane over a running shell gets its own split, and a second session of the same CLI starts fresh', async () => {

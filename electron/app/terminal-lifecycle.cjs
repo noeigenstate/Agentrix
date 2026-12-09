@@ -98,7 +98,8 @@ function restoreTerminal(deps, id) {
     if (seat && seat !== agent) void deps.nativeSessions?.reconcileLead?.(found.project.id, new Set([id]))?.catch(deps.report);
   };
   // A saved conversation (an older terminal one included) reopens as a native session; anything else was a plain shell.
-  if (saved?.codex || saved?.nativeTransport) {
+  // An SSH pane opens as its terminal, which reopens the conversation once the server is seen to reach the outside network.
+  if (found?.project.kind !== 'ssh' && (saved?.codex || saved?.nativeTransport)) {
     if (found) terminalStartPath(deps, found.project, id);
     deps.restorePlans.delete(id);
     if (!deps.nativeSessions) throw new Error(nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Agentrix。'));
@@ -136,7 +137,7 @@ function startTerminal(deps, shellCache, id) {
   const process = deps.process || globalThis.process;
   const project = deps.findProject(id);
   const old = deps.sessions.get(id);
-  if (old && old.status !== 'exited') return;
+  if (old && old.status !== 'exited' || deps.sshViewOpening?.(id)) return;
   if (old) disposeTerminal(deps, id, { preserveCalls: true });
   if (!['win32', 'darwin', 'linux'].includes(process.platform)) throw new Error('此版本的终端集成面向 Windows 10/11、macOS 和 Linux。');
   if (project.kind !== 'ssh' && !deps.fs.existsSync(project.path)) throw new Error('项目目录不存在，请重新添加。');
@@ -164,6 +165,8 @@ function startTerminal(deps, shellCache, id) {
   bindTerminalInput(deps, s);
   deps.sessions.set(id, s);
   bindTerminalEvents(deps, s, project, spawned.env);
+  // An SSH pane that is not the owner's own terminal goes on to the Agentrix view (electron/features/ssh/view.cjs).
+  if (project.kind === 'ssh' && !deps.store.findTerminal(id)?.record.ownerShell) deps.enterSshView?.(id, s);
 }
 
 function bindTerminalInput(deps, s) {

@@ -8,8 +8,6 @@ const { updateBootstrapMode } = require('../electron/features/terminal-events/bo
 const { agyProfileDir, prepareProfile, ownAgentsHook } = require('../electron/features/agy-acp/profile.cjs');
 const { createConnection } = require('../electron/features/agy-acp/session.cjs');
 const { readActualModel } = require('../electron/features/agy-acp/index.cjs');
-const { buildProviderSpec } = require('../electron/features/native-session/headless-call.cjs');
-const { createMemorySeat } = require('../electron/app/memory-seat.cjs');
 const { temporary, session, fakeProcess } = require('./helpers/agy-runtime.cjs');
 
 const SESSION = '670f1895-da18-4940-b596-4e80e0c3c387';
@@ -34,21 +32,16 @@ async function rig(t) {
   return { dataDir, home, env, options, run, real };
 }
 
-test('lead, roles and memory seat of one project share its generated profile, and each project has its own', { timeout: 15000 }, async t => {
+test('the lead and the roles of one project share its generated profile, and each project has its own', { timeout: 15000 }, async t => {
   const { dataDir, home, run, real } = await rig(t);
   const lead = { A: await run({ owner: 'gui', projectId: 'A' }), B: await run({ owner: 'gui', projectId: 'B' }) };
   const role = { A: await run({ owner: 'dispatch', projectId: 'A' }), B: await run({ owner: 'dispatch', projectId: 'B' }) };
-  const memorySpec = projectId => buildProviderSpec({ candidate: { agent: 'agy', model: 'gemini-3.8-flash' }, projectId, cwd: dataDir, runtimeSessionId: 'memory' }, {});
-  const memory = { A: await run(memorySpec('A')), B: await run(memorySpec('B')) };
   for (const key of ['A', 'B']) {
     assert.equal(lead[key].profile, real(agyProfileDir({ dataDir, projectId: key })));
     assert.equal(role[key].profile, lead[key].profile, `the lead and a role of project ${key} share one profile`);
-    assert.equal(memory[key].profile, lead[key].profile, `the memory seat of project ${key} uses the project's profile`);
   }
   assert.notEqual(lead.A.profile, lead.B.profile);
-  assert.ok([lead, role, memory].every(calls => calls.A.wire[0].launch.flag === '--gemini-dir'));
-  // The memory seat's own folder rule is the same function.
-  assert.equal(createMemorySeat({ dataDir }).agyBackgroundDir({ projectId: 'A' }), agyProfileDir({ dataDir, projectId: 'A' }));
+  assert.ok([lead, role].every(calls => calls.A.wire[0].launch.flag === '--gemini-dir'));
   assert.equal(fs.existsSync(path.join(home, '.gemini')), false);
 });
 
@@ -124,7 +117,7 @@ test("the profile's hook refuses agy's own sub-agent tool for every session but 
     return done.stdout;
   };
   const refused = output => { const { decision, reason } = JSON.parse(output); return decision === 'deny' && reason === OWN_AGENTS_OFF; };
-  assert.ok(refused(run('')) && refused(run(undefined)), 'a role, a memory seat or a model probe is no lead');
+  assert.ok(refused(run('')) && refused(run(undefined)), 'a role or a model probe is no lead');
   assert.ok(refused(run(lead)), 'a lead with no mode written');
   assert.equal(sessionMode(lead), 'native', 'the one case the hook is stricter than the shared rule');
   updateBootstrapMode(lead, true);
@@ -161,8 +154,7 @@ test('every local agy process carries the hook, and only a lead is named to it',
   const open = spec => connect({ spec, purpose: 'session', profile: path.join(root, 'profile'), cwd: root, env: { PATH: '', AGENTRIX_LEAD_BOOTSTRAP: 'inherited' } }).catch(() => {});
   await open({ owner: 'gui', bootstrapFile: path.join(root, 'lead.json') });
   await open({ owner: 'dispatch', bootstrapFile: path.join(root, 'lead.json') });
-  await open({ owner: 'service' });
   await open(undefined);
-  assert.deepEqual(launched.map(({ env }) => env.AGENTRIX_LEAD_BOOTSTRAP), [path.join(root, 'lead.json'), '', '', '']);
+  assert.deepEqual(launched.map(({ env }) => env.AGENTRIX_LEAD_BOOTSTRAP), [path.join(root, 'lead.json'), '', '']);
   assert.ok(fs.existsSync(path.join(root, 'profile', 'config', 'hooks.json')));
 });

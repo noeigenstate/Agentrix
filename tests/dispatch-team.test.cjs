@@ -207,8 +207,7 @@ test('worktrees share team state and outside git the helper behaves as before', 
   const plain = await start(f, { cwd: f.runtime, edits: [['a.js', 'outside git']] });
   const result = await output(plain), captured = await json(plain.capture);
   assert.equal(result.code, 0); assert.match(result.stdout, /scope unchecked/); assert.doesNotMatch(result.stdout, / · roundtable /);
-  const [memoryNote, task] = captured.brief.split('\n\n');
-  assert.equal(memoryNote, 'Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.');
+  const [task] = captured.brief.split('\n\n');
   assert.match(task, /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
   const scope = captured.brief.indexOf('# Files you may change');
   assert.ok(scope > 0);

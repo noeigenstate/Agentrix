@@ -625,215 +625,23 @@ CREATE TABLE IF NOT EXISTS run_steps_since (id INTEGER PRIMARY KEY CHECK (id = 1
 INSERT OR IGNORE INTO run_steps_since(id, at) VALUES (1, ${Math.trunc(at)});
 `;
 
-// Rewritable consolidation layer: derived digests, annotations and FTS index added in place on v5.
-// Never mutates evidence tables, stays outside the durable spool and text backups, and can be wiped and rebuilt.
-const CONSOLIDATION_SCHEMA = `
-CREATE TABLE IF NOT EXISTS memory_digests (
-  id               TEXT PRIMARY KEY,
-  kind             TEXT NOT NULL CHECK (kind IN (
-                     'topic_summary','issue_cluster','period_summary',
-                     'module_hotspot','rule_candidate','skill_candidate'
-                   )),
-  tier             INTEGER NOT NULL CHECK (tier IN (1, 2)),
-  scope_key        TEXT NOT NULL,
-  status           TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','stale','superseded','dismissed','promoted')),
-  title            TEXT NOT NULL,
-  body             TEXT NOT NULL,
-  paths_json       TEXT NOT NULL DEFAULT '[]',
-  meta_json        TEXT NOT NULL DEFAULT '{}',
-  confidence       REAL,
-  source_watermark INTEGER,
-  superseded_by    TEXT REFERENCES memory_digests(id) ON DELETE SET NULL,
-  promoted_rule_id TEXT REFERENCES rules(id),
-  model_id         TEXT,
-  created_at       INTEGER NOT NULL,
-  updated_at       INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_memory_digests_kind_status ON memory_digests(kind, status, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_memory_digests_scope_kind ON memory_digests(scope_key, kind);
+// The knowledge layer (digests, annotations, model extractions and keyed memories) is retired and its data is not kept.
+// A database an older release wrote still holds these objects; their indexes and triggers go with the tables.
+const KNOWLEDGE_TABLES = [
+  'memory_extraction_sources', 'memory_extractions', 'consolidation_runs', 'memory_digest_sources', 'memory_digests',
+  'memory_annotations', 'digest_search_index', 'extraction_search_index', 'consolidation_state', 'memory_key_edits', 'memory_key_revisions',
+];
+const KNOWLEDGE_OBJECTS = "'memory_key_current'," + KNOWLEDGE_TABLES.map(name => "'" + name + "'").join(',');
+const hasKnowledgeLayer = db => Boolean(db.prepare('SELECT 1 FROM sqlite_schema WHERE name IN (' + KNOWLEDGE_OBJECTS + ') LIMIT 1').get());
 
-CREATE TABLE IF NOT EXISTS memory_digest_sources (
-  digest_id   TEXT NOT NULL REFERENCES memory_digests(id) ON DELETE CASCADE,
-  source_type TEXT NOT NULL CHECK (source_type IN ('task','run','change','check','bug','timeline','rule')),
-  source_id   TEXT NOT NULL,
-  role        TEXT NOT NULL CHECK (role IN ('evidence','supersedes','invalidated_by','member')),
-  source_at   INTEGER,
-  PRIMARY KEY (digest_id, source_type, source_id, role)
-);
-CREATE INDEX IF NOT EXISTS idx_memory_digest_sources_source ON memory_digest_sources(source_type, source_id);
-
-CREATE TABLE IF NOT EXISTS memory_annotations (
-  entity_type     TEXT NOT NULL CHECK (entity_type IN ('task','run','change','check','bug','timeline','rule')),
-  entity_id       TEXT NOT NULL,
-  annotation_kind TEXT NOT NULL CHECK (annotation_kind IN (
-                    'stale_path','stale_symbol','stale_waiting','placeholder_bug',
-                    'superseded','resolved_decision','duplicate_of','settled_task'
-                  )),
-  status          TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active','cleared')),
-  detail_json     TEXT NOT NULL DEFAULT '{}',
-  evidence_type   TEXT,
-  evidence_id     TEXT,
-  repo_head       TEXT,
-  updated_at      INTEGER NOT NULL,
-  PRIMARY KEY (entity_type, entity_id, annotation_kind)
-);
-CREATE INDEX IF NOT EXISTS idx_memory_annotations_kind_status ON memory_annotations(entity_type, annotation_kind, status);
-CREATE INDEX IF NOT EXISTS idx_memory_annotations_entity ON memory_annotations(entity_type, entity_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS digest_search_index USING fts5(
-  digest_id UNINDEXED,
-  kind      UNINDEXED,
-  title,
-  body,
-  paths,
-  tokenize = 'trigram'
-);
-CREATE TRIGGER IF NOT EXISTS digest_search_insert AFTER INSERT ON memory_digests WHEN new.status='active' BEGIN
-  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
-  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
-END;
-CREATE TRIGGER IF NOT EXISTS digest_search_delete AFTER DELETE ON memory_digests WHEN old.status='active' BEGIN
-  DELETE FROM digest_search_index WHERE rowid=old.rowid;
-END;
-CREATE TRIGGER IF NOT EXISTS digest_search_update_off AFTER UPDATE ON memory_digests
-  WHEN old.status='active' AND new.status<>'active' BEGIN
-  DELETE FROM digest_search_index WHERE rowid=old.rowid;
-END;
-CREATE TRIGGER IF NOT EXISTS digest_search_update_on AFTER UPDATE ON memory_digests
-  WHEN old.status<>'active' AND new.status='active' BEGIN
-  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
-  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
-END;
-CREATE TRIGGER IF NOT EXISTS digest_search_update_active AFTER UPDATE ON memory_digests
-  WHEN old.status='active' AND new.status='active'
-    AND (old.id IS NOT new.id OR old.kind IS NOT new.kind OR old.title IS NOT new.title
-      OR old.body IS NOT new.body OR old.paths_json IS NOT new.paths_json) BEGIN
-  DELETE FROM digest_search_index WHERE rowid=old.rowid;
-  INSERT INTO digest_search_index(rowid,digest_id,kind,title,body,paths)
-  VALUES(new.rowid,new.id,new.kind,new.title,new.body,new.paths_json);
-END;
-
-CREATE TABLE IF NOT EXISTS consolidation_state (
-  key        TEXT PRIMARY KEY,
-  value      TEXT NOT NULL,
-  updated_at INTEGER NOT NULL
-);
-`;
-
-// Rewritable extraction layer: structured extractions, sources, FTS index and LLM run audit added in place on v5.
-// Never mutates evidence tables or rules, stays outside the durable spool and text backups, and can be wiped and rebuilt.
-const EXTRACTION_SCHEMA = `
-CREATE TABLE IF NOT EXISTS consolidation_runs (
-  id                      TEXT PRIMARY KEY,
-  job_kind                TEXT NOT NULL CHECK (job_kind IN ('extract_owner','extract_role','consolidate_tier2')),
-  configured_primary_json TEXT,
-  actual_agent            TEXT,
-  actual_model            TEXT,
-  observed_model          TEXT NOT NULL DEFAULT 'unreported',
-  effort                  TEXT,
-  fast                    INTEGER CHECK (fast IN (0, 1)),
-  billing_path            TEXT,
-  fallback_index          INTEGER,
-  attempts_json           TEXT,
-  status                  TEXT NOT NULL CHECK (status IN ('succeeded','skipped','failed')),
-  skip_reason             TEXT,
-  input_items             INTEGER,
-  output_items            INTEGER,
-  input_tokens            INTEGER,
-  cached_tokens           INTEGER,
-  output_tokens           INTEGER,
-  reported_cost_usd       REAL,
-  started_at              INTEGER NOT NULL,
-  ended_at                INTEGER
-);
-CREATE INDEX IF NOT EXISTS idx_consolidation_runs_kind_time ON consolidation_runs(job_kind, started_at DESC);
-
-CREATE TABLE IF NOT EXISTS memory_extractions (
-  id                TEXT PRIMARY KEY,
-  category          TEXT NOT NULL CHECK (category IN (
-                      'owner_decision','owner_requirement','owner_correction',
-                      'project_fact','open_commitment'
-                    )),
-  authority         TEXT NOT NULL CHECK (authority IN ('owner_said','model_inferred')),
-  status            TEXT NOT NULL DEFAULT 'active' CHECK (status IN (
-                      'active','stale','superseded','fulfilled','retracted','promoted','dismissed'
-                    )),
-  scope_type        TEXT NOT NULL CHECK (scope_type IN ('project','module','seat','workflow')),
-  scope_seat        TEXT,
-  scope_paths_json  TEXT NOT NULL DEFAULT '[]',
-  topic_key         TEXT,
-  title             TEXT NOT NULL,
-  summary           TEXT NOT NULL,
-  verbatim_quote    TEXT NOT NULL CHECK (length(trim(verbatim_quote, ${TRIM_WS})) > 0),
-  source_type       TEXT NOT NULL CHECK (source_type IN ('timeline','run','task','bug')),
-  source_id         TEXT NOT NULL CHECK (length(trim(source_id, ${TRIM_WS})) > 0),
-  source_turn_id    TEXT,
-  source_at         INTEGER,
-  source_seat       TEXT,
-  source_agent      TEXT,
-  repo_head         TEXT,
-  meta_json         TEXT NOT NULL DEFAULT '{}',
-  confidence        REAL,
-  ttl_policy        TEXT,
-  expires_at        INTEGER,
-  superseded_by     TEXT REFERENCES memory_extractions(id) ON DELETE SET NULL,
-  promoted_rule_id  TEXT REFERENCES rules(id),
-  extraction_run_id TEXT REFERENCES consolidation_runs(id) ON DELETE SET NULL,
-  model_id          TEXT,
-  created_at        INTEGER NOT NULL,
-  updated_at        INTEGER NOT NULL
-);
-CREATE INDEX IF NOT EXISTS idx_memory_extractions_status ON memory_extractions(status, authority, category, updated_at DESC);
-CREATE INDEX IF NOT EXISTS idx_memory_extractions_scope ON memory_extractions(scope_type, scope_seat, status);
-CREATE INDEX IF NOT EXISTS idx_memory_extractions_topic ON memory_extractions(topic_key, category);
-CREATE INDEX IF NOT EXISTS idx_memory_extractions_source ON memory_extractions(source_type, source_id);
-
-CREATE TABLE IF NOT EXISTS memory_extraction_sources (
-  extraction_id TEXT NOT NULL REFERENCES memory_extractions(id) ON DELETE CASCADE,
-  source_type   TEXT NOT NULL CHECK (source_type IN ('task','run','change','check','bug','timeline','rule')),
-  source_id     TEXT NOT NULL,
-  role          TEXT NOT NULL CHECK (role IN ('primary','context','corroborates','supersedes','invalidated_by','fulfilled_by')),
-  source_at     INTEGER,
-  PRIMARY KEY (extraction_id, source_type, source_id, role)
-);
-CREATE INDEX IF NOT EXISTS idx_memory_extraction_sources_source ON memory_extraction_sources(source_type, source_id);
-
-CREATE VIRTUAL TABLE IF NOT EXISTS extraction_search_index USING fts5(
-  extraction_id UNINDEXED,
-  category      UNINDEXED,
-  authority     UNINDEXED,
-  title,
-  summary,
-  verbatim_quote,
-  paths,
-  tokenize = 'trigram'
-);
-CREATE TRIGGER IF NOT EXISTS extraction_search_insert AFTER INSERT ON memory_extractions WHEN new.status='active' BEGIN
-  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
-  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
-END;
-CREATE TRIGGER IF NOT EXISTS extraction_search_delete AFTER DELETE ON memory_extractions WHEN old.status='active' BEGIN
-  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
-END;
-CREATE TRIGGER IF NOT EXISTS extraction_search_update_off AFTER UPDATE ON memory_extractions
-  WHEN old.status='active' AND new.status<>'active' BEGIN
-  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
-END;
-CREATE TRIGGER IF NOT EXISTS extraction_search_update_on AFTER UPDATE ON memory_extractions
-  WHEN old.status<>'active' AND new.status='active' BEGIN
-  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
-  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
-END;
-CREATE TRIGGER IF NOT EXISTS extraction_search_update_active AFTER UPDATE ON memory_extractions
-  WHEN old.status='active' AND new.status='active'
-    AND (old.id IS NOT new.id OR old.category IS NOT new.category OR old.authority IS NOT new.authority
-      OR old.title IS NOT new.title OR old.summary IS NOT new.summary
-      OR old.verbatim_quote IS NOT new.verbatim_quote OR old.scope_paths_json IS NOT new.scope_paths_json) BEGIN
-  DELETE FROM extraction_search_index WHERE rowid=old.rowid;
-  INSERT INTO extraction_search_index(rowid,extraction_id,category,authority,title,summary,verbatim_quote,paths)
-  VALUES(new.rowid,new.id,new.category,new.authority,new.title,new.summary,new.verbatim_quote,new.scope_paths_json);
-END;
-`;
+// IF EXISTS keeps a second concurrent open harmless. Evidence tables and rules are never named here.
+function dropKnowledgeLayer(db) {
+  if (!hasKnowledgeLayer(db)) return;
+  runInTx(db, () => {
+    db.exec('DROP VIEW IF EXISTS memory_key_current');
+    for (const table of KNOWLEDGE_TABLES) db.exec('DROP TABLE IF EXISTS ' + table);
+  });
+}
 
 function loadSqlite(env = process.env) {
   if (env.AGENTRIX_REMOTE_ROLE_TOOLS === '1') return null;
@@ -1188,8 +996,7 @@ function openMemoryDb(dbPath, {
       runInTx(db, () => {
         migrate(db, 0);
         installRunDelivery(db);
-        db.exec(RUN_FACTS + runStepsSql(Date.now()) + CONSOLIDATION_SCHEMA + EXTRACTION_SCHEMA);
-        require('./keyed-schema.cjs').installKeyedSchema(db);
+        db.exec(RUN_FACTS + runStepsSql(Date.now()));
       });
       return Object.assign(db, { available: true, dbPath, dir: spoolDir, readOnly, spoolDir, backupDir, db });
     }
@@ -1215,9 +1022,7 @@ function openMemoryDb(dbPath, {
     if (!readOnly) ensureRunFactsSchema(db);
     if (!readOnly && !hasRunDelivery(db)) runInTx(db, () => { if (!hasRunDelivery(db)) installRunDelivery(db); });
     if (!readOnly) ensureRunStepSchema(db);
-    if (!readOnly && !hasConsolidation(db)) runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
-    if (!readOnly) ensureExtractionSchema(db);
-    if (!readOnly && !hasKeyedMemories(db)) runInTx(db, () => require('./keyed-schema.cjs').installKeyedSchema(db));
+    if (!readOnly) dropKnowledgeLayer(db);
     if (!readOnly && existing) {
       const writer = require('./write.cjs');
       db.repairedInputs = writer.repairClaudeBackfills(db);
@@ -1280,28 +1085,6 @@ function ensureRunStepSchema(db) {
     // The check under the write lock lets concurrent opens upgrade the same database once.
     if (!hasRunStepMemory(db)) db.exec('ALTER TABLE run_steps ADD COLUMN memory_json TEXT');
   });
-}
-// consolidation_state is created last in CONSOLIDATION_SCHEMA.
-const hasConsolidation = db => hasTable(db, 'consolidation_state');
-// extraction_search_index is created last in EXTRACTION_SCHEMA.
-const hasExtractions = db => hasTable(db, 'extraction_search_index');
-const hasKeyedMemories = db => hasTable(db, 'memory_key_edits');
-
-function ensureConsolidationSchema(db) {
-  if (isUnavailable(db) || db.readOnly) return false;
-  if (hasConsolidation(db)) return true;
-  runInTx(db, () => db.exec(CONSOLIDATION_SCHEMA));
-  return true;
-}
-
-function ensureExtractionSchema(db) {
-  if (isUnavailable(db) || db.readOnly) return false;
-  if (hasExtractions(db)) return true;
-  runInTx(db, () => {
-    db.exec(EXTRACTION_SCHEMA);
-    if (hasKeyedMemories(db)) require('./keyed-schema.cjs').installKeyedSchema(db);
-  });
-  return true;
 }
 
 function syncDirectory(dir) {
@@ -1646,12 +1429,12 @@ function repairStaleRecords(db) {
 
 module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback,
-  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, PLACEHOLDER_BUG_TITLES, TRIM_WS,
-  isSqliteAvailable, resolveDbPath, resolveCommitId, resolveGitDir, gitExecOptions, currentRepoHead, isCommitAncestor, openMemoryDb,
+  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, TRIM_WS,
+  isSqliteAvailable, resolveDbPath, resolveCommitId, currentRepoHead, isCommitAncestor, openMemoryDb,
   runInTx, spoolWrite, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
-  bytes, checkpointMemoryWal, clipBugTitle, ensureConsolidationSchema, ensureExtractionSchema, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
+  bytes, checkpointMemoryWal, clipBugTitle, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
   isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,
-  hasConsolidation, hasExtractions, hasKeyedMemories, hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
+  hasRunFacts, hasRunSteps, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,
   recoveryMarkerOf, rememberWrite, quarantinedWrites, recoveryOrphans, repairStaleRecords, replayRecoveryWrites,
   rowStatement, setLockWait, syncDirectory, timelineId, updateRow, validBugTitle, waitForMemoryWrite,
 };

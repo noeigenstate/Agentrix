@@ -1,0 +1,79 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const {
+  createMemberAvailability, withMemberPresence, LAUNCH_COOLDOWN_MS,
+} = require('../electron/features/native-session/member-availability.cjs');
+
+const MINUTE = 60_000;
+
+test('member presence reads local facts, an active run wins and a failed role launch cools the CLI down for 5, 15, then 30 minutes', () => {
+  const agent = 'codex', model = 'gpt-5.6';
+  let now = 1_700_000_000_000, install, catalog, account, quota, changes = 0;
+  const availability = createMemberAvailability({ now: () => now, getInstallState: () => install, getModelCatalog: () => catalog,
+    getAccountState: () => account, getQuotaState: () => quota, onAvailabilityChange: () => { changes++; } });
+  const check = options => availability.presence({ agent, model, ...options });
+  assert.deepEqual(check(), { state: 'online' });
+  assert.equal(check({ model: null }).reason, 'no_model');
+  assert.equal(check({ ssh: true }).reason, 'ssh');
+  assert.equal(check({ noLead: true }).reason, 'no_lead');
+  install = { installed: false }; assert.equal(check().reason, 'not_installed');
+  install = { installed: true, tooOld: true }; assert.equal(check().reason, 'cli_too_old');
+  install = null;
+  catalog = { models: [], refreshedAt: now }; assert.equal(check().reason, 'model_unavailable');
+  catalog = null; account = { loggedIn: false }; assert.equal(check().reason, 'not_logged_in');
+  account = null; quota = { exhausted: true, resetsAtMs: now + 5000 };
+  assert.deepEqual(check(), { state: 'offline', reason: 'quota_exhausted', resetsAt: now + 5000 });
+  assert.deepEqual(check({ running: true, ssh: true }), { state: 'online' });
+  quota = null;
+
+  assert.deepEqual(LAUNCH_COOLDOWN_MS, [5 * MINUTE, 15 * MINUTE, 30 * MINUTE]);
+  for (const minutes of [5, 15, 30, 30]) {
+    availability.observeRoleLaunch(agent, model, false);
+    assert.deepEqual(check(), { state: 'offline', reason: 'launch_cooldown', resetsAt: now + minutes * MINUTE });
+    assert.deepEqual(availability.presence({ agent: 'claude', model: 'opus' }), { state: 'online' }, 'another CLI is not cooled down');
+    now += minutes * MINUTE;
+    assert.deepEqual(check(), { state: 'online' }, 'the cooldown ends by itself');
+  }
+  availability.observeRoleLaunch(agent, model, false);
+  assert.equal(check().reason, 'launch_cooldown');
+  availability.observeRoleLaunch(agent, model, true);
+  assert.deepEqual(check(), { state: 'online' }, 'a confirmed launch ends the cooldown');
+  availability.observeRoleLaunch(agent, model, false);
+  assert.equal(check().resetsAt, now + 5 * MINUTE, 'and the ladder starts again');
+  const told = changes;
+  assert.equal(told, 7, 'every cooldown that starts or is lifted is announced');
+  availability.observeRoleLaunch(null, model, false);
+  availability.observeRoleLaunch(agent, null, false);
+  assert.equal(changes, told, 'a launch without an agent or a model is not counted');
+});
+
+test('presence decorates the roles of a project, and an install, usage or Claude key change is announced once each', () => {
+  const model = 'gpt-5.6';
+  let changes = 0, saves = 0, listener = null;
+  const availability = createMemberAvailability({ now: () => 1, getInstallState: () => null, getModelCatalog: () => null,
+    getAccountState: () => null, getQuotaState: () => null, onAvailabilityChange: () => { changes++; } });
+  const roles = [{ id: 'lead' }, { id: 'worker' }, { id: 'idle' }], seats = { lead: { model }, worker: { model }, idle: { model } };
+  const info = { lead: 'lead', roles, currentRoles: roles, effective: seats, current: seats };
+  const sessions = new Map([['pane', { projectId: 'p', terminalId: 'pane', cliActive: true,
+    calls: { calls: new Map([['run', { dispatch: true, seat: 'worker' }]]) } }]]);
+  const decorated = withMemberPresence(info, { id: 'p', kind: 'ssh' }, 'pane', sessions, availability.presence);
+  for (const list of [decorated.roles, decorated.currentRoles]) {
+    assert.deepEqual(list.map(role => role.presence), [{ state: 'online' }, { state: 'online' }, { state: 'offline', reason: 'ssh' }]);
+  }
+  assert.equal(withMemberPresence(null, { id: 'p' }, 'pane', sessions, availability.presence), null);
+
+  for (const channel of ['agents:changed', 'agents:usage-changed', 'terminal:data', 'routing:changed']) availability.observeWindowMessage(channel);
+  assert.equal(changes, 2);
+  const credentials = { saved: false, status() { return { saved: this.saved }; }, save(key) { saves++; this.saved = !!key; return 'stored'; } };
+  const runtime = { credentials, facts: () => [], onAvailabilityChange(check) { listener = check; return () => { listener = null; }; } };
+  availability.observeClaudeRuntime(runtime);
+  assert.equal(changes, 3, 'the first reading of the key state');
+  assert.equal(runtime.credentials.save('key'), 'stored');
+  assert.deepEqual([saves, changes], [1, 4]);
+  listener();
+  assert.equal(changes, 5, 'the key became usable');
+  listener();
+  assert.equal(changes, 5, 'an unchanged key and limit state is not announced again');
+  availability.observeClaudeRuntime(null);
+  assert.equal(listener, null, 'the earlier runtime is no longer watched');
+});

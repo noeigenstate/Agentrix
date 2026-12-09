@@ -36,7 +36,7 @@ agrees does it become the stable release.
 - **Before requesting stable approval:** dispatch the workflow on `beta` with `build_only=false` and `full_matrix=true`,
   fix all failures and
   obtain a green full-platform run. When the beta changes how data is stored or recorded, also audit a copy of real
-  data written by the installed beta (see `skills/collab-memory-changes`): 1.6.8-beta.1 was green on every platform and
+  data written by the installed beta: 1.6.8-beta.1 was green on every platform and
   real use still showed about fifty defects. Then report the beta and that result to the owner. Nothing merges to `main` and no
   stable tag exists until the owner approves. Stable releases always require the full matrix.
 - **After the owner approves:** on `beta`, `npm version X.Y.Z --no-git-tag-version`, replace the `docs/usage.md`

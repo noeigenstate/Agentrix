@@ -27,15 +27,6 @@ function seed(dbPath, now) {
     const { task_id } = writer.planTask({ title: 'Task ' + id, description: id });
     writer.createRun({ run_id: id, task_id, seat: 'backend', agent: 'codex', started_at: now - 60_000 });
   }
-  ['以后所有回复都用中文写给主人', '发版前必须跑通内存提取单测', '记忆整理只在空闲时运行'].forEach((body, i) => writer.appendTimeline({
-    id: 'ask-' + i, kind: 'owner_ask', speaker_kind: 'owner', body, provenance: 'ipc_send', occurred_at: now - 50_000 + i, recorded_at: now - 50_000 + i,
-  }));
-  for (let i = 0; i < 5; i++) {
-    writer.appendTimeline({
-      id: 'lead-' + i, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provider_session_id: 'lead-session-' + i,
-      body: 'Lead reply ' + i, provenance: 'native_event', occurred_at: now - 40_000, recorded_at: now - 40_000,
-    });
-  }
   return db;
 }
 
@@ -61,7 +52,7 @@ test('startup uses the registered process of a standalone local role when its re
   } finally { await memory.flush(2000); db.close(); }
 });
 
-test('an open run row whose helper is gone blocks no memory job and is closed; a living helper still blocks all of them', async t => {
+test('an open run row whose helper is gone is closed when found; the idle check keeps asking while a helper lives and closes its row once it is gone', async t => {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-live-runs-'));
   const helper = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)'], { stdio: 'ignore', windowsHide: true });
   const gone = spawnSync(process.execPath, ['-e', ''], { windowsHide: true }).pid;
@@ -73,20 +64,13 @@ test('an open run row whose helper is gone blocks no memory job and is closed; a
   createMemoryWriter(db, { spoolDir: null }).saveRunHandback({ run_id: 'dead-helper', task_id: dead.task_id, calls: 1, answer: 'Saved before exit' });
   board(teamDir, 'live-run', helper.pid);
   board(teamDir, 'dead-helper', gone);
-  const ticks = [], calls = [], userData = path.join(dir, 'app');
+  const ticks = [], userData = path.join(dir, 'app');
   const memory = createMainMemory({
     userData, report: () => {},
     startWorker: requestSignal => {
-      const thread = new Worker(memoryModule, { workerData: {
-        memoryHost: true, userData, requestSignal, consolidateIdleMs: 30, consolidateSliceGapMs: 5,
-        extractIdleMs: 40, extractMinOwnerTurns: 3, notifyIdleTick: true,
-      } });
+      const thread = new Worker(memoryModule, { workerData: { memoryHost: true, userData, requestSignal, idleCheckMs: 30, notifyIdleTick: true } });
       thread.on('message', msg => { if (msg?.type === 'memory_idle_tick') ticks.push(msg); });
       return thread;
-    },
-    runMemoryCall: async ({ jobKind }) => {
-      calls.push(jobKind);
-      return { ok: true, text: jobKind === 'consolidate_tier2' ? '{"operations":[]}' : '{"extractions":[]}', receipt: { observedModel: 'model-x' } };
     },
   });
   const run = id => ({ ...db.prepare('SELECT ended_at,end_reason FROM runs WHERE id=?').get(id) });
@@ -109,16 +93,15 @@ test('an open run row whose helper is gone blocks no memory job and is closed; a
   assert.equal(db.prepare('SELECT answer_text FROM runs WHERE id=?').get('dead-helper').answer_text, 'Saved before exit');
 
   await memory.openProjectMemory(project, 'write', nudge('nudge-1'));
-  // Idle checks repeat every 30 ms while held back, so three of them span the 40 ms wait of extraction and the dream.
-  await waitFor(() => ticks.filter(tick => tick.skippedActiveRun).length >= 3, 'a living helper holds the jobs back', 5000);
-  assert.deepEqual(calls, [], 'no extraction or dream while the role lives');
-  assert.equal(db.prepare("SELECT count(*) AS n FROM consolidation_state WHERE key LIKE 'tier1.%'").get().n, 0);
+  await waitFor(() => ticks.filter(tick => tick.roleRunning).length >= 3, 'the idle check keeps asking while the helper lives', 5000);
+  assert.equal(run('live-run').ended_at, null);
 
   helper.kill();
   await new Promise(resolve => helper.once('exit', resolve));
-  await memory.openProjectMemory(project, 'write', nudge('nudge-2'));
-  const ruleCount = db.prepare("SELECT count(*) AS n FROM consolidation_state WHERE key LIKE 'tier1.%'");
-  await waitFor(() => calls.includes('extract_owner') && calls.includes('consolidate_tier2') && ruleCount.get().n > 0,
-    'extraction, rule consolidation and the dream run once the helper is gone', 8000);
-  assert.equal(run('live-run').end_reason, ORPHAN_END_REASON);
+  await waitFor(() => run('live-run').end_reason === ORPHAN_END_REASON, 'the next idle check closes the row of the helper that is gone', 5000);
+  await waitFor(() => ticks.at(-1).roleRunning === false, 'the idle check reports that no role runs', 5000);
+  const settled = ticks.length;
+  await new Promise(resolve => setTimeout(resolve, 150));
+  assert.equal(ticks.length, settled, 'a project without a living role waits for its next write');
+  assert.deepEqual(ticks.map(tick => Object.keys(tick).sort().join()), ticks.map(() => 'roleRunning,type'));
 });

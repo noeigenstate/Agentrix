@@ -155,16 +155,10 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
       !small && briefTaskBoard(memory.db, taskId)].filter(Boolean);
     const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
     if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
-    const related = briefRelatedRecords(memory.reader, memory.db, { taskId, files, brief: text, small, code_fingerprint }, remaining());
+    const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
     if (related.markdown) sections.push(related.markdown);
-    const findings = briefRecentRoleFindings(memory.db, memory.reader, { exclude: related.exclude, maxBytes: remaining() });
+    const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
     if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
-    const seat = options.seat ?? task.run?.seat ?? task.seat ?? null;
-    const extractions = briefExtractions(memory.reader, { seat, files, brief: text, small }, remaining());
-    if (extractions) {
-      const insertAt = sections.findIndex(item => !item.startsWith('## Your task\n') && !item.startsWith('## Owner rules\n'));
-      sections.splice(insertAt === -1 ? sections.length : insertAt, 0, extractions);
-    }
     return [...sections, footer].join('\n\n');
   } catch {
     notice('memory_write_unavailable', 'brief');
@@ -218,146 +212,30 @@ function briefOwnerRules(reader, files, limit) {
   return briefSection(heading, lines, limit);
 }
 
-const STALE_PATH_HINT = ' (路径已失效)';
-const EXTRACTION_HEADING = 'Relevant project facts';
-const DIGEST_KINDS = ['topic_summary', 'module_hotspot', 'issue_cluster'];
-const DIGEST_PRIORITY = { topic_summary: 3, module_hotspot: 2, issue_cluster: 1 };
-const FILTER_ANNOTATIONS = {
-  check: ['duplicate_of', 'superseded'],
-  bug: ['duplicate_of', 'superseded', 'placeholder_bug'],
-  change: ['duplicate_of', 'superseded'],
-  timeline: ['duplicate_of', 'superseded'],
-};
-
-function hasTable(db, name) {
-  if (!db?.prepare) return false;
-  try { return Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name)); }
-  catch { return false; }
-}
-
-function hasActiveAnnotation(db, entityType, kinds) {
-  if (!kinds.length || !hasTable(db, 'memory_annotations')) return false;
-  const marks = kinds.map(() => '?').join(',');
-  return Boolean(db.prepare(
-    `SELECT 1 FROM memory_annotations WHERE entity_type=? AND annotation_kind IN (${marks}) AND status='active' LIMIT 1`,
-  ).get(entityType, ...kinds));
-}
-
-function activeAnnotations(reader, entityType, ids, kinds) {
-  const result = new Map();
-  if (!ids.length || !kinds.length || typeof reader?.readAnnotations !== 'function') return result;
-  const map = reader.readAnnotations(entityType, ids, kinds);
-  if (!(map instanceof Map)) return result;
-  for (const [id, kindMap] of map) {
-    const active = new Set();
-    for (const [kind, row] of kindMap) if (row.status === 'active') active.add(kind);
-    if (active.size) result.set(id, active);
-  }
-  return result;
-}
-
-function clipText(text, max) {
-  if (max <= 0) return '';
-  const prefix = utf8Prefix(text, max);
-  return prefix === text ? text : utf8Prefix(prefix, Math.max(0, max - 3)) + '…';
-}
-
-function formatBriefExtraction(item, maxBytes) {
-  const flat = value => String(value ?? '').replace(/\s+/g, ' ').trim();
-  const summary = flat(item.summary), quote = flat(item.verbatim_quote);
-  if (!summary && !quote) return '';
-  const prefix = item.authority === 'owner_said' ? '- [Owner] ' : '- [Fact] ';
-  const prefixBytes = Buffer.byteLength(prefix);
-  if (summary && quote) {
-    const sep = ' — 「', close = '」';
-    const room = maxBytes - prefixBytes - Buffer.byteLength(sep + close);
-    if (room < 12) {
-      const fallback = maxBytes - prefixBytes;
-      return fallback >= 8 ? prefix + clipText(summary, fallback) : '';
-    }
-    const summaryBytes = Buffer.byteLength(summary), quoteBytes = Buffer.byteLength(quote);
-    let summaryMax = Math.floor(room * 0.55), quoteMax = room - summaryMax;
-    if (summaryBytes < summaryMax) quoteMax += summaryMax - summaryBytes;
-    else if (quoteBytes < quoteMax) summaryMax += quoteMax - quoteBytes;
-    return prefix + clipText(summary, summaryMax) + sep + clipText(quote, quoteMax) + close;
-  }
-  const room = maxBytes - prefixBytes;
-  if (summary) return room >= 8 ? prefix + clipText(summary, room) : '';
-  return room >= 10 ? prefix + '「' + clipText(quote, room - 6) + '」' : '';
-}
-
-function briefExtractions(reader, { seat, files, brief, small }, limit) {
-  if (small || typeof reader?.listRelevantExtractions !== 'function') return '';
-  const sectionLimit = Math.min(700, limit);
-  const bodyLimit = sectionLimit - Buffer.byteLength('## ' + EXTRACTION_HEADING + '\n');
-  if (bodyLimit < 24) return '';
-  const rows = reader.listRelevantExtractions({
-    seat, files, brief, limit: 2, categories: ['project_fact'],
-  });
-  if (!Array.isArray(rows) || !rows.length) return '';
-  const picked = rows.filter(row => row?.category === 'project_fact').slice(0, 2);
-  if (!picked.length) return '';
-  const perLine = Math.min(
-    240,
-    Math.max(72, Math.floor((bodyLimit - (picked.length - 1)) / picked.length)),
-    bodyLimit,
-  );
-  const lines = picked.map(item => formatBriefExtraction(item, perLine)).filter(Boolean);
-  return briefSection(EXTRACTION_HEADING, lines, sectionLimit);
-}
-
-function formatBriefDigest(digest) {
-  const flatBody = String(digest.body ?? '').replace(/\r?\n+/g, '; ').replace(/\s+/g, ' ').trim();
-  const prefix = digest.kind === 'topic_summary' ? 'Topic' : digest.kind === 'module_hotspot' ? 'Module hotspot' : 'Issue cluster';
-  const title = digest.kind === 'module_hotspot' ? digest.title.replace(/^Module hotspot:\s*/i, '') : digest.title;
-  return `- ${prefix} ${briefTitle(title, 100)} | ${utf8Prefix(flatBody, 140)}`;
-}
-
-function briefDigests(reader, files, limit) {
-  if (limit <= 0 || !files?.length || typeof reader?.listActiveDigests !== 'function') return [];
-  const rows = reader.listActiveDigests({ kinds: DIGEST_KINDS, paths: files, limit: Math.max(limit * 3, 9) });
-  if (!Array.isArray(rows) || !rows.length) return [];
-  return [...rows]
-    .sort((a, b) => (DIGEST_PRIORITY[b.kind] ?? 0) - (DIGEST_PRIORITY[a.kind] ?? 0) || b.updated_at - a.updated_at)
-    .slice(0, limit)
-    .map(formatBriefDigest);
-}
-
-function briefRelatedRecords(reader, db, { taskId, files, brief, small, code_fingerprint }, limit) {
+function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerprint }, limit) {
   const count = small ? 1 : 2;
-  const checkAnnotated = hasActiveAnnotation(db, 'check', FILTER_ANNOTATIONS.check);
-  const rawFailures = reader.recentFailedChecks?.({ task_id: taskId, files, limit: checkAnnotated ? count + 6 : count, code_fingerprint })?.checks ?? [];
-  const checkFlags = checkAnnotated ? activeAnnotations(reader, 'check', rawFailures.map(item => item.id), FILTER_ANNOTATIONS.check) : null;
-  const failures = checkFlags ? rawFailures.filter(item => !checkFlags.has(item.id)).slice(0, count) : rawFailures;
-
-  const bugAnnotated = hasActiveAnnotation(db, 'bug', FILTER_ANNOTATIONS.bug);
-  const rawBugs = reader.protectedBugs?.({ files, limit: bugAnnotated ? count + 6 : count })?.bugs ?? [];
-  const bugFlags = bugAnnotated ? activeAnnotations(reader, 'bug', rawBugs.map(item => item.id), FILTER_ANNOTATIONS.bug) : null;
-  const bugs = bugFlags ? rawBugs.filter(item => !bugFlags.has(item.id)).slice(0, count) : rawBugs;
-
+  const failures = reader.recentFailedChecks?.({ task_id: taskId, files, limit: count, code_fingerprint })?.checks ?? [];
+  const bugs = reader.protectedBugs?.({ files, limit: count })?.bugs ?? [];
   const lines = [...new Set([
     ...failures.map(memoryModules().formatBriefFailure),
     ...bugs.map(bug => '- Fixed issue ' + utf8Prefix(bug.title, 110) + ' | ' + utf8Prefix(bug.protections.map(item => item.command).join(', '), 140)),
   ])];
-  const digestCap = small ? (lines.length < 2 ? 1 : 0) : Math.min(3, Math.max(0, 5 - lines.length));
-  const digests = digestCap > 0 ? briefDigests(reader, files, digestCap) : [];
-  const slotsLeft = 5 - lines.length - digests.length;
-  const history = !small && digests.length < 3 && slotsLeft > 0 ? briefFileHistory(reader, db, files, brief, taskId, slotsLeft) : [];
-  const markdown = briefSection('Related checks and fixes', [...lines, ...digests, ...history.map(item => item.line)], Math.min(small ? 530 : 1010, limit));
+  const slotsLeft = 5 - lines.length;
+  const history = !small && slotsLeft > 0 ? briefFileHistory(reader, files, brief, taskId, slotsLeft) : [];
+  const markdown = briefSection('Related checks and fixes', [...lines, ...history.map(item => item.line)], Math.min(small ? 530 : 1010, limit));
   const shown = new Set(markdown.split('\n'));
   return { markdown, exclude: history.filter(item => item.id && shown.has(item.line)).map(item => item.id) };
 }
 
 function briefTaskBoard(db, taskId) {
   if (!db?.prepare) return '';
-  const excludeStale = hasTable(db, 'memory_annotations')
-    ? " AND NOT EXISTS (SELECT 1 FROM memory_annotations a WHERE a.entity_type='task' AND a.entity_id=t.id"
-      + " AND a.annotation_kind IN ('stale_waiting','settled_task') AND a.status='active')"
-    : '';
+  // A wait nobody is running and a task delivered long ago do not take a slot. Both are read from the rows now.
+  const left = memoryModules().excludedBoardTasks(db, " WHERE archived=0 AND status IN ('waiting','handed_back')", [],
+    { excludeStaleWaiting: true, excludeSettled: true });
   const active = db.prepare("SELECT id,seat,status,title,coalesce((SELECT r.allow_globs_json FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL "
     + "ORDER BY r.started_at DESC,r.rowid DESC LIMIT 1),t.allow_globs_json) AS scope FROM tasks t "
     + "WHERE id<>? AND archived=0 AND status IN ('planned','queued','running','waiting','blocked','changes_requested','handed_back')"
-    + excludeStale + ' ORDER BY updated_at DESC,id DESC LIMIT 12').all(taskId);
+    + ' AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC,id DESC LIMIT 12').all(taskId, JSON.stringify(left));
   if (!active.length) return '';
   const lines = active.map(({ id, seat, status, title, scope }) =>
     '- ' + id + ' | ' + (seat ?? 'unassigned') + ' | ' + status + ' | '
@@ -365,64 +243,17 @@ function briefTaskBoard(db, taskId) {
   return briefSection('Project tasks', lines, 1010);
 }
 
-function briefSearchAnnotations(reader, items) {
-  const byKey = new Map();
-  if (!items.length) return byKey;
-  for (const type of ['change', 'bug', 'timeline']) {
-    const ids = items.filter(item => item.entity_type === type).map(item => item.entity_id);
-    if (!ids.length) continue;
-    for (const [id, set] of activeAnnotations(reader, type, ids, [...FILTER_ANNOTATIONS[type], 'stale_path'])) byKey.set(type + ':' + id, set);
-  }
-  return byKey;
-}
-
-function briefFileHistory(reader, db, files, brief, taskId, limit) {
+function briefFileHistory(reader, files, brief, taskId, limit) {
   const path = files.find(file => !/[*?]/.test(file));
-  const changeAnnotated = path && hasActiveAnnotation(db, 'change', FILTER_ANNOTATIONS.change);
-  const rawHistory = path ? reader.fileHistory?.({ path, limit: Math.min(3, limit) + (changeAnnotated ? 4 : 0), include_checks: false, include_bugs: false })?.entries ?? [] : [];
-  const changeFlags = changeAnnotated ? activeAnnotations(reader, 'change', rawHistory.map(row => row.change_id), FILTER_ANNOTATIONS.change) : null;
-  const history = (changeFlags ? rawHistory.filter(row => !changeFlags.has(row.change_id)) : rawHistory).slice(0, Math.min(3, limit));
+  const history = path ? reader.fileHistory?.({ path, limit: Math.min(3, limit), include_checks: false, include_bugs: false })?.entries ?? [] : [];
   if (history.length) return history.map(row => ({ line: '- ' + path + ' | ' + utf8Prefix(row.commit_subject ?? row.change_kind, 120) }));
   if (limit < 4) return [];
   const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
-  const searchAnnotated = hasTable(db, 'memory_annotations') && (hasActiveAnnotation(db, 'timeline', [...FILTER_ANNOTATIONS.timeline, 'stale_path'])
-    || hasActiveAnnotation(db, 'bug', [...FILTER_ANNOTATIONS.bug, 'stale_path']) || hasActiveAnnotation(db, 'change', FILTER_ANNOTATIONS.change));
-  const rawMatches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: searchAnnotated ? 6 : 2 })?.items ?? [] : [];
-  const flags = searchAnnotated ? briefSearchAnnotations(reader, rawMatches) : null;
-  const filtered = rawMatches.filter(item => {
-    if (item.task_id === taskId) return false;
-    const set = flags?.get(item.entity_type + ':' + item.entity_id);
-    return !set || !FILTER_ANNOTATIONS[item.entity_type]?.some(kind => set.has(kind));
-  }).slice(0, 2);
-  return filtered.map(item => {
-    const stalePath = flags?.get(item.entity_type + ':' + item.entity_id)?.has('stale_path');
-    return {
-      line: '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, stalePath ? 100 : 120) + (stalePath ? STALE_PATH_HINT : ''),
-      id: item.entity_type === 'timeline' ? item.entity_id : null,
-    };
-  });
-}
-
-function briefRecentRoleFindings(db, reader, { exclude = [], maxBytes = 800 } = {}) {
-  if (!hasActiveAnnotation(db, 'timeline', ['duplicate_of', 'superseded', 'stale_path'])) {
-    return reader.formatRecentRoleFindings({ exclude, maxBytes });
-  }
-  const heading = '## Recent role findings\n';
-  const rows = db.prepare(`SELECT t.id,t.body,EXISTS(SELECT 1 FROM memory_annotations a WHERE a.entity_type='timeline' AND a.entity_id=t.id
-      AND a.annotation_kind='stale_path' AND a.status='active') AS stale_path
-    FROM timeline t WHERE t.kind='role_finding' AND length(trim(t.body))>0
-      AND NOT EXISTS(SELECT 1 FROM memory_annotations a WHERE a.entity_type='timeline' AND a.entity_id=t.id
-        AND a.annotation_kind IN ('duplicate_of','superseded') AND a.status='active')
-    ORDER BY t.occurred_at DESC,t.seq DESC LIMIT 6`).all().filter(row => !exclude.includes(row.id)).slice(0, 2);
-  if (!rows.length) return '';
-  const perLine = Math.min(360, Math.floor((maxBytes - Buffer.byteLength(heading)) / rows.length) - 3);
-  if (perLine < 8) return '';
-  const hintBytes = Buffer.byteLength(STALE_PATH_HINT);
-  return heading + rows.map(row => {
-    const flat = row.body.replace(/\s+/g, ' ').trim();
-    const withHint = row.stale_path && perLine > hintBytes + 8;
-    return '- ' + clipText(flat, withHint ? perLine - hintBytes : perLine) + (withHint ? STALE_PATH_HINT : '');
-  }).join('\n') + '\n';
+  const matches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: 2 })?.items ?? [] : [];
+  return matches.filter(item => item.task_id !== taskId).map(item => ({
+    line: '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, 120),
+    id: item.entity_type === 'timeline' ? item.entity_id : null,
+  }));
 }
 
 function memoryRunInput(id, options, brief, head, startedAt) {

@@ -73,40 +73,6 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
-// Found on a real CentOS host: the host's Node planner saw a bootstrap without a format and answered the old bare word,
-// which the versioned wrapper rejected, so `claude` returned silently.
-test('the SSH Bash wrapper asks the host Node planner for versioned fields even with an unversioned bootstrap', {
-  skip: process.platform === 'win32' && 'the remote worker runs only on POSIX hosts',
-}, t => {
-  const script = String.raw`
-import ast, os, pathlib, shutil, subprocess, sys, tempfile, json
-bash = shutil.which('bash')
-if not bash:
-    print('SKIP Bash missing'); sys.exit(0)
-tree = ast.parse(pathlib.Path(sys.argv[1]).read_text(encoding='utf-8'))
-source = next(ast.literal_eval(node.value) for node in tree.body if isinstance(node, ast.Assign) and any(isinstance(target, ast.Name) and target.id == 'BASH_SOURCE' for target in node.targets))
-source = source[source.index('__pg_read_wire()'):source.index('\n__pg_prompt()')]
-with tempfile.TemporaryDirectory(prefix='remote-planner-') as directory:
-    root = pathlib.Path(directory)
-    (root / 'bootstrap.json').write_text(json.dumps({'shims': ''}), encoding='utf-8')
-    rc = root / 'test.bash'
-    rc.write_text('__pg_role_node=$AGENTRIX_TEST_NODE\n__pg_role_intercept=$AGENTRIX_TEST_INTERCEPT\n' + source
-      + '\nreply=$(__pg_launch_plan claude classify --version) || exit 9\nroute=\n__pg_read_wire agentrix.launch-route <<< "$reply" || exit 8\nprintf "%s\\n" "$route"\n')
-    environment = {key:value for key,value in os.environ.items() if key not in ('BASH_ENV', 'ENV', 'SHELLOPTS', 'BASHOPTS', 'AGENTRIX_LAUNCH_WIRE')}
-    environment.update(HOME=str(root), AGENTRIX_BOOTSTRAP=str(root / 'bootstrap.json'), AGENTRIX_TEST_NODE=os.environ['AGENTRIX_TEST_NODE'], AGENTRIX_TEST_INTERCEPT=os.environ['AGENTRIX_TEST_INTERCEPT'], ELECTRON_RUN_AS_NODE='1')
-    result = subprocess.run([bash, '--noprofile', '--norc', str(rc)], env=environment, text=True, capture_output=True, timeout=15)
-    assert result.returncode == 0, (result.returncode, result.stdout, result.stderr)
-    assert result.stdout.splitlines() == ['utility'], (result.stdout, result.stderr)
-print('remote planner fields OK')
-`;
-  process.env.AGENTRIX_TEST_NODE = process.execPath;
-  process.env.AGENTRIX_TEST_INTERCEPT = path.join(__dirname, '../integration/shims/intercept.cjs');
-  t.after(() => { delete process.env.AGENTRIX_TEST_NODE; delete process.env.AGENTRIX_TEST_INTERCEPT; });
-  const output = pythonProbe(t, script);
-  if (output?.includes('SKIP Bash missing')) t.skip('Bash missing');
-  else if (output !== null) assert.match(output, /remote planner fields OK/);
-});
-
 test('the SSH worker replaces a complete Claude lead seat and retains it after invalid updates', t => {
   pythonProbe(t, String.raw`
 import pathlib, runpy, sys, tempfile
@@ -175,25 +141,27 @@ with patch.object(worker['subprocess'], 'run') as run:
 `);
 });
 
-test('the SSH notifier versions shell and hook events and keeps the legacy start name on the wire', t => {
-  pythonProbe(t, String.raw`
-import io, json, os, runpy, socket, sys
+test('the SSH notifier sends the versioned prompt and the typed agentrix with the session token, and no other word', t => {
+  const output = pythonProbe(t, String.raw`
+import json, os, runpy, socket, sys
 from unittest.mock import patch
 worker = runpy.run_path(sys.argv[1])
-for argv, payload, kind in [
-        (['shell-prompt', '1', '0'], {}, 'shell-prompt'),
-        (['codex-started', '', 'codex', '["resume","--last"]'], {}, 'codex-started'),
-        (['claude-hook', 'stop'], {'session_id':'fixture'}, 'agent-activity'),
-        (['notify', '{"type":"agent-turn-complete","thread-id":"t","turn-id":"r"}'], {}, 'turn-complete')]:
+def notify(argv):
     with patch.object(socket, 'socket') as connect, patch.object(socket, 'AF_UNIX', 1, create=True), \
-         patch.object(sys, 'argv', ['notify.py'] + argv), patch.object(sys, 'stdin', io.StringIO(json.dumps(payload))), \
-         patch.dict(os.environ, AGENTRIX_TOKEN='fixture', AGENTRIX_SOCKET='fixture'):
-        exec(worker['NOTIFY_SOURCE'], {})
-    sent = connect.return_value.__enter__.return_value.sendall.call_args[0][0]
-    assert sent.endswith(b'\n')
-    event = json.loads(sent)
-    assert (event['v'], event['type'], event['token']) == (1, kind, 'fixture')
+         patch.object(sys, 'argv', ['notify.py'] + argv), patch.dict(os.environ, AGENTRIX_TOKEN='fixture', AGENTRIX_SOCKET='fixture'):
+        try: exec(worker['NOTIFY_SOURCE'], {})
+        except SystemExit: pass
+    sent = connect.return_value.__enter__.return_value.sendall
+    return json.loads(sent.call_args[0][0]) if sent.called else None
+prompt = notify(['shell-prompt', '1'])
+assert (prompt['v'], prompt['type'], prompt['token'], prompt['codexAvailable'], prompt['cwd']) == (1, 'shell-prompt', 'fixture', True, os.getcwd()), prompt
+view = notify(['open-view'])
+assert sorted(view) == ['sentAt', 'token', 'type', 'v'] and (view['v'], view['type'], view['token']) == (1, 'open-view', 'fixture'), view
+for argv in (['agent-started', '', 'claude'], ['codex-started', '', 'codex', '[]'], ['claude-hook', 'stop'], ['notify', '{}'], []):
+    assert notify(argv) is None, argv
+print('notifier OK')
 `);
+  if (output !== null) assert.match(output, /notifier OK/);
 });
 
 test('SSH keeps the versioned launch snapshot fixed while the live seat map changes', t => {
@@ -230,169 +198,6 @@ with tempfile.TemporaryDirectory(prefix='ssh-launch-seats-') as directory:
     worker.write_claude_lead({'seatsMap': {}})
     assert json.loads(launch.read_bytes()) == encoded
 `);
-});
-
-const bashSeatProbe = String.raw`
-import json, os, pathlib, runpy, shutil, subprocess, sys, tempfile
-module = runpy.run_path(sys.argv[1])
-bash = os.environ.get('AGENTRIX_TEST_BASH') or shutil.which('bash', path='/usr/bin:/bin')
-if not bash:
-    print('SKIP Bash missing')
-    sys.exit(0)
-with tempfile.TemporaryDirectory(prefix='remote-lead-shell-') as directory:
-    root = pathlib.Path(directory)
-    notify = root / 'notify'
-    notify.write_bytes(module['NOTIFY_SOURCE'].encode('utf-8'))
-    (root / 'terminal-wire.json').write_text(sys.argv[2], encoding='utf-8')
-    stub = root / 'claude'
-    stub.write_bytes('''#!/bin/sh
-IFS= read -r settings < "$2" || :
-fast=0
-ultra=0
-case $settings in *'"fastMode": true'*) fast=1;; esac
-case $settings in *'"ultracode": true'*) ultra=1;; esac
-printf 'settings=%s|%s\\n' "$fast" "$ultra"
-printf "values=%s|%s|%s" "$ANTHROPIC_DEFAULT_HAIKU_MODEL" "$CLAUDE_CODE_SUBAGENT_MODEL" "$AGENTRIX_SEATS"
-shift 2
-printf "|%s" "$@"
-printf "\\n"
-'''.encode('utf-8'))
-    stub.chmod(0o700)
-    worker = module['Worker'](lambda _event: None)
-    worker.temp = directory
-    worker.write_claude_lead({'model':'sonnet', 'effort':'high', 'fast':True, 'ultracode':True, 'seatsMap':{}})
-    rc = root / 'agentrix.bash'
-    rc.write_bytes(module['BASH_SOURCE'].encode('utf-8'))
-    probe = '''
-source "$1"
-__pg_emit() { :; }
-PATH="$PWD:$PATH"
-[[ $(type -P claude) -ef ./claude ]] || exit 87
-claude --resume fixture
-claude
-claude --version
-__pg_role_tools='--mcp-config=fixture'
-printf '\\357\\273\\277' > "$AGENTRIX_CLAUDE_LEAD_FILE.env"
-printf '%s\\n' 'seats={}' 'ultracode=0' 'effort=medium' 'format=agentrix.lead-seat' 'model=opus' 'version=1' >> "$AGENTRIX_CLAUDE_LEAD_FILE.env"
-printf %s 'fast=1' >> "$AGENTRIX_CLAUDE_LEAD_FILE.env"
-printf '%s\\n' 'mode=conductor' 'format=agentrix.session-mode' 'version=1' > dispatch.json.mode.env
-claude
-printf '%s\\n' sonnet high 0 opus haiku '{}' > "$AGENTRIX_CLAUDE_LEAD_FILE"
-printf '%s\\n' 'seats={}' 'ultracode=1' 'effort=high' 'format=agentrix.lead-seat' 'model=opus' 'version=71' 'fast=1' > "$AGENTRIX_CLAUDE_LEAD_FILE.env"
-printf '%s\\n' 'version=71' 'mode=conductor' 'format=agentrix.session-mode' > dispatch.json.mode.env
-claude
-rm -- "$AGENTRIX_CLAUDE_LEAD_FILE.env" dispatch.json.mode.env
-claude
-printf '%s\\n' sonnet high 0 > "$AGENTRIX_CLAUDE_LEAD_FILE"
-claude
-: > "$AGENTRIX_CLAUDE_LEAD_FILE"
-claude
-'''
-    env = {key: value for key, value in os.environ.items() if not key.startswith(('AGENTRIX_', 'CLAUDE_', 'ANTHROPIC_')) and key != 'BASH_ENV'}
-    env.update(HOME=root.as_posix(), AGENTRIX_ROOT=root.as_posix(), AGENTRIX_PYTHON=pathlib.Path(sys.executable).as_posix(),
-               AGENTRIX_NOTIFY_FILE=(root/'notify').as_posix(), AGENTRIX_READING_NOTE_FILE=(root/'note').as_posix(),
-               AGENTRIX_CLAUDE_LEAD_FILE=(root/'dispatch.json.lead').as_posix(), AGENTRIX_CLAUDE_BACKGROUND_FILE=(root/'policy').as_posix())
-    result = subprocess.run([bash, '--noprofile', '--norc', '-c', probe, 'probe', rc.as_posix()], cwd=directory,
-                            env=env, encoding='utf-8', stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=90 if sys.platform == 'win32' else 40)
-    assert result.returncode == 0, result.stderr
-    conversation = ['--model', 'sonnet', '--effort', 'high']
-    def seat_map(seats):
-        return json.dumps({'format':'agentrix.seat-map', 'version':1, 'seats':seats}, separators=(',', ':'))
-    assert [line.split('|') for line in result.stdout.splitlines() if line.startswith('values=')] == [
-        ['values=', '', seat_map({}), *conversation, '--resume', 'fixture'],
-        ['values=', '', seat_map({}), *conversation],
-        ['values=', '', seat_map(None), '--version'],
-        ['values=', '', seat_map({}), '--model', 'opus', '--effort', 'medium', '--mcp-config=fixture'],
-        ['values=', '', seat_map(None), ''],
-        ['values=', '', seat_map({}), *conversation],
-        ['values=', '', seat_map(None), *conversation],
-        ['values=', '', seat_map(None), ''],
-    ], result.stdout
-    assert [line for line in result.stdout.splitlines() if line.startswith('settings=')] == [
-        'settings=1|1', 'settings=1|1', 'settings=0|0', 'settings=1|0', 'settings=0|0', 'settings=0|0', 'settings=0|0', 'settings=0|0',
-    ], result.stdout + result.stderr
-    assert result.stderr.splitlines().count('座位文件版本不受支持') == 1, result.stderr
-`;
-
-test('the remote Bash wrapper reports launch failures, uses a login PATH when needed, and tolerates empty launch arrays under nounset', { timeout: 90000 }, t => {
-  const output = pythonProbe(t, String.raw`
-import os, pathlib, runpy, shutil, subprocess, sys, tempfile
-module = runpy.run_path(sys.argv[1])
-bash = os.environ.get('AGENTRIX_TEST_BASH') or shutil.which('bash', path='/usr/bin:/bin')
-if not bash:
-    print('SKIP Bash missing')
-    sys.exit(0)
-with tempfile.TemporaryDirectory(prefix='remote-launch-') as directory:
-    root = pathlib.Path(directory)
-    rc = root / 'agentrix.bash'
-    rc.write_bytes(module['BASH_SOURCE'].encode())
-    tools = root / 'login-tools'
-    tools.mkdir()
-    cli = tools / 'claude'
-    cli.write_bytes(b'#!/bin/sh\ncommand -v launch-marker >/dev/null || exit 89\nprintf "CLI=%s\\n" "$*"\n')
-    cli.chmod(0o700)
-    marker = tools / 'launch-marker'
-    marker.write_bytes(b'#!/bin/sh\nexit 0\n')
-    marker.chmod(0o700)
-    worker = module['Worker'](lambda _: None)
-    worker.temp = directory
-    worker.write_claude_lead({'model':'sonnet','effort':'high','conductor':True})
-    env = {key: value for key, value in os.environ.items() if not key.startswith('AGENTRIX_') and key != 'BASH_ENV'}
-    env.update(HOME=root.as_posix(), AGENTRIX_ROOT=root.as_posix(), AGENTRIX_PYTHON=pathlib.Path(sys.executable).as_posix(),
-               AGENTRIX_NOTIFY_FILE=(root/'notify.py').as_posix(), AGENTRIX_READING_NOTE_FILE=(root/'note').as_posix(),
-               AGENTRIX_CLAUDE_LEAD_FILE=(root/'dispatch.json.lead').as_posix(), AGENTRIX_CLAUDE_BACKGROUND_FILE=(root/'policy').as_posix())
-    probe = r"""
-source "$1"
-set -u
-PATH=/usr/bin:/bin
-__pg_login_path="$PWD/login-tools:$PATH"
-__pg_emit() {
-  if [[ $1 == agent-started || $1 == agent-exited ]]; then printf 'EVENT=%s:%s\n' "$1" "$2"; fi
-}
-fixture_plan() {
-  if [[ $4 == classify ]]; then
-    if [[ $failure == classify ]]; then return 5; fi
-    local version=1 route=print
-    if [[ $failure == route ]]; then version=2; fi
-    if [[ $failure == shims ]]; then route=conversation; fi
-    printf 'format=agentrix.launch-route\nversion=%s\nroute=%s\n' "$version" "$route"
-  else
-    local version=1
-    if [[ $failure == words ]]; then version=2; fi
-    printf 'format=agentrix.launch-words\0version=%s\0' "$version"
-    if [[ $failure == wordsExit ]]; then return 9; fi
-  fi
-}
-__pg_role_node=fixture_plan __pg_role_intercept=fixture
-for failure in classify route words wordsExit inputs settings shims; do
-  if [[ $failure == settings ]]; then mktemp() { return 1; }; fi
-  if [[ $failure == shims ]]; then __pg_role_error=unavailable; fi
-  claude test
-  printf 'STATUS=%s:%s\n' "$failure" "$?"
-done
-rm -f -- dispatch.json.mode.env
-printf 'native\r\n' > dispatch.json.mode
-session_mode=
-__pg_load_mode dispatch.json.mode && printf 'MODE=%s\n' "$session_mode"
-"""
-    result = subprocess.run([bash, '--noprofile', '--norc', '-c', probe, 'probe', rc.as_posix()], cwd=directory,
-                            env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=65)
-    rows = [line for line in result.stdout.decode('utf-8').splitlines() if line.startswith(('STATUS=', 'EVENT=', 'CLI=', 'MODE='))]
-    assert rows == ['STATUS=classify:5','STATUS=route:3','EVENT=agent-started:test','EVENT=agent-exited:1','STATUS=words:1',
-                    'EVENT=agent-started:test','EVENT=agent-exited:1','STATUS=wordsExit:1',
-                    'EVENT=agent-started:test','CLI=test','EVENT=agent-exited:0','STATUS=inputs:0','EVENT=agent-started:test',
-                    'EVENT=agent-exited:1','STATUS=settings:1','STATUS=shims:1','MODE=native'], (rows, result.stderr.decode('utf-8'))
-    messages = result.stderr.decode('utf-8').splitlines()
-    assert len(messages) == 6 and all('退出码' in message for message in messages), messages
-`, 80000);
-  if (output?.includes('SKIP Bash missing')) t.skip('Bash is unavailable');
-});
-
-test('SSH Bash applies Fast and Ultracode on conversation launches and reads legacy lead files', {
-  skip: process.platform === 'win32' && !process.env.AGENTRIX_TEST_BASH,
-}, t => {
-  const output = pythonProbe(t, bashSeatProbe, process.platform === 'win32' ? 110_000 : 50_000);
-  if (output?.includes('SKIP Bash missing')) t.skip('Bash missing');
 });
 
 test('routing saves queue only the latest connecting-host update and bound ready-host requests', async () => {

@@ -5,7 +5,6 @@ const {
 } = require('./role-definition.mjs');
 const { factoryDefinition, isLegacyDefaultDefinition, retiredRole, roleIds } = require('./role-defaults.cjs');
 const { adapterOfModel, agentOfModel } = require('./seat-rules.mjs');
-const { cleanServices, compactServices } = require('./service-seats.cjs');
 const { agentIds, canonicalModelId } = require('../cli-adapters/registry.mjs');
 const { outsideFences, region } = require('./guide-format.cjs');
 
@@ -111,9 +110,10 @@ function roleConfig(id, raw, entry, catalog, stored, ignored, file, names, remot
   return fields;
 }
 
-function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [], remote = false, serviceCatalog = catalog } = {}) {
+function cleanConfig(raw, entry, catalog, { stored = false, file = false, rejectIgnored = false, legacyCopies = [], remote = false } = {}) {
   if (!object(raw) || !object(raw.roles)) fail('bad-format');
-  // Tolerate legacy preset fields on read and strip them from the normalized config.
+  // Tolerate the legacy preset field and the retired services block (the memory model seat) on read: neither is checked,
+  // reported or kept in the normalized config.
   if (unknownKey(raw, ['roles', 'conductor', 'order', 'services', 'preset'])) fail('unknown-key');
   if (raw.conductor !== undefined && typeof raw.conductor !== 'boolean' || badOrder(raw.order)) fail('bad-format');
   const ignored = stored && !rejectIgnored ? [] : null;
@@ -134,11 +134,7 @@ function cleanConfig(raw, entry, catalog, { stored = false, file = false, reject
     }
     return [[id, fields]];
   }));
-  const services = cleanServices(raw.services, serviceCatalog, { stored, file, ignored });
-  const config = {
-    roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }),
-    ...(services && { services }),
-  };
+  const config = { roles, ...(raw.order?.length && { order: [...raw.order] }), ...(raw.conductor && { conductor: true }) };
   return { config, ignored: ignored?.slice(0, 16) ?? [] };
 }
 
@@ -297,8 +293,7 @@ function compactConfig(entry, config, activeDefaults) {
   const order = Object.values(config.roles).some(value => retiredRole(value.from))
     ? compactOrder(resolveTeam(entry, { roles }, defaults).team.map(item => item.row), team.seats)
     : team.order;
-  const services = compactServices(config.services);
-  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }), ...(services && { services }) };
+  return { roles, ...(order && { order }), ...(config.conductor && { conductor: true }) };
 }
 
 module.exports = { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles };

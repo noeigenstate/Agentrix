@@ -13,7 +13,6 @@ const { repositoryState } = require('./lead-switch-handoff.cjs');
 
 const HANDOFF_READ_MS = 1000;
 const LEAD_READ_MS = 200;
-const CATCH_UP_TIMEOUT_MS = 8000;
 const RECENT_TURN_LIMIT = 8;
 const UUID = '[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}';
 const leadFileName = new RegExp(`^([a-z0-9_-]{1,100})-${UUID}\\.md(?:\\.${UUID}\\.tmp)?$`, 'i');
@@ -33,32 +32,7 @@ function leadContext(context, stored) {
   const sections = context?.available ? [...context.sections] :
     ['Owner rules', 'Tasks', 'Open issues', 'Failed checks'].map(title => ({ title, unavailable: readIssue(context) }));
   if (stored?.recoveryIssue) sections.push({ title: 'Pending owner submissions', unavailable: stored.recoveryIssue, where: 'with memory_search' });
-  return {
-    sections,
-    ...(context?.available && Array.isArray(context.periodSummaries) && { periodSummaries: context.periodSummaries }),
-  };
-}
-
-async function runExtractCatchUp(memory, projectId, { timeoutMs = CATCH_UP_TIMEOUT_MS, project, cwd } = {}) {
-  if (!projectId || typeof memory?.extractCatchUp !== 'function') {
-    return { ran: false, skipped: true, reason: 'unavailable' };
-  }
-  let timer;
-  try {
-    const options = { timeoutMs, ...(project && { project }), ...(cwd && { cwd }) };
-    const task = Promise.resolve().then(() => memory.extractCatchUp(projectId, options));
-    task.catch(() => {});
-    const timeout = new Promise(resolve => {
-      timer = setTimeout(() => resolve({ ran: false, skipped: true, reason: 'timeout' }), timeoutMs);
-      timer?.unref?.();
-    });
-    const result = await Promise.race([task, timeout]);
-    return result && typeof result === 'object' ? result : { ran: false, skipped: true, reason: 'unknown' };
-  } catch {
-    return { ran: false, skipped: true, reason: 'error' };
-  } finally {
-    clearTimeout(timer);
-  }
+  return { sections };
 }
 
 function leadRunsAtCommit(rows, calls, roleEnds) {
@@ -114,27 +88,14 @@ function leadRounds(stored, observed) {
 }
 
 function createProjectHandoff({ app, getStore, sessions, memory, report, readRoleReceipt, execGit, getRoleNoticeSender = () => undefined,
-  leadReadMs = LEAD_READ_MS, catchUpTimeoutMs = CATCH_UP_TIMEOUT_MS, onCatchUpRefreshed }) {
+  leadReadMs = LEAD_READ_MS }) {
   const handoffFile = terminalId => path.join(app.getPath('userData'), 'handoff', `${terminalId}.md`);
   const leadFolder = () => path.join(app.getPath('userData'), 'handoff', 'lead-switch');
   const memoryDir = () => path.join(app.getPath('userData'), 'memory');
   const folderName = (project, cwd) => project.kind === 'ssh' ? `ssh://${project.ssh?.host}${cwd}` : cwd;
-  const pending = new Map(), catchUpPending = new Map();
+  const pending = new Map();
   const lastReply = new WeakMap(), inputWrites = new WeakMap(), recentTurns = new WeakMap();
   let recoverInput;
-
-  function startCatchUp(project, cwd) {
-    const projectId = project?.id;
-    if (!projectId || typeof memory?.extractCatchUp !== 'function') {
-      return Promise.resolve({ ran: false, skipped: true, reason: 'unavailable' });
-    }
-    if (catchUpPending.has(projectId)) return catchUpPending.get(projectId);
-    const task = runExtractCatchUp(memory, projectId, { timeoutMs: catchUpTimeoutMs, project, cwd }).finally(() => {
-      if (catchUpPending.get(projectId) === task) catchUpPending.delete(projectId);
-    });
-    catchUpPending.set(projectId, task);
-    return task;
-  }
 
   function cleanLeadFiles(remove) {
     const folder = leadFolder();
@@ -239,7 +200,6 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
     if (!source || !current()) return null;
     const { terminalId, cwd, agent: fromAgent } = session.spec;
     const { project, host } = source;
-    const catchUp = startCatchUp(project, cwd);
     const deadline = performance.now() + leadReadMs;
     const read = fn => performance.now() >= deadline ? { timedOut: true } : boundedRead(fn, Math.ceil(deadline - performance.now()));
     const binding = { terminalId, sessionKey: host.sessionKey };
@@ -255,17 +215,9 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
     if (!current()) return null;
     const isCurrent = () => current() && ownerActivityRevision(session, host) === stored?.revision;
     const calls = () => host.calls?.calls;
-    let latestContext = context, written;
-    void catchUp.then(async res => {
-      if (!res?.ran || written || !isCurrent()) return;
-      const refreshed = await boundedRead(readLeadContext, leadReadMs);
-      if (!written && isCurrent() && refreshed?.available) {
-        latestContext = refreshed;
-        onCatchUpRefreshed?.(refreshed);
-      }
-    }).catch(() => {});
+    let written;
     const save = (details, beforeReplace) => {
-      const text = buildHandoffText(leadContext(latestContext, stored), details, { limit: SWITCH_LIMIT - Buffer.byteLength(forAgents('')) });
+      const text = buildHandoffText(leadContext(context, stored), details, { limit: SWITCH_LIMIT - Buffer.byteLength(forAgents('')) });
       return writeFileAtomic(handoffFile, forAgents(text), beforeReplace);
     };
     const write = () => {
@@ -301,4 +253,4 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
     prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs };
 }
 
-module.exports = { createProjectHandoff, leadContext, runExtractCatchUp, CATCH_UP_TIMEOUT_MS };
+module.exports = { createProjectHandoff, leadContext };

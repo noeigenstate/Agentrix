@@ -62,16 +62,6 @@ function leadRunSession(bootstrap) {
   } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
 }
 
-function leadMemorySession(bootstrap, cwd) {
-  const session = leadRunSession(bootstrap);
-  if (!session) return null;
-  try {
-    const fromProject = path.relative(session.projectDirectory, physicalDirectory(cwd));
-    if (fromProject === '..' || fromProject.startsWith('..' + path.sep) || path.isAbsolute(fromProject)) return null;
-    return session.leadScope ?? session.sign('memory-conversation').toString('hex');
-  } catch { return null; }
-}
-
 // Only the desktop binds a provider's observed conversation to its private delivery directory.
 // The pipe credential rotates on restart. The outbox and its signing key belong to the conversation.
 function bindRoleConversation(file, agent, thread, inheritedId) {
@@ -405,7 +395,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
   return head + (detail.length > room ? detail.slice(0, room - 1) + '…' : detail) + tail;
 }
 
-module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadMemorySession, leadRunFile, leadRunRegistry, leadRunSnapshot,
+module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
   isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
 

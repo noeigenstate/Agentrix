@@ -1,6 +1,7 @@
 # Boundary: Terminal events
 
-How a pane reports to main: the owner shell's prompt reports (shell-ready, shell-prompt) and a native session's
+How a pane reports to main: the owner shell's prompt reports (shell-ready, shell-prompt), an SSH terminal's request for the
+Agentrix view (open-view, the typed `agentrix`, handed to the host's `openSshView`) and a native session's
 structured events, turned into the pane's lights, the round memory and the completion alert; the durable journal of role
 and system notices a pane's lead was told; and the bootstrap file the dispatch helper reads to reach main. A terminal is
 the owner's own shell: every CLI typed there (claude, codex, agy) runs as in any other terminal, untracked.
@@ -29,8 +30,10 @@ the owner's own shell: every CLI typed there (claude, codex, agy) runs as in any
 - A round completes only on a native turn's completion with nothing queued and no unexpired dispatch run, at most once per round; idle and background callbacks never arm or rearm the alert — AGENTS.md: completion notifications are never rearmed by idle or background callbacks — test: `tests/completion-dispatch-hold.test.cjs` › "without dispatch runs completion is unchanged, and acknowledged holds never rearm"
 - A failed optional seat write keeps the bootstrap usable — test: `tests/seat-auto.test.cjs` › "a failed dispatch seat snapshot write leaves the required bootstrap usable"
 - main.cjs defines none of this module's functions and writes no bootstrap file itself; it only wires the module — test: `tests/main-carve-out.test.cjs` › "main.cjs only wires the terminal activity, bootstrap, switch host, host inputs and dispatch intake modules"
+- An SSH terminal's open-view is handed on as the request for the Agentrix view and changes no shell state, and a prompt of an SSH pane that holds a conversation leaves the conversation's folder in the restore record — the terminal moves about while the conversation waits — test: `tests/ssh-view.test.cjs` › "agentrix typed in an SSH terminal opens the Agentrix view in the same pane without asking the network again"; test: `tests/ssh-view.test.cjs` › "a pane restored with a saved conversation asks the network first: a failed look leaves a terminal, and agentrix resumes the conversation in its folder"
 
 ## Not ours
 - Spawning the PTY, the session records and restore plans — electron/app/terminal-lifecycle.cjs
+- Opening the Agentrix view an SSH terminal asks for — SSH runtime (electron/features/ssh/view.cjs)
 - Round completion bookkeeping and the completion notification — Completion
 - The event pipe server and the shell integration scripts — electron/events.cjs and integration/

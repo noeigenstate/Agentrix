@@ -34,6 +34,7 @@ const rank = status => FINAL.has(status) ? 2 : RUNNING.has(status) ? 0 : 1;
 // at is when the item happened (a translator may repeat its first time on every update); received orders the updates.
 const versionOf = event => Number.isFinite(event.received) ? Math.max(event.received, event.at) : event.at;
 
+// memory_remember and memory_recall are retired; they stay so older conversations and stored steps still read as memory lines.
 const MEMORY_TOOLS = new Map([['memory_remember', 'remember'], ['memory_recall', 'recall']]);
 const MEMORY_SERVERS = ['agentrix', 'agentrix_role'];
 const MEMORY_NAMES = new Map(MEMORY_SERVERS.flatMap(server => [...MEMORY_TOOLS].flatMap(([tool, call]) =>

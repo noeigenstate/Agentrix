@@ -60,9 +60,7 @@ const DISPATCH_MEMORY_FILE = 'features/agents/dispatch-memory.cjs';
 const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
-  'features/memory/keyed.cjs', 'features/memory/keyed-schema.cjs',
-  'features/memory/consolidate.cjs', 'features/memory/dream.cjs', 'features/memory/dream-ops.cjs', 'features/memory/extract.cjs',
-  'features/memory/extract-filter.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+  'features/memory/predicates.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
 function carriedEsm(cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);
@@ -470,12 +468,8 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
-function briefOf(options, brief, team, { id, repo, before, memoryContext, memoryCatalog, env = process.env } = {}) {
+function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
   const parts = options.roleCard ? [options.roleCard] : [];
-  if (memoryCatalog != null) {
-    const help = 'Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.';
-    parts.push(memoryCatalog ? memoryCatalog.trimEnd() + '\n' + help : help);
-  }
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
   if (options.ledger) {
@@ -2095,8 +2089,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    const memoryCatalog = () => memory?.reader?.catalog?.()?.markdown;
-    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, memoryCatalog: memoryCatalog(), env });
+    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env });
     log = fs.createWriteStream(options.out + '.log');
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
     detached?.admitted(Boolean(taskId));
@@ -2389,7 +2382,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
         brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
-          { id, repo, before: checking ? before : undefined, memoryContext, memoryCatalog: memoryCatalog(), env });
+          { id, repo, before: checking ? before : undefined, memoryContext, env });
       }
       if (controlClient || usesAppServer || sshRuntime) {
         if (killed) throw new Error('Dispatch interrupted before launch');

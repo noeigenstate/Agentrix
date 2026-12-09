@@ -15,7 +15,7 @@ const links = new Map();
 
 class RemoteLink {
   constructor(key, ssh, { integrationDir, auth, sshPath, askpassPath }) {
-    this.key = key; this.auth = auth; this.channels = new Map(); this.nextChannel = 0; this.buffer = ''; this.closed = false;
+    this.key = key; this.auth = auth; this.channels = new Map(); this.nextChannel = 0; this.buffer = ''; this.closed = false; this.holds = 0;
     this.decoder = new StringDecoder('utf8'); this.errorDecoder = new StringDecoder('utf8');
     this.authId = randomUUID();
     const authEnv = auth.register(this.authId, ssh.host, () => this.fail(new Error('已取消 SSH 连接。')));
@@ -44,8 +44,14 @@ class RemoteLink {
   detach(name) {
     if (!this.channels.delete(name)) return;
     this.send({ op: 'shutdown', channel: name });
-    if (!this.channels.size) this.close();
+    this.closeIdle();
   }
+  // A pane that gives its terminal up for another channel keeps the login up across the change: no second login or password.
+  hold() {
+    let held = true; this.holds++;
+    return () => { if (held) { held = false; this.holds--; this.closeIdle(); } };
+  }
+  closeIdle() { if (!this.channels.size && !this.holds) this.close(); }
   // What SSH itself says (a banner, a warning, why it failed) is shown in every terminal it carries.
   output(text) { for (const channel of this.channels.values()) channel.events.emit('data', text); }
   send(message) {
@@ -157,6 +163,9 @@ class RemoteConnection {
     if (!this.closed) this.link.send({ ...message, channel: this.channel });
   }
   ackDispatch(ack) { this.send({ op: 'dispatch-ack', ack }); }
+  // Agentrix's own line in the terminal view: shown to the owner, never sent to the server.
+  notice(text) { if (!this.closed) this.events.emit('data', `\r\n[Agentrix] ${text}\r\n`); }
+  holdLink() { return this.link.hold(); }
   async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。' } = {}) {
     await this.ready;
     if (signal?.aborted) throw new Error('Remote request cancelled');

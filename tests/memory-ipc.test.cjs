@@ -778,21 +778,9 @@ test('a damaged database gives localized detection and recovery notices and pres
   });
 });
 
-test('idle consolidation triggers on memory worker when idle, skips active runs, uses skipGit for SSH, and isolates errors', async () => {
+test('the idle check on the memory worker asks again while a run is open, stops once it ended, stores nothing derived and never delays a flush', async () => {
   const idleTicks = [];
   const flushTimers = [];
-  const idleFixture = {
-    start(userData, requestSignal) {
-      const thread = new Worker(memoryModule, {
-        workerData: {
-          memoryHost: true, userData, requestSignal,
-          consolidateIdleMs: 40, consolidateSliceGapMs: 10, notifyIdleTick: true,
-        },
-      });
-      thread.on('message', msg => { if (msg?.type === 'memory_idle_tick') idleTicks.push(msg); });
-      return thread;
-    },
-  };
   const timers = {
     setTimeout(fn, delay) {
       const entry = { fn, delay, fired: false, cleared: false };
@@ -805,56 +793,47 @@ test('idle consolidation triggers on memory worker when idle, skips active runs,
   const warnings = [], userData = path.join(dir, 'app');
   const memory = createMainMemory({
     userData, report: warning => warnings.push(warning), timers,
-    startWorker: signal => idleFixture.start(userData, signal),
+    startWorker: requestSignal => {
+      const thread = new Worker(memoryModule, { workerData: { memoryHost: true, userData, requestSignal, idleCheckMs: 40, notifyIdleTick: true } });
+      thread.on('message', msg => { if (msg?.type === 'memory_idle_tick') idleTicks.push(msg); });
+      return thread;
+    },
   });
   try {
     initMemoryTestGit(dir);
     const project = { kind: 'local', path: dir };
     const { dbPath } = resolveDbPath(dir, { create: true });
-    // Seed an active unfinished run and repeated failed checks.
     using seed = openMemoryDb(dbPath);
     const writer = createMemoryWriter(seed, { spoolDir: null }), now = Date.now();
-    const { task_id, run_id } = writer.createRun({ run_id: 'active-run', title: 'Active work', description: 'In flight', started_at: now - 2000 });
+    // A run started by this process: its helper is alive, so the row stays open.
+    const { task_id, run_id } = writer.createRun({ run_id: 'active-run', title: 'Active work', description: 'In flight', helper_pid: process.pid,
+      cwd: dir, started_at: now - 2000 });
     writer.recordChecks([
       { id: 'idle-c1', task_id, command: 'npm run idle-check', status: 'fail', summary: 'err 1', recorded_at: now - 1500 },
       { id: 'idle-c2', task_id, command: 'npm run idle-check', status: 'fail', summary: 'err 2', recorded_at: now - 1000 },
     ]);
-    // Open the project on the memory thread; wait for an actual idle check and verify it skips while active-run is open.
+    const tables = () => seed.prepare("SELECT name FROM sqlite_schema WHERE type IN ('table','view') ORDER BY name").all().map(row => row.name);
+    const before = tables();
     await memory.openProjectMemory(project, 'handoff', {});
-    await waitFor(() => idleTicks.some(tick => tick.skippedActiveRun),
-      'idle consolidation checked and skipped while a run is active', 4000);
-    assert.equal(seed.prepare('SELECT count(*) AS n FROM memory_digests').get().n, 0, 'Consolidation must wait while a run is unfinished');
-    assert.equal(seed.prepare('SELECT count(*) AS n FROM consolidation_state').get().n, 0, 'Consolidation state must stay empty while a run is active');
+    await waitFor(() => idleTicks.filter(tick => tick.roleRunning).length >= 2, 'the idle check repeats while the run is open', 4000);
+    assert.equal(seed.prepare("SELECT ended_at FROM runs WHERE id='active-run'").get().ended_at, null);
 
-    // Finish the run and notify via write -> after idle window, consolidation runs automatically.
     writer.finalizeRun({ run_id, reason: 'exit', answer_text: 'Finished', ended_at: now - 500 });
     await memory.openProjectMemory(project, 'write', { entries: [reply('after-run-done')] });
-    await waitFor(() => seed.prepare("SELECT count(*) AS n FROM memory_digests WHERE kind='issue_cluster'").get().n === 1,
-      'idle consolidation creates digests automatically', 4000);
+    await waitFor(() => idleTicks.at(-1).roleRunning === false, 'the idle check sees that no role runs', 4000);
+    const settled = idleTicks.length;
+    await new Promise(resolve => setTimeout(resolve, 200));
+    assert.equal(idleTicks.length, settled, 'the project waits for its next write');
+    assert.deepEqual(tables(), before, 'the idle check creates no table');
+    assert.deepEqual(before.filter(name => /digest|annotation|extraction|consolidation|memory_key/.test(name)), []);
     assert.deepEqual(warnings, []);
-
-    // Inject a digest write error: failure is recorded in consolidation_state, no popup warning, no corruption recovery.
-    seed.exec("CREATE TRIGGER fail_idle_digest BEFORE INSERT ON memory_digests BEGIN SELECT raise(ABORT, 'idle fixture err'); END");
-    writer.recordChecks([
-      { id: 'idle-c3', task_id, command: 'npm run err-check', status: 'fail', summary: 'err a', recorded_at: now - 400 },
-      { id: 'idle-c4', task_id, command: 'npm run err-check', status: 'fail', summary: 'err b', recorded_at: now - 300 },
-    ]);
-    await memory.openProjectMemory(project, 'write', { entries: [reply('trigger-err')] });
-    await waitFor(() => {
-      const row = seed.prepare("SELECT value FROM consolidation_state WHERE key='tier1.last_error'").get();
-      return Boolean(row && row.value.includes('idle fixture err'));
-    }, 'consolidation error is isolated in consolidation_state', 4000);
-    assert.deepEqual(warnings, [], 'Consolidation errors must not warn the user');
-    assert.equal(fs.existsSync(path.join(path.dirname(dbPath), 'backups', 'corrupt-')), false);
-    seed.exec('DROP TRIGGER fail_idle_digest');
-    // Normal reads and writes keep working without issue.
     assert.equal((await memory.openProjectMemory(project, 'write', { entries: [reply('still-works')] })).available, true);
 
-    // Flush finishes on its own (cap timer cleared without ever firing) instead of stalling on pending idle timers.
+    // Flush finishes on its own (cap timer cleared without ever firing) instead of stalling on a pending idle timer.
     await memory.flush(1500);
     assert.equal(flushTimers.length, 1);
     assert.equal(flushTimers[0].delay, 1500);
-    assert.equal(flushTimers[0].fired, false, 'flush should cancel consolidation immediately without hitting its cap');
+    assert.equal(flushTimers[0].fired, false, 'flush never hits its cap');
     assert.equal(flushTimers[0].cleared, true, 'flush cleared its timeout cap after draining');
   } finally {
     await memory.flush();
@@ -863,10 +842,10 @@ test('idle consolidation triggers on memory worker when idle, skips active runs,
   }
 });
 
-test('consolidation scheduler yields immediately on incoming requests, passes skipGit for SSH, and cancels on dispose', () => {
-  const { createConsolidationScheduler } = require('../electron/features/memory/ipc.cjs');
-  const calls = [], logged = [];
-  let incoming = false, now = 1_000_000, nextId = 1;
+test('the idle scheduler asks once a project is idle, yields to requests, asks again only while a role runs and cancels on dispose', () => {
+  const { createIdleScheduler } = require('../electron/features/memory/ipc.cjs');
+  const asked = [], logged = [], ticks = [];
+  let incoming = false, now = 1_000_000, nextId = 1, running = true, broken = false;
   const timers = new Map();
   const clock = {
     now: () => now,
@@ -888,49 +867,56 @@ test('consolidation scheduler yields immediately on incoming requests, passes sk
       now = target;
     },
   };
-  const fakeDb = { available: true, readOnly: false, prepare: () => ({ get: () => undefined }) };
-  const scheduler = createConsolidationScheduler({
-    getDb: () => fakeDb,
-    idleMs: 25,
-    sliceGapMs: 15,
-    clock,
-    hasIncoming: () => incoming,
-    warn: msg => logged.push(msg),
-    consolidateStep(_db, opts) {
-      const step = calls.length + 1;
-      let yielded = false;
-      if (step === 1) {
-        // Simulate an incoming request arriving mid-slice: engine calls shouldYield() and stops early.
-        incoming = true;
-        yielded = opts.shouldYield();
-      }
-      calls.push({ step, skipGit: opts.skipGit, yielded });
-      return { ok: true, hasMore: step === 1, processed: 1 };
+  const dbs = { 'project.db': { available: true, readOnly: false }, 'readonly.db': { available: true, readOnly: true } };
+  const scheduler = createIdleScheduler({
+    getDb: dbPath => dbs[dbPath], idleMs: 25, clock, hasIncoming: () => incoming, warn: message => logged.push(message),
+    onTick: info => ticks.push(info),
+    roleRunning(dbPath, db, at) {
+      asked.push([dbPath, db === dbs[dbPath], at]);
+      if (broken) throw new Error('probe failed');
+      return running;
     },
   });
-  scheduler.track('remote.db', true, { written: true });
+  scheduler.track('project.db', { written: true });
   clock.advance(24);
-  assert.equal(calls.length, 0);
+  assert.deepEqual(asked, []);
   clock.advance(1);
-  assert.equal(calls.length, 1);
-  assert.deepEqual(calls[0], { step: 1, skipGit: true, yielded: true });
-  // While request is in flight, pending idle timer is cancelled and next slice does not fire.
+  assert.deepEqual(asked, [['project.db', true, 1_000_025]]);
+  assert.deepEqual(ticks, [{ roleRunning: true }]);
+  // A request in flight cancels the pending check; it resumes one idle window after the request ends.
   scheduler.beginRequest();
-  incoming = false;
   assert.equal(timers.size, 0);
   clock.advance(100);
-  assert.equal(calls.length, 1);
-  // Once request ends, consolidation resumes on the next idle window.
+  assert.equal(asked.length, 1);
   scheduler.endRequest();
+  clock.advance(1);
+  assert.equal(asked.length, 2);
+  // An arriving request makes the tick step aside without asking.
+  incoming = true;
   clock.advance(25);
-  assert.equal(calls.length, 2);
-  assert.equal(calls[1].skipGit, true);
-  assert.deepEqual(logged, []);
-  // Disposing cancels any newly scheduled idle work immediately.
-  scheduler.track('remote.db', true, { written: true });
-  assert.equal(timers.size, 1);
+  assert.equal(asked.length, 2);
+  incoming = false;
+  scheduler.track('project.db', { written: true });
+  // Once no role runs the project is not asked again until its next write; opening it again is not a write.
+  running = false;
+  clock.advance(25);
+  assert.equal(asked.length, 3);
+  assert.deepEqual(ticks.at(-1), { roleRunning: false });
+  scheduler.track('project.db');
+  clock.advance(500);
+  assert.equal(asked.length, 3);
+  // A database opened read-only is never asked, and a failed probe is logged and asked again.
+  scheduler.track('readonly.db', { written: true });
+  clock.advance(60);
+  assert.equal(asked.length, 3);
+  broken = true;
+  scheduler.track('project.db', { written: true });
+  clock.advance(25);
+  assert.equal(asked.length, 4);
+  assert.deepEqual(logged, ['Memory idle check skipped (project.db): probe failed']);
+  assert.ok(timers.size > 0);
   scheduler.dispose();
   assert.equal(timers.size, 0);
   clock.advance(100);
-  assert.equal(calls.length, 2);
+  assert.equal(asked.length, 4);
 });

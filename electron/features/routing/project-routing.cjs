@@ -3,7 +3,6 @@ const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
 const { isDeepStrictEqual, TextDecoder } = require('node:util');
 const { rankByName } = require('./seat-rules.mjs');
-const { resolveMemorySeat } = require('./service-seats.cjs');
 const { cleanConfig, resolveTeam, validateTeam } = require('./team-roles.cjs');
 
 const ROUTING_PATH = '.agentrix/routing.json';
@@ -145,11 +144,8 @@ function readAtRoot(root, entry, catalog, defaults) {
 }
 
 function serializeRouting(config) {
-  const { conductor, order, roles, services } = config;
-  return JSON.stringify({
-    format: FORMAT, version: 1, ...(conductor && { conductor: true }), ...(order && { order }), roles,
-    ...(services && Object.keys(services).length && { services }),
-  }, null, 2) + '\n';
+  const { conductor, order, roles } = config;
+  return JSON.stringify({ format: FORMAT, version: 1, ...(conductor && { conductor: true }), ...(order && { order }), roles }, null, 2) + '\n';
 }
 
 function removeStaleTemps(target) {
@@ -223,25 +219,7 @@ function diffRole(id, before, after, diff) {
   return { role: id, source: (after ?? before).row.source, status, before: oldState, after: newState };
 }
 
-function reviewServices(config, previousConfig, rank, listed, diff, flag) {
-  const before = resolveMemorySeat(previousConfig), after = resolveMemorySeat(config);
-  if (isDeepStrictEqual(before, after)) return [];
-  const role = 'services.memory';
-  diff(role, 'enabled', before.enabled, after.enabled);
-  if (!isDeepStrictEqual(before.chain, after.chain)) diff(role, 'chain', before.chain, after.chain);
-  if (after.enabled) {
-    for (const entry of after.chain) {
-      if (rank(entry.model) === 3) flag('expensive-model', role, entry.model);
-      if (!listed(entry.model)) flag('unlisted-model', role, entry.model);
-      if (entry.fast) flag('fast-on', role, entry.model);
-      if (['xhigh', 'max'].includes(entry.effort)) flag('high-effort', role, entry.model);
-    }
-  }
-  const status = !before.enabled && after.enabled ? 'added' : before.enabled && !after.enabled ? 'removed' : 'changed';
-  return [{ service: 'memory', status, before, after }];
-}
-
-function reviewFile(file, reason, team, previous, catalog, previousConfig = null) {
+function reviewFile(file, reason, team, previous, catalog) {
   const { config, digest, ignored } = file, changes = [], roleChanges = [], flags = [];
   const flag = (code, role, text) => flags.push({ code, role, ...(text !== undefined && { text }) });
   const rank = model => catalog.find(row => row.model === model)?.rank ?? rankByName(model);
@@ -264,8 +242,7 @@ function reviewFile(file, reason, team, previous, catalog, previousConfig = null
     if (seat.fast && (!old?.enabled || !before.seat?.fast || seat.fast === 'ultrafast' && before.seat.fast !== seat.fast)) flag('fast-on', id, seat.model);
     if (['xhigh', 'max'].includes(seat.effort) && (!old?.enabled || before.seat?.effort !== seat.effort)) flag('high-effort', id);
   }
-  const serviceChanges = reviewServices(config, previousConfig, rank, listed, diff, flag);
-  return { digest, reason, config, changes, roleChanges, serviceChanges, flags, ignored };
+  return { digest, reason, config, changes, roleChanges, flags, ignored };
 }
 
 function canonicalPath(dir) {

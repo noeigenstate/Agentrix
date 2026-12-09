@@ -181,16 +181,20 @@ exec(WIRE_SOURCE)
 def encode_seat_map(seats):
     return json.dumps({"format": "agentrix.seat-map", "version": 1, "seats": seats}, separators=(",", ":"))
 
-# The owner shell's prompt report: whether it can run Codex and where it stands. Nothing else crosses this socket.
+# The owner shell's two reports: its prompt (whether it can run Codex and where it stands) and the typed `agentrix`, which
+# asks the desktop for the Agentrix view. Nothing else crosses this socket.
 NOTIFY_SOURCE = r'''import json,os,socket,sys,time
 try:
-    if sys.argv[1:2] != ["shell-prompt"]: sys.exit(0)
+    kind=sys.argv[1] if len(sys.argv)>1 else ""
+    if kind not in ("shell-prompt","open-view"): sys.exit(0)
     token_file=os.environ.get("AGENTRIX_EVENT_TOKEN_FILE")
     if token_file:
         with open(token_file,encoding="utf-8") as source_file: token=source_file.read()
     else: token=os.environ["AGENTRIX_TOKEN"]
-    event={"v":1,"type":"shell-prompt","token":token,"cwd":os.getcwd(),"codexAvailable":len(sys.argv)>2 and sys.argv[2]=="1",
-           "codexHome":os.environ.get("CODEX_HOME",os.path.expanduser("~/.codex")),"sentAt":int(time.time()*1000)}
+    event={"v":1,"type":kind,"token":token,"sentAt":int(time.time()*1000)}
+    if kind=="shell-prompt":
+        event.update(cwd=os.getcwd(),codexAvailable=len(sys.argv)>2 and sys.argv[2]=="1",
+                     codexHome=os.environ.get("CODEX_HOME",os.path.expanduser("~/.codex")))
     with socket.socket(socket.AF_UNIX,socket.SOCK_STREAM) as client:
         client.settimeout(2)
         client.connect(os.environ["AGENTRIX_SOCKET"])
@@ -198,15 +202,40 @@ try:
 except Exception: pass
 '''
 
-# The owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
-BASH_SOURCE = r'''if [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+# The owner's own shell: every CLI typed there runs as it would in any other terminal, untracked. It reads what a plain
+# `ssh host` login reads, so PATH and the tools found match that login; the prompt report and `agentrix` come after the
+# owner's files, whose failing lines end only the file they are in.
+BASH_SOURCE = r'''# A login file that hands over to another program (exec zsh) would end this shell and its reports: the hand-over is left out.
+exec() {
+    if [ "$BASH_SUBSHELL" -gt 0 ] || [ "$#" -eq 0 ]; then builtin exec "$@"; return; fi
+    printf 'Agentrix：登录文件里的 exec %s 没有执行，这个终端仍是 Bash。\n' "$*" >&2
+}
+if [ -r /etc/profile ]; then . /etc/profile; fi
+__pg_bashrc=1
+for __pg_profile in "$HOME/.bash_profile" "$HOME/.bash_login" "$HOME/.profile"; do
+    if [ -r "$__pg_profile" ]; then
+        # A login file that names ~/.bashrc loads it itself.
+        if grep -Eq '^[^#]*bashrc' "$__pg_profile" 2>/dev/null; then __pg_bashrc=0; fi
+        . "$__pg_profile"
+        break
+    fi
+done
+if [ "$__pg_bashrc" = 1 ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
+unset __pg_profile __pg_bashrc
+unset -f exec
 cd -- "$AGENTRIX_ROOT" || exit 1
 unset AGENTRIX_READING_NOTE AGENTRIX_READING_NOTE_FILE AGENTRIX_BOOTSTRAP AGENTRIX_REMOTE_ROLE_TOOLS AGENTRIX_SSH_HANDOFF_FILE AGENTRIX_SEATS
 __pg_prompt() {
     local result=$? available=0
     if type -P codex >/dev/null; then available=1; fi
-    "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" shell-prompt "$available" >/dev/null 2>&1
+    "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" shell-prompt "$available" >/dev/null 2>&1 || :
     return "$result"
+}
+# The one word Agentrix takes from this shell: it asks the desktop for the Agentrix view.
+agentrix() {
+    if [ "$#" -gt 0 ]; then printf '%s\n' '用法：agentrix（不带参数，进入 Agentrix 版面）' >&2; return 2; fi
+    printf '%s\n' '已请求进入 Agentrix 版面。'
+    "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" open-view >/dev/null 2>&1 || :
 }
 if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then
     PROMPT_COMMAND=(__pg_prompt "${PROMPT_COMMAND[@]}")
@@ -281,7 +310,35 @@ def image_type(data):
 # Marked lines, because a login shell's startup files may print anything before them.
 TOOL_LOOKUP = r'''printf '\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=%s\nAGENTRIX_AGY=%s\nAGENTRIX_NODE=%s\nAGENTRIX_PATH=%s\n' "$(type -P codex)" "$(type -P agy)" "$(type -P node)" "$PATH"'''
 
+# `curl -I www.google.com`, quiet and bounded, with curl's last words kept apart from what the login files print.
+NETWORK_PROBE = r'''if ! type -P curl >/dev/null; then printf '\nAGENTRIX_PROBE=no_curl\n'; exit 0; fi
+__pg_error=$(curl -sS -I --max-time 8 www.google.com 2>&1 >/dev/null); __pg_status=$?
+printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf '%s\n' "$__pg_error" | tail -n 1)"'''
+
 NATIVE_PROCESS = {"codex": ("Codex", False), "agy": ("agy", True)}
+
+def network_probe(env):
+    """Whether this host reaches the outside network, asked in its login shell so the owner's proxy settings apply:
+    {"reachable", "reason" (ok, no_curl, unreachable or timeout), "detail"}. A check that fails is an answer, never an error."""
+    def answer(reason, detail=""):
+        # One short line, without control characters or a proxy's account.
+        line = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", re.sub(r"//[^/@\s]*@", "//", detail)).split())[:200]
+        return {"reachable": reason == "ok", "reason": reason, "detail": line}
+    try:
+        result = subprocess.run(["/bin/bash", "-lic", NETWORK_PROBE], env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
+    except subprocess.TimeoutExpired: return answer("timeout")
+    except OSError as error: return answer("unreachable", str(error))
+    found = {}
+    for line in result.stdout.splitlines():
+        key, equals, value = line.partition(b"=")
+        if equals and key in (b"AGENTRIX_PROBE", b"AGENTRIX_PROBE_ERROR"): found[key] = value.decode("utf-8", "replace")
+    status, detail = found.get(b"AGENTRIX_PROBE"), found.get(b"AGENTRIX_PROBE_ERROR", "")
+    if status == "0": return answer("ok")
+    if status == "no_curl": return answer("no_curl")
+    # curl's own time limit is exit 28. A startup file that runs exec or exit ends the login shell before the check.
+    if status == "28": return answer("timeout", detail)
+    return answer("unreachable", detail if status else "login shell exit %s" % result.returncode)
 
 def login_tools(env):
     """Resolve the remote tools and their PATH from the same login shell."""
@@ -1314,8 +1371,8 @@ class Worker:
                     else:
                         if event.pop("token", None) != self.token: return
                         read_wire_envelope(event, channel="shell")
-                        # The owner shell reports only its prompt.
-                        if event.get("type") != "shell-prompt": return
+                        # The owner shell reports its prompt and the typed `agentrix`, nothing else.
+                        if event.get("type") not in ("shell-prompt", "open-view"): return
                     with self.sequence_lock:
                         codex_home = event.pop("codexHome", None)
                         if event.get("type") == "shell-prompt":
@@ -1441,6 +1498,7 @@ class Channel:
             elif op == "agy-eof": value = worker.codex_eof(message.get("processId"), "agy")
             elif op == "agy-close": value = worker.codex_close(message.get("processId"), "agy")
             elif op == "agy-usage": value = worker.agy_usage()
+            elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))
             elif op == "git": value = worker.git(message.get("action"), message.get("value"))
             elif op == "stat": value = worker.metadata(message["path"])

@@ -9,9 +9,10 @@ function isTerminalResponse(data) {
 
 // Each shell event uses its own pipe connection. A later connection can be
 // delivered first, so startup must never overwrite a newer prompt-ready event.
-// A native session has no shell, so a late report that still carries its key is never its own.
+// A native session has no shell, so a late report that still carries its key is never its own. open-view is the SSH
+// terminal's typed `agentrix`.
 function acceptShellEvent(session, event) {
-  if (session.nativeStructured || !['shell-ready', 'shell-prompt'].includes(event.type)) return false;
+  if (session.nativeStructured || !['shell-ready', 'shell-prompt', 'open-view'].includes(event.type)) return false;
   if (!Number.isSafeInteger(event.sequence) || event.sequence <= (session.lastShellEventSequence || 0)) return false;
   session.lastShellEventSequence = event.sequence;
   return true;

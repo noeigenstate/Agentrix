@@ -4,13 +4,14 @@ const { createEventStream } = require('../electron/features/native-session/event
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
+const { createSshView } = require('../electron/features/ssh/view.cjs');
 
 test('R5 restoreTerminal continues crashes once, but never an owner stop, including late provider events', async () => {
   for (const kind of ['local', 'ssh']) for (const cause of ['crash', 'owner']) for (const status of ['inProgress', 'interrupted', 'completed']) {
     const saved = { agent: 'codex', threadId: 'thread', codex: true }, calls = [];
-    let stream, runtimeId;
-    const host = { nativeStructured: true, nativeMessages: new Map(), completionWork: { begin() {} } };
-    const context = { sessions: new Map([['t', host]]), nativeSpecs: new Map(), quitting: false,
+    let stream, runtimeId, shells = 0;
+    const host = { nativeStructured: true, nativeMessages: new Map(), completionWork: { begin() {} }, terminalId: 't', terminal: { notice() {} } };
+    const context = { sessions: new Map([['t', host]]), nativeSpecs: new Map(), quitting: false, t: text => text, startTerminal: () => { shells++; },
       ...require('../electron/features/cli-adapters/registry.cjs'),
       createNativeUsage: () => ({ apply() {} }), scheduleState() {}, applyActivity() {}, restorePlans: new Map(), startupErrors: new Map(), broadcast() {},
       store: { findTerminal: () => ({ project: { id: 'p', kind }, record: { restore: saved } }), expectCompletion() {}, setRestore(_id, patch) { Object.assign(saved, patch); } } };
@@ -38,9 +39,18 @@ test('R5 restoreTerminal continues crashes once, but never an owner stop, includ
     if (cause === 'owner') { await router.interrupt('t', runtimeId); assert.equal(saved.interrupted, false); }
     await router.close(); router = make();
     context.nativeSessions = router;
-    await createTerminalLifecycle(context).restoreTerminal('t');
+    // An SSH pane restores as its terminal, and the conversation reopens from there (here by the typed agentrix).
+    const view = createSshView(context);
+    const restore = async () => {
+      const restored = createTerminalLifecycle(context).restoreTerminal('t');
+      if (kind !== 'ssh') return restored;
+      view.openSshView(host);
+      while (view.sshViewOpening('t')) await new Promise(setImmediate);
+    };
+    await restore();
+    assert.equal(shells, kind === 'ssh' ? 1 : 0);
     assert.deepEqual(calls, cause === 'owner' ? [] : status === 'completed' ? ['verify:completed'] : ['verify:' + status, 'continue']);
-    calls.length = 0; await createTerminalLifecycle(context).restoreTerminal('t');
+    calls.length = 0; await restore();
     assert.ok(!calls.includes('continue'), 'a second open cannot repeat the continuation'); await router.close();
   }
 });

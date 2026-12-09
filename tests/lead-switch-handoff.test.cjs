@@ -193,9 +193,9 @@ test('an oversized role list leaves an exact omission count and room for three s
   assert.match(text, new RegExp(`Omitted: ${400 - kept} of 400 roles of Roles you inherit.*roles_status`));
   assert.match(text, /Orchestrator reply 2/);
 });
-test('the startup note includes the keyed memory instructions with a handoff and keeps the plain note unchanged', () => {
+test('the startup note with a handoff and the plain note keep their exact text', () => {
   assert.equal(digest(startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills', { note: 'Launch note.' }, 'C:\\a\\dispatch.cjs')),
-    '9aefa8f3896c55a818ae177045219cc5564e59b21a89b67f81c2ffa9de4f2712');
+    '326dc4bca176ba1346b8cf973a8eea93b3f5b54eccfde2d81772850ed7029c00');
   assert.equal(digest(startupNote('R.', null)), '8caaa68fd9767db208fdcc3358cdc8b767a36399abbe0e2fec104bffd3d6d04b');
   // The 16 KiB file budgets three bytes for its UTF-8 BOM on Windows.
   const characters = process.platform === 'win32' ? 5459 : 5460;
@@ -260,7 +260,8 @@ test('readLeadProjectContext filters orphaned waiting tasks, invalid bugs and su
 
   const context = readLeadProjectContext(db, createMemoryReader(db), { folderLabel: 'Fixture' });
   const byTitle = Object.fromEntries(context.sections.map(item => [item.title, item]));
-  assert.equal(byTitle.Tasks.total, 1);
+  assert.equal(byTitle.Tasks.total, 2, 'the total counts the orphaned wait the board left out');
+  assert.equal(byTitle.Tasks.items.length, 1);
   assert.match(byTitle.Tasks.items.join(''), /Live waiting/);
   assert.doesNotMatch(byTitle.Tasks.items.join(''), /Stale waiting/);
   assert.equal(byTitle['Open issues'].total, 1);
@@ -271,8 +272,7 @@ test('readLeadProjectContext filters orphaned waiting tasks, invalid bugs and su
   assert.doesNotMatch(byTitle['Failed checks'].items.join(''), /npm run lint|CI Suite/);
 });
 
-test('readLeadProjectContext includes key conclusions, candidate counts, clusters and period summaries and matches baseline when empty', t => {
-  const { rebuildConsolidation, wipeConsolidation } = require('../electron/features/memory/consolidate.cjs');
+test('readLeadProjectContext returns owner rules, the board, open issues and failed checks only, with totals before caps', t => {
   const db = openMemoryDb(':memory:');
   t.after(() => db.close());
   const write = createMemoryWriter(db, { spoolDir: null }), read = createMemoryReader(db);
@@ -291,125 +291,59 @@ test('readLeadProjectContext includes key conclusions, candidate counts, cluster
     write.recordChecks([{ id: `lead-chk-${i}`, command: 'node --test tests/sync.test.cjs', status: 'fail', summary: 'Sync timeout', recorded_at: now - i * 500 }]);
   }
 
-  const baseline = readLeadProjectContext(db, read, { folderLabel: 'Fixture' });
-  assert.equal(Object.hasOwn(baseline, 'periodSummaries'), false);
-
-  assert.equal(rebuildConsolidation(db, { now, skipGit: true }).ok, true);
-  const consolidated = readLeadProjectContext(db, read, { folderLabel: 'Fixture' });
-  const byTitle = Object.fromEntries(consolidated.sections.map(item => [item.title, item]));
-  assert.match(byTitle['Owner rules'].items.join(''), /Lead rule/);
-  assert.doesNotMatch(byTitle['Owner rules'].items.join(''), /待主人确认/);
-  assert.match(byTitle['Candidate rules'].items.join(''), /1 条候选规则待主人确认/);
-  assert.ok(byTitle['Key conclusions'] && byTitle['Key conclusions'].items.length === 1);
-  assert.match(byTitle['Key conclusions'].items[0], /\(\d+ sources\)\n$/);
+  const context = readLeadProjectContext(db, read, { folderLabel: 'Fixture' });
+  assert.deepEqual(Object.keys(context).sort(), ['available', 'header', 'sections']);
+  assert.deepEqual(context.sections.map(item => item.title), ['Owner rules', 'Tasks', 'Open issues', 'Failed checks']);
+  const byTitle = Object.fromEntries(context.sections.map(item => [item.title, item]));
+  assert.deepEqual(byTitle['Owner rules'].items, ['- Lead rule: Keep switch handoffs accurate\n']);
   assert.doesNotMatch(byTitle.Tasks.items.join(''), /Settled old task/);
-  assert.equal(byTitle.Tasks.total, byTitle.Tasks.items.length + 1);
-  assert.match(byTitle['Failed checks'].items.join(''), /node --test tests\/sync\.test\.cjs.*\(3x, fail\)/);
-  assert.ok(Array.isArray(consolidated.periodSummaries) && consolidated.periodSummaries.length === 1);
-
-  assert.equal(wipeConsolidation(db).ok, true);
-  assert.deepEqual(readLeadProjectContext(db, read, { folderLabel: 'Fixture' }), baseline);
+  assert.equal(byTitle.Tasks.items.length, 2);
+  assert.equal(byTitle.Tasks.total, 3, 'the total counts the task the board left out');
+  assert.deepEqual(byTitle['Failed checks'].items, ['- node --test tests/sync.test.cjs | Sync timeout\n'], 'one line for a command that failed three times');
+  assert.equal(byTitle['Failed checks'].total, 1);
+  assert.doesNotMatch(JSON.stringify(context), /Old request/, 'the conversation is read separately');
 });
 
-test('leadContext forwards periodSummaries into buildHandoffText and omits them when absent or unavailable', () => {
+test('leadContext passes the project sections on and names every section a failed read left out', () => {
   const { leadContext } = require('../electron/app/project-handoff.cjs');
-  const periodSummaries = [{ id: 'p-1', title: 'Period 2026-11-20', body: 'Completed initial backend wiring', day: '2026-11-20' }];
-  const ctx = leadContext({ available: true, sections: [section('Owner rules', ['- Rule A\n'])], periodSummaries }, null);
-  assert.deepEqual(ctx.periodSummaries, periodSummaries);
-  const rendered = buildHandoffText(ctx, details());
-  assert.match(rendered, /## Earlier conversation[\s\S]*### Period 2026-11-20 \[digest:p-1\][\s\S]*Completed initial backend wiring/);
-
-  const withoutSummaries = leadContext({ available: true, sections: [section('Owner rules', ['- Rule A\n'])] }, null);
-  assert.equal(Object.hasOwn(withoutSummaries, 'periodSummaries'), false);
-
-  const unavailable = leadContext({ available: false, periodSummaries }, null);
-  assert.equal(Object.hasOwn(unavailable, 'periodSummaries'), false);
+  const sections = [section('Owner rules', ['- Rule A\n'])];
+  assert.deepEqual(leadContext({ available: true, sections, periodSummaries: [{ id: 'p-1', title: 'Period', body: 'Old summary' }] }, null), { sections });
+  const unavailable = leadContext({ available: false }, { recoveryIssue: 'input recovery timed out' });
+  assert.deepEqual(unavailable.sections.map(item => [item.title, item.unavailable]), [
+    ['Owner rules', 'the record was unavailable'], ['Tasks', 'the record was unavailable'], ['Open issues', 'the record was unavailable'],
+    ['Failed checks', 'the record was unavailable'], ['Pending owner submissions', 'input recovery timed out'],
+  ]);
+  assert.match(buildHandoffText(leadContext({ timedOut: true }, null), details()), /Omitted: Owner rules \(the record read timed out\)/);
 });
 
-test('prepareHandoff runs extractCatchUp in parallel and timeout, error, or missing method never slows or fails switching', async t => {
+test('prepareHandoff writes the switch handoff from the project context and the saved rounds and asks memory for nothing else', async t => {
   const os = require('node:os');
   const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-handoff-catchup-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-handoff-switch-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   const project = { id: 'proj-1', kind: 'local', path: root };
   const host = { terminalId: 't-1', sessionKey: 'k-1', nativeStructured: true, activityInputAt: 1 };
   const session = { spec: { terminalId: 't-1', cwd: root, agent: 'claude', model: 'claude-opus-5-5', providerSessionId: 's-1' }, record: { turnRevision: 1 } };
-  const sessions = new Map([['t-1', host]]);
-  const store = { projects: [project], findTerminal: () => ({ project, record: {} }) };
-  const app = { getPath: () => root };
-  const periodSummaries = [{ id: 'dig-1', title: '2026-11-28', body: 'Shipped memory extraction', day: '2026-11-28' }];
-  const baseOpenMemory = (_proj, op) => op === 'lead-handoff'
-    ? { available: true, replySaved: true, rounds: [{ turnId: 'u1', at: 100, owners: ['Switch now'], replies: ['Ready'] }], roundTotal: 1 }
-    : { available: true, sections: [section('Owner rules', ['- Keep switches fast\n'])], periodSummaries };
-
-  // 1. Hanging extractCatchUp (held open by test) must NOT block prepareHandoff or write().
-  const catchUpCalls = [];
-  const catchUpGate = Promise.withResolvers();
-  let catchUpSettled = false;
-  const handoffSlow = createProjectHandoff({
-    app, getStore: () => store, sessions,
-    execGit: async () => { throw new Error('no git'); },
-    catchUpTimeoutMs: 5000,
-    memory: {
-      openProjectMemory: baseOpenMemory,
-      extractCatchUp(projectId, opts) {
-        catchUpCalls.push({ projectId, opts });
-        return catchUpGate.promise.finally(() => { catchUpSettled = true; });
-      },
+  const reads = [];
+  const memory = new Proxy({
+    openProjectMemory(_project, op, data) {
+      reads.push([op, data?.leadSwitch === true]);
+      return op === 'lead-handoff'
+        ? { available: true, replySaved: true, rounds: [{ turnId: 'u1', at: 100, owners: ['Switch now'], replies: ['Ready'] }], roundTotal: 1 }
+        : { available: true, sections: [section('Owner rules', ['- Keep switches fast\n'])] };
     },
-  });
-  const file1 = path.join(root, 'handoff-1.md');
-  const prepared1 = await handoffSlow.prepareHandoff(session, { agent: 'codex', model: 'gpt-6.2-sol' }, { current: () => true, handoffFile: file1 });
-  assert.ok(prepared1, 'prepareHandoff returned a writer');
-  assert.equal(catchUpSettled, false, 'prepareHandoff completed while extractCatchUp was still pending');
-  assert.equal(prepared1.write(), true);
-  assert.equal(catchUpSettled, false, 'write() completed while extractCatchUp was still pending');
-  catchUpGate.resolve({ ran: false, skipped: true, reason: 'done' });
-  await catchUpGate.promise;
-  const text1 = fs.readFileSync(file1, 'utf8');
-  assert.match(text1, /Shipped memory extraction/);
-  assert.equal(catchUpCalls.length, 1);
-  assert.equal(catchUpCalls[0].projectId, 'proj-1');
-  assert.equal(catchUpCalls[0].opts.timeoutMs, 5000);
-  assert.equal(catchUpCalls[0].opts.project, project);
-  assert.equal(catchUpCalls[0].opts.cwd, root);
-
-  // 2. Missing or throwing extractCatchUp never fails switch.
-  for (const memory of [
-    { openProjectMemory: baseOpenMemory },
-    { openProjectMemory: baseOpenMemory, extractCatchUp: () => { throw new Error('boom'); } },
-    { openProjectMemory: baseOpenMemory, extractCatchUp: async () => { throw new Error('async boom'); } },
-  ]) {
-    const handoff = createProjectHandoff({ app, getStore: () => store, sessions, execGit: async () => { throw new Error('no git'); }, memory });
-    const file = path.join(root, `handoff-err-${Math.random().toString(16).slice(2)}.md`);
-    const prepared = await handoff.prepareHandoff(session, { agent: 'codex', model: 'gpt-6.2-sol' }, { current: () => true, handoffFile: file });
-    assert.equal(prepared.write(), true);
-  }
-
-  // 3. Fast extractCatchUp that completes before write() refreshes context so new periodSummaries enter the handoff.
-  let reads = 0;
-  const refreshed = Promise.withResolvers();
-  const handoffFast = createProjectHandoff({
-    app, getStore: () => store, sessions,
-    execGit: async () => { throw new Error('no git'); },
-    onCatchUpRefreshed: refreshed.resolve,
-    memory: {
-      openProjectMemory(_proj, op) {
-        if (op === 'lead-handoff') return { available: true, replySaved: true, rounds: [], roundTotal: 0 };
-        reads++;
-        return {
-          available: true,
-          sections: [section('Owner rules', ['- Keep switches fast\n'])],
-          periodSummaries: reads === 1 ? [] : [{ id: 'dig-fresh', title: 'Fresh summary', body: 'Extracted during warmup', day: '2026-12-02' }],
-        };
-      },
-      extractCatchUp: async () => ({ ran: true, skipped: false, reason: null }),
-    },
-  });
-  const file3 = path.join(root, 'handoff-fresh.md');
-  const prepared3 = await handoffFast.prepareHandoff(session, { agent: 'codex', model: 'gpt-6.2-sol' }, { current: () => true, handoffFile: file3 });
-  await refreshed.promise;
-  assert.equal(prepared3.write(), true);
-  assert.match(fs.readFileSync(file3, 'utf8'), /Extracted during warmup/);
+  }, { get(target, name) {
+    if (name in target || typeof name === 'symbol') return target[name];
+    throw new Error('prepareHandoff reached for memory.' + name);
+  } });
+  const handoff = createProjectHandoff({ app: { getPath: () => root }, getStore: () => ({ projects: [project], findTerminal: () => ({ project, record: {} }) }),
+    sessions: new Map([['t-1', host]]), execGit: async () => { throw new Error('no git'); }, memory });
+  const file = path.join(root, 'handoff.md');
+  const prepared = await handoff.prepareHandoff(session, { agent: 'codex', model: 'gpt-6.2-sol' }, { current: () => true, handoffFile: file });
+  assert.equal(prepared.write(), true);
+  const written = fs.readFileSync(file, 'utf8');
+  assert.match(written, /## Recent conversation\n### Owner\n> Switch now\n### Orchestrator\n> Ready/);
+  assert.match(written, /## Owner rules\n- Keep switches fast/);
+  assert.deepEqual(reads.sort(), [['handoff', true], ['lead-handoff', false]]);
 });

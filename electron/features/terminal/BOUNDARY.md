@@ -3,6 +3,8 @@
 The main-process side of a project terminal: its IPC (start, attach, write, paste, resize, close), the protocol replies
 xterm sends through the input, the shell environment and start-up files, link resolution, and the native side of a lead's
 new conversation. A terminal is the owner's own shell: Agentrix starts nothing in it and tracks no CLI typed there.
+The one word Agentrix takes from a terminal is `agentrix` in an SSH terminal, which asks the desktop for the Agentrix view
+(the shell's `open-view` report; `electron/features/ssh/view.cjs` answers it).
 
 ## Owns
 - `electron/features/terminal/**`
@@ -13,7 +15,7 @@ new conversation. A terminal is the owner's own shell: Agentrix starts nothing i
 - `registerTerminalIpc` (`electron/features/terminal/ipc.cjs`) — terminal IPC
 - `registerNativeIpc` (`electron/features/terminal/native-ipc.cjs`) — the native approval, question-answer and managed-prompt IPC handlers
 - `createTerminalEnvironment` (`electron/terminal-env.cjs`) — the environment a PTY starts with
-- `InputGate` (`electron/terminal-input.cjs`) — keys held while PowerShell asks for the cursor; the file also exports PromptMarkers (cmd's prompt markers), acceptShellEvent (the shell report filter) and isTerminalResponse (xterm's protocol replies)
+- `InputGate` (`electron/terminal-input.cjs`) — keys held while PowerShell asks for the cursor; the file also exports PromptMarkers (cmd's prompt markers), acceptShellEvent (the filter of the shell's reports: shell-ready, shell-prompt and the SSH terminal's open-view) and isTerminalResponse (xterm's protocol replies)
 - `createSwitchHost` (`electron/features/terminal/switch-host.cjs`) — `retainAgentState` and `activateNative`: the state a native lead's new conversation keeps from the old one
 - `resolveTerminalLink` (`electron/terminal-links.cjs`) — what a clicked terminal link opens; the file also exports resolveRevealPath
 - `shellEnvironment` (`electron/zsh-terminal.cjs`) — the zsh and Bash environment, arguments, locale and shell choice of a local terminal
@@ -28,9 +30,11 @@ new conversation. A terminal is the owner's own shell: Agentrix starts nothing i
 - Attaching a raw terminal view to a native host returns an empty PTY snapshot without invoking PTY methods — test: `tests/ipc-features.test.cjs` › "terminal attach returns an empty PTY snapshot for native hosts without invoking PTY methods"
 - A PTY never inherits AGENTRIX_DATA_DIR, AGENTRIX_DEV_URL, ELECTRON_RUN_AS_NODE or a colour-disabling variable, in any letter case — test: `tests/terminal-env.test.cjs` › "Windows environment casing cannot leave duplicate color-disabling variables"
 - A terminal link opens only HTTP(S) addresses and files inside the project; executable protocols and paths that escape the project are refused — test: `tests/terminal-links.test.cjs` › "link resolution opens HTTP URLs and project files while rejecting executable protocols and escapes"
+- What the owner types reaches the shell as typed and marks the terminal as used (`ownerTyped`), which keeps an SSH pane from changing into the Agentrix view under the owner's hands; the typed `agentrix` is the request for that view — test: `tests/ssh-view.test.cjs` › "what the owner typed before the answer came keeps the pane a terminal, and the line waits for an idle prompt"; test: `tests/ssh-view.test.cjs` › "agentrix typed in an SSH terminal opens the Agentrix view in the same pane without asking the network again"
 
 ## Not ours
 - Spawning the PTY, the session records and restore plans — electron/app/terminal-lifecycle.cjs
+- An SSH pane's way from its terminal to the Agentrix view — SSH runtime (electron/features/ssh/view.cjs)
 - Round completion, prompt queues and the completion notification — Completion
 - Window zoom and its keyboard handling — app window (electron/app/window-zoom.cjs)
 - The terminal's rendering, keys and clipboard in the window — Terminal view (src/features/terminal)

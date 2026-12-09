@@ -11,8 +11,6 @@ const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { readLeadProjectContext } = require('../electron/features/memory/owner-inputs.cjs');
-const { extractOwnerBatch, retractExtraction } = require('../electron/features/memory/extract.cjs');
-const { rebuildConsolidation } = require('../electron/features/memory/consolidate.cjs');
 const { buildHandoffText } = require('../electron/features/agents/handoff.cjs');
 const { dispatchMemoryContext, openDispatchMemory } = require('../electron/features/agents/dispatch-memory.cjs');
 const { createRoleMemoryTools } = require('../integration/role-tools.cjs');
@@ -49,116 +47,36 @@ function createIsolatedRepo(t) {
   return { dir, dbPath, db, write: createMemoryWriter(db, { spoolDir: null }), reader: createMemoryReader(db) };
 }
 
-function seedOwnerConversation(write, baseAt) {
-  const rows = [
-    {
-      id: 'tl-owner-1', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', turn_id: 'turn-1',
-      occurred_at: baseAt, body: '所有账单模块改动都必须保持幂等，不能因为重试产生重复扣款',
-    },
-    {
-      id: 'tl-orch-1', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'ipc_send', turn_id: 'turn-1',
-      occurred_at: baseAt + 1000, body: '@主人 账单失败后的通知方式请拍板：选方案 A 站内横幅，还是方案 B 邮件提醒？',
-    },
-    {
-      id: 'tl-owner-2', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', turn_id: 'turn-2',
-      occurred_at: baseAt + 2000, body: '选方案 A',
-    },
-    {
-      id: 'tl-orch-2', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'ipc_send', turn_id: 'turn-2',
-      occurred_at: baseAt + 3000, body: '已确认采用方案 A 站内横幅。',
-    },
-    {
-      id: 'tl-owner-3', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', turn_id: 'turn-3',
-      occurred_at: baseAt + 4000, body: '下周发版前记得把旧账单导出接口的兼容开关清理掉',
-    },
-    {
-      id: 'tl-orch-3', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'ipc_send', turn_id: 'turn-3',
-      occurred_at: baseAt + 5000, body: '收到，已记录清理计划。',
-    },
-    {
-      id: 'tl-owner-noise', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', turn_id: 'turn-4',
-      occurred_at: baseAt + 6000, body: '你好',
-    },
-  ];
-  for (const row of rows) write.appendTimeline(row);
-}
+const headings = text => [...text.matchAll(/^## (.+)$/gm)].map(match => match[1]);
+const KNOWLEDGE = /catalog|commitment|Relevant project facts|Key conclusions|Candidate rules|digest|extraction|memory_remember|memory_recall/i;
 
-function createStandInModel(prompts) {
-  return async ({ jobKind, prompt }) => {
-    prompts.push({ jobKind, prompt });
-    if (jobKind !== 'extract_owner') {
-      return { ok: true, text: JSON.stringify({ extractions: [] }), receipt: { model: 'stub-memory-1' } };
-    }
-    return {
-      ok: true,
-      receipt: { model: 'stub-memory-1', agent: 'claude' },
-      text: JSON.stringify({
-        extractions: [
-          {
-            category: 'owner_requirement', authority: 'owner_said', scope_type: 'module',
-            scope_paths: [TARGET_FILE], topic_key: 'billing-idempotency',
-            title: '账单模块幂等要求', summary: '账单模块改动必须保持幂等防重复扣款',
-            verbatim_quote: '必须保持幂等，不能因为重试产生重复扣款',
-            source_type: 'timeline', source_id: 'tl-owner-1', confidence: 0.95,
-          },
-          {
-            category: 'owner_decision', authority: 'owner_said', scope_type: 'project',
-            topic_key: 'billing-failure-banner', title: '账单失败通知选方案 A',
-            summary: '账单失败通知采用方案 A 站内横幅', verbatim_quote: '选方案 A',
-            source_type: 'timeline', source_id: 'tl-owner-2', confidence: 0.92,
-          },
-          {
-            category: 'open_commitment', authority: 'model_inferred', scope_type: 'module',
-            scope_paths: [TARGET_FILE], topic_key: 'cleanup-legacy-billing-export',
-            title: '清理旧账单导出兼容开关', summary: '下周发版前清理旧账单导出接口的兼容开关',
-            verbatim_quote: '把旧账单导出接口的兼容开关清理掉',
-            source_type: 'timeline', source_id: 'tl-owner-3', meta: { due: '下周发版前' }, confidence: 0.9,
-          },
-        ],
-      }),
-    };
-  };
+function seedEvidence(write, baseAt) {
+  write.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:joint' },
+    { title: 'Billing stays idempotent', body: 'A retry never charges twice', scope: 'project' });
+  write.appendTimeline({ id: 'tl-owner-1', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', turn_id: 'turn-1',
+    occurred_at: baseAt, body: 'Clean the legacy export switch before the release' });
+  const other = write.planTask({ task_id: 'task-banner', title: 'Add the failure banner', description: 'Edit src/billing/banner.cjs',
+    seat: 'frontend', allow: ['src/billing/banner.cjs'] }).task_id;
+  const otherRun = write.createRun({ run_id: randomUUID(), task_id: other, seat: 'frontend', agent: 'claude' }).run_id;
+  write.appendTimeline({ id: 'tl-finding', task_id: other, run_id: otherRun, kind: 'role_finding', speaker_kind: 'role', speaker_seat: 'frontend',
+    body: 'The banner reads its text from src/billing/messages.cjs', provenance: 'finish_role', occurred_at: baseAt + 1000 });
+  write.recordChecks([{ id: 'chk-ledger', command: 'node --test tests/ledger.test.cjs', status: 'fail', summary: 'Retry charged twice',
+    files: [TARGET_FILE], recorded_at: baseAt + 2000 }]);
 }
 
 function renderHandoff(db, reader) {
   const ctx = readLeadProjectContext(db, reader, { folderLabel: 'billing-joint' });
-  const text = buildHandoffText(ctx, {
+  return buildHandoffText(ctx, {
     fromAgent: 'claude', fromModel: 'claude-opus-5-5', toAgent: 'codex', toModel: 'gpt-6.2-sol',
-    at: '2026-12-02 20:00', repo: { branch: 'main', files: [TARGET_FILE] },
-    activeRuns: [], rounds: [], roundTotal: 0, unpaired: 0, replySaved: true,
+    at: '2026-12-02 20:00', repo: { branch: 'main', head: 'abc1234', uncommitted: 0, unpushed: 0 },
+    activeRuns: [], rounds: [{ turnId: 'turn-1', owners: ['Clean the legacy export switch before the release'], replies: ['Noted'] }],
+    roundTotal: 1, unpaired: 0, replySaved: true,
   });
-  return { ctx, text };
 }
 
-function renderDispatchBrief(db, reader, taskId, runId) {
-  const memory = { db, reader };
-  const brief = Buffer.from(`修复 ${TARGET_FILE} 中的账单幂等重试和失败通知逻辑`);
-  return reader.catalog().markdown + '\n' + dispatchMemoryContext(
-    memory, runId, taskId, { allow: [TARGET_FILE], seat: 'backend', small: false }, brief, () => {}, null,
-  );
-}
-
-async function assertRetractedAbsent(db, reader, roleTools, taskId, runId, retractedId) {
-  const brief = renderDispatchBrief(db, reader, taskId, runId);
-  assert.doesNotMatch(brief, /必须保持幂等/);
-  assert.match(brief, /账单失败通知采用方案 A/);
-
-  const handoff = renderHandoff(db, reader);
-  assert.doesNotMatch(handoff.text, /必须保持幂等/);
-  assert.match(handoff.text, /账单失败通知采用方案 A 站内横幅/);
-  assert.match(handoff.text, /## Open commitments/);
-
-  const searched = await roleTools.tools.memory_search({ query: '幂等', kinds: ['extraction'] });
-  assert.equal(searched.extractions?.length ?? 0, 0);
-  const history = await roleTools.tools.file_history({ path: TARGET_FILE });
-  assert.ok(!(history.extractions ?? []).some(item => item.id === retractedId));
-}
-
-test('memory extraction flows end-to-end across reader, dispatch brief, lead handoff, query tools, retraction and rebuild', async t => {
+test('a role brief, the lead switch handoff and the role tools read the evidence records and no stored knowledge', async t => {
   const { dir, dbPath, db, write, reader } = createIsolatedRepo(t);
-  const baseAt = Date.now() - 60_000;
-  seedOwnerConversation(write, baseAt);
-
+  seedEvidence(write, Date.now() - 60_000);
   const { task_id: taskId } = write.planTask({
     title: 'Fix billing retry idempotency', description: `Update ${TARGET_FILE}`, seat: 'backend', allow: [TARGET_FILE],
   });
@@ -166,73 +84,39 @@ test('memory extraction flows end-to-end across reader, dispatch brief, lead han
   write.createRun({ run_id: runId, task_id: taskId, seat: 'backend', agent: 'codex' });
   write.confirmRun(runId, { observed_model: 'gpt-6.2-sol', provider_session_id: randomUUID() });
 
-  const prompts = [];
-  const runModel = createStandInModel(prompts);
-  let clock = baseAt + 20_000;
-  const nowFn = () => (clock += 100);
+  // The role brief: its task, the owner's rules, the board, related evidence and what other roles found.
+  const notices = [];
+  const brief = dispatchMemoryContext({ db, reader }, runId, taskId, { allow: [TARGET_FILE], seat: 'backend', small: false },
+    Buffer.from(`Fix the retry in ${TARGET_FILE}`), (...args) => notices.push(args), null);
+  assert.deepEqual(notices, []);
+  assert.deepEqual(headings(brief), ['Your task', 'Owner rules', 'Project tasks', 'Related checks and fixes', 'Recent role findings']);
+  assert.match(brief, /Fix billing retry idempotency/);
+  assert.match(brief, /- Billing stays idempotent: A retry never charges twice/);
+  assert.match(brief, /- task-banner \| frontend \| \w+ \| src\/billing\/banner\.cjs \| Add the failure banner/);
+  assert.match(brief, /node --test tests\/ledger\.test\.cjs/);
+  assert.match(brief, /The banner reads its text from src\/billing\/messages\.cjs/);
+  assert.doesNotMatch(brief, KNOWLEDGE);
+  assert.equal(brief.split('\n').at(-1), 'Use my_task, task_board, memory_search, file_history or check_result for details.');
 
-  // 1. Extract owner conversation including short answer after orchestrator decision prompt.
-  const extracted = await extractOwnerBatch(db, { runModel, now: nowFn });
-  assert.equal(extracted.ok, true);
-  assert.equal(extracted.inserted, 3);
-  assert.equal(prompts.length, 1);
-  assert.match(prompts[0].prompt, /选方案 A/);
-  assert.match(prompts[0].prompt, /选方案 A 站内横幅/);
-  assert.doesNotMatch(prompts[0].prompt, /tl-owner-noise/);
+  // The lead switch handoff: the owner's messages, rules, tasks and open evidence.
+  const handoff = renderHandoff(db, reader);
+  assert.deepEqual(headings(handoff), ['Roles you inherit', 'Repository', 'Recent conversation', 'Owner rules', 'Tasks', 'Failed checks']);
+  assert.match(handoff, /### Owner\n> Clean the legacy export switch before the release/);
+  assert.doesNotMatch(handoff, KNOWLEDGE);
 
-  // 2. Reader selects relevant extractions and preserves owner_said on short reply with context.
-  const relevant = reader.listRelevantExtractions({
-    seat: 'backend', files: [TARGET_FILE], brief: '账单幂等重试和失败通知', limit: 10,
-  });
-  const reqItem = relevant.find(row => row.source_id === 'tl-owner-1');
-  const decItem = relevant.find(row => row.source_id === 'tl-owner-2');
-  const commitItem = relevant.find(row => row.source_id === 'tl-owner-3');
-  assert.ok(reqItem && reqItem.authority === 'owner_said');
-  assert.ok(decItem && decItem.authority === 'owner_said');
-  assert.ok(commitItem && commitItem.category === 'open_commitment');
-
-  // 3. The role catalog includes owner decisions and requirements by key.
-  const briefBefore = renderDispatchBrief(db, reader, taskId, runId);
-  assert.match(briefBefore, /## Project memory catalog/);
-  assert.match(briefBefore, /owner-extracted-.+ — .*幂等/);
-  assert.match(briefBefore, /owner-extracted-.+ — .*方案 A/);
-
-  // 4. Lead switch uses the same catalog and keeps open commitments.
-  const handoffBefore = renderHandoff(db, reader);
-  assert.match(handoffBefore.text, /## Project memory catalog/);
-  assert.match(handoffBefore.text, /owner-extracted-.+ — .*幂等/);
-  assert.match(handoffBefore.text, /账单失败通知采用方案 A 站内横幅/);
-  assert.match(handoffBefore.text, /## Open commitments/);
-  assert.match(handoffBefore.text, /清理旧账单导出接口的兼容开关/);
-
-  // 5. Role memory query tools search and get extractions by ID, and file_history attaches relevant extractions.
+  // The role tools read the same records; none of them writes shared memory.
   const roleTools = createRoleMemoryTools({
     binding: { runId, taskId, seat: 'backend', cwd: dir, dbPath },
     openMemory: (_cwd, opts) => openDispatchMemory(dir, { ...opts, dbPath }),
   });
-  const searched = await roleTools.tools.memory_search({ query: '幂等', kinds: ['extraction'] });
-  assert.ok(searched.extractions?.some(item => item.id === reqItem.id));
-  const fetched = await roleTools.tools.memory_get({ entity_type: 'extraction', entity_id: decItem.id });
-  assert.equal(fetched?.data?.id, decItem.id);
-  assert.equal(fetched?.data?.authority, 'owner_said');
-  assert.ok(fetched?.data?.sources?.some(src => src.source_id === 'tl-orch-1' && src.role === 'context'));
-  const history = await roleTools.tools.file_history({ path: TARGET_FILE });
-  assert.ok(history.extractions?.some(item => item.id === reqItem.id));
-
-  // 6. Retract one extraction -> disappears from brief, handoff and query tools.
-  const retracted = retractExtraction(db, {
-    extractionId: reqItem.id, reason: 'Owner withdrew idempotency note', now: nowFn(),
-  });
-  assert.equal(retracted.ok, true);
-  await assertRetractedAbsent(db, reader, roleTools, taskId, runId, reqItem.id);
-
-  // 7. Full consolidation + extraction rebuild never resurrects the retracted extraction.
-  const rebuilt = await rebuildConsolidation(db, { runModel, now: nowFn, skipGit: true });
-  assert.equal(rebuilt.ok, true);
-  assert.equal(rebuilt.retractedSkipped, 1);
-  assert.equal(rebuilt.extractedOwner, 2);
-  await assertRetractedAbsent(db, reader, roleTools, taskId, runId, reqItem.id);
-
-  const rebuiltDec = await roleTools.tools.memory_get({ entity_type: 'extraction', entity_id: decItem.id });
-  assert.equal(rebuiltDec?.data?.status, 'active');
+  const names = roleTools.list().map(tool => tool.name);
+  assert.deepEqual(names, ['memory_search', 'memory_get', 'task_board', 'file_history', 'check_result', 'my_task', 'update_my_task']);
+  assert.deepEqual(Object.keys(roleTools.tools).sort(), [...names].sort());
+  const searched = await roleTools.tools.memory_search({ query: 'banner' });
+  assert.deepEqual(Object.keys(searched).sort(), ['has_more', 'items', 'mode', 'took_ms']);
+  assert.ok(searched.items.some(item => item.entity_type === 'timeline' && item.entity_id === 'tl-finding'));
+  assert.equal((await roleTools.tools.memory_get({ entity_type: 'check', entity_id: 'chk-ledger' })).data.summary, 'Retry charged twice');
+  assert.deepEqual(Object.keys(await roleTools.tools.file_history({ path: TARGET_FILE })).sort(), ['entries', 'has_more', 'next_offset']);
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_key%' OR name LIKE 'memory_extraction%'"
+    + " OR name LIKE '%digest%' OR name LIKE 'memory_annotations' OR name LIKE 'consolidation_%'").all(), []);
 });

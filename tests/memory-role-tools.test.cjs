@@ -67,7 +67,7 @@ test('memory MCP with same-signature stand-ins binds role writes and never opens
   });
   const worker = createRoleMemoryTools({ binding, openMemory, fingerprint: () => 'observed' });
   assert.deepEqual(worker.list().map(tool => tool.name).sort(),
-    ['check_result', 'file_history', 'memory_get', 'memory_recall', 'memory_remember', 'memory_search', 'my_task', 'task_board', 'update_my_task']);
+    ['check_result', 'file_history', 'memory_get', 'memory_search', 'my_task', 'task_board', 'update_my_task']);
   assert.equal((await worker.tools.my_task({})).task_id, binding.taskId);
   assert.equal((await worker.tools.check_result({ command: 'node --test a' })).check.code_fingerprint, 'observed');
   await assert.rejects(worker.tools.update_my_task({ task_id: randomUUID(), status: 'running', note: 'spoof' }), /Invalid/);
@@ -460,197 +460,48 @@ test('the common worker allowlist grants only the role MCP tools in Claude and a
   assert.equal(replies.length, ROLE_MCP_TOOLS.length);
 });
 
-test('memory_search and memory_get support digest kind, return sources and annotations, keep empty output identical and enforce byte limits', async t => {
+test('no role or lead tool writes or recalls shared memory, the retired kinds are refused and a long search reply stays within 12 KiB', async t => {
   const { cwd, env, close } = fixture(t);
   const memory = openDispatchMemory(cwd, { env });
   close.push(memory.close);
   const binding = { ...setupRole(memory), cwd };
-  const lead = createRoleTools({ cwd, env });
-  const worker = createRoleMemoryTools({ binding, env });
-
-  const { task_id } = memory.writer.planTask({ title: 'Alpha digest target', description: 'Track alphatoken in a.js', allow: ['a.js'] });
+  const lead = createRoleTools({ cwd, env }), worker = createRoleMemoryTools({ binding, env });
+  const { task_id } = memory.writer.planTask({ title: 'Alpha target', description: 'Track alphatoken in a.js', allow: ['a.js'] });
   memory.writer.recordChecks([{ id: 'chk-alpha', task_id, command: 'node --test alpha', status: 'fail', summary: 'alphatoken failed' }]);
-  const { id: findingId } = memory.writer.appendTimeline({
-    id: 'tl-alpha', kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role',
-    task_id, body: 'alphatoken observation in missing.js', occurred_at: Date.now(),
-  });
 
-  // Empty consolidation tables: no digests key, no extra annotation flags, memory_get digest returns null.
-  const emptyLead = await lead.tools.memory_search({ query: 'alphatoken' });
-  assert.equal(Object.hasOwn(emptyLead, 'digests'), false);
-  assert.ok(emptyLead.items.length >= 2);
-  for (const item of emptyLead.items) {
-    assert.equal(Object.hasOwn(item, 'stale'), false);
-    assert.equal(Object.hasOwn(item, 'superseded_by'), false);
-    assert.equal(Object.hasOwn(item, 'cluster_id'), false);
+  const call = async (roles, name, args) => {
+    let reply;
+    const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } };
+    const output = new Writable({ write(chunk, _encoding, done) { reply = JSON.parse(chunk); done(); } });
+    await serve({ roles, input: Readable.from([JSON.stringify(request) + '\n']), output });
+    return reply;
+  };
+  for (const roles of [worker, lead]) {
+    for (const name of ['memory_remember', 'memory_recall']) {
+      assert.equal(roles.list().some(tool => tool.name === name), false, name);
+      assert.equal(roles.tools[name], undefined, name);
+      const reply = await call(roles, name, { key: 'release-steps', summary: 'How to release', body: 'Tag, then publish' });
+      assert.deepEqual(reply.error, { code: -32602, message: 'Unknown tool ' + name });
+    }
+    for (const kind of ['digest', 'extraction', 'memory']) {
+      await assert.rejects(roles.tools.memory_search({ query: 'alphatoken', kinds: [kind] }), /Invalid memory_search arguments/, kind);
+      await assert.rejects(roles.tools.memory_get({ entity_type: kind, entity_id: 'chk-alpha' }), /Invalid memory_get arguments/, kind);
+    }
+    const found = await roles.tools.memory_search({ query: 'alphatoken' });
+    assert.deepEqual(Object.keys(found).sort(), ['has_more', 'items', 'mode', 'took_ms']);
+    assert.deepEqual(found.items.map(item => item.entity_type).sort(), ['check', 'task']);
+    assert.equal((await roles.tools.memory_get({ entity_type: 'check', entity_id: 'chk-alpha' })).data.summary, 'alphatoken failed');
   }
-  assert.equal(await lead.tools.memory_get({ entity_type: 'digest', entity_id: 'digest:topic_summary:missing' }), null);
+  assert.equal(memory.db.prepare("SELECT count(*) AS n FROM sqlite_schema WHERE name LIKE 'memory_key%'").get().n, 0);
 
-  // Insert active digest, sources and annotations.
-  const now = Date.now(), digestId = 'digest:topic_summary:alpha';
-  memory.db.prepare(`INSERT INTO memory_digests
-    (id,kind,tier,scope_key,status,title,body,paths_json,meta_json,created_at,updated_at)
-    VALUES(?,'topic_summary',1,'topic:alpha','active',?,?,'["a.js"]','{"task_count":1}',?,?)`)
-    .run(digestId, 'Alpha topic summary', 'Consolidated alphatoken status card', now, now);
-  memory.db.prepare(`INSERT INTO memory_digest_sources(digest_id,source_type,source_id,role,source_at) VALUES
-    (?,'task',?,'evidence',?),(?,'timeline',?,'evidence',?)`).run(digestId, task_id, now, digestId, findingId, now);
-  memory.db.prepare(`INSERT INTO memory_annotations
-    (entity_type,entity_id,annotation_kind,status,detail_json,evidence_type,evidence_id,updated_at) VALUES
-    ('timeline',?,'stale_path','active','{"missing_paths":["missing.js"]}',NULL,NULL,?),
-    ('check','chk-alpha','superseded','active','{"reason":"later_pass"}','check','chk-pass-1',?)`)
-    .run(findingId, now, now);
-
-  const withDigests = await lead.tools.memory_search({ query: 'alphatoken' });
-  assert.equal(withDigests.digests?.length, 1);
-  assert.deepEqual(
-    { id: withDigests.digests[0].id, kind: withDigests.digests[0].kind, source_count: withDigests.digests[0].source_count },
-    { id: digestId, kind: 'topic_summary', source_count: 2 },
-  );
-  const foundTimeline = withDigests.items.find(item => item.entity_type === 'timeline' && item.entity_id === findingId);
-  const foundCheck = withDigests.items.find(item => item.entity_type === 'check' && item.entity_id === 'chk-alpha');
-  assert.equal(foundTimeline?.stale, true);
-  assert.equal(foundCheck?.superseded_by, 'chk-pass-1');
-
-  const digestOnly = await worker.tools.memory_search({ query: 'alphatoken', kinds: ['digest'] });
-  assert.equal(digestOnly.digests?.length, 1);
-  assert.equal(digestOnly.digests[0].id, digestId);
-
-  const got = await worker.tools.memory_get({ entity_type: 'digest', entity_id: digestId });
-  assert.equal(got.entity_type, 'digest');
-  assert.equal(got.entity_id, digestId);
-  assert.equal(got.data.title, 'Alpha topic summary');
-  assert.deepEqual(got.data.sources.map(src => [src.source_type, src.source_id]), [['task', task_id], ['timeline', findingId]]);
-
-  // Large digest pagination through MCP stays under 64 KiB.
-  const hugeId = 'digest:period_summary:huge', hugeBody = '大段历史摘要\n'.repeat(6000);
-  memory.db.prepare(`INSERT INTO memory_digests
-    (id,kind,tier,scope_key,status,title,body,paths_json,meta_json,created_at,updated_at)
-    VALUES(?,'period_summary',1,'period:huge','active','Huge summary',?,'[]','{}',?,?)`).run(hugeId, hugeBody, now, now);
-  let byte_offset = 0, assembled = '';
-  do {
-    const content = await rpc(lead, 'memory_get', { entity_type: 'digest', entity_id: hugeId, byte_offset });
-    assert.ok(Buffer.byteLength(JSON.stringify(content)) <= 64 * 1024);
-    const page = JSON.parse(content);
-    assembled += page.data;
-    byte_offset = page.next_byte_offset;
-  } while (byte_offset);
-  assert.equal(JSON.parse(assembled).body, hugeBody);
-
-  // Pass-through: reader-provided digests/annotations are preserved verbatim and bounded to 12 KiB over MCP.
-  const stubbed = createRoleMemoryTools({
-    binding,
-    openMemory: () => ({
-      available: true,
-      reader: {
-        search: () => ({
-          mode: 'fts5', took_ms: 1, has_more: false,
-          items: [{ entity_type: 'bug', entity_id: 'b1', stale: true, cluster_id: 'digest:issue_cluster:1', title: 'B', snippet: 'S', paths: [] }],
-          digests: [
-            { id: 'd1', kind: 'topic_summary', title: 'T1', snippet: 'X'.repeat(6000), source_count: 4 },
-            { id: 'd2', kind: 'topic_summary', title: 'T2', snippet: 'Y'.repeat(6000), source_count: 2 },
-            { id: 'd3', kind: 'topic_summary', title: 'T3', snippet: 'Z'.repeat(6000), source_count: 1 },
-          ],
-        }),
-      },
-      close() {},
-    }),
-  });
-  const direct = await stubbed.tools.memory_search({ query: 'anything' });
-  assert.equal(direct.digests.length, 3);
-  assert.equal(direct.items[0].cluster_id, 'digest:issue_cluster:1');
+  const items = ['X', 'Y', 'Z'].map((letter, index) => ({ entity_type: 'bug', entity_id: 'b' + index, title: 'B', snippet: letter.repeat(6000), paths: [] }));
+  const stubbed = createRoleMemoryTools({ binding,
+    openMemory: () => ({ available: true, reader: { search: () => ({ mode: 'fts5', took_ms: 1, has_more: false, items }) }, close() {} }) });
+  assert.equal((await stubbed.tools.memory_search({ query: 'anything' })).items.length, 3);
   const wire = await rpc(stubbed, 'memory_search', { query: 'anything' });
   assert.ok(Buffer.byteLength(JSON.stringify(wire)) <= 12 * 1024);
-  const parsed = JSON.parse(wire);
-  assert.equal(parsed.has_more, true);
-  assert.ok(parsed.digests.length < 3);
-});
-
-test('memory_search and memory_get accept extraction kind, preserve extractions verbatim, stay identical when empty and trim over 12 KiB', async t => {
-  const { cwd, env, close } = fixture(t);
-  const memory = openDispatchMemory(cwd, { env });
-  close.push(memory.close);
-  const binding = { ...setupRole(memory), cwd };
-
-  const searchCalls = [], getCalls = [];
-  const sampleExtractions = [
-    { id: 'ext:1', category: 'owner_requirement', authority: 'owner_said', summary: 'Use before/after metrics', verbatim_quote: '必须数字对比', source_type: 'timeline', source_id: 'tl-1', source_at: 100 },
-    { id: 'ext:2', category: 'project_fact', authority: 'model_inferred', summary: 'X'.repeat(6000), verbatim_quote: 'Quote 2', source_type: 'run', source_id: 'r-2', source_at: 99 },
-    { id: 'ext:3', category: 'project_fact', authority: 'model_inferred', summary: 'Y'.repeat(6000), verbatim_quote: 'Quote 3', source_type: 'run', source_id: 'r-3', source_at: 98 },
-  ];
-  const bigEntryBody = '长提取原话\n'.repeat(6000);
-  const stubbed = createRoleMemoryTools({
-    binding,
-    openMemory: () => ({
-      available: true,
-      reader: {
-        search: args => {
-          searchCalls.push(args);
-          if (args.query === 'empty') return { mode: 'fts5', took_ms: 1, items: [], has_more: false };
-          return {
-            mode: 'fts5', took_ms: 1, has_more: false,
-            items: [{ entity_type: 'task', entity_id: 't1', title: 'T', snippet: 'S', paths: [] }],
-            extractions: args.query === 'oversized' ? sampleExtractions : [sampleExtractions[0]],
-          };
-        },
-        getEntry: args => {
-          getCalls.push(args);
-          if (args.entity_id === 'ext:missing') return null;
-          if (args.entity_id === 'ext:huge') {
-            return { entity_type: 'extraction', entity_id: 'ext:huge', data: { id: 'ext:huge', verbatim_quote: bigEntryBody, sources: [] }, next_byte_offset: null };
-          }
-          return {
-            entity_type: 'extraction', entity_id: args.entity_id,
-            data: { ...sampleExtractions[0], sources: [{ source_type: 'timeline', source_id: 'tl-1', role: 'primary' }] },
-            next_byte_offset: null,
-          };
-        },
-      },
-      close() {},
-    }),
-  });
-  const leadStubbed = createRoleTools({
-    cwd, env,
-    openMemory: () => ({
-      available: true,
-      reader: {
-        search: () => ({ mode: 'fts5', took_ms: 1, items: [], extractions: [sampleExtractions[0]], has_more: false }),
-        getEntry: () => ({ entity_type: 'extraction', entity_id: 'ext:1', data: sampleExtractions[0], next_byte_offset: null }),
-      },
-      close() {},
-    }),
-  });
-
-  // Schema accepts 'extraction' for both lead and worker memory_search and memory_get.
-  const leadFound = await leadStubbed.tools.memory_search({ query: 'metrics', kinds: ['extraction'] });
-  assert.deepEqual(leadFound.extractions, [sampleExtractions[0]]);
-  assert.equal((await leadStubbed.tools.memory_get({ entity_type: 'extraction', entity_id: 'ext:1' })).entity_type, 'extraction');
-
-  // Empty search omits extractions key verbatim.
-  const emptyRes = await stubbed.tools.memory_search({ query: 'empty' });
-  assert.equal(Object.hasOwn(emptyRes, 'extractions'), false);
-  assert.equal(await stubbed.tools.memory_get({ entity_type: 'extraction', entity_id: 'ext:missing' }), null);
-
-  // Verbatim pass-through for small results.
-  const smallRes = await stubbed.tools.memory_search({ query: 'metrics', kinds: ['task', 'extraction'] });
-  assert.deepEqual(searchCalls.at(-1).kinds, ['task', 'extraction']);
-  assert.deepEqual(smallRes.extractions, [sampleExtractions[0]]);
-  const got = await stubbed.tools.memory_get({ entity_type: 'extraction', entity_id: 'ext:1' });
-  assert.equal(getCalls.at(-1).entity_type, 'extraction');
-  assert.equal(got.data.sources[0].source_id, 'tl-1');
-
-  // Oversized extractions are trimmed to <= 12 KiB over MCP with has_more: true.
-  const wire = await rpc(stubbed, 'memory_search', { query: 'oversized' });
-  assert.ok(Buffer.byteLength(JSON.stringify(wire)) <= 12 * 1024);
-  const parsed = JSON.parse(wire);
-  assert.equal(parsed.has_more, true);
-  assert.ok(Array.isArray(parsed.extractions) && parsed.extractions.length < 3);
-
-  // Large extraction memory_get stays <= 64 KiB via boundedEntry pagination.
-  const paged = await rpc(stubbed, 'memory_get', { entity_type: 'extraction', entity_id: 'ext:huge', byte_offset: 0 });
-  assert.ok(Buffer.byteLength(JSON.stringify(paged)) <= 64 * 1024);
-  const pagedObj = JSON.parse(paged);
-  assert.equal(pagedObj.encoding, 'json');
-  assert.ok(pagedObj.next_byte_offset > 0);
+  assert.equal(JSON.parse(wire).has_more, true);
+  assert.equal(JSON.parse(wire).items.length, 1);
 });
 
 test('role_result records structured role-result-read facts for every call without storing answer text', async t => {

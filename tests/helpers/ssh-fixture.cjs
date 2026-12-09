@@ -110,8 +110,9 @@ class SSHWorker {
   }
 }
 
+// probe: what the fake worker says of the outside network (reachable, unreachable, no_curl, or old: a worker without the request).
 async function createSSHFixture({ password = false, unknownHost = false, nativeWorker = process.platform !== 'win32',
-  diagnostic = () => {} } = {}) {
+  diagnostic = () => {}, probe = 'reachable' } = {}) {
   const prefix = path.join(os.tmpdir(), 'agentrix-ssh-test-');
   const directory = await fs.mkdtemp(prefix);
   const hostKey = generateKeyPairSync('rsa', { modulusLength: 2048, privateKeyEncoding: { type: 'pkcs1', format: 'pem' }, publicKeyEncoding: { type: 'spki', format: 'pem' } }).privateKey;
@@ -128,6 +129,8 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
   const secret = '测试口令-' + randomBytes(12).toString('hex');
   const connections = new Set(), sockets = new Set(), children = new Set(), failures = [];
   let workers = 0, closing;
+  // The fake worker's answer, changeable between requests; how often it was asked; a promise an answer waits for.
+  const network = { answer: probe, asked: 0, wait: null };
   const server = new Server({ hostKeys: [hostKey] }, client => {
     connections.add(client);
     client.on('error', () => {});
@@ -159,9 +162,33 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
           // Linux CI executes the actual Python worker and remote PTY.
           // Each terminal is a channel of the one worker (remote-connection.cjs), named in every message both ways.
           let buffer = ''; let started = false;
+          const shells = new Map();
           const send = (name, value) => channel.write('PGW1 ' + JSON.stringify({ ...value, channel: name }) + '\n');
+          // What the real shell does with a typed line: `agentrix` prints its own line and asks the desktop for the view, `cd`
+          // moves, and each line ends with the next prompt.
+          const typed = (name, data) => {
+            const shell = shells.get(name);
+            shell.line += Buffer.from(data, 'base64').toString('utf8');
+            if (!/[\r\n]/.test(shell.line)) return;
+            const word = shell.line.trim(); shell.line = '';
+            const event = (type, fields) => send(name, { type: 'event',
+              event: { type, projectId: shell.projectId, sessionKey: shell.token, sequence: ++shell.sequence, ...fields } });
+            if (word.startsWith('cd ')) shell.cwd = word.slice(3);
+            if (word === 'agentrix') {
+              send(name, { type: 'data', data: Buffer.from('已请求进入 Agentrix 版面。\r\n').toString('base64') });
+              event('open-view');
+            }
+            event('shell-prompt', { codexAvailable: true, ...(shell.cwd && { cwd: shell.cwd }) });
+          };
           const request = async message => {
             const local = { path: project };
+            if (message.op === 'network-probe') {
+              network.asked++; await network.wait;
+              if (network.answer === 'old') throw new Error('不支持的远程请求。');
+              const reachable = network.answer === 'reachable';
+              return { reachable, reason: reachable ? 'ok' : network.answer,
+                detail: network.answer === 'unreachable' ? 'curl: (6) Could not resolve host: www.google.com' : '' };
+            }
             if (message.op === 'directory') return listDirectory(local, message.path, message.offset || 0);
             if (message.op === 'git') return readGitRaw(project, message.action, message.value);
             if (message.op === 'preview') return readProjectFile(local, message.path, message.page || 0);
@@ -187,9 +214,10 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
               if (!started) { started = true; continue; }
               const message = JSON.parse(line), name = message.channel;
               if (message.op === 'open') {
+                shells.set(name, { projectId: message.projectId, token: message.token, sequence: 1, line: '' });
                 send(name, { type: 'ready', info: { root: '/srv/fixture', branch: 'main', platform: 'linux' } });
                 send(name, { type: 'event', event: { type: 'shell-prompt', projectId: message.projectId, sessionKey: message.token, sequence: 1, codexAvailable: true } });
-              } else if (message.op === 'input') send(name, { type: 'data', data: message.data });
+              } else if (message.op === 'input') { send(name, { type: 'data', data: message.data }); typed(name, message.data); }
               else if (message.id) request(message).then(value => send(name, { type: 'response', id: message.id, ok: true, value }), error => send(name, { type: 'response', id: message.id, ok: false, error: error.message }));
             }
           });
@@ -239,7 +267,7 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
     const configFile = path.join(directory, 'config');
     const quoted = value => '"' + value.replace(/\\/g, '/') + '"';
     await fs.writeFile(configFile, `Host fixture\n  HostName 127.0.0.1\n  Port ${port}\n  User fixture\n  IdentityFile ${quoted(identity)}\n  IdentitiesOnly yes\n  UserKnownHostsFile ${quoted(knownHosts)}\n  StrictHostKeyChecking ${unknownHost ? 'ask' : 'yes'}\n  LogLevel ERROR\n`);
-    return { directory, home, project, secret, configFile, knownHosts, port,
+    return { directory, home, project, secret, configFile, knownHosts, port, network,
       // How many SSH connections started a worker.
       get workers() { return workers; },
       snapshot() {

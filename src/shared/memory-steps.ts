@@ -1,6 +1,6 @@
 // The lead's memory as a conversation tells it: one quiet line per note kept or taken back, never a document card.
-// Two sources say a note was kept. The project's memory tools (memory_remember / memory_recall, served beside the record tools) name the note by
-// its key in their arguments and result; a CLI's own memory folder (Claude Code's <home>/.claude/projects/<project>/memory) holds one Markdown file
+// Two sources say a note was kept. The retired project memory tools (memory_remember / memory_recall, read only from older conversations) name the
+// note by its key in their arguments and result; a CLI's own memory folder (Claude Code's <home>/.claude/projects/<project>/memory) holds one Markdown file
 // per note, its name and description in the file's front matter. The folder is told by where the file is, never by its name.
 // The words come through the caller's t (src/shared/i18n.ts), so this module loads without the locale file.
 import type { AgentActionBrief } from './types';

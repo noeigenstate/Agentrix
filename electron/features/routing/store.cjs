@@ -7,7 +7,6 @@ const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
 const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
-const { resolveMemorySeat } = require('./service-seats.cjs');
 const { roleIds } = require('./role-defaults.cjs');
 const { readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
 const { renderRoutingGuide, modelWords } = require('./guide-render.cjs');
@@ -346,13 +345,13 @@ class RoutingStore {
     const agents = this.getAgents(), installed = Object.fromEntries(agentIds().map(id => [id, !!agents[id]?.installed]));
     const remote = this.remoteCatalog(project);
     let rows = [...this.modelCatalog.rows(), ...this.getModels()], defaults;
-    const serviceCatalog = modelSeats.catalog(installed, rows);
+    const localCatalog = modelSeats.catalog(installed, rows);
     const catalogAt = this.modelCatalog.timestamps(), catalogErrors = this.modelCatalog.errors();
     if (remote) {
       const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps();
       // Keep inherited seats until the first remote inventory supplies defaults of its own.
       if (sshCatalogAgents.every(agent => timestamps[agent] === null)) {
-        defaults = modelSeats.defaultsFor(installed, serviceCatalog, roleIds(entry));
+        defaults = modelSeats.defaultsFor(installed, localCatalog, roleIds(entry));
       }
       rows = rows.filter(row => !sshCatalogAgents.includes(agentOfModel(row?.resolvedModel || row?.model || row?.value || ''))).concat(observed);
       for (const agent of sshCatalogAgents) {
@@ -361,7 +360,7 @@ class RoutingStore {
         if (errors[agent]) catalogErrors[agent] = errors[agent]; else delete catalogErrors[agent];
       }
     }
-    const catalog = remote ? modelSeats.catalog(installed, rows) : serviceCatalog;
+    const catalog = remote ? modelSeats.catalog(installed, rows) : localCatalog;
     defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = this.options.routing || {};
     const restore = (raw, options) => {
@@ -372,7 +371,7 @@ class RoutingStore {
       } catch { return null; }
     };
     const template = restore(stored.template);
-    return { entry, installed, catalog, serviceCatalog, catalogAt, catalogErrors, defaults, stored, restore,
+    return { entry, installed, catalog, catalogAt, catalogErrors, defaults, stored, restore,
       template: template ?? emptyConfig(), invalidTemplate: stored.template != null && !template };
   }
 
@@ -410,17 +409,9 @@ class RoutingStore {
     if (cached?.entry === entry && cached.key === key) return structuredClone(cached.review);
     const proposed = withHistoricalRoles(entry, file.config, defaults, usedSeats);
     const next = resolveTeam(entry, proposed, defaults), previous = resolveTeam(entry, active, defaults);
-    const review = reviewFile(file, reason, next, previous, catalog, active);
+    const review = reviewFile(file, reason, next, previous, catalog);
     this.routingReviews.set(project.id, { entry, key, review });
     return structuredClone(review);
-  }
-
-  memorySeat(projectId = null) {
-    const context = this.routingContext();
-    if (!context) return null;
-    const project = this.getProjects().find(item => item.id === projectId);
-    const { config } = this.routingSelection(context, project, false);
-    return resolveMemorySeat(config ?? context.template, context.catalog);
   }
 
   seatsInfo(projectId = null, terminalId = null, review = false) {
@@ -432,7 +423,6 @@ class RoutingStore {
     const { config, source } = this.routingSelection(context, project, review);
     const activeConfig = config ?? template;
     const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
-    const services = { memory: resolveMemorySeat(activeConfig, context.serviceCatalog) };
     const snapshot = binding && (!projectId || binding.projectId === projectId) ? this.sessionSnapshot(binding.projectId, binding.sessionId) : null;
     const roles = team.team.map(item => item.row);
     const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog, project?.kind === 'ssh');
@@ -444,7 +434,7 @@ class RoutingStore {
     const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
       ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
-      effective, current, currentRoles: current ? applied?.roles ?? roles : null, services,
+      effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
       catalogAt: context.catalogAt, catalogErrors: context.catalogErrors };
   }
@@ -552,7 +542,7 @@ class RoutingStore {
     if (current && project.kind !== 'ssh' && current.file.digest !== base) return routingFailure('file-changed');
     let config, team;
     try {
-      ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh', serviceCatalog: context.serviceCatalog }));
+      ({ config } = cleanConfig(raw, entry, catalog, { remote: scope === 'project' && project.kind === 'ssh' }));
       // The dialog omits library roles set to their shipped default (disabled).
       for (const id of current?.usedSeats ?? []) {
         const role = config.roles[id];

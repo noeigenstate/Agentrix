@@ -3,6 +3,7 @@
 A planner's tool-shell calls to Codex exec and Claude print mode pass through PATH shims. Native mode runs them on the real CLI. Conductor mode directs the planner to the role tools. The owner's shell, scripts and typed commands keep their real CLI path.
 The MCP command carries the lead provider and, for a lead with a saved lead seat, its model and effort.
 The owner terminal runs claude, codex and agy as typed: no shim, no wrapper, no redirect.
+The one word of Agentrix's own in a terminal is `agentrix` in an SSH terminal, a function of that shell's rc file (integration/remote-worker.py) that asks the desktop for the Agentrix view; it stands in front of no CLI.
 In a planner shell, the terminal adapter declares agy invocations with arguments as delegations, with version and help available in either mode.
 
 The session mode is read through `readSessionMode`.

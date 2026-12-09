@@ -898,3 +898,34 @@ test('a reopened project stays pending when routing.json changed while closed, a
   assert.equal(restored.effective.designer.model, 'haiku');
   assert.equal(saved.trust[unchangedLegacyReopen.id].digest, secondPending.routing.digest);
 });
+
+test('a trusted routing file from a release with the memory model seat stays trusted, is not rewritten and loses the block on the next save', t => {
+  const { readRouting } = require('../electron/features/routing/project-routing.cjs');
+  const { store, projects: [project], options, errors } = fixture(t);
+  const custom = { conductor: true, roles: { architect: seat('haiku'), qa: { enabled: false } } };
+  assert.deepEqual(store.setRouting('project', project.id, custom, null), { ok: true });
+  store.close();
+  // What the older release left behind: the block in the file and in the accepted copy, under the digest of that file.
+  const services = { memory: { model: 'opus', effort: 'low', fallbacks: [{ model: 'sonnet', effort: 'low' }] } };
+  const old = JSON.stringify({ ...JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), services }, null, 2) + '\n';
+  fs.writeFileSync(routeFile(project), old);
+  const saved = JSON.parse(fs.readFileSync(store.optionsFile, 'utf8'));
+  const trust = saved.routing.trust[project.id];
+  Object.assign(trust, { digest: readRouting(project.path).digest, config: { ...trust.config, services } });
+  fs.writeFileSync(store.optionsFile, JSON.stringify(saved));
+
+  const reopened = new RoutingStore(options);
+  t.after(() => reopened.close());
+  const info = reopened.seatsInfo(project.id, null, true);
+  assert.deepEqual([info.routing.state, info.routing.layer, info.routing.review, info.routing.actions], ['trusted', 'file', undefined, []]);
+  assert.deepEqual(info.config, custom);
+  assert.equal(Object.hasOwn(info, 'services'), false);
+  assert.equal(reopened.launch(project, false, 'resumed', { agent: 'claude' }).conductor, true);
+  assert.deepEqual(errors, []);
+  assert.equal(fs.readFileSync(routeFile(project), 'utf8'), old, 'reading never writes the file back');
+  assert.equal(reopened.memorySeat, undefined);
+
+  assert.deepEqual(reopened.setRouting('project', project.id, { ...custom, roles: { ...custom.roles, qa: { enabled: true } } }, info.routing.digest), { ok: true });
+  assert.equal(Object.hasOwn(JSON.parse(fs.readFileSync(routeFile(project), 'utf8')), 'services'), false);
+  assert.doesNotMatch(fs.readFileSync(reopened.optionsFile, 'utf8'), /"services"/);
+});

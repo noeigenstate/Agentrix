@@ -9,7 +9,7 @@ const errorWithCode = code => Object.assign(new Error(code), { code });
 const OWN_AGENT_TOOL = 'invoke_subagent';
 
 // Every local agy process Agentrix starts runs in a profile (--gemini-dir) that Agentrix generates: one per project, keyed by
-// its Agentrix project ID, so a project's lead, roles and memory seat share one and no project sees another's history.
+// its Agentrix project ID, so a project's lead and roles share one and no project sees another's history.
 // Calls with no project share a neutral profile. Nothing comes from the owner's own ~/.gemini.
 function agyProfileDir({ dataDir, env = process.env, projectId = null }) {
   const root = dataDir || env.AGENTRIX_DATA_DIR;

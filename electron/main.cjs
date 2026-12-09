@@ -18,8 +18,7 @@ const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
-const { createMemorySeat } = require('./app/memory-seat.cjs');
-const { withMemberPresence } = require('./features/native-session/service-runner.cjs');
+const { createMemberAvailability, withMemberPresence } = require('./features/native-session/member-availability.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
 const { createCloseGuards, createTerminalLifecycle, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
@@ -52,6 +51,7 @@ const { createProjectImageAuto } = require('./features/workspace/project-image-a
 const { projectSvgForTheme } = require('./project-svg.cjs');
 const { createSshRuntime } = require('./features/ssh/runtime.cjs');
 const { registerSshIpc } = require('./features/ssh/ipc.cjs');
+const { createSshView } = require('./features/ssh/view.cjs');
 const { registerFilesIpc } = require('./features/files/ipc.cjs');
 const { createEditorGuard } = require('./features/files/editor-guard.cjs');
 const { createGitRuntime } = require('./features/git/runtime.cjs');
@@ -140,19 +140,12 @@ setConversationTranslator(t);
 let window, tray, store, eventServer, sshAuth, updateManager, quitting = false, updatesIpc, projectImageAuto, windowZoom, dashboardWindow = null, labWindow = null;
 let macTitlebar = null;
 const sessions = new Map();
-const memorySeat = createMemorySeat({
-  dataDir: app.getPath('userData'), clientVersion: app.getVersion(), packaged: app.isPackaged,
-  getRouting: () => routing, getNativeSessions: () => nativeSessions, getAgents: () => agents,
-  getClaudeRuntime: () => claudeRuntime, getClaudeLocator: () => claudeLocator, getCodexExecutable: () => codexExecutable,
+const memberAvailability = createMemberAvailability({
+  getRouting: () => routing, getAgents: () => agents, getClaudeRuntime: () => claudeRuntime,
   getProjectAccounts: () => projectAccounts, getClaudeAccounts: () => claudeAccounts, getCodexAccounts: () => codexAccounts,
-  readSubscriptionLimits: projectId => readNativeSubscriptionLimits(projectId),
-  getEnv: () => withoutAppImage(process.env), adapterOf, onAvailabilityChange: refreshMemberPresence,
+  readSubscriptionLimits: projectId => readNativeSubscriptionLimits(projectId), adapterOf, onAvailabilityChange: refreshMemberPresence,
 });
-const memory = createMainMemory({
-  userData: app.getPath('userData'), report: message => report(t(message)),
-  runMemoryCall: request => memorySeat.runMemoryCall(request),
-  findProject: projectId => store?.projects?.find(project => project.id === projectId) || null,
-});
+const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
   findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report });
@@ -236,7 +229,7 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
 const host = {
-  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memorySeat, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
+  sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
@@ -273,7 +266,7 @@ const host = {
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
     let factory;
-    // A role's run names its pane; it shares the agy profile of the pane's project with the lead and the memory seat.
+    // A role's run names its pane; it shares the agy profile of the pane's project with the lead.
     registerAgyWorker({ control: options.control, adapterOf, adapterOfModel, roleResultServer: options.roleResultServer,
       geminiDirOf: run => agyProfileDir({ dataDir: app.getPath('userData'), projectId: store?.findTerminal(run.projectId)?.project.id ?? run.projectId }),
       readRoleResult: (folder, id) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, id),
@@ -314,7 +307,7 @@ host.readLeadRoles = async (...args) => {
 };
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
-Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host));
+Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host), createSshView(host));
 // A conductor lead's background CI watch reads GitHub through project memory and wakes the pane's lead once.
 host.ciWatch = createCiWatch({ report,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
@@ -328,7 +321,7 @@ const clipboardWrites = new ClipboardWrites();
 const powershellPath = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
 const cmdPath = process.env.ComSpec || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'cmd.exe');
 function send(channel, ...args) {
-  memorySeat.observeWindowMessage(channel, args[0]);
+  memberAvailability.observeWindowMessage(channel);
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
 }
 let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '';
@@ -355,7 +348,7 @@ function refreshMemberPresenceAt(at) {
 const claudeLocator = createLocator({ storedPath });
 const agyInstall = adapterOf('agy')?.install;
 const agents = new AgentsManager({
-  onChange: state => { send('agents:changed', state); memorySeat.observeAgentsState(state); }, translate: t,
+  onChange: state => send('agents:changed', state), translate: t,
   claude: () => claudeLocator.peek(), refreshClaude: () => checkClaude('refresh'), codex: () => codexLocator.peek(), refreshCodex: () => checkCodex('scan'),
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
 // Published CLI releases, checked in the background after startup; an update runs only on the owner's click, never while a local session or role of that CLI runs.
@@ -397,7 +390,7 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 host.memberPresence = (info, projectId, terminalId) => {
   const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
-  const decorated = withMemberPresence(info, project, terminalId, sessions, memorySeat.presence,
+  const decorated = withMemberPresence(info, project, terminalId, sessions, memberAvailability.presence,
     () => claudeRuntime?.credentials.status().saved === true);
   for (const role of [...decorated?.roles ?? [], ...decorated?.currentRoles ?? []]) refreshMemberPresenceAt(role.presence?.resetsAt);
   return decorated;
@@ -457,7 +450,6 @@ if (!app.requestSingleInstanceLock()) {
       },
       getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats,
       changed: (leadMoves, savedProjectId) => {
-        memorySeat.observeCatalog(routing.modelCatalog.timestamps());
         const refreshed = refreshRoutingNotes(leadMoves, savedProjectId);
         send('routing:changed');
         // A mode switch changes which sub-agents are listed as members.
@@ -466,8 +458,7 @@ if (!app.requestSingleInstanceLock()) {
       }, report,
       routingNote: () => routingNote(app.getPath('userData')) });
     routing.syncWatchers();
-    Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup'))
-      .then(() => memorySeat.observeCatalog(routing.modelCatalog.timestamps())).catch(report);
+    Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup')).catch(report);
     projectImageAuto = autoProjectImages({ createProjectImageAuto, store, projectImageCandidates, broadcast, get quitting() { return quitting; } });
     launchProjectId = openLaunchFolder(process.argv, process.cwd());
     voiceManager = new VoiceManager({ directory: voiceDirectory, model: store.settings.voiceModel, fetcher: (url, options) => electronNet.fetch(url, options), changed: state => send('voice:state', state) });

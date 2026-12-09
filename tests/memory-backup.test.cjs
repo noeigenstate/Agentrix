@@ -310,6 +310,50 @@ for (const version of [2, 3]) {
   });
 }
 
+test('a text backup an older release wrote with keyed memories restores every record and leaves the keyed memories out', async t => {
+  const { filename, backupDir } = location(t), db = openMemoryDb(filename);
+  const fact = { type: 'intervention', id: 'queued-run', messageId: 'message', at: 12, text: 'A recoverable control' };
+  let file;
+  try {
+    const writer = createMemoryWriter(db);
+    timeline(writer, 'owner-ask', 'Keep the release notes short');
+    writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:backup' }, { title: 'Short notes', body: 'Three lines at most', scope: 'project' });
+    assert.equal(recordRunFact(db, fact).added, 1);
+    ({ file } = await exportBackupJsonl(db));
+  } finally { db.close(); }
+  // The header an older release wrote: the same checksum covers its keyed memories.
+  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+  records.pop();
+  assert.deepEqual(Object.keys(records[0]).sort(), ['format', 'runFacts', 'version']);
+  records[0].memoryKeyRevisions = [{ id: 'rev-1', key: 'release-steps', summary: 'How to release', body: 'Tag, then publish', quote: null,
+    aliases_json: '[]', actor: 'orchestrator', seat: null, session_id: 'session-1', run_id: null, saved_at: 5 }];
+  records[0].memoryKeyEdits = [{ id: 'edit-1', key: 'release-steps', revision: 'rev-1', summary: 'Release steps', replacement: null, edited_at: 6 }];
+  const body = records.map(record => JSON.stringify(record) + '\n').join('');
+  fs.writeFileSync(file, body + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
+
+  fs.writeFileSync(filename, 'damaged database');
+  const result = await rebuildFromBackup(filename, backupDir);
+  assert.equal(result.invalidBackups, 0);
+  const rebuilt = openMemoryDb(filename);
+  try {
+    const read = createMemoryReader(rebuilt);
+    assert.deepEqual(read.listActiveRules([]).map(rule => rule.title), ['Short notes']);
+    assert.equal(read.getEntry({ entity_type: 'timeline', entity_id: 'owner-ask' }).data.body, 'Keep the release notes short');
+    assert.deepEqual(listRunFacts(rebuilt, { runId: 'queued-run' }), [fact]);
+    assert.deepEqual(rebuilt.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_key%'").all(), []);
+    assert.deepEqual(read.search({ query: 'release-steps' }).items, []);
+    const next = await exportBackupJsonl(rebuilt);
+    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(next.file, 'utf8').split('\n')[0])).sort(), ['format', 'runFacts', 'version']);
+  } finally { rebuilt.close(); }
+  // A header field of the wrong shape is still an invalid backup, as before.
+  records[0].memoryKeyEdits = 'none';
+  const broken = records.map(record => JSON.stringify(record) + '\n').join('');
+  fs.writeFileSync(file, broken + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(broken).digest('hex') }) + '\n');
+  fs.rmSync(path.join(backupDir, 'memory-backup.1.jsonl'), { force: true });
+  fs.writeFileSync(filename, 'damaged database');
+  assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 1);
+});
+
 test('a current backup exports and restores an unattributed session input', async t => {
   const { filename, backupDir } = location(t), db = openMemoryDb(filename);
   try {

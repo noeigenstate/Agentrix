@@ -38,21 +38,17 @@ const flag = { type: 'boolean' };
 const strings = { type: 'array', items: str, maxItems: 100 };
 const integer = (minimum, maximum) => ({ type: 'integer', minimum, maximum });
 const oneOf = (...values) => ({ ...str, enum: values });
-const kinds = oneOf('task', 'run', 'change', 'check', 'bug', 'timeline', 'rule', 'digest', 'extraction');
-const searchKinds = oneOf(...kinds.enum, 'memory');
-const memoryKey = { ...str, maxLength: 80 };
+const kinds = oneOf('task', 'run', 'change', 'check', 'bug', 'timeline', 'rule');
 const definition = (name, description, properties, required = [], readOnly = false) => ({ name, description,
   ...(readOnly && { annotations: { readOnlyHint: true } }),
   inputSchema: { type: 'object', properties, required, additionalProperties: false } });
 const { createRoomRoleHandler, createRoomRoleTools } = roomToolCatalog(definition, validInput);
 
 const MEMORY_READS = [
-  definition('memory_search', 'Search project memory, including keys, summaries and aliases, as well as tasks, decisions, changes and checks. Use offset to continue.',
-    { query: str, kinds: { ...strings, items: searchKinds }, seat: str, file: str, status: str, since_ms: integer(0), limit: integer(1, 30), offset: integer(0) }, ['query'], true),
+  definition('memory_search', 'Search the project records: tasks, runs, changes, checks, bugs, the timeline and owner rules. Use offset to continue.',
+    { query: str, kinds: { ...strings, items: kinds }, seat: str, file: str, status: str, since_ms: integer(0), limit: integer(1, 30), offset: integer(0) }, ['query'], true),
   definition('memory_get', 'Read one memory record. Continue with next_byte_offset when present.',
     { entity_type: kinds, entity_id: str, byte_offset: integer(0) }, ['entity_type', 'entity_id'], true),
-  definition('memory_recall', 'Read a project memory by its exact key, including the full text, owner quote, source and related keys.',
-    { key: memoryKey }, ['key'], true),
   definition('task_board', 'Read project tasks and upstream status. Imported tasks are hidden by default.',
     { status: strings, parent_task_id: str, seat: str, include_done_limit: integer(0, 50), include_archived: flag }, [], true),
   definition('file_history', 'Read recorded changes, checks and bugs for a project path or task. Pass next_offset as offset when has_more is true.',
@@ -61,16 +57,13 @@ const MEMORY_READS = [
     + 'When check.reusable is false, the code state was inferred. Rerun the check to confirm.',
     { command: str }, ['command'], true),
 ];
-const MEMORY_REMEMBER = definition('memory_remember', 'Remember project knowledge by a short, readable key. Saving the same key updates its current version.',
-  { key: memoryKey, summary: { ...str, maxLength: 240 }, text: { ...str, maxLength: 8000 }, quote: { ...str, maxLength: 3000 },
-    aliases: { type: 'array', items: memoryKey, maxItems: 10 }, supersedes: memoryKey }, ['key', 'summary', 'text']);
-const ROLE_MEMORY = [...MEMORY_READS, MEMORY_REMEMBER,
+const ROLE_MEMORY = [...MEMORY_READS,
   definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
   definition('update_my_task', 'Record progress on this role’s own running task.',
     { status: oneOf('running', 'waiting', 'blocked'), note: { ...str, maxLength: 500 }, blocked_by: str }, ['status', 'note']),
 ];
 const attributionFields = { introduced_by_commit: str, attribution_evidence: str };
-const LEAD_MEMORY = [...MEMORY_READS, MEMORY_REMEMBER,
+const LEAD_MEMORY = [...MEMORY_READS,
   definition('plan_task', 'Add a planned task to the project board.',
     { title: str, description: str, seat: str, parent_task_id: str, depends_on: strings, allow: strings, read_only: flag }, ['title', 'description']),
   definition('update_task', 'Change task status using recorded evidence. For acceptance, cite an owner_action linked to this task or received after its last handback.', {
@@ -151,7 +144,7 @@ const TOOLS = [
 ];
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
-const readOps = { memory_search: 'search', memory_get: 'getEntry', memory_recall: 'recall', task_board: 'taskBoard', file_history: 'fileHistory' };
+const readOps = { memory_search: 'search', memory_get: 'getEntry', task_board: 'taskBoard', file_history: 'fileHistory' };
 const writeOps = { update_task: 'transitionTask', update_bug: 'updateBug' };
 const memoryStatus = reason => ({ available: false, reason });
 const queuedTask = () => ({ ...memoryStatus('memory_write_spooled'), spooled: true });
@@ -177,21 +170,6 @@ function updateBoundTask(memory, binding, args) {
   if (pending?.has('finalizeRun')) return memoryStatus('role_run_ended');
   const writer = pending?.size ? memory.deferWrites() : memory.writer;
   return writer.updateMyTask(run ? { ...binding, seat: run.seat } : binding, args);
-}
-
-function rememberBoundMemory(memory, binding, args, leadSession) {
-  if (!binding) {
-    if (!leadSession) return memoryStatus('conversation_unbound');
-    return memory.writer.remember({ kind: 'orchestrator', sessionId: leadSession }, args);
-  }
-  const run = memory.reader?.getMyTask(binding)?.run;
-  if (run?.ended_at != null) return memoryStatus('role_run_ended');
-  const pending = memory.pendingRunWrites?.(binding.runId);
-  if (pending?.has('finalizeRun')) return memoryStatus('role_run_ended');
-  if (memory.available && !run && !pending?.has('createRun')) return memoryStatus('role_task_unbound');
-  const seat = run?.seat ?? binding.seat;
-  if (!seat) return memoryStatus('role_seat_unavailable');
-  return memory.writer.remember({ kind: 'role', seat, runId: binding.runId, sessionId: run?.provider_session_id ?? binding.runId }, args);
 }
 
 function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, openMemory, fingerprint, observedCheck, conductor, gitTools }) {
@@ -220,10 +198,6 @@ function checkedMemoryTools(definitions, { cwd, env, ssh, unavailable, binding, 
         if (check?.available !== false) observedCheck?.(args.command, state);
         return check?.available === false ? check : { found: Boolean(check), code_fingerprint: state, check };
       } else if (name === 'update_my_task') result = updateBoundTask(memory, binding, args);
-      else if (name === 'memory_remember') {
-        const leadSession = !binding && require(path.join(runtime, 'features/agents/lead-runs.cjs')).leadMemorySession(env.AGENTRIX_BOOTSTRAP, cwd);
-        result = rememberBoundMemory(memory, binding, args, leadSession);
-      }
       else if (name === 'record_commit' || name === 'sync_ci') result = await gitTools[name](memory, cwd, args);
       else if (name === 'report_bug') {
         const { found_by_model, ...bug } = args;
@@ -948,7 +922,6 @@ function toolResultText(name, result, args) {
     const fields = [`"roles": ${formatRoleRows(roles, 4)}`, ...Object.entries(details).map(([key, value]) => `${JSON.stringify(key)}: ${JSON.stringify(value)}`)];
     return `{\n  ${fields.join(',\n  ')}\n}`;
   }
-  if (name === 'memory_recall') return JSON.stringify(result);
   if (Object.hasOwn(readOps, name) || name === 'my_task' || name === 'check_result') return memoryResultText(name, result, args.offset);
   return JSON.stringify(result, null, 2);
 }
@@ -968,17 +941,6 @@ function memoryResultText(name, result, offset = 0) {
       const candidate = JSON.stringify(shortened);
       if (fits(candidate)) return candidate;
       items.pop();
-    }
-    if (name === 'memory_search') {
-      for (const key of ['digests', 'extractions']) {
-        if (!Array.isArray(shortened[key])) continue;
-        shortened[key] = [...shortened[key]];
-        while (shortened[key].length) {
-          const candidate = JSON.stringify(shortened);
-          if (fits(candidate)) return candidate;
-          shortened[key].pop();
-        }
-      }
     }
     if (!history) {
       const candidate = JSON.stringify(shortened);

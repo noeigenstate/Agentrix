@@ -29,7 +29,6 @@
     "tests/ci-workflow.test.cjs",
     "tests/cli-branch-guard.test.cjs",
     "tests/clipboard-writes.test.cjs",
-    "tests/collab-metrics.test.cjs",
     "tests/css-rules.test.cjs",
     "tests/delivery.test.cjs",
     "tests/design-audit.test.cjs",
@@ -244,13 +243,6 @@
       "electron/features/memory/BOUNDARY.md"
     ],
     "tests/memory-dispatch.test.cjs": [
-      "electron/features/memory/BOUNDARY.md",
-      "integration/BOUNDARY.md"
-    ],
-    "tests/memory-dream.test.cjs": [
-      "electron/features/memory/BOUNDARY.md"
-    ],
-    "tests/memory-keyed.test.cjs": [
       "electron/features/memory/BOUNDARY.md",
       "integration/BOUNDARY.md"
     ],
@@ -558,22 +550,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "e8796f5e84c9b4e8ecd8c1028e4ef3db1378198ef9ba4532003d78d2691c2571"
+      "digest": "ed2e2f64c0331373b84a4446c69ee7e9f5b5a01b3ee435919b3bc8fa1852f87c"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "222ad6477d8d21a041ba4ffd9c490f9daa7759303a897753fca298e806d1bb2d"
+      "digest": "f6aa6a20d4a5c0a8a6af54b2d07eb0747c9652145c9647456a3d0cfe6374f0a3"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
-        "electron/features/memory/write.cjs",
-        "electron/features/memory/keyed-schema.cjs"
+        "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "14343e5574b8ea924267bbb6ff303ccd58ccc8508f35608d7f9e1fefe15e5e09"
+      "digest": "86d6e0478328a4bd99a297e1a1a05961765d5a6035706478ae2b21080f6a3a29"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -612,7 +603,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "ee45cf483513a89681ff69d79039fc516a6c8dc31989a649fa3d2c6fb9715071",
+      "digest": "e8e3cc72a83f4cb98371b2719140c33cff9bcee09be8f4f2f0cf4ca1ed1f0a74",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -631,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "5248c7d01008322e35659610f129dd1d663f52cd1314907ff6ba9cb0f6ee355b",
+      "digest": "6f8e208c59ef9e4171c29295adc27f6d6b40ea4146cf32b61912b76e7b823d60",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -664,8 +655,7 @@
         "electron/features/cli-adapters/workers.cjs",
         "electron/features/cli-adapters/worker-git.cjs",
         "electron/features/agents/dispatch-memory.cjs",
-        "electron/features/memory/keyed.cjs",
-        "electron/features/memory/keyed-schema.cjs",
+        "electron/features/memory/predicates.cjs",
         "electron/features/agents/dispatch-scope.cjs",
         "electron/features/agents/lead-runs.cjs",
         "electron/features/run-steps/run-steps.mjs",
@@ -721,7 +711,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "170c9799c00c475d34cdb7080b331e6c7823204f3320f0132ecebb7815fe9bed",
+      "digest": "4490f6eb53735a2e4bd5ab8186fedaf6f25340e7b083359ac3980d4426947101",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

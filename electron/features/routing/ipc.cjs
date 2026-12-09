@@ -4,7 +4,6 @@ function registerRoutingIpc({ handle, routing, memberPresence = info => info }) 
     return result;
   }
   handle('routing:seats', (projectId, terminalId) => memberPresence(routing.seatsInfo(projectId, terminalId, true), projectId, terminalId));
-  handle('routing:memory-seat', projectId => routing.memorySeat(projectId));
   handle('routing:refresh', async (projectId, terminalId, reason = 'manual') =>
     memberPresence(await routing.refreshSeats(projectId, terminalId, reason === 'dialog' ? 'dialog' : 'manual'), projectId, terminalId));
   handle('routing:save', (scope, projectId, config, base) => afterRefresh(routing.setRouting(scope, projectId, config, base)));

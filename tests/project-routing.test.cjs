@@ -285,3 +285,24 @@ test('path trust matches unchanged files across new project IDs, rejects edits, 
     digest: `digest-${MAX_TRUST_BY_PATH + 3}`, acceptedAt: MAX_TRUST_BY_PATH + 4,
   });
 });
+
+test('a routing file naming the retired memory model seat reads as if the block were absent, whatever the block holds', t => {
+  const { write, read } = fixture(t);
+  const roles = { designer: { enabled: false } };
+  write(JSON.stringify(document(roles)));
+  const plain = read();
+  const memory = { model: 'gpt-6.2-sol', effort: 'low', fast: false, fallbacks: [{ model: 'gemini-4-neon', effort: 'low' }, { model: 'opus', effort: 'low' }] };
+  for (const services of [{ memory }, { memory: { enabled: false } }, {}, { memory: 'off', other: [1, 2] }, null, 'none']) {
+    write(JSON.stringify({ ...document(roles), services }));
+    const file = read();
+    assert.equal(file.error, undefined, JSON.stringify(services));
+    assert.deepEqual(file.ignored, plain.ignored);
+    assert.deepEqual(file.config, plain.config);
+    assert.equal(Object.hasOwn(file.config, 'services'), false);
+    assert.notEqual(file.digest, plain.digest, 'the digest still covers the whole file');
+    const team = resolveTeam(entry, file.config, context[2]);
+    const review = reviewFile(file, 'changed', team, resolveTeam(entry, { roles: {} }, context[2]), catalog);
+    assert.equal(Object.hasOwn(review, 'serviceChanges'), false);
+    assert.doesNotMatch(JSON.stringify(review), /services|memory/);
+  }
+});

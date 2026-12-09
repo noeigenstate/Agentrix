@@ -1,0 +1,119 @@
+// An SSH pane opens as a terminal. It goes on to the Agentrix view, a native session in the same pane, once the server is seen to
+// reach the outside network, or when the owner types `agentrix` there. Whenever the view does not open the pane is a terminal,
+// and one line of Agentrix's own says why; a conversation the pane saved waits in its restore record meanwhile.
+const PROBE = 'curl -I www.google.com';
+const plain = text => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 200);
+
+const stays = (deps, why) => deps.t('{why}这里仍是终端，输入 agentrix 可进入 Agentrix 版面。', { why });
+const able = (deps, agent) => !!deps.adapterOf(agent) && deps.support(deps.adapterOf(agent).manifest, 'ssh.native').ok;
+
+// The orchestrator seat's own CLI, as the start screen reads it: the seat's model names it, whatever this computer has installed.
+function seatAgent(deps, projectId) {
+  const info = deps.routing?.seatsInfo?.(projectId), model = info?.effective?.[info.lead]?.model;
+  return (model && deps.adapters().find(({ manifest }) => manifest.models?.match.test(model))?.manifest.id) || info?.leadAgent || null;
+}
+
+// The CLI the view runs: the one the pane's saved conversation is on, else the orchestrator seat's. `refusal` says why there is none.
+function target(deps, id) {
+  const { project, record } = deps.store.findTerminal(id), saved = record.restore, t = deps.t;
+  if (!deps.nativeSessions) return { refusal: stays(deps, t('原生会话暂不可用，请重启 Agentrix。')) };
+  const kept = saved?.threadId ? saved.agent || deps.legacyRestoreAgent : null;
+  const agent = able(deps, kept) ? kept : seatAgent(deps, project.id);
+  if (able(deps, agent)) return { agent, interrupted: agent === kept && saved.interrupted === true };
+  const names = deps.adapters().filter(({ manifest }) => able(deps, manifest.id)).map(({ manifest }) => manifest.label).join(t('、'));
+  const name = deps.adapterOf(agent)?.manifest.label;
+  return { refusal: name
+    ? t('总指挥用的 {name} 不能在 SSH 项目里运行，这里仍是终端。请在「团队与模型」里为总指挥选 {names} 之一，再输入 agentrix。', { name, names })
+    : t('读不到总指挥的设置，这里仍是终端。请在「团队与模型」里为总指挥选 {names} 之一，再输入 agentrix。', { names }) };
+}
+
+// Why the server is not seen to reach the outside network; null when it is. The answer is asked again each time.
+async function unreachable(deps, remote) {
+  const t = deps.t;
+  let result;
+  try { result = await remote.request('network-probe', {}, { timeout: 25000, timeoutMessage: t('检查外网超时。') }); }
+  catch (error) { return t('没能在远端运行 {command}：{detail}', { command: PROBE, detail: plain(error.message) }); }
+  if (result?.reachable === true) return null;
+  if (result?.reason === 'no_curl') return t('远端没有 curl，无法用 {command} 检查外网。', { command: PROBE });
+  if (result?.reason === 'timeout') return t('{command} 超时，外网不通。', { command: PROBE });
+  const detail = plain(result?.detail);
+  return detail ? t('{command} 没有连通外网：{detail}。', { command: PROBE, detail }) : t('{command} 没有连通外网。', { command: PROBE });
+}
+
+function createSshView(deps) {
+  // Panes whose view is opening, and what a pane's next terminal says after a view that failed to start.
+  const opening = new Set(), returned = new Map();
+  const t = (text, values) => deps.t(text, values);
+  const live = (id, s) => deps.sessions.get(id) === s && s.status !== 'exited';
+  // Agentrix's line waits for an idle prompt once the owner has typed: never into a line being typed or a command that runs.
+  function say(id, s, text) {
+    if (!live(id, s)) return;
+    if (!s.ownerTyped || s.ready && !s.inputDirty) return void s.terminal.notice(text);
+    setTimeout(() => say(id, s, text), 500).unref?.();
+  }
+
+  // A view that did not start leaves a terminal: the one still there, or a new one that says why as it opens.
+  function back(id, s, error) {
+    const message = typeof error?.message === 'string' ? error.message.trim() : '';
+    const reason = message && !/^[a-z][a-z0-9_.-]*$/i.test(message) ? t(message) : t('没有启动成功。');
+    const text = t('Agentrix 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。', { reason: plain(reason) });
+    if (live(id, s)) return void s.terminal.notice(text);
+    if (deps.quitting || !deps.store.findTerminal(id) || deps.sessions.has(id)) return;
+    deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
+    deps.startupErrors.delete(id); returned.set(id, text);
+    try { deps.startTerminal(id); }
+    catch (failure) { returned.delete(id); deps.startupErrors.set(id, failure.message); }
+    deps.broadcast();
+  }
+
+  // The pane's terminal gives way to the native session, which continues the pane's conversation or the CLI's latest in the folder.
+  // The login stays up across the change, so the server asks for no second password.
+  async function open(id, s, { agent, interrupted }) {
+    const release = s.terminal.holdLink?.();
+    let failure = null;
+    opening.add(id); deps.restorePlans.delete(id);
+    try {
+      const opened = await deps.nativeSessions.start(id, { agent, resume: true });
+      if (interrupted && deps.adapterOf(agent).nativePolicy?.canContinueInterrupted) {
+        await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })).catch(deps.report);
+      }
+    } catch (error) { failure = error; }
+    opening.delete(id);
+    if (failure) back(id, s, failure);
+    release?.();
+  }
+
+  async function enter(id, s) {
+    try { await s.terminal.ready; } catch { return; }
+    if (!live(id, s)) return;
+    const told = returned.get(id);
+    if (told) { returned.delete(id); return say(id, s, told); }
+    if (target(deps, id).refusal) return say(id, s, target(deps, id).refusal);
+    const why = await unreachable(deps, s.terminal);
+    if (!live(id, s)) return;
+    if (why) return say(id, s, stays(deps, why));
+    if (s.ownerTyped) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
+    const choice = target(deps, id);
+    if (choice.refusal) return say(id, s, choice.refusal);
+    await open(id, s, choice);
+  }
+
+  return {
+    // A pane's new terminal: on to the view when the server reaches the outside network and the owner has typed nothing there.
+    enterSshView: (id, s) => { void enter(id, s).catch(deps.report); },
+    // The owner typed `agentrix`: the view opens without a look at the network. Their own split stays the terminal it is.
+    openSshView(s) {
+      const id = s.terminalId;
+      if (opening.has(id)) return;
+      if (deps.store.findTerminal(id)?.record.ownerShell) {
+        return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
+      }
+      const choice = target(deps, id);
+      if (choice.refusal) return void s.terminal.notice(choice.refusal);
+      void open(id, s, choice).catch(deps.report);
+    },
+    sshViewOpening: id => opening.has(id),
+  };
+}
+
+module.exports = { createSshView };

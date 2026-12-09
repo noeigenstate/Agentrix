@@ -10,7 +10,8 @@ const { promisify } = require('node:util');
 require('./fixtures/team-isolation.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { hasConsolidation, hasExtractions, openMemoryDb, repairStaleRecords, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
+const { installKnowledgeLayer } = require('./fixtures/memory-knowledge-v5.cjs');
+const { openMemoryDb, repairStaleRecords, spoolWrite, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { codeFingerprint, createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
@@ -224,18 +225,8 @@ test('a future schema blocks reads and durably queues writes without touching th
   assert.deepEqual(fs.readFileSync(filename), before);
 });
 
-// The older schema fixtures start from a fresh current database. The v5 catalog's view refers to
-// timeline, which the v5 migration replaces, so remove the catalog before setting an older version.
-function setOldSchemaVersion(db, version) {
-  db.exec(`
-    DROP VIEW memory_key_current;
-    DROP TABLE memory_key_edits;
-    DROP TABLE memory_key_revisions;
-    DROP INDEX idx_memory_extraction_key;
-    ALTER TABLE memory_extractions DROP COLUMN memory_key;
-    PRAGMA user_version=${version};
-  `);
-}
+// The older schema fixtures start from a fresh current database.
+const setOldSchemaVersion = (db, version) => db.exec('PRAGMA user_version=' + version);
 
 test('an existing v1 database keeps its checks when the fingerprint evidence field is added', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
@@ -896,87 +887,79 @@ test('writable startup repairs stale waiting tasks and legacy placeholder bugs i
   assert.deepEqual(db.prepare('SELECT id,title,status,updated_at FROM bugs ORDER BY id').all(), snapshot.bugs);
 });
 
-test('consolidation tables are added in place on v5 without bumping schema version or blocking read-only opens', t => {
+const KNOWLEDGE_NAME = /^(memory_(digest|annotation|extraction|key)|digest_search|extraction_search|consolidation_|idx_memory_|idx_consolidation_)/;
+const schemaNames = db => db.prepare("SELECT name FROM sqlite_schema WHERE name NOT LIKE 'sqlite_%' ORDER BY name").all().map(row => row.name);
+// Every row of every table that is not part of the knowledge layer, the search tables of the evidence included.
+function evidenceRows(db) {
+  const tables = db.prepare("SELECT name FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name").all()
+    .map(row => row.name).filter(name => !KNOWLEDGE_NAME.test(name));
+  return Object.fromEntries(tables.map(name => [name, db.prepare('SELECT * FROM ' + name).all().map(row => JSON.stringify(row)).sort()]));
+}
+
+test('a writable open drops the retired knowledge layer in place on v5 and leaves every evidence row; a read-only open leaves the file alone', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  openMemoryDb(filename).close();
   {
+    // The second writable open has already recorded the one-time startup repairs, as in a database that has been in use.
     using seed = openMemoryDb(filename);
-    assert.equal(seed.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.equal(hasConsolidation(seed), true);
-    seed.exec(`
-      DROP TABLE memory_digest_sources;
-      DROP TABLE memory_digests;
-      DROP TABLE digest_search_index;
-      DROP TABLE memory_annotations;
-      DROP TABLE consolidation_state;
-    `);
+    const write = createMemoryWriter(seed, { spoolDir: null });
+    const rule = write.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:drop' },
+      { title: 'Compare the numbers', body: 'Every optimisation is measured before and after', scope: 'project' });
+    const task = write.planTask({ title: 'Measure the cache', description: 'Edit src/cache.cjs', allow: ['src/cache.cjs'] }).task_id;
+    const run = write.createRun({ task_id: task, seat: 'backend', agent: 'codex' }).run_id;
+    write.confirmRun(run, { observed_model: 'gpt' });
+    write.appendTimeline({ id: 'tl-owner', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: 'Always compare the numbers' });
+    write.recordChecks([{ id: 'chk-cache', task_id: task, command: 'node --test tests/cache.test.cjs', status: 'fail', summary: 'Cache miss' }]);
+    write.reportBug({ kind: 'orchestrator' }, { title: 'Cache returns stale rows', description: 'Seen after a restart', severity: 'high' });
+    write.finalizeRun({ run_id: run, end_reason: 'exit', answer_text: 'Measured' });
+    installKnowledgeLayer(seed, { ruleId: rule.rule_id, timelineId: 'tl-owner' });
+    assert.equal(seed.prepare('SELECT count(*) AS n FROM memory_key_current').get().n, 2);
+    assert.equal(seed.prepare('SELECT count(*) AS n FROM extraction_search_index').get().n, 1);
   }
+  const fileBefore = fs.readFileSync(filename);
+  let before;
   {
     using readOnly = openMemoryDb(filename, { readOnly: true });
     assert.equal(readOnly.available, true);
-    assert.equal(hasConsolidation(readOnly), false);
+    assert.ok(schemaNames(readOnly).some(name => name === 'memory_key_current'), 'a read-only open removes nothing');
+    const read = createMemoryReader(readOnly);
+    assert.deepEqual(read.listActiveRules([]).map(rule => rule.title), ['Compare the numbers']);
+    assert.deepEqual(read.search({ query: 'compare the numbers' }).items.map(item => item.entity_type).sort(), ['rule', 'timeline']);
+    assert.equal(read.getEntry({ entity_type: 'extraction', entity_id: 'ext-1' }), null);
+    assert.match(read.buildHandoffContext({ folderLabel: 'Repo' }).markdown, /Measure the cache[\s\S]*Cache returns stale rows/);
+    assert.doesNotMatch(read.buildHandoffContext({ folderLabel: 'Repo' }).markdown, /Numeric baseline|Candidate rule|release-steps/);
+    before = evidenceRows(readOnly);
   }
-  using writable = openMemoryDb(filename);
-  assert.equal(writable.available, true);
-  assert.equal(writable.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-  assert.equal(hasConsolidation(writable), true);
-  const tables = writable.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
-    ('memory_digests','memory_digest_sources','memory_annotations','consolidation_state','digest_search_index')
-    ORDER BY name`).all().map(row => row.name);
-  assert.deepEqual(tables, ['consolidation_state', 'digest_search_index', 'memory_annotations', 'memory_digest_sources', 'memory_digests']);
+  assert.deepEqual(fs.readFileSync(filename), fileBefore);
+  assert.ok(before.rules.length === 1 && before.tasks.length === 1 && before.runs.length === 1 && before.checks.length === 1
+    && before.bugs.length === 1 && before.timeline.length >= 1);
+
+  for (let pass = 0; pass < 2; pass++) {
+    using writable = openMemoryDb(filename);
+    assert.equal(writable.available, true);
+    assert.equal(writable.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
+    assert.deepEqual(schemaNames(writable).filter(name => KNOWLEDGE_NAME.test(name)), []);
+    assert.deepEqual(evidenceRows(writable), before);
+    assert.deepEqual(writable.prepare('PRAGMA foreign_key_check').all(), []);
+    assert.equal(writable.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+  }
+  using fresh = openMemoryDb(path.join(makeDir(t), 'memory.db'));
+  assert.deepEqual(schemaNames(fresh).filter(name => KNOWLEDGE_NAME.test(name)), [], 'a new database never gets the knowledge layer');
 });
 
-test('extraction tables are added in place on v5 with constraints, FKs and active-only FTS triggers', t => {
+test('a write to the retired keyed memories that an older release left in the queue is acknowledged on replay and stores nothing', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db');
-  {
-    using seed = openMemoryDb(filename);
-    assert.equal(seed.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-    assert.equal(hasExtractions(seed), true);
-    seed.exec(`
-      DROP TABLE memory_extraction_sources;
-      DROP TABLE memory_extractions;
-      DROP TABLE extraction_search_index;
-      DROP TABLE consolidation_runs;
-    `);
-  }
-  {
-    using readOnly = openMemoryDb(filename, { readOnly: true });
-    assert.equal(readOnly.available, true);
-    assert.equal(hasExtractions(readOnly), false);
-  }
+  openMemoryDb(filename).close();
+  spoolWrite(dir, 'remember', { id: 'remember-1', at: 5, args: [{ key: 'release-steps', summary: 'How to release', body: 'Tag, then publish' }] }, 'remember-1');
+  createMemoryWriter(null, { spoolDir: dir }).appendTimeline({ id: 'after', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send',
+    body: 'Queued behind the retired write' });
+  assert.equal(fs.readdirSync(path.join(dir, 'pending-writes')).length, 2);
   using db = openMemoryDb(filename);
-  assert.equal(db.available, true);
-  assert.equal(db.prepare('PRAGMA user_version').get().user_version, SCHEMA_VERSION);
-  assert.equal(hasExtractions(db), true);
-  const tables = db.prepare(`SELECT name FROM sqlite_schema WHERE type='table' AND name IN
-    ('consolidation_runs','memory_extractions','memory_extraction_sources','extraction_search_index')
-    ORDER BY name`).all().map(row => row.name);
-  assert.deepEqual(tables, ['consolidation_runs', 'extraction_search_index', 'memory_extraction_sources', 'memory_extractions']);
-
-  db.prepare(`INSERT INTO consolidation_runs(id,job_kind,status,started_at) VALUES('cr-1','extract_owner','succeeded',100)`).run();
-  assert.equal(db.prepare("SELECT observed_model FROM consolidation_runs WHERE id='cr-1'").get().observed_model, 'unreported');
-
-  const insertExt = db.prepare(`INSERT INTO memory_extractions
-    (id,category,authority,scope_type,title,summary,verbatim_quote,source_type,source_id,extraction_run_id,created_at,updated_at)
-    VALUES(?,?,?,?,?,?,?,?,?,?,100,100)`);
-  assert.throws(() => insertExt.run('bad-quote', 'owner_requirement', 'owner_said', 'project', 'T', 'S', '  \t\n ', 'timeline', 'tl-1', 'cr-1'), /CHECK/);
-  assert.throws(() => insertExt.run('bad-src', 'owner_requirement', 'owner_said', 'project', 'T', 'S', 'Quote', 'timeline', '  ', 'cr-1'), /CHECK/);
-
-  insertExt.run('ext-1', 'owner_requirement', 'owner_said', 'project', 'Numeric baseline', 'Always compare metrics before and after',
-    '改完必须用数字对比前后', 'timeline', 'tl-1', 'cr-1');
-  db.prepare(`INSERT INTO memory_extraction_sources(extraction_id,source_type,source_id,role,source_at)
-    VALUES('ext-1','timeline','tl-1','primary',100)`).run();
-  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get()?.extraction_id, 'ext-1');
-
-  db.prepare("UPDATE memory_extractions SET status='retracted',updated_at=200 WHERE id='ext-1'").run();
-  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get(), undefined);
-
-  db.prepare("UPDATE memory_extractions SET status='active',updated_at=201 WHERE id='ext-1'").run();
-  assert.equal(db.prepare("SELECT extraction_id FROM extraction_search_index WHERE extraction_search_index MATCH '\"数字对比\"'").get()?.extraction_id, 'ext-1');
-
-  db.prepare("DELETE FROM consolidation_runs WHERE id='cr-1'").run();
-  assert.equal(db.prepare("SELECT extraction_run_id FROM memory_extractions WHERE id='ext-1'").get().extraction_run_id, null);
-
-  db.prepare("DELETE FROM memory_extractions WHERE id='ext-1'").run();
-  assert.equal(db.prepare("SELECT count(*) AS n FROM memory_extraction_sources WHERE extraction_id='ext-1'").get().n, 0);
-  assert.equal(db.prepare("SELECT count(*) AS n FROM extraction_search_index").get().n, 0);
+  assert.deepEqual({ applied: db.spoolResult.applied, failed: db.spoolResult.failed, quarantined: db.spoolResult.quarantined }, { applied: 2, failed: 0, quarantined: undefined });
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'pending-writes')), []);
+  assert.equal(fs.existsSync(path.join(dir, 'quarantined-writes')), false);
+  assert.equal(db.prepare("SELECT body FROM timeline WHERE id='after'").get().body, 'Queued behind the retired write');
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memory_writes WHERE id='remember-1'").get().n, 1, 'the write is not replayed again');
+  assert.deepEqual(createMemoryReader(db).search({ query: 'release-steps' }).items, []);
+  assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_key%'").all(), []);
 });

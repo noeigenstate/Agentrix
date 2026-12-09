@@ -21,7 +21,7 @@ test('legacy codexView is ignored without rewriting preferences; later saves omi
   assert.equal(fs.readFileSync(file, 'utf8'), retiredOnly); assert.equal(fs.readdirSync(directory).length, 1);
 });
 
-test('startup restores a saved local and SSH conversation natively using its thread while normal shells stay terminals', async () => {
+test('startup restores a saved local conversation natively using its thread, while an SSH pane and a normal shell restore as terminals', async () => {
   for (const kind of ['local', 'ssh']) for (const agent of ['codex', 'claude']) for (const active of [true, false]) {
     const calls = [], saved = { agent, codex: active, threadId: 'same-thread', cwd: '/synthetic/subfolder' };
     const context = { adapterOf, legacyRestoreAgent, fs: { statSync: () => ({ isDirectory: () => true }) },
@@ -29,9 +29,10 @@ test('startup restores a saved local and SSH conversation natively using its thr
       restorePlans: new Map([['t', {}]]), startupErrors: new Map(), broadcast() {}, startTerminal: id => calls.push(['terminal', id]),
       nativeSessions: { start: async (id, options) => calls.push(['app-server', id, options]) } };
     await createTerminalLifecycle(context).restoreTerminal('t');
-    if (active) {
+    // An SSH pane opens as its terminal, which reopens the conversation after the look at the server's network (tests/ssh-view.test.cjs).
+    if (active && kind === 'local') {
       assert.equal(calls[0][0], 'app-server'); assert.equal(calls[0][2].agent, agent); assert.equal(calls[0][2].resume, true); assert.equal(context.restorePlans.size, 0);
-    } else assert.equal(calls[0][0], 'terminal');
+    } else assert.deepEqual(calls, [['terminal', 't']]);
   }
   let shell = false;
   const context = { adapterOf, legacyRestoreAgent,

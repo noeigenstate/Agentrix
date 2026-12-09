@@ -240,7 +240,7 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
     connectionSpec: deps.connectionSpec,
     onCost: entry => {
-      if (entry.spec.owner === 'dispatch' || entry.spec.owner === 'service') return;
+      if (entry.spec.owner === 'dispatch') return;
       const project = deps.store.findTerminal(entry.spec.terminalId)?.project; if (!project) return;
       deps.dashboard.run(project, { source: 'native', sourceAgent: 'claude', title: 'Claude API', startedAt: Date.now(), model: entry.spec.model },
         { id: entry.usageRecordId, source: 'native', model: entry.spec.model, endedAt: Date.now(), reportedCostUsd: entry.deltaUsdMicros / 1e6,
@@ -259,7 +259,7 @@ function createCodexProvider(deps, createCodexRuntime) {
 
 function wireNativeSessions(deps, directory, codex, codexFactory, providers) {
   deps.nativeSessions = deps.createNativeSessions(nativeRouterOptions(deps, directory, codex, codexFactory, providers));
-  deps.memorySeat?.observeClaudeRuntime?.(deps.claudeRuntime);
+  deps.memberAvailability?.observeClaudeRuntime(deps.claudeRuntime);
   deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime,
     roleResultServer: deps.roleResultServer,
     env: () => deps.claudeBackgroundEnvironment(deps.withoutAppImage((deps.process ?? process).env), deps.store.settings?.claudeBackgroundTasks) });
@@ -464,7 +464,6 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { deps.scheduleState(); return; }
-      if (!event.replay) deps.memorySeat?.observeNativeEvent?.(event);
       const observeDecision = () => {
         if (event.replay) return;
         const decisions = ownerDecisionsOf(deps.sessions);

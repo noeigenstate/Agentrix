@@ -1,7 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { cleanSeat, cleanStoredSeats, catalog, defaultsFor, effective, leadOptions } = require('../electron/features/routing/model-seats.cjs');
-const { cleanSeatChain, resolveSeatChain } = require('../electron/features/routing/seat-chain.mjs');
 const fixture = require('./fixtures/team-seats.json');
 const ids = fixture.seats;
 const both = { claude: true, codex: true };
@@ -40,11 +39,7 @@ test('stored seats defer ultrafast validation only where the adapter supports th
   for (const [index, { model }] of rows.entries()) {
     const choice = seat(model, 'high', 'ultrafast');
     assert.equal(cleanSeat(choice, 'developer', undefined, true).fast, stored[index], model);
-    assert.equal(cleanSeatChain(choice, 'developer', undefined, { stored: true }).fast, stored[index], model);
-    assert.equal(resolveSeatChain(choice)[0].fast, stored[index], model);
     assert.equal(cleanSeat(choice, 'developer', rows).fast, resolved[index], model);
-    assert.equal(cleanSeatChain(choice, 'developer', rows).fast, resolved[index], model);
-    assert.equal(resolveSeatChain(choice, rows)[0].fast, resolved[index], model);
   }
 });
 

@@ -124,15 +124,14 @@ test('a round joins the memory once and later only grows; notices are not asks',
   assert.equal(kept.length, 1); assert.equal(kept[0].reply, '限流加好了。');
 });
 
-test('buildHandoffText renders Key conclusions and prefers period summaries while staying byte-identical when absent', () => {
+test('buildHandoffText keeps the rounds after the three recent ones verbatim as the earlier conversation', () => {
   const dayOld = Date.UTC(2026, 10, 10, 12, 0), dayRecent = Date.UTC(2026, 10, 29, 8, 0);
   const rounds = [
     { at: dayRecent, owners: ['Latest owner'], replies: ['Latest reply'] },
     { at: dayRecent - 1000, owners: ['Second owner'], replies: ['Second reply'] },
     { at: dayRecent - 2000, owners: ['Third owner'], replies: ['Third reply'] },
     { at: dayRecent - 3000, owners: ['Fourth recent owner'], replies: ['Fourth recent reply'] },
-    { at: dayOld + 2000, owners: ['Old compressed owner A'], replies: ['Old compressed reply A'] },
-    { at: dayOld + 1000, owners: ['Old compressed owner B'], replies: ['Old compressed reply B'] },
+    { at: dayOld + 2000, owners: ['Old owner A'], replies: ['Old reply A'] },
   ];
   const base = {
     header: '# Project memory for <home>/app\n',
@@ -147,44 +146,23 @@ test('buildHandoffText renders Key conclusions and prefers period summaries whil
     repo: { branch: 'main', head: 'abc1234', uncommitted: 0, unpushed: 0 },
     terminalId: 'pane', rounds,
   };
-  const baseline = buildHandoffText(base, details);
-  const emptySummaries = buildHandoffText(base, { ...details, periodSummaries: [] });
-  assert.equal(emptySummaries, baseline, 'empty periodSummaries matches baseline byte for byte');
-  assert.ok(baseline.includes('> Old compressed owner A'));
-  assert.ok(!baseline.includes('## Key conclusions'));
-
-  const withDigests = buildHandoffText({
-    ...base,
-    sections: [
-      ...base.sections,
-      {
-        title: 'Key conclusions',
-        items: ['- Session reconnect fixed via explicit history reload (based on 5 records)\n'],
-      },
-    ],
-  }, {
-    ...details,
-    periodSummaries: [{
-      id: 'digest:period_summary:2026-11-10',
-      title: 'Period summary 2026-11-10 (2 items)',
-      body: '- 2026-11-10 12:00 | owner | src/app.ts | Consolidated earlier discussion',
-      meta: { day: '2026-11-10', first_at: dayOld, last_at: dayOld + 5000 },
-    }],
-  });
-  assert.ok(Buffer.byteLength(withDigests) <= SWITCH_LIMIT);
-  assert.match(withDigests, /## Key conclusions\n- Session reconnect fixed/);
-  assert.match(withDigests, /## Earlier conversation\n[\s\S]*> Fourth recent owner[\s\S]*### Period summary 2026-11-10 \(2 items\) \[digest:digest:period_summary:2026-11-10\]/);
-  assert.ok(!withDigests.includes('Old compressed owner A'), 'covered old round replaced by period summary');
-  assert.ok(!withDigests.includes('Old compressed owner B'), 'covered old round replaced by period summary');
+  const rendered = buildHandoffText(base, details);
+  assert.ok(Buffer.byteLength(rendered) <= SWITCH_LIMIT);
+  assert.match(rendered, /## Recent conversation\n### Owner\n> Latest owner[\s\S]*> Third reply\n\n\n## Owner rules/);
+  assert.match(rendered, /## Earlier conversation\n### Owner\n> Fourth recent owner\n### Orchestrator\n> Fourth recent reply\n\n### Owner\n> Old owner A/);
+  // A summary an older caller still passes is not a source of the handoff.
+  const summary = { id: 'digest:period_summary:2026-11-10', title: 'Period summary 2026-11-10', body: '- Consolidated earlier discussion' };
+  assert.equal(buildHandoffText({ ...base, periodSummaries: [summary] }, { ...details, periodSummaries: [summary] }), rendered);
 });
 
-test('buildHandoffText orders the memory catalog and open commitments after Owner rules, trims in rank order, and stays identical when empty', () => {
+test('buildHandoffText keeps the project sections in the order given, skips empty ones and trims in rank order', () => {
   const day = Date.UTC(2026, 10, 29, 8, 0);
   const base = {
     header: '# Project memory for <home>/app\n',
     sections: [
       { title: 'Owner rules', head: '## Owner rules\n', items: ['- Rule 1: keep tests green\n'] },
       { title: 'Tasks', head: '## Tasks\n', items: Array.from({ length: 12 }, (_, i) => `- task-${i} | running | Task item ${i} ${'detail '.repeat(12)}\n`) },
+      { title: 'Open issues', head: '## Open issues\n', items: ['- Login loops on expiry | high\n'] },
     ],
   };
   const details = {
@@ -193,62 +171,29 @@ test('buildHandoffText orders the memory catalog and open commitments after Owne
     repo: { branch: 'main', head: 'abc1234', uncommitted: 0, unpushed: 0 },
     terminalId: 'pane', rounds: [{ at: day, owners: ['Latest owner'], replies: ['Latest reply'] }],
   };
-  const baseline = buildHandoffText(base, details);
-  const withEmpty = buildHandoffText({
-    ...base,
-    sections: [
-      ...base.sections,
-      { title: 'Project memory catalog', items: [] },
-      { title: 'Open commitments', items: [] },
-    ],
-  }, details);
-  assert.equal(withEmpty, baseline, 'empty extracted sections stay byte-for-byte identical');
+  const rendered = buildHandoffText(base, details);
+  assert.deepEqual([...rendered.matchAll(/^## (.+)$/gm)].map(match => match[1]),
+    ['Roles you inherit', 'Repository', 'Recent conversation', 'Owner rules', 'Tasks', 'Open issues']);
+  const withEmpty = buildHandoffText({ ...base, sections: [...base.sections, { title: 'Failed checks', items: [] }] }, details);
+  assert.equal(withEmpty, rendered, 'a section with nothing in it leaves the handoff byte for byte the same');
 
-  const extractedBase = {
-    ...base,
-    sections: [
-      ...base.sections,
-      { title: 'Open commitments', items: Array.from({ length: 5 }, (_, i) => `- Ship benchmark ${i} (before release, run:r-${i})\n`) },
-      {
-        title: 'Project memory catalog',
-        items: Array.from({ length: 6 }, (_, i) => `keep-metric-${i} — Compare the result with the original benchmark.\n`),
-        footer: 'Use memory_recall for details by key.\n',
-      },
-    ],
-  };
-  const rendered = buildHandoffText(extractedBase, details);
-  assert.ok(Buffer.byteLength(rendered) <= SWITCH_LIMIT);
-  const rulesIdx = rendered.indexOf('## Owner rules\n');
-  const decisionsIdx = rendered.indexOf('## Project memory catalog\n');
-  const commitmentsIdx = rendered.indexOf('## Open commitments\n');
-  const tasksIdx = rendered.indexOf('## Tasks\n');
-  assert.ok(rulesIdx >= 0 && rulesIdx < decisionsIdx && decisionsIdx < commitmentsIdx && commitmentsIdx < tasksIdx);
-
-  // Lower-priority sections yield first. The catalog keeps its retrieval instructions when shortened.
-  const tight = buildHandoffText(extractedBase, details, { limit: 1800 });
-  assert.ok(Buffer.byteLength(tight) <= 1800);
+  // Issues and tasks yield before the owner's rules.
+  const tight = buildHandoffText(base, details, { limit: 1500 });
+  assert.ok(Buffer.byteLength(tight) <= 1500);
   assert.match(tight, /## Owner rules\n- Rule 1: keep tests green/);
-  assert.match(tight, /## Project memory catalog\n/);
-  assert.match(tight, /Omitted: all 12 tasks of Tasks; find them with task_board\./);
-  assert.match(tight, /Omitted: .*commitments of Open commitments; find them with memory_search\./);
-
-  const tighter = buildHandoffText(extractedBase, details, { limit: 1500 });
-  assert.ok(Buffer.byteLength(tighter) <= 1500);
-  assert.match(tighter, /## Owner rules\n- Rule 1: keep tests green/);
-  assert.match(tighter, /Omitted: all 5 commitments of Open commitments; find them with memory_search\./);
-  assert.match(tighter, /Omitted: .*keys of Project memory catalog; find them with memory_search\./);
-  assert.match(tighter, /Use memory_recall for details by key\./);
+  assert.match(tight, /Omitted: all 1 issues of Open issues; find them with memory_search\./);
+  assert.match(tight, /Omitted: (?:all 12|\d+ of 12) tasks of Tasks; find them with task_board\./);
 });
 
-test('startupNote states memory priority whenever a handoff file or takeover is present and stays quote-free', () => {
+test('startupNote puts repository rules and Owner rules first whenever a handoff file or takeover is present and stays quote-free', () => {
   const plain = startupNote('Reading view note.', null);
-  assert.doesNotMatch(plain, /project memory catalog/);
+  assert.doesNotMatch(plain, /Owner rules/);
   for (const note of [
     startupNote('Reading view note.', 'C:\\h\\t1.md', 'D:\\w\\skills'),
     startupNote('Reading view note.', 'C:\\h\\t1.md', null, null, null, { fromAgent: 'claude', fromModel: 'claude-opus-5-5' }),
   ]) {
-    assert.match(note, /Follow repository rules and Owner rules first/);
-    assert.match(note, /project memory catalog.*memory_recall.*memory_search.*memory_remember/);
+    assert.match(note, /Follow repository rules and Owner rules first\./);
+    assert.doesNotMatch(note, /catalog|memory_recall|memory_remember/);
     assert.ok(!/["\\\n]/.test(note));
     assert.ok(note.length < 2000);
   }

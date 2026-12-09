@@ -10,7 +10,6 @@ const { scrubText } = require('./skill-privacy.cjs');
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 
 const { plain } = require('../routing/mode-notes.cjs');
-const { CATALOG_TITLE, CATALOG_HELP } = require('../memory/query.cjs');
 
 const ROUND_LIMIT = 12, CONTEXT_LIMIT = 16 * 1024 - Buffer.byteLength(forAgents(''));
 const EMPTY_HANDOFF = forAgents('No earlier work is included in this handoff.\n');
@@ -142,75 +141,11 @@ function recentRounds(rounds, budget) {
 const HISTORY_TOOL = 'with node:sqlite by the previous session id and memory_get';
 const BASE_PARTS = {
   'Owner rules': { rank: 3, unit: 'rules', where: 'with memory_search' },
-  [CATALOG_TITLE]: { rank: 3, unit: 'keys', where: 'with memory_search' },
-  'Open commitments': { rank: 4, unit: 'commitments', where: 'with memory_search', cap: 1024 },
-  'Candidate rules': { rank: 5, unit: 'candidates', where: 'with memory_search' },
-  'Key conclusions': { rank: 4, unit: 'conclusions', where: 'with memory_search', cap: 2 * 1024 },
-  '关键结论': { rank: 4, unit: 'conclusions', where: 'with memory_search', cap: 2 * 1024 },
   Tasks: { rank: 4, unit: 'tasks', where: 'with task_board' },
   'Open issues': { rank: 5, unit: 'issues', where: 'with memory_search' },
   'Failed checks': { rank: 5, unit: 'checks', where: 'with check_result or memory_search' },
   'Open issues and failed checks': { rank: 5, unit: 'lines', where: 'with memory_search or check_result' },
 };
-const EXTRACTED_SECTIONS = [CATALOG_TITLE, 'Open commitments'];
-
-function orderBaseSections(sections) {
-  if (!sections?.length || !sections.some(item => EXTRACTED_SECTIONS.includes(item.title))) return sections ?? [];
-  const extracted = EXTRACTED_SECTIONS.flatMap(title => sections.filter(item => item.title === title));
-  const rest = sections.filter(item => !EXTRACTED_SECTIONS.includes(item.title));
-  const rulesIndex = rest.findIndex(item => item.title === 'Owner rules');
-  rest.splice(rulesIndex >= 0 ? rulesIndex + 1 : 0, 0, ...extracted);
-  return rest;
-}
-
-function periodBounds(entry) {
-  if (!entry || typeof entry !== 'object') return null;
-  const meta = entry.meta && typeof entry.meta === 'object' ? entry.meta : {};
-  const day = entry.day ?? meta.day ?? null;
-  const firstAt = entry.first_at ?? meta.first_at ?? null;
-  const lastAt = entry.last_at ?? meta.last_at ?? null;
-  return day || (firstAt != null && lastAt != null) ? { day, firstAt, lastAt } : null;
-}
-
-function roundCoveredBy(round, bounds) {
-  if (round?.at == null) return false;
-  const utcDay = new Date(round.at).toISOString().slice(0, 10);
-  return bounds.some(({ day, firstAt, lastAt }) =>
-    (firstAt != null && lastAt != null && round.at >= firstAt && round.at <= lastAt) || (day && utcDay === day));
-}
-
-function formatPeriodSummary(entry) {
-  if (typeof entry === 'string') return entry.endsWith('\n') ? entry : entry + '\n';
-  const title = oneLine(entry.title || (entry.day ? `Period summary ${entry.day}` : 'Period summary'));
-  const body = String(entry.body ?? '').replace(/\r\n?/g, '\n').trimEnd();
-  const ref = entry.id ? ` [digest:${oneLine(entry.id)}]` : '';
-  return `### ${title}${ref}\n${body ? body + '\n' : ''}\n`;
-}
-
-function earlierConversationPart(rounds, roundTotal, periodSummaries, earlierIssue) {
-  const summaries = Array.isArray(periodSummaries) ? periodSummaries.filter(Boolean) : [];
-  if (!summaries.length) {
-    if (!(roundTotal > 3 || earlierIssue)) return null;
-    return part('## Earlier conversation\n',
-      rounds.slice(3).map(round => roundMessages(round).map(item => item.whole).join('') + '\n'), {
-        name: 'Earlier conversation', rank: 6, unit: 'rounds', where: HISTORY_TOOL,
-        total: Math.max(0, roundTotal - 3), unavailable: earlierIssue,
-      });
-  }
-  const earlierRounds = rounds.slice(3);
-  const bounds = summaries.map(periodBounds).filter(Boolean);
-  const uncovered = bounds.length && earlierRounds.some(round => round?.at != null)
-    ? earlierRounds.filter(round => !roundCoveredBy(round, bounds)) : [];
-  const entries = [
-    ...uncovered.map(round => roundMessages(round).map(item => item.whole).join('') + '\n'),
-    ...summaries.map(formatPeriodSummary),
-  ];
-  return part('## Earlier conversation\n', entries, {
-    name: 'Earlier conversation', rank: 6, unit: uncovered.length ? 'entries' : 'summaries',
-    where: HISTORY_TOOL, total: entries.length, unavailable: earlierIssue,
-  });
-}
-
 function part(heading, entries = [], spec = {}) {
   const head = scrubSecrets(heading), items = [];
   const footer = spec.footer ?? '';
@@ -288,17 +223,16 @@ function buildHandoffText(base, details, { limit = SWITCH_LIMIT } = {}) {
     { name: 'Recent conversation', unit: 'rounds', where: HISTORY_TOOL, unavailable: conversationIssue }));
   if (unpaired || !replySaved) parts.push(part('', [], { name: 'Unpaired conversation records', where: HISTORY_TOOL,
     unavailable: [unpaired && `${unpaired} owner messages without a saved matching reply`, !replySaved && 'the last reply could not be confirmed'].filter(Boolean).join(', ') }));
-  const baseEarlier = (base?.sections ?? []).find(item => item.title === 'Earlier conversation' && item.items?.length);
-  const periodSummaries = details.periodSummaries ?? details.earlierSummaries ?? base?.periodSummaries ?? baseEarlier?.items ?? [];
-  for (const { title, head, items, ...limits } of orderBaseSections(base?.sections)) {
-    if (title === 'Earlier conversation' && baseEarlier && periodSummaries === baseEarlier.items) continue;
+  for (const { title, head, items, ...limits } of base?.sections ?? []) {
     if (items?.length || limits.total || limits.unavailable) {
       const heading = head || (title && items?.length ? `## ${title}\n` : '');
       parts.push(part(heading, items, { name: title, unit: 'entries', where: 'with memory_search', ...BASE_PARTS[title], ...limits }));
     }
   }
-  const earlier = earlierConversationPart(rounds, roundTotal, periodSummaries, earlierIssue);
-  if (earlier) parts.push(earlier);
+  if (roundTotal > 3 || earlierIssue) {
+    parts.push(part('## Earlier conversation\n', rounds.slice(3).map(round => roundMessages(round).map(item => item.whole).join('') + '\n'),
+      { name: 'Earlier conversation', rank: 6, unit: 'rounds', where: HISTORY_TOOL, total: Math.max(0, roundTotal - 3), unavailable: earlierIssue }));
+  }
   return writeParts(parts, limit);
 }
 
@@ -318,8 +252,7 @@ function startupNote(readingNote, file, skills, launch = null, dispatchHelper = 
     + 'do not dispatch a running role again and do not redo finished work. Use memory_search, memory_get, task_board or file_history for details.';
   else if (file) note += ` Before your first reply in this session, read the file ${file.replace(/\\/g, '/')} for any recent development work in this folder. `
     + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked.';
-  if (takeover || file) note += ` Follow repository rules and Owner rules first. Check the project memory catalog for owner decisions and requirements. ${CATALOG_HELP}`
-    + ' Save shared project knowledge with memory_remember instead of writing it to your CLI memory files.';
+  if (takeover || file) note += ' Follow repository rules and Owner rules first.';
   if (skills) note += ` This project keeps its skills in ${skills.replace(/\\/g, '/')} (a folder per skill holding a SKILL.md that starts with name and description front matter). `
     + 'When you take on a task, look there and follow the skills whose description fits. When the work shows a procedure, convention or lesson that will come up again in this project, '
     + 'create or update a skill there: short, specific, and tested. Skills are committed to the repository and shared, so never write personal or private data into them: '

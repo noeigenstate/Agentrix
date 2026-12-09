@@ -463,11 +463,25 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
 
 
+    def test_the_owner_shell_reports_its_prompt_and_the_typed_agentrix_and_nothing_else(self):
+        events = []
+        self.worker.emit = events.append
+        report = lambda kind, token="test": {"v": 1, "type": kind, "token": token, "sentAt": 1}
+        for value in (report("shell-prompt"), report("open-view"), report("open-view", "wrong"), report("agent-started"),
+                      report("shell-ready"), report("claude-status"), dict(report("open-view"), v=2)):
+            client = mock.MagicMock()
+            client.__enter__.return_value = client
+            client.recv.return_value = json.dumps(value).encode("utf-8") + b"\n"
+            self.worker.handle_event_connection(client, mock.Mock())
+        self.assertEqual([event["event"] for event in events], [
+            {"v": 1, "type": kind, "sentAt": 1, "projectId": "test", "sessionKey": "test", "sequence": sequence}
+            for sequence, kind in ((1, "shell-prompt"), (2, "open-view"))])
+
     @unittest.skipUnless(hasattr(remote.socket, "AF_UNIX"), "Unix-domain sockets are unavailable")
-    def test_launch_helper_waits_for_the_host_note_before_continuing(self):
-        self.worker.temp = tempfile.mkdtemp(prefix="agentrix-")
-        self.worker.handoff_path = lambda: os.path.join(self.worker.temp, "handoff.md")
-        socket_path = os.path.join(self.worker.temp, "note.sock")
+    def test_the_notifier_sends_open_view_and_the_prompt_over_the_workers_socket_and_no_other_word(self):
+        folder = tempfile.mkdtemp(prefix="agentrix-")
+        self.addCleanup(shutil.rmtree, folder, True)
+        socket_path = os.path.join(folder, "event.sock")
         self.worker.listener = remote.socket.socket(remote.socket.AF_UNIX, remote.socket.SOCK_STREAM)
         self.worker.listener.bind(socket_path)
         self.worker.listener.listen()
@@ -476,15 +490,21 @@ class RemoteFilesTest(unittest.TestCase):
         self.worker.emit = events.put
         thread = threading.Thread(target=self.worker.events_loop, daemon=True)
         thread.start()
-        env = dict(os.environ, AGENTRIX_SOCKET=socket_path, AGENTRIX_TOKEN=self.worker.token)
-        process = subprocess.Popen([sys.executable, "-c", remote.NOTIFY_SOURCE, "agent-started", "", "claude"], env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-        self.addCleanup(lambda: process.poll() is None and process.kill())
-        event = events.get(timeout=5)["event"]
-        self.assertIsNone(process.poll(), "launch waits until the host writes its note")
-        self.worker.update_launch_note(event["sequence"], "Fresh launch note.", None)
-        stdout, stderr = process.communicate(timeout=5)
-        self.assertEqual((process.returncode, stdout, stderr), (0, b"", b""))
-        self.assertEqual((Path(self.worker.temp) / "launch-note.txt").read_text(encoding="utf-8"), "Fresh launch note.")
+        env = dict(os.environ, AGENTRIX_SOCKET=socket_path, AGENTRIX_TOKEN=self.worker.token, CODEX_HOME=folder)
+        def notify(*words):
+            done = subprocess.run([sys.executable, "-c", remote.NOTIFY_SOURCE] + list(words), env=env, cwd=folder,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=10)
+            self.assertEqual((done.returncode, done.stdout, done.stderr), (0, b"", b""), words)
+        notify("open-view")
+        view = events.get(timeout=5)["event"]
+        self.assertEqual(sorted(view), ["projectId", "sentAt", "sequence", "sessionKey", "type", "v"])
+        self.assertEqual((view["type"], view["sequence"]), ("open-view", 1))
+        notify("agent-started", "", "claude"); notify()
+        notify("shell-prompt", "1")
+        prompt = events.get(timeout=5)["event"]
+        self.assertEqual((prompt["type"], prompt["sequence"], prompt["codexAvailable"], os.path.realpath(prompt["cwd"])),
+                         ("shell-prompt", 2, True, os.path.realpath(folder)))
+        self.assertTrue(events.empty(), "no other word crosses the socket")
         self.worker.stop(); thread.join(timeout=2)
 
     def test_remote_guide_install_writes_only_one_private_read_only_document(self):
@@ -553,81 +573,6 @@ class RemoteFilesTest(unittest.TestCase):
     def tearDown(self):
         self.worker.stop()
         self.temp.cleanup()
-
-    def claude_file(self):
-        self.worker.claude_home = str(Path(self.temp.name) / "claude")
-        folder = Path(self.worker.claude_home) / "projects" / "-srv-project"
-        folder.mkdir(parents=True)
-        return folder / "session.jsonl"
-
-
-    @unittest.skipUnless(os.name == "posix", "the remote side runs on Linux and macOS")
-    def test_claude_status_refuses_symlinks_outside_projects(self):
-        filename = self.claude_file()
-        outside = self.root / "outside.jsonl"; outside.write_text("{}\n", encoding="utf-8")
-        filename.symlink_to(outside)
-        with self.assertRaises(ValueError): self.worker.claude_status(str(filename), 1000)
-
-    def subagent_file(self, agent_id="a0123456789abcdef"):
-        """A followed transcript and where Claude Code writes that sub-agent's records: <session>/subagents/agent-<id>.jsonl."""
-        transcript = self.claude_file()
-        transcript.write_text(json.dumps({"type": "user", "uuid": "u1", "message": {"content": "Remote prompt"}}) + "\n", encoding="utf-8")
-        folder = transcript.parent / "session" / "subagents"
-        folder.mkdir(parents=True)
-        return transcript, folder / ("agent-%s.jsonl" % agent_id)
-
-    @contextlib.contextmanager
-    def subagents_by_path(self, transcript, fail=None):
-        """On every platform: the subagents folder opened by its path instead of descriptor-relative opens (tested on their
-        own on Linux and macOS), and fail(name) raising for a file that cannot be read."""
-        folder = transcript.parent / "session" / "subagents"
-        def open_by_name(name, _descriptor):
-            if fail: fail(name)
-            return open(str(folder / name), "rb")
-        with mock.patch.object(remote, "subagent_folder", lambda _path: os.open(str(transcript), os.O_RDONLY)), \
-             mock.patch.object(remote, "open_regular", open_by_name):
-            yield
-
-
-    @unittest.skipUnless(os.name == "posix", "the remote side runs on Linux and macOS (descriptor-relative opens)")
-    def test_claude_status_follows_the_named_sub_agents_in_the_session_folder_and_drops_the_rest(self):
-        transcript, child = self.subagent_file()
-        rows = (FIXTURES / "claude-subagent-ssh.jsonl").read_text(encoding="utf-8").splitlines(True)
-        compact = [json.loads(line) for line in (FIXTURES / "claude-subagent-ssh.compact.jsonl").read_text(encoding="utf-8").splitlines()]
-        child.write_text("".join(rows[:3]), encoding="utf-8")
-        ids = ["a0123456789abcdef"]
-        first = self.worker.claude_status(str(transcript), 1000, ids)
-        self.assertTrue(first["reset"]); self.assertNotIn("subagents", first, "a reset answer replaces the history the ids came from")
-        self.assertEqual(self.worker.claude_status(str(transcript), 1000, ids)["subagents"], {ids[0]: {"records": compact[:3], "reset": True, "partial": False, "behind": False}})
-        self.assertEqual(self.worker.claude_status(str(transcript), 1000, ids)["subagents"], {ids[0]: {"records": [], "reset": False, "partial": False, "behind": False}})
-        with child.open("a", encoding="utf-8") as output: output.write("".join(rows[3:]))
-        self.assertEqual(self.worker.claude_status(str(transcript), 1000, ids)["subagents"], {ids[0]: {"records": compact[3:], "reset": False, "partial": False, "behind": False}})
-        unsafe = ["..", "../session", "/etc/passwd", "a.b", "a/b", "", 7, None, "a" * 101]
-        named = ["missing"] + ["b%d" % index for index in range(20)]
-        self.assertEqual(self.worker.claude_status(str(transcript), 1000, unsafe + named)["subagents"], {})
-        self.assertEqual(list(self.worker.claude_reader.subagents), named[:remote.SUBAGENT_LIMIT])
-        self.assertNotIn("subagents", self.worker.claude_status(str(transcript), 1000))
-        self.assertEqual(self.worker.claude_reader.subagents, {}, "the ones no longer asked for are dropped")
-        self.assertTrue(self.worker.claude_status(str(transcript), 1000, ids)["subagents"][ids[0]]["reset"], "asked for again, it starts over")
-
-    @unittest.skipUnless(os.name == "posix", "the remote side runs on Linux and macOS (symbolic links, descriptor-relative opens)")
-    def test_sub_agent_reads_never_follow_a_link_out_of_the_session_folder(self):
-        transcript, child = self.subagent_file()
-        ids = ["a0123456789abcdef"]
-        outside = self.root / "outside"
-        (outside / "subagents").mkdir(parents=True)
-        for folder in (outside, outside / "subagents"):
-            (folder / child.name).write_text((FIXTURES / "claude-subagent-ssh.jsonl").read_text(encoding="utf-8"), encoding="utf-8")
-        self.worker.claude_status(str(transcript), 1000, ids)
-        def read(): return self.worker.claude_status(str(transcript), 1000, ids)["subagents"]
-        child.symlink_to(outside / "subagents" / child.name)
-        self.assertEqual(read(), {}, "a linked sub-agent file")
-        child.unlink(); child.parent.rmdir(); child.parent.symlink_to(outside / "subagents")
-        self.assertEqual(read(), {}, "a linked subagents folder")
-        session = child.parent.parent
-        child.parent.unlink(); session.rmdir(); session.symlink_to(outside)
-        self.assertEqual(read(), {}, "a linked session folder")
-
 
     @unittest.skipIf(GIT_TOO_OLD, "the Git panel needs Git 2.11; older Git is named instead")
     def test_git_reads_status_history_and_commit_paths_without_mutation(self):
@@ -781,32 +726,7 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(os.listdir(str(outside)), [])
 
     @unittest.skipUnless(hasattr(os, "getuid"), "the remote side runs on Linux and macOS")
-    def test_history_and_handoff_carry_the_folders_earlier_work(self):
-        codex_home, claude_home = Path(self.temp.name) / "codex-h", Path(self.temp.name) / "claude-h"
-        day = codex_home / "sessions" / "2026" / "10" / "12"
-        day.mkdir(parents=True)
-        identity = str(uuid.uuid4())
-        (day / ("rollout-" + identity + ".jsonl")).write_text("".join(json.dumps(row) + "\n" for row in [
-            {"type": "session_meta", "payload": {"id": identity, "cwd": str(self.root), "source": "cli"}},
-            {"type": "event_msg", "payload": {"type": "item_completed", "item": {"type": "UserMessage", "id": "u", "content": [{"type": "text", "text": "预处理太慢"}]}}},
-            {"type": "response_item", "payload": {"type": "custom_tool_call_output", "call_id": "c", "output": "x" * 50000}},
-        ]), encoding="utf-8")
-        folder = claude_home / "projects" / re.sub(r"[^A-Za-z0-9]", "-", str(self.root))
-        folder.mkdir(parents=True)
-        (folder / "s1.jsonl").write_text("".join(json.dumps(row) + "\n" for row in [
-            {"type": "user", "uuid": "u1", "timestamp": "2026-10-12T01:00:00Z", "message": {"role": "user", "content": [{"type": "text", "text": "加上限流"}, {"type": "image", "source": {"data": "y" * 40000}}]}},
-            {"type": "assistant", "uuid": "a1", "timestamp": "2026-10-12T01:00:01Z", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "t", "name": "Edit", "input": {"file_path": "/srv/a.py", "new_string": "z" * 5000}}]}},
-            {"type": "user", "uuid": "r1", "timestamp": "2026-10-12T01:00:02Z", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "t", "content": "w" * 30000}]}},
-        ]), encoding="utf-8")
-        found = remote.history_records(str(self.root), str(codex_home), str(claude_home))
-        self.assertEqual([session["id"] for session in found["codex"]], [identity])
-        self.assertEqual([session["id"] for session in found["claude"]], ["s1"])
-        claude = found["claude"][0]["records"]
-        self.assertEqual(claude[0]["message"]["content"], [{"type": "text", "text": "加上限流"}])
-        self.assertEqual(claude[1]["message"]["content"][0]["input"]["file_path"], "/srv/a.py")
-        self.assertLessEqual(len(claude[1]["message"]["content"][0]["input"]["new_string"]), 600)
-        self.assertLess(len(json.dumps(found)), 8000, "outputs and pictures stay on this computer")
-        # The handoff lies in a private folder, at the path the note names.
+    def test_the_handoff_lies_in_a_private_folder_at_the_path_the_note_names(self):
         self.worker.project_id = "terminal-1"
         path = self.worker.write_handoff("# Earlier work\n")
         self.addCleanup(lambda: os.path.exists(path) and os.unlink(path))
@@ -1009,104 +929,131 @@ class RemoteFilesTest(unittest.TestCase):
             self.assertFalse(server.is_alive())
             self.assertTrue(second.stopping)
 
-class RemoteClaudeFastSettingsTest(unittest.TestCase):
+class RemoteNetworkProbeTest(unittest.TestCase):
+    """curl -I www.google.com in the host's login shell, with the subprocess stood in for: the check runs nowhere here."""
+    def probe(self, stdout=b"", returncode=0, error=None):
+        ran = mock.Mock(stdout=stdout, stderr=b"", returncode=returncode)
+        with mock.patch.object(remote.subprocess, "run", return_value=ran, side_effect=error) as run:
+            answer = remote.network_probe({"HOME": "/home/agent"})
+        (command,), options = run.call_args
+        self.assertEqual(command[:2], ["/bin/bash", "-lic"])
+        self.assertIn("curl -sS -I --max-time 8 www.google.com", command[2])
+        self.assertEqual((options["env"], options["stdin"], options["timeout"]), ({"HOME": "/home/agent"}, remote.subprocess.DEVNULL, 20))
+        return answer
+
+    def test_a_reached_network_a_missing_curl_and_each_failure_have_their_own_reason(self):
+        marker = lambda status, error="": ("login banner\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n" % (status, error)).encode("utf-8")
+        refused = "curl: (7) Failed to connect to www.google.com port 80: Connection refused"
+        late = "curl: (28) Connection timed out after 8001 milliseconds"
+        self.assertEqual(self.probe(marker(0)), {"reachable": True, "reason": "ok", "detail": ""})
+        self.assertEqual(self.probe(b"\nAGENTRIX_PROBE=no_curl\n"), {"reachable": False, "reason": "no_curl", "detail": ""})
+        self.assertEqual(self.probe(marker(7, refused)), {"reachable": False, "reason": "unreachable", "detail": refused})
+        self.assertEqual(self.probe(marker(28, late)), {"reachable": False, "reason": "timeout", "detail": late})
+        slow = remote.subprocess.TimeoutExpired(["/bin/bash"], 20)
+        self.assertEqual(self.probe(error=slow), {"reachable": False, "reason": "timeout", "detail": ""})
+        self.assertEqual(self.probe(error=OSError("no /bin/bash")), {"reachable": False, "reason": "unreachable", "detail": "no /bin/bash"})
+        # A startup file that runs exec or exit ends the login shell before the check: no marker, and no claim of a network.
+        self.assertEqual(self.probe(b"some other shell\n", returncode=3),
+                         {"reachable": False, "reason": "unreachable", "detail": "login shell exit 3"})
+
+    def test_the_detail_is_one_short_line_without_control_bytes_or_a_proxys_account(self):
+        noisy = "curl: (5) Could not resolve proxy: http://<user>:<secret>@proxy.invalid:8080 \x1b[31mred\x07" + "x" * 400
+        answer = self.probe(("AGENTRIX_PROBE=5\nAGENTRIX_PROBE_ERROR=%s\n" % noisy).encode("utf-8"))
+        self.assertEqual((answer["reachable"], answer["reason"], len(answer["detail"])), (False, "unreachable", 200))
+        self.assertTrue(answer["detail"].startswith("curl: (5) Could not resolve proxy: http://proxy.invalid:8080 [31mred x"), answer["detail"])
+        self.assertEqual(self.probe(b"AGENTRIX_PROBE=6\nAGENTRIX_PROBE_ERROR=\xff\xfe bad bytes\n")["reason"], "unreachable")
+
+    def test_the_channel_answers_the_request_and_a_failed_check_is_an_answer(self):
+        messages = []
+        channel = remote.Channel(1, messages.append)
+        self.addCleanup(channel.close)
+        with mock.patch.object(remote.subprocess, "run", side_effect=remote.subprocess.TimeoutExpired(["/bin/bash"], 20)):
+            channel.dispatch({"op": "network-probe", "id": 4})
+        self.assertEqual(messages[-1], {"channel": 1, "type": "response", "id": 4, "ok": True,
+                                        "value": {"reachable": False, "reason": "timeout", "detail": ""}})
+
+
+TEST_BASH = os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash")
+
+@unittest.skipUnless(os.path.exists(TEST_BASH), "needs Bash")
+class RemoteOwnerShellTest(unittest.TestCase):
+    """The rc file of the owner's SSH terminal, run by Bash with a stand-in for the notifier that records its words."""
     def setUp(self):
-        directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
-        self.file = Path(directory.name, "settings.json")
-        self.messages = []
-        self.channel = remote.Channel(1, self.messages.append)
-        self.addCleanup(self.channel.close)
-        self.worker = self.channel.worker
-        self.worker.claude_fast_home = directory.name
-        if os.name != "posix":
-            for patch in (mock.patch.object(remote, "open_regular", lambda filename: open(filename, "rb")),
-                          mock.patch.object(os, "fchmod", create=True)):
-                patch.start()
-                self.addCleanup(patch.stop)
+        self.temp = tempfile.TemporaryDirectory(prefix="agentrix-shell-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.home = Path(self.temp.name) / "home"
+        self.root = Path(self.temp.name) / "project"
+        self.home.mkdir(); self.root.mkdir()
+        self.record = Path(self.temp.name) / "words"
+        (Path(self.temp.name) / "notify.sh").write_text('printf \'%s\\n\' "$*" >> "$RECORD"\n', encoding="utf-8", newline="\n")
 
-    def request(self, **fields):
-        identity = len(self.messages) + 1
-        self.channel.dispatch(dict(fields, op="claude-fast-settings", id=identity))
-        response = self.messages[-1]
-        self.assertEqual((response["channel"], response["id"]), (1, identity))
-        return response
+    def write(self, name, text):
+        (self.home / name).write_text(text, encoding="utf-8", newline="\n")
 
+    def shell(self, script):
+        probe = Path(self.temp.name) / "probe.sh"
+        probe.write_text(remote.BASH_SOURCE + script, encoding="utf-8", newline="\n")
+        env = dict(os.environ, HOME=self.home.as_posix(), AGENTRIX_ROOT=self.root.as_posix(), AGENTRIX_PYTHON=TEST_BASH,
+                   AGENTRIX_NOTIFY_FILE=(Path(self.temp.name) / "notify.sh").as_posix(), RECORD=self.record.as_posix(),
+                   AGENTRIX_BOOTSTRAP="stale", LOADS="")
+        done = subprocess.run([TEST_BASH, "--noprofile", "--norc", probe.as_posix()], env=env, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, timeout=30)
+        lines = done.stdout.decode("utf-8").splitlines()
+        return [line for line in lines if "=" in line and line.split("=")[0].isupper()], done.stderr.decode("utf-8")
 
-def write_shell_notifier(root):
-    script = 'process.stdout.write(require("./integration/shims/intercept.cjs").runtimeFiles()["shims/launchers.cjs"].split("\\n")[0])'
-    declaration = subprocess.check_output(["node", "-e", script], cwd=MODULE_PATH.parent.parent, encoding="utf-8")
-    prefix = "const terminalWire = "
-    wire = json.loads(declaration[len(prefix):-1])
-    (root / "terminal-wire.json").write_text(json.dumps(wire), encoding="utf-8")
-    (root / "notify.py").write_text(remote.NOTIFY_SOURCE, encoding="utf-8")
+    def words(self):
+        return self.record.read_text(encoding="utf-8").splitlines() if self.record.exists() else []
 
+    def test_the_terminal_reads_the_login_files_a_plain_login_reads(self):
+        show = 'printf \'LOADS=%s\\n\' "$LOADS"\n'
+        for name in (".bash_profile", ".bash_login", ".profile"): self.write(name, 'LOADS="$LOADS ' + name + '"\n')
+        self.write(".bashrc", 'LOADS="$LOADS .bashrc"\n')
+        self.assertEqual(self.shell(show)[0], ["LOADS= .bash_profile .bashrc"], "the first login file, then the rc file it did not load")
+        self.write(".bash_profile", '# ~/.bashrc is not loaded by this line\nLOADS="$LOADS .bash_profile"\n. "$HOME/.bashrc"\n')
+        self.assertEqual(self.shell(show)[0], ["LOADS= .bash_profile .bashrc"], "a login file that loads the rc file loads it once")
+        (self.home / ".bash_profile").unlink()
+        self.assertEqual(self.shell(show)[0], ["LOADS= .bash_login .bashrc"])
+        (self.home / ".bash_login").unlink()
+        self.assertEqual(self.shell(show)[0], ["LOADS= .profile .bashrc"])
+        (self.home / ".profile").unlink()
+        self.assertEqual(self.shell(show)[0], ["LOADS= .bashrc"])
+        self.assertLess(remote.BASH_SOURCE.index(". /etc/profile"), remote.BASH_SOURCE.index("$HOME/.bash_profile"), "the system file first")
 
-class RemoteCodexShellNotifyTest(unittest.TestCase):
-    @unittest.skipUnless(os.path.exists(os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash")), "needs Bash")
-    def test_ssh_claude_calls_mcp_only_for_conductor_conversations_and_names_missing_requirements(self):
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            cli = root / "claude"
-            cli.write_text('#!/bin/sh\nprintf "CLI=%s\\n" "$@"\n', encoding="utf-8", newline="\n")
-            cli.chmod(0o755)
-            write_shell_notifier(root)
-            probe = root / "probe.sh"
-            (root / "dispatch.json.mode").write_text("conductor", encoding="utf-8")
-            probe.write_text(remote.BASH_SOURCE + '''
-PATH="$PWD:$PATH"
-claude 'fix the test'
-claude -p 'print this'
-claude --version
-__pg_role_tools=''
-claude 'missing tools'
-printf 'MISSING=%s\n' "$?"
-printf native > dispatch.json.mode
-claude 'native conversation'
-''', encoding="utf-8", newline="\n")
-            role_config = '--mcp-config=' + json.dumps({"mcpServers": {"agentrix": {"command": "/bin/node"}}})
-            role_error = "Agentrix role tools are unavailable over SSH (remote Git 2.11 or later is required)."
-            env = dict(os.environ, HOME=root.as_posix(), AGENTRIX_ROOT=root.as_posix(), AGENTRIX_PYTHON=sys.executable,
-                       AGENTRIX_NOTIFY_FILE=(root / "notify.py").as_posix(), AGENTRIX_READING_NOTE_FILE=(root / "note").as_posix(),
-                       AGENTRIX_READING_NOTE="Existing note.", AGENTRIX_CLAUDE_LEAD_FILE=(root / "dispatch.json.lead").as_posix(),
-                       AGENTRIX_ROLE_TOOLS=role_config, AGENTRIX_ROLE_ERROR=role_error)
-            result = subprocess.run([os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash"), "--noprofile", "--norc", probe.as_posix()],
-                                    env=env, capture_output=True, encoding="utf-8", timeout=30, check=True)
-            words = [line[4:] for line in result.stdout.splitlines() if line.startswith("CLI=")]
-            launches = [words[index + 2: next((at for at in range(index + 1, len(words)) if words[at] == "--settings"), len(words))]
-                        for index, word in enumerate(words) if word == "--settings"]
-            note = ["--append-system-prompt", "Existing note."]
-            self.assertEqual(launches, [note + [role_config, "fix the test"], note + ["-p", "print this"], note + ["--version"], note + ["native conversation"]])
-            self.assertIn("MISSING=1", result.stdout.splitlines())
-            self.assertIn("无法加载远端角色工具", result.stderr)
+    def test_a_login_file_that_fails_ends_only_itself(self):
+        self.write(".bash_profile", 'export PATH="$HOME/tools:$PATH"\nno_such_command_here\nreturn 3\nLOADS=never\n')
+        self.write(".bashrc", 'declare -a PROMPT_COMMAND=(owner_hook)\nowner_hook() { :; }\nfalse\n')
+        lines, _ = self.shell('printf \'KIND=%s\\n\' "$(type -t agentrix)" "$(type -t __pg_prompt)"\n'
+                              'printf \'HOOKS=%s\\n\' "${PROMPT_COMMAND[*]}"\nprintf \'BOOT=%s\\n\' "${AGENTRIX_BOOTSTRAP-unset}"\n'
+                              'printf \'HERE=%s\\n\' "$(basename "$PWD")"\ncase ":$PATH:" in *"/home/tools:"*) echo TOOLS=1;; esac\n'
+                              'printf \'LOADS=%s\\n\' "$LOADS"\n')
+        self.assertEqual(lines, ["KIND=function", "KIND=function", "HOOKS=__pg_prompt owner_hook", "BOOT=unset", "HERE=project",
+                                 "TOOLS=1", "LOADS="])
 
+    def test_a_login_file_that_hands_over_to_another_program_leaves_this_shell_and_its_reports(self):
+        self.write(".bash_profile", 'SUB=$(exec echo sub)\nexec sh -c "echo REPLACED=1"\nLOADS="$LOADS after"\n')
+        lines, errors = self.shell('printf \'KIND=%s\\n\' "$(type -t agentrix)" "$(type -t exec)"\nprintf \'LOADS=%s\\n\' "$LOADS"\n'
+                                   'printf \'SUB=%s\\n\' "$SUB"\nexec sh -c "echo REPLACED=2"\necho NEVER=1\n')
+        self.assertEqual(lines, ["KIND=function", "KIND=builtin", "LOADS= after", "SUB=sub", "REPLACED=2"],
+                         "the login file's hand-over is left out; exec is the shell's own again afterwards")
+        self.assertIn("exec sh -c echo REPLACED=1", errors)
 
-    @unittest.skipUnless(os.path.exists(os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash")), "needs Bash")
-    def test_typed_codex_runs_the_cli_for_management_commands_only(self):
-        """The shell function alone: a stand-in CLI beside the probe prints its arguments and exits with 7 (or the PATH
-        holds only the system folders, for a host without Codex); the emitter prints the request."""
-        with tempfile.TemporaryDirectory() as folder:
-            root = Path(folder)
-            write_shell_notifier(root)
-            cli = root / "codex"
-            cli.write_text('#!/bin/sh\nfor word in "$@"; do printf \'RAN=%s\n\' "$word"; done\nexit 7\n', encoding="utf-8", newline="\n")
-            cli.chmod(0o755)
-            probe = root / "probe.sh"
-            probe.write_text(remote.BASH_SOURCE + "\n__pg_emit() { printf 'REQUEST=%s\n' \"$4\"; }\n"
-                             + "PATH=${PROBE_INSTALLED:+$(cd -- \"$(dirname -- \"$0\")\" && pwd):}/usr/bin:/bin\ncodex \"$@\"\nprintf 'STATUS=%s\n' \"$?\"\n", encoding="utf-8", newline="\n")
-            def typed(args, installed=True):
-                env = dict(os.environ, HOME=root.as_posix(), AGENTRIX_ROOT=root.as_posix(), AGENTRIX_PYTHON=sys.executable,
-                           AGENTRIX_NOTIFY_FILE=(root / "notify.py").as_posix(), PROBE_INSTALLED="1" if installed else "")
-                lines = subprocess.run([os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash"), "--noprofile", "--norc", probe.as_posix(), *args],
-                                       env=env, capture_output=True, encoding="utf-8", timeout=30).stdout.splitlines()
-                request = [json.loads(line[8:]) for line in lines if line.startswith("REQUEST=")]
-                return [line[4:] for line in lines if line.startswith("RAN=")], request, lines[-1]
-            for args in (["--version"], ["-h"], ["login", "--device-auth"], ["mcp", "add", "中文 name", "--env", 'A="b c"', ""], ["update"]):
-                self.assertEqual(typed(args), (args, [], "STATUS=7"), args)
-            for args in ([], ["resume", "--last"], ["exec", "task"], ["review"], ["修复登录页"], ["Login"], ["login logout"], ["-v"], ["--model", "fixture", "login"]):
-                self.assertEqual(typed(args), ([], [args], "STATUS=0"), args)
-            self.assertEqual(typed(["--version"], installed=False), ([], [], "STATUS=127"))
-            self.assertEqual(typed(["resume", "--last"], installed=False), ([], [["resume", "--last"]], "STATUS=0"))
+    def test_agentrix_asks_for_the_view_and_claude_codex_and_agy_stay_the_owners_own(self):
+        lines, errors = self.shell('for name in claude codex agy; do printf \'CLI=%s\\n\' "$(type -t "$name" || echo none)"; done\n'
+                                   'agentrix; printf \'STATUS=%s\\n\' "$?"\nagentrix now; printf \'STATUS=%s\\n\' "$?"\n'
+                                   '(exit 5); __pg_prompt; printf \'KEPT=%s\\n\' "$?"\n')
+        self.assertEqual([line for line in lines if line.startswith("CLI=") and line[4:] in ("function", "alias")], [],
+                         "nothing stands in front of a CLI the owner types")
+        self.assertEqual([line for line in lines if not line.startswith("CLI=")], ["STATUS=0", "STATUS=2", "KEPT=5"])
+        self.assertIn("用法：agentrix", errors)
+        sent = [word.split() for word in self.words()]
+        self.assertEqual(sent[0], ["open-view"])
+        self.assertEqual((len(sent), sent[1][0]), (2, "shell-prompt"))
+        self.assertIn(sent[1][1], ("0", "1"))
+
+    def test_the_rc_file_defines_agentrix_and_no_function_or_alias_for_a_cli(self):
+        self.assertRegex(remote.BASH_SOURCE, r"(?m)^agentrix\(\) \{$")
+        self.assertNotRegex(remote.BASH_SOURCE, r"(?m)^\s*(?:function\s+|alias\s+)?(?:claude|codex|agy)\s*(?:\(\)|=)")
+        self.assertRegex(remote.BASH_SOURCE, r"(?m)^unset\b.*\bAGENTRIX_BOOTSTRAP\b")
 
 
 # What Python 3.7 and later added, which the remote's Python 3.6 (docs/usage.md) refuses. Two checks, each with its share:

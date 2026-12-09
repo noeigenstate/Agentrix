@@ -211,8 +211,7 @@ test('buildHandoffContext omits orphaned waiting tasks, placeholder or supersede
   assert.doesNotMatch(markdown, /node --test fixed\.test\.cjs|CI Old|CI Rerun/);
 });
 
-test('buildHandoffContext uses consolidation digests and annotations and matches pre-consolidation byte-for-byte when empty', t => {
-  const { rebuildConsolidation, wipeConsolidation } = require('../electron/features/memory/consolidate.cjs');
+test('buildHandoffContext carries rules, the board, open issues and the recorded conversation, and no derived summary', t => {
   const db = openMemoryDb(':memory:'), write = createMemoryWriter(db), read = createMemoryReader(db);
   t.after(() => db.close());
   const DAY = 24 * 60 * 60 * 1000, now = Date.now(), oldAt = now - 10 * DAY;
@@ -256,211 +255,60 @@ test('buildHandoffContext uses consolidation digests and annotations and matches
   write.appendTimeline({ id: 'tl-old-1', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: 'Old discussion about retry strategy', occurred_at: oldAt });
   write.appendTimeline({ id: 'tl-new-1', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: 'Recent owner question', occurred_at: now - 500 });
 
-  const before = read.buildHandoffContext({ folderLabel: 'Repo' });
-  const rebuilt = rebuildConsolidation(db, { now: Date.now() + 100, skipGit: true });
-  assert.equal(rebuilt.ok, true);
-
-  const after = read.buildHandoffContext({ folderLabel: 'Repo' });
-  assert.ok(after.bytes <= 16 * 1024);
-  // Owner rules section contains ONLY formal owner rules, never candidate rules.
-  const ownerSection = after.markdown.match(/## Owner rules\n([\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
-  assert.match(ownerSection, /Formal owner rule/);
-  assert.doesNotMatch(ownerSection, /Candidate rule|待主人确认/);
-  assert.match(after.markdown, /## Candidate rules\n- 1 条候选规则待主人确认/);
-  // Key conclusions section <= 2 KB, each line <= 280 bytes with source count.
-  const conclusions = after.markdown.match(/## Key conclusions\n([\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
-  assert.ok(conclusions.length > 0 && Buffer.byteLength(conclusions) <= 2048);
-  for (const line of conclusions.trim().split('\n')) {
-    assert.ok(Buffer.byteLength(line) <= 280, `Conclusion line exceeded 280 bytes: ${line}`);
-    assert.match(line, /\(\d+ sources\)$/);
-  }
-  // Tasks section excludes settled_task and stale_waiting and counts omissions at the tail.
-  const tasksSection = after.markdown.match(/## Tasks\n([\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
+  const handoff = read.buildHandoffContext({ folderLabel: 'Repo' });
+  assert.ok(handoff.bytes <= 16 * 1024);
+  assert.deepEqual([...handoff.markdown.matchAll(/^## (.+)$/gm)].map(match => match[1]),
+    ['Owner rules', 'Tasks', 'Open issues and failed checks', 'Recent conversation']);
+  assert.match(handoff.markdown.match(/## Owner rules\n([\s\S]*?)(?=\n## |$)/)[1], /Formal owner rule/);
+  // The board leaves out the task delivered long ago and the orphaned wait, and says how many it left out.
+  const tasksSection = handoff.markdown.match(/## Tasks\n([\s\S]*?)(?=\n## |$)/)[1];
   assert.match(tasksSection, /Implement session retry/);
   assert.doesNotMatch(tasksSection, /Ancient completed task|Orphaned wait task/);
   assert.match(tasksSection, /\(2 omitted; use task_board for details\)/);
-  // Issues and checks prioritize deduplicated clusters with occurrence counts and hide placeholder/superseded.
-  const issuesSection = after.markdown.match(/## Open issues and failed checks\n([\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
-  assert.match(issuesSection, /Retry loop drops heartbeat packet.*\(2x, open\)/);
-  assert.match(issuesSection, /node --test tests\/retry\.test\.cjs.*\(3x, fail\)/);
-  assert.doesNotMatch(issuesSection, /unknown|Old lint fail/);
-  // Earlier conversation uses period summary instead of old raw message, while keeping recent verbatim.
-  assert.match(after.markdown, /### Earlier conversation summaries/);
-  assert.match(after.markdown, /Period summary/);
-  assert.match(after.markdown, /### Owner\nRecent owner question/);
-
-  // Wiping consolidation restores byte-for-byte identical pre-consolidation output.
-  assert.equal(wipeConsolidation(db).ok, true);
-  assert.deepEqual(read.buildHandoffContext({ folderLabel: 'Repo' }), before);
+  // Every real open bug is listed as recorded, a repeated local failure once, and neither a placeholder nor a failure that passed later.
+  const issuesSection = handoff.markdown.match(/## Open issues and failed checks\n([\s\S]*?)(?=\n## |$)/)[1];
+  assert.equal(issuesSection.match(/Retry loop drops heartbeat packet/g).length, 2);
+  assert.equal(issuesSection.match(/node --test tests\/retry\.test\.cjs/g).length, 1);
+  assert.doesNotMatch(issuesSection, /unknown|Old lint fail|\dx, /);
+  // The conversation is the recorded messages themselves, old and new.
+  assert.match(handoff.markdown, /### Owner\nOld discussion about retry strategy/);
+  assert.match(handoff.markdown, /### Owner\nRecent owner question/);
+  assert.doesNotMatch(handoff.markdown, /summar|catalog|commitment|Candidate|conclusion|memory_remember|memory_recall/i);
+  assert.equal(handoff.markdown.trimEnd().split('\n').at(-1), 'Use memory_search, task_board or file_history for details.');
 });
 
-function addExtraction(db, overrides = {}) {
-  const { extractedKey } = require('../electron/features/memory/keyed-schema.cjs');
-  const now = overrides.now ?? Date.now();
-  const row = {
-    id: overrides.id ?? 'ext:' + Math.random().toString(16).slice(2, 12),
-    category: overrides.category ?? 'owner_requirement',
-    authority: overrides.authority ?? 'owner_said',
-    status: overrides.status ?? 'active',
-    scope_type: overrides.scope_type ?? 'project',
-    scope_seat: overrides.scope_seat ?? null,
-    scope_paths_json: JSON.stringify(overrides.paths ?? []),
-    topic_key: overrides.topic_key ?? 'general',
-    title: overrides.title ?? 'Extraction title',
-    summary: overrides.summary ?? 'Extraction summary',
-    verbatim_quote: overrides.verbatim_quote ?? 'Owner verbatim quote',
-    source_type: overrides.source_type ?? 'timeline',
-    source_id: overrides.source_id ?? 'tl-1',
-    source_at: overrides.source_at ?? now,
-    meta_json: JSON.stringify(overrides.meta ?? {}),
-    ttl_policy: overrides.ttl_policy ?? 'permanent',
-    expires_at: overrides.expires_at ?? null,
-    created_at: overrides.created_at ?? now,
-    updated_at: overrides.updated_at ?? now,
-  };
-  db.prepare(`INSERT INTO memory_extractions(
-      id,category,authority,status,scope_type,scope_seat,scope_paths_json,topic_key,title,summary,
-      verbatim_quote,source_type,source_id,source_at,meta_json,ttl_policy,expires_at,created_at,updated_at,memory_key)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`).run(
-    row.id, row.category, row.authority, row.status, row.scope_type, row.scope_seat, row.scope_paths_json,
-    row.topic_key, row.title, row.summary, row.verbatim_quote, row.source_type, row.source_id, row.source_at,
-    row.meta_json, row.ttl_policy, row.expires_at, row.created_at, row.updated_at,
-    row.category.startsWith('owner_') ? extractedKey(row.topic_key, row.id) : null,
-  );
-  return row.id;
-}
-
-test('startup and lead handoff share a keyed owner catalog, keep open commitments and handle empty extraction tables', t => {
-  const { retractExtraction, wipeExtractions } = require('../electron/features/memory/extract.cjs');
+test('the lead switch handoff is built from owner rules, the task board and evidence records, with the conversation read separately', t => {
   const { readLeadProjectContext } = require('../electron/features/memory/owner-inputs.cjs');
   const { buildHandoffText } = require('../electron/features/agents/handoff.cjs');
   const db = openMemoryDb(':memory:'), write = createMemoryWriter(db), read = createMemoryReader(db);
   t.after(() => db.close());
-  const now = Date.UTC(2026, 11, 2, 12, 0, 0), DAY = 24 * 60 * 60 * 1000;
+  const now = Date.UTC(2026, 11, 2, 12, 0, 0);
 
-  write.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:ext-handoff' },
+  write.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:lead-handoff' },
     { title: 'Formal rule only', body: 'Keep formal owner rules separate', scope: 'project' });
-  write.planTask({
-    task_id: 'task-auth', title: 'Update auth flow', description: 'Work on src/auth/login.cjs',
-    allow: ['src/auth/login.cjs'], seat: 'backend', at: now - 1000,
-  });
-  write.appendTimeline({
-    id: 'tl-base', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send',
-    body: 'Keep metrics clear', occurred_at: now - 500,
-  });
-
-  const beforeStartup = read.buildHandoffContext({ folderLabel: 'Repo' });
-  const beforeLead = readLeadProjectContext(db, read, { folderLabel: 'Repo' });
-
-  // Project/workflow requirements come first, followed by module decisions ordered by time.
-  addExtraction(db, {
-    id: 'ext:unrelated-mod', category: 'owner_decision', authority: 'owner_said', scope_type: 'module', paths: ['src/billing'],
-    summary: 'Unrelated module choice', verbatim_quote: 'Keep billing async', source_id: 'tl-unrel', source_at: now, now,
-  });
-  addExtraction(db, {
-    id: 'ext:active-mod', category: 'owner_decision', authority: 'owner_said', scope_type: 'module', paths: ['src/auth'],
-    summary: 'Auth token decision', verbatim_quote: 'Auth tokens stay short-lived', source_id: 'tl-auth', source_at: now - 2000, now,
-  });
-  addExtraction(db, {
-    id: 'ext:proj-req', category: 'owner_requirement', authority: 'owner_said', scope_type: 'project',
-    summary: '改完必须用数字对比前后', verbatim_quote: '以后每次优化改完都必须用数字对比前后', source_id: 'tl-proj', source_at: now - 3000, now,
-  });
-  addExtraction(db, {
-    id: 'ext:wf-corr', category: 'owner_correction', authority: 'owner_said', scope_type: 'workflow',
-    summary: '不要在群聊刷屏内部对话', verbatim_quote: '角色之间的内部对话不要在群聊里刷屏', source_id: 'tl-wf', source_at: now - 4000, now,
-  });
-  // Model-inferred, retracted, superseded, and expired entries must never appear in Owner decisions.
-  addExtraction(db, {
-    id: 'ext:inferred-only', category: 'owner_requirement', authority: 'model_inferred', scope_type: 'project',
-    summary: 'Inferred should stay out', verbatim_quote: 'Model guessed this', source_id: 'run-inf', source_at: now, now,
-  });
-  const retId = addExtraction(db, {
-    id: 'ext:ret-owner', category: 'owner_correction', authority: 'owner_said', scope_type: 'project',
-    summary: 'Retracted owner item', verbatim_quote: 'Should never appear after retract', source_id: 'tl-ret', source_at: now, now,
-  });
-  assert.equal(retractExtraction(db, { extractionId: retId, now }).ok, true);
-  addExtraction(db, {
-    id: 'ext:sup-owner', status: 'superseded', category: 'owner_decision', authority: 'owner_said', scope_type: 'project',
-    summary: 'Superseded owner item', verbatim_quote: 'Replaced decision', source_id: 'tl-sup', source_at: now, now,
-  });
-  addExtraction(db, {
-    id: 'ext:exp-owner', category: 'owner_decision', authority: 'owner_said', scope_type: 'project',
-    summary: 'Expired owner item', verbatim_quote: 'Expired decision', source_id: 'tl-exp', source_at: now - 5 * DAY, expires_at: now - 1000, now,
-  });
-  // Long entries to stress both 260-byte line limit and 2 KiB / 2.5 KiB section caps.
-  const longZh = '必须保持多字节中文字符截断边界完整不出现乱码并保留出处和日期'.repeat(6);
-  for (let i = 0; i < 14; i++) {
-    addExtraction(db, {
-      id: `ext:bulk-${i}`, category: 'owner_decision', authority: 'owner_said', scope_type: 'project',
-      summary: `长决定${i} ${longZh}`, verbatim_quote: `长原话${i} ${longZh}`, source_id: `tl-bulk-${i}`, source_at: now - (i + 10) * 1000, now,
-    });
-  }
-
-  // Open commitments: 7 active (max 5 shown) + 1 expired + 1 fulfilled.
-  for (let i = 1; i <= 7; i++) {
-    addExtraction(db, {
-      id: `ext:commit-${i}`, category: 'open_commitment', authority: 'model_inferred', scope_type: 'project',
-      summary: `Follow up item ${i} ` + '承诺说明内容'.repeat(6), verbatim_quote: `Will complete item ${i}`,
-      source_type: 'run', source_id: `run-c-${i}`, source_at: now - i * 1000,
-      meta: i === 1 ? { when: 'before v1.7 release' } : {}, expires_at: now + 10 * DAY, now,
-    });
-  }
-  addExtraction(db, {
-    id: 'ext:commit-expired', category: 'open_commitment', authority: 'owner_said', scope_type: 'project',
-    summary: 'Expired promise', verbatim_quote: 'Old promise', source_id: 'tl-cexp', source_at: now - 20 * DAY, expires_at: now - 1000, now,
-  });
-  addExtraction(db, {
-    id: 'ext:commit-done', status: 'fulfilled', category: 'open_commitment', authority: 'owner_said', scope_type: 'project',
-    summary: 'Fulfilled promise', verbatim_quote: 'Already done', source_id: 'tl-cdone', source_at: now, now,
-  });
-
-  const startup = read.buildHandoffContext({ folderLabel: 'Repo' });
-  assert.ok(startup.bytes <= 16 * 1024);
-  assert.doesNotMatch(startup.markdown, /\uFFFD/);
-  const rulesBody = startup.markdown.match(/## Owner rules\n([\s\S]*?)(?=\n## |$)/)?.[1] ?? '';
-  assert.match(rulesBody, /Formal rule only/);
-  assert.doesNotMatch(rulesBody, /改完必须用数字对比前后|原话/);
-
-  const extMatch = startup.markdown.match(/(## Project memory catalog\n[\s\S]*?)(?=\n## |$)/);
-  assert.ok(extMatch);
-  assert.ok([...extMatch[1].trim()].length <= 4000);
-  const extLines = extMatch[1].trim().split('\n').slice(1, -1);
-  assert.ok(extLines.length >= 4);
-  for (const line of extLines) {
-    assert.match(line, /^owner-extracted-[\w-]+ — .+$/u);
-  }
-  assert.ok(extLines[0].includes('不要在群聊刷屏内部对话'));
-  assert.ok(extLines[1].includes('改完必须用数字对比前后'));
-  assert.doesNotMatch(extMatch[1], /Inferred should stay out|Retracted owner item|Superseded owner item|Expired owner item/);
-  assert.equal(read.recall({ key: 'owner-extracted-general-wf-corr' }).quote, '角色之间的内部对话不要在群聊里刷屏');
-
-  const commitMatch = startup.markdown.match(/(## Open commitments\n[\s\S]*?)(?=\n## |$)/);
-  assert.ok(commitMatch, 'missing Open commitments section');
-  assert.ok(Buffer.byteLength(commitMatch[1]) <= 1024, `commitments section exceeded 1 KiB: ${Buffer.byteLength(commitMatch[1])}`);
-  const commitLines = commitMatch[1].trim().split('\n').slice(1);
-  assert.ok(commitLines.length >= 1 && commitLines.length <= 5);
-  assert.match(commitLines[0], /before v1\.7 release, run-c-1\)$/);
-  assert.doesNotMatch(commitMatch[1], /Expired promise|Fulfilled promise/);
+  write.planTask({ task_id: 'task-auth', title: 'Update auth flow', description: 'Work on src/auth/login.cjs',
+    allow: ['src/auth/login.cjs'], seat: 'backend', at: now - 1000 });
+  write.reportBug({ kind: 'orchestrator' }, { bug_id: 'bug-login', title: 'Login loops on expiry', description: 'Token refresh repeats', severity: 'high' });
+  write.recordChecks([{ id: 'chk-auth', command: 'node --test tests/auth.test.cjs', status: 'fail', summary: 'Expired token', recorded_at: Date.now() - 1000 }]);
+  write.appendTimeline({ id: 'tl-owner', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', body: 'Keep metrics clear', occurred_at: now - 500 });
 
   const lead = readLeadProjectContext(db, read, { folderLabel: 'Repo' });
-  const leadOwnerSection = lead.sections.find(sec => sec.title === 'Project memory catalog');
-  const leadCommitSection = lead.sections.find(sec => sec.title === 'Open commitments');
-  assert.equal(leadCommitSection?.cap, 1024);
-  assert.ok(leadCommitSection.items.length <= 5 && leadCommitSection.total === 7);
-  const authIdx = leadOwnerSection.items.findIndex(line => line.includes('Auth token decision'));
-  const unrelIdx = leadOwnerSection.items.findIndex(line => line.includes('Unrelated module choice'));
-  assert.ok(unrelIdx >= 0 && authIdx > unrelIdx, 'the more recent decision ranks first within the same priority');
-  const renderedLead = buildHandoffText(lead, { fromAgent: 'claude', toAgent: 'codex', activeRuns: [], repo: { branch: 'main', head: 'abc' } });
-  const leadExtRendered = renderedLead.match(/(## Project memory catalog\n[\s\S]*?)(?=\n## |$)/);
-  assert.equal(leadExtRendered?.[1].trim(), extMatch[1].trim());
-  const leadCommitRendered = renderedLead.match(/(## Open commitments\n[\s\S]*?)(?=\n## |$)/);
-  assert.ok(leadCommitRendered && Buffer.byteLength(leadCommitRendered[1]) <= 1024);
-
-  // Wiping or dropping extraction tables restores byte-for-byte identical output.
-  assert.equal(wipeExtractions(db).ok, true);
-  assert.deepEqual(read.buildHandoffContext({ folderLabel: 'Repo' }), beforeStartup);
-  assert.deepEqual(readLeadProjectContext(db, read, { folderLabel: 'Repo' }), beforeLead);
-  db.exec('DROP TABLE IF EXISTS memory_extraction_sources; DROP TABLE IF EXISTS memory_extractions; DROP TABLE IF EXISTS extraction_search_index;');
-  assert.deepEqual(read.buildHandoffContext({ folderLabel: 'Repo' }), beforeStartup);
-  assert.deepEqual(readLeadProjectContext(db, read, { folderLabel: 'Repo' }), beforeLead);
+  assert.deepEqual(Object.keys(lead).sort(), ['available', 'header', 'sections']);
+  assert.deepEqual(lead.sections.map(section => [section.title, section.total, section.items]), [
+    ['Owner rules', 1, ['- Formal rule only: Keep formal owner rules separate\n']],
+    ['Tasks', 1, ['- task-auth | planned | Update auth flow\n']],
+    ['Open issues', 1, ['- Login loops on expiry | high\n']],
+    ['Failed checks', 1, ['- node --test tests/auth.test.cjs | Expired token\n']],
+  ]);
+  const rounds = [{ turnId: 'turn-1', at: now, owners: ['Ship the auth fix today'], replies: ['Started on it'] }];
+  const rendered = buildHandoffText(lead, { fromAgent: 'claude', toAgent: 'codex', activeRuns: [], rounds,
+    repo: { branch: 'main', head: 'abc', uncommitted: 0, unpushed: '0' } });
+  assert.deepEqual([...rendered.matchAll(/^## (.+)$/gm)].map(match => match[1]),
+    ['Roles you inherit', 'Repository', 'Recent conversation', 'Owner rules', 'Tasks', 'Open issues', 'Failed checks']);
+  assert.match(rendered, /### Owner\n> Ship the auth fix today\n### Orchestrator\n> Started on it/);
+  assert.doesNotMatch(rendered, /Keep metrics clear/, 'the project context carries no conversation of its own');
+  assert.doesNotMatch(rendered, /catalog|commitment|Candidate|conclusion|summar|memory_remember|memory_recall/i);
+  const note = startupNote('Read', '/test/handoff', null);
+  assert.match(note, /Follow repository rules and Owner rules first\./);
+  assert.doesNotMatch(note, /memory_remember|memory_recall|catalog/);
 });

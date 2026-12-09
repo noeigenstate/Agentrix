@@ -12,19 +12,22 @@ function onEvent(deps, event, remote) {
   if (event.sessionKey !== s.sessionKey) return;
   if (deps.acceptDispatchEvent(s, project, event)) return;
   if (!deps.acceptShellEvent(s, event)) return;
+  // The one request an SSH terminal makes: the owner typed `agentrix` there.
+  if (event.type === 'open-view') { if (remote) deps.openSshView?.(s); return; }
   if (event.type !== 'shell-ready' && event.type !== 'shell-prompt') return;
-  resetShellState(deps, s, event);
+  // An SSH pane that holds a conversation keeps the conversation's folder, wherever its terminal goes meanwhile.
+  resetShellState(deps, s, event, !!remote && !!deps.store.findTerminal(s.terminalId)?.record.restore?.threadId);
   deps.broadcast();
   if (event.type === 'shell-prompt') deps.syncProjectCommits?.(project, event.cwd || project.path);
 }
 
-function resetShellState(deps, s, event) {
+function resetShellState(deps, s, event, keepFolder = false) {
   s.ready = event.type === 'shell-prompt';
   s.inputDirty = false;
   s.status = 'shell';
   s.codexAvailable = event.codexAvailable === true;
   if (typeof event.codexHome === 'string') s.codexHome = event.codexHome;
-  if (!deps.quitting && typeof event.cwd === 'string') deps.store.setRestore(s.terminalId, { cwd: event.cwd });
+  if (!deps.quitting && !keepFolder && typeof event.cwd === 'string') deps.store.setRestore(s.terminalId, { cwd: event.cwd });
 }
 
 const MAX_NATIVE_MESSAGES = 512;

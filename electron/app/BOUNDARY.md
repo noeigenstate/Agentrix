@@ -21,7 +21,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - `electron/features/agents/usage-host.cjs`
 
 ## Interface
-- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, `restartPane` by pane type and CLI adapter capability, and `restoreTerminals` after CLI discovery. Also exports `createCloseGuards` for terminal close and application quit confirmation.
+- `createTerminalLifecycle` (`electron/app/terminal-lifecycle.cjs`) — shell selection, PTY startup, session input and output, disposal, `restartPane` by pane type and CLI adapter capability, and `restoreTerminals` after CLI discovery. An SSH pane always starts and restores as its terminal; one that is not the owner's own split is then handed to the host's `enterSshView` (SSH runtime). Also exports `createCloseGuards` for terminal close and application quit confirmation.
 
 - `registerQuit` (`electron/app/process-lifecycle.cjs`) — drain workers and release application resources before quit. `startEventServer` and `startHookServer` route worker ingress first. `workerParent` resolves the current lead.
 
@@ -58,7 +58,9 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 - Recent run facts are scoped to the project and supplement durable facts for the matching run, session or message. Replayed provenance changes only the displayed sender — test: `tests/subagent-feed.test.cjs` › "resume replays identifier provenance from the project record and late input facts never change completion or review"
 - Restarting a pane follows its pane type and CLI adapter capabilities: agent conversations wait for the old process or native runtime to close before reopening the same conversation, plain terminals reopen as shells, and failed restarts leave no session behind while reporting a one-sentence startup error — test: `tests/pane-restart.test.cjs` › "restarting native Claude, Codex and Antigravity panes waits for old close to finish and reopens the exact same conversation"; test: `tests/pane-restart.test.cjs` › "failed native restart leaves no session in main or router and exposes a single-sentence error on the pane"
 - `agentrix [folder]` opens the folder (the terminal's own by default) as a project, added if new: the first existing directory argument, never a flag, a file or the unpackaged app path — test: `tests/launch-folder.test.cjs` › "the folder a launch asks for is its first existing directory argument, resolved against the launch directory"
+- An SSH pane with a saved conversation restores as its terminal and never straight into a native session: the conversation reopens through the SSH runtime's look at the server's network or the typed `agentrix` — test: `tests/ssh-view.test.cjs` › "a pane restored with a saved conversation asks the network first: a failed look leaves a terminal, and agentrix resumes the conversation in its folder"
 
 ## Not ours
 - Shell event admission and CLI state updates — Terminal events
+- An SSH pane's way from its terminal to the Agentrix view — SSH runtime (electron/features/ssh/view.cjs)
 - Native provider composition and runtime routing — Native session router

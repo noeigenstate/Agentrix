@@ -53,8 +53,7 @@ test('the carried intercept runtime includes the nine launchers in a CJS envelop
   const install = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-packed-shims-'));
   t.after(() => fs.promises.rm(install, { recursive: true, force: true }));
   await require('../scripts/after-pack.cjs').copyDispatchRuntime(install);
-  const localMemory = ['features/agents/dispatch-memory.cjs', ...['db.cjs', 'query.cjs', 'write.cjs', 'consolidate.cjs', 'dream.cjs', 'dream-ops.cjs',
-    'extract.cjs', 'extract-filter.cjs'].map(file => `features/memory/${file}`)];
+  const localMemory = ['features/agents/dispatch-memory.cjs', ...['db.cjs', 'query.cjs', 'write.cjs', 'predicates.cjs'].map(file => `features/memory/${file}`)];
   for (const relative of localMemory) {
     assert.equal(fs.readFileSync(path.join(install, 'electron', relative), 'utf8'), read(`electron/${relative}`));
   }

@@ -217,24 +217,6 @@ export type FastMode = boolean | 'ultrafast';
 export type Seat = {
   model: string; effort: string; fast?: FastMode; ultracode?: boolean;
 };
-export type SeatEntry = {
-  model: string; effort: string; fast?: FastMode;
-};
-export type SeatChainCandidate = {
-  agent: AgentProvider; model: string; effort: string; fast: FastMode;
-};
-export type ServiceSeatId = 'memory';
-export type ServiceSeatConfig = {
-  enabled?: boolean; model?: string; effort?: string; fast?: FastMode; fallbacks?: SeatEntry[];
-};
-export type RoutingServices = Partial<Record<ServiceSeatId, ServiceSeatConfig>>;
-export type ResolvedServiceSeat = {
-  enabled: boolean; isDefault: boolean; chain: SeatChainCandidate[];
-};
-export type RoutingServiceChange = {
-  service: ServiceSeatId; status: 'added' | 'removed' | 'changed';
-  before: ResolvedServiceSeat; after: ResolvedServiceSeat;
-};
 export type SeatMap = Record<string, Seat>;
 export type SeatRole = { id: SeatId; name: string; duty: string; detail: string; outputs: string };
 export type RoleKind = 'lead' | 'reviewer' | 'author' | 'member';
@@ -263,7 +245,7 @@ export type SeatModel = {
 // A fast issue's substitute is the fast setting it runs (fast for ultrafast where only fast is offered, otherwise off); the others' is a model or effort.
 export type SeatIssue = { slot: string } & ({ code: 'model-unlisted' | 'effort-unsupported'; substitute: string } | { code: 'fast-unsupported'; substitute: FastMode });
 // order: the team cards after the lead as the owner arranged them; roles it does not list follow in shipped order.
-export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[]; services?: RoutingServices };
+export type RoutingConfig = { roles: Record<SeatId, RoleConfig>; conductor?: boolean; order?: SeatId[] };
 export type RoutingAction = 'apply' | 'keep' | 'overwrite';
 export type RoleRuleCode = 'invalid-role' | 'role-text' | 'role-limit' | 'lead-locked';
 export type RoutingFlag = {
@@ -282,7 +264,6 @@ export type RoutingReview = {
   digest: string; reason: 'new-on-machine' | 'changed'; config: RoutingConfig;
   changes: { role: SeatId; field: string; from: unknown; to: unknown }[];
   roleChanges: RoutingRoleChange[];
-  serviceChanges?: RoutingServiceChange[];
   flags: RoutingFlag[]; ignored: string[];
 };
 export type RoutingSource = {
@@ -313,7 +294,6 @@ export type SeatsInfo = {
   effective: SeatMap;
   current: SeatMap | null;
   currentRoles: TeamRole[] | null;
-  services?: Record<ServiceSeatId, ResolvedServiceSeat>;
   routing: RoutingSource;
   catalog: SeatModel[];
   installed: Record<AgentProvider, boolean>;

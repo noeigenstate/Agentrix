@@ -902,194 +902,51 @@ test('database context stays bounded for regular and small roles and meets dispa
   }
 });
 
-test('dispatchMemoryContext uses active digests, filters stale/settled tasks and annotated records, marks stale_path and respects budgets', t => {
+test('a role brief is the task, owner rules, the board, related records and role findings, read from evidence within its budget', t => {
   const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
   const f = fixture(t), memory = f.connect(), now = Date.now();
+  seedProtection(memory);
+  memory.writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:brief' },
+    { title: 'Keep rules', body: 'Never drop formal owner rules when context is tight.', scope: 'project' });
   const activeIds = [];
-  for (let i = 0; i < 12; i++) {
+  for (let i = 0; i < 10; i++) {
     const { task_id } = memory.writer.planTask({ title: `T${i}`, description: 'Live work', seat: 'dev', allow: ['a.js'] });
     memory.db.prepare('UPDATE tasks SET updated_at=? WHERE id=?').run(now - 2000 + i, task_id);
     activeIds.push(task_id);
   }
-  const staleWaiting = memory.writer.planTask({ title: 'Stale waiting task', description: 'Orphaned', allow: ['src/protected.js'] }).task_id;
-  const settledTask = memory.writer.planTask({ title: 'Settled old task', description: 'Long done', allow: ['src/protected.js'] }).task_id;
-  memory.db.prepare("UPDATE tasks SET status='waiting', updated_at=? WHERE id=?").run(now + 1000, staleWaiting);
-  memory.db.prepare("UPDATE tasks SET status='handed_back', updated_at=? WHERE id=?").run(now + 2000, settledTask);
-  const insertAnnotation = memory.db.prepare(`INSERT INTO memory_annotations
-    (entity_type,entity_id,annotation_kind,status,detail_json,updated_at) VALUES(?,?,?,'active','{}',?)`);
-  insertAnnotation.run('task', staleWaiting, 'stale_waiting', now);
-  insertAnnotation.run('task', settledTask, 'settled_task', now);
+  // A wait nobody is running and a task handed back eight days ago are newer on the board than any live task and still take no slot.
+  const orphaned = memory.writer.planTask({ title: 'Orphaned waiting task', description: 'Nobody runs it', allow: ['src/protected.js'] }).task_id;
+  const delivered = memory.writer.planTask({ title: 'Delivered old task', description: 'Long done', allow: ['src/protected.js'] }).task_id;
+  memory.db.prepare("UPDATE tasks SET status='waiting', updated_at=? WHERE id=?").run(now + 1000, orphaned);
+  memory.db.prepare("UPDATE tasks SET status='handed_back', updated_at=? WHERE id=?").run(now - 8 * 24 * 60 * 60 * 1000, delivered);
+  const recent = memory.writer.planTask({ title: 'Delivered yesterday', description: 'Awaiting review', allow: ['src/protected.js'] }).task_id;
+  memory.db.prepare("UPDATE tasks SET status='handed_back', updated_at=? WHERE id=?").run(now - 24 * 60 * 60 * 1000, recent);
+  memory.writer.appendTimeline({ id: 'rf-1', kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role',
+    body: 'The guard reads src/protected.js twice', occurred_at: now });
 
-  const insertDigest = memory.db.prepare(`INSERT INTO memory_digests
-    (id,kind,tier,scope_key,status,title,body,paths_json,meta_json,created_at,updated_at) VALUES(?,?,1,?,?,?,?,?,'{}',?,?)`);
-  insertDigest.run('digest:topic_summary:p1', 'topic_summary', 'topic:p1', 'active',
-    'Protected module hardening', 'Latest task: Protected module [verified]\nLatest check: pass', '["src/protected.js"]', now, now);
-  insertDigest.run('digest:module_hotspot:src', 'module_hotspot', 'module:src', 'active',
-    'Module hotspot: src', 'Protection checks: node --test guard; Co-changed: src/protected.js', '["src"]', now, now - 10);
-  insertDigest.run('digest:issue_cluster:p1', 'issue_cluster', 'check:guard', 'active',
-    'Repeated check failure: guard (3x)', 'Command: node --test guard\nLatest status: fail', '["src/protected.js"]', now, now - 20);
-  insertDigest.run('digest:topic_summary:stale', 'topic_summary', 'topic:stale', 'stale',
-    'Inactive stale digest', 'Should not appear', '["src/protected.js"]', now, now + 50);
-  insertDigest.run('digest:topic_summary:other', 'topic_summary', 'topic:other', 'active',
-    'Unrelated topic', 'Different module', '["docs/readme.md"]', now, now + 50);
+  const run = memory.writer.createRun({ title: 'Fix protected file', description: 'Work on src/protected.js', seat: 'backend', allow: ['src/protected.js'] });
+  const options = { allow: ['src/protected.js'], seat: 'backend' }, brief = Buffer.from('Fix src/protected.js');
+  const sectionsOf = card => [...card.matchAll(/^## (.+)$/gm)].map(match => match[1]);
+  const knowledge = /Relevant project facts|Topic |Module hotspot|Issue cluster|catalog|路径已失效|memory_remember|memory_recall/;
+  const normal = dispatchMemoryContext(memory, run.run_id, run.task_id, { ...options, small: false }, brief, () => {}, null);
+  assert.ok(Buffer.byteLength(normal) <= 4096);
+  assert.deepEqual(sectionsOf(normal), ['Your task', 'Owner rules', 'Project tasks', 'Related checks and fixes', 'Recent role findings']);
+  const board = normal.split('## Project tasks\n')[1].split('\n\n')[0];
+  assert.doesNotMatch(board, /Orphaned waiting task|Delivered old task/);
+  assert.match(board, /Delivered yesterday/);
+  for (const id of activeIds) assert.ok(board.includes(id), `active task ${id} keeps its board slot`);
+  assert.match(normal, /- Fixed issue Old crash \| node --test guard/);
+  assert.match(normal, /The guard reads src\/protected\.js twice/);
+  assert.doesNotMatch(normal, knowledge);
 
-  const cur = memory.writer.createRun({ title: 'Fix protected file', description: 'Work on src/protected.js', allow: ['src/protected.js'] });
-  for (const small of [false, true]) {
-    const card = dispatchMemoryContext(memory, cur.run_id, cur.task_id, { allow: ['src/protected.js'], small },
-      Buffer.from('Fix src/protected.js'), () => {}, null);
-    assert.ok(Buffer.byteLength(card) <= (small ? 1536 : 4096));
-    assert.match(card, /Topic Protected module hardening/);
-    assert.doesNotMatch(card, /Inactive stale digest|Unrelated topic/);
-    if (!small) {
-      assert.match(card, /Module hotspot src \| Protection checks/);
-      assert.match(card, /Issue cluster Repeated check failure: guard/);
-      const board = card.split('## Project tasks\n')[1].split('\n\n')[0];
-      assert.doesNotMatch(board, /Stale waiting task|Settled old task/);
-      for (const id of activeIds) assert.ok(board.includes(id), `active task ${id} should keep its board slot`);
-    }
-  }
-
-  // Fallback path: filter duplicate_of/superseded/placeholder_bug and mark stale_path on raw findings.
-  const actor = { kind: 'orchestrator' };
-  const badBug = memory.writer.reportBug(actor, { title: 'Placeholder bug', description: 'Noise', files: ['src/fallback.js'] }).bug_id;
-  memory.writer.updateBug(actor, { bug_id: badBug, status: 'fixed', protection_commands: ['node --test noise'] });
-  const goodBug = memory.writer.reportBug(actor, { title: 'Valid fallback bug', description: 'Keep me', files: ['src/fallback.js'] }).bug_id;
-  memory.writer.updateBug(actor, { bug_id: goodBug, status: 'fixed', protection_commands: ['node --test keep'] });
-  insertAnnotation.run('bug', badBug, 'placeholder_bug', now);
-
-  const checkRun = memory.writer.createRun({ title: 'Check run', description: 'Checks', allow: ['src/fallback.js'] });
-  memory.writer.finalizeRun({
-    run_id: checkRun.run_id, reason: 'exit',
-    checks: [
-      { id: 'chk-old', command: 'node --test superseded-cmd', status: 'fail', summary: 'Old fail' },
-      { id: 'chk-live', command: 'node --test live-cmd', status: 'fail', summary: 'Active fail' },
-    ],
-  });
-  memory.db.prepare('INSERT INTO check_files(check_id,file_path) VALUES (?,?),(?,?)').run('chk-old', 'src/fallback.js', 'chk-live', 'src/fallback.js');
-  insertAnnotation.run('check', 'chk-old', 'superseded', now);
-
-  memory.writer.appendTimeline({
-    id: 'rf-sup', kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role',
-    body: 'Superseded observation keywordxyz', occurred_at: now + 20,
-  });
-  memory.writer.appendTimeline({
-    id: 'rf-stale', kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role',
-    body: 'Stale path observation keywordxyz in old/gone.js', occurred_at: now + 10,
-  });
-  insertAnnotation.run('timeline', 'rf-sup', 'superseded', now);
-  insertAnnotation.run('timeline', 'rf-stale', 'stale_path', now);
-
-  const fb = memory.writer.createRun({ title: 'Fallback task', description: 'Check keywordxyz', allow: ['src/fallback.js'] });
-  const fbCard = dispatchMemoryContext(memory, fb.run_id, fb.task_id, { allow: ['src/fallback.js'], small: false },
-    Buffer.from('Investigate keywordxyz'), () => {}, null);
-  assert.ok(Buffer.byteLength(fbCard) <= 4096);
-  assert.match(fbCard, /Valid fallback bug/);
-  assert.doesNotMatch(fbCard, /Placeholder bug/);
-  assert.match(fbCard, /live-cmd/);
-  assert.doesNotMatch(fbCard, /superseded-cmd/);
-  assert.doesNotMatch(fbCard, /Superseded observation/);
-  assert.match(fbCard, /Stale path observation keywordxyz[^\n]*\(路径已失效\)/);
-});
-
-test('dispatchMemoryContext produces byte-for-byte identical output when consolidation tables are empty or absent', t => {
-  const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
-  const f = fixture(t), memory = f.connect();
-  seedProtection(memory);
-  memory.writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:eq' },
-    { title: 'Rule one', body: 'Keep parity', scope: 'project' });
-  memory.writer.appendTimeline({ id: 'rf-1', kind: 'role_finding', speaker_kind: 'role', provenance: 'finish_role', body: 'Recent observation', occurred_at: 500 });
-  const run = memory.writer.createRun({ title: 'Parity task', description: 'Work on src/protected.js', allow: ['src/protected.js'] });
-  const brief = Buffer.from('Check src/protected.js');
-  const emptyNormal = dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['src/protected.js'], small: false }, brief, () => {}, null);
-  const emptySmall = dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['src/protected.js'], small: true }, brief, () => {}, null);
-
-  memory.db.exec(`
-    DROP TRIGGER IF EXISTS digest_search_insert;
-    DROP TRIGGER IF EXISTS digest_search_delete;
-    DROP TRIGGER IF EXISTS digest_search_update_off;
-    DROP TRIGGER IF EXISTS digest_search_update_on;
-    DROP TRIGGER IF EXISTS digest_search_update_active;
-    DROP TABLE IF EXISTS digest_search_index;
-    DROP TABLE IF EXISTS memory_digest_sources;
-    DROP TABLE IF EXISTS memory_digests;
-    DROP TABLE IF EXISTS memory_annotations;
-    DROP TABLE IF EXISTS consolidation_state;
-  `);
-  const absentNormal = dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['src/protected.js'], small: false }, brief, () => {}, null);
-  const absentSmall = dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['src/protected.js'], small: true }, brief, () => {}, null);
-  assert.equal(emptyNormal, absentNormal);
-  assert.equal(emptySmall, absentSmall);
-});
-
-test('dispatchMemoryContext keeps relevant project facts within budget and leaves owner decisions to the keyed catalog', t => {
-  const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
-  const f = fixture(t), memory = f.connect();
-  memory.writer.confirmRule({ kind: 'owner', evidence: 'ipc:memory:rule-confirm:ext' },
-    { title: 'Keep rules', body: 'Never drop formal owner rules when context is tight.', scope: 'project' });
-  const run = memory.writer.createRun({ title: 'Update auth flow', description: 'Work on src/protected.js', seat: 'backend', allow: ['src/protected.js'] });
-  const brief = Buffer.from('Update src/protected.js');
-  const withoutMethod = { ...memory, reader: { ...memory.reader, listRelevantExtractions: undefined } };
-  const baseNormal = dispatchMemoryContext(withoutMethod, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: false }, brief, () => {}, null);
-  const baseSmall = dispatchMemoryContext(withoutMethod, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: true }, brief, () => {}, null);
-
-  for (const emptyReturn of [[], { available: false, reason: 'memory_db_unavailable' }]) {
-    const emptyMem = { ...memory, reader: { ...memory.reader, listRelevantExtractions: () => emptyReturn } };
-    assert.equal(dispatchMemoryContext(emptyMem, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: false }, brief, () => {}, null), baseNormal);
-    assert.equal(dispatchMemoryContext(emptyMem, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: true }, brief, () => {}, null), baseSmall);
-  }
-
-  const calls = [];
-  const sample = [
-    { id: 'ext:o1', category: 'owner_correction', authority: 'owner_said', scope_type: 'project', scope_seat: null, paths: [],
-      summary: 'Use numbers before/after', verbatim_quote: '改完必须用数字对比前后', source_type: 'timeline', source_id: 'tl-1', source_at: 100, score: 12 },
-    { id: 'ext:o2', category: 'owner_requirement', authority: 'owner_said', scope_type: 'seat', scope_seat: 'backend', paths: [],
-      summary: 'No silent fallback', verbatim_quote: '不要静默吞掉错误', source_type: 'timeline', source_id: 'tl-2', source_at: 99, score: 11 },
-    { id: 'ext:o3', category: 'owner_decision', authority: 'owner_said', scope_type: 'module', scope_seat: null, paths: ['src/protected.js'],
-      summary: 'Keep JSONL wire format', verbatim_quote: '保持 JSONL 行格式不变', source_type: 'timeline', source_id: 'tl-3', source_at: 98, score: 10 },
-    { id: 'ext:o4', category: 'owner_decision', authority: 'owner_said', scope_type: 'project', scope_seat: null, paths: [],
-      summary: 'Fourth owner note capped', verbatim_quote: '第四条主人原话应被截掉', source_type: 'timeline', source_id: 'tl-4', source_at: 97, score: 9 },
-    { id: 'ext:f1', category: 'project_fact', authority: 'model_inferred', scope_type: 'module', scope_seat: null, paths: ['src/protected.js'],
-      summary: 'SQLite WAL lock retries in helper', verbatim_quote: 'SQLite busy switches to spool', source_type: 'run', source_id: 'r-1', source_at: 96, score: 8 },
-    { id: 'ext:f2', category: 'project_fact', authority: 'model_inferred', scope_type: 'module', scope_seat: null, paths: ['src/protected.js'],
-      summary: 'Windows hook skips console CP', verbatim_quote: 'UTF-8 redirected streams only', source_type: 'run', source_id: 'r-2', source_at: 95, score: 7 },
-    { id: 'ext:f3', category: 'project_fact', authority: 'model_inferred', scope_type: 'project', scope_seat: null, paths: [],
-      summary: 'Third fact should be capped', verbatim_quote: 'Third fact quote excluded', source_type: 'run', source_id: 'r-3', source_at: 94, score: 6 },
-    { id: 'ext:c1', category: 'open_commitment', authority: 'model_inferred', scope_type: 'project', scope_seat: null, paths: [],
-      summary: 'Open commitment omitted here', verbatim_quote: 'Remember to ship release notes', source_type: 'run', source_id: 'r-4', source_at: 93, score: 5 },
-  ];
-  const withExtractions = {
-    ...memory,
-    reader: {
-      ...memory.reader,
-      listRelevantExtractions(args) {
-        calls.push(args);
-        return sample.filter(item => args.categories.includes(item.category));
-      },
-    },
-  };
-
-  const normalCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: false }, brief, () => {}, null);
-  assert.ok(Buffer.byteLength(normalCard) <= 4096);
-  const normalSection = normalCard.split('\n\n').find(part => part.startsWith('## Relevant project facts\n'));
-  assert.ok(normalSection);
-  assert.ok(Buffer.byteLength(normalSection) <= 700);
-  const normalLines = normalSection.split('\n').slice(1);
-  assert.equal(normalLines.length, 2);
-  assert.equal(normalLines.filter(line => line.startsWith('- [Fact] ')).length, 2);
-  assert.match(normalSection, /SQLite WAL lock retries.*SQLite busy switches to spool/);
-  assert.doesNotMatch(normalSection, /Use numbers before|Third fact|Open commitment/);
-  assert.ok(normalCard.indexOf('## Owner rules\n') < normalCard.indexOf('## Relevant project facts\n'));
-
-  const smallCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend', small: true }, brief, () => {}, null);
-  assert.ok(Buffer.byteLength(smallCard) <= 1536);
-  assert.deepEqual(calls.at(-1).categories, ['project_fact']);
-  assert.equal(smallCard, baseSmall);
-
-  const tightRoleCard = 'R'.repeat(1536 - Buffer.byteLength(baseSmall) - 10);
-  const tightCard = dispatchMemoryContext(withExtractions, run.run_id, run.task_id,
-    { allow: ['src/protected.js'], seat: 'backend', small: true, roleCard: tightRoleCard }, brief, () => {}, null);
-  assert.ok(Buffer.byteLength(tightCard) + Buffer.byteLength(tightRoleCard) <= 1536);
-  assert.match(tightCard, /## Your task\n/);
-  assert.match(tightCard, /## Owner rules\n[\s\S]*Never drop formal owner rules/);
-  assert.equal(tightCard.includes('## Relevant project facts'), false);
+  const small = dispatchMemoryContext(memory, run.run_id, run.task_id, { ...options, small: true }, brief, () => {}, null);
+  assert.ok(Buffer.byteLength(small) <= 1536);
+  assert.deepEqual(sectionsOf(small).slice(0, 2), ['Your task', 'Owner rules']);
+  assert.doesNotMatch(small, knowledge);
+  // A role card that leaves almost no room still gets the task and the owner's rules.
+  const roleCard = 'R'.repeat(1536 - Buffer.byteLength(small) - 10);
+  const tight = dispatchMemoryContext(memory, run.run_id, run.task_id, { ...options, small: true, roleCard }, brief, () => {}, null);
+  assert.ok(Buffer.byteLength(tight) + Buffer.byteLength(roleCard) <= 1536);
+  assert.match(tight, /## Your task\n/);
+  assert.match(tight, /## Owner rules\n[\s\S]*Never drop formal owner rules/);
 });

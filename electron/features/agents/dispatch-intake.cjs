@@ -167,7 +167,7 @@ function createDispatchIntake(deps) {
     if (!accepted) release?.(false);
     if (accepted) {
       if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
-        deps.memorySeat?.observeRoleLaunch?.(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
+        deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
       }
       if (event.type === 'dispatch-start' || ending) deps.refreshMemberPresence?.();
       if (event.type === 'dispatch-start' && event.unconfirmed !== true) {

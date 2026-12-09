@@ -74,7 +74,7 @@ const READ_TOOLS = ['Read', 'Glob', 'Grep', 'LS'];
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const WORKER_DENIED = ['EnterPlanMode', 'Agent', 'Task'];
 const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'ExitPlanMode', 'AskUserQuestion', 'mcp__*'];
-const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get', 'memory_remember', 'memory_recall',
+const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'memory_search', 'memory_get',
   'task_board', 'file_history', 'check_result',
   'reply_owner', 'ask_role', 'reply_role']);
 const roleResultConfig = ({ toolNames, ...server }) => ({ mcpServers: { agentrix_role: server } });
