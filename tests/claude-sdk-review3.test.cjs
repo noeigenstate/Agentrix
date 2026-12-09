@@ -37,6 +37,16 @@ test('B1 terminal error records show a reason while SDK errors remain out of ass
   assert.deepEqual(emitted, []);
 });
 
+test('the size note Claude Code writes beside a picture the model read is not the owner’s message: no entry, nothing waiting in line', () => {
+  const emitted = [], normalize = createNormalizer((...args) => emitted.push(args));
+  // As the 2.1.340 CLI streams it after Read of a 2080x600 picture: its own uuid, marked synthetic, one text block.
+  normalize({ type: 'user', parent_tool_use_id: null, session_id: 'session', uuid: 'a0000000-0000-4000-8000-000000000001', timestamp: '2026-12-09T08:07:47.613Z', isSynthetic: true,
+    message: { role: 'user', content: [{ type: 'text', text: '[Image: original 2080x600, displayed at 2000x577. Multiply coordinates by 1.04 to map to original image.]' }] } });
+  assert.deepEqual(emitted.filter(([type, payload]) => type === 'item.upsert' && payload.kind === 'user-message'), []);
+  normalize({ type: 'user', parent_tool_use_id: null, session_id: 'session', uuid: 'a0000000-0000-4000-8000-000000000002',
+    message: { role: 'user', content: [{ type: 'text', text: 'the owner’s own words' }] } });
+  assert.deepEqual(emitted.filter(([type, payload]) => type === 'item.upsert' && payload.kind === 'user-message').map(([, payload]) => payload.content.text), ['the owner’s own words']);
+});
 test('B2 historical owner markers remain readable without changing the CLI entrypoint', () => {
   const source = { turnOrigin: 'sdk', promptSource: 'sdk' };
   assert.equal(promptText('owner words', { ...source, entrypoint: 'agentrix-sdk' }), 'owner words');

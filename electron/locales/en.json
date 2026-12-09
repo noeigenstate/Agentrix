@@ -3346,6 +3346,8 @@
   "本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。": "This computer's Codex has a global rules file, {path}. It applies to every project, and Agentrix can't turn it off for this session.",
   "实验室不共享你的 Codex 登录，GPT（Sol）方案暂不可用。": "The Lab doesn't share your Codex sign-in, so the GPT (Sol) approach is unavailable for now.",
   "指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。": "Conductor mode is off, so roles cannot be @-mentioned. Turn it on and send again.",
+  "图片尺寸说明不再显示": "Picture size notes no longer shown",
+  "修复：模型读取较大的图片时，Claude Code 自己加的一句英文尺寸说明（[Image: original …]）被当成你发的消息显示在对话里，并在左侧主模型一栏留下一条一直不消失的“排队中（图片）”。": "Fixed: when the model read a large picture, the size note Claude Code adds by itself ([Image: original …]) was shown in the conversation as a message of yours and left a “Waiting (picture)” row in the main model panel on the left that never went away.",
   "图片消息不再卡在排队": "Picture messages leave the line",
   "修复：只发图片、不带文字的消息在这一轮运行结束后，左侧主模型一栏仍一直显示“排队中（图片）”的问题。": "Fixed: a message of pictures alone, with no words, kept showing “Waiting (picture)” in the main model panel on the left after its round had finished.",
   "团队记忆先核实后生效": "Team memory is verified before it applies",

@@ -46,7 +46,9 @@ function promptText(content, record = {}) {
   // SDK is the owner's input transport, not an automatic turn. All injection checks still apply.
   const source = claudeSessionSource(record);
   const sdkInput = record.turnOrigin === 'sdk' && record.promptSource === 'sdk' && (source === 'gui' || record.entrypoint === 'agentrix-sdk');
-  if (source === 'dispatch' || record.isMeta || record.is_meta || record.isSidechain || record.parent_tool_use_id || record.isCompactSummary || record.isVisibleInTranscriptOnly || record.queueTranscriptOnly
+  // isSynthetic: what the Agent SDK's stream calls a user-role message the CLI added itself, such as the size note it writes
+  // beside a picture the model read; the transcript calls the same record isMeta.
+  if (source === 'dispatch' || record.isMeta || record.is_meta || record.isSynthetic || record.isSidechain || record.parent_tool_use_id || record.isCompactSummary || record.isVisibleInTranscriptOnly || record.queueTranscriptOnly
     || record.promptSource && !HUMAN_SOURCES.includes(record.promptSource) || record.promptSource === 'sdk' && !sdkInput
     || record.origin?.kind && record.origin.kind !== 'human'
     || record.turnOrigin && record.turnOrigin !== 'human' && !sdkInput || record.humanTurn === false
