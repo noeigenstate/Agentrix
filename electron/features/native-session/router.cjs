@@ -156,6 +156,8 @@ function createRouter({
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
   const sessions = new Map(), busy = new Set(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
+  // The pane's own start() in flight, settled once busy is released; a send that arrives meanwhile waits for it.
+  const starting = new Map();
   const leadCandidates = new WeakSet(), restoredPanes = new Map();
   const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) => [id, { path: null, reason: null, limits: null }]));
   const projectLimits = new Map(), historyReads = new Map();
@@ -437,6 +439,8 @@ function createRouter({
   async function start(id, { agent, resume = false, launch = null, sessionId, restoring = false }) {
     if (busy.has(id)) throw new Error('会话正在启动。');
     busy.add(id);
+    const settled = Promise.withResolvers();
+    starting.set(id, settled.promise);
     try {
       if (closing.has(id)) await closing.get(id).catch(() => {});
       const { native, nativePolicy } = nativeAdapterOf(agent);
@@ -448,7 +452,8 @@ function createRouter({
         if (nativePolicy.rememberModelOptions) Object.assign(spec, resolved.launchModelOptions);
       }
       if (resume && !spec.providerSessionId) {
-        const latest = (await history(id, { agent }))?.[agent] || null;
+        // An SSH pane continues only the conversation it saved: the CLI's latest in that folder may be one the owner holds elsewhere.
+        const latest = spec.kind === 'ssh' ? null : (await history(id, { agent }))?.[agent] || null;
         spec.providerSessionId = latest?.id || null;
         if (Number.isSafeInteger(latest?.at) && latest.at >= 0) spec.historyAt = latest.at;
         resolveSpec(id, agent, false, true);
@@ -489,7 +494,7 @@ function createRouter({
       const reason = startup?.reason || decision.wire;
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
       pathChanged(agent, decision.path, reason); settleStart(spec, null); changed(); return { runtimeSessionId: spec.runtimeSessionId };
-    } finally { busy.delete(id); }
+    } finally { busy.delete(id); starting.delete(id); settled.resolve(); }
   }
   function localSessions() {
     return [...sessions.values()].filter(record => {
@@ -901,6 +906,9 @@ function createRouter({
       return commands;
     },
     async send(id, runtimeSessionId, message, source = 'unknown') {
+      // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and
+      // reads the record again, so a start that failed or was replaced refuses it as a changed session.
+      if (starting.has(id)) await starting.get(id);
       const record = current(id, runtimeSessionId), { nativePolicy } = record;
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
       requireStarted(record);

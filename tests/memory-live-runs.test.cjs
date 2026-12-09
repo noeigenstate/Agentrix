@@ -100,8 +100,10 @@ test('an open run row whose helper is gone is closed when found; the idle check 
   await new Promise(resolve => helper.once('exit', resolve));
   await waitFor(() => run('live-run').end_reason === ORPHAN_END_REASON, 'the next idle check closes the row of the helper that is gone', 5000);
   await waitFor(() => ticks.at(-1).roleRunning === false, 'the idle check reports that no role runs', 5000);
+  // A project without a living role waits for its next write: that write is asked about once, and nothing in between.
   const settled = ticks.length;
-  await new Promise(resolve => setTimeout(resolve, 150));
-  assert.equal(ticks.length, settled, 'a project without a living role waits for its next write');
+  await memory.openProjectMemory(project, 'write', nudge('nudge-2'));
+  await waitFor(() => ticks.length > settled, 'the idle check after the next write', 5000);
+  assert.deepEqual(ticks.slice(settled), [{ type: 'memory_idle_tick', roleRunning: false }]);
   assert.deepEqual(ticks.map(tick => Object.keys(tick).sort().join()), ticks.map(() => 'roleRunning,type'));
 });

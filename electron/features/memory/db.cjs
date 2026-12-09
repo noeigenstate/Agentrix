@@ -586,7 +586,10 @@ CREATE INDEX idx_checks_state_failed ON checks(code_fingerprint, recorded_at DES
   migrateSearchProjections(db);
 }];
 
-const RUN_FACT_CHECK = "type IN ('dispatch-input','control-receipt','intervention','stop','withdrawn','role-result-read')";
+// The last type listed marks the current shape: a table without it is rebuilt in place on the next writable open.
+const RUN_FACT_TYPES = ['dispatch-input', 'control-receipt', 'intervention', 'stop', 'withdrawn', 'role-result-read', 'contracts-delivered', 'handback-state',
+  'changed-files'];
+const RUN_FACT_CHECK = 'type IN (' + RUN_FACT_TYPES.map(type => "'" + type + "'").join(',') + ')';
 const runFactsTable = (name = 'run_facts') => `
 CREATE TABLE IF NOT EXISTS ${name} (
   id TEXT PRIMARY KEY NOT NULL,
@@ -627,11 +630,64 @@ INSERT OR IGNORE INTO run_steps_since(id, at) VALUES (1, ${Math.trunc(at)});
 // Team memory: the drafts a role or the lead proposed and the entries the writer promoted on evidence. It is durable like
 // evidence: an entry's content never changes after insert, its state changes only with the event that proves the change,
 // and anchors and events are append-only. The events table is created last and marks the schema as present.
+// A locked entry is the owner's: its state changes only with an owner event, and an owner event carries the proof of an IPC call.
+// An anchor is the proposer's claim, fixed once the proposal is stored, or one the program appended and proved itself.
 const ENTRY_CONTENT = 'id,entry_key,version,kind,task_id,title,fields_json,scope_paths_json,author_kind,author_seat,author_agent,author_model,'
   + 'author_run,provider_session_id,created_at';
 const ENTRY_DOCUMENT = ['team_entries', 'e.task_id', 'e.author_seat', 'e.created_at', 'e.title', 'e.fields_json', 'e.scope_paths_json'];
 const protectRows = table => ['UPDATE', 'DELETE'].map(op => `CREATE TRIGGER protect_${table}_${op} BEFORE ${op} ON ${table}
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;`).join('\n');
+const OWNER_ENTRY_EVENTS = "'owner_confirm','owner_lock','owner_unlock','owner_invalidate','owner_replace'";
+const entryAnchorsTable = (name = 'team_entry_anchors') => `
+CREATE TABLE ${name} (
+  entry_id    TEXT NOT NULL REFERENCES team_entries(id),
+  seq         INTEGER NOT NULL,
+  anchor_type TEXT NOT NULL CHECK (anchor_type IN ('commit','check','file','run')),
+  ref         TEXT NOT NULL,
+  detail      TEXT,
+  proven      INTEGER NOT NULL DEFAULT 0 CHECK (proven IN (0, 1)),
+  origin      TEXT NOT NULL DEFAULT 'proposal' CHECK (origin IN ('proposal','program')),
+  PRIMARY KEY (entry_id, seq),
+  CHECK (origin = 'proposal' OR proven = 1)
+);`;
+const entryEventsTable = (name = 'team_entry_events') => `
+CREATE TABLE ${name} (
+  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
+  id            TEXT NOT NULL UNIQUE,
+  entry_id      TEXT NOT NULL REFERENCES team_entries(id),
+  from_state    TEXT,
+  to_state      TEXT NOT NULL,
+  actor_kind    TEXT NOT NULL CHECK (actor_kind IN ('owner','orchestrator','role','system','ci')),
+  evidence_kind TEXT NOT NULL CHECK (evidence_kind IN (
+                  'proposed','check_pass','review_pass','owner_confirm','superseded',
+                  'owner_lock','owner_unlock','reverted','contract_changed','owner_invalidate','owner_replace'
+                )),
+  evidence_ref  TEXT,
+  occurred_at   INTEGER NOT NULL,
+  note          TEXT,
+  CHECK (evidence_kind NOT IN (${OWNER_ENTRY_EVENTS}) OR (actor_kind = 'owner' AND ifnull(evidence_ref, '') LIKE 'ipc:memory:entry-%')),
+  CHECK (evidence_kind <> 'reverted' OR actor_kind = 'system')
+);`;
+// What guards the three tables beside their own checks. The upgrade of an earlier shape drops and recreates these.
+const TEAM_MEMORY_GUARDS = `
+CREATE TRIGGER gate_team_entries_state BEFORE UPDATE OF state, layer ON team_entries
+  WHEN NOT EXISTS (SELECT 1 FROM team_entry_events e WHERE e.entry_id = old.id AND e.from_state IS old.state AND e.to_state = new.state
+      AND e.seq = (SELECT max(seq) FROM team_entry_events WHERE entry_id = old.id)
+      AND ('locked' NOT IN (old.state, new.state) OR e.evidence_kind IN ('owner_lock','owner_unlock','owner_replace')))
+    OR (new.layer <> old.layer AND NOT (old.layer = 'task' AND new.layer = 'team' AND new.state = 'verified'))
+  BEGIN SELECT raise(ABORT, 'a team memory state changes only with its evidence event'); END;
+CREATE TRIGGER refuse_team_entry_anchor BEFORE INSERT ON team_entry_anchors
+  WHEN EXISTS (SELECT 1 FROM team_entries WHERE id = new.ref)
+  BEGIN SELECT raise(ABORT, 'an anchor cannot cite a team memory entry'); END;
+CREATE TRIGGER fix_team_entry_anchors BEFORE INSERT ON team_entry_anchors
+  WHEN new.origin = 'proposal' AND EXISTS (SELECT 1 FROM team_entry_events WHERE entry_id = new.entry_id)
+  BEGIN SELECT raise(ABORT, 'the anchors of a stored proposal are fixed'); END;
+${protectRows('team_entry_anchors')}
+CREATE INDEX idx_team_entry_anchors_ref ON team_entry_anchors(anchor_type, ref);
+CREATE INDEX idx_team_entry_events_entry ON team_entry_events(entry_id, seq);
+CREATE UNIQUE INDEX idx_team_entry_events_owner ON team_entry_events(evidence_ref) WHERE evidence_kind = 'owner_confirm';
+${protectRows('team_entry_events')}
+`;
 const TEAM_MEMORY = `
 CREATE TABLE team_entries (
   id                  TEXT PRIMARY KEY NOT NULL,
@@ -664,45 +720,24 @@ CREATE TRIGGER protect_team_entries_DELETE BEFORE DELETE ON team_entries
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
 CREATE TRIGGER protect_team_entries_UPDATE BEFORE UPDATE OF ${ENTRY_CONTENT} ON team_entries
   BEGIN SELECT raise(ABORT, 'memory history is append-only'); END;
-CREATE TRIGGER gate_team_entries_state BEFORE UPDATE OF state, layer ON team_entries
-  WHEN NOT EXISTS (SELECT 1 FROM team_entry_events e WHERE e.entry_id = old.id AND e.from_state IS old.state AND e.to_state = new.state
-      AND e.seq = (SELECT max(seq) FROM team_entry_events WHERE entry_id = old.id))
-    OR (new.layer <> old.layer AND NOT (old.layer = 'task' AND new.layer = 'team' AND new.state = 'verified'))
-  BEGIN SELECT raise(ABORT, 'a team memory state changes only with its evidence event'); END;
 ${indexDocumentTriggers('entry', ENTRY_DOCUMENT)}
-
-CREATE TABLE team_entry_anchors (
-  entry_id    TEXT NOT NULL REFERENCES team_entries(id),
-  seq         INTEGER NOT NULL,
-  anchor_type TEXT NOT NULL CHECK (anchor_type IN ('commit','check','file','run')),
-  ref         TEXT NOT NULL,
-  detail      TEXT,
-  proven      INTEGER NOT NULL DEFAULT 0 CHECK (proven IN (0, 1)),
-  PRIMARY KEY (entry_id, seq)
-);
-CREATE TRIGGER refuse_team_entry_anchor BEFORE INSERT ON team_entry_anchors
-  WHEN EXISTS (SELECT 1 FROM team_entries WHERE id = new.ref)
-  BEGIN SELECT raise(ABORT, 'an anchor cannot cite a team memory entry'); END;
-${protectRows('team_entry_anchors')}
-
-CREATE TABLE team_entry_events (
-  seq           INTEGER PRIMARY KEY AUTOINCREMENT,
-  id            TEXT NOT NULL UNIQUE,
-  entry_id      TEXT NOT NULL REFERENCES team_entries(id),
-  from_state    TEXT,
-  to_state      TEXT NOT NULL,
-  actor_kind    TEXT NOT NULL CHECK (actor_kind IN ('owner','orchestrator','role','system','ci')),
-  evidence_kind TEXT NOT NULL CHECK (evidence_kind IN (
-                  'proposed','check_pass','review_pass','owner_confirm','superseded',
-                  'owner_lock','owner_unlock','reverted','contract_changed'
-                )),
-  evidence_ref  TEXT,
-  occurred_at   INTEGER NOT NULL
-);
-CREATE INDEX idx_team_entry_events_entry ON team_entry_events(entry_id, seq);
-CREATE UNIQUE INDEX idx_team_entry_events_owner ON team_entry_events(evidence_ref) WHERE evidence_kind = 'owner_confirm';
-${protectRows('team_entry_events')}
-`;
+${entryAnchorsTable()}
+${entryEventsTable()}
+${TEAM_MEMORY_GUARDS}`;
+// The shape of the release that introduced team memory: no anchor origin, no event note, no owner_invalidate or owner_replace.
+const TEAM_MEMORY_UPGRADE = `
+DROP TRIGGER gate_team_entries_state;
+${entryAnchorsTable('team_entry_anchors_next')}
+INSERT INTO team_entry_anchors_next(entry_id, seq, anchor_type, ref, detail, proven)
+  SELECT entry_id, seq, anchor_type, ref, detail, proven FROM team_entry_anchors ORDER BY rowid;
+DROP TABLE team_entry_anchors;
+ALTER TABLE team_entry_anchors_next RENAME TO team_entry_anchors;
+${entryEventsTable('team_entry_events_next')}
+INSERT INTO team_entry_events_next(seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at)
+  SELECT seq, id, entry_id, from_state, to_state, actor_kind, evidence_kind, evidence_ref, occurred_at FROM team_entry_events ORDER BY seq;
+DROP TABLE team_entry_events;
+ALTER TABLE team_entry_events_next RENAME TO team_entry_events;
+${TEAM_MEMORY_GUARDS}`;
 
 // The knowledge layer (digests, annotations, model extractions and keyed memories) is retired and its data is not kept.
 // A database an older release wrote still holds these objects; their indexes and triggers go with the tables.
@@ -1137,15 +1172,13 @@ function isUnavailable(db) {
 
 const hasTable = (db, name) => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name=?").get(name));
 const hasRunFacts = db => hasTable(db, 'run_facts');
-const hasRoleResultReadFact = db => {
-  const row = db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name='run_facts'").get();
-  return Boolean(row?.sql?.includes("'role-result-read'"));
-};
+const tableSql = (db, name) => db.prepare("SELECT sql FROM sqlite_schema WHERE type='table' AND name=?").get(name)?.sql ?? '';
+const hasCurrentRunFacts = db => tableSql(db, 'run_facts').includes("'" + RUN_FACT_TYPES.at(-1) + "'");
 function ensureRunFactsSchema(db) {
-  if (hasRunFacts(db) && hasRoleResultReadFact(db)) return;
+  if (hasRunFacts(db) && hasCurrentRunFacts(db)) return;
   runInTx(db, () => {
     if (!hasRunFacts(db)) { db.exec(RUN_FACTS); return; }
-    if (hasRoleResultReadFact(db)) return;
+    if (hasCurrentRunFacts(db)) return;
     db.exec(`
       ${runFactsTable('run_facts_next')}
       INSERT INTO run_facts_next(id, run_id, provider_session_id, type, message_id, occurred_at, fact_json)
@@ -1176,10 +1209,14 @@ function ensureRunStepSchema(db) {
   });
 }
 const hasTeamEntries = db => hasTable(db, 'team_entry_events');
+const hasCurrentTeamMemory = db => tableSql(db, 'team_entry_events').includes("'owner_replace'");
 function ensureTeamMemorySchema(db) {
-  if (hasTeamEntries(db)) return;
-  // The check under the write lock lets concurrent opens add the tables once.
-  runInTx(db, () => { if (!hasTeamEntries(db)) db.exec(TEAM_MEMORY); });
+  if (hasTeamEntries(db) && hasCurrentTeamMemory(db)) return;
+  // The checks under the write lock let concurrent opens add or upgrade the tables once.
+  runInTx(db, () => {
+    if (!hasTeamEntries(db)) db.exec(TEAM_MEMORY);
+    else if (!hasCurrentTeamMemory(db)) db.exec(TEAM_MEMORY_UPGRADE);
+  });
 }
 
 function syncDirectory(dir) {
@@ -1524,7 +1561,7 @@ function repairStaleRecords(db) {
 
 module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback,
-  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, TRIM_WS,
+  SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, TRIM_WS,
   isSqliteAvailable, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
   runInTx, spoolWrite, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
   bytes, checkpointMemoryWal, clipBugTitle, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,

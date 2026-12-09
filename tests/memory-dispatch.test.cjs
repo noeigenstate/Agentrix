@@ -230,7 +230,7 @@ for (const readOnly of [true, false]) test(`release regression: shared edits sta
   const f = fixture(t), memory = f.connect(), changed = 'src/peer.js';
   const delivery = await dispatchFixture(f, [], async server => {
     fs.writeFileSync(path.join(f.cwd, changed), 'Peer work\n');
-    await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
+    await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done', deadEnds: [] } }]);
   }, { allow: readOnly ? [] : ['src/protected.js'], readOnly });
   const id = dispatchRunId(delivery), ended = delivery.events.find(event => event.type === 'dispatch.ended');
   assert.equal(ended.reason, 'exit');
@@ -306,7 +306,7 @@ test('release regression: late routing and owner waits do not leave unreplayable
         push('routing.updated', { observed: { model: 'claude-sonnet-5-5' } });
         push('worker.awaiting-owner', { detail: 'Decision needed' });
         const server = roleResultServer(require.resolve('../integration/dispatch.cjs'), id, roleResultFolder);
-        await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
+        await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done', deadEnds: [] } }]);
         return { status: 'completed' };
       } };
     } };
@@ -418,7 +418,7 @@ function dispatchRunId(delivery) {
 async function reportCheck(server, { command = checkCommand, lookup = false, result = 'fail' } = {}) {
   const replies = await roleMcp(server, [
     ...(lookup ? [checkLookup(command)] : []),
-    { name: 'finish_role', args: { answer: 'Checked the change.', verification: { ran: [{ command, result, note: checkNote }], unverified: [] } } },
+    { name: 'finish_role', args: { answer: 'Checked the change.', deadEnds: [], verification: { ran: [{ command, result, note: checkNote }], unverified: [] } } },
   ]);
   assert.deepEqual(JSON.parse(replies.at(-1).result.content[0].text), { saved: true, calls: 1 });
 }
@@ -582,7 +582,7 @@ test('dispatch attaches task, dependency, previous failure and protection eviden
         expectedFingerprint = readCodeFingerprint(f.cwd);
       } },
       { name: 'finish_role', args: {
-        answer: 'Rolled into the report.', findings: ['Watch the protected calls'],
+        answer: 'Rolled into the report.', findings: ['Watch the protected calls'], deadEnds: [],
         verification: { ran: [{ command: 'node --test guard', result: 'fail', note: 'Guard reproduces the crash' },
           { command: 'node --test previous-state', result: 'pass', note: 'Ran before the edit' }], unverified: ['Native GUI'] },
       } },
@@ -720,7 +720,7 @@ test('an unreadable database replays the handback, regression and task status to
   const writer = memory.deferWrites();
   const answer = 'Saved the failed protection check.';
   const output = await dispatchFixture(f, [], async server => {
-    const [reply] = await roleMcp(server, [{ name: 'finish_role', args: { answer, verification: { ran: [
+    const [reply] = await roleMcp(server, [{ name: 'finish_role', args: { answer, deadEnds: [], verification: { ran: [
       { command: 'node --test other', result: 'fail', note: 'Unrelated failure' },
       { command: 'node --test guard', result: 'fail', note: 'The crash returned' },
     ], unverified: [] } } }]);
@@ -762,7 +762,7 @@ test('a busy database buffers handback without waiting for the write lock', asyn
       memory.db.exec('BEGIN IMMEDIATE');
       const [, reply] = await roleMcp(server, [
         { name: 'check_result', args: { command: 'node --test guard' } },
-        { name: 'finish_role', args: { answer: 'Complete',
+        { name: 'finish_role', args: { answer: 'Complete', deadEnds: [],
           verification: { ran: [{ command: 'node --test guard', result: 'fail', note: 'Crash restored' }], unverified: [] } } },
       ]);
       assert.equal(JSON.parse(reply.result.content[0].text).saved, true);
@@ -796,7 +796,7 @@ test('after Git initialization the desktop and a dispatched role continue using 
     const output = await dispatchFixture(f, [], async server => {
       const [, , runId, folder] = server.args;
       binding = await readRoleBinding(folder, runId);
-      await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done' } }]);
+      await roleMcp(server, [{ name: 'finish_role', args: { answer: 'Done', deadEnds: [] } }]);
     });
     assert.equal(output.exitCode, 0);
     assert.equal(binding.dbPath, path.join(f.cwd, '.agentrix', 'memory.db'));

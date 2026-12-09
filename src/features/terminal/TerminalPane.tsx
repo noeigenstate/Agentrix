@@ -61,10 +61,14 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
   useEffect(() => {
     if (!menu) return;
     const dismiss = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
-    const escape = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); setMenu(null); term.current?.focus(); } };
+    // Escape closes the menu and is the menu's alone: taken on its way down, before xterm, which holds the focus, sends it to the program.
+    const escape = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault(); event.stopPropagation(); setMenu(null); term.current?.focus();
+    };
     document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
+    document.addEventListener('keydown', escape, true);
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape, true); };
   }, [menu]);
 
   useEffect(() => {

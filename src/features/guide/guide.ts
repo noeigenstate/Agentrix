@@ -3,8 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。", highlight: true },
-  { title: "移除自动记忆", text: "团队记忆里由模型自动提取、自动整理和角色随手写入的内容已全部移除，旧数据在打开项目时删除，记忆模型席位随之取消；任务、检查、改动、对话记录和你确认的规则都保留。带验证门禁的新团队记忆会在后续版本加入。", highlight: true },
+  { title: "团队记忆带门禁", text: "指挥家模式的团队记忆重做了：角色和总指挥只能提出“待核实”的草稿（决定、接口约定、约束、踩过的坑、走不通的路），每条都记着是谁用哪个模型写的、有哪些证据。只有 Agentrix 亲眼看到检查通过（目前只观察 Claude 和 Codex 角色运行的检查）、另一家模型审查通过，或你确认之后，草稿才成为全队遵守的事实。角色交回时必须写明试过哪些走不通的路；提交被回滚时相关记忆自动作废；接口约定更新后，拿着旧版本的角色交回时会被退回一次重新核对。在“团队与模型”的“团队记忆”页签里，你可以确认或作废草稿、钉住条目、编写主人规则。", highlight: true },
+  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。进入版面需要总指挥是 Codex 或 Antigravity（Claude Code 不能在 SSH 项目里运行），窗格只续接它自己保存的对话。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。", highlight: true },
+  { title: "移除自动记忆", text: "团队记忆里由模型自动提取、自动整理和角色随手写入的内容已全部移除，旧数据在打开项目时删除，记忆模型席位随之取消；任务、检查、改动、对话记录和你确认的规则都保留。", highlight: true },
   { title: "团队卡片更整齐", text: "团队与模型里，团队成员外面的背景框去掉了，总指挥和每个角色都是同样大小的方形卡片，模型和思考深度分两行显示。", highlight: true },
   { title: "单兵模式不能@角色", text: "关着指挥家模式时，输入框里的 @ 不再列出团队角色，也不能把消息发给角色，@ 只用来选项目里的文件；打开指挥家模式后照常可以 @ 角色。", highlight: true },
   { title: "显示真实思考深度", text: "左侧主模型一栏现在显示 Claude 实际运行的思考深度（取自 Claude Code 每一轮上报的值）；在团队与模型里换模型或思考深度后立即显示新设置，不再一直停在“正在切换到”。换到另一款 CLI 时也会带上席位里的思考深度和快速设置。", highlight: true },

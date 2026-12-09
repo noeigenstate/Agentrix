@@ -6,6 +6,9 @@ const listen = (channel, callback) => {
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 };
+// A team memory call rejects with main's message when main refused it, so the owner's panel always shows the failure.
+const memoryCall = channel => (projectId, input = {}) => ipcRenderer.invoke(channel, projectId, input)
+  .then(result => result.ok ? result.value : Promise.reject(new Error(result.error)));
 
 contextBridge.exposeInMainWorld('agentrix', {
   room: {
@@ -158,6 +161,17 @@ contextBridge.exposeInMainWorld('agentrix', {
   // One run's record, steps and progress for the member window; null when it is unknown or cannot be read now.
   runView: (projectId, runId) => ipcRenderer.invoke('memory:run-view', projectId, runId).then(result => result.ok ? result.value : null),
   onRunSteps: callback => listen('run-steps:changed', callback),
+  // The owner's view of team memory: the entries and the owner's rules, and the only changes the owner makes to them.
+  teamMemory: {
+    entries: memoryCall('memory:entries'),
+    confirm: memoryCall('memory:entry-confirm'),
+    lock: memoryCall('memory:entry-lock'),
+    unlock: memoryCall('memory:entry-unlock'),
+    invalidate: memoryCall('memory:entry-invalidate'),
+    rules: memoryCall('memory:rules'),
+    saveRule: memoryCall('memory:rule-save'),
+    revokeRule: memoryCall('memory:rule-revoke'),
+  },
   interveneAgent: (terminalId, callId, text) => ipcRenderer.invoke('agents:intervene', terminalId, callId, text),
   stopAgent: (terminalId, callId) => ipcRenderer.invoke('agents:stop', terminalId, callId),
   waitStuckRole: (projectId, runId) => ipcRenderer.invoke('agents:wait-stuck-role', projectId, runId),

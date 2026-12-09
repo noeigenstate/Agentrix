@@ -29,7 +29,9 @@ for (const kind of ['local', 'ssh']) test(`N10 ${kind} history lookup resumes th
   assert.ok(methods.some(row => row.method === 'thread/list')); assert.ok(!methods.some(row => /account|turn\/start/.test(row.method)));
   const facade = createNativeSessions({ directory: path.join(root, 'state'), codex: factory, claude: { facts: () => [{ name: 'key', reason: { code: 'claude.no_key' } }] },
     resolveSpec: () => spec, readHistory: async () => ({ codex: history }), emit() {}, terminal: forbidden }); runtimes.push(facade);
-  await facade.start('t', { agent: 'codex', resume: true });
+  // A local pane's resume takes the folder's latest by itself; an SSH pane resumes the listed thread when it is named, and with nothing
+  // saved or named opens a new conversation (tests/ssh-view.test.cjs).
+  await facade.start('t', { agent: 'codex', resume: true, ...(kind === 'ssh' && { sessionId: history.id }) });
   assert.equal(facade.snapshot('t').events.find(event => event.providerSessionId)?.providerSessionId, threadId);
   assert.ok(methods.some(row => row.method === 'thread/resume')); assert.ok(!methods.some(row => row.method === 'turn/start' && row.params?.threadId));
 });

@@ -74,6 +74,32 @@ function commitsOf(output, branch) {
   return commits;
 }
 
+// A commit's own changes as text that reads the same for the commit and for its exact undoing: no context lines, no path
+// prefixes, no line numbers and, unless a binary file is involved, no object names.
+async function patchText(execFile, cwd, sha, reversed) {
+  const text = await git(execFile, cwd, ['diff-tree', '-p', '-U0', '--no-commit-id', '--no-color', '--no-ext-diff', '--no-textconv', '--no-renames',
+    '--no-prefix', '--full-index', ...(reversed ? ['-R'] : []), sha + '^', sha]);
+  const plain = /^Binary files /m.test(text) ? text : text.replace(/^index .*$/gm, 'index');
+  return plain.replace(/^@@ [^@]* @@.*$/gm, '@@');
+}
+
+// The reverts among new commits that Git itself proves. The message only names the candidate ("This reverts commit <sha>");
+// the proof is that the commit's changes are exactly the named commit's changes undone. Anything else is no revert here.
+async function provenReverts(execFile, cwd, changes) {
+  const reverts = [];
+  for (const { commit_sha: sha, commit_subject: subject } of changes) {
+    if (!/^(Revert|Reapply) "/.test(subject)) continue;
+    try {
+      const body = await git(execFile, cwd, ['show', '-s', '--format=%B', sha]);
+      const targets = [...body.matchAll(/^This reverts commit ([a-f\d]{40}|[a-f\d]{64})\b/gm)].map(match => match[1]);
+      if (targets.length !== 1) continue;
+      const undone = await patchText(execFile, cwd, sha, true);
+      if (undone.trim() && undone === await patchText(execFile, cwd, targets[0], false)) reverts.push({ sha, target: targets[0] });
+    } catch { /* A commit Git cannot compare proves no revert. */ }
+  }
+  return reverts;
+}
+
 async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMemoryWriter(db) } = {}) {
   const head = await revision(execFile, repoRoot, 'HEAD');
   if (!head) return { added: 0, head };
@@ -87,16 +113,24 @@ async function syncNewCommits(db, repoRoot, { execFile = exec, writer = createMe
     '--format=commit:%H%x00%P%x00%ct%x00%s', '--raw', '--numstat', '--no-abbrev', '--no-relative', '--no-ext-diff', '--no-textconv',
     '--find-renames', '--find-copies', '-z', head, ...(previous ? ['^' + previous] : []), '--']);
   const changes = commitsOf(output, branch);
-  return waitForMemoryWrite(db, () => storeCommits(db, writer, changes, key, head));
+  const reverts = await provenReverts(execFile, repoRoot, changes);
+  return waitForMemoryWrite(db, () => storeCommits(db, writer, changes, reverts, key, head));
 }
 
-function storeCommits(db, writer, changes, key, head) {
+function storeCommits(db, writer, changes, reverts, key, head) {
   const existing = db.prepare('SELECT id FROM changes WHERE commit_sha = ?');
   let added = 0;
   for (const change of changes) {
     if (existing.get(change.commit_sha)) continue;
     const result = writer.recordChange({ ...change, id: 'commit:' + change.commit_sha });
     if (result?.change_id) added++;
+  }
+  // The link and what it does to team memory are one write: the entries tied only to reverted commits are invalidated with it.
+  for (const { sha, target } of reverts) {
+    const reverted = existing.get(target);
+    if (reverted && existing.get(sha)) {
+      writer.linkCommit({ commit_sha: sha, change_ids: [reverted.id], link_kind: 'reverts', confidence: 'proven', evidence: 'git diff-tree: exact inverse of ' + target });
+    }
   }
   // A deferred write can be retried from Git while the cursor still names the old head.
   if (changes.every(change => existing.get(change.commit_sha))) {

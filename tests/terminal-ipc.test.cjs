@@ -1,6 +1,8 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
+const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { acceptShellEvent } = require('../electron/terminal-input.cjs');
 
 test('terminal start forwards only the terminal id from the renderer', () => {
   const handlers = new Map(), starts = [];
@@ -57,4 +59,30 @@ test('injected restartPane is awaited by terminal:restart and terminal:restartPr
   assert.deepEqual(restarted[0], ['confirm', ['p1', 't2']]);
   assert.ok(restarted.some(([k, id]) => k === 'end' && id === 'p1'));
   assert.ok(restarted.some(([k, id]) => k === 'end' && id === 't2'));
+});
+
+test('a prompt report leaves a line the owner began at a prompt or ahead of the first one open; a key typed to a running command does not', () => {
+  const listeners = new Map(), written = [];
+  const s = { status: 'starting', ready: false, sessionKey: 'key', terminalId: 'p', projectId: 'p', gate: { input: data => written.push(data) } };
+  const sessions = new Map([['p', s]]);
+  registerTerminalIpc({ handle() {}, listen: (name, fn) => listeners.set(name, fn), getSession: id => sessions.get(id), scheduleState() {} });
+  const { onEvent } = createShellEvents({ sessions, store: { projects: [{ id: 'p' }], findTerminal: () => ({ record: {} }), setRestore() {} },
+    acceptDispatchEvent: () => false, acceptShellEvent, broadcast() {} });
+  const type = data => listeners.get('terminal:write')('p', data);
+  let sequence = 0;
+  const prompt = () => onEvent({ projectId: 'p', sessionKey: 'key', type: 'shell-prompt', sequence: ++sequence });
+  const idle = () => s.ready && !s.inputDirty;
+  type('pw'); prompt();
+  assert.equal(idle(), false, 'typed ahead of the first prompt: the line is half typed when the prompt comes');
+  type('d\r'); prompt();
+  assert.equal(idle(), true, 'its end and the next prompt leave the shell idle');
+  // An interactive program takes its own keys: leaving it with one key is no line of the shell's.
+  type('less notes\r'); type('q'); prompt();
+  assert.equal(idle(), true);
+  // A prompt drawn again under a half-typed line (a screen redraw) changes nothing of the line.
+  type('ls'); prompt();
+  assert.equal(idle(), false);
+  for (const end of ['\x03', '\x15', ' -l\r']) { type('ls'); type(end); prompt(); assert.equal(idle(), true, JSON.stringify(end)); }
+  type('\x1b[1;1R'); assert.equal(idle(), true, 'a reply of the terminal itself is no typing');
+  assert.equal(written.length, 12, 'every key reached the shell as typed');
 });

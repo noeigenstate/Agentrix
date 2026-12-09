@@ -5,7 +5,7 @@ const { latestCiChecks } = require('./write.cjs');
 const SETTLED_TASK_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const SETTLED_STATUSES = new Set(['handed_back', 'verified', 'accepted', 'cancelled']);
 
-// Matches write.cjs protectionCommandKey() so check grouping and bug protection stay aligned.
+// Matches commandKey() of path-scopes.cjs for a value that may be missing, so check grouping and bug protection stay aligned.
 function normalizeCommandKey(command) {
   const words = String(command ?? '').trim().match(/(?:\\[\s'"\\]|"(?:\\.|[^"\\])*"|'[^']*'|[^\s])+/gu) ?? [];
   return words.map((word, index) => {

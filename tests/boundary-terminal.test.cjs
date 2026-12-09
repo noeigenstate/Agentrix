@@ -23,15 +23,18 @@ const elements = node => !node || typeof node !== 'object' ? []
 
 // A TerminalPane with a stand-in xterm and preload, recording what reaches the program, the screen and the clipboard.
 function paneHarness(t, agentrix = {}) {
-  const calls = [], screen = [], listeners = new Map();
+  const calls = [], screen = [], listeners = new Map(), keys = [];
   let terminal;
   const node = parentElement => ({ parentElement, clientWidth: 800, clientHeight: 400, dataset: {},
     addEventListener: (name, fn) => listeners.set(name, fn), removeEventListener: name => listeners.delete(name),
     setAttribute: noop, removeAttribute: noop, contains: () => false, closest: () => null, focus: noop });
   const host = node(null), observer = class { observe() {} disconnect() {} };
   const restore = setGlobals({
-    document: { body: node(null), activeElement: null, documentElement: { dataset: {} } },
-    window: { agentrix: {
+    // keys: the page's own keydown listeners, with the phase each is taken in.
+    document: { body: node(null), activeElement: null, documentElement: { dataset: {} },
+      addEventListener: (name, listener, capture) => { if (name === 'keydown') keys.push({ listener, capture: capture === true }); },
+      removeEventListener: (name, listener) => { if (name === 'keydown') keys.splice(keys.findIndex(item => item.listener === listener), 1); } },
+    window: { innerWidth: 1200, innerHeight: 800, agentrix: {
       onTerminalData: listener => { calls.push('subscribe'); agentrix.data = listener; return noop; },
       onTerminalPaste: () => noop, terminalFocus: noop, resizeTerminal: noop,
       attachTerminal: () => { calls.push('attach'); return agentrix.attach ?? Promise.resolve({ ok: true, value: { sessionId: 'session', seq: 0, data: '' } }); },
@@ -71,7 +74,7 @@ function paneHarness(t, agentrix = {}) {
   const render = () => harness.render('TerminalPane', { id: 'terminal', sessionId: 'session', fontSize: 14,
     focused: true, agent: agentrix.agent, remote: agentrix.remote, onError: assert.fail, onOpenLink: agentrix.openLink ?? noop }).result;
   render();
-  return { calls, screen, terminal, render, gesture: (name, event) => listeners.get(name)?.(event) };
+  return { calls, screen, terminal, render, keys, gesture: (name, event) => listeners.get(name)?.(event) };
 }
 
 function keydown(key, code, modifiers = {}) {
@@ -173,4 +176,21 @@ test('shortcut labels follow the platform Command and Ctrl keys', t => {
   assert.deepEqual(['C', 'V', 'Shift+C', 'S'].map(shortcut()), ['⌘C', '⌘V', '⌘⇧C', '⌘S']);
   navigator.userAgent = 'Windows';
   assert.deepEqual(['C', 'V', 'Shift+A', 'S'].map(shortcut()), ['Ctrl+C', 'Ctrl+V', 'Ctrl+Shift+A', 'Ctrl+S']);
+});
+
+test('Escape closes the terminal’s context menu and does not reach the program', t => {
+  const { render, gesture, keys } = paneHarness(t);
+  const menu = () => elements(render()).find(node => node.props?.role === 'menu');
+  gesture('contextmenu', { preventDefault: noop, clientX: 40, clientY: 40 });
+  assert.ok(menu(), 'the menu is open');
+  const typed = key => {
+    const event = { key, prevented: false, stopped: false, preventDefault() { this.prevented = true; }, stopPropagation() { this.stopped = true; } };
+    // The keys the page takes on their way down to the terminal, which holds the focus and would send them to the program.
+    for (const { listener } of keys.filter(item => item.capture)) listener(event);
+    return event;
+  };
+  assert.deepEqual([typed('a').stopped, !!menu()], [false, true], 'another key is the program’s and leaves the menu');
+  const escape = typed('Escape');
+  assert.deepEqual([escape.prevented, escape.stopped, menu()], [true, true, undefined]);
+  assert.deepEqual(keys, [], 'with the menu closed no key is taken from the terminal');
 });

@@ -388,7 +388,7 @@ test('Linux remote worker reads real files, enforces boundaries, runs a typed CL
   assert.deepEqual(Object.keys(asked).sort(), ['projectId', 'sentAt', 'sequence', 'sessionKey', 'type', 'v']);
   assert.deepEqual([asked.projectId, asked.sessionKey], [project.id, 'test-linux-key']);
   await waitFor(() => events.some(event => event.type === 'shell-prompt' && event.sequence > asked.sequence), 'the prompt after the request');
-  await waitFor(() => output.includes('已请求进入 Agentrix 版面。'), 'the shell to say what it asked');
+  await waitFor(() => output.includes('已向 Agentrix 发出进入版面的请求。'), 'the shell to say what it asked');
   connection.write('agentrix now; echo "status=$?" > agentrix-status.txt\r');
   await wrote('agentrix-status.txt', 'status=2');
   assert.equal(events.filter(event => event.type === 'open-view').length, 1, 'agentrix takes no arguments');

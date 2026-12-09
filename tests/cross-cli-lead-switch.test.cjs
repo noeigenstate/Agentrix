@@ -637,11 +637,11 @@ test('cross-CLI switch notices show only input gates, failure and the history li
 });
 
 test('a move that failed is kept in the diagnostic log with its cause and where it was going', async t => {
-  const logged = [], f = await fixture(t, codex, {}, { diagnosticLog: { record: entry => logged.push(entry) } });
+  const failed = Promise.withResolvers();
+  const f = await fixture(t, codex, {}, { diagnosticLog: { record: entry => { if (entry.event === 'switch_failed') failed.resolve(entry); } } });
   f.stages.set('agy', { failure: 'agy_auth_required' });
   await f.route(agy);
-  await new Promise(setImmediate);
-  const entry = logged.find(row => row.event === 'switch_failed');
+  const entry = await failed.promise;
   assert.deepEqual([entry.agent, entry.code, entry.terminalId], ['codex', 'agy_auth_required', 'pane']);
   assert.match(entry.reason, /^agy · gemini-3.1-pro · /);
 });

@@ -114,15 +114,17 @@ test('a mode switch stops the running turn at once and reopens a Codex lead for 
 });
 
 test('the host stops the turn and applies the mode before the note, and the note says a turn was stopped', async () => {
-  const order = [], reported = [];
+  const order = [], reported = [], taken = Promise.withResolvers();
   const s = { nativeStructured: true, nativeRuntimeSessionId: 'runtime', terminalId: 't', sessionId: 'session', agent: 'codex' };
   const deps = { report: error => reported.push(error), randomUUID: () => 'note-id',
     adapterOf: () => ({ notes: { message: text => ({ send: text }) } }),
     routing: { modeNote: (_project, _session, _agent, stopped) => { order.push('note'); return modeNote(true, 'guide.md', false, stopped); } },
-    nativeSessions: { applyMode: async id => { order.push('apply:' + id); await new Promise(resolve => setImmediate(resolve)); order.push('applied'); return true; },
+    nativeSessions: { applyMode: async id => { order.push('apply:' + id); await taken.promise; order.push('applied'); return true; },
       send: async (id, runtimeSessionId, message, source) => { order.push('send'); deps.sent = { id, runtimeSessionId, message, source }; } } };
   const { tellMode } = createNativeHost(deps);
   tellMode(s, { id: 'p' });
+  assert.deepEqual(order, ['apply:t'], 'the note waits for the mode to be taken');
+  taken.resolve();
   await until(() => deps.sent);
   assert.deepEqual(order, ['apply:t', 'applied', 'note', 'send']);
   assert.deepEqual([deps.sent.id, deps.sent.runtimeSessionId, deps.sent.source, deps.sent.message.clientMessageId], ['t', 'runtime', 'system', 'note-id']);
@@ -139,12 +141,15 @@ test('the host stops the turn and applies the mode before the note, and the note
   assert.deepEqual(reported.map(error => error.message), ['turn_active']);
   assert.doesNotMatch(deps.sent.message.text, /stopped your running turn/);
 
-  // A change the owner took back, or whose session ended while it waited for the owner, tells nothing.
+  // A change the owner took back, or whose session ended while it waited for the owner, tells nothing: the change after it, which
+  // takes the same way a step behind, is the one whose note is sent, and it is the only one.
   deps.sent = null; order.length = 0; deps.nativeSessions.applyMode = async () => { order.push('dropped'); return null; };
   tellMode(s, { id: 'p' });
-  await until(() => order.length);
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual([order, deps.sent], [['dropped'], null]);
+  deps.nativeSessions.applyMode = async () => { order.push('next'); return true; };
+  tellMode(s, { id: 'p' });
+  await until(() => deps.sent);
+  assert.deepEqual(order, ['dropped', 'next', 'note', 'send']);
+  assert.match(deps.sent.message.text, /stopped your running turn/, 'the note is the later change’s');
 });
 
 test('a Codex turn never starts in conductor mode on a thread that still has its own sub-agents, whoever switched the mode', async t => {
@@ -167,12 +172,13 @@ test('a Codex turn never starts in conductor mode on a thread that still has its
 // One session as the mode change sees it: what runs in it, and every call that stops or reopens something, in order.
 function change({ count = 0, turn = false } = {}) {
   const events = [], calls = [];
-  const record = { turnActive: turn, count, alive: true, phase: null, stuck: false, runtime: {
+  // turnStop: what the runtime's confirmation of a stopped turn waits for; the stop is asked and confirmed a step later, never at once.
+  const record = { turnActive: turn, count, alive: true, phase: null, stuck: false, turnStop: Promise.resolve(), runtime: {
     activity: () => ({ known: true, count: record.count }),
     async stopBackground() { calls.push('background'); if (record.stuck) throw new Error('background_stop_unconfirmed'); record.count = 0; },
     async applyMode() { calls.push('mode'); } } };
   const changes = createModeChanges({ live: session => session.alive, switchPhase: session => session.phase, pollMs: 5,
-    async stopTurn(session) { calls.push('turn'); await new Promise(resolve => setImmediate(resolve)); session.turnActive = false; },
+    async stopTurn(session) { calls.push('turn'); await session.turnStop; session.turnActive = false; },
     publish: (_session, type, payload) => events.push({ type, ...payload }) });
   const apply = (leaving = false) => { const run = { outcome: undefined }; run.done = changes.apply(record, leaving).then(value => { run.outcome = value; }); return run; };
   const answer = (action, asked = events.at(-1)) => changes.answer(record, { changeId: asked.changeId, requestId: asked.requestId, action }).accepted;
@@ -181,10 +187,12 @@ function change({ count = 0, turn = false } = {}) {
 
 test('a mode switch on a session with work in the background asks the owner; stopping ends the turn and the background work, then the mode is taken', async () => {
   const session = change({ count: 2, turn: true }), run = session.apply();
-  await new Promise(resolve => setTimeout(resolve, 20));
   const asked = session.asked();
   assert.deepEqual([asked.type, asked.phase, asked.background, asked.reason, typeof asked.requestId], ['mode.updated', 'awaiting-choice', { known: true, count: 2 }, null, 'string']);
-  assert.deepEqual([session.calls, run.outcome, session.changes.state(session.record).phase], [[], undefined, 'awaiting-choice'], 'nothing is stopped or told until the owner answers');
+  // The look the question's own timer takes at the session, as often as it likes: with the work still running it changes nothing.
+  for (let looks = 0; looks < 4; looks++) session.changes.observe(session.record);
+  assert.deepEqual([session.calls, run.outcome, session.changes.state(session.record).phase, session.events.length], [[], undefined, 'awaiting-choice', 1],
+    'nothing is stopped or told until the owner answers');
   assert.equal(session.changes.answer(session.record, { changeId: asked.changeId, requestId: 'another', action: 'now' }).accepted, false);
   assert.equal(session.answer('now'), true);
   assert.equal(session.answer('now', asked), false, 'one answer per question');

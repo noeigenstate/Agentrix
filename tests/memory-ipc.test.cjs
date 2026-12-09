@@ -321,6 +321,86 @@ test('owner acceptance that starts under a subprocess lock waits for it and comm
   }, clock);
 });
 
+test('the owner locks, unlocks, invalidates and replaces team memory and saves and revokes rules over IPC, each with a proof of that one call made in the main process', async () => {
+  await withMemory(async (memory, project) => {
+    const { dbPath } = resolveDbPath(project.path, { create: true });
+    using db = openMemoryDb(dbPath);
+    const writer = createMemoryWriter(db, { spoolDir: null }), lead = { kind: 'orchestrator', agent: 'claude', model: 'opus' };
+    const contract = terms => ({ kind: 'contract', key: 'api-shape', title: 'Cache API', subject: 'get(key)', provider_paths: ['src/api/**'], terms });
+    const first = writer.proposeEntry(lead, contract(['Returns null on a miss'])).entry_id, second = writer.proposeEntry(lead, contract(['Never throws'])).entry_id;
+    await memory.openProjectMemory(project, 'handoff', {});
+    const handlers = new Map(), sent = [];
+    registerMemoryIpc({ handle: (key, handler) => handlers.set(key, handler), findProject: () => project, openProjectMemory: memory.openProjectMemory,
+      broadcast: () => sent.push('changed') });
+    const call = (name, input) => handlers.get('memory:' + name)('test-project', input);
+    const state = id => db.prepare('SELECT state FROM team_entries WHERE id=?').get(id).state;
+    const event = (id, kind) => db.prepare('SELECT actor_kind,evidence_ref,note FROM team_entry_events WHERE entry_id=? AND evidence_kind=?').get(id, kind);
+    const proof = action => new RegExp('^ipc:memory:' + action + ':[0-9a-f-]{36}$');
+
+    assert.deepEqual(await call('entry-lock', { entryId: first }), { available: false, reason: 'entry_not_verified' });
+    await call('entry-confirm', { entryId: first });
+    // The window names the entry; a proof it sends is not read, and the one stored names this call.
+    const locked = await call('entry-lock', { entryId: first, evidence: 'ipc:memory:entry-lock:forged', proof: { kind: 'owner' } });
+    assert.deepEqual([locked.available, locked.state, event(first, 'owner_lock').actor_kind], [true, 'locked', 'owner']);
+    assert.match(event(first, 'owner_lock').evidence_ref, proof('entry-lock'));
+    assert.deepEqual(await call('entry-invalidate', { entryId: first, reason: 'Wrong' }), { available: false, reason: 'entry_locked' });
+    // Confirming a newer version of a locked entry changes nothing until the owner says it replaces the locked one.
+    assert.deepEqual(await call('entry-confirm', { entryId: second }),
+      { available: false, reason: 'entry_locked', locked: { entry_id: first, key: 'api-shape', version: 1, title: 'Cache API' } });
+    assert.deepEqual([state(first), state(second)], ['locked', 'draft']);
+    const replaced = await call('entry-confirm', { entryId: second, replaceLocked: true });
+    assert.deepEqual([replaced.available, replaced.state, state(first)], [true, 'locked', 'superseded']);
+    assert.match(event(first, 'owner_replace').evidence_ref, proof('entry-confirm'));
+    assert.deepEqual([event(first, 'owner_replace').note, event(second, 'owner_lock').evidence_ref], ['replaced by ' + second, event(first, 'owner_replace').evidence_ref]);
+
+    assert.equal((await call('entry-unlock', { entryId: second })).state, 'verified');
+    assert.match(event(second, 'owner_unlock').evidence_ref, proof('entry-unlock'));
+    assert.deepEqual(await call('entry-unlock', { entryId: second }), { available: false, reason: 'entry_not_locked' });
+    for (const reason of [undefined, ' ']) await assert.rejects(call('entry-invalidate', { entryId: second, reason }), /无效的团队记忆请求/);
+    assert.equal((await call('entry-invalidate', { entryId: second, reason: 'The API was removed' })).state, 'invalidated');
+    assert.deepEqual([event(second, 'owner_invalidate').note, event(second, 'owner_invalidate').actor_kind], ['The API was removed', 'owner']);
+    assert.match(event(second, 'owner_invalidate').evidence_ref, proof('entry-invalidate'));
+    assert.deepEqual(await call('entry-invalidate', { entryId: second, reason: 'Again' }), { available: false, reason: 'entry_invalidated' });
+    assert.deepEqual(await call('entry-lock', { entryId: 'no-such-entry' }), { available: false, reason: 'unknown_record' });
+    // The owner's list keeps what no model reads any more, with why.
+    const listed = await handlers.get('memory:entries')('test-project');
+    assert.deepEqual(listed.entries.map(entry => [entry.id, entry.state, entry.flags, entry.events.at(-1).note]),
+      [[second, 'invalidated', [], 'The API was removed'], [first, 'superseded', [], 'replaced by ' + second]]);
+
+    const saved = await call('rule-save', { title: 'No force push', body: 'Never force-push to main.', scopePaths: [] });
+    assert.deepEqual([saved.available, saved.version], [true, 1]);
+    const next = await call('rule-save', { ruleId: saved.ruleId, title: 'No force push', body: 'Never force-push to main or beta.', scopePaths: ['src/**'] });
+    assert.deepEqual([next.available, next.version, next.ruleId === saved.ruleId], [true, 2, false]);
+    assert.deepEqual(await call('rule-save', { ruleId: saved.ruleId, title: 'Late', body: 'An edit of the old version' }), { available: false, reason: 'stale_rule' });
+    const rules = async () => (await handlers.get('memory:rules')('test-project')).rules.map(rule =>
+      [rule.id, rule.key, rule.version, rule.status, rule.scope, rule.scopePaths, rule.body]);
+    assert.deepEqual(await rules(), [[next.ruleId, saved.ruleId, 2, 'active', 'module', ['src/**'], 'Never force-push to main or beta.'],
+      [saved.ruleId, saved.ruleId, 1, 'superseded', 'project', [], 'Never force-push to main.']]);
+    assert.deepEqual(await call('rule-revoke', { ruleId: next.ruleId, reason: 'Branch protection holds it now' }), { available: true, ruleId: next.ruleId });
+    assert.deepEqual((await rules()).map(rule => rule.slice(2, 4)), [[3, 'revoked'], [2, 'superseded'], [1, 'superseded']]);
+    const versions = (await handlers.get('memory:rules')('test-project')).rules, [rule] = versions;
+    assert.deepEqual(Object.keys(rule), ['id', 'key', 'version', 'status', 'scope', 'scopePaths', 'title', 'body', 'createdAt', 'confirmedAt', 'reason']);
+    assert.deepEqual(versions.map(item => item.reason), ['Branch protection holds it now', null, null], 'the revoked version alone says why');
+    assert.deepEqual(db.prepare('SELECT confirm_evidence AS proof FROM rules ORDER BY version').all().map(row => row.proof.split(':').slice(0, 3).join(':')),
+      ['ipc:memory:rule-create', 'ipc:memory:rule-confirm', 'ipc:memory:rule-revoke']);
+    assert.doesNotMatch((await memory.openProjectMemory(project, 'handoff', {})).markdown ?? '', /Never force-push/);
+    for (const input of [{ body: 'No title' }, { title: 'No body' }, { title: 'T', body: 'B', scopePaths: 'src/**' }]) {
+      await assert.rejects(call('rule-save', input), /无效的团队记忆请求/);
+    }
+    await assert.rejects(call('rule-revoke', { ruleId: next.ruleId }), /无效的团队记忆请求/);
+    assert.equal(sent.length, 8);
+
+    const remote = new Map();
+    registerMemoryIpc({ handle: (key, handler) => remote.set(key, handler), findProject: () => ({ kind: 'ssh' }),
+      openProjectMemory: () => assert.fail('an SSH project opened desktop team memory') });
+    for (const name of ['entry-lock', 'entry-unlock', 'entry-invalidate', 'rule-save', 'rule-revoke']) {
+      const input = { entryId: first, ruleId: saved.ruleId, reason: 'Why', title: 'T', body: 'B' };
+      assert.deepEqual(await remote.get('memory:' + name)('test-project', input), { available: false, reason: 'ssh_memory_on_desktop' }, name);
+    }
+    assert.deepEqual(remote.get('memory:rules')('test-project'), { available: false, reason: 'ssh_memory_on_desktop', rules: [] });
+  });
+});
+
 test('an acceptance refused during a running task does not leave an unused grade note', async () => {
   await withMemory(async (memory, project) => {
     const { dbPath } = resolveDbPath(project.path, { create: true });
@@ -338,15 +418,23 @@ test('the owner lists team memory and confirms a draft over IPC with a proof mad
   await withMemory(async (memory, project) => {
     const { dbPath } = resolveDbPath(project.path, { create: true });
     using db = openMemoryDb(dbPath);
-    const draft = createMemoryWriter(db, { spoolDir: null }).proposeEntry({ kind: 'orchestrator', agent: 'claude', model: 'opus' },
-      { kind: 'decision', title: 'SQLite holds the cache', statement: 'One local file', reason: 'No server to run' });
+    const writer = createMemoryWriter(db, { spoolDir: null }), { task_id: taskId } = writer.planTask({ title: 'Choose the cache store', description: 'Fixture' });
+    const draft = writer.proposeEntry({ kind: 'orchestrator', agent: 'claude', model: 'opus' },
+      { kind: 'decision', title: 'SQLite holds the cache', statement: 'One local file', reason: 'No server to run', task_id: taskId });
+    const loose = writer.proposeEntry({ kind: 'orchestrator', agent: 'claude', model: 'opus' },
+      { kind: 'decision', title: 'No cache server', statement: 'Nothing to deploy', reason: 'One machine' }).entry_id;
     await memory.openProjectMemory(project, 'handoff', {});
     const handlers = new Map(), broadcasts = [];
     registerMemoryIpc({ handle: (key, handler) => handlers.set(key, handler), findProject: () => project, openProjectMemory: memory.openProjectMemory,
       broadcast: () => broadcasts.push('changed') });
     const listed = await handlers.get('memory:entries')('test-project');
-    assert.deepEqual([listed.available, listed.viewer, listed.entries.map(entry => [entry.id, entry.state, entry.author.model, entry.events.length])],
+    const shown = listed.entries.filter(entry => entry.id !== loose);
+    assert.deepEqual([listed.available, listed.viewer, shown.map(entry => [entry.id, entry.state, entry.author.model, entry.events.length])],
       [true, 'lead', [[draft.entry_id, 'draft', 'opus', 1]]]);
+    // An entry of a task names that task beside its id, for an owner to whom the id says nothing; one of no task names none.
+    assert.deepEqual([shown[0].task_id, shown[0].task], [taskId, { id: taskId, title: 'Choose the cache store' }]);
+    const free = listed.entries.find(entry => entry.id === loose);
+    assert.deepEqual([free.task_id, 'task' in free], [null, false]);
     // The window names the entry and nothing else: a proof it sends is not read.
     const forged = { entryId: draft.entry_id, proof: { kind: 'role' }, evidence: 'ipc:memory:entry-confirm:forged' };
     const confirmed = await handlers.get('memory:entry-confirm')('test-project', forged);
@@ -854,12 +942,13 @@ test('the idle check on the memory worker asks again while a run is open, stops 
     await memory.openProjectMemory(project, 'write', { entries: [reply('after-run-done')] });
     await waitFor(() => idleTicks.at(-1).roleRunning === false, 'the idle check sees that no role runs', 4000);
     const settled = idleTicks.length;
-    await new Promise(resolve => setTimeout(resolve, 200));
-    assert.equal(idleTicks.length, settled, 'the project waits for its next write');
     assert.deepEqual(tables(), before, 'the idle check creates no table');
     assert.deepEqual(before.filter(name => /digest|annotation|extraction|consolidation|memory_key/.test(name)), []);
     assert.deepEqual(warnings, []);
+    // The project waits for its next write: that write is asked about once, and nothing was asked in between.
     assert.equal((await memory.openProjectMemory(project, 'write', { entries: [reply('still-works')] })).available, true);
+    await waitFor(() => idleTicks.length > settled, 'the idle check after the next write', 4000);
+    assert.deepEqual(idleTicks.slice(settled), [{ type: 'memory_idle_tick', roleRunning: false }]);
 
     // Flush finishes on its own (cap timer cleared without ever firing) instead of stalling on a pending idle timer.
     await memory.flush(1500);

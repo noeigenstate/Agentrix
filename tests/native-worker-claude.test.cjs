@@ -22,7 +22,7 @@ const { RunInbox } = require('../electron/features/team/inbox.cjs');
 // The synthetic role hands back as a real one does, through its result server's finish_role.
 function handBack(f, answer = 'Synthetic answer') {
   const { command, args, env } = f.sdk.calls[0].options.mcpServers.agentrix_role;
-  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer } } };
+  const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer, deadEnds: [] } } };
   const reply = JSON.parse(execFileSync(command, args, { input: JSON.stringify(request) + '\n', encoding: 'utf8', env: { ...process.env, ...env } }));
   assert.equal(JSON.parse(reply.result.content[0].text).saved, true);
 }

@@ -406,3 +406,13 @@ test('splits have no title or status bars: a corner cluster (grip, restart, clos
   assert.deepEqual(TERMINAL_SPLITS.item({ closest: selector => selector === '.terminal-split-grip' ? grip : null }), { element: split, id: 'codex' });
   assert.equal(TERMINAL_SPLITS.item({ closest: () => null }), null, 'only the grip picks a split up');
 });
+
+test('a small card keeps one message box when its own start adds a split: the same box is handed the new split', () => {
+  const { ProjectTerminals } = loadUI('terminal/ProjectTerminals.tsx', {
+    react: { useRef: current => ({ current }), useMemo: make => make(), useState: initial => [initial, () => {}], useEffect() {} }, LeadStart: { LeadStart: leadStart },
+  });
+  const box = terminals => elements(ProjectTerminals({ project: { id: 'p', terminals }, focused: false, activeId: null, setActiveId() {} })).filter(node => node.type === leadStart);
+  const [before] = box([terminal('shell')]), [after] = box([terminal('shell'), terminal('added', { sessionId: null, status: 'stopped' })]);
+  assert.deepEqual([before.props.terminalId, after.props.terminalId, before.props.split], ['shell', 'added', true]);
+  assert.equal(after.key, before.key, 'a key that follows the pane would mount the box anew and drop its words and its notice');
+});

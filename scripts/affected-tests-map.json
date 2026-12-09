@@ -550,21 +550,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "1ef684d5ce88c9771c345f4165c9bcc3b6ddcdf6832d06a016046c7233ef606a"
+      "digest": "24c7f0b7da344a6c3b09adfb0f5678104e2f275dce56b1ee42df0cbc45af3a46"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "9d4e14c306df1f6879b96678f0b041a76cadf77790e60060111f2b86564a5e34"
+      "digest": "87f7e3a2ea39d6b09ca3d628edd18cf56ef29b8069b48a96adc63235ff18d602"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "b87d9948485b6368b719339fd6eb0bc24221f5a5294c639891a963f2695f32d8"
+      "digest": "c562071bdeab5ae2c44dd0b743767f0007e140a925b427a093110d8c4458f02e"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -622,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "4220aec7e90e52dfa48a25b77fffac035eb2f1c9659be5884f55d006bb9ae3bf",
+      "digest": "7209e76b81ccc8c659f320ca642164e18d3943ccdef12e2d643f841266e5401f",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

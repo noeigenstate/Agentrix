@@ -29,10 +29,7 @@ const translate = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) =>
 const transport = agent => adapterOf(agent).nativePolicy.transport;
 
 async function waitFor(callback, what, timeoutMs = 15000) {
-  for (const started = Date.now(); Date.now() - started < timeoutMs;) {
-    if (await callback()) return;
-    await new Promise(resolve => setTimeout(resolve, 25));
-  }
+  for (const started = Date.now(); Date.now() - started < timeoutMs; await new Promise(resolve => setTimeout(resolve, 25))) if (await callback()) return;
   throw new Error(`Timed out waiting for ${what}`);
 }
 
@@ -43,6 +40,7 @@ function provider(agent, pane) {
     credentials: { clear: () => ({ saved: false }), save: () => ({ saved: true }), status: () => ({ saved: true }) },
     create(spec, emit) {
       const stream = createEventStream(spec, event => emit(event), () => 100);
+      pane.streams.set(spec.terminalId, stream);
       let state = 'starting';
       const open = async mode => {
         stream.provider(spec.providerSessionId || null);
@@ -71,7 +69,10 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-ssh-view-'));
   const store = new WorkspaceStore(path.join(root, 'workspace.json'));
   const sessions = new Map(), nativeSpecs = new Map(), restorePlans = new Map(), startupErrors = new Map(), output = new Map();
-  const pane = { fixture, auth, store, sessions, restorePlans, startupErrors, opened: [], channels: [], failure: null, reports: [] };
+  // history: the conversation each CLI last had in the folder, as the router's lookup reads it. held: set to a list, it takes each
+  // look a waiting line of Agentrix's would take again on its timer, for the test to run by hand (lookAgain); null leaves the timer.
+  const pane = { fixture, auth, store, sessions, restorePlans, startupErrors, opened: [], channels: [], failure: null, reports: [], history: null, held: null,
+    streams: new Map() };
   class FixtureConnection extends RemoteConnection { constructor(project, options) { super(project, { ...options, sshPath }); } }
   const host = pane.host = {
     store, sessions, nativeSpecs, restorePlans, startupErrors, legacyRestoreAgent: 'codex', quitting: false,
@@ -82,6 +83,7 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
       return found.project;
     },
     broadcast() {}, scheduleState() {}, captureBranch() {}, remoteBranch() {}, removeBootstrap() {},
+    later: (look, ms) => { if (pane.held) pane.held.push(look); else setTimeout(look, ms).unref(); },
     send(channel, payload) { if (channel === 'terminal:data') output.set(payload.id, (output.get(payload.id) || '') + payload.data); },
     fs, path, os, randomUUID, integrationDir, sshAuth: auth, prepareAskpass: () => undefined, RemoteConnection: FixtureConnection,
     InputGate, PromptMarkers, acceptShellEvent, acceptDispatchEvent: () => false,
@@ -97,7 +99,7 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
   const router = host.nativeSessions = createRouter({
     claude: provider('claude', pane), codex: provider('codex', pane), agy: provider('agy', pane),
     settings: { get: () => ({ claudePath: 'api-only', codexView: 'native', monthlyBudgetUsd: null }) },
-    resolveSpec: (...args) => host.nativeSpec(...args),
+    resolveSpec: (...args) => host.nativeSpec(...args), readHistory: async () => pane.history,
     saveSession: (id, saved) => store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,
       nativeTransport: transport(saved.agent), ...(saved.cwd && { cwd: saved.cwd }) }),
     emit() {}, changed: (id, event) => { if (event) host.structuredEvent(id, event); },
@@ -120,6 +122,11 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
     view: id => { const s = sessions.get(id); return !!s?.nativeStructured && pane.opened.some(item => item.terminalId === id); },
     // The lines Agentrix wrote into a pane's terminal.
     notices: id => (output.get(id) || '').split('\r\n').filter(line => line.startsWith('[Agentrix] ')),
+    idle: id => { const s = sessions.get(id); return !!s?.ready && !s.inputDirty; },
+    // A live turn of the pane's conversation, the point from which the CLI keeps it and the pane saves it.
+    turn(id) { const stream = pane.streams.get(id); stream.turn('turn'); stream.publish('turn.started', { origin: 'user', clientMessageId: null }); },
+    // The one waiting line looks again, as its timer would have it do.
+    lookAgain() { assert.equal(pane.held.length, 1, 'one line waits'); pane.held.shift()(); },
   });
 }
 
@@ -174,13 +181,18 @@ test('what the owner typed before the answer came keeps the pane a terminal, and
   const pane = await paneHost(t), project = pane.add();
   let answer;
   pane.fixture.network.wait = new Promise(resolve => { answer = resolve; });
+  pane.held = [];
   pane.host.startTerminal(project.id);
   await waitFor(() => pane.fixture.network.asked === 1 && pane.shell(project.id), 'the question');
   pane.type(project.id, 'ls');
   answer();
-  await new Promise(resolve => setTimeout(resolve, 800));
-  assert.deepEqual([pane.shell(project.id), pane.opened, pane.notices(project.id)], [true, [], []], 'nothing is written into the line being typed');
+  await waitFor(() => pane.held.length, 'the line held back');
+  pane.lookAgain();
+  assert.deepEqual([pane.shell(project.id), pane.opened, pane.notices(project.id), pane.held.length], [true, [], [], 1],
+    'nothing is written into the line being typed, however often the line looks');
   pane.type(project.id, '\r');
+  await waitFor(() => pane.idle(project.id), 'the prompt after the line');
+  pane.lookAgain();
   await waitFor(() => pane.notices(project.id).length, 'the line at the prompt');
   assert.deepEqual(pane.notices(project.id), [`[Agentrix] 你已经在用这个终端，没有自动切换。${stays}`]);
 });
@@ -233,6 +245,93 @@ test('a pane restored with a saved conversation asks the network first: a failed
     assert.deepEqual(pane.opened, kept.map(({ project, threadId, cwd }) => ({ agent: 'agy', mode: 'resume', id: threadId, cwd, terminalId: project.id })),
       'the saved conversation’s own CLI and folder, whatever the seat says now');
     assert.deepEqual([pane.fixture.network.asked, pane.fixture.workers, pane.reports], [2, 1, []]);
+  });
+
+test('a pane without a saved conversation opens a new one, never the one the CLI last had in that folder', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), project = pane.add(), other = randomUUID();
+  pane.history = { codex: { id: other, at: 1 } };
+  pane.host.startTerminal(project.id);
+  await waitFor(() => pane.view(project.id), 'the view');
+  // The first message of a pane's box asks main to resume: for an SSH pane that is its saved conversation or a new one too.
+  const split = pane.store.addTerminal(project.id);
+  await pane.host.nativeSessions.start(split, { agent: 'codex', resume: true });
+  assert.deepEqual(pane.opened.map(({ mode, terminalId }) => [mode, terminalId]), [['start', project.id], ['start', split]]);
+  assert.ok(pane.opened.every(({ id }) => id !== other), 'the conversation of that folder the owner holds elsewhere is left alone');
+  assert.deepEqual(pane.reports, []);
+});
+
+test('restarting a pane that shows the view opens its terminal and asks the network again, then resumes the pane’s own conversation; a failed look keeps it saved',
+  { timeout: 40000 }, async t => {
+    const pane = await paneHost(t), project = pane.add();
+    pane.host.startTerminal(project.id);
+    await waitFor(() => pane.view(project.id), 'the view');
+    const [{ id: threadId }] = pane.opened;
+    pane.turn(project.id);
+    assert.equal(project.restore.threadId, threadId);
+    assert.equal(await pane.host.restartPane(project.id), true);
+    assert.equal(pane.sessions.get(project.id).nativeStructured, undefined, 'a terminal first, as on any open');
+    await waitFor(() => pane.opened.length === 2 && pane.view(project.id), 'the view again');
+    assert.deepEqual([pane.opened[1].mode, pane.opened[1].id, pane.fixture.network.asked], ['resume', threadId, 2]);
+    pane.fixture.network.answer = 'unreachable';
+    assert.equal(await pane.host.restartPane(project.id), true);
+    await waitFor(() => pane.notices(project.id).length, 'the line');
+    assert.match(pane.notices(project.id)[0], /没有连通外网/);
+    assert.deepEqual([pane.shell(project.id), pane.opened.length, project.restore.threadId, pane.fixture.network.asked], [true, 2, threadId, 3]);
+    pane.type(project.id, 'agentrix\r');
+    await waitFor(() => pane.opened.length === 3, 'the view on agentrix');
+    assert.deepEqual([pane.opened[2].mode, pane.opened[2].id, pane.reports], ['resume', threadId, []]);
+  });
+
+test('restarting a pane whose conversation has no turn yet opens the view on a new conversation, with no failure line', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), project = pane.add();
+  pane.host.startTerminal(project.id);
+  await waitFor(() => pane.view(project.id), 'the view');
+  const [{ id: unsaved }] = pane.opened;
+  assert.equal(project.restore.threadId ?? null, null, 'the CLI has not kept a conversation with no turn');
+  assert.equal(await pane.host.restartPane(project.id), true);
+  await waitFor(() => pane.opened.length === 2 && pane.view(project.id), 'the view again');
+  assert.equal(pane.opened[1].mode, 'start');
+  assert.notEqual(pane.opened[1].id, unsaved);
+  assert.deepEqual([pane.notices(project.id), pane.reports], [[], []]);
+});
+
+test('a line decided before the shell is up waits for the banner and the first prompt: banner, prompt, then Agentrix’s line', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t, { seats: { leadAgent: 'claude' } }), project = pane.add();
+  let show;
+  pane.fixture.prompt.wait = new Promise(resolve => { show = resolve; });
+  pane.held = [];
+  pane.host.startTerminal(project.id);
+  await waitFor(() => pane.held.length, 'the line, decided and held back');
+  assert.deepEqual([pane.notices(project.id), pane.text(project.id).includes('AGENTRIX / SSH')], [[], false], 'nothing is written above the banner');
+  show();
+  await waitFor(() => pane.idle(project.id), 'the first prompt');
+  pane.lookAgain();
+  await waitFor(() => pane.notices(project.id).length, 'the seat line');
+  const text = pane.text(project.id), at = part => text.indexOf(part);
+  assert.ok(at('AGENTRIX / SSH') >= 0 && at('AGENTRIX / SSH') < at('SSH_TEST> ') && at('SSH_TEST> ') < at('[Agentrix] '), JSON.stringify(text));
+  assert.deepEqual([pane.notices(project.id).length, pane.fixture.network.asked, pane.reports], [1, 0, []]);
+});
+
+test('what the owner typed ahead of the first prompt is a line still open at that prompt: the pane is not ready and Agentrix’s line waits for its end',
+  { timeout: 40000 }, async t => {
+    const pane = await paneHost(t, { probe: 'no_curl' }), project = pane.add();
+    let show;
+    pane.fixture.prompt.wait = new Promise(resolve => { show = resolve; });
+    pane.held = [];
+    pane.host.startTerminal(project.id);
+    const s = pane.sessions.get(project.id);
+    await waitFor(() => s.terminal.connected, 'the worker');
+    pane.type(project.id, 'pw');
+    show();
+    await waitFor(() => pane.fixture.network.asked === 1 && s.ready && pane.held.length, 'the prompt, the answer and the line held back');
+    pane.lookAgain();
+    assert.deepEqual([pane.idle(project.id), pane.notices(project.id), pane.held.length], [false, [], 1],
+      'the prompt holds a half-typed line: not ready, nothing written into it');
+    pane.type(project.id, 'd\r');
+    await waitFor(() => pane.idle(project.id), 'the next prompt');
+    pane.lookAgain();
+    await waitFor(() => pane.notices(project.id).length, 'the line at the next prompt');
+    assert.deepEqual([pane.idle(project.id), pane.notices(project.id).length, pane.opened, pane.reports, pane.held], [true, 1, [], [], []]);
   });
 
 test('a view that fails to start comes back to a terminal that says why, with nothing asked again and no reason left on the pane', { timeout: 40000 }, async t => {

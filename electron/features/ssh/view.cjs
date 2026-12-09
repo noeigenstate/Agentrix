@@ -45,11 +45,14 @@ function createSshView(deps) {
   const opening = new Set(), returned = new Map();
   const t = (text, values) => deps.t(text, values);
   const live = (id, s) => deps.sessions.get(id) === s && s.status !== 'exited';
-  // Agentrix's line waits for an idle prompt once the owner has typed: never into a line being typed or a command that runs.
+  // The timer a waiting line looks again on: the host's own (`deps.later`, which a test runs by hand), else the clock.
+  const later = deps.later || ((look, ms) => { setTimeout(look, ms).unref?.(); });
+  // Agentrix's line waits for an idle prompt: after the shell's banner and first prompt, never into a line being typed or a
+  // command that runs.
   function say(id, s, text) {
     if (!live(id, s)) return;
-    if (!s.ownerTyped || s.ready && !s.inputDirty) return void s.terminal.notice(text);
-    setTimeout(() => say(id, s, text), 500).unref?.();
+    if (s.ready && !s.inputDirty) return void s.terminal.notice(text);
+    later(() => say(id, s, text), 500);
   }
 
   // A view that did not start leaves a terminal: the one still there, or a new one that says why as it opens.
@@ -57,7 +60,7 @@ function createSshView(deps) {
     const message = typeof error?.message === 'string' ? error.message.trim() : '';
     const reason = message && !/^[a-z][a-z0-9_.-]*$/i.test(message) ? t(message) : t('没有启动成功。');
     const text = t('Agentrix 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。', { reason: plain(reason) });
-    if (live(id, s)) return void s.terminal.notice(text);
+    if (live(id, s)) return say(id, s, text);
     if (deps.quitting || !deps.store.findTerminal(id) || deps.sessions.has(id)) return;
     deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
     deps.startupErrors.delete(id); returned.set(id, text);
@@ -66,8 +69,8 @@ function createSshView(deps) {
     deps.broadcast();
   }
 
-  // The pane's terminal gives way to the native session, which continues the pane's conversation or the CLI's latest in the folder.
-  // The login stays up across the change, so the server asks for no second password.
+  // The pane's terminal gives way to the native session, which continues the conversation the pane saved and else starts a new
+  // one (the router looks up no other for an SSH pane). The login stays up across the change, so the server asks for no second password.
   async function open(id, s, { agent, interrupted }) {
     const release = s.terminal.holdLink?.();
     let failure = null;

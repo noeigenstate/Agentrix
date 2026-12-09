@@ -21,7 +21,24 @@ const IDLE_CHECK_MS = 60_000;
 const ORPHAN_END_REASON = 'no_living_worker';
 const RESTART_END_REASON = 'restart-interrupted';
 const REBUILD_DELAYS = [60_000, 300_000, 1_800_000];
-const waitingWrites = new Set(['accept', 'entry-confirm', 'git', 'ci']);
+// The owner's writes. Each takes the proof the main process made for that one call; the writer checks it names the action.
+const owner = evidence => ({ kind: 'owner', evidence });
+const ownerWrites = {
+  accept: (writer, data) => writer.acceptTask(data),
+  'entry-confirm': (writer, { evidence, ...input }) => writer.confirmEntry(owner(evidence), input),
+  'entry-lock': (writer, { evidence, ...input }) => writer.lockEntry(owner(evidence), input),
+  'entry-unlock': (writer, { evidence, ...input }) => writer.unlockEntry(owner(evidence), input),
+  'entry-invalidate': (writer, { evidence, ...input }) => writer.invalidateEntry(owner(evidence), input),
+  'rule-save': (writer, { evidence, ...rule }) => {
+    const saved = writer.confirmRule(owner(evidence), { ...rule, scope: rule.scope_paths.length ? 'module' : 'project' });
+    return saved.available === false ? saved : { available: true, ruleId: saved.rule_id, version: saved.version };
+  },
+  'rule-revoke': (writer, { evidence, rule_id: ruleId, reason }) => writer.revokeRule(owner(evidence), ruleId, reason) ?? { available: true, ruleId },
+};
+// What the owner asked for and the record refuses as it stands: answered with its reason instead of an error.
+const OWNER_REFUSALS = new Set(['memory.entry_not_verified', 'memory.entry_not_locked', 'memory.entry_locked', 'memory.entry_invalidated',
+  'memory.stale_rule', 'memory.unknown_record']);
+const waitingWrites = new Set([...Object.keys(ownerWrites), 'git', 'ci']);
 const corruptWarning = '项目记录库已损坏。Agentrix 会尝试从备份恢复，请保留现有的记录和备份文件。';
 const recoveredNotice = '项目记录库已恢复，可以继续使用。';
 const recoveryFailed = dir => `项目记录库未能恢复。请保留备份目录（${dir}）和待写文件。Agentrix 会稍后重试。`;
@@ -76,22 +93,37 @@ function registerMemoryIpc({ handle, findProject, openProjectMemory, broadcast }
     if (project.kind === 'ssh') return { available: false, checksAdded: 0, reason: 'ssh_memory_on_desktop' };
     return openProjectMemory(project, 'ci', { sha: input.sha, limit: input.limit });
   });
-  // Team memory for the owner: every entry with its author, anchors and events, and the confirmation that promotes a draft.
-  // The proof names this call and is made here, in the main process: no model reaches this channel or can supply one.
-  handle('memory:entries', projectId => {
+  // Team memory and the owner's rules for the owner: every entry with its author, anchors, events and flags, every version of
+  // every rule, and the owner's own actions on them. An SSH project keeps no team memory on this computer.
+  const ownerRead = (name, empty) => handle('memory:' + name, projectId => {
     if (!token(projectId)) throw new Error('无效的团队记忆请求。');
     const project = findProject(projectId);
-    if (project.kind === 'ssh') return { available: false, reason: 'ssh_memory_on_desktop', entries: [] };
-    return openProjectMemory(project, 'entries', {});
+    if (project.kind === 'ssh') return { available: false, reason: 'ssh_memory_on_desktop', ...empty };
+    return openProjectMemory(project, name, {});
   });
-  handle('memory:entry-confirm', async (projectId, input) => {
-    if (!token(projectId) || !input || !token(input.entryId)) throw new Error('无效的团队记忆请求。');
+  ownerRead('entries', { entries: [] });
+  ownerRead('rules', { rules: [] });
+  // The proof names the call and is made here, in the main process: no model reaches these channels or can supply one.
+  const ownerWrite = (name, read, action = () => name) => handle('memory:' + name, async (projectId, input) => {
+    const data = token(projectId) && input && typeof input === 'object' ? read(input) : null;
+    if (!data) throw new Error('无效的团队记忆请求。');
     const project = findProject(projectId);
     if (project.kind === 'ssh') return { available: false, reason: 'ssh_memory_on_desktop' };
-    const result = await openProjectMemory(project, 'entry-confirm', { entry_id: input.entryId, evidence: 'ipc:memory:entry-confirm:' + randomUUID() });
+    const result = await openProjectMemory(project, name, { ...data, evidence: `ipc:memory:${action(input)}:${randomUUID()}` });
     if (result.available) broadcast?.();
     return result;
   });
+  const words = (value, max) => typeof value === 'string' && value.trim() !== '' && value.length <= max;
+  const entry = input => token(input.entryId) && { entry_id: input.entryId };
+  ownerWrite('entry-confirm', input => entry(input) && { ...entry(input), replace_locked: input.replaceLocked === true });
+  ownerWrite('entry-lock', entry);
+  ownerWrite('entry-unlock', entry);
+  ownerWrite('entry-invalidate', input => entry(input) && words(input.reason, 600) && { ...entry(input), reason: input.reason });
+  ownerWrite('rule-save', ({ ruleId, title, body, scopePaths = [] }) => (ruleId === undefined || token(ruleId)) && words(title, 200) && words(body, 4000)
+    && Array.isArray(scopePaths) && scopePaths.length <= 20 && scopePaths.every(scope => words(scope, 200))
+    && { ...(ruleId && { rule_id: ruleId }), title: title.trim(), body: body.trim(), scope_paths: scopePaths },
+  input => input.ruleId ? 'rule-confirm' : 'rule-create');
+  ownerWrite('rule-revoke', input => token(input.ruleId) && words(input.reason, 600) && { rule_id: input.ruleId, reason: input.reason });
   // One run for the member window. An SSH project's roles run on the other computer, so their steps are not kept here.
   handle('memory:run-view', async (projectId, runId) => {
     if (!token(projectId) || !token(runId)) return null;
@@ -754,7 +786,8 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       return { available: result.available !== false && !result.dropped && !result.failed };
     }
     if (op === 'lead-handoff') return require('./owner-inputs.cjs').readLeadHandoff(db, data);
-    if (op === 'entries') return { available: true, ...createMemoryReader(db).teamEntries({ lead: true }, { history: true, limit: 500 }) };
+    if (op === 'entries') return { available: true, ...createMemoryReader(db).teamEntries({ lead: true, all: true }, { history: true, limit: 500 }) };
+    if (op === 'rules') return { available: true, rules: createMemoryReader(db).listRules() };
     if (readRun) {
       await legacy;
       const [method, key] = readRun;
@@ -780,9 +813,13 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       if (result.available) { backups.markDirty(db.dbPath); idle.track(db.dbPath, { written: true }); }
       return result;
     }
-    if (op === 'accept' || op === 'entry-confirm') {
-      const confirm = () => writer.confirmEntry({ kind: 'owner', evidence: data.evidence }, { entry_id: data.entry_id });
-      const result = storage.waitForMemoryWrite(db, op === 'accept' ? () => writer.acceptTask(data) : confirm);
+    if (Object.hasOwn(ownerWrites, op)) {
+      let result;
+      try { result = storage.waitForMemoryWrite(db, () => ownerWrites[op](writer, data)); }
+      catch (error) {
+        if (op === 'accept' || op === 'entry-confirm' || !OWNER_REFUSALS.has(error.code)) throw error;
+        return { available: false, reason: error.code.slice('memory.'.length) };
+      }
       if (result.available) { backups.markDirty(db.dbPath); idle.track(db.dbPath, { written: true }); }
       return result;
     }

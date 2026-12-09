@@ -112,8 +112,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
         {multiple && stopped && terminal.sessionId && <button className="button secondary small terminal-split-restart" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}>{t('重新启动')}</button>}
       </section></div>;
     })}
-    {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. */}
-    {!focused && !visible.length && <LeadStart key={launcherTerminal.id} terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
+    {/* A small card starts nothing by itself: opening the app with many projects starts no CLI until the owner sends one a message. It is one
+        box for the card, whichever pane it starts in: the split its own start adds must not mount it anew and drop its words and its notice. */}
+    {!focused && !visible.length && <LeadStart terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
       error={launcherTerminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError}
       onOpenLink={target => onOpenLink(project.id, target)} runningCount={runningCount} onExpand={onExpand} />}
   </div>;

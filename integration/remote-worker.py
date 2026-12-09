@@ -231,10 +231,11 @@ __pg_prompt() {
     "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" shell-prompt "$available" >/dev/null 2>&1 || :
     return "$result"
 }
-# The one word Agentrix takes from this shell: it asks the desktop for the Agentrix view.
+# The one word Agentrix takes from this shell: it asks the desktop for the Agentrix view. Its own line says only that the
+# request was sent: the desktop opens the view or answers with a line of its own.
 agentrix() {
     if [ "$#" -gt 0 ]; then printf '%s\n' '用法：agentrix（不带参数，进入 Agentrix 版面）' >&2; return 2; fi
-    printf '%s\n' '已请求进入 Agentrix 版面。'
+    printf '%s\n' '已向 Agentrix 发出进入版面的请求。'
     "$AGENTRIX_PYTHON" "$AGENTRIX_NOTIFY_FILE" open-view >/dev/null 2>&1 || :
 }
 if declare -p PROMPT_COMMAND 2>/dev/null | grep -q 'declare -a'; then

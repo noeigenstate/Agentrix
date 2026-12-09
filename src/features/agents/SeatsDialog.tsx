@@ -25,6 +25,7 @@ import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
 import { accessSummary, blankDefinition, copyRole, roleDefinition, roleName, RoleEditor, sameRoleConfig } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
+import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
 import './seats-dialog.css';
 
 const enabledLimit = () => t('已启用 {limit} 个角色（上限 {limit}）；停用一个后才能再启用', { limit: MAX_ENABLED_ROLES });
@@ -98,11 +99,11 @@ function modelMenuItems(catalog: SeatModel[], selected: string | undefined, pick
   </button>);
 }
 
-type Tab = 'team' | 'library';
+type Tab = 'team' | 'library' | 'memory';
 
-function RoutingTabs({ tab, choose, counts }: { tab: Tab; choose: (tab: Tab) => void; counts: Record<Tab, number> }) {
-  const tabs: Tab[] = ['team', 'library'];
-  const labels = { team: '团队', library: '角色库' };
+// counts: how much each tab holds; team memory has no number until it has been read.
+function RoutingTabs({ tab, tabs, choose, counts }: { tab: Tab; tabs: Tab[]; choose: (tab: Tab) => void; counts: Partial<Record<Tab, number>> }) {
+  const labels = { team: '团队', library: '角色库', memory: '团队记忆' };
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
     if (!['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
     event.preventDefault();
@@ -114,7 +115,8 @@ function RoutingTabs({ tab, choose, counts }: { tab: Tab; choose: (tab: Tab) => 
   return <div className="seats-tabs" role="tablist" aria-label={t('模型路由')} onKeyDown={onKeyDown}>
     {tabs.map(id => <button key={id} type="button" className="seats-btn"
       id={`seats-${id}-tab`} data-routing-tab={id} role="tab" aria-selected={tab === id} tabIndex={tab === id ? 0 : -1}
-      aria-controls={`seats-${id}-panel`} onClick={() => choose(id)}>{t(labels[id])}<span className="seats-tab-count">{counts[id]}</span></button>)}
+      aria-controls={`seats-${id}-panel`} onClick={() => choose(id)}>{t(labels[id])}
+      {counts[id] !== undefined && <span className="seats-tab-count">{counts[id]}</span>}</button>)}
   </div>;
 }
 
@@ -594,7 +596,7 @@ function useDialogState(props: SeatsDialogProps) {
     popup.setMenu(null);
   }, [review.visible]);
   const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
-  const [tab, setTab] = useState<Tab>('team');
+  const [tab, setTab] = useState<Tab>('team'), [memoryCount, setMemoryCount] = useState<number>();
   const switchTab = (next: Tab) => { popup.setMenu(null); panels.setPaletteOpen(false); setTab(next); };
   const reorder = useReorder(!!draft.config.conductor && !draft.saving && tab === 'team' && !review.visible, draft.scope, draft.team,
     ids => { roles.arrange(ids); return Promise.resolve(); }, ROLE_CARDS);
@@ -620,7 +622,7 @@ function useDialogState(props: SeatsDialogProps) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
-  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review };
+  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, memoryCount, setMemoryCount };
 }
 type DialogState = ReturnType<typeof useDialogState>;
 type DialogPart = { state: DialogState };
@@ -947,9 +949,11 @@ function DialogToolbar({ state }: DialogPart) {
   const catalogs = adapters().flatMap(({ manifest: { id, shortLabel, models: { fallback } } }) =>
     fallback || catalog.some(row => row.family === id && row.available && row.listed !== false) ? [{ shortLabel, at: info.catalogAt?.[id] ?? null }] : []);
   const latest = Math.max(...catalogs.map(({ at }) => at ?? 0)) || null;
-  const counts = { team: state.draft.enabled.length, library: state.draft.roles.length };
+  const counts = { team: state.draft.enabled.length, library: state.draft.roles.length, memory: state.memoryCount };
+  // Team memory belongs to a project: the template alone has none.
+  const tabs: Tab[] = state.props.projectId ? ['team', 'library', 'memory'] : ['team', 'library'];
   return <div className="seats-toolbar">
-    {!state.review.visible && <RoutingTabs tab={tab} choose={switchTab} counts={counts} />}
+    {!state.review.visible && <RoutingTabs tab={tab} tabs={tabs} choose={switchTab} counts={counts} />}
     <span className="seats-grow" />
     <button type="button" ref={nowButton} className="seats-btn" data-now aria-expanded={nowOpen}
       onClick={() => setNowOpen(!nowOpen)}>{t('本次对话')}<CaretDown size={16} aria-hidden="true" /></button>
@@ -960,7 +964,7 @@ function DialogToolbar({ state }: DialogPart) {
       title={t('刷新模型列表')} aria-label={t('刷新模型列表')} onClick={() => { void refresh(); }}>
       <ArrowsClockwise size={16} aria-hidden="true" />
     </button>
-    {!state.review.visible && tab !== 'library' && <button type="button" ref={paletteButton} className="seats-btn"
+    {!state.review.visible && tab === 'team' && <button type="button" ref={paletteButton} className="seats-btn"
       data-palette-toggle aria-expanded={paletteOpen}
       aria-controls="seats-model-tray" onClick={() => setPaletteOpen(!paletteOpen)}>
       <SidebarSimple size={16} aria-hidden="true" />{t('模型盘')}
@@ -1156,8 +1160,10 @@ export function SeatsDialog(props: SeatsDialogProps) {
             close={state.source.info.routing.state === 'rejected' ? review.close : undefined} rawOpen={review.raw} toggleRaw={review.toggle} /> : <>
           <div className="seats-work">
             {tab === 'library'
-              ? <RoleLibrary state={state} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} /> : <TeamChart state={state} />}
-            {tab !== 'library' && <ModelPalette state={state} />}
+              ? <RoleLibrary state={state} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} /> : tab === 'team' && <TeamChart state={state} />}
+            {tab === 'team' && <ModelPalette state={state} />}
+            {props.projectId && <TeamMemoryTab projectId={props.projectId} shown={tab === 'memory'} conductor={!!state.source.info.conductor}
+              seatName={state.source.seatName} onCount={state.setMemoryCount} />}
           </div></>}
         </div>
         {!review.visible && <DialogMenu state={state} />}

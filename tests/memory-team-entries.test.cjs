@@ -1,6 +1,5 @@
 const assert = require('node:assert/strict');
-const { execFileSync } = require('node:child_process');
-const { createHash, randomUUID } = require('node:crypto');
+const { createHash } = require('node:crypto');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -8,66 +7,16 @@ const { Readable, Writable } = require('node:stream');
 const { test } = require('node:test');
 require('./fixtures/team-isolation.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { createRoleMemoryTools, createRoleTools, serve } = require('../integration/role-tools.cjs');
-const { openDispatchMemory } = require('../integration/dispatch.cjs');
+const { createRoleMemoryTools, serve } = require('../integration/role-tools.cjs');
 const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
+const { differentFamilies } = require('../electron/features/cli-adapters/manifests/families.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { proposalFields } = require('../electron/features/memory/entry-shape.cjs');
 const { createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { applySpoolOperation, createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { exportBackupJsonl, rebuildFromBackup } = require('../electron/features/memory/backup.cjs');
 
-const EVIDENCE = ['tasks', 'task_deps', 'runs', 'task_events', 'changes', 'change_files', 'change_tasks', 'change_links', 'checks', 'check_files',
-  'bugs', 'bug_files', 'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'timeline_aliases', 'rules'];
-const TEAM = ['team_entries', 'team_entry_anchors', 'team_entry_events'];
-const dump = (db, tables) => Object.fromEntries(tables.map(table => [table, db.prepare(`SELECT * FROM ${table} ORDER BY rowid`).all().map(row => ({ ...row }))]));
-const owner = nonce => ({ kind: 'owner', evidence: 'ipc:memory:entry-confirm:' + nonce });
-const entryRow = (db, id) => db.prepare('SELECT * FROM team_entries WHERE id=?').get(id);
-const stateOf = (db, id) => { const { state, layer } = entryRow(db, id); return state + '/' + layer; };
-const events = (db, id) => db.prepare('SELECT from_state,to_state,evidence_kind FROM team_entry_events WHERE entry_id=? ORDER BY seq').all(id)
-  .map(row => `${row.from_state}>${row.to_state}:${row.evidence_kind}`);
-const pitfall = (title, extra = {}) => ({ kind: 'pitfall', title, symptom: 'Stale reads projectionword', cause: 'No invalidation', avoid: 'Bump the key',
-  paths: ['src/api/cache.js'], ...extra });
-
-function fixture(t) {
-  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-team-memory-')));
-  const cwd = path.join(root, 'repo'), bootstrap = path.join(root, 'lead.json');
-  fs.mkdirSync(path.join(cwd, 'src', 'api'), { recursive: true, mode: 0o700 });
-  fs.writeFileSync(bootstrap, '{}', { mode: 0o600 });
-  fs.writeFileSync(bootstrap + '.mode', 'conductor\n', { mode: 0o600 });
-  fs.writeFileSync(bootstrap + '.seats', JSON.stringify({ orchestrator: { model: 'opus', effort: 'high' }, developer: { model: 'sonnet', effort: 'high' } }),
-    { mode: 0o600 });
-  const git = (...args) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] }).trim();
-  git('init', '-q', '--template=');
-  fs.writeFileSync(path.join(cwd, 'src', 'api', 'cache.js'), 'module.exports = new Map();\n', { mode: 0o600 });
-  git('add', '--', 'src/api/cache.js');
-  git('-c', 'user.email=test@example.invalid', '-c', 'user.name=Test', 'commit', '-qm', 'base');
-  const env = { AGENTRIX_BOOTSTRAP: bootstrap }, memory = openDispatchMemory(cwd, { env });
-  t.after(async () => {
-    memory.close();
-    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 });
-  });
-  return { cwd, env, memory, head: git('rev-parse', 'HEAD'), lead: createRoleTools({ cwd, env }) };
-}
-
-// A role as dispatch records it: a task, a run on it with its role type, access, files and brief, and the model the CLI reported.
-function startRole({ memory, cwd, env }, { title, brief = title, seat = 'developer', agent = 'claude', model = 'claude-sonnet-5-5', role = '执行',
-  allow = [], readOnly = false, parent, dependsOn } = {}) {
-  const { task_id: taskId } = memory.writer.planTask({ title, description: brief, seat, allow, read_only: readOnly, parent_task_id: parent });
-  const runId = randomUUID();
-  memory.writer.createRun({ run_id: runId, task_id: taskId, seat, agent, role_type: role, brief_text: brief, allow, read_only: readOnly, depends_on: dependsOn });
-  memory.writer.confirmRun(runId, { observed_model: model, provider_session_id: randomUUID() });
-  const binding = { runId, taskId, seat, dbPath: memory.dbPath, cwd };
-  return { ...binding, binding, tools: createRoleMemoryTools({ binding, env }).tools };
-}
-
-function handBack(memory, role, reason = 'exit') {
-  memory.writer.finalizeRun({ run_id: role.runId, reason, ended_at: Date.now() + 1, answer_text: 'Done', checks: [{ command: 'node --test', status: 'pass' }] });
-  return memory.db.prepare('SELECT id FROM checks WHERE run_id=?').get(role.runId)?.id;
-}
-
-const verify = (memory, taskId, kind, ref) => memory.writer.transitionTask({ kind: 'orchestrator' },
-  { task_id: taskId, status: 'verified', evidence_kind: kind, evidence_ref: ref });
+const { EVIDENCE, TEAM, anchors, dump, entryRow, events, fixture, handBack, owner, pitfall, startRole, stateOf, verify } = require('./helpers/team-memory.cjs');
 
 async function wire(roles, name, args) {
   let reply;
@@ -91,8 +40,8 @@ test('a role proposal is a task-layer draft stamped with the author of its run, 
   assert.deepEqual([row.author_kind, row.author_seat, row.author_agent, row.author_model, row.author_run, row.provider_session_id, row.task_id],
     ['role', 'developer', 'claude', 'claude-sonnet-5-5', role.runId, run.provider_session_id, role.taskId]);
   assert.equal(JSON.parse(row.fields_json).cause, 'The token <secret> was pasted here');
-  assert.deepEqual(db.prepare('SELECT anchor_type,ref,proven FROM team_entry_anchors WHERE entry_id=? ORDER BY seq').all(row.id).map(Object.values),
-    [['file', 'src/api/cache.js:1', 1], ['file', 'src/api/missing.js', 0], ['commit', f.head, 1], ['check', 'no-such-check', 0]]);
+  assert.deepEqual(anchors(db, row.id), [['file', 'src/api/cache.js:1', 1, 'proposal'], ['file', 'src/api/missing.js', 0, 'proposal'],
+    ['commit', f.head, 1, 'proposal'], ['check', 'no-such-check', 0, 'proposal']]);
   assert.deepEqual(events(db, row.id), ['null>draft:proposed']);
 
   const refused = [
@@ -165,13 +114,14 @@ test('only propose_memory inserts a team memory entry, and no other role or lead
   assert.deepEqual(dump(db, TEAM), before);
 });
 
-test('a passing check promotes only a draft with a proven anchor, a review only one another model family wrote, and a failed or cancelled task leaves its drafts', async t => {
-  const f = fixture(t), { memory, lead } = f, { db } = memory;
+test('a passing check promotes only a draft that cites a check the program observed, a review only one another model family wrote, and a failed or cancelled task leaves its drafts', async t => {
+  const f = fixture(t), { memory, lead } = f, { db } = memory, state = 'sha256-v1:' + 'a'.repeat(64);
   const role = startRole(f, { title: 'Fix the cache', allow: ['src/api/**'] });
-  const proven = await role.tools.propose_memory(pitfall('Proven by a file', { anchors: [{ type: 'file', ref: 'src/api/cache.js' }] }));
+  const proven = await role.tools.propose_memory(pitfall('Proven by an observed check', { anchors: [{ type: 'check', ref: 'node --test tests/cache.test.cjs' }] }));
   const claimed = await role.tools.propose_memory(pitfall('Claimed only', { anchors: [{ type: 'file', ref: 'src/api/missing.js' }, { type: 'check', ref: 'none' }] }));
   const bare = await role.tools.propose_memory(pitfall('No anchor'));
-  const check = handBack(memory, role);
+  const check = handBack(memory, role, 'exit', { code_state: state,
+    observed_checks: [{ command: 'node --test tests/cache.test.cjs', status: 'pass', exit_code: 0, code_fingerprint: state }] });
   assert.deepEqual([proven, claimed, bare].map(entry => stateOf(db, entry.entry_id)), ['draft/task', 'draft/task', 'draft/task']);
   verify(memory, role.taskId, 'check_pass', check);
   assert.deepEqual([proven, claimed, bare].map(entry => stateOf(db, entry.entry_id)), ['verified/team', 'draft/task', 'draft/task']);
@@ -201,13 +151,35 @@ test('a passing check promotes only a draft with a proven anchor, a review only 
   assert.equal(stateOf(db, guess.entry_id), 'draft/task');
 
   const failing = startRole(f, { title: 'Fails', allow: ['src/api/**'] });
-  const lost = await failing.tools.propose_memory(pitfall('From a failed run', { anchors: [{ type: 'file', ref: 'src/api/cache.js' }] }));
-  handBack(memory, failing, 'error');
+  const lost = await failing.tools.propose_memory(pitfall('From a failed run', { anchors: [{ type: 'check', ref: 'node --test tests/cache.test.cjs' }] }));
+  handBack(memory, failing, 'error', { code_state: state, observed_checks: [{ command: 'node --test tests/cache.test.cjs', status: 'pass', code_fingerprint: state }] });
   const { task_id: planned } = await lead.tools.plan_task({ title: 'Cancelled plan', description: 'Never starts' });
   const dropped = await lead.tools.propose_memory({ ...pitfall('From a cancelled task', { anchors: [{ type: 'commit', ref: f.head }] }), task_id: planned });
   await lead.tools.update_task({ task_id: planned, status: 'cancelled', evidence_kind: 'stop_signal', evidence_ref: planned });
   assert.deepEqual([failing.taskId, planned].map(id => db.prepare('SELECT status FROM tasks WHERE id=?').get(id).status), ['failed', 'cancelled']);
   assert.deepEqual([lost, dropped].map(entry => stateOf(db, entry.entry_id)), ['draft/task', 'draft/task']);
+});
+
+test('two authors are of different model families only when the family of each is known and the two differ', () => {
+  const claude = { agent: 'claude', model: 'claude-sonnet-5-5' }, codex = { agent: 'codex', model: 'gpt-5.2' }, gemini = { agent: 'agy', model: 'agy:gemini-3-pro' };
+  const differ = (first, second) => [differentFamilies(first, second), differentFamilies(second, first)];
+  // The same family under another model of it, and under another agent that ran a model of it.
+  assert.deepEqual(differ(claude, { agent: 'claude', model: 'opus' }), [false, false]);
+  assert.deepEqual(differ(claude, { agent: 'agy', model: 'agy:claude-opus-5' }), [false, false]);
+  assert.deepEqual(differ(claude, { agent: 'unknown', model: 'CLAUDE-OPUS-5' }), [false, false]);
+  for (const [first, second] of [[claude, codex], [claude, gemini], [codex, gemini], [codex, { agent: 'agy', model: 'agy:claude-opus-5' }]]) {
+    assert.deepEqual(differ(first, second), [true, true], first.model + ' / ' + second.model);
+  }
+  // A model only the final manifest matches, and one nobody reported, count as the agent that ran them.
+  assert.deepEqual(differ(codex, { agent: 'codex', model: 'some-model-of-tomorrow' }), [false, false]);
+  assert.deepEqual(differ(claude, { agent: 'agy', model: 'some-model-of-tomorrow' }), [true, true]);
+  for (const model of ['unreported', 'unknown', '', null, undefined]) {
+    assert.deepEqual([differ(claude, { agent: 'claude', model }), differ(claude, { agent: 'codex', model })], [[false, false], [true, true]], String(model));
+  }
+  // An author of no known family is never independent, whoever the other is.
+  for (const lost of [{ agent: 'unknown', model: 'unreported' }, { agent: null, model: 'gpt-5.2' }, { model: 'some-model' }, {}, null, undefined]) {
+    for (const other of [claude, codex, gemini, lost]) assert.deepEqual(differ(lost, other), [false, false], JSON.stringify([lost, other]));
+  }
 });
 
 test('the owner confirms a draft only with the IPC proof, and a promoted version supersedes the verified one of the same key', async t => {
@@ -262,8 +234,12 @@ test('team memory events and anchors are append-only, entry content is immutable
     "UPDATE team_entries SET kind='decision'", 'UPDATE team_entries SET version=9', 'UPDATE team_entries SET task_id=NULL', "UPDATE team_entries SET entry_key='other'"]) {
     assert.throws(() => db.exec(sql), /memory history is append-only/, sql);
   }
-  assert.throws(() => db.prepare("INSERT INTO team_entry_anchors(entry_id,seq,anchor_type,ref,proven) VALUES (?,9,'run',?,1)").run(next.entry_id, draft.entry_id),
-    /an anchor cannot cite a team memory entry/);
+  // A proposal's anchors are fixed once it is stored; the program may append its own, and never one that cites an entry or is unproven.
+  const append = db.prepare('INSERT INTO team_entry_anchors(entry_id,seq,anchor_type,ref,proven,origin) VALUES (?,9,?,?,?,?)');
+  assert.throws(() => append.run(next.entry_id, 'run', role.runId, 1, 'proposal'), /the anchors of a stored proposal are fixed/);
+  assert.throws(() => append.run(next.entry_id, 'run', draft.entry_id, 1, 'program'), /an anchor cannot cite a team memory entry/);
+  assert.throws(() => append.run(next.entry_id, 'run', role.runId, 0, 'program'), /CHECK constraint failed/);
+  assert.throws(() => append.run(next.entry_id, 'run', role.runId, 1, 'model'), /CHECK constraint failed/);
   assert.deepEqual(dump(db, TEAM), team);
 });
 
@@ -361,8 +337,14 @@ test('every draft line of a brief is marked UNVERIFIED 待核实, the section en
   const { memory, lead, roles } = await projectionFixture(t);
   const note = memory.reader.teamBrief({ lead: true }).note;
   assert.match(note, /^Verified entries are facts to follow\. An UNVERIFIED 待核实 entry is another role's guess.*propose_memory.*never assume it is shared\.$/);
+  // A role's section adds the two rules the program enforces at its handback, as its brief carries a contract and a checked constraint.
+  const roleNote = note + ' A contract version is checked at handback: an outdated one is refused once.'
+    + ' Agentrix must see a "check:" command pass after your last edit; it sees only Claude and Codex roles.';
   const author = teamSection(briefOf(memory, roles.author, { allow: ['src/api/**'] }, 'Fix the cache in src/api/cache.js'));
-  assert.equal(author.at(-1), note);
+  assert.equal(author.at(-1), roleNote);
+  assert.match(author.find(line => line.includes('api-no-sync-io')), / \| check: node scripts\/no-sync\.mjs {2}\(verified by owner_confirm;/);
+  const member = teamSection(briefOf(memory, roles.member));
+  assert.match(member.find(line => line.includes('docs-style')), /projectionword headings \| gate: review or owner {2}\(verified/);
   const drafts = author.filter(line => /\(draft;/.test(line)), facts = author.filter(line => /\(verified by owner_confirm;/.test(line));
   assert.equal(drafts.length, 2);
   assert.equal(facts.length, 3);
@@ -391,7 +373,7 @@ test('every draft line of a brief is marked UNVERIFIED 待核实, the section en
     const card = briefOf(memory, roles.author, { allow: ['src/api/**'], small }, 'Fix the cache in src/api/cache.js'), lines = teamSection(card);
     assert.ok(Buffer.byteLength(card) <= budget, `brief of ${Buffer.byteLength(card)} bytes within ${budget}`);
     assert.ok(Buffer.byteLength('## Team memory\n' + lines.join('\n')) <= share);
-    assert.equal(lines.at(-1), note);
+    assert.equal(lines.at(-1), roleNote);
     assert.match(lines.at(-2), /^- \(\d+ more: memory_search with kinds \["entry"\]\)$/);
     assert.match(lines[0], /^- \[contract api-shape v2\]/);
     assert.match(card, /^## Your task\n[\s\S]*\n\n## Owner rules\n[\s\S]*Owner rules stay in every brief\.\n\n## Team memory\n/);

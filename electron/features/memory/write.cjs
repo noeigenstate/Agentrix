@@ -1,11 +1,16 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FINAL_STATES, FULL_COMMIT_ID, allowMissingTimelineRun, replayingTimeline, replayingHandback,
+  FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, allowMissingTimelineRun, replayingTimeline, replayingHandback,
   archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
   normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
   runInTx, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
-const { checkProposal, confirmEntry, entryOwnerEvidence, promoteTaskEntries, proposeEntry } = require('./team-entries.cjs');
+const {
+  checkProposal, confirmEntry, entryOwnerEvidence, entryReason, invalidateEntry, lockEntry, promoteTaskEntries, proposeEntry, revertEntries,
+  storeDeadEnds, unlockEntry,
+} = require('./team-entries.cjs');
+const { anchorCommitToEntries, handbackState, missingChecksText, missingConstraintChecks, resolveCheckAnchors, runScopeFiles } = require('./team-evidence.cjs');
+const { commandKey: protectionCommandKey } = require('./path-scopes.cjs');
 
 const RUN_COLUMNS = 'seat role_type task_kind agent requested_model observed_model effort routing_verdict provider_session_id cwd worktree_branch base_commit brief_text lead_id helper_pid';
 const END_COLUMNS = 'answer_source exit_code end_reason end_detail stopped_by active_ms input_tokens cached_tokens output_tokens total_output_tokens reported_cost_usd';
@@ -240,8 +245,16 @@ function checkEvidence(db, taskId, ref) {
   ).all(...(exact ? [ref] : [ref, ref]), taskId, taskId);
 }
 
+// A failure the role reported counts against its run. One the program observed counts only on the code that was handed
+// back and while no later run of the same command passed: an earlier failure is the history of the work, not its result.
 function hasFailedChecks(db, runId) {
-  return runId != null && db.prepare("SELECT 1 FROM checks WHERE run_id=? AND status IN ('fail','error') LIMIT 1").get(runId);
+  if (runId == null) return false;
+  const failed = db.prepare(`SELECT c.source,c.code_fingerprint FROM checks c WHERE c.run_id=? AND c.status IN ('fail','error') AND NOT EXISTS (
+    SELECT 1 FROM checks p WHERE p.run_id=c.run_id AND p.source='tool_observation' AND c.source='tool_observation' AND p.command=c.command
+      AND p.status='pass' AND p.rowid>c.rowid)`).all(runId);
+  if (!failed.length) return false;
+  const state = handbackState(db, runId);
+  return failed.some(check => check.source !== 'tool_observation' || check.code_fingerprint === state);
 }
 
 function latestCiChecks(db, sha) {
@@ -352,6 +365,9 @@ function transitionTask(db, context, actor, input) {
   let realized = row.realized_state ?? task.realized_state;
   if (row.status === 'verified') {
     if (UNREADY_FOR_VERIFICATION.has(task.status) || activeRun(db, task.id)) fail('unverified_task', 'The task must be handed back before verification');
+    // A constraint that names a check is held by the program: no check, review or CI verifies the task without its observed pass.
+    const missing = missingConstraintChecks(db, task.id);
+    if (missing.length) fail('unverified_task', missingChecksText(missing));
     if (kind === 'ci_github') realized = 'verified_ci';
     else if (LOCAL_EVIDENCE.has(kind)) realized = 'verified_local';
     else fail('unverified_task', 'Verification requires a passing stored check, independent review or CI');
@@ -437,18 +453,13 @@ function linkCommit(db, context, input) {
       confidence: row.confidence ?? 'proven', evidence: row.evidence ?? row.note ?? sha, created_at: context.at,
     }, { duplicate: true });
   }
+  // Memory follows the code in the same transaction: a proven revert invalidates the entries tied only to reverted commits,
+  // and a commit recorded for a task is anchored to the entries that task already promoted.
+  if (row.link_kind === 'reverts' && (row.confidence ?? 'proven') === 'proven') {
+    for (const target of changes) revertEntries(db, context, hadRecord(db, 'changes', target).commit_sha, sha);
+  }
+  anchorCommitToEntries(db, id);
   return { change_id: id, linked };
-}
-
-function protectionCommandKey(command) {
-  const words = command.match(/(?:\\[\s'"\\]|"(?:\\.|[^"\\])*"|'[^']*'|[^\s])+/gu) ?? [];
-  return words.map((word, index) => {
-    if (/^(--test-(name|skip)-pattern|--grep|-g)$/.test(words[index - 1])) return word;
-    const relative = word.replace(/^(['"]?)\.[\\/](?=[^/"'\s])/, '$1');
-    if (!/^['"]/.test(relative) && /\\[\s'"\\]/.test(relative)) return relative;
-    const file = /^(['"]?)(?:[a-z]:[\\/])?(?:[\p{L}\p{N}._@ -]+[\\/])+[\p{L}\p{N}._@ -]+\.[\p{L}\p{N}]+\1$/iu;
-    return file.test(relative) ? relative.replaceAll('\\', '/') : relative;
-  }).join(' ');
 }
 
 function protectionCommands(db, bugId = null) {
@@ -481,7 +492,8 @@ function protectionFailure(db, context, input) {
   return appendRegression(db, row.bug_id, run, check.id, stamp(row.recorded_at, context.at));
 }
 
-function recordChecks(db, context, rows) {
+// protect false records a failure the same run later saw pass: it is evidence of the attempt and no regression of a fix.
+function recordChecks(db, context, rows, protect = true) {
   let written = 0, protections;
   for (const [index, input] of array(rows).entries()) {
     const row = shape(input), run = linkedRun(db, row), id = row.check_id ?? row.id ?? context.id + ':check:' + index;
@@ -503,7 +515,7 @@ function recordChecks(db, context, rows) {
     const excluded = check.source === 'ci_github' ? ['recorded_at', 'summary'] : ['recorded_at'];
     written += putAppend(db, 'checks', check, excluded);
     for (const file of array(row.files)) insertRow(db, 'check_files', { check_id: id, file_path: repoPath(file) }, { duplicate: true });
-    if (run && check.status === 'fail') {
+    if (run && protect && check.status === 'fail') {
       protections ??= protectionCommands(db);
       for (const bugId of protections.get(protectionCommandKey(command)) ?? []) appendRegression(db, bugId, run, id, context.at);
     }
@@ -567,6 +579,36 @@ function handbackChange(db, context, row, run) {
   }) : null;
 }
 
+// What the program itself saw at handback, apart from what the role reported: the commands it observed the role run, the
+// code state it read and the files that changed in the run's scope (no change row: it cannot name their author). The dead
+// ends the role stated become drafts of its task, and a check its drafts only named is resolved against those observations.
+// Returns the dead ends the write gate refused.
+function handbackEvidence(db, context, run, row, changeId) {
+  const observed = array(row.observed_checks).slice(0, 64).map(shape);
+  const passedLater = index => observed.slice(index + 1).some(later => later.status === 'pass'
+    && protectionCommandKey(String(later.command)) === protectionCommandKey(String(observed[index].command)));
+  for (const [index, check] of observed.entries()) {
+    const stored = { ...check, id: 'run-observed:' + run.id + ':' + index, run_id: run.id, change_id: changeId, source: 'tool_observation' };
+    // An observed failure regresses a fixed defect only as the result on the handed-back code, never as an attempt along the way.
+    recordChecks(db, context, [stored], check.code_fingerprint === row.code_state && !passedLater(index));
+  }
+  if (typeof row.code_state === 'string' && row.code_state) recordRunFact(db, { type: 'handback-state', id: run.id, at: context.at, codeState: row.code_state });
+  const files = runScopeFiles(run, row.run_changed_files);
+  if (files.length) recordRunFact(db, { type: 'changed-files', id: run.id, at: context.at, files });
+  const refused = storeDeadEnds(db, context, run, row.dead_ends);
+  resolveCheckAnchors(db, run.id);
+  return refused;
+}
+
+// A handed-back task whose changed files fall under a checked constraint goes back for changes when the program did not
+// see that check pass on the handed-back code. The same rule refuses its verification in transitionTask.
+function requireConstraintChecks(db, at, run) {
+  const task = hadRecord(db, 'tasks', run.task_id), missing = task.status === 'handed_back' ? missingConstraintChecks(db, task.id) : [];
+  if (!missing.length) return;
+  taskEvent(db, task, { id: 'constraint-check:' + run.id, at, kind: 'check_fail', ref: missing[0].id, run, status: 'changes_requested',
+    note: missingChecksText(missing) });
+}
+
 function replayHandback(db, context, row, run, task, changeId) {
   const at = { ...context, at: run.ended_at };
   const stored = array(run.findings_json), incoming = array(row.findings_json ?? row.findings);
@@ -599,7 +641,8 @@ function finalizeRun(db, context, input) {
   const received = shape(input), recorded = hadRecord(db, 'runs', received.run_id ?? received.id), task = hadRecord(db, 'tasks', recorded.task_id);
   const handback = JSON.parse(recorded.pending_handback_json ?? 'null');
   const row = handback && received.answer_source !== 'finish-role' ? { ...received, answer_text: handback.answer, answer_source: 'finish-role',
-    needs_decision: handback.needs_decision, needs_approval: handback.needs_approval, findings: handback.findings, verification: handback.verification } : received;
+    needs_decision: handback.needs_decision, needs_approval: handback.needs_approval, findings: handback.findings, verification: handback.verification,
+    dead_ends: handback.dead_ends } : received;
   const replay = context[replayingHandback];
   const placeholder = Boolean(replay && matchesDetachedHandback(db, row, recorded, task));
   const importedFinish = detachedFinishWithoutHandback(db, recorded, placeholder);
@@ -629,11 +672,12 @@ function finalizeRun(db, context, input) {
   updateRow(db, 'runs', run.id, observed);
   const result = handbackChange(db, at, row, run);
   const checksWritten = handbackChecks(db, at, row, run, result?.change_id);
+  const unstored = handbackEvidence(db, at, run, row, result?.change_id);
   updateRow(db, 'runs', run.id, {
     ...pick(row, END_COLUMNS), pending_handback_json: null, ended_at: ended, end_reason: reason, answer_text: answer, answer_source: answerSource,
     findings_json: JSON.stringify(findings), needs_decision_json: decision == null ? null : JSON.stringify(decision),
     needs_approval_json: listJson(row.needs_approval_json ?? row.needs_approval), refused_json: listJson(row.refused_json ?? row.refused),
-    unverified_json: listJson(row.unverified_json ?? row.unverified ?? row.verification?.unverified),
+    unverified_json: JSON.stringify([...array(row.unverified_json ?? row.unverified ?? row.verification?.unverified), ...unstored]),
   });
   handbackFindings(db, at, run, task, findings);
   const status = FINAL_STATES[reason] ?? 'failed';
@@ -643,6 +687,7 @@ function finalizeRun(db, context, input) {
   runTaskEvent(db, at, run, evidence, status, row.note, { kind: 'system', seat: run.seat, model: run.observed_model },
     restoring ? { ...importedFinish, from_status: null } : importedFinish);
   recordTaskRegression(db, ended, run);
+  requireConstraintChecks(db, ended, run);
   return { change_id: result?.change_id ?? null, checks_written: checksWritten };
 }
 
@@ -1275,7 +1320,12 @@ function revokeRule(db, context, proof, ruleId, reason) {
   });
 }
 
-const runFactTypes = Object.freeze(['dispatch-input', 'control-receipt', 'intervention', 'stop', 'withdrawn', 'role-result-read']);
+const runFactTypes = Object.freeze([...RUN_FACT_TYPES]);
+// The memory gate's own bookkeeping: which contract versions a run was shown, the code state read at its handback and the
+// files that changed in its scope.
+const gateFactTypes = Object.freeze(['contracts-delivered', 'handback-state', 'changed-files']);
+const contractVersions = list => Array.isArray(list) && list.length <= 200
+  && list.every(item => factText(item?.key) && Number.isSafeInteger(item.version) && item.version >= 0);
 const roleResultReadSources = Object.freeze([
   'finish-role', 'final-text', 'legacy-heading', 'answer-file', 'memory',
   'running', 'missing', 'lost', 'cleanup-removed', 'not-found',
@@ -1285,6 +1335,13 @@ const factText = value => typeof value === 'string' && !!value.trim();
 
 function runFactId(fact) {
   const { type, id, sessionId, entryId, inputId, origin, ownerMessageIds, messageId, callId, found, source, empty, status, reason, at } = fact;
+  if (type === 'contracts-delivered') {
+    return factText(id) && Number.isSafeInteger(at) && ['brief', 'refresh'].includes(source) && contractVersions(fact.contracts) ? ['cd', id, source, at].join(':') : null;
+  }
+  if (type === 'handback-state') return factText(id) && Number.isSafeInteger(at) && factText(fact.codeState) ? 'hs:' + id : null;
+  if (type === 'changed-files') {
+    return factText(id) && Number.isSafeInteger(at) && Array.isArray(fact.files) && fact.files.length <= 300 && fact.files.every(factText) ? 'cf:' + id : null;
+  }
   if (!runFactTypes.includes(type) || !factText(id)) return null;
   if (!(type === 'withdrawn' && at === undefined) && (!Number.isSafeInteger(at) || at < 0)) return null;
   if (type === 'dispatch-input') {
@@ -1314,7 +1371,7 @@ function runFactRow(fact) {
     if (bytes(fact_json) > 64 * 1024) return null;
     return {
       id, run_id: fact.id, provider_session_id: factText(fact.sessionId) ? fact.sessionId : null, type: fact.type,
-      message_id: fact.type === 'dispatch-input' ? null : fact.type === 'role-result-read' ? fact.callId : fact.messageId,
+      message_id: fact.type === 'dispatch-input' ? null : fact.type === 'role-result-read' ? fact.callId : fact.messageId ?? null,
       occurred_at: fact.at ?? null, fact_json,
     };
   } catch { return null; }
@@ -1446,7 +1503,7 @@ function appendRunSteps(db, runId, steps, removed = []) {
 const operations = {
   planTask: plan, createRun, confirmRun, updateMyTask, transitionTask, saveRunHandback, finalizeRun, recordChange, linkCommit, recordChecks,
   reportBug, updateBug, appendTimeline, acceptTask, confirmRule, revokeRule, protectBug, recordRegression: protectionFailure,
-  proposeEntry, confirmEntry,
+  proposeEntry, confirmEntry, lockEntry, unlockEntry, invalidateEntry,
   run_fact: (db, _payload, fact) => {
     const result = recordRunFact(db, fact);
     if (result.dropped) fail('invalid_spool', 'Invalid run fact');
@@ -1483,7 +1540,10 @@ const PRECHECKS = {
   confirmRule: proof => ownerEvidence(proof, 'active'),
   revokeRule: proof => ownerEvidence(proof, 'revoked'),
   proposeEntry: checkProposal,
-  confirmEntry: entryOwnerEvidence,
+  confirmEntry: proof => entryOwnerEvidence(proof, 'confirm'),
+  lockEntry: proof => entryOwnerEvidence(proof, 'lock'),
+  unlockEntry: proof => entryOwnerEvidence(proof, 'unlock'),
+  invalidateEntry: (proof, input) => { entryOwnerEvidence(proof, 'invalidate'); entryReason(input?.reason); },
 };
 
 function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning } = {}) {
@@ -1522,5 +1582,5 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
 
 module.exports = {
   createMemoryWriter, applySpoolOperation, provesOwnerTaskAction, latestCiChecks, registerLegacyReply, repairTimelineRounds, repairClaudeBackfills,
-  repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes, appendRunSteps, readRunSteps, runSteps,
+  repairTranscriptReplies, recordRunFact, runFactRow, runFactTypes, gateFactTypes, appendRunSteps, readRunSteps, runSteps,
 };

@@ -5,6 +5,7 @@ import type { RoleCall } from './role-steps';
 import type { MemoryNote } from './memory-steps';
 import type { MemberPresence, MemberStuck } from './member-state.ts';
 import type { RoomHistoryApi } from './room-types';
+import type { TeamMemoryApi } from './team-memory-types';
 import type { Phase, RunProgress, RunResult, RunStep } from '../../electron/features/run-steps/run-steps.mjs';
 import type { AgentEvent, AgentProvider, NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSettings, NativeSnapshot, NativeTransport, NativeUsage, SwitchState } from './agent-events';
 export type Result<T> = { ok: true; value: T } | { ok: false; error: string };
@@ -550,6 +551,7 @@ type Bridge = {
   onTitlebarNavigate(callback: (view: TitlebarView) => void): () => void;
   runView(projectId: string, runId: string): Promise<RunView | RemoteRunView | null>;
   onRunSteps(callback: (change: RunStepsChange) => void): () => void;
+  teamMemory: TeamMemoryApi;
 };
 declare global { interface Window { agentrix: Bridge; } }
 

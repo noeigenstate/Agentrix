@@ -1544,6 +1544,25 @@ test('the conversation box uses accepted settings across drafts and never asks f
   assert.equal(textOf(notice), '✓已保存，立即生效');
 });
 
+test('a project has a 团队记忆 tab that counts once its panel has read, shows the panel in place of the chart and the model tray; the template alone has none', t => {
+  const h = dialogHarness(t, seatsInfo({ conductor: true }), { language: 'zh' });
+  const panel = tree => find(tree, node => typeof node.props.onCount === 'function');
+  let tree = h.render();
+  assert.equal(textOf(byAttr(tree, 'data-routing-tab', 'memory')), '团队记忆', 'no number before the memory has been read');
+  assert.deepEqual([panel(tree).props.projectId, panel(tree).props.shown, panel(tree).props.conductor], ['p1', false, true]);
+  assert.equal(panel(tree).props.seatName('developer'), '开发', 'the panel names a seat as the dialog does');
+  panel(tree).props.onCount(7);
+  assert.equal(textOf(byAttr(h.render(), 'data-routing-tab', 'memory')), '团队记忆7');
+  byAttr(h.render(), 'data-routing-tab', 'memory').props.onClick();
+  tree = h.render();
+  assert.equal(panel(tree).props.shown, true);
+  assert.equal(byAttr(tree, 'aria-controls', 'seats-memory-panel').props['aria-selected'], true);
+  assert.deepEqual([byAttr(tree, 'data-owner'), byAttr(tree, 'data-palette-toggle'), byAttr(tree, 'id', 'seats-model-tray')], [undefined, undefined, undefined]);
+  const template = dialogHarness(t, seatsInfo(), { language: 'zh', dialog: { projectId: undefined } }).render();
+  assert.deepEqual(findAll(template, node => node.props.role === 'tab').map(node => node.props['data-routing-tab']), ['team', 'library']);
+  assert.equal(panel(template), undefined);
+});
+
 test('the role library and Developer specialties use the supplied labels and duties', t => {
   const roles = [...team.roles.map(role => shipped(role)),
     { ...shipped({ id: 'ai', name: '人工智能', duty: '模型接入', detail: '主进程提供的模型职责', outputs: '' }, 'library'), kind: 'author' },
@@ -1551,7 +1570,7 @@ test('the role library and Developer specialties use the supplied labels and dut
   ];
   const h = dialogHarness(t, seatsInfo({ roles }), { language: 'zh' });
   const chart = h.render();
-  assert.deepEqual(findAll(chart, node => node.props.role === 'tab').map(node => node.props['data-routing-tab']), ['team', 'library']);
+  assert.deepEqual(findAll(chart, node => node.props.role === 'tab').map(node => node.props['data-routing-tab']), ['team', 'library', 'memory']);
   const owner = byAttr(chart, 'data-owner');
   assert.equal(textOf(find(owner, node => node.type === 'h3')), '主人');
   assert.equal(textOf(byAttr(owner, 'className', 'seats-role-english')), 'Owner', 'the Chinese UI adds Owner beside 主人 like a role card');

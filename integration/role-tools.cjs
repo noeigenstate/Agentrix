@@ -74,10 +74,16 @@ const proposalFields = lead => ({
 });
 const proposeMemory = lead => definition('propose_memory',
   'Propose team memory: a decision, contract, constraint, pitfall or dead_end. It is stored as an UNVERIFIED 待核实 draft under your name; Agentrix alone '
-  + 'verifies it, on a passing check with a proven anchor, a review by another model family or the owner’s confirmation. Give only the fields of the kind: '
+  + 'verifies it: when its task is verified by a check or CI and the draft holds proof, on a review by another model family, or on the owner’s confirmation. '
+  + 'Proof is a check anchor naming a check Agentrix itself observed (the exact command you ran, or a check id) that passed on the code you hand back, '
+  + 'or a commit anchor of a commit recorded for the task. A check you only report in finish_role, a file and a run say where the entry came from and '
+  + 'prove nothing. Agentrix observes the commands of Claude and Codex roles only: for any other role the proof is a commit of the task, a review or '
+  + 'the owner. For a dead_end the observed check may have failed: the failure is its proof. Give only the fields of the kind: '
   + 'decision statement, reason, alternatives; contract subject, provider_paths, consumer_paths, terms; constraint rule, check; pitfall symptom, cause, avoid; '
   + 'dead_end tried, failed_because, constraint. paths: the repository paths or globs it applies to (required for a constraint, pitfall and dead_end). '
-  + 'anchors: evidence as a commit, check id, file path or run id, never another memory entry. Reuse key to propose a new version of an entry.',
+  + 'anchors: evidence as a commit, check (id or exact command), file path or run id, never another memory entry. Reuse key to propose a new version '
+  + 'of an entry; a version the owner locked is replaced only by the owner. A constraint with check names the command Agentrix must see pass before a '
+  + 'task on its paths is verified: a Claude or Codex role runs it on the handed-back code, or the owner accepts the task.',
   proposalFields(lead), ['kind', 'title']);
 const ROLE_MEMORY = [...MEMORY_READS, proposeMemory(false),
   definition('my_task', 'Read the task and upstream status. Answer a marked owner @ message using reply_owner, then continue the task.', {}, [], true),
@@ -196,7 +202,8 @@ function updateBoundTask(memory, binding, args) {
 
 // The author of a proposal is never an argument: a role's is its bound run, the lead's the orchestrator seat of this conversation.
 function proposeEntry(memory, { binding, env, cwd }, args) {
-  const advice = 'Stored as an UNVERIFIED draft. Agentrix promotes it on a passing check with a proven anchor, a review by another model family or the owner.';
+  const advice = 'Stored as an UNVERIFIED draft. Agentrix promotes it when its task is verified and it cites an observed check or a commit of the task, '
+    + 'on a review by another model family, or on the owner’s confirmation.';
   let result;
   if (binding) {
     const pending = memory.pendingRunWrites?.(binding.runId);

@@ -37,6 +37,34 @@ test('N1 structured cancellation is not failure, and ordinary tool errors keep t
   }
 });
 
+test('a Bash result carries the exit status it states, and none where it states none: refused, timed out, interrupted or in the background', () => {
+  const exit = (result, { input = {}, name = 'Bash', ...record } = {}) => {
+    const f = normalize();
+    f.emit({ type: 'assistant', uuid: 'start', message: { id: 'start', content: [{ type: 'tool_use', id: 'tool', name, input: { command: 'npm test', ...input } }] } });
+    f.emit({ type: 'user', uuid: 'end', ...record, message: { content: [{ type: 'tool_result', tool_use_id: 'tool', ...result }] } });
+    const { status, content } = f.events.at(-1).payload;
+    return [status, 'exitCode' in content ? content.exitCode : 'absent'];
+  };
+  const done = { stdout: 'ok', stderr: '', interrupted: false };
+  assert.deepEqual(exit({ content: 'ok' }), ['completed', 0]);
+  assert.deepEqual(exit({ content: [{ type: 'text', text: 'ok' }] }, { tool_use_result: done }), ['completed', 0]);
+  assert.deepEqual(exit({ is_error: true, content: 'Exit code 1\nfailed' }), ['failed', 1]);
+  assert.deepEqual(exit({ is_error: true, content: 'Exit code 127\nnpm: command not found' }, { toolUseResult: 'Error: Exit code 127' }), ['failed', 127]);
+  // An error that names no exit status of the command, or names one the command did not end with by itself, states none.
+  for (const content of ['Permission to use Bash has been denied.', 'Command timed out after 2m 0s', 'Exit code 143\nCommand timed out after 2m 0s',
+    'The command printed: Exit code 1', 'Exit code 0', 'Exit code unknown', '']) assert.deepEqual(exit({ is_error: true, content }), ['failed', null], content);
+  // A command asked into the background, or moved there by the CLI, has not ended; a status the CLI interpreted is not exit 0.
+  assert.deepEqual(exit({ content: 'ok' }, { input: { run_in_background: true } }), ['completed', null]);
+  assert.deepEqual(exit({ is_error: true, content: 'Exit code 1' }, { input: { run_in_background: true } }), ['failed', null]);
+  for (const result of [{ backgroundTaskId: 'bash_1' }, { backgroundedByUser: true }, { timedOutAfterMs: 120000 }, { returnCodeInterpretation: 'No matches found' }]) {
+    assert.deepEqual(exit({ content: 'ok' }, { tool_use_result: { ...done, ...result } }), ['completed', null], JSON.stringify(result));
+  }
+  assert.deepEqual(exit({ content: 'Command running in background with ID: bash_1' }), ['completed', null]);
+  assert.deepEqual(exit({ is_error: true, content: 'Exit code 130' }, { tool_use_result: { interrupted: true } }), ['interrupted', null]);
+  // Another tool states no exit status at all.
+  assert.deepEqual(exit({ content: 'ok' }, { name: 'Read' }), ['completed', 'absent']);
+});
+
 for (const name of ['Agent', 'Task']) test(`N2 ${name} results keep the description and type without child output`, () => {
   for (const is_error of [false, true]) {
     const f = normalize();

@@ -377,7 +377,7 @@ const WIRE_FIELDS = Object.freeze({
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),
     'agentrix.board': fileFields('id pid title role agent model cwd allow startedAt', 'session controls closing room seat readOnly'),
-    'agentrix.role-result': fileFields('runId source answer needsDecision needsApproval findings calls at', 'verification warnings'),
+    'agentrix.role-result': fileFields('runId source answer needsDecision needsApproval findings calls at', 'verification warnings deadEnds'),
     'agentrix.lead-seat': fileFields('model effort fast ultracode seats'),
     'agentrix.session-mode': fileFields('mode'),
   }),
@@ -455,7 +455,7 @@ function readRoleResult(input) {
   if (required.some(key => !Object.hasOwn(value, key)) || !uuid(value.runId) || typeof value.answer !== 'string'
     || !['finish-role', 'final-text', 'legacy-heading'].includes(value.source) || !optionalCount(value.calls) || value.calls == null
     || !number(value.at) || !(value.needsDecision === null || Array.isArray(value.needsDecision))
-    || !Array.isArray(value.needsApproval) || !Array.isArray(value.findings)
+    || !Array.isArray(value.needsApproval) || !Array.isArray(value.findings) || value.deadEnds !== undefined && !Array.isArray(value.deadEnds)
     || value.warnings !== undefined && (!Array.isArray(value.warnings) || value.warnings.length > 4 || !value.warnings.every(warning => line(warning, 240)))) {
     throw wireError('invalid', format, 'invalid role result');
   }

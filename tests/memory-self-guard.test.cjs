@@ -31,9 +31,12 @@ function storageAt(root) {
   const shared = path.join(root, 'electron', 'shared');
   fs.mkdirSync(shared, { recursive: true });
   fs.copyFileSync(require.resolve('../electron/shared/privacy-scrub.cjs'), path.join(shared, 'privacy-scrub.cjs'));
+  // The writer compares repository paths and commands with the glob rules of the dispatch boundaries.
+  fs.copyFileSync(require.resolve('../electron/boundaries.cjs'), path.join(root, 'electron', 'boundaries.cjs'));
   const manifests = path.join(root, 'electron', 'features', 'cli-adapters', 'manifests');
   fs.mkdirSync(manifests, { recursive: true });
-  fs.copyFileSync(require.resolve('../electron/features/cli-adapters/manifests/worker.cjs'), path.join(manifests, 'worker.cjs'));
+  // The writer asks the CLI adapters whether two authors are of different model families; that file reads the manifest projection.
+  for (const file of ['families.cjs', 'worker.cjs']) fs.copyFileSync(require.resolve('../electron/features/cli-adapters/manifests/' + file), path.join(manifests, file));
   return require(path.join(memory, 'db.cjs'));
 }
 

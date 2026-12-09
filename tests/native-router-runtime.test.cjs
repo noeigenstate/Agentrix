@@ -141,7 +141,7 @@ test('an active runtime cannot be replaced by a concurrent start', async () => {
 
 function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
   let stream;
-  const saves = [], invalidated = [], calls = [], settled = [];
+  const saves = [], invalidated = [], calls = [], settled = [], sent = [];
   const codex = { create(spec, emit) {
     const events = createEventStream(spec, emit);
     stream = events;
@@ -157,14 +157,17 @@ function sshCodex(t, { savedId = null, startGate, resumeError } = {}) {
       return { providerSessionId };
     };
     return { start: () => open(false), resume: () => open(true), snapshot: () => ({ state }),
-      async close() { state = 'stopped'; }, send: () => assert.fail('send reached the provider') };
+      async close() { state = 'stopped'; }, async send(message) {
+        assert.equal(state, 'idle', 'send reached the provider before its start settled');
+        sent.push(message.clientMessageId); return { status: 'delivered' };
+      } };
   } };
   const router = createRouter({ claude: {}, codex, emit() {}, settings: { get: () => ({}) },
     resolveSpec: (terminalId, _agent, resume) => ({ projectId: 'p', terminalId, kind: 'ssh', cwd: '/remote', providerSessionId: resume ? savedId : null }),
     saveSession: (_id, saved) => saves.push(saved.providerSessionId),
     invalidateSession: (_id, threadId) => invalidated.push(threadId), settleStart: (spec, reason) => settled.push([spec.terminalId, reason]) });
   t.after(() => router.close());
-  return { router, saves, invalidated, calls, settled, startTurn(replay = false) {
+  return { router, saves, invalidated, calls, settled, sent, startTurn(replay = false) {
     stream.turn('turn');
     stream.publish('turn.started', { origin: 'user', clientMessageId: null }, { replay });
   } };
@@ -218,10 +221,25 @@ test('a start that fails leaves no session on the pane and hands main one senten
   assert.equal(f.router.snapshot('t'), null);
   assert.deepEqual(f.settled, [['t', 'Codex app-server 连接失败，请重试。']]);
   await assert.rejects(send(), { message: '会话已变化，请刷新后重试。' });
-  assert.equal((await starting).message, '会话正在启动，请稍后重试。');
+  // The send made while that start was in flight waited for it and is refused with the session it named.
+  assert.equal((await starting).message, '会话已变化，请刷新后重试。');
+  assert.deepEqual(f.sent, []);
   const next = sshCodex(t);
   await next.router.start('t', { agent: 'codex' });
   assert.deepEqual(next.settled, [['t', null]], 'a start that works clears an earlier sentence');
+});
+// The view of an SSH pane sees its session, and posts the held first message, before start() returns: that send waits for the start.
+test('a send made while the pane\'s own start is in flight is delivered once, after that start settles', async t => {
+  const gate = Promise.withResolvers(), f = sshCodex(t, { startGate: gate.promise });
+  const startup = f.router.start('t', { agent: 'codex' });
+  const { runtimeSessionId } = f.router.snapshot('t');
+  const sending = f.router.send('t', runtimeSessionId, { clientMessageId: 'first', text: 'the first words' }, 'owner');
+  // The provider stand-in fails a send that reaches it before its start settled.
+  assert.deepEqual(f.sent, []);
+  gate.resolve();
+  assert.equal((await startup).runtimeSessionId, runtimeSessionId);
+  assert.equal((await sending).status, 'delivered');
+  assert.deepEqual(f.sent, ['first']);
 });
 test('settings validate exact fields and persist independently of workspace settings', t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-settings-')); t.after(() => fs.rmSync(dir, { recursive: true, force: true }));

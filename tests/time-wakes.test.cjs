@@ -112,7 +112,7 @@ test('the routing dialog’s 模型列表 N 分钟前 moves on while the dialog 
     const view = hookHarness('src/features/agents/SeatsDialog.tsx', {
       '@phosphor-icons/react': icons, 'react-dom': { createPortal: node => node }, './i18n': { t: fill, currentLanguage: () => 'zh' },
       './routing-command.ts': {}, './lead-routing-notices.ts': {}, './index.ts': {}, './terminal-screen.ts': {}, './useProjectReorder': {},
-      './native-bridge.ts': {}, './routing-role-icons.ts': {}, './RoleEditor': {}, './RoutingReview': {},
+      './native-bridge.ts': {}, './routing-role-icons.ts': {}, './RoleEditor': {}, './RoutingReview': {}, './TeamMemoryTab': {},
       './routing-seats': require('../src/features/agents/routing-seats.ts'),
     }, {}, () => woken++);
     t.after(() => view.dispose());

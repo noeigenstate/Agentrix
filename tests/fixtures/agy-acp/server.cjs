@@ -141,7 +141,7 @@ function finishRole() {
     completeTurn();
   });
   tool.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call',
-    params: { name: 'finish_role', arguments: { answer: 'Finished through the carried role tool.' } } }) + '\n');
+    params: { name: 'finish_role', arguments: { answer: 'Finished through the carried role tool.', deadEnds: [] } } }) + '\n');
 }
 
 function onMessage(message) {

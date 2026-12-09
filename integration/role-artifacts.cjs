@@ -55,10 +55,20 @@ async function readStamp(folder, name, limit) {
 const string = { type: 'string' };
 const list = (items, maxItems) => ({ type: 'array', items, ...(maxItems && { maxItems }) });
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
+// A dead end as a role states it at handback. The sizes are those of the dead_end memory entry it becomes; this helper is
+// carried to SSH without the memory module, so they are written out here and a test holds them equal to the entry shape.
+const words = maxLength => ({ ...string, minLength: 1, maxLength });
+const deadEnd = object({ tried: words(600), failedBecause: words(600), constraint: words(600),
+  paths: { ...list(words(200), 20), minItems: 1 }, check: words(300) }, ['tried', 'failedBecause', 'constraint', 'paths']);
+const DEAD_ENDS_REQUIRED = 'Handback refused: finish_role needs deadEnds. List every approach you tried and abandoned as '
+  + '{ tried, failedBecause, constraint, paths } (add check, the id or exact command of a check that shows the failure, when there is one), '
+  + 'or pass deadEnds: [] to state that there was none. Then call finish_role again.';
+const repoRelative = file => !/^(?:[\\/]|[A-Za-z]:)/.test(file) && !file.split(/[\\/]/).includes('..');
 const finishRole = {
   name: 'finish_role',
-  description: 'Save your concise final handback for the lead (answer, decisions, approvals, findings, verification). '
-    + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details.',
+  description: 'Save your concise final handback for the lead (answer, decisions, approvals, findings, verification, dead ends). '
+    + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details. '
+    + 'Agentrix checks the handback before it saves it: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do.',
   inputSchema: object({
     answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES,
       get description() { return require('./dispatch.cjs').ROLE_ANSWER_RULE.en; } },
@@ -71,13 +81,17 @@ const finishRole = {
       ran: list(object({ command: string, result: { ...string, enum: ['pass', 'fail', 'skipped'] }, note: string })),
       unverified: list(string),
     }),
-  }, ['answer']),
+    deadEnds: { ...list(deadEnd, 10),
+      description: 'Required. Every approach you tried and abandoned, so nobody walks the same dead end: what you tried, why it failed, the constraint '
+        + 'that follows for the next role, and the repository paths it concerns. [] states that you abandoned none. Each becomes an UNVERIFIED 待核实 '
+        + 'team memory draft under your name.' },
+  }, ['answer', 'deadEnds']),
 };
 
 function validInput(value, schema) {
   if (schema.type === 'string') return typeof value === 'string' && value.length >= (schema.minLength ?? 0)
     && (schema.maxLength === undefined || [...value].length <= schema.maxLength) && (!schema.enum || schema.enum.includes(value));
-  if (schema.type === 'array') return Array.isArray(value) && value.length <= (schema.maxItems ?? Infinity)
+  if (schema.type === 'array') return Array.isArray(value) && value.length >= (schema.minItems ?? 0) && value.length <= (schema.maxItems ?? Infinity)
     && value.every(item => validInput(item, schema.items));
   if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= (schema.minimum ?? 0) && value <= (schema.maximum ?? Infinity);
   if (schema.type === 'boolean') return typeof value === 'boolean';
@@ -122,7 +136,7 @@ async function readRoleCheckState(folder, { runId, at, calls, verification }) {
   if (!folder || !calls) return null;
   await checkResultFolder(folder, runId);
   const value = JSON.parse(await readStamp(folder, CHECK_STATE_FILE, 128 * 1024) ?? 'null');
-  if (value?.runId !== runId || value.at !== at || value.calls !== calls || value.verificationHash !== verificationHash(verification.ran)) return null;
+  if (value?.runId !== runId || value.at !== at || value.calls !== calls || value.verificationHash !== verificationHash(verification?.ran ?? [])) return null;
   return typeof value.fingerprint === 'string' && Array.isArray(value.indexes) ? value : null;
 }
 
@@ -155,18 +169,25 @@ function writeRoleResult(folder, result) {
   return writeRoleJson(folder, RESULT_FILE, result);
 }
 
-function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback }) {
+// checkHandback is the program's gate on a handback: it answers the text of a refusal the role can act on, or nothing.
+function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback, checkHandback }) {
   let tail = Promise.resolve();
   function finish_role(input) {
     const request = tail.then(async () => {
+      if (input && typeof input === 'object' && !Array.isArray(input.deadEnds)) throw new Error(DEAD_ENDS_REQUIRED);
       if (!validInput(input, finishRole.inputSchema) || !input.answer.trim() || Buffer.byteLength(input.answer) > ANSWER_BYTES) {
         throw new Error('Invalid finish_role arguments: provide an answer up to 200 KiB in UTF-8 and use the listed field shapes and limits.');
       }
+      const outside = input.deadEnds.flatMap(item => item.paths).find(file => !repoRelative(file));
+      if (outside !== undefined) throw new Error(`Handback refused: deadEnds paths are repository-relative paths or globs, not "${outside}".`);
       await checkResultFolder(folder, runId);
+      const refusal = await checkHandback?.(input);
+      if (refusal) throw new Error(refusal);
       const previous = await readRoleResultFile(folder, runId);
       const calls = (previous?.calls ?? 0) + 1, at = now();
-      const reported = input.verification?.ran;
-      if (checkEvidence && reported?.length) {
+      const reported = input.verification?.ran ?? [];
+      // The code state is read at every handback: what the program observed is judged against it, reported checks or not.
+      if (checkEvidence) {
         try {
           const state = await checkEvidence(reported);
           if (state) await writeRoleJson(folder, CHECK_STATE_FILE, { runId, at, calls, ...state, verificationHash: verificationHash(reported) });

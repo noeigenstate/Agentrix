@@ -1,10 +1,22 @@
 // Repository path scopes as memory compares them: a literal path covers itself and what lies under it, a glob what it matches.
+// A command is compared by its words, with the file paths it names spelled one way.
 const { globRegExp } = require('../../boundaries.cjs');
 const { posixPath, projectPath } = require('./db.cjs');
 
 const pathOf = value => projectPath(posixPath(value)?.replace(/\/+$/, ''));
 // The paths a brief names, as its words spell them.
 const briefPaths = text => (String(text ?? '').match(/[\p{L}\d_.-]+(?:[/\\][\p{L}\d_.-]+)+/gu) ?? []).map(pathOf).filter(Boolean);
+
+function commandKey(command) {
+  const words = command.match(/(?:\\[\s'"\\]|"(?:\\.|[^"\\])*"|'[^']*'|[^\s])+/gu) ?? [];
+  return words.map((word, index) => {
+    if (/^(--test-(name|skip)-pattern|--grep|-g)$/.test(words[index - 1])) return word;
+    const relative = word.replace(/^(['"]?)\.[\\/](?=[^/"'\s])/, '$1');
+    if (!/^['"]/.test(relative) && /\\[\s'"\\]/.test(relative)) return relative;
+    const file = /^(['"]?)(?:[a-z]:[\\/])?(?:[\p{L}\p{N}._@ -]+[\\/])+[\p{L}\p{N}._@ -]+\.[\p{L}\p{N}]+\1$/iu;
+    return file.test(relative) ? relative.replaceAll('\\', '/') : relative;
+  }).join(' ');
+}
 
 function scopesIntersect(left, right) {
   const bothLiteral = !left.includes('*') && !right.includes('*');
@@ -53,4 +65,4 @@ function globIntersection(left, right) {
   return false;
 }
 
-module.exports = { pathOf, briefPaths, scopesIntersect };
+module.exports = { pathOf, briefPaths, commandKey, scopesIntersect };

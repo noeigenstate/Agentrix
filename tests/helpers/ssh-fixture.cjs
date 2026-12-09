@@ -5,7 +5,16 @@ const net = require('node:net');
 const { generateKeyPairSync, randomBytes } = require('node:crypto');
 const { spawn, execFileSync } = require('node:child_process');
 const execute = require('node:util').promisify(require('node:child_process').execFile);
+const Module = require('node:module');
+// ssh2 loads its optional native ciphers when they are built. Node 24 aborts when one of them is collected (an assertion in the
+// addon's destructor), which ended whole test files at random; without the addon ssh2 uses Node's own crypto.
+const { _load } = Module;
+Module._load = (request, ...rest) => {
+  if (request.endsWith('sshcrypto.node')) throw new Error('The fixture runs ssh2 without its native ciphers.');
+  return _load(request, ...rest);
+};
 const { Server, utils } = require('ssh2');
+Module._load = _load;
 const { listDirectory, readProjectFile, saveProjectFile, resolveProjectPath } = require('../../electron/project-files.cjs');
 const { readGitRaw } = require('../../electron/project-git.cjs');
 
@@ -131,6 +140,8 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
   let workers = 0, closing;
   // The fake worker's answer, changeable between requests; how often it was asked; a promise an answer waits for.
   const network = { answer: probe, asked: 0, wait: null };
+  // A promise the fake shell's banner and first prompt wait for: a server whose login files take their time.
+  const prompt = { wait: null };
   const server = new Server({ hostKeys: [hostKey] }, client => {
     connections.add(client);
     client.on('error', () => {});
@@ -164,21 +175,25 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
           let buffer = ''; let started = false;
           const shells = new Map();
           const send = (name, value) => channel.write('PGW1 ' + JSON.stringify({ ...value, channel: name }) + '\n');
-          // What the real shell does with a typed line: `agentrix` prints its own line and asks the desktop for the view, `cd`
-          // moves, and each line ends with the next prompt.
-          const typed = (name, data) => {
+          const print = (name, text) => send(name, { type: 'data', data: Buffer.from(text).toString('base64') });
+          const event = (name, type, fields) => {
             const shell = shells.get(name);
-            shell.line += Buffer.from(data, 'base64').toString('utf8');
-            if (!/[\r\n]/.test(shell.line)) return;
+            send(name, { type: 'event', event: { type, projectId: shell.projectId, sessionKey: shell.token, sequence: ++shell.sequence, ...fields } });
+          };
+          // The real shell reports a prompt, then prints it.
+          const promptAt = name => {
+            const { cwd } = shells.get(name);
+            event(name, 'shell-prompt', { codexAvailable: true, ...(cwd && { cwd }) }); print(name, 'SSH_TEST> ');
+          };
+          // What the real shell does with a typed line: `agentrix` prints its own line and asks the desktop for the view, `cd`
+          // moves, and each line ends with the next prompt. What is typed before the first prompt waits for it, as in readline.
+          const typed = name => {
+            const shell = shells.get(name);
+            if (!shell.prompted || !/[\r\n]/.test(shell.line)) return;
             const word = shell.line.trim(); shell.line = '';
-            const event = (type, fields) => send(name, { type: 'event',
-              event: { type, projectId: shell.projectId, sessionKey: shell.token, sequence: ++shell.sequence, ...fields } });
             if (word.startsWith('cd ')) shell.cwd = word.slice(3);
-            if (word === 'agentrix') {
-              send(name, { type: 'data', data: Buffer.from('已请求进入 Agentrix 版面。\r\n').toString('base64') });
-              event('open-view');
-            }
-            event('shell-prompt', { codexAvailable: true, ...(shell.cwd && { cwd: shell.cwd }) });
+            if (word === 'agentrix') { print(name, '已向 Agentrix 发出进入版面的请求。\r\n'); event(name, 'open-view'); }
+            promptAt(name);
           };
           const request = async message => {
             const local = { path: project };
@@ -214,10 +229,15 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
               if (!started) { started = true; continue; }
               const message = JSON.parse(line), name = message.channel;
               if (message.op === 'open') {
-                shells.set(name, { projectId: message.projectId, token: message.token, sequence: 1, line: '' });
+                const shell = { projectId: message.projectId, token: message.token, sequence: 0, line: '', prompted: false };
+                shells.set(name, shell);
                 send(name, { type: 'ready', info: { root: '/srv/fixture', branch: 'main', platform: 'linux' } });
-                send(name, { type: 'event', event: { type: 'shell-prompt', projectId: message.projectId, sessionKey: message.token, sequence: 1, codexAvailable: true } });
-              } else if (message.op === 'input') { send(name, { type: 'data', data: message.data }); typed(name, message.data); }
+                const first = () => { print(name, '\x1b[36m  AGENTRIX / SSH\x1b[0m\r\n\r\n'); shell.prompted = true; promptAt(name); typed(name); };
+                if (prompt.wait) void prompt.wait.then(first); else first();
+              } else if (message.op === 'input') {
+                send(name, { type: 'data', data: message.data });
+                shells.get(name).line += Buffer.from(message.data, 'base64').toString('utf8'); typed(name);
+              }
               else if (message.id) request(message).then(value => send(name, { type: 'response', id: message.id, ok: true, value }), error => send(name, { type: 'response', id: message.id, ok: false, error: error.message }));
             }
           });
@@ -267,7 +287,7 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
     const configFile = path.join(directory, 'config');
     const quoted = value => '"' + value.replace(/\\/g, '/') + '"';
     await fs.writeFile(configFile, `Host fixture\n  HostName 127.0.0.1\n  Port ${port}\n  User fixture\n  IdentityFile ${quoted(identity)}\n  IdentitiesOnly yes\n  UserKnownHostsFile ${quoted(knownHosts)}\n  StrictHostKeyChecking ${unknownHost ? 'ask' : 'yes'}\n  LogLevel ERROR\n`);
-    return { directory, home, project, secret, configFile, knownHosts, port, network,
+    return { directory, home, project, secret, configFile, knownHosts, port, network, prompt,
       // How many SSH connections started a worker.
       get workers() { return workers; },
       snapshot() {

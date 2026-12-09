@@ -61,7 +61,8 @@ const RUN_STEPS_CJS = 'features/run-steps/run-steps.cjs';
 const RUN_STEPS_MJS = 'features/run-steps/run-steps.mjs';
 const LOCAL_RUNTIME_FILES = [DISPATCH_MEMORY_FILE, 'features/memory/db.cjs', 'features/memory/write.cjs', 'features/memory/query.cjs',
   'features/memory/predicates.cjs', 'features/memory/path-scopes.cjs', 'features/memory/entry-shape.cjs', 'features/memory/team-entries.cjs',
-  'features/memory/team-projection.cjs', 'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
+  'features/memory/team-evidence.cjs', 'features/memory/team-projection.cjs', 'features/cli-adapters/manifests/families.cjs',
+  'features/agents/lead-runs.cjs', 'features/run-steps/redact.cjs'];
 
 function carriedEsm(cjsPath, mjsPath) {
   const cjs = path.join(runtime, cjsPath);
@@ -465,7 +466,9 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
   + 'Report to the lead only what affects project progress, follow-up delegation, interface/data changes, or decisions. '
   + 'Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress. '
   + 'Put only essential handoff facts and pitfalls (file:line where needed) in finish_role.findings; '
-  + 'they join the shared context.';
+  + 'they join the shared context. '
+  + 'finish_role.deadEnds is required: every approach you tried and abandoned, with why it failed, the constraint that follows and its paths, '
+  + 'or [] when there was none. Each is kept as UNVERIFIED team memory so the next role does not walk the same dead end.';
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
@@ -479,7 +482,9 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
     if (ledger) parts.push(`# Shared context for this task\n\n${ledger}`);
   }
   if (memoryContext) {
-    if (!options.roleCard || Buffer.byteLength(memoryContext) <= contextBudget) parts.push(memoryContext);
+    // A context that holds only the owner's locked entries is delivered whatever the role card leaves.
+    const locked = memoryContext.startsWith(loadDispatchMemory().LOCKED_CONTEXT);
+    if (!options.roleCard || locked || Buffer.byteLength(memoryContext) <= contextBudget) parts.push(memoryContext);
   }
   else {
     const handoff = !options.small && isSshDispatch(env) && readSshHandoff(env.AGENTRIX_SSH_HANDOFF_FILE);
@@ -1365,6 +1370,7 @@ async function run(argv, deps = {}) {
     const roomTools = createRoomRoleTools((name, input) => callRoomRole(roomBinding, name, input));
     const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools,
       saveHandback: binding && (result => loadDispatchMemory().saveRoleHandback(binding, env, result)),
+      checkHandback: binding && (() => loadDispatchMemory().checkRoleHandback(binding, env)),
       checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
     return serve({ name: ROLE_RESULT_SERVER, roles }).then(() => 0);
   }
@@ -1548,7 +1554,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let treeStop = Promise.resolve(), stoppingChild, stoppingRuntime, treeStopError, workerProcess, nativeStopUnconfirmed, brokerExited;
   let artifacts, localArtifacts, roleFolder, roleServer, roleConfig, roomRole;
   let memory, taskId, memoryRun, memorySeat, startCodeState, writeMemory = () => null, memorySettled = false, beforeGit;
-  let recordRunFact = () => {}, stepTracker = null;
+  let recordRunFact = () => {}, stepTracker = null, checkObserver = null;
   const stoppedOnRequest = () => killed || segmentStopped || noResume;
   const recordTreeStopFailure = error => { treeStopError ||= error; spawnError ||= error; };
   const stopFailureFor = reason => reason === 'killed' && treeStopError ? diagnosticLine(treeStopError.message) || 'Unknown error' : null;
@@ -1773,7 +1779,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     memorySettled = true;
     const at = performance.now();
     const payload = loadDispatchMemory().memoryFinalInput(id, taskId, { ...report, codeState, startCodeState, change, exitCode, measured: usage(),
-      route: output.memoryRouting(), verdict: routeVerdict(), sessionId: output.sessionId, refused, confirmed: started });
+      route: output.memoryRouting(), verdict: routeVerdict(), sessionId: output.sessionId, refused, confirmed: started,
+      observed: checkObserver?.checks() });
     writeMemory('finalizeRun', payload);
     onMemoryTiming?.({ phase: 'finalize', ms: performance.now() - at });
   }
@@ -2017,6 +2024,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice, leadId: send.conversation });
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
+      // The helper watches the checks the role runs; what it saw is recorded at handback apart from what the role reports.
+      if (memoryRun && memory?.reader) checkObserver = loadDispatchMemory().createCheckObserver({
+        fingerprint: () => readCodeFingerprint(options.cwd, env, memory.gitRoot), watched: command => memory.reader.isConstraintCheck(command) });
     }
     if (!isSshDispatch(env)) {
       stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
@@ -2219,6 +2229,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         return;
       }
       stepTracker?.accept(event);
+      checkObserver?.accept(event);
       observePermission(event);
       if (event.providerSessionId) output.sessionId = event.providerSessionId;
       if (event.type === 'worker.notice' && !event.replay) {
@@ -2317,7 +2328,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const legacyDecision = !send.conversation && !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
-      if (memoryRun && roleResult?.verification?.ran.length) {
+      if (memoryRun && roleResult?.source === 'finish-role') {
         try { codeState = (await artifacts.readRoleCheckState(roleFolder, roleResult))?.fingerprint ?? null; } catch { /* Missing evidence remains unknown. */ }
       }
       const resultSource = roleResult?.source ?? (legacyDecision ? 'legacy-heading' : 'final-text');
@@ -2329,7 +2340,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (!team) { try { recordFindings(options, findings ?? finalAnswer, header); } catch {} }
       const scope = scopeReport(checking, changed, outOfScope, attributable, team);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
-      finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision, detail, stoppedBy }, codeState, attributable ? change : null, exitCode);
+      finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision, detail, stoppedBy, changed }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
       const rate = outputTokens !== null && activeMs > 0 ? { outputTokens, activeMs } : null;
       const stopFailure = stopFailureFor(reason);
@@ -2379,7 +2390,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         drained = new Promise(resolve => { drain = resolve; });
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
-          ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState) : '';
+          ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
         const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
         brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,

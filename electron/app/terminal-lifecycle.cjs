@@ -330,15 +330,15 @@ function waitTerminalExit(sessions, timeoutMs) {
   return { wait: () => Promise.all(waits.map(item => item.wait())), dispose: () => waits.forEach(item => item.dispose()) };
 }
 
-// The native conversation a pane holds, to reopen after a restart. A plain shell has none.
-function captureConversation(host, id, s, record) {
+// The native conversation a pane holds, to reopen after a restart. A plain shell has none. A restart keeps what a quit would:
+// the thread the restore record holds, which the router saves only once the CLI has the conversation (an SSH Codex thread at
+// its first live turn). A new conversation with no message yet has no saved thread and restarts as a new conversation.
+function captureConversation(host, s, record) {
   if (record?.ownerShell === true || !s?.nativeStructured) return null;
   const adapter = (host.adapterOf || defaultAdapterOf)(s.agent);
   if (!adapter) return null;
   const saved = record?.restore;
-  const savedThread = (saved?.agent || host.legacyRestoreAgent || defaultLegacyRestoreAgent) === s.agent ? saved?.threadId || null : null;
-  const liveThread = host.nativeSessions?.providerSessionId?.(id) || s.claudeSessionId || s.reportedThreadId || s.cliProviderId || s.nativeSpec?.providerSessionId || null;
-  const threadId = liveThread || savedThread || null;
+  const threadId = (saved?.agent || host.legacyRestoreAgent || defaultLegacyRestoreAgent) === s.agent ? saved?.threadId || null : null;
   const cwd = s.nativeSpec?.cwd || s.agentCwd || saved?.cwd || null;
   return { agent: s.agent, adapter, threadId, cwd };
 }
@@ -356,10 +356,16 @@ async function cleanupFailedRestart(host, id, error) {
   return false;
 }
 
-async function reopenConversation(host, id, project, { agent, adapter, threadId, cwd }) {
-  if (!support(adapter.manifest, project.kind === 'ssh' ? 'ssh.native' : 'native').ok) throw new Error(translateOf(host)('没有启动成功。'));
+// The conversation a restart goes back to, kept in the pane's restore record.
+function keepConversation(host, id, { agent, threadId, cwd }, more) {
+  if (threadId || cwd) host.store.setRestore(id, { agent, ...(threadId && { threadId }), ...(cwd && { cwd }), ...more });
+}
+
+async function reopenConversation(host, id, conversation) {
+  const { agent, adapter, threadId, cwd } = conversation;
+  if (!support(adapter.manifest, 'native').ok) throw new Error(translateOf(host)('没有启动成功。'));
   if (!host.nativeSessions) throw new Error(adapter.nativePolicy?.restoreWithoutNative || translateOf(host)('原生会话暂不可用，请重启 Agentrix。'));
-  if (threadId || cwd) host.store.setRestore(id, { agent, ...(threadId && { threadId }), ...(cwd && { cwd }) });
+  keepConversation(host, id, conversation);
   const launch = threadId || cwd ? { resume: Boolean(threadId), ...(threadId && { providerSessionId: threadId }), ...(cwd && { cwd }) } : null;
   await host.nativeSessions.start(id, { agent, resume: Boolean(threadId), ...(launch && { launch }) });
   host.broadcast?.();
@@ -370,7 +376,7 @@ async function runPaneRestart(host, id, { terminalExitTimeoutMs = TERMINAL_EXIT_
   const project = host.findProject(id);
   const record = host.store.findTerminal(id)?.record;
   const s = host.sessions.get(id);
-  const conversation = captureConversation(host, id, s, record);
+  const conversation = captureConversation(host, s, record);
   const exitWait = waitTerminalExit([s], terminalExitTimeoutMs);
   host.restorePlans?.delete(id);
   host.startupErrors?.delete(id);
@@ -384,7 +390,10 @@ async function runPaneRestart(host, id, { terminalExitTimeoutMs = TERMINAL_EXIT_
   const current = host.sessions.get(id);
   if (host.quitting || !host.store.findTerminal(id) || current && current !== s) return false;
   try {
-    if (conversation) return await reopenConversation(host, id, project, conversation);
+    // An SSH pane reopens as it opens: its terminal, the look at the server's network, then the view on the conversation kept
+    // here, which waits for the owner (a restart the owner asked for carries no interrupted turn on).
+    if (conversation && project.kind === 'ssh') keepConversation(host, id, conversation, { interrupted: false });
+    else if (conversation) return await reopenConversation(host, id, conversation);
     host.startTerminal(id);
     return true;
   } catch (error) { return cleanupFailedRestart(host, id, error); }

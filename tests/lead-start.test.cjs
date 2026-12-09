@@ -17,7 +17,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {}, terminalError = null,
+  hooks = {}, terminalError = null, startGate = null,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -26,7 +26,11 @@ function leadStart(calls, {
     usage: async () => success({ agents: { claude: { next }, codex: { next: { path: 'native', reason: null } }, agy: { next: { path: 'native', reason: null } } } }),
     start: async (...args) => { calls.push(['start', ...args]); return startError ? { ok: false, error: startError } : success({ runtimeSessionId: 'rs1' }); },
     // A resume main refuses (its history could not be read) carries the reason; `resumed` is another answer of main's, such as the empty one.
-    resume: async (...args) => { calls.push(['resume', ...args]); return startError ? { ok: false, error: startError } : resumed ?? success({ runtimeSessionId: 'rs2' }); },
+    // startGate: called as the start reaches main; main's answer waits for the promise it returns, while the start is on its way.
+    resume: async (...args) => {
+      calls.push(['resume', ...args]); await startGate?.();
+      return startError ? { ok: false, error: startError } : resumed ?? success({ runtimeSessionId: 'rs2' });
+    },
     history: async (...args) => { calls.push(['history', ...args]); return success(listed); },
   };
   // State changes the view made, and how many there were when the start read main's state: one more means it settled.
@@ -45,7 +49,8 @@ function leadStart(calls, {
   } });
   let wake;
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './cli-names': { cliNames: () => 'Claude Code、Antigravity 或 Codex' },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+    './cli-names': { cliNames: (_joiner, remote) => remote ? 'Antigravity 或 Codex' : 'Claude Code、Antigravity 或 Codex' },
     './native-bridge.ts': { nativeBridge: () => window.agentrix.nativeSession ?? null },
     './native-store.ts': { refreshNativeSession: id => calls.push(['refresh', id]) },
     // The conversation's own parts: the room's history above, and the owner's words as the reading view draws them.
@@ -76,7 +81,7 @@ function leadStart(calls, {
   const run = () => waitFor(text => !text.includes('正在读取总指挥的设置'));
   const started = () => waitFor(() => calls.some(([kind]) => kind === 'refresh'));
   const settled = () => waitFor(() => readAt !== null && changes > readAt);
-  return { render, run, started, settled, waitFor, button, box, type, press, errors, text: () => renderToStaticMarkup(render()),
+  return { render, run, started, settled, waitFor, button, box, type, press, errors, text: () => renderToStaticMarkup(render()), changes: () => changes,
     done() { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; } };
 }
 
@@ -365,5 +370,45 @@ test('typing the first message does not redraw the room’s earlier conversation
       assert.ok(keys.length === Object.keys(last.props).length && !changed.length, `typing "${words}" leaves its props the same: ${changed}`);
     }
     assert.equal(view.box().props.value, 'hello', 'every key reached the box');
+  } finally { view.done(); }
+});
+
+test('a seat whose CLI cannot run in an SSH project is refused before anything is made: the box says why, keeps the words, adds no split and sends nothing', async () => {
+  const reason = /<p class="lead-start-notice" role="alert">总指挥用的 Claude Code 不能在 SSH 项目里运行，所以这里只能打开终端。请在「团队与模型」里为总指挥选 Antigravity 或 Codex，再发消息。<\/p>/;
+  // A small card whose pane is the terminal main left it, and a pane with nothing in it yet.
+  for (const terminals of [[{ id: 't1', sessionId: 's1', status: 'shell' }], [{ id: 't1', sessionId: null, status: 'stopped' }]]) {
+    const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, armed: false, split: true, routing: routingOf('opus'), terminals });
+    try {
+      await view.run();
+      assert.match(view.text(), reason, 'the collapsed card says it before anything is typed');
+      view.type('测试');
+      assert.equal(elements(view.render()).find(node => node.props['aria-label'] === '发送').props.disabled, true);
+      // A start begins by changing the box (its words leave it, its line says it is starting): Enter that changes nothing began none.
+      const before = view.changes();
+      assert.deepEqual([view.press(), view.changes() - before], [1, 0]);
+      assert.deepEqual([calls, view.box().props.value, first.heldFirstMessage('t1'), first.heldFirstMessage('new')], [[], '测试', null, null]);
+      assert.match(view.text(), reason); assert.doesNotMatch(view.text(), /owner-words|正在启动/);
+      view.button('团队与模型').props.onClick();
+      assert.deepEqual(calls, [['event', 'agentrix:open-seats', { projectId: 'p', terminalId: 't1' }]]);
+    } finally { view.done(); }
+  }
+});
+
+test('a small card’s box stays one box when its own start adds a split: the words wait there for the conversation, and a start that fails brings them back with the reason', async () => {
+  const gate = Promise.withResolvers(), reached = Promise.withResolvers(), calls = [];
+  const startGate = () => { reached.resolve(); return gate.promise; };
+  const view = leadStart(calls, { kind: 'ssh', agents: null, armed: false, split: true, routing: routingOf('gpt-6.2-sol'), startGate,
+    startError: '远端未找到 Codex 程序。', terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }] });
+  try {
+    await view.run();
+    view.type('hello'); view.press();
+    await reached.promise;
+    // The card hands its box the split the start added, while the start is still on its way.
+    view.render({ terminalId: 'new' });
+    assert.deepEqual([first.heldFirstMessage('new')?.text, view.box().props.value], ['hello', ''], 'the words still wait under the split');
+    assert.match(view.text(), /<p class="owner-words">hello<\/p>[\s\S]*正在启动 Codex…/, 'and the box still shows them sent, with its start on its way');
+    gate.resolve();
+    await view.waitFor(text => text.includes('远端未找到 Codex 程序。'));
+    assert.deepEqual([view.box().props.value, first.heldFirstMessage('new'), calls.filter(([kind]) => kind === 'add').length], ['hello', null, 1]);
   } finally { view.done(); }
 });

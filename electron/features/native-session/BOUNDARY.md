@@ -10,6 +10,8 @@ conversation in the same pane. A timeout produces an incomplete handoff with a r
 old session closes. A startup failure keeps the old session. A disconnect before the first owner submission can restore the
 previous provider session. Drafts and unsent messages are returned to the owner for review, and the target receives no
 automatic owner message. SSH keeps its current conversation and uses the saved CLI for a new session.
+A resume of an SSH pane continues only the conversation the pane saved and else starts a new one: the CLI's latest in the
+folder, which a local pane's resume falls back to, may be one the owner holds elsewhere (`tests/ssh-view.test.cjs`).
 Only conversations running on their launch's configured lead CLI are eligible when the saved conductor seat moves.
 An application restart resumes a pending switch only when the saved source conversation and current target still match.
 See `tests/cross-cli-main-wiring.test.cjs` for manual launch and pending-switch restart coverage.

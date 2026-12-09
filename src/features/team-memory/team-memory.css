@@ -1,0 +1,84 @@
+/* The 团队记忆 tab of the routing dialog. Buttons, tags, banners and the notice are the dialog's own (seats-dialog.css); the
+   sizes here are its set: 16/24 section headings, 14/20 text, 12/16 hints; radius 12 for a card, 8 for a control. */
+.tm-panel { flex: 1; min-width: 0; min-height: 0; overflow: auto; padding: 0 24px 24px; background: var(--bg-app); }
+.tm-column { display: flex; flex-direction: column; gap: 16px; width: 100%; max-width: 1040px; margin-inline: auto; padding-top: 16px; }
+.tm-lead, .tm-empty { color: var(--text-2); }
+.tm-hint { margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
+.tm-num { color: var(--text-2); font-weight: 400; }
+/* The groups stay within reach while a long list scrolls under them. */
+.tm-nav { position: sticky; top: 0; z-index: 2; display: flex; flex-wrap: wrap; align-items: center; gap: 4px; padding-block: 8px; background: var(--bg-app); }
+.tm-section { display: flex; flex-direction: column; gap: 8px; margin-top: 8px; scroll-margin-top: 48px; }
+.tm-section-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 12px; }
+.tm-section h3 { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; }
+.tm-section-head > .tm-hint { flex-basis: 100%; }
+.tm-task { display: flex; flex-direction: column; gap: 8px; }
+.tm-task > h4 { display: flex; gap: 8px; margin: 0; color: var(--text-1); font-size: 14px; line-height: 20px; font-weight: 600; overflow-wrap: anywhere; }
+.tm-filters, .tm-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tm-filters { gap: 4px; }
+
+.tm-card { display: flex; flex-direction: column; gap: 8px; min-width: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
+.tm-card-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 4px 12px; }
+.tm-card-head > h4 { flex: 1; min-width: 0; margin: 0; font-size: 14px; font-weight: 600; }
+/* A fold is one button, 32px tall on one line: the caret, the kind and the title share the first line's centre. */
+.tm-fold { display: flex; align-items: flex-start; gap: 8px; width: fit-content; max-width: 100%; min-height: 32px; margin-inline-start: -8px; padding: 4px 8px;
+  border: 0; border-radius: 8px; background: transparent; color: var(--text-1); font: inherit; text-align: start; cursor: pointer; transition: background .12s ease; }
+.tm-fold:hover { background: var(--bg-hover); }
+.tm-fold > * { pointer-events: none; }
+.tm-fold > svg { flex: none; height: 24px; color: var(--text-2); }
+.tm-fold > span { line-height: 24px; }
+.tm-fold > .seats-tag { margin-block: 2px; line-height: 20px; }
+.tm-card-head > .tm-fold { flex: 1; width: auto; min-width: 0; }
+.tm-title { min-width: 0; line-height: 24px; font-weight: 600; overflow-wrap: anywhere; }
+/* A state is a mark and a word; the colour is on the mark alone. */
+.tm-state { display: inline-flex; flex: none; align-items: center; gap: 4px; min-height: 32px; color: var(--text-1); font-weight: 600; }
+.tm-state > svg { flex: none; color: var(--text-2); }
+.tm-card:is([data-state="verified"], [data-status="active"]) .tm-state > svg { color: var(--success); }
+.tm-card[data-state="locked"] .tm-state > svg { color: var(--text-1); }
+.tm-card:is([data-state="invalidated"], [data-status="revoked"]) .tm-state > svg { color: var(--danger); }
+.tm-meta { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 0; color: var(--text-2); font-size: 12px; line-height: 16px; }
+.tm-meta > span { min-width: 0; overflow-wrap: anywhere; }
+.tm-count { display: inline-flex; align-items: center; gap: 4px; color: var(--text-1); }
+.tm-count > svg { flex: none; }
+.tm-card-body { display: flex; flex-direction: column; gap: 12px; padding-top: 12px; border-top: 1px solid var(--divider); }
+
+/* Every row of a card is a label and its value, so all values start on one edge. */
+.tm-fields { display: grid; gap: 8px; margin: 0; }
+.tm-row { display: grid; grid-template-columns: 136px minmax(0, 1fr); gap: 4px 12px; }
+.tm-row > dt { display: flex; flex-wrap: wrap; align-items: center; align-self: start; gap: 4px; color: var(--text-2); }
+.tm-row > dd { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; margin: 0; }
+.tm-row > dd > :is(p, ul, ol, div) { flex: 1 1 100%; }
+.tm-text { min-width: 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.tm-code, .tm-paths code, .tm-anchors code { font-family: var(--font-mono); font-size: 14px; overflow-wrap: anywhere; }
+.tm-list, .tm-paths, .tm-anchors, .tm-trail { margin: 0; padding: 0; }
+.tm-list { list-style-position: inside; }
+.tm-list > li { overflow-wrap: anywhere; }
+/* Each path is its own block; a wrapped path continues 16px in, so two paths never read as one. */
+.tm-paths { display: grid; gap: 2px; list-style: none; }
+.tm-paths > li { padding-inline-start: 16px; text-indent: -16px; }
+.tm-trail { display: flex; flex-wrap: wrap; gap: 4px 16px; list-style: none; }
+.tm-trail > li { display: inline-flex; align-items: baseline; gap: 4px; }
+
+/* What the program verified is in a solid box under a filled seal; what was only claimed is in a dashed box under a question
+   mark. The two read apart by outline, mark and words; the colour on the marks only repeats it, and a count of none has no
+   colour and a hollow seal, so a green seal never stands beside a zero. */
+/* The mark and its gap are the fold's caret and gap, so both words start on the edge the kind and the title start on. */
+.tm-row:is([data-row="proven"], [data-row="claimed"]) > dt { gap: 8px; color: var(--text-1); font-weight: 600; }
+.tm-row > dt > svg, .tm-count > svg { color: var(--text-2); }
+.tm-row[data-row="proven"]:has(.tm-anchors) > dt > svg, .tm-count.is-proven:not([data-proven="0"]) > svg { color: var(--success); }
+.tm-row[data-row="claimed"]:has(.tm-anchors) > dt > svg, .tm-count.is-claimed:not([data-claimed="0"]) > svg { color: var(--warning); }
+.tm-proof { display: grid; gap: 4px; min-width: 0; padding: 8px 12px; border: 1px solid var(--border-hover); border-radius: 8px; }
+.tm-proof.is-claimed { border-style: dashed; }
+.tm-anchors { display: grid; gap: 4px; list-style: none; }
+.tm-anchors > li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; min-width: 0; }
+.tm-anchor-type { flex: none; color: var(--text-2); }
+.tm-anchor-detail { min-width: 0; color: var(--text-2); overflow-wrap: anywhere; }
+
+.tm-form { display: grid; gap: 8px; min-width: 0; }
+.tm-form > label { font-weight: 600; }
+.tm-form > :is(input, textarea) { width: 100%; min-height: 32px; padding: 4px 8px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-input); color: var(--text-1); font: inherit; resize: vertical; }
+.tm-older { display: grid; gap: 4px; padding-top: 8px; border-top: 1px solid var(--divider); }
+@media (max-width: 700px) {
+  .tm-panel { padding-inline: 12px; }
+  .tm-row { grid-template-columns: minmax(0, 1fr); }
+}

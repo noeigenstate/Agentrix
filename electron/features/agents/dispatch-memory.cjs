@@ -1,7 +1,7 @@
 // Local collaboration memory for a dispatch. SSH helpers leave these reads and writes on the desktop.
 const fs = require('node:fs');
 const path = require('node:path');
-const { diffStatsBetween, matches } = require('../../boundaries.cjs');
+const { diffStatsBetween, matches, snapshot } = require('../../boundaries.cjs');
 const { taskKind } = require('../dashboard/records-routing.cjs');
 const { isReadOnly } = require('../cli-adapters/workers.cjs');
 
@@ -141,14 +141,25 @@ async function roomImages(folder) {
   return images;
 }
 
-function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint) {
+// Beside a role card the memory context yields whole once it outgrows what the card leaves. The owner's locked entries do
+// not yield: they are then the whole context, under this heading, and briefOf delivers a context that starts with it at any size.
+const LOCKED_CONTEXT = '## Locked by the owner\n';
+
+// recordFact, when given, takes the fact of which contract versions this brief carries; the handback gate reads it back.
+function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint, recordFact) {
   if (!taskId || !memory?.reader) return '';
   try {
     const task = memory.reader.getMyTask({ runId: id, taskId });
     if (!task || task.available === false) return '';
     const text = brief.toString('utf8'), small = !!options.small;
     const budget = (small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || '');
-    if (budget <= 0) return '';
+    const teamOf = maxBytes => memory.reader.teamBrief?.({ runId: id, taskId }, { maxBytes, itemBytes: small ? 300 : 420 });
+    const deliver = (contracts, context) => {
+      if (contracts?.length) recordFact?.({ type: 'contracts-delivered', id, at: Date.now(), source: 'brief', contracts });
+      return context;
+    };
+    const lockedOnly = ({ locked } = {}) => locked?.lines.length ? deliver(locked.delivered, LOCKED_CONTEXT + locked.lines.join('\n')) : '';
+    if (budget <= 0) return lockedOnly(teamOf(0));
     const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
     const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details. '
       + 'Propose what the team should keep with propose_memory; it stays an UNVERIFIED draft until Agentrix verifies it.';
@@ -157,15 +168,16 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
     // The task and the owner's rules never yield. Team memory comes next and takes what is left up to its cap; the board,
     // the related records and the role findings share the rest, so they are what yields to it.
-    const team = memory.reader.teamBrief?.({ runId: id, taskId }, { maxBytes: Math.min(small ? 560 : 1500, remaining()), itemBytes: small ? 300 : 420 });
+    const team = teamOf(Math.min(small ? 560 : 1500, remaining()));
     if (team?.markdown) sections.push(team.markdown);
+    if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
     const board = !small && briefTaskBoard(memory.db, taskId, remaining());
     if (board) sections.push(board);
     const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
     if (related.markdown) sections.push(related.markdown);
     const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
     if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
-    return [...sections, footer].join('\n\n');
+    return deliver(team?.delivered, [...sections, footer].join('\n\n'));
   } catch {
     notice('memory_write_unavailable', 'brief');
     return '';
@@ -280,9 +292,9 @@ function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
     const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
-    const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState);
-    const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
     const recordRunFact = fact => writeMemory('run_fact', fact);
+    const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState, recordRunFact);
+    const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);
     return { memory, writeMemory, recordRunFact, taskId, memoryRun, memoryContext, codeState, memorySeat };
   } catch (error) {
     memory?.close?.();
@@ -303,6 +315,7 @@ function memoryChange(before, after, dirtyBytes, changed, allow, outOfScope) {
 
 function memoryFinalInput(runId, taskId, report) {
   const { result, answer, reason, exitCode, needsDecision, codeState, startCodeState, measured, change, route, verdict, sessionId, refused, confirmed } = report;
+  const handedBack = result?.source === 'finish-role';
   const body = result?.answer ?? answer;
   const bounded = utf8Prefix(body, 200 * 1024);
   const reports = result?.verification?.ran ?? [];
@@ -318,6 +331,9 @@ function memoryFinalInput(runId, taskId, report) {
     needs_decision_json: needsDecision ? result?.needsDecision : null,
     needs_approval: result?.needsApproval, refused, unverified, change,
     checks,
+    // What the program saw itself, kept apart from the report above: the commands it observed, the code state at handback
+    // and the files that changed during the run (the record keeps those in the run's scope).
+    ...(report.changed?.length && { run_changed_files: report.changed }), observed_checks: report.observed ?? [], code_state: handedBack ? codeState : null, dead_ends: handedBack ? result.deadEnds : undefined,
     provider_session_id: confirmed ? sessionId : null, observed_model: confirmed ? route.model : 'unreported',
     effort: confirmed ? route.effort : null, fast: confirmed ? route.fast : null, routing_verdict: confirmed ? verdict : null,
     active_ms: measured.activeMs, input_tokens: measured.inputTokens, cached_tokens: measured.cachedTokens, output_tokens: measured.outputTokens,
@@ -353,10 +369,83 @@ function saveRoleHandback(binding, env, result) {
     if (memory.dbPath !== binding.dbPath || !memory.writer) throw new Error('The role project record is unavailable.');
     const writer = memory.pendingRunWrites(binding.runId).size ? memory.deferWrites() : memory.writer;
     const saved = writer.saveRunHandback({ run_id: binding.runId, task_id: binding.taskId, answer: result.answer, calls: result.calls,
-      needsDecision: result.needsDecision, needsApproval: result.needsApproval, findings: result.findings, verification: result.verification });
+      needsDecision: result.needsDecision, needsApproval: result.needsApproval, findings: result.findings, verification: result.verification,
+      deadEnds: result.deadEnds });
     if (saved?.available === false && !saved.spooled) throw new Error('The project could not retain the role handback.');
   } finally { memory.close(); }
 }
 
+// The commands whose result is a check: tests, type checks, linters and builds, as the command phrases name them.
+const CHECK_PHRASES = new Set(['运行测试', '检查类型', '检查代码格式', '构建项目']);
+// False for a command line whose exit status may not be the check's own: a pipe, a ; or || list, a background job or a
+// substitution. An && list is accepted on purpose: its exit 0 means every part passed.
+function plainCommand(command) {
+  const syntax = command.replace(/\\[\s\S]|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g, '').replace(/&&|\d*>&\d+|&>/g, ' ');
+  return !/[|;&\n`]|\$\(/.test(syntax);
+}
+
+// What the helper itself saw a role run: each finished command that is a check, or that a live constraint names, with its
+// result and the code state read at that moment. The program never runs a command a model proposed; it only watches.
+// watched answers whether a live constraint names the command as its check.
+// A result rests on the exit status the adapter states for the command (content.exitCode), and on nothing else: exit 0 of
+// a completed command is a pass, any other integer a fail. A command with no stated exit status leaves no observation,
+// whatever its item status says: one declined, denied, interrupted, timed out or sent to the background never gave one.
+// Codex states it for each command it ran and Claude for each foreground Bash call (claude-sdk/normalize.cjs); agy
+// states none, so a command an agy role runs is never observed. The command judged is the line the role ran: content.ran
+// when the adapter states it (Codex shows the shell around the line; ran is null when that line is unknown), else content.command.
+function createCheckObserver({ fingerprint, watched = () => false, limit = 64 }) {
+  const seen = new Map();
+  return {
+    accept(event) {
+      const { kind, status, content } = event?.payload ?? {};
+      if (event?.replay || event?.type !== 'item.upsert' || kind !== 'command' || !['completed', 'failed'].includes(status)) return;
+      const ran = content && Object.hasOwn(content, 'ran') ? content.ran : content?.command;
+      const command = typeof ran === 'string' ? ran.trim() : '';
+      if (!command || command.length > 300 || !plainCommand(command)) return;
+      const exit = content.exitCode, result = exit === 0 ? status === 'completed' && 'pass' : Number.isInteger(exit) && 'fail';
+      if (!result || seen.get(event.itemId)?.status === result) return;
+      // A record that cannot be read or a code state that cannot be taken leaves no observation; the role's turn goes on.
+      let state = null;
+      try { state = (CHECK_PHRASES.has(content.phrase) || watched(command) === true) && fingerprint(); } catch { return; }
+      if (!state) return;
+      seen.delete(event.itemId);
+      seen.set(event.itemId, { command, status: result, exit_code: exit, code_fingerprint: state, finished_at: Date.now() });
+      if (seen.size > limit) seen.delete(seen.keys().next().value);
+    },
+    checks: () => [...seen.values()],
+  };
+}
+
+const refreshText = outdated => 'Handback refused once: team contracts changed while you worked. Re-check your work against the terms below, fix what no '
+  + 'longer holds, then call finish_role again.\n' + outdated.map(({ key, held, current }) => {
+  const from = held ? 'v' + held : 'not shown to you';
+  if (!current) return `- contract ${key}: ${from} -> withdrawn. No verified version remains: do not rely on it.`;
+  const { subject, terms = [], provider_paths: provider = [], consumer_paths: consumer = [] } = current.fields;
+  return `- contract ${key}: ${from} -> v${current.version} (${current.state}) ${current.title} | ${subject}: ${terms.join('; ')}`
+    + ` | provided by ${provider.join(', ')}` + (consumer.length ? ` | consumed by ${consumer.join(', ')}` : '');
+}).join('\n');
+
+const changedFiles = folder => { try { return [...snapshot(folder)?.files.keys() ?? []]; } catch { return []; } };
+// The versions a refusal has shown each run, kept beside the recorded fact so a write that had to wait cannot refuse twice.
+const refreshedContracts = new Map();
+
+// The gate a role's own tool server runs before it saves a handback. It compares the contract versions the run was shown
+// with the live ones, and the contracts on the files changed in its scope. A difference refuses the handback once, with
+// the new terms, and records that the run now holds them; the next handback passes while those versions still stand.
+function checkRoleHandback(binding, env, files = changedFiles) {
+  const memory = openDispatchMemory(binding.cwd, { env, dispatch: true, existing: true });
+  try {
+    if (memory.dbPath !== binding.dbPath || !memory.reader) return null;
+    const refreshed = refreshedContracts.get(binding.runId) ?? new Map();
+    const outdated = memory.reader.outdatedContracts({ runId: binding.runId, files: files(binding.gitRoot ?? binding.cwd), refreshed });
+    if (!Array.isArray(outdated) || !outdated.length) return null;
+    const contracts = outdated.map(({ key, current }) => ({ key, version: current?.version ?? 0 }));
+    refreshedContracts.set(binding.runId, new Map([...refreshed, ...contracts.map(({ key, version }) => [key, version])]));
+    memory.writer?.run_fact({ type: 'contracts-delivered', id: binding.runId, at: Date.now(), source: 'refresh', contracts });
+    return refreshText(outdated);
+  } finally { memory.close?.(); }
+}
+
 module.exports = { openDispatchMemory, readCodeFingerprint, startMemoryRun, dispatchMemoryContext, recordDetachedControl,
+  createCheckObserver, checkRoleHandback, LOCKED_CONTEXT,
   memoryChange, memoryFinalInput, saveRoleHandback, settleDetachedMemory, roleMemoryUnavailable, recordRoomMessage, roomTimelineInput, roomImages };

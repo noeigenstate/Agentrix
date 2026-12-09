@@ -3,6 +3,7 @@
 Shows the selected project's accepted team settings and its running Orchestrator. Saves edits to the selected scope.
 The dialog uses `src/features/agents/seats-dialog.css` for its layout and controls.
 The team chart marks a role Agentrix no longer ships as 已下线, with the role that took its work over and one click to stop it.
+For a project the dialog has a third tab, 团队记忆: it mounts the team memory panel, which reads and changes its own data, and shows the count the panel reports.
 
 ## Owns
 - `src/features/agents/SeatsDialog.tsx`
@@ -34,6 +35,7 @@ The team chart marks a role Agentrix no longer ships as 已下线, with the role
 - `src/shared/*routing*.ts` (routing commands and automatic lead-switch notices)
 - `src/shared/fast-mode.ts` (a seat's off / fast / ultrafast setting, its words and how it fits another model)
 - `src/features/workspace/useProjectReorder.ts` (the shared drag-to-reorder hook)
+- `src/features/team-memory/TeamMemoryTab.tsx` (the 团队记忆 tab's panel, mounted for a project)
 
 ## Invariants
 - The chart uses the team order and exposes every seat's controls — test: `tests/seats-ui.test.cjs` › "org chart uses fixture order and gives each seat its own model, effort and fast controls"

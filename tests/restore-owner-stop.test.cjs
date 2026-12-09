@@ -44,8 +44,12 @@ test('R5 restoreTerminal continues crashes once, but never an owner stop, includ
     const restore = async () => {
       const restored = createTerminalLifecycle(context).restoreTerminal('t');
       if (kind !== 'ssh') return restored;
+      // The view lets go of the login's link as the last thing its opening does.
+      const opened = Promise.withResolvers();
+      host.terminal.holdLink = () => opened.resolve;
       view.openSshView(host);
-      while (view.sshViewOpening('t')) await new Promise(setImmediate);
+      await opened.promise;
+      assert.equal(view.sshViewOpening('t'), false);
     };
     await restore();
     assert.equal(shells, kind === 'ssh' ? 1 : 0);

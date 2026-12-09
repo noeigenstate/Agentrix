@@ -96,15 +96,25 @@ function carried(f) {
 }
 
 test('a saved key whose account cannot pay stops no session: the refused turn is carried on with the sign-in, in the same conversation', async t => {
-  const f = fixture(t, { key: true }); await f.refuse();
+  const f = fixture(t, { key: true }), started = await f.refuse();
   await waitFor(() => f.fake.inputs.length === 2, 'the turn carried on');
   assert.equal(f.events.findLast(event => event.type === 'limits.updated' && event.payload.notice).payload.notice.action, 'check-console', 'the refused turn says what to do about the key');
   assert.equal(f.runtime.route().billing, 'subscription');
   for (const project of ['p', 'elsewhere']) assert.equal(f.runtime.apiState(project).status, 'ready');
   carried(f);
   assert.deepEqual(notices(f), [{ code: 'sign_in_route', reason: 'credits_exhausted' }]);
-  await new Promise(resolve => setTimeout(resolve, 50));
-  assert.equal(f.fake.inputs.length, 2, 'carried on once');
+  // Carried on once. A turn is carried on as its session falls idle, so the carried turn ends here and the session is idle again:
+  // a second 继续 would be sent at that moment, ahead of the owner's next message, which is the next thing the API takes.
+  const uuid = f.fake.inputs[1].uuid, ended = () => f.events.filter(event => event.type === 'turn.completed').length;
+  const before = ended();
+  f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: uuid, message: { id: randomUUID(), content: [{ type: 'text', text: 'carried on' }] } });
+  f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: uuid, user_message_uuids: [uuid], subtype: 'success', terminal_reason: 'completed',
+    queued_turn_count: 0, total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+  await waitFor(() => ended() === before + 1 && f.router.snapshot('t').state === 'idle', 'the carried turn’s end');
+  await f.router.send('t', started.runtimeSessionId, { clientMessageId: 'next', text: 'The owner’s next message' });
+  await waitFor(() => f.fake.inputs.length === 3, 'the owner’s next message');
+  assert.deepEqual(f.fake.inputs.map(input => input.uuid), ['refused', uuid, 'next'], 'carried on once');
+  assert.equal(f.events.filter(event => event.type === 'turn.started' && event.payload.origin === 'automatic').length, 1);
 });
 
 test('a key revoked mid-session does not stop the session: the turn says so and is carried on with the sign-in', async t => {

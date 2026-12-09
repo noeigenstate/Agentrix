@@ -77,7 +77,8 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
         <datalist id="ssh-hosts">{info?.hosts.map(host => <option value={host} key={host} />)}</datalist>
         <label>{t('远程项目目录')}<input aria-label={t('远程项目目录')} placeholder={t('/home/user/project 或 ~/project')} value={folder} onChange={event => setRemotePath(event.target.value)} required /></label>
         <label>{t('项目名称')} <span>{t('（可选）')}</span><input aria-label={t('项目名称')} placeholder={t('默认使用目录名称')} value={name} onChange={event => setName(event.target.value)} maxLength={120} /></label>
-        <p className="project-add-note">{t('沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；{agents} 都在远端运行。', { agents: cliNames('and') })}</p>
+        <p className="project-add-note">{t('沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；{agents} 在远端运行，{others} 不能在 SSH 项目里运行。Agentrix 版面需要 {leads} 做总指挥。',
+          { agents: cliNames('and', true), others: cliNames('and', false), leads: cliNames('or', true) })}</p>
         {info?.configExists && <p className="ssh-config-path" title={info.configFile}>{t('SSH 配置：{file}', { file: info.configFile })}</p>}
       </div>
         <RecentList<RecentSSH> key="ssh" label={t('最近的连接')} icon={<Globe size={17} />} busy={busy} onOpen={item => void add(() => window.agentrix.addSSHProject({ host: item.host, path: item.path, name: item.name }))} onError={setError}

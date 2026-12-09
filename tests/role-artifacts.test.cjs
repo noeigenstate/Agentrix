@@ -32,9 +32,9 @@ test('finish_role validates UTF-8 bytes, findings and nested fields before writi
     { answer: 'ok', needsDecision: null }, { answer: 'ok', needsDecision: [{ question: 'Q', options: [{ label: 'A' }], recommendation: 'A' }] },
     { answer: 'ok', needsApproval: [{ action: 'Publish' }] }, { answer: 'ok', unexpected: [] },
     { answer: 'ok', verification: { ran: [{ command: 'test', result: 'unknown', note: 'why' }], unverified: [] } },
-  ]) await assert.rejects(tools.finish_role(args), /Invalid finish_role arguments/);
+  ]) await assert.rejects(tools.finish_role({ deadEnds: [], ...args }), /Invalid finish_role arguments/);
   assert.equal(await readRoleResultFile(folder, runId), null);
-  await tools.finish_role({ answer: 'a'.repeat(200 * 1024), findings: Array(20).fill('𠮷'.repeat(1000)) });
+  await tools.finish_role({ answer: 'a'.repeat(200 * 1024), findings: Array(20).fill('𠮷'.repeat(1000)), deadEnds: [] });
   assert.equal((await readRoleResultFile(folder, runId)).calls, 1);
 });
 
@@ -44,7 +44,7 @@ test('the role result MCP exposes one tool and stores a single versioned JSON li
   assert.deepEqual(roleServer, { command: process.execPath, args: [path.join(root, 'dispatch.cjs'), 'mcp-role', runId, folder],
     env: { ELECTRON_RUN_AS_NODE: '1' }, toolNames: ROLE_MCP_TOOLS });
   const roles = createRoleResultTools({ folder, runId, now: () => 123 });
-  const args = { answer: '# Answer\nA line', findings: ['checked'],
+  const args = { answer: '# Answer\nA line', findings: ['checked'], deadEnds: [],
     needsDecision: [{ question: 'Proceed?', options: [{ label: 'Yes', effect: 'Publish' }], recommendation: 'Yes' }],
     needsApproval: [{ action: 'Publish', reason: 'Needs approval' }],
     verification: { ran: [{ command: 'node --test', result: 'pass', note: 'offline' }], unverified: ['production'] } };
@@ -90,12 +90,12 @@ test('Codex puts the result MCP in the read-only worker thread configuration', a
 test('finish_role serializes requests, replaces the answer and counts successful calls across server launches', async t => {
   const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
   const { tools } = createRoleResultTools({ folder, runId });
-  const calls = await Promise.allSettled([tools.finish_role({ answer: 'first', findings: ['old'] }),
-    tools.finish_role({}), tools.finish_role({ answer: 'second' })]);
+  const calls = await Promise.allSettled([tools.finish_role({ answer: 'first', findings: ['old'], deadEnds: [] }),
+    tools.finish_role({}), tools.finish_role({ answer: 'second', deadEnds: [] })]);
   assert.deepEqual(calls.map(call => call.value?.calls ?? call.status), [1, 'rejected', 2]);
   assert.deepEqual((await readRoleResultFile(folder, runId)).findings, []);
   const next = createRoleResultTools({ folder, runId });
-  assert.equal((await next.tools.finish_role({ answer: 'last' })).calls, 3);
+  assert.equal((await next.tools.finish_role({ answer: 'last', deadEnds: [] })).calls, 3);
   const result = await settleRoleResult({ folder, runId, answer: 'short acknowledgement', legacyDecision: () => assert.fail('already finished') });
   assert.equal(result.answer, 'last');
   assert.equal(roleNeedsDecision(result), false);
@@ -210,7 +210,7 @@ for (const expired of [false, true]) test(`role_result explains removal by ${exp
     engine: async (args, { onEvent, roleArtifacts }) => {
       if (args.includes('--detach')) {
         await fs.writeFile(path.join(roleArtifacts.folder, 'answer.md'), expired ? 'result' : 'fallback');
-        if (!expired) await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({ answer: 'result', findings: ['checked'] });
+        if (!expired) await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({ answer: 'result', findings: ['checked'], deadEnds: [] });
         await stampRoleArtifacts(roleArtifacts, 'ended', now - 1);
         onEvent(started(runId, 'claude'));
       } else onEvent(ended(runId, 'exit', { agent: 'claude', result: { source: expired ? 'final-text' : 'finish-role', out: 'answer.md' } }));

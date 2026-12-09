@@ -6,6 +6,17 @@ function remember(map, key, value) {
   if (map.size > LIMIT) map.delete(map.keys().next().value);
 }
 const textOf = block => block.text ?? block.thinking ?? '';
+// The exit status a foreground Bash result itself states, which the feed shows and the check observer rests on: 0 where
+// the result is no error, N where an error result opens with "Exit code N". Null where it states none: a refusal or a
+// timeout, a command asked into the background (input, the JSON of the call) or moved there by the CLI, and a non-zero
+// status the CLI read as no error (returnCodeInterpretation, as for a grep that matched nothing).
+function bashExit(record, block, text, input) {
+  if (/"run_in_background":(?:true|"true")/.test(input)) return null;
+  if (block.is_error) return /^Command timed out/m.test(text) ? null : Number(/^Exit code ([1-9]\d{0,2})\b/.exec(text)?.[1] ?? 0) || null;
+  const result = record.tool_use_result ?? record.toolUseResult ?? {};
+  const unstated = result.backgroundTaskId || result.backgroundedByUser || result.timedOutAfterMs != null || result.returnCodeInterpretation;
+  return unstated || /^Command\b[^\n]*\bbackground/i.test(text) ? null : 0;
+}
 function createNormalizer(emit, clean = value => value, captureReply) {
   const records = new Map(), messages = new Map(), tools = new Map();
   let current, compacted = false;
@@ -137,8 +148,10 @@ function createNormalizer(emit, clean = value => value, captureReply) {
       for (const block of blocks.filter(block => block.type === 'tool_result')) {
         const previous = tools.get(block.tool_use_id);
         const interrupted = claudeToolInterrupted(message, block), agent = ['Agent', 'Task'].includes(previous?.content.name);
+        const shown = interrupted || agent ? '' : output(block.content), bash = previous?.content.name === 'Bash';
+        const exit = bash ? { exitCode: interrupted ? null : bashExit(message, block, shown, previous.content.input) } : {};
         publish('item.upsert', { kind: previous?.kind || 'tool', status: interrupted ? 'interrupted' : block.is_error ? 'failed' : 'completed',
-          content: { ...previous?.content, output: interrupted || agent ? '' : output(block.content) } }, { itemId: block.tool_use_id });
+          content: { ...previous?.content, output: shown, ...exit } }, { itemId: block.tool_use_id });
         tools.delete(block.tool_use_id);
       }
       const text = claudeText(message);

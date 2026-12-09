@@ -63,9 +63,18 @@ function blocked(agent: AgentProvider, agents: AgentsState | null, remote: boole
   return null;
 }
 
+// A seat whose CLI does not run on another computer (Claude Code over SSH) is refused before anything is made: the words stay in the box, no
+// split is added and nothing is sent. The pane's own start still opens its terminal, where main says the same (electron/features/ssh/view.cjs).
+function remoteRefusal(agent: AgentProvider | null | undefined, remote: boolean): Notice | null {
+  if (!remote || !agent || support(adapterOf(agent)!.manifest, 'ssh.native').ok) return null;
+  return { text: t('总指挥用的 {name} 不能在 SSH 项目里运行，所以这里只能打开终端。请在「团队与模型」里为总指挥选 {names}，再发消息。',
+    { name: labelOf(agent), names: cliNames('or', true) }), seats: true };
+}
+
 const refusal = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
 
-// The latest conversation is continued through main's resume, which takes the number it saved and else the newest in the history. A lookup that
+// The latest conversation is continued through main's resume, which takes the number it saved and else, for a local pane, the newest in the
+// history (an SSH pane continues only its own). A lookup that
 // fails is a refusal with its reason, told with 重试: it never starts a new conversation in place of the one it could not find. Only main's empty
 // answer (it looked, and there is none) starts a new one.
 async function startNative(bridge: NativeBridge, id: string, agent: AgentProvider, fresh: boolean): Promise<Result<unknown>> {
@@ -108,8 +117,6 @@ async function startIn(id: string, agent: AgentProvider, remote: boolean, termin
   const fresh = terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
   const bridge = nativeBridge();
   if (!bridge) return failed();
-  // Every CLI runs natively; one that cannot do so on another computer (Claude over SSH) is said, never started in a terminal.
-  if (!support(adapterOf(agent)!.manifest, remote ? 'ssh.native' : 'native').ok) return { text: t('{name} 不能在远程项目里运行。', { name: labelOf(agent) }), section: 'agents' };
   const started = await startNative(bridge, id, agent, fresh).catch(refusal);
   refreshNativeSession(id);
   return started.ok ? null : { text: failedWords(started.error), section: 'agents', retry: true };
@@ -158,31 +165,36 @@ export function LeadStart({
   // Main's reason the owner has asked past (a message or 重试); a reason that has not been is told and holds the start.
   const [answered, setAnswered] = useState<string | null>(null);
   const told = error && error !== answered ? error : null;
-  const [attempt, setAttempt] = useState<{ terminalId: string; notice: Notice | null } | null>(null);
+  // The box's own start: on its way while it has no notice. A small card's box keeps it as the card hands it the split that start added.
+  const [attempt, setAttempt] = useState<{ notice: Notice | null } | null>(null);
   const [text, setText] = useState('');
   const [asked, setAsked] = useState<{ text: string; at: number } | null>(null);
-  // Words a start left waiting for a conversation that never took them (its CLI went away) come back to the box.
-  useEffect(() => { const back = takeFirstMessage(terminalId); if (back) setText(current => current || back.text); }, [terminalId]);
+  const starting = !!attempt && !attempt.notice;
+  // Words a start left waiting for a conversation that never took them (its CLI went away) come back to the box; never those of this box's
+  // own start on its way, which wait under the split it added for the conversation that opens there.
+  useEffect(() => {
+    const back = starting ? null : takeFirstMessage(terminalId);
+    if (back) setText(current => current || back.text);
+  }, [terminalId]); // eslint-disable-line react-hooks/exhaustive-deps -- asked once for each pane the box stands for
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   const agent = seat === 'unreadable' ? null : seat;
-  const block = seatBlock(seat, agents, remote);
-  const tried = attempt?.terminalId === terminalId ? attempt : null, starting = !!tried && !tried.notice;
+  const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
   const begin = (current: AgentProvider, words: string | null) => {
-    setAttempt({ terminalId, notice: null });
+    setAttempt({ notice: null });
     void startLead(terminalId, projectId, current, remote, split, onAction, words).then(({ notice, id }) => {
       // A failed start gives the words back, also ones sent while a start of the pane's own was on its way.
       const back = notice ? takeFirstMessage(id) ?? (words === null ? null : { text: words }) : null;
       if (back) { setText(current => current || back.text); setAsked(null); }
-      setAttempt({ terminalId, notice });
+      setAttempt({ notice });
     });
   };
-  const ready = (armed || wanted) && !!agent && block === null && !tried && !halted && !told;
+  const ready = (armed || wanted) && !!agent && block === null && !attempt && !halted && !told;
   useEffect(() => {
     if (!ready || !agent) return;
     setWanted(false); begin(agent, null);
   }, [ready]); // eslint-disable-line react-hooks/exhaustive-deps -- one start per arming
   useEffect(() => { if (armed) box.current?.focus(); }, [armed]);
-  const sendable = !!text.trim() && !asked && !!agent && block === null;
+  const sendable = !!text.trim() && !asked && !!agent && block === null && !refused;
   // The owner's message is the owner asking: it starts the CLI also after it kept exiting. One sent while the pane's own start is on its way waits for it.
   const send = () => {
     const words = text.trim();
@@ -199,7 +211,7 @@ export function LeadStart({
   const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAnswered(error); setAttempt(null); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
-  const notice = tried?.notice ?? block ?? (told ? { text: failedWords(told), retry: true } : exits);
+  const notice = attempt?.notice ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);
   const line = starting && agent ? t('正在启动 {name}…', { name: labelOf(agent) }) : seat === undefined ? t('正在读取总指挥的设置…') : null;
   const name = agent ? labelOf(agent) : t('总指挥');
   return <div className="reading-view lead-start">

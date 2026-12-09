@@ -151,11 +151,11 @@ function runningWork(host) {
 }
 
 // A restart interrupts the roles at work under the panes it restarts: the owner confirms once, told how many. With none it
-// just restarts.
+// just restarts; 重新连接 SSH, which ends an answer in flight with the connection, then asks what one pane's restart asks.
 async function confirmProjectRestart(host, id, panes) {
   const { dialog, findProject, t, window } = host;
   const count = panes.reduce((sum, pane) => sum + rolesAt(host, pane), 0);
-  if (!count) return true;
+  if (!count) return findProject(id).kind !== 'ssh' || !panes.some(pane => answering(host, pane)) || host.confirmTerminalClose(id, '重启', true);
   const result = await dialog.showMessageBox(window, {
     type: 'question', title: t('重启当前项目'), message: t('重启“{name}”？', { name: findProject(id).name }),
     detail: t('有 {count} 个角色正在运行，重启会打断它们。', { count }), buttons: [t('取消'), t('确认重启')], defaultId: 0, cancelId: 0,

@@ -9,7 +9,8 @@ const {
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
 const { teamBrief, teamEntries, visibleEntry, visibleEntryIds } = require('./team-projection.cjs');
-const { readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
+const { isConstraintCheck, outdatedContracts } = require('./team-evidence.cjs');
+const { gateFactTypes, readRunSteps, runFactTypes, runSteps } = require('./write.cjs');
 const {
   createCheckEvaluationContext, isPlaceholderBug, isSettledTask, isStaleWaitingTask, supersededCheckVerdict,
 } = require('./predicates.cjs');
@@ -62,6 +63,19 @@ function listActiveRules(db, allowGlobs) {
   const allow = allowGlobs.map(pathOf).filter(Boolean);
   return rows.filter(row => row.scope === 'project' || row.scope === 'workflow'
     || json(row.scope_paths_json).some(pattern => allow.some(file => scopesIntersect(pattern, file))));
+}
+
+// Every version of every owner rule, newest first, with the status it has now: a version a later one replaced reads superseded.
+// A revoked version says the reason the owner gave: revokeRule keeps it as the body of the owner's timeline decision
+// named after the proof of that revocation, which the version stores as its confirmation.
+function listRules(db) {
+  const reason = db.prepare("SELECT body FROM timeline WHERE id='rule-revoked:'||? AND speaker_kind='owner'");
+  return db.prepare('SELECT r.*,(SELECT max(n.version) FROM rules n WHERE n.rule_key=r.rule_key) AS latest FROM rules r'
+    + ' ORDER BY r.created_at DESC,r.version DESC,r.id').all().map(row => ({
+    id: row.id, key: row.rule_key, version: row.version, status: row.version < row.latest && row.status !== 'proposed' ? 'superseded' : row.status,
+    scope: row.scope, scopePaths: json(row.scope_paths_json), title: row.title, body: row.body, createdAt: row.created_at, confirmedAt: row.confirmed_at,
+    reason: row.status === 'revoked' ? reason.get(row.confirm_evidence)?.body ?? null : null,
+  }));
 }
 
 // A memory entry's status is its state and its model its author's. A file an older release wrote has no such table until a writable open.
@@ -679,7 +693,8 @@ function buildHandoffContext(db, { folderLabel = '', maxBytes = 16 * 1024, struc
   }
   const summaries = [
     ['Owner rules', rules.map(rule => '- ' + clip(rule.title, 160) + ': ' + clip(rule.body, 1000)), 3 * 1024 - 32],
-    ['Team memory', team.lines.length ? [...team.lines, team.note] : [], 3 * 1024 - 32],
+    // The owner's locked entries are never cut: the section's share grows to hold them.
+    ['Team memory', team.lines.length ? [...team.lines, team.note] : [], Math.max(3 * 1024 - 32, team.lockedBytes + bytes(team.note) + 64)],
     ['Tasks', taskLines, 4 * 1024 - 32],
     ['Open issues and failed checks', [...bugs.map(formatHandoffBug), ...checks.map(formatHandoffCheck)], 3 * 1024 - 32],
   ];
@@ -713,13 +728,11 @@ function listRunFacts(db, { runId, sessionId, messageIds, types, limit } = {}) {
     args.push(JSON.stringify(messages));
   }
   if (!choices.length) return [];
-  let where = '(' + choices.join(' OR ') + ')';
-  if (Array.isArray(types)) {
-    const selected = runFactTypes.filter(type => types.includes(type));
-    if (!selected.length) return [];
-    where += ' AND type IN (' + placeholders(selected) + ')';
-    args.push(...selected);
-  }
+  // A reader that names no type gets the facts of the conversation, not the memory gate's bookkeeping.
+  const selected = runFactTypes.filter(type => Array.isArray(types) ? types.includes(type) : !gateFactTypes.includes(type));
+  if (!selected.length) return [];
+  const where = '(' + choices.join(' OR ') + ') AND type IN (' + placeholders(selected) + ')';
+  args.push(...selected);
   return db.prepare('SELECT fact_json FROM run_facts WHERE ' + where + ' ORDER BY occurred_at,rowid LIMIT ?')
     .all(...args, Number.isSafeInteger(limit) && limit >= 0 ? limit : -1).map(row => JSON.parse(row.fact_json));
 }
@@ -797,7 +810,10 @@ const reads = {
   leadRoleResult,
   search, getEntry, getMyTask, taskBoard, fileHistory, listActiveRules, buildBriefContext, buildHandoffContext,
   findCheckResult, recentFailedChecks: relatedFailures, protectedBugs, listRunFacts, listWorkerSessions, formatRecentRoleFindings, runView,
-  teamEntries, teamBrief,
+  teamEntries, teamBrief, listRules,
+  // What the handback gate and the check observer ask: the contracts that changed under a run, and the commands constraints name.
+  outdatedContracts: (db, { runId, files, refreshed } = {}) => hasTeamEntries(db) ? outdatedContracts(db, runId, files, refreshed) : [],
+  isConstraintCheck: (db, command) => hasTeamEntries(db) && typeof command === 'string' && isConstraintCheck(db, command),
 };
 
 function createMemoryReader(db) {
