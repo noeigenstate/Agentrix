@@ -3203,6 +3203,8 @@
   "本机 Codex 有全局规则文件 {path}，它会作用于每个项目，Agentrix 无法为本会话关闭它。": "This computer's Codex has a global rules file, {path}. It applies to every project, and Agentrix can't turn it off for this session.",
   "实验室不共享你的 Codex 登录，GPT（Sol）方案暂不可用。": "The Lab doesn't share your Codex sign-in, so the GPT (Sol) approach is unavailable for now.",
   "指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。": "Conductor mode is off, so roles cannot be @-mentioned. Turn it on and send again.",
+  "团队卡片更整齐": "Tidier team cards",
+  "团队与模型里，团队成员外面的背景框去掉了，总指挥和每个角色都是同样大小的方形卡片，模型和思考深度分两行显示。": "In Team & models the box around the team members is gone, and the lead and every role are square cards of one size, with the model and its effort on two lines.",
   "单兵模式不能@角色": "No @roles outside conductor mode",
   "关着指挥家模式时，输入框里的 @ 不再列出团队角色，也不能把消息发给角色，@ 只用来选项目里的文件；打开指挥家模式后照常可以 @ 角色。": "With conductor mode off, @ in the message box no longer lists team roles and a message cannot be sent to a role; @ only picks files of the project. With conductor mode on, roles can be @-mentioned as before.",
   "显示真实思考深度": "Shows the real thinking effort",

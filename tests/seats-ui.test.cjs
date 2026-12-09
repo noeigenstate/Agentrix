@@ -351,23 +351,29 @@ test('Escape closes the open menu first and then the dialog; the X closes it too
   assert.equal(h.closed.length, 2);
 });
 
-test('the chart joins its levels with centred lines, lays the team out in three columns and moves the palette into a drawer below 1400 px', () => {
+test('the chart joins its levels with centred lines, lays the team out as equal squares in up to three columns and moves the palette into a drawer below 1400 px', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
-  assert.match(css.rule('.seats-team-grid')['grid-template-columns'], /^repeat\(3,/);
-  assert.match(css.rule('.seats-team-grid', '@media (max-width: 940px)')['grid-template-columns'], /^repeat\(2,/);
-  assert.match(css.rule('.seats-team-grid', '@media (max-width: 480px)')['grid-template-columns'], /^minmax\(0, 1fr\)$/);
+  // Every member's card, the lead's included, is one square of the chart's size; a row holds as many as fit, and the side padding stops it at three.
+  assert.match(css.rule('.seats-chart')['--seat-size'], /^\d+px$/);
+  assertRule(css, '.seats-team-card', { width: 'var(--seat-size)', 'aspect-ratio': '1 / 1', 'min-height': '0' });
+  assertRule(css, '.seats-team-grid', { 'grid-template-columns': 'repeat(auto-fit, var(--seat-size))', 'grid-auto-rows': 'var(--seat-size)', 'justify-content': 'center' });
+  assert.match(css.rule('.seats-team-grid')['padding-inline'], /100% - 3 \* var\(--seat-size\) - 2 \* var\(--seat-gap\)/);
+  assert.ok(!css.blocks.some(({ selector, context }) => context.length && /seats-team-(grid|card)/.test(selector)), 'the squares are the same at every window size');
+  // The team has no box of its own: the caption and the squares sit on the chart.
+  for (const property of ['border', 'background', 'padding']) assert.equal(css.rule('.seats-team-group')[property], undefined, property);
   assertRule(css, '.seats-palette', { display: 'none' });
   assertRule(css, '.seats-palette.is-open', { display: 'flex' });
   assert.equal(css.rule('.seats-palette', '@media (width >= 1400px)').display, 'flex');
   assertRule(css, '.seats-chart-link', { 'pointer-events': 'none' });
   assert.equal(css.rule('.seats-chart-link::before').inset, '0 50%');
   assert.ok(!css.declarations.some(({ property }) => property === '--bus-inset'), 'no branching bus across rows');
-  // The lead's row is narrower than the team box and centred on the line; its name row wraps rather than overflows.
-  assertRule(css, '.seats-team-card.is-lead', { width: 'min(100%, 720px)', 'margin-inline': 'auto' });
-  assertRule(css, '.seats-team-card.is-lead .seats-team-name', { 'flex-wrap': 'wrap' });
-  assert.equal(css.rule('.seats-team-card.is-lead .seats-gem', '@media (max-width: 700px)').width, '100%');
-  // Every card's model pill sits at its bottom, so pills in one row line up.
-  assertRule(css, '.seats-team-card .seats-gem', { 'margin-top': 'auto' });
+  // The lead's square is centred on the line and takes its size from the shared rule; a card's name row wraps rather than overflows.
+  assertRule(css, '.seats-team-card.is-lead', { 'margin-inline': 'auto' });
+  for (const property of ['width', 'height', 'aspect-ratio']) assert.equal(css.rule('.seats-team-card.is-lead')[property], undefined, property);
+  assertRule(css, '.seats-team-card .seats-team-name', { 'flex-wrap': 'wrap' });
+  // The words take the room above the controls and are cut before the square grows, so the model buttons in one row line up at the bottom.
+  assertRule(css, '.seats-team-info', { flex: '1 1 0', 'min-height': '0', overflow: 'clip' });
+  assertRule(css, '.seats-gem', { flex: 'none' });
   assert.deepEqual(css.atRules.filter(rule => rule.startsWith('@keyframes ')), []);
   assert.deepEqual(css.declarations.filter(({ property }) => property === 'animation'), []);
 });

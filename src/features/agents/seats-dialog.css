@@ -63,8 +63,9 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-mk[data-family="none"] { background: transparent; border: 1px solid var(--text-2); }
 
 .seats-work { display: flex; flex: 1; min-height: 0; position: relative; }
-/* The team tree: the owner's pill, the lead's centred row and the team box, joined by straight centred lines. */
-.seats-chart { --seat-gap: 16px; --seats-inset: color-mix(in srgb, var(--bg-app) 55%, var(--bg-card)); flex: 1; min-width: 0; overflow: auto;
+/* The team tree: the owner's pill, the lead's square and the team's squares under their caption, joined by straight centred lines.
+   --seat-size is the side of every member's card, the lead's included. */
+.seats-chart { --seat-gap: 16px; --seat-size: 224px; --seats-inset: color-mix(in srgb, var(--bg-app) 55%, var(--bg-card)); flex: 1; min-width: 0; overflow: auto;
   padding: 20px 24px 24px; background: var(--bg-app); }
 .seats-owner { display: flex; align-items: center; gap: 12px; width: fit-content; max-width: 100%; min-height: 40px; margin-inline: auto; padding: 0 20px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); }
@@ -73,63 +74,75 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-owner p, .seats-team-output { color: var(--text-2); }
 .seats-chart-link { position: relative; height: 16px; pointer-events: none; }
 .seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
-.seats-team-group { display: flex; flex-direction: column; gap: 12px; min-width: 0; padding: 12px 16px 16px;
-  border: 1px solid var(--border); border-radius: 16px; background: color-mix(in srgb, var(--bg-card) 45%, var(--bg-app)); }
+.seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
 .seats-team-group > h4 { margin: 0; color: var(--text-2); font-size: 14px; line-height: 20px; font-weight: 600; }
 .seats-team-grid.is-unavailable, .seats-add-role.is-unavailable { opacity: 0.45; pointer-events: none; }
-.seats-mode-note { margin: 0; color: var(--text-2); }
+.seats-mode-note { margin: 0; color: var(--text-2); text-align: center; }
 /* A role Agentrix no longer ships: a warning-coloured word, never a fill. */
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
-.seats-btn.seats-conductor { height: 28px; border-radius: 999px; }
+.seats-btn.seats-conductor { flex: none; align-self: flex-start; border-radius: 999px; }
 .seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
 .seats-btn.seats-conductor.is-on { border-color: var(--text-1); color: var(--text-1); }
 .seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--running); }
-.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-auto-rows: minmax(156px, auto); gap: var(--seat-gap); }
+/* As many squares in a row as fit, three at most, centred under the lead: the lead's square stands over the middle column. The grid takes the whole
+   row under the caption, and its side padding leaves room for three columns only. */
+.seats-team-grid { position: relative; display: grid; grid-template-columns: repeat(auto-fit, var(--seat-size)); grid-auto-rows: var(--seat-size);
+  flex: 0 0 100%; justify-content: center; gap: var(--seat-gap); padding-inline: max(0px, calc((100% - 3 * var(--seat-size) - 2 * var(--seat-gap)) / 2)); }
 /* Reordering by drag, as the project cards: each card keeps a slot in the grid; the lifted card follows the pointer with an edge in the primary text colour, its slot a dashed outline. */
 .seats-team-slot { position: relative; display: flex; min-width: 0; }
-.seats-team-slot > .seats-team-card { flex: 1; cursor: grab; }
+.seats-team-slot > .seats-team-card { cursor: grab; }
 .seats-team-grid.is-reordering .seats-team-card.drag-source { position: fixed; left: var(--drag-left); top: var(--drag-top); width: var(--drag-width); height: var(--drag-height);
   transform: translate3d(var(--drag-x), var(--drag-y), 0); z-index: 100; cursor: grabbing; outline: 2px solid var(--text-1); will-change: transform; }
 .seats-team-card.drag-source, .seats-team-card.drag-source * { pointer-events: none !important; }
 .seats-team-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); border-radius: 12px; pointer-events: none; }
-.seats-team-card { position: relative; display: flex; flex-direction: column; gap: 8px; min-width: 0;
-  padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); transition: border-color .12s ease; }
+/* Every member's card is one square: the name and its tags on top, the description under them, the controls at the bottom. --detail-bottom lifts
+   the full text of a focused line clear of those controls. */
+.seats-team-card { --detail-bottom: 64px; position: relative; display: flex; flex-direction: column; gap: 8px; width: var(--seat-size); aspect-ratio: 1 / 1;
+  min-width: 0; min-height: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); transition: border-color .12s ease; }
 .seats-team-card:hover { border-color: var(--border-hover); }
-/* The lead's row is narrower than the team box and centred under the owner, so the three levels read as a tree; its name row wraps the switch before it overflows. */
-.seats-team-card.is-lead { flex-direction: row; align-items: center; gap: 16px; width: min(100%, 720px); min-height: 80px; margin-inline: auto; padding: 12px 16px; }
-.seats-team-card.is-lead .seats-team-name { flex-wrap: wrap; row-gap: 4px; }
+/* The lead's square is centred under the owner, so the three levels read as a tree. */
+.seats-team-card.is-lead { --detail-bottom: 104px; margin-inline: auto; }
 .seats-team-card:not(.is-lead) .seats-team-output { color: var(--text-3); }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
-.seats-team-info { display: grid; gap: 4px; min-width: 0; }
-.seats-team-card:not(.is-lead) .seats-team-name { padding-inline-end: 40px; }
-.seats-team-card.is-lead .seats-team-info { flex: 1; }
-.seats-team-info p, .seats-team-name h3, .seats-role-english, .seats-owner p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* The words give way before the square does: what cannot fit is cut 4px out, which leaves a focused line its outline. */
+.seats-team-info { display: grid; flex: 1 1 0; align-content: start; gap: 4px; min-width: 0; min-height: 0; overflow: clip; overflow-clip-margin: 4px; }
+.seats-team-output > p, .seats-team-name h3, .seats-role-english, .seats-owner p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* A description wraps inside its square and ends in an ellipsis: three lines on a team card, two on the lead's, which also holds the mode switch. */
+.seats-team-info > p, .seats-team-card.is-lead .seats-team-output > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  flex: none; min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
+.seats-team-card.is-lead .seats-team-output > p { -webkit-line-clamp: 2; }
+.seats-team-card.is-lead .seats-team-output:has(.seats-state) > p, .seats-team-info:has([data-retire-role]) > p { -webkit-line-clamp: 1; }
 .seats-team-output { display: flex; align-items: center; gap: 8px; height: 20px; min-width: 0; }
 .seats-team-output > p { flex: 1; }
-[data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px 44px; z-index: 2; pointer-events: none;
+.seats-team-card.is-lead .seats-team-output { flex-direction: column; align-items: stretch; gap: 4px; height: auto; }
+[data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px var(--detail-bottom, 44px); z-index: 2; pointer-events: none;
   padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-menu); color: var(--text-1);
   white-space: normal; overflow-wrap: anywhere; box-shadow: var(--seats-shadow); }
 .seats-team-card.is-lead .seats-team-output p { color: var(--text-1); }
 .seats-team-card.is-lead .seats-team-output p > span { color: var(--text-2); }
 .seats-state { flex: 0 1 auto; }
 .seats-team-name { display: flex; align-items: center; gap: 8px; min-height: 32px; min-width: 0; color: var(--text-2); }
+/* In a square the name row is two lines: the icon and the name, then the English name and the tags. The name takes the first line up to the role
+   menu button (54px less: the 26px icon and the 28px the button reaches into the row), so what follows always starts the second. */
+.seats-team-card .seats-team-name { flex-wrap: wrap; gap: 4px 8px; min-height: 0; margin-bottom: 4px; }
+.seats-team-card .seats-team-name h3 { flex: 0 0 calc(100% - 54px); margin-inline-end: 28px; }
 .seats-team-name h3, .seats-owner h3 { color: var(--text-1); font-size: 16px; font-weight: 600; }
 .seats-role-icon { display: grid; place-items: center; flex: none; color: var(--text-2); pointer-events: none; }
-.seats-team-card:not(.is-lead) .seats-role-more { position: absolute; top: 12px; inset-inline-end: 12px; }
+.seats-team-card .seats-role-more { position: absolute; top: 8px; inset-inline-end: 8px; }
+.seats-team-card .seats-role-more:not(:hover) { border-color: transparent; }
 .seats-tag.seats-lead-lock { padding-inline: 4px; }
 .seats-team-card .seats-chg { padding: 0; border: 0; }
-.seats-gem { display: grid; grid-template-columns: auto minmax(0, max-content) minmax(0, 1fr) auto; flex: none; align-items: center;
-  gap: 8px; width: 100%; min-width: 0; height: 32px; padding: 0 12px;
-  border: 1px solid var(--border); border-radius: 999px; background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
+/* The model button is two lines in a square: the model beside its family dot, then the effort and the other settings under the name. */
+.seats-gem { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; flex: none; align-items: center; align-content: center;
+  gap: 0 8px; width: 100%; min-width: 0; height: 48px; padding: 0 12px;
+  border: 1px solid var(--border); border-radius: 8px; background: var(--seats-inset, var(--bg-input)); color: var(--text-1); font: inherit; text-align: start;
   cursor: pointer; touch-action: none; }
-.seats-team-card .seats-gem { margin-top: auto; }
-.seats-team-card.is-lead .seats-gem { width: clamp(240px, 38%, 300px); margin-top: 0; }
 .seats-gem:hover, .seats-gem[aria-expanded="true"] { border-color: var(--border-hover); background: var(--bg-hover); }
 .seats-gem > * { pointer-events: none; }
 .seats-gem-name, .seats-gem-summary { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .seats-gem-name { grid-column: 2; font-weight: 600; }
-.seats-gem-summary { color: var(--text-2); text-align: end; }
-.seats-gem[data-ultracode-on] { grid-template-columns: auto minmax(0, 1fr) auto auto; }
+.seats-gem-summary { grid-area: 2 / 2; color: var(--text-2); }
+.seats-gem > svg { grid-area: 1 / 3 / span 2; }
 .seats-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 .seats-ghost { position: fixed; z-index: 450; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
   border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-card); pointer-events: none; }
@@ -218,10 +231,6 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 }
 @media (min-width: 941px) and (max-height: 840px) {
   .seats-chart { --seat-gap: 12px; padding-block: 8px; }
-  .seats-team-grid { grid-auto-rows: minmax(132px, auto); }
-  .seats-team-card:not(.is-lead) { gap: 4px; padding-block: 8px; }
-  .seats-team-card:not(.is-lead) .seats-team-info { gap: 2px; }
-  .seats-team-card:not(.is-lead) .seats-role-more { top: 8px; }
   .seats-body:has(.seats-chart) .seats-strip { max-height: 76px; overflow-y: auto; gap: 4px; padding-block: 4px; }
   .seats-body:has(.seats-chart) .seats-strip > * { flex: none; }
   .seats-body:has(.seats-chart) .seats-banner { padding-block: 4px; }
@@ -234,17 +243,10 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
   .seats-palette .seats-palette-close, [data-palette-toggle] { display: none; }
 }
 @media (max-width: 940px) {
-  .seats-team-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .seats-head, .seats-toolbar, .seats-sources { flex-wrap: wrap; }
 }
 @media (max-width: 700px) {
-  .seats-team-card.is-lead { flex-direction: column; align-items: stretch; }
-  .seats-team-card.is-lead .seats-gem { width: 100%; }
   .seats-strip { padding-inline: 12px; }
-}
-@media (max-width: 480px) {
-  .seats-team-grid { grid-template-columns: minmax(0, 1fr); }
-  .seats-team-group { padding-inline: 12px; }
 }
 
 .seats-dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }

@@ -785,10 +785,6 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
         {custom && <span className="seats-tag">{t('项目角色')}</span>}
         <RetiredTag state={state} role={role} stop />
         {lead && <span className="seats-tag seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
-        {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
-          aria-pressed={!!state.draft.config.conductor} disabled={state.draft.saving}
-          onClick={() => state.draft.setConfig({ ...state.draft.config, conductor: !state.draft.config.conductor })}>
-          <i className="seats-conductor-knob" aria-hidden="true" />{t(state.draft.config.conductor ? '指挥家模式：开' : '指挥家模式：关')}</button>}
         {changed && <span className="seats-chg" title={t('已改')}>●<span className="seats-sr-only">{t('已改')}</span></span>}
       </div>
       {lead
@@ -799,6 +795,10 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
             {mark && stateMark(mark)}</div></>}
     </div>
     {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
+    {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
+      aria-pressed={!!state.draft.config.conductor} disabled={state.draft.saving}
+      onClick={() => state.draft.setConfig({ ...state.draft.config, conductor: !state.draft.config.conductor })}>
+      <i className="seats-conductor-knob" aria-hidden="true" />{t(state.draft.config.conductor ? '指挥家模式：开' : '指挥家模式：关')}</button>}
     <SeatPicker state={state} role={role} />
     <button type="button" className="seats-btn is-icon seats-role-more" data-role-more={id}
       aria-haspopup="menu" aria-expanded={menu?.slot === id && menu.kind === 'role'} title={moreTitle} aria-label={moreTitle}
@@ -812,7 +812,7 @@ function TeamChart({ state }: DialogPart) {
   const shown = order ? order.flatMap(id => team.find(role => role.id === id) ?? []) : team;
   const changed = changedSeats(enabled.map(role => role.id), working, baseline);
   const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable';
-  // Three levels joined by straight centred lines: the owner, the lead's narrower centred row, then one box around the team, so no line crosses rows.
+  // Three levels joined by straight centred lines: the owner, the lead's square, then the team's squares under their caption, so no line crosses rows.
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab">
     <div className="seats-owner" data-owner>
       <span className="seats-role-icon"><User size={18} aria-hidden="true" /></span>

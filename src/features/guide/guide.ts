@@ -3,6 +3,7 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "团队卡片更整齐", text: "团队与模型里，团队成员外面的背景框去掉了，总指挥和每个角色都是同样大小的方形卡片，模型和思考深度分两行显示。", highlight: true },
   { title: "单兵模式不能@角色", text: "关着指挥家模式时，输入框里的 @ 不再列出团队角色，也不能把消息发给角色，@ 只用来选项目里的文件；打开指挥家模式后照常可以 @ 角色。", highlight: true },
   { title: "显示真实思考深度", text: "左侧主模型一栏现在显示 Claude 实际运行的思考深度（取自 Claude Code 每一轮上报的值）；在团队与模型里换模型或思考深度后立即显示新设置，不再一直停在“正在切换到”。换到另一款 CLI 时也会带上席位里的思考深度和快速设置。", highlight: true },
   { title: "可切换到 Claude", text: "修复：把总指挥从 Codex 或 Antigravity 换到 Claude 时总是提示“未能切换”、重试也无效的问题。切换失败时，提示里现在会写出原因。", highlight: true },
