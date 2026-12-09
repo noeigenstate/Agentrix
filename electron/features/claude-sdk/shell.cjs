@@ -2,6 +2,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 const childProcess = require('node:child_process');
 const { spawn, execFile } = childProcess;
+const { randomUUID } = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
 
 function shellExecutable(env, { platform = process.platform } = {}) {
   if (platform !== 'win32') return '/bin/bash';
@@ -21,6 +23,29 @@ function shellExecutable(env, { platform = process.platform } = {}) {
   throw new Error('找不到命令使用的 Bash。');
 }
 
+const OUTPUT_LIMIT = 30000, TRUNCATED = '\n[输出已截断]';
+// The output a command has written so far, kept to OUTPUT_LIMIT characters with the marker last; `output` sees each change.
+function outputBuffer(output) {
+  let stdout = '', stderr = '', combined = '', truncated = false;
+  return {
+    append(field, text) {
+      if (truncated) return;
+      const remaining = OUTPUT_LIMIT - stdout.length - stderr.length;
+      const clipped = text.slice(0, Math.max(0, remaining));
+      if (field === 'stdout') stdout += clipped; else stderr += clipped;
+      combined += clipped;
+      if (text.length > remaining) {
+        truncated = true;
+        combined = combined.slice(0, OUTPUT_LIMIT - TRUNCATED.length) + TRUNCATED;
+        if (stderr.length >= TRUNCATED.length) stderr = stderr.slice(0, -TRUNCATED.length) + TRUNCATED;
+        else { stdout = stdout.slice(0, OUTPUT_LIMIT - stderr.length - TRUNCATED.length); stderr += TRUNCATED; }
+      }
+      output({ stdout, stderr, combined });
+    },
+    result: exitCode => ({ exitCode, stdout, stderr, combined }),
+  };
+}
+
 function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
   const safe = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:ANTHROPIC_|OPENAI_|CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(?:OAUTH|API_KEY|AUTH)|CODEX_(?:API_KEY|AUTH|ACCESS_TOKEN)|AWS_(?:ACCESS_KEY_ID$|ACCESS_KEY$|SECRET_ACCESS_KEY$|SESSION_TOKEN$|SECURITY_TOKEN$|WEB_IDENTITY_TOKEN_FILE$|CONTAINER_AUTHORIZATION_TOKEN(?:_FILE)?$|BEARER_TOKEN_BEDROCK$)|AZURE_|GOOGLE_APPLICATION_CREDENTIALS$)|(?:^|_)(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN|SECRET_ACCESS_KEY)$/i.test(key)));
   return new Promise((resolve, reject) => {
@@ -30,7 +55,8 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
     const receipt = path.join(directory, 'exit').replaceAll('\\', '/');
     const quoted = "'" + receipt.replaceAll("'", "'\\''") + "'";
     let finishClose; const closed = new Promise(resolve => { finishClose = resolve; });
-    let child, stdout = '', stderr = '', combined = '', stopped = false, settled = false, truncated = false, drain, timer, poll;
+    let child, stopped = false, settled = false, drain, timer, poll;
+    const buffer = outputBuffer(output);
     const cleanup = () => {
       clearTimeout(timer); clearTimeout(drain); clearInterval(poll);
       signal.removeEventListener('abort', stop);
@@ -40,7 +66,7 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
     const result = code => {
       if (settled) return;
       settled = true; clearTimeout(timer); clearTimeout(drain); clearInterval(poll);
-      resolve({ exitCode: stopped ? null : code, stdout, stderr, combined, closed });
+      resolve({ ...buffer.result(stopped ? null : code), closed });
     };
     const stop = () => {
       if (stopped) return;
@@ -60,21 +86,7 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
     } catch (error) { cleanup(); reject(error); return; }
     timer = setTimeout(stop, timeout); timer.unref?.();
     signal.addEventListener('abort', stop, { once: true }); if (signal.aborted) stop();
-    const append = (field, value) => {
-      if (truncated || settled) return;
-      const remaining = 30000 - stdout.length - stderr.length, text = value.toString();
-      const clipped = text.slice(0, Math.max(0, remaining));
-      if (field === 'stdout') stdout += clipped; else stderr += clipped;
-      combined += clipped;
-      if (text.length > remaining) {
-        truncated = true;
-        const marker = '\n[输出已截断]';
-        combined = combined.slice(0, 30000 - marker.length) + marker;
-        if (stderr.length >= marker.length) stderr = stderr.slice(0, -marker.length) + marker;
-        else { stdout = stdout.slice(0, 30000 - stderr.length - marker.length); stderr += marker; }
-      }
-      output({ stdout, stderr, combined });
-    };
+    const append = (field, value) => { if (!settled) buffer.append(field, value.toString()); };
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', value => append('stdout', value)); child.stderr.on('data', value => append('stderr', value));
     poll = setInterval(() => {
@@ -89,4 +101,48 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
   });
 }
 
-module.exports = { runShell, shellExecutable };
+// runShell's counterpart for an SSH project: the command runs on the server, in the project folder (the worker's shell-open), with
+// the same time limit, output limit and stop. The worker says when the command itself returned; jobs it left running keep the
+// remote process, which `closed` waits for, until the session stops them.
+function remoteShell(connection) {
+  return ({ command, signal, output, timeout = 120000 }) => new Promise((resolve, reject) => {
+    const processId = randomUUID(), buffer = outputBuffer(output), decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    let settled = false, stopped = false, exited = false, drain, timer, finishClose;
+    const closed = new Promise(done => { finishClose = done; });
+    const close = () => connection.request('shell-close', { processId }).catch(() => {});
+    const result = code => {
+      if (settled) return;
+      settled = true; clearTimeout(timer); clearTimeout(drain);
+      resolve({ ...buffer.result(stopped ? null : code), closed });
+    };
+    const ended = code => {
+      exited = true;
+      connection.events.off('shell-process', receive); connection.events.off('exit', lost); signal.removeEventListener('abort', stop);
+      result(code); finishClose();
+    };
+    const stop = () => { if (stopped) return; stopped = true; result(null); if (!exited) void close(); };
+    const lost = () => ended(null);
+    const receive = message => {
+      if (message.processId !== processId) return;
+      if (message.type === 'shell-exit') return ended(message.code);
+      const text = Buffer.from(message.data, 'base64');
+      if (message.stream === 'exit') {
+        // Output already on its way still arrives within the drain, as runShell drains its pipes.
+        if (/^-?\d+$/.test(text.toString()) && !drain) drain = setTimeout(() => result(Number(text.toString())), 100);
+      } else if (!settled && decoders[message.stream]) buffer.append(message.stream, decoders[message.stream].write(text));
+    };
+    connection.events.on('shell-process', receive); connection.events.on('exit', lost);
+    timer = setTimeout(stop, timeout); timer.unref?.();
+    signal.addEventListener('abort', stop, { once: true });
+    connection.request('shell-open', { processId, command }, { timeout: 30000, timeoutMessage: '远端运行命令超时，请重试。' }).then(() => {
+      if (stopped) void close();
+    }, error => {
+      connection.events.off('shell-process', receive); connection.events.off('exit', lost); signal.removeEventListener('abort', stop);
+      clearTimeout(timer); finishClose();
+      if (!settled) { settled = true; reject(error); }
+    });
+    if (signal.aborted) stop();
+  });
+}
+
+module.exports = { runShell, remoteShell, shellExecutable };

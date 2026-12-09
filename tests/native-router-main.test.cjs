@@ -92,6 +92,25 @@ test('fallback recovery drafts never enter the native sent-message queue', () =>
   main.structuredEvent('t', event('item.upsert', { kind: 'user-message', content: { text: 'actually sent', clientMessageId: 'sent' } }));
   assert.deepEqual(main.queued, ['actually sent']); assert.equal(main.terminal.nativeMessages.get('sent'), 'actually sent');
 });
+test('a message of pictures alone leaves the line once it is taken up, whether the CLI echoes it before or after that', () => {
+  const { PromptQueue } = require('../electron/prompt-queue.cjs');
+  const images = ['data:image/png;base64,AA=='], rows = main => main.terminal.promptQueue.list().map(prompt => [prompt.summary, prompt.state]);
+  for (const echoedFirst of [true, false]) {
+    const main = host();
+    Object.assign(main.terminal, { promptQueue: new PromptQueue(() => {}, { now: () => 1 }), completionWork: { begin() {}, notifications: new Set() } });
+    main.structuredEvent('t', event('input.receipt', { clientMessageId: 'm', status: 'queued' }));
+    main.structuredEvent('t', event('item.upsert', { kind: 'user-message', content: { text: '', clientMessageId: 'm', images } }));
+    assert.deepEqual(rows(main), [['（图片）', 'queued']], 'it waits in line from its sending, as a message of words does');
+    // The CLI's own record of the message names it by its picture mark, and arrives on either side of the receipt.
+    const echo = event('item.upsert', { kind: 'user-message', content: { text: '[Image #1]', clientMessageId: 'm', images } });
+    if (echoedFirst) main.structuredEvent('t', echo);
+    main.structuredEvent('t', event('input.receipt', { clientMessageId: 'm', status: 'consumed' }));
+    if (!echoedFirst) main.structuredEvent('t', echo);
+    assert.deepEqual(rows(main), [['（图片）', 'working']]);
+    main.terminal.promptQueue.finish(2);
+    assert.deepEqual(rows(main), [], 'the finished round leaves nothing waiting');
+  }
+});
 test('native main arms completion only for an explicit user turn and ignores replay and idle updates', () => {
   const main = host();
   main.structuredEvent('t', event('turn.started', { origin: 'resume', clientMessageId: null }));

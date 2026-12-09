@@ -26,7 +26,7 @@ function validEvent(event) {
   if (event.type === 'context.compacted') return exact(value, ['trigger', 'preTokens', 'postTokens']) && ['auto', 'manual'].includes(value.trigger) && nullableCount(value.preTokens) && nullableCount(value.postTokens);
   if (event.type === 'item.dropped') return exact(value, ['reason', 'bytes']) && value.reason === 'too_large' && count(value.bytes);
   if (event.type === 'session.notice') return value.code === 'host_rules' ? exact(value, ['code', 'path']) && text(value.path, 4096)
-    : exact(value, ['code', 'reason']) && value.code === 'sign_in_route' && ['invalid_key', 'key_forbidden', 'credits_exhausted', 'account_limit'].includes(value.reason);
+    : value.code === 'conversation_missing' ? exact(value, ['code']) : exact(value, ['code', 'reason']) && value.code === 'sign_in_route' && ['invalid_key', 'key_forbidden', 'credits_exhausted', 'account_limit'].includes(value.reason);
   if (event.type === 'switch.updated') return count(value.changeId) && (value.revision === undefined || count(value.revision))
     && ['api', 'native', 'terminal'].includes(value.current)
     && ['api', 'native', 'terminal'].includes(value.target)

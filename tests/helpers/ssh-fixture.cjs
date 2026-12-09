@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { existsSync, readFileSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const net = require('node:net');
@@ -307,12 +308,20 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
 // A host's worker for a native Claude Code session, without SSH: a link (RemoteConnection's `connect`) that answers the channel's
 // open and the worker's claude-* operations, and runs the stand-in CLI (tests/fixtures/claude-sdk-cli.cjs) as the server's own
 // `claude`: in `folder`, on `serverEnv` with the desktop's switches over it. `check` answers claude-check: a value, or an
-// error with the worker's code. `spawn` is the test's process scope (tests/fixtures/claude-sdk-processes.cjs). `requests` keeps
-// every message the desktop sent.
+// error with the worker's code. claude-transcript reads where the stand-in keeps a conversation, as the worker reads the real
+// CLI's (CLAUDE_CONFIG_DIR/projects/<folder>/<id>.jsonl); shell-open runs an owner's command with bash in `folder` and says its exit
+// code when it returns, as the worker does. `spawn` is the test's process scope (tests/fixtures/claude-sdk-processes.cjs).
+// `requests` keeps every message the desktop sent.
 function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: '2.1.317' }) }) {
   const requests = [], children = new Map(), cli = path.join(__dirname, '..', 'fixtures', 'claude-sdk-cli.cjs');
   const operations = {
     'claude-check': () => check(),
+    'claude-transcript': message => {
+      const file = path.join(serverEnv.CLAUDE_CONFIG_DIR, 'projects', folder.replace(/[^A-Za-z0-9]/gu, '-'), `${message.sessionId}.jsonl`);
+      if (!existsSync(file)) return Object.assign(new Error('no transcript'), { code: 'claude_transcript_missing' });
+      const data = readFileSync(file).subarray(message.offset);
+      return { size: message.offset + data.length, skipped: 0, data: data.toString('base64') };
+    },
     'claude-open': (message, deliver) => {
       const child = spawn(process.execPath, [cli, 'claude', ...message.args], { cwd: folder, env: { ...serverEnv, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
       children.set(message.processId, child);
@@ -321,6 +330,19 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
       child.once('close', code => deliver({ type: 'claude-exit', processId: message.processId, code }));
       return { started: true };
     },
+    'shell-open': (message, deliver) => {
+      const { shellExecutable } = require('../../electron/features/claude-sdk/shell.cjs');
+      const child = spawn(shellExecutable(process.env), ['-c', message.command], { cwd: folder, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      children.set(message.processId, child);
+      const data = stream => chunk => deliver({ type: 'shell-data', processId: message.processId, stream, data: chunk.toString('base64') });
+      child.stdout.on('data', data('stdout')); child.stderr.on('data', data('stderr'));
+      child.once('close', code => {
+        if (code !== null) data('exit')(Buffer.from(String(code)));
+        deliver({ type: 'shell-exit', processId: message.processId, code });
+      });
+      return { started: true };
+    },
+    'shell-close': message => { children.get(message.processId)?.kill(); return {}; },
     'claude-input': message => { children.get(message.processId)?.stdin.write(Buffer.from(message.data, 'base64')); return {}; },
     'claude-eof': message => { children.get(message.processId)?.stdin.end(); return {}; },
     'claude-close': message => { children.get(message.processId)?.kill(); return {}; },

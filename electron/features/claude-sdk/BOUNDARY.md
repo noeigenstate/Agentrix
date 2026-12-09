@@ -6,7 +6,11 @@ A lead's Agent and Task calls are refused by PreToolUse while its session is in 
 switch holds at once and every helper of a conductor is a role started with start_role. In native mode they run as Claude Code runs them.
 
 An SSH project's owner session runs the server's own Claude Code over the project's channel (`remote.cjs`): its settings go inline, and the
-saved key, API routing and local transcripts of this computer play no part in it.
+saved key, API routing and local transcripts of this computer play no part in it. A reopened pane shows its saved conversation from the
+server's transcript (the worker's claude-transcript, read where that Claude Code keeps it), decoded and replayed as a staged local resume is;
+one the server no longer has is said once (session.notice conversation_missing) and the pane forgets it and begins a new one. Its `!`
+commands run on the server in the project folder (the worker's shell-open, `shell.cjs` remoteShell) with the local time and output limits,
+and its `/` list is what that Claude Code reports, with only the built-in table from this computer.
 
 Owner and worker entrypoints remain the CLI default. Ownership is host-observed session identity, persisted locally for owners and read from the team journal for workers; the old agentrix-sdk transcript marker remains readable, while unclassified old sdk-ts prompts stay excluded.
 

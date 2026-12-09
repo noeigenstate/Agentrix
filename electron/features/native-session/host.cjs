@@ -439,11 +439,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       return manifest.models.sshRoutingCatalog ? rows.map(row => modelRow(row)).filter(row => row?.family === agent) : rows;
     },
     readCommands: spec => {
-      // The command files of an SSH project are on the server: its session lists the commands its CLI reports.
-      if (spec.kind === 'ssh') return Promise.resolve([]);
+      // The command files of an SSH project are on the server: its session lists the commands its CLI reports there, with only the
+      // CLI's built-in table from here (no folder is read: listAgentCommands reads files only for a project path).
       const env = spec.env || (deps.process ?? process).env;
       const value = name => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
-      return deps.listAgentCommands({ agent: spec.agent, projectPath: spec.cwd,
+      return deps.listAgentCommands({ agent: spec.agent, projectPath: spec.kind === 'ssh' ? null : spec.cwd,
         home: value('USERPROFILE') || value('HOME') || require('node:os').homedir(),
         claudeHome: value('CLAUDE_CONFIG_DIR'), codexHome: value('CODEX_HOME') })
         .then(rows => rows.map(row => ({ ...row, description: deps.t(row.description) })));

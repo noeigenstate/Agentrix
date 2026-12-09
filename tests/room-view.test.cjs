@@ -316,3 +316,35 @@ test('the room writes to no terminal, expands nothing, raises no notice and keep
     assert.doesNotMatch(source(`src/features/room/${name}`), forbidden, name);
   }
 });
+
+test('every row that names its speaker shares one routing listener, and a routing change still reaches each of them', async t => {
+  const told = [], cleanups = [];
+  let check = null;
+  // Resolves once every row has been told a team: each row's state update is the event.
+  const allTold = () => new Promise(resolve => { check = () => { if (told.every(team => team?.conductor === true)) resolve(); }; check(); });
+  const react = {
+    useState: initial => {
+      const index = told.length; told.push(typeof initial === 'function' ? initial() : initial);
+      return [told[index], value => { told[index] = value; check?.(); }];
+    },
+    useEffect: run => { cleanups.push(run()); },
+  };
+  const { useTeam } = rendererLoader({ react })('src/shared/useSeatNames.ts');
+  const listeners = new Set(), previous = globalThis.window;
+  let reads = 0;
+  globalThis.window = { agentrix: {
+    routingSeats: async projectId => { reads++; return { conductor: true, lead: 'lead', effective: {}, roles: [{ id: 'lead', name: `${projectId} lead` }] }; },
+    onRouting: listener => { listeners.add(listener); return () => listeners.delete(listener); },
+  } };
+  t.after(() => { globalThis.window = previous; });
+  for (let row = 0; row < 40; row++) useTeam(row % 2 ? 'a' : 'b');
+  assert.equal(listeners.size, 1, 'one listener for every row of every project');
+  await allTold();
+  told.fill(null); reads = 0;
+  const changed = allTold();
+  for (const listener of listeners) listener();
+  await changed;
+  assert.equal(reads, 2, 'a change is read once per project and reaches every row');
+  for (const cleanup of cleanups) cleanup();
+  assert.equal(listeners.size, 0, 'the last row to go ends the listener');
+});

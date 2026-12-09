@@ -189,6 +189,7 @@ function handle(draft: NativeModel, event: AgentEvent) {
     case 'session.notice':
       if (payload.code === 'host_rules') note(draft, event, 'host-rules', { path: text(payload.path) });
       else if (payload.code === 'sign_in_route') note(draft, event, 'sign-in-route', { reason: text(payload.reason) });
+      else if (payload.code === 'conversation_missing') note(draft, event, 'conversation-missing', {});
       break;
     case 'error': draft.error = { code: text(payload.code), message: text(payload.message) ?? '', willRetry: payload.willRetry === true }; break;
   }

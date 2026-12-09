@@ -73,7 +73,7 @@ export type AgentEventPayloads = {
   'item.dropped': { reason: 'too_large'; bytes: number };
   // Told once when a session starts: the host's global Codex rules file (path), which applies to every project; or that a
   // Claude session runs on Claude Code's own sign-in although an API key is saved, and why the key is not used.
-  'session.notice': { code: 'host_rules'; path: string } | { code: 'sign_in_route'; reason: 'invalid_key' | 'key_forbidden' | 'credits_exhausted' | 'account_limit' };
+  'session.notice': { code: 'host_rules'; path: string } | { code: 'conversation_missing' } | { code: 'sign_in_route'; reason: 'invalid_key' | 'key_forbidden' | 'credits_exhausted' | 'account_limit' };
   'limits.updated': LimitsPayload;
   'routing.updated': {
     declared: RoutingValues;

@@ -200,6 +200,63 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(options["env"], {"PATH": "/login/bin", "ANTHROPIC_API_KEY": "the-servers-own", "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"})
         self.assertEqual(remote.NATIVE_PROCESS["claude"][1:], (True, 2), "its process group is reaped, and a retiring query may overlap the next")
 
+    def test_claude_transcript_reads_only_this_folders_saved_conversation_where_the_servers_claude_keeps_it_in_bounded_pages(self):
+        worker, home = self.worker, Path(self.temp.name) / "home"
+        session = "0b5e4c2a-1111-4111-8111-111111111111"
+        def saved(config, data):
+            folder = config / "projects" / re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(worker.coding_root))
+            folder.mkdir(parents=True, exist_ok=True)
+            (folder / (session + ".jsonl")).write_bytes(data)
+        def read(offset=0): return worker.claude_transcript(session, offset)
+        with self.assertRaisesRegex(ValueError, "not checked"): read()
+        worker.claude_launch = ("/srv/bin/claude", {"HOME": str(home)})
+        saved(home / ".claude", b'{"a":1}\n{"b":2}\n')
+        with mock.patch.object(remote, "CLAUDE_TRANSCRIPT_PAGE", 5):
+            pages = [read(0), read(5), read(10), read(15)]
+        self.assertEqual([base64.b64decode(page["data"]) for page in pages], [b'{"a":', b'1}\n{"', b'b":2}', b"\n"])
+        self.assertEqual({(page["size"], page["skipped"]) for page in pages}, {(16, 0)})
+        with mock.patch.object(remote, "CLAUDE_TRANSCRIPT_LIMIT", 6):
+            self.assertEqual(read(), {"size": 6, "skipped": 10, "data": base64.b64encode(b'b":2}\n').decode("ascii")})
+        # CLAUDE_CONFIG_DIR, as the server's Claude Code reads it; ~/.claude is then not its record.
+        worker.claude_launch = ("/srv/bin/claude", {"HOME": str(home), "CLAUDE_CONFIG_DIR": str(home / "config")})
+        with self.assertRaises(ValueError) as failure: read()
+        self.assertEqual(failure.exception.code, "claude_transcript_missing")
+        saved(home / "config", b"{}\n")
+        self.assertEqual(base64.b64decode(read()["data"]), b"{}\n")
+        for refused in ("../" + session, "a/b", "", "x" * 101, None):
+            with self.assertRaisesRegex(ValueError, "Invalid"): worker.claude_transcript(refused, 0)
+        for refused in (-1, "0", 1.5, None):
+            with self.assertRaisesRegex(ValueError, "Invalid"): worker.claude_transcript(session, refused)
+
+    def test_an_owners_command_runs_with_bash_in_the_project_folder_without_credentials_and_says_when_it_returned(self):
+        worker = self.worker
+        events, launched, original = queue.Queue(), [], subprocess.Popen
+        def emit(event): events.put(event)
+        def launch(argv, **options):
+            launched.append((argv, options))
+            receipt = shlex.split(re.search(r"> (\S+)\n", argv[2]).group(1))[0]
+            code = "import sys; print('out'); open(sys.argv[1], 'w').write('3'); sys.exit(3)"
+            return original([sys.executable, "-c", code, receipt], **options)
+        worker.emit = emit
+        with self.assertRaisesRegex(ValueError, "not checked"): worker.shell_open("command", "pwd")
+        worker.claude_launch = ("/srv/bin/claude", {"PATH": "/login/bin", "ANTHROPIC_API_KEY": "k", "GITHUB_TOKEN_X": "kept",
+            "MY_API_KEY": "k", "AWS_SECRET_ACCESS_KEY": "k", "CLAUDE_CODE_OAUTH_TOKEN": "k", "LANG": "C.UTF-8"})
+        for refused in ("", "  ", "a\0b", "x" * 65537, None):
+            with self.assertRaisesRegex(ValueError, "Invalid"): worker.shell_open("refused", refused)
+        with mock.patch.object(remote.subprocess, "Popen", side_effect=launch):
+            self.assertEqual(worker.shell_open("command", "echo hi"), {"started": True})
+        seen = []
+        while not ({"exit", None} <= {event.get("stream") for event in seen}): seen.append(events.get(timeout=5))
+        argv, options = launched[0]
+        self.assertEqual((argv[1], argv[2].split("\n")[0]), ("-c", "echo hi"))
+        self.assertEqual(options["cwd"], worker.coding_root)
+        self.assertEqual(options["env"], {"PATH": "/login/bin", "GITHUB_TOKEN_X": "kept", "LANG": "C.UTF-8"})
+        said = [base64.b64decode(event["data"]) for event in seen if event.get("stream") == "exit"]
+        self.assertEqual(said, [b"3"])
+        self.assertIn(b"out", b"".join(base64.b64decode(event["data"]) for event in seen if event.get("stream") == "stdout"))
+        self.assertIn({"type": "shell-exit", "processId": "command", "code": 3}, seen)
+        self.assertEqual(remote.NATIVE_PROCESS["shell"][1], True, "a command's background jobs go with its process group")
+
     def test_a_channel_answers_claude_check_with_the_workers_code_and_addresses_the_role_server_to_claude(self):
         writes = []
         channel = remote.Channel(1, writes.append)

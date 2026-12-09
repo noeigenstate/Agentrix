@@ -1,6 +1,6 @@
 // The lines the conversation gets from events that belong to no item: the context was compacted, a result was too large to keep, the host has a global
 // Codex rules file, and a Claude session runs on the sign-in in place of the saved key. native-model.ts makes them items (kind context-compacted /
-// item-dropped / host-rules / sign-in-route, id notice:<sequence>); each is drawn as a
+// item-dropped / host-rules / sign-in-route / conversation-missing, id notice:<sequence>); each is drawn as a
 // plain line of text, as a local command's output is, so it is seen without opening anything. They are no reply of the agent: the round's result is read
 // without them (`isNotice`). A number no event carried is not written.
 import type { ConversationEntry } from '../../shared/types';
@@ -40,10 +40,14 @@ const SIGN_IN_ROUTE: Record<string, string> = {
 };
 const signInRouteLine = ({ content }: NativeItem) => t(SIGN_IN_ROUTE[String(content.reason)] ?? 'API 密钥当前不可用，本会话改用 Claude Code 自己的登录（Pro/Max 套餐）运行。');
 
+// The pane's saved conversation is gone where its CLI keeps them (deleted, or another account's), so the session began a new one.
+const MISSING = '保存的对话已找不到（可能已被删除，或属于另一个账号），已开始新的对话。';
+
 // The words an item of these kinds is drawn as; null for any other item.
 export function noticeText(item: NativeItem) {
   return item.kind === 'context-compacted' ? compactedLine(item) : item.kind === 'item-dropped' ? droppedLine(item)
-    : item.kind === 'host-rules' ? hostRulesLine(item) : item.kind === 'sign-in-route' ? signInRouteLine(item) : null;
+    : item.kind === 'host-rules' ? hostRulesLine(item) : item.kind === 'sign-in-route' ? signInRouteLine(item)
+    : item.kind === 'conversation-missing' ? t(MISSING) : null;
 }
 
 export const isNotice = (entry: Pick<ConversationEntry, 'id'>) => entry.id.startsWith('notice:');

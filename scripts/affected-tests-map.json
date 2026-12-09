@@ -603,7 +603,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "059e92ddd9ed6fb2c86722ba2138d27ef1ecc9fd8176262774becc8e1d3bb54b",
+      "digest": "18e2e62cf9f330aa8d1c059fdfdb7097e1ce456f991b84e39d4e37ff5ed2e7a8",
       "targets": [
         "integration/dispatch.cjs"
       ],

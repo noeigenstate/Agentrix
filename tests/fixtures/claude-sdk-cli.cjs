@@ -96,6 +96,16 @@ function claudeUser(message) {
   // A command, asked of the host outside bypassPermissions, and a question, whose card is the answer, asked in every mode.
   // The reply names the answer.
   if (text === 'APPROVE' && bypass) return reply(message, 'APPROVAL bypass');
+  // A command the model ran on its own (allowed unasked), its result, then the reply.
+  if (text === 'PWD') {
+    const base = { session_id: sessionId, parent_tool_use_id: null, user_message_uuid: message.uuid };
+    send({ ...base, type: 'assistant', uuid: randomUUID(), message: { id: randomUUID(), type: 'message', role: 'assistant', model: 'fake-claude',
+      content: [{ type: 'tool_use', id: 'toolu_fixture_pwd', name: 'Bash', input: { command: 'pwd', description: 'Print the folder' } }],
+      usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 1 } } });
+    send({ ...base, type: 'user', uuid: randomUUID(), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_fixture_pwd', content: '/srv/project', is_error: false }] },
+      tool_use_result: { stdout: '/srv/project', stderr: '', interrupted: false } });
+    return reply(message, 'The folder is /srv/project.');
+  }
   const asks = { APPROVE: { tool_name: 'Bash', input: { command: 'echo approved' } },
     ASK: { tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }, requires_user_interaction: true } };
   if (asks[text]) {
@@ -125,7 +135,7 @@ reader.on('line', line => {
       append({ control: message.request?.subtype });
       if (process.env.AGENTRIX_FAKE_INIT_FAILURE === '1') return process.exit(7);
       send({ type: 'control_response', response: { subtype: 'success', request_id: message.request_id, response: {
-        commands: [], models: [], agents: [], output_style: 'default', available_output_styles: ['default'],
+        commands: JSON.parse(process.env.AGENTRIX_FAKE_COMMANDS || '[]'), models: [], agents: [], output_style: 'default', available_output_styles: ['default'],
         account: process.env.AGENTRIX_FAKE_OMIT_BILLING === '1' ? {} : { apiKeySource: process.env.AGENTRIX_FAKE_API_SOURCE || 'ANTHROPIC_API_KEY', tokenSource: process.env.AGENTRIX_FAKE_TOKEN_SOURCE || 'none' },
         hook_on_failure_supported: true, hooks_applied: true,
       } } });

@@ -38,6 +38,8 @@ const USAGE_RESET = 'Your claude.ai usage limit has reset. Continue the task you
 const ownMessage = text => clean(text) === USAGE_RESET || /^\s*\[Request interrupted by user(?: for tool use)?\]\s*$/.test(text) || text.trimStart().startsWith('This session is being continued from a previous conversation');
 const promptCommand = text => /^\s*<command-name>\s*(\/[^<\s]+)\s*<\/command-name>/.exec(text)?.[1] || /^\s*(\/[\w:-]+)(?=\s|$)/.exec(text)?.[1] || '';
 const omitPath = text => text.endsWith('.') ? ' .' : ' ';
+// What a message of pictures alone is called: the CLIs write this mark where its words would be.
+const PICTURE_ONLY = '[Image #1]';
 
 // Both CLIs use the user role for bookkeeping too. Check provenance before cleaning away its identifying tags.
 function promptText(content, record = {}) {
@@ -60,7 +62,7 @@ function promptText(content, record = {}) {
   if (MACHINE.test(text) || ownMessage(text)) return null;
   if (text.trim()) return text;
   if (!Array.isArray(content)) return null;
-  if (content.some(block => ['image', 'input_image'].includes(block?.type))) return '[Image #1]';
+  if (content.some(block => ['image', 'input_image'].includes(block?.type))) return PICTURE_ONLY;
   return content.some(block => ['file', 'input_file'].includes(block?.type)) ? '[File]' : null;
 }
 
@@ -226,4 +228,4 @@ class PromptQueue {
   }
 }
 
-module.exports = { PromptQueue, messageText, ownMessage, promptText, promptKey, promptCommand, promptSummary, rememberClaudeSource, claudeSessionSource };
+module.exports = { PromptQueue, PICTURE_ONLY, messageText, ownMessage, promptText, promptKey, promptCommand, promptSummary, rememberClaudeSource, claudeSessionSource };

@@ -20,9 +20,29 @@ async function openRemote(spec, launchRemote, signal) {
   return launched;
 }
 
+// The server's transcript of one saved conversation, as its JSONL entries; null when the server has none. The worker hands it over a
+// page at a time and reads only its newest part, whose first line may be cut and is left out.
+async function remoteTranscript(connection, sessionId, signal) {
+  const pages = [];
+  let offset = 0, page;
+  try {
+    do {
+      page = await connection.request('claude-transcript', { sessionId, offset }, { signal, timeout: 30000,
+        timeoutMessage: '读取远端 Claude Code 对话记录超时，请重试。' });
+      pages.push(Buffer.from(page.data, 'base64'));
+      offset += pages.at(-1).length;
+    } while (pages.at(-1).length && offset < page.size);
+  } catch (error) {
+    if (error.code === 'claude_transcript_missing') return null;
+    throw error;
+  }
+  const lines = Buffer.concat(pages).toString('utf8').split('\n').slice(page.skipped ? 1 : 0);
+  return lines.flatMap(line => { try { return [JSON.parse(line)]; } catch { return []; } });
+}
+
 function remoteFailure(error) {
   const message = FAILURES[error?.code] || (typeof error?.message === 'string' && error.message.trim()) || 'Claude API 会话无法启动。';
   return Object.assign(new Error(message), { code: error?.code || 'ssh_start_failed', beforeInput: true });
 }
 
-module.exports = { openRemote, remoteFailure };
+module.exports = { openRemote, remoteTranscript, remoteFailure };

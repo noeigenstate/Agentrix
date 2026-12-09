@@ -24,8 +24,10 @@ the owner's own shell: every CLI typed there (claude, codex, agy) runs as in any
 - `electron/features/agents/call-seat.cjs` (shared worker seat byte limit)
 - `electron/features/agents/dispatch-events.cjs` (session bootstrap and shell event formats)
 - `electron/features/agents/lead-runs.cjs` (shared end notice text)
+- `electron/prompt-queue.cjs` (the mark a message of pictures alone waits in line under)
 
 ## Invariants
+- A message the owner sent waits in line from its sending, whether it holds words or pictures alone, so the receipt that it was taken up always finds it and a finished round leaves nothing waiting — test: `tests/native-router-main.test.cjs` › "a message of pictures alone leaves the line once it is taken up, whether the CLI echoes it before or after that"
 - A shell event is taken only with the pane's session key and only if newer than the last one taken; a native session takes no shell report — test: `tests/terminal-input.test.cjs` › "a native host takes no shell report, whatever its sequence"
 - A round completes only on a native turn's completion with nothing queued and no unexpired dispatch run, at most once per round; idle and background callbacks never arm or rearm the alert — AGENTS.md: completion notifications are never rearmed by idle or background callbacks — test: `tests/completion-dispatch-hold.test.cjs` › "without dispatch runs completion is unchanged, and acknowledged holds never rearm"
 - A failed optional seat write keeps the bootstrap usable — test: `tests/seat-auto.test.cjs` › "a failed dispatch seat snapshot write leaves the required bootstrap usable"

@@ -3,8 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "团队记忆带门禁", text: "指挥家模式的团队记忆重做了：角色和总指挥只能提出“待核实”的草稿（决定、接口约定、约束、踩过的坑、走不通的路），每条都记着是谁用哪个模型写的、有哪些证据。只有 Agentrix 亲眼看到检查通过（目前只观察 Claude 和 Codex 角色运行的检查）、另一家模型审查通过，或你确认之后，草稿才成为全队遵守的事实。角色交回时必须写明试过哪些走不通的路；提交被回滚时相关记忆自动作废；接口约定更新后，拿着旧版本的角色交回时会被退回一次重新核对。在“团队与模型”的“团队记忆”页签里，你可以确认或作废草稿、钉住条目、编写主人规则。", highlight: true },
-  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。Claude Code、Codex、Antigravity 都可以做总指挥，用的是服务器上安装并登录的那一份，窗格只续接它自己保存的对话。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。", highlight: true },
+  { title: "图片消息不再卡在排队", text: "修复：只发图片、不带文字的消息在这一轮运行结束后，左侧主模型一栏仍一直显示“排队中（图片）”的问题。", highlight: true },
+  { title: "团队记忆先核实后生效", text: "指挥家模式的团队记忆重做了：角色和总指挥只能提出“待核实”的草稿（决定、接口约定、约束、踩过的坑、走不通的路），每条都记着是谁用哪个模型写的、有哪些证据。只有 Agentrix 亲眼看到检查通过（目前只观察 Claude 和 Codex 角色运行的检查）、另一家模型审查通过，或你确认之后，草稿才成为全队遵守的事实。角色交回时必须写明试过哪些走不通的路；提交被回滚时相关记忆自动作废；接口约定更新后，拿着旧版本的角色交回时会被退回一次重新核对。在“团队与模型”的“团队记忆”页签里，你可以确认或作废草稿、钉住条目、编写主人规则。", highlight: true },
+  { title: "SSH 默认进版面", text: "打开 SSH 项目后，Agentrix 先在服务器上运行 curl -I www.google.com 检查外网：连通就在同一个窗格进入 Agentrix 版面，不通则留在终端并写明原因。Claude Code、Codex、Antigravity 都可以做总指挥，用的是服务器上安装并登录的那一份，窗格只续接它自己保存的对话。终端里可以直接运行 claude、codex、agy，输入 agentrix 进入版面；SSH 终端现在会读取登录配置，PATH 与直接 ssh 登录一致。服务器用 root 登录时 Claude Code 也能正常运行。Claude Code 在 SSH 项目里暂时还不能当角色，也不显示套餐用量。", highlight: true },
   { title: "移除自动记忆", text: "团队记忆里由模型自动提取、自动整理和角色随手写入的内容已全部移除，旧数据在打开项目时删除，记忆模型席位随之取消；任务、检查、改动、对话记录和你确认的规则都保留。", highlight: true },
   { title: "团队卡片更整齐", text: "团队与模型里，团队成员外面的背景框去掉了，总指挥和每个角色都是同样大小的方形卡片，模型和思考深度分两行显示。", highlight: true },
   { title: "单兵模式不能@角色", text: "关着指挥家模式时，输入框里的 @ 不再列出团队角色，也不能把消息发给角色，@ 只用来选项目里的文件；打开指挥家模式后照常可以 @ 角色。", highlight: true },

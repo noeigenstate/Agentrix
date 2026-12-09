@@ -319,11 +319,20 @@ printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf
 
 # Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel. Claude Code
 # gets two: a query the session retires may still be exiting when the next one starts.
-NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, 2)}
+NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, 2), "shell": ("shell", True, 4)}
 VERSION = r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}"
 # What the desktop may set for the server's Claude Code: the SDK's own switches, never a credential or the route it bills.
 CLAUDE_SWITCH = re.compile(r"CLAUDE_(?:CODE|AGENT_SDK)_[A-Z0-9_]{1,100}")
 CLAUDE_CREDENTIAL = re.compile(r"CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN|USE_)")
+# A saved conversation's transcript as the server's Claude Code keeps it: its id, the newest part read at most, a page of it per answer.
+CLAUDE_SESSION = re.compile(r"[\w-]{1,100}")
+CLAUDE_TRANSCRIPT_LIMIT = 32 * 1024 * 1024
+CLAUDE_TRANSCRIPT_PAGE = 1024 * 1024
+# What an owner's `!` command does not get from the environment, as on the desktop (electron/features/claude-sdk/shell.cjs).
+SHELL_SECRET = re.compile(r"^(?:ANTHROPIC_|OPENAI_|CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(?:OAUTH|API_KEY|AUTH)"
+    r"|CODEX_(?:API_KEY|AUTH|ACCESS_TOKEN)|AWS_(?:ACCESS_KEY_ID$|ACCESS_KEY$|SECRET_ACCESS_KEY$|SESSION_TOKEN$|SECURITY_TOKEN$"
+    r"|WEB_IDENTITY_TOKEN_FILE$|CONTAINER_AUTHORIZATION_TOKEN(?:_FILE)?$|BEARER_TOKEN_BEDROCK$)|AZURE_|GOOGLE_APPLICATION_CREDENTIALS$)"
+    r"|(?:^|_)(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN|SECRET_ACCESS_KEY)$", re.I)
 
 def network_probe(env):
     """Whether this host reaches the outside network, asked in its login shell so the owner's proxy settings apply:
@@ -588,7 +597,7 @@ class Worker:
         self.codex_home = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
         self.uploads = {}
         self.codex_processes = {}
-        self.native_processes = {"codex": self.codex_processes, "agy": {}, "claude": {}}
+        self.native_processes = {"codex": self.codex_processes, "agy": {}, "claude": {}, "shell": {}}
         self.claude_launch = None
         # Its channel opens in a thread of its own (main): a shutdown that arrives meanwhile waits for the shell.
         self.lock = threading.RLock()
@@ -614,6 +623,30 @@ class Worker:
         self.claude_launch = (file, env)
         return {"version": version, "root": os.geteuid() == 0}
 
+    def claude_transcript(self, session_id, offset):
+        """A page of one saved conversation's transcript, from where the checked Claude Code keeps this project folder's
+        (CLAUDE_CONFIG_DIR or ~/.claude, projects/<folder with each other character as ->/<id>.jsonl). Only its newest
+        CLAUDE_TRANSCRIPT_LIMIT bytes are read; `skipped` says how many came before them."""
+        if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
+        if not isinstance(session_id, str) or not CLAUDE_SESSION.fullmatch(session_id) or type(offset) is not int or offset < 0:
+            raise ValueError("Invalid remote Claude Code transcript request.")
+        env = self.claude_launch[1]
+        home = env.get("CLAUDE_CONFIG_DIR") or os.path.join(env.get("HOME") or os.path.expanduser("~"), ".claude")
+        projects = os.path.realpath(os.path.join(home, "projects"))
+        folder = os.path.join(projects, re.sub(r"[^A-Za-z0-9]", "-", os.path.realpath(self.coding_root)))
+        missing = cli_error("claude_transcript_missing", "Remote Claude Code has no transcript of this conversation.")
+        if os.path.dirname(os.path.realpath(folder)) != projects: raise missing
+        try: descriptor = os.open(os.path.join(folder, session_id + ".jsonl"), os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except OSError: raise missing
+        with os.fdopen(descriptor, "rb") as transcript:
+            status = os.fstat(transcript.fileno())
+            if not stat.S_ISREG(status.st_mode): raise missing
+            size = status.st_size
+            skipped = max(0, size - CLAUDE_TRANSCRIPT_LIMIT)
+            transcript.seek(skipped + min(offset, size - skipped))
+            data = transcript.read(min(CLAUDE_TRANSCRIPT_PAGE, max(0, size - skipped - offset)))
+        return {"size": size - skipped, "skipped": skipped, "data": base64.b64encode(data).decode("ascii")}
+
     def claude_open(self, process_id, args, overrides):
         """Starts the checked Claude Code in the project folder with the Agent SDK's arguments and its own switches."""
         if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
@@ -625,6 +658,38 @@ class Worker:
                 raise ValueError("Invalid remote Claude Code environment.")
             env[name] = value
         return self.native_open("claude", process_id, ([file] + args, env))
+
+    def shell_open(self, process_id, command):
+        """The owner's `!` command in the project folder, run by bash as the desktop runs a local one: on the environment the
+        checked Claude Code runs on, without credentials. When the command itself returns, its exit code comes as a shell-data
+        message of stream `exit`; jobs it left running keep the process until it is closed."""
+        if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
+        if not isinstance(command, str) or not command.strip() or "\0" in command or len(command) > 65536: raise ValueError("Invalid remote command.")
+        env = {name: value for name, value in self.claude_launch[1].items() if not SHELL_SECRET.search(name)}
+        directory = tempfile.mkdtemp(prefix="agentrix-shell-")
+        receipt = os.path.join(directory, "exit")
+        script = command + '\n__agentrix_exit=$?\nprintf "%s" "$__agentrix_exit" > ' + shlex.quote(receipt) + '\nwait\nexit "$__agentrix_exit"'
+        bash = "/bin/bash" if os.path.exists("/bin/bash") else shutil.which("bash", path=env.get("PATH")) or "/bin/sh"
+        try: started = self.native_open("shell", process_id, ([bash, "-c", script], env))
+        except Exception:
+            shutil.rmtree(directory, ignore_errors=True)
+            raise
+        with self.lock: child = self.native_processes["shell"].get(process_id)
+        def watch():
+            while True:
+                ended = child is None or child.poll() is not None
+                try:
+                    with open(receipt, encoding="ascii") as source: code = source.read()
+                except (OSError, ValueError): code = ""
+                if re.fullmatch(r"-?[0-9]{1,6}", code):
+                    self.emit({"type": "shell-data", "processId": process_id, "stream": "exit", "data": base64.b64encode(code.encode()).decode("ascii")})
+                    break
+                if ended: break
+                time.sleep(0.02)
+            if child is not None: child.wait()
+            shutil.rmtree(directory, ignore_errors=True)
+        threading.Thread(target=watch, daemon=True).start()
+        return started
 
     def native_open(self, agent, process_id, launch=None):
         if not isinstance(process_id, str) or not re.fullmatch(r"[\w-]{1,160}", process_id): raise ValueError("无效的远程进程标识。")
@@ -1545,6 +1610,9 @@ class Channel:
             elif op == "claude-input": value = worker.codex_input(message.get("processId"), message.get("data"), "claude")
             elif op == "claude-eof": value = worker.codex_eof(message.get("processId"), "claude")
             elif op == "claude-close": value = worker.codex_close(message.get("processId"), "claude")
+            elif op == "shell-open": value = worker.shell_open(message.get("processId"), message.get("command"))
+            elif op == "shell-close": value = worker.codex_close(message.get("processId"), "shell")
+            elif op == "claude-transcript": value = worker.claude_transcript(message.get("sessionId"), message.get("offset"))
             elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))
             elif op == "git": value = worker.git(message.get("action"), message.get("value"))
@@ -1570,7 +1638,7 @@ class Channel:
             worker.emit({"type": "response", "id": identity, "ok": False, "error": str(error)[:1000],
                 **({"code": error.code} if getattr(error, "code", None) in
                    ("codex_cli_required", "agy_cli_required", "agy_cli_outdated", "agy_role_server_conflict", "claude_cli_required",
-                    "claude_cli_outdated") else {})})
+                    "claude_cli_outdated", "claude_transcript_missing") else {})})
 
     def close(self):
         self.worker.stop()

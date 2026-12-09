@@ -1,5 +1,6 @@
 const paths = require('node:path');
 const { inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, transcriptSource } = require('./memory-input.cjs');
+const { PICTURE_ONLY } = require('../../prompt-queue.cjs');
 
 // A terminal is the owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
 function onEvent(deps, event, remote) {
@@ -286,10 +287,14 @@ function rememberNativeMessage(s, id, text, at) {
 
 function trackNativeInput(deps, s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
-  if (type === 'item.upsert' && payload.kind === 'user-message' && payload.content.unsent !== true && payload.content.text) {
+  // A message of pictures alone is tracked from its sending too: left to the CLI's later echo of it, which can follow the
+  // receipt that it was taken up, it would wait in line with nothing left to take it up.
+  const words = type === 'item.upsert' && payload.kind === 'user-message' && payload.content.unsent !== true
+    && (payload.content.text || (payload.content.images?.length ? PICTURE_ONLY : ''));
+  if (words) {
     const id = payload.content.clientMessageId || itemId;
     if (payload.content.internal === true || deps.isRoleInput?.(s, id)) return;
-    if (!s.nativeMessages.has(id)) rememberNativeMessage(s, id, payload.content.text, receivedAtMs);
+    if (!s.nativeMessages.has(id)) rememberNativeMessage(s, id, words, receivedAtMs);
     s.promptQueue.enqueue(s.nativeMessages.get(id), receivedAtMs, id);
   }
   if (type !== 'input.receipt') return;

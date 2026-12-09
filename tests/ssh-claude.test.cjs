@@ -23,12 +23,12 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: value =>
 
 // A desktop with a saved API key and an SSH project whose server folder, home and Claude login are the scope's own. `root`: the
 // server user is root, where the stand-in, as Claude Code does, refuses bypassPermissions.
-function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }) } = {}) {
+function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }), server: serverExtra = {} } = {}) {
   const scope = fixtureProcesses(t, 'agx-ssh-claude-'), server = path.join(scope.directory, 'server');
   const folder = path.join(server, 'project'), config = path.join(server, 'claude');
   fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(config);
   const serverEnv = { PATH: path.dirname(process.execPath), HOME: server, USERPROFILE: server, CLAUDE_CONFIG_DIR: config, AGENTRIX_FAKE_OUTPUT: server,
-    AGENTRIX_FAKE_API_SOURCE: 'none', AGENTRIX_FAKE_TOKEN_SOURCE: 'claude.ai', AGENTRIX_FAKE_ROOT: root ? '1' : '0', ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }) };
+    AGENTRIX_FAKE_API_SOURCE: 'none', AGENTRIX_FAKE_TOKEN_SOURCE: 'claude.ai', AGENTRIX_FAKE_ROOT: root ? '1' : '0', ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }), ...serverExtra };
   const host = claudeHost({ spawn: scope.spawn.bind(scope), folder, serverEnv, check,
     info: { root: '/srv/project', cwd: '/srv/project', context: 'The server’s startup note.' } });
   const factory = createClaudeRuntime({ directory: path.join(scope.directory, 'desktop'), safeStorage, loadSdk: createSdkLoader(),
@@ -101,8 +101,22 @@ test('SSH Claude Code runs the server’s checked claude in the project folder o
     assert.deepEqual([permissionMode(launch.args), launch.args.includes('--allow-dangerously-skip-permissions')], ['bypassPermissions', true]);
     await commandThenQuestion(Object.assign(session, { expect: 'APPROVAL bypass' }));
     assert.equal(f.opened().length, 1, 'one CLI process carries the conversation');
-    assert.throws(() => session.runtime.shell(randomUUID(), 'ls'), /SSH 项目里暂时不能用 ! 运行命令/);
   });
+
+test('a ! command runs on the server in the project folder, gets the local result card and reaches the conversation', { skip, timeout: 40000 }, async t => {
+  const f = sshClaude(t), session = f.open();
+  await session.runtime.start();
+  const id = randomUUID();
+  assert.deepEqual(await session.runtime.shell(id, 'echo from-server; pwd; exit 3'), { exitCode: 3 });
+  const card = session.events.filter(event => event.type === 'item.upsert' && event.itemId === `shell:${id}`).at(-1).payload;
+  assert.deepEqual([card.kind, card.status, card.content.command, card.content.cwd, card.content.exitCode], ['command', 'failed', 'echo from-server; pwd; exit 3', '/srv/project', 3]);
+  assert.match(card.content.output, /^from-server\n/);
+  assert.ok(card.content.output.toLowerCase().includes(path.basename(f.folder).toLowerCase()), card.content.output);
+  const open = f.host.requests.find(message => message.op === 'shell-open');
+  assert.equal(open.command, 'echo from-server; pwd; exit 3');
+  await session.next(event => event.type === 'turn.completed', 'the output reaches the CLI');
+  assert.equal(f.opened().length, 1, 'the server’s Claude Code got the output');
+});
 
 test('a root server user gets the owner’s own behaviour without bypassPermissions: commands run unasked and a question still reaches the owner',
   { skip, timeout: 40000 }, async t => {
@@ -114,11 +128,77 @@ test('a root server user gets the owner’s own behaviour without bypassPermissi
     assert.equal(f.opened().length, 1);
   });
 
-test('a pane resumes exactly the conversation it saved on the server', { skip, timeout: 40000 }, async t => {
-  const f = sshClaude(t), saved = randomUUID(), session = f.open(saved);
-  await session.runtime.resume();
-  const done = await session.turn('again');
-  assert.deepEqual([resumed(f.opened()[0].args), done.providerSessionId], [saved, saved]);
+test('the / list of an SSH project is what the server’s Claude Code reports, before the first message too, with no file of this computer',
+  { skip, timeout: 40000 }, async t => {
+    const reported = [{ name: 'deploy', description: 'Deploy from the server', argumentHint: '' }, { name: 'compact', description: 'Compact' },
+      { name: 'review', description: 'Review' }];
+    const f = sshClaude(t, { server: { AGENTRIX_FAKE_COMMANDS: JSON.stringify(reported) } }), session = f.open();
+    await session.runtime.start();
+    const { listAgentCommands } = require('../electron/agent-commands.cjs');
+    const builtins = await listAgentCommands({ agent: 'claude', projectPath: null, home: path.join(f.scope.directory, 'nowhere') });
+    assert.ok(builtins.length && builtins.every(row => row.source === 'builtin'), 'no project path reads no command file');
+    const names = (await session.runtime.commands(builtins)).map(row => [row.name, row.source]);
+    assert.deepEqual(names.filter(([name]) => ['/deploy', '/compact', '/review'].includes(name)).sort(),
+      [['/compact', 'builtin'], ['/deploy', 'skill'], ['/review', 'builtin']].sort((a, b) => a[0].localeCompare(b[0])));
+    assert.equal(names.some(([name]) => name === '/init'), false, 'a command the server did not report is not offered');
+    assert.equal(f.opened().length, 1, 'the list came from the server’s CLI');
+  });
+
+// A pane as main runs it: the router over the SSH runtime, with the saved conversation main keeps for the pane. `view()` is what the
+// pane is drawn from (main's snapshot of the pane, which holds replayed items without sending them, as after a staged local resume),
+// `emitted` what main sent it live.
+function sshPane(t, f, saved) {
+  const { createNativeSessions } = require('../electron/features/native-session/index.cjs');
+  const emitted = [], invalidated = [], saves = [], waiters = [];
+  const emit = event => { emitted.push(event); for (const waiter of [...waiters]) if (waiter.match(event)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(event); } };
+  const next = (match, label) => f.scope.wait(new Promise(resolve => {
+    const found = emitted.find(match);
+    if (found) resolve(found); else waiters.push({ match, resolve });
+  }), label, 15000);
+  const native = createNativeSessions({ directory: path.join(f.scope.directory, 'native'), claude: f.factory, codex: {}, emit,
+    resolveSpec: (terminalId, _agent, resume) => ({ projectId: 'p', terminalId, kind: 'ssh', owner: 'gui', cwd: '/srv/project',
+      env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', AGENTRIX_SEATS: '{}' }, providerSessionId: resume ? saved : null }),
+    saveSession: (_id, value) => saves.push(value.providerSessionId), invalidateSession: (_id, id) => invalidated.push(id) });
+  t.after(() => native.close());
+  const items = events => events.filter(event => event.type === 'item.upsert').map(event => [event.payload.kind, event.payload.content?.text]);
+  return { native, emitted, invalidated, saves, items, next, view: () => items(native.snapshot('t').events) };
+}
+
+test('a pane restarted with its saved SSH conversation is drawn with the earlier messages, from the server’s transcript, before anything is sent',
+  { skip, timeout: 40000 }, async t => {
+    const f = sshClaude(t), first = f.open();
+    await first.runtime.start();
+    const saved = (await first.turn('first words')).providerSessionId;
+    await first.runtime.close();
+    const pane = sshPane(t, f, saved);
+    await pane.native.start('t', { agent: 'claude', resume: true });
+    assert.deepEqual(pane.view(), [['user-message', 'first words'], ['agent-message', 'PACKAGED_CLAUDE_OK']]);
+    assert.deepEqual([pane.invalidated, resumed(f.opened().at(-1).args)], [[], saved]);
+    assert.ok(f.host.requests.some(message => message.op === 'claude-transcript' && message.sessionId === saved));
+    // The conversation goes on in the same one, after the earlier messages.
+    const session = pane.native.snapshot('t').runtimeSessionId;
+    await pane.native.send('t', session, { clientMessageId: randomUUID(), text: 'again', images: [] }, 'gui');
+    await pane.next(event => event.type === 'turn.completed', 'the next turn');
+    assert.deepEqual(pane.view().map(([kind, text]) => text ?? kind), ['first words', 'PACKAGED_CLAUDE_OK', 'again', 'PACKAGED_CLAUDE_OK']);
+  });
+
+test('a command the model runs in a live SSH turn keeps its step in what the pane is drawn from, as a local turn does', { skip, timeout: 40000 }, async t => {
+  const f = sshClaude(t), pane = sshPane(t, f, null);
+  const { runtimeSessionId } = await pane.native.start('t', { agent: 'claude' });
+  await pane.native.send('t', runtimeSessionId, { clientMessageId: randomUUID(), text: 'PWD', images: [] }, 'gui');
+  await pane.next(event => event.type === 'turn.completed', 'the turn');
+  const step = pane.native.snapshot('t').events.find(event => event.type === 'item.upsert' && event.payload.kind === 'command');
+  assert.ok(step, pane.native.snapshot('t').events.map(event => event.payload?.kind ?? event.type).join());
+  assert.deepEqual([step.payload.status, step.payload.content.command, step.payload.content.output], ['completed', 'pwd', '/srv/project']);
+  assert.equal(pane.view().at(-1)[1], 'The folder is /srv/project.');
+});
+
+test('a pane whose saved SSH conversation the server no longer has says so once, forgets it and starts a new one', { skip, timeout: 40000 }, async t => {
+  const f = sshClaude(t), saved = randomUUID(), pane = sshPane(t, f, saved);
+  await pane.native.start('t', { agent: 'claude', resume: true });
+  assert.deepEqual(pane.emitted.filter(event => event.type === 'session.notice').map(event => event.payload), [{ code: 'conversation_missing' }]);
+  assert.deepEqual([pane.view(), pane.invalidated], [[], [saved]]);
+  assert.equal(resumed(f.opened().at(-1).args), null);
 });
 
 test('a server without claude, or with one too old, gives its sentence before anything starts there', { skip, timeout: 40000 }, async t => {

@@ -13,11 +13,11 @@ const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
 const { claudeCommands } = require('./commands.cjs');
-const { runShell } = require('./shell.cjs');
+const { runShell, remoteShell } = require('./shell.cjs');
 const { sessionHistory } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
-const { openRemote, remoteFailure } = require('./remote.cjs');
+const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
 
 // Why this computer's Claude Code cannot run the session, in the words its start says.
 function cliFailure(error) {
@@ -359,6 +359,8 @@ function createClaudeSession(spec, emit, dependencies) {
       if (idle && !closed && !stopping) setState('idle');
     }
   }
+  // The saved conversation's messages, read where its CLI keeps them (an SSH session's on the server).
+  const savedHistory = id => sessionHistory(sdk, spec, id, saved => remoteTranscript(remote.connection, saved, remoteAbort.signal));
   async function start() {
     if (closed || started) throw new Error('会话已停止。');
     setState('starting');
@@ -623,7 +625,6 @@ function createClaudeSession(spec, emit, dependencies) {
     return optionsSnapshot();
   }
   function shell(clientMessageId, command) {
-    if (spec.kind === 'ssh') throw new Error('SSH 项目里暂时不能用 ! 运行命令。');
     if (shells.has(clientMessageId)) {
       const previous = shells.get(clientMessageId);
       if (previous.command !== command) throw new Error('消息标识已用于其他命令。');
@@ -656,8 +657,10 @@ function createClaudeSession(spec, emit, dependencies) {
       return new Error(notSent + (detail && detail !== notSent ? '\n' + detail : ''));
     };
     card('running'); setState('running');
-    // The owner's own command: the session's env without the planner's shims (shellEnv), so a typed claude is the real CLI.
-    const task = runCommand({ cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal,
+    // The owner's own command: the session's env without the planner's shims (shellEnv), so a typed claude is the real CLI. An SSH
+    // project's runs on the server, in its folder, on the environment the server's Claude Code runs on.
+    const run = remote ? remoteShell(remote.connection) : runCommand;
+    const task = run({ cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal,
       output: ({ stdout, stderr, combined }) => card('running', combined ?? stdout + stderr) }).then(async result => {
       job.closed = result.closed;
       job.returned = true;
@@ -689,6 +692,9 @@ function createClaudeSession(spec, emit, dependencies) {
     runOptions, applyRouting, models, shell,
     async commands(fallback = []) {
       if (closed) return [];
+      // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them,
+      // so the list prepares the query that reports them, as the model list does.
+      if (remote && !active && started && !stopping) await optionsQuery(true).catch(() => {});
       const run = active;
       if (!run || run.closing) return claudeCommands(null, fallback);
       let rows;
@@ -719,8 +725,15 @@ function createClaudeSession(spec, emit, dependencies) {
     async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
       if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
       // Read the actual persisted chain, then initialize a real resumed CLI with an empty input queue.
-      const history = providerId ? await sessionHistory(sdk, spec, providerId) : [];
-      if (!history || !history.length && !allowFresh || history.some(message => message.session_id !== providerId)) throw new Error('resume_history_unavailable');
+      let history = providerId ? await savedHistory(providerId) : [];
+      const unusable = !history || !history.length || history.some(message => message.session_id !== providerId);
+      // An SSH conversation the server no longer has (deleted, or another account's) is said once, and the session goes on in a new
+      // one; the router then forgets the saved one.
+      if (remote && providerId && unusable) {
+        history = [];
+        providerId = null; stream.provider(null);
+        publish('session.notice', { code: 'conversation_missing' });
+      } else if (!history || !history.length && !allowFresh || history.some(message => message.session_id !== providerId)) throw new Error('resume_history_unavailable');
       if (!history.length) { providerId = null; stream.provider(null); }
       await prepare(true);
       const previous = replaying;

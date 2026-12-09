@@ -13,7 +13,8 @@ const { sshArguments, readSSHSettings } = require('./ssh-config.cjs');
 // terminal after the first opens without another handshake, login or password.
 const links = new Map();
 // The worker's failure codes that say why a CLI cannot start on the server, kept on the request's error.
-const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated']);
+const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated',
+  'claude_transcript_missing']);
 
 class RemoteLink {
   constructor(key, ssh, { integrationDir, auth, sshPath, askpassPath }) {
@@ -135,6 +136,8 @@ class RemoteConnection {
         this.events.emit('agy-process', message); return;
       case 'claude-data': case 'claude-exit':
         this.events.emit('claude-process', message); return;
+      case 'shell-data': case 'shell-exit':
+        this.events.emit('shell-process', message); return;
       case 'ready':
         if (typeof message.info?.root !== 'string' || !message.info.root.startsWith('/')) { this.fail(new Error('远程目录无效。')); return; }
         clearInterval(this.connectTimer);

@@ -486,8 +486,30 @@ function createRouter({
       if (lock) occupied.add(lock);
       const runtime = record.runtime; sessions.set(id, record);
       let startup;
-      try { startup = await runtime[resume ? 'resume' : 'start'](spec); }
-      catch (error) { return await failStart(id, record, error, resume); }
+      // An SSH pane's saved conversation is on the server, never in a transcript of this computer, so a resume replays it as a staged
+      // local resume does: the runtime reads it there (prepareResume), the record holds what it publishes, and flushBuffered hands the
+      // replayed items to the pane's stream.
+      const replays = remoteNative(spec) && resume && !!spec.providerSessionId && !!nativePolicy.prepareResume;
+      record.staged = replays;
+      try {
+        startup = await runtime[resume ? 'resume' : 'start'](spec);
+        if (replays) {
+          const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: false, silent: spec.owner !== 'dispatch' });
+          record.preparedResume = true;
+          // One the server no longer has: the runtime said so and went on in a new one, so the pane forgets it.
+          if (!prepared?.providerSessionId) {
+            invalidateSession(id, spec.providerSessionId, agent);
+            spec.providerSessionId = null;
+            releaseLock(record);
+          }
+          startup = { ...startup, providerSessionId: prepared?.providerSessionId ?? null };
+        }
+      } catch (error) {
+        // What the runtime said before failing reaches the pane as it would unstaged; no replayed item is kept.
+        record.staged = false; record.preparedResume = false; flushBuffered(record);
+        return await failStart(id, record, error, resume);
+      }
+      if (replays) { record.staged = false; flushBuffered(record); }
       record.roomReady = true;
       record.roomProviderSessionId = startup?.providerSessionId;
       observeRoom(record);
