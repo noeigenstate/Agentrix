@@ -1077,12 +1077,16 @@ function FastTiers({ slot, tiers, value, label, note, disabled, choose }: {
 function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
   selected?: string; pick: (model: string) => void; lead: boolean;
 }) {
-  const { catalog } = state.source, { modelFolds, setModelFolds } = state.popup;
-  const groups = paletteGroups(catalog).filter(({ family, lines }) => {
-    const manifest = adapterOf(family)?.manifest;
-    return lines.length > 0 && (!lead || manifest && canLead(manifest));
-  });
-  return groups.map(({ family, shortLabel, lines }) => {
+  const { catalog, remote, remoteError } = state.source, { modelFolds, setModelFolds } = state.popup;
+  const offered = (family: AgentProvider) => { const manifest = adapterOf(family)?.manifest; return !lead || !!manifest && canLead(manifest); };
+  const groups = paletteGroups(catalog).filter(({ family, lines }) => lines.length > 0 && offered(family));
+  // The server's own catalog that could not be read keeps its group, which says why (not signed in there, not installed).
+  const family = remoteCatalogAgent, unread = remote && remoteError && family && offered(family) && !groups.some(group => group.family === family)
+    ? <div key={family} className="seats-picker-family" role="group" aria-label={agentShortLabel(family)} data-picker-unread={family}>
+      <span aria-hidden="true">{roleBrandIcons[family] && <ProviderMark family={family} />}{agentShortLabel(family)}</span>
+      <p className="seats-none" role="status">{remoteError}</p>
+    </div> : null;
+  return [...groups.map(({ family, shortLabel, lines }) => {
     const current = lines.flatMap(line => [...line.shown, ...line.older.filter(row => row.model === selected)]);
     const older = lines.flatMap(line => line.older.filter(row => row.model !== selected));
     const open = !!modelFolds[family];
@@ -1097,7 +1101,7 @@ function TeamModelOptions({ state, selected, pick, lead }: DialogPart & {
         {open && modelMenuItems(older, selected, pick)}
       </>}
     </div>;
-  });
+  }), unread];
 }
 
 function DialogMenu({ state }: DialogPart) {

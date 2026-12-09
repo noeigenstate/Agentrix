@@ -21,12 +21,21 @@ const output = process.env.AGENTRIX_FAKE_OUTPUT;
 const SANDBOX_TYPES = { 'read-only': 'readOnly', 'workspace-write': 'workspaceWrite', 'danger-full-access': 'dangerFullAccess' };
 const send = value => process.stdout.write(JSON.stringify(value) + '\n');
 const append = value => fs.appendFileSync(path.join(output, `${mode}-wire.jsonl`), JSON.stringify(value) + '\n');
-const resume = args.find(value => value.startsWith('--resume='))?.slice('--resume='.length)
-  || (args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null);
+// A flag's value, given as `--name=value` or `--name value`.
+const flag = name => args.find(value => value.startsWith(`${name}=`))?.slice(name.length + 1) || (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+const resume = flag('--resume');
 let sessionId = resume || randomUUID();
 const costsFile = path.join(output, 'fake-costs.json');
 const costs = fs.existsSync(costsFile) ? JSON.parse(fs.readFileSync(costsFile, 'utf8')) : {};
 let total = costs[sessionId] || 0, turns = 0, activeTurn;
+// The turns waiting for the host's answer to a tool's approval (APPROVE, ASK), by the control request that asked it.
+const approvals = new Map();
+// As Claude Code does: bypassPermissions runs a tool unasked, and is refused for root (AGENTRIX_FAKE_ROOT stands for one).
+const bypass = flag('--permission-mode') === 'bypassPermissions';
+if (mode === 'claude' && process.env.AGENTRIX_FAKE_ROOT === '1' && (bypass || args.includes('--allow-dangerously-skip-permissions'))) {
+  process.stderr.write('--dangerously-skip-permissions cannot be used with root/sudo privileges for security reasons\n');
+  process.exit(1);
+}
 append({ spawn: true, pid: process.pid, parentPid: process.ppid, node: process.execPath, args, scrub: process.env.CLAUDE_CODE_SUBPROCESS_ENV_SCRUB === '1',
   configDir: process.env.CLAUDE_CONFIG_DIR || null, hasBootstrap: !!process.env.AGENTRIX_BOOTSTRAP });
 process.once('exit', code => append({ exit: true, pid: process.pid, code }));
@@ -84,11 +93,26 @@ function claudeUser(message) {
     fs.appendFileSync(history, JSON.stringify({ ...entry, sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), isSidechain: false, userType: 'external' }) + '\n');
   }
   if (text === 'HOLD') return;
+  // A command, asked of the host outside bypassPermissions, and a question, whose card is the answer, asked in every mode.
+  // The reply names the answer.
+  if (text === 'APPROVE' && bypass) return reply(message, 'APPROVAL bypass');
+  const asks = { APPROVE: { tool_name: 'Bash', input: { command: 'echo approved' } },
+    ASK: { tool_name: 'AskUserQuestion', input: { questions: [{ question: 'Which?', options: [{ label: 'A' }, { label: 'B' }] }] }, requires_user_interaction: true } };
+  if (asks[text]) {
+    const requestId = randomUUID();
+    approvals.set(requestId, message);
+    send({ type: 'control_request', request_id: requestId, request: { subtype: 'can_use_tool', ...asks[text], tool_use_id: `toolu_fixture_${text}` } });
+    return;
+  }
+  reply(message, 'PACKAGED_CLAUDE_OK');
+}
+function reply(message, text) {
   send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, uuid: randomUUID(), user_message_uuid: message.uuid,
-    message: { id: randomUUID(), type: 'message', role: 'assistant', model: 'fake-claude', content: [{ type: 'text', text: 'PACKAGED_CLAUDE_OK' }], usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 } } });
+    message: { id: randomUUID(), type: 'message', role: 'assistant', model: 'fake-claude', content: [{ type: 'text', text }],
+      usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 } } });
   total += 0.01;
   costs[sessionId] = total; fs.writeFileSync(costsFile, JSON.stringify(costs));
-  send({ type: 'result', session_id: sessionId, uuid: randomUUID(), subtype: 'success', terminal_reason: 'completed', is_error: false, result: 'PACKAGED_CLAUDE_OK',
+  send({ type: 'result', session_id: sessionId, uuid: randomUUID(), subtype: 'success', terminal_reason: 'completed', is_error: false, result: text,
     user_message_uuid: message.uuid, user_message_uuids: [message.uuid], queued_turn_count: 0, total_cost_usd: total,
     duration_ms: 1, duration_api_ms: 1, num_turns: 1, permission_denials: [], usage: { input_tokens: 1, cache_read_input_tokens: 0, cache_creation_input_tokens: 0, output_tokens: 2 },
     modelUsage: { 'fake-claude': { inputTokens: 1, outputTokens: 2, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, contextWindow: 100 } } });
@@ -106,6 +130,11 @@ reader.on('line', line => {
         hook_on_failure_supported: true, hooks_applied: true,
       } } });
     } else if (message.type === 'user') claudeUser(message);
+    else if (message.type === 'control_response' && approvals.has(message.response?.request_id)) {
+      const asked = approvals.get(message.response.request_id);
+      approvals.delete(message.response.request_id);
+      reply(asked, `APPROVAL ${message.response.response?.behavior}`);
+    }
     return;
   }
   const params = message.params || {};

@@ -4,7 +4,9 @@ const fs = require('node:fs/promises');
 const { findClaudeSession } = require('../../claude-sessions.cjs');
 const { containedFile } = require('../../session-files.cjs');
 
+// A sub-agent's records on this computer; an SSH session's are on the server, so it has none here.
 async function claudeSubagentFolder(spec, sessionId, transcriptPath) {
+  if (spec.kind === 'ssh') return null;
   if (typeof sessionId !== 'string' || !/^[\w-]{1,100}$/.test(sessionId) || !path.isAbsolute(spec.cwd || '')) return null;
   const env = spec.env || process.env;
   const userHome = process.platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME;

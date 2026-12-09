@@ -58,22 +58,30 @@ test('adding an SSH project names the CLIs that run on the server, the ones that
   const { hookHarness } = require('./helpers/hook-harness.cjs');
   const { adapters } = await import('../electron/features/cli-adapters/registry.mjs');
   const { support } = await import('../electron/features/cli-adapters/capabilities.mjs');
-  const runs = adapters().filter(({ manifest }) => support(manifest, 'ssh.native').ok).map(({ manifest }) => manifest.label);
-  const others = adapters().map(({ manifest }) => manifest.label).filter(label => !runs.includes(label));
-  assert.ok(runs.length >= 2 && others.includes('Claude Code'), 'Claude Code does not run in an SSH project');
+  const all = adapters().map(({ manifest }) => manifest.label);
+  assert.ok(adapters().every(({ manifest }) => support(manifest, 'ssh.native').ok), 'every registered CLI runs in an SSH project');
   const previous = { window: globalThis.window, document: globalThis.document };
   Object.assign(globalThis, { document: { documentElement: {} }, window: { agentrix: { getSSHInfo: async () => ({ ok: false }) } } });
   const loader = load(), { cliNames } = loader('src/shared/cli-names.ts');
   loader('src/shared/i18n.ts').applyLanguage('zh');
   const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
-  const harness = hookHarness('src/features/workspace/AddProjectDialog.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill, currentLanguage: () => 'zh' }, './cli-names': { cliNames },
-  });
-  t.after(() => { harness.dispose(); Object.assign(globalThis, previous); });
+  t.after(() => Object.assign(globalThis, previous));
   const nodes = node => !node || typeof node !== 'object' ? [] : Array.isArray(node) ? node.flatMap(nodes) : [node, ...nodes(node.props?.children)];
-  const render = () => nodes(harness.render('AddProjectDialog', { onClose() {}, onAdded() {}, onError() {} }).result);
-  render().find(node => node.type === 'button' && node.props['aria-pressed'] === false).props.onClick();
-  const note = render().find(node => node.props?.className === 'project-add-note').props.children;
-  assert.equal(note, `沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；${runs.slice(0, -1).join('、')} 和 ${runs.at(-1)} 在远端运行，`
-    + `${others.join(' 和 ')} 不能在 SSH 项目里运行。Agentrix 版面需要 ${runs.slice(0, -1).join('、')} 或 ${runs.at(-1)} 做总指挥。`);
+  const noteWith = names => {
+    const harness = hookHarness('src/features/workspace/AddProjectDialog.tsx', {
+      '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill, currentLanguage: () => 'zh' }, './cli-names': { cliNames: names },
+    });
+    try {
+      const render = () => nodes(harness.render('AddProjectDialog', { onClose() {}, onAdded() {}, onError() {} }).result);
+      render().find(node => node.type === 'button' && node.props['aria-pressed'] === false).props.onClick();
+      return render().find(node => node.props?.className === 'project-add-note').props.children;
+    } finally { harness.dispose(); }
+  };
+  assert.equal(noteWith(cliNames), `沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；${all.slice(0, -1).join('、')} 和 ${all.at(-1)} 都在远端运行，`
+    + '都可做 Agentrix 版面的总指挥。');
+  // A CLI without the SSH capability (Claude Code stands for one here) is named apart, and the orchestrator choice leaves it out.
+  const runs = all.filter(label => label !== 'Claude Code'), list = (labels, word) => `${labels.slice(0, -1).join('、')} ${word} ${labels.at(-1)}`;
+  const withheld = (joiner, remote) => remote === false ? 'Claude Code' : list(runs, joiner === 'or' ? '或' : '和');
+  assert.equal(noteWith(withheld), `沿用 SSH 配置里的端口、密钥和跳板机。远端需要 Python 3、Bash；${list(runs, '和')} 在远端运行，`
+    + `Claude Code 不能在 SSH 项目里运行。Agentrix 版面需要 ${list(runs, '或')} 做总指挥。`);
 });

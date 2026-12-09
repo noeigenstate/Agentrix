@@ -83,6 +83,14 @@ test('the switch line names the lead, the models main verified or only the CLI, 
   assert.equal(entries.seamWords(part(fable, fable, 'new-conversation'), '总指挥', t), '开始了新的对话 · 23:57');
 });
 
+test('a pane restarted before its conversation had a message draws one new-conversation line, never two stacked', () => {
+  const restarted = (id, withWords) => group(withWords ? [record(`${id}-a`, 2, fable, [text('words')])] : [], seam(fable, fable, 'new-conversation'), segment(id, 'claude', null));
+  const lines = groups => entries.roomParts(groups).map(part => part.kind === 'seam' ? part.seam.reason : part.kind);
+  assert.deepEqual(lines([restarted('s0', true), restarted('s1', false), restarted('s2', false)]), ['feed', 'new-conversation']);
+  assert.deepEqual(lines([restarted('s1', false)]), [], 'an empty conversation at the top draws no line');
+  assert.deepEqual(lines([group([record('a', 2, fable, [text('a')])]), restarted('s1', false)]), ['feed', 'lead-switch'], 'a switch line stays');
+});
+
 const page = (segments, nextCursor = null, timelineAvailable = true) => ({ ok: true, value: { activeSegment: null, segments, nextCursor, timelineAvailable } });
 const fakeTimers = () => { const queue = []; return { queue, set: (run, ms) => { const timer = { run, ms }; queue.push(timer); return timer; }, clear: timer => queue.splice(queue.indexOf(timer), 1) }; };
 

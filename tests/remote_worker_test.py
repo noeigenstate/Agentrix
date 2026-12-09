@@ -112,32 +112,31 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(binary, str(installed / "agy"))
         self.assertEqual(env, {"PATH": tools["AGENTRIX_PATH"], "AGY_CLI_DISABLE_AUTO_UPDATE": "true"})
 
-    def test_agy_catalog_uses_channel_bytes_and_releases_its_profile_on_stop(self):
+    def test_agy_catalog_runs_in_agys_own_data_folder_like_its_sessions_and_uses_channel_bytes(self):
         worker = self.worker
         worker.temp = self.temp.name
         worker.agent_env = dict(os.environ, AGY_CLI_DISABLE_AUTO_UPDATE="true")
-        data, exited, profiles = queue.Queue(), threading.Event(), []
+        data, exited, launched = queue.Queue(), threading.Event(), []
         original = subprocess.Popen
         def emit(event):
             if event["type"] == "agy-exit": exited.set()
             elif event["type"] == "agy-data": data.put(base64.b64decode(event["data"]))
         def launch(argv, **options):
-            self.assertEqual(argv[:3], ["/fake/agy", "acp", "--gemini-dir"])
+            launched.append(argv)
             self.assertEqual(options["env"]["AGY_CLI_DISABLE_AUTO_UPDATE"], "true")
             self.assertEqual(options["start_new_session"], os.name == "posix")
-            profiles.append(Path(argv[3]))
             return original([sys.executable, "-u", "-c", "import sys; sys.stdout.buffer.write(sys.stdin.buffer.readline()); sys.stdin.read()"], **options)
         worker.emit = emit
         with mock.patch.object(remote, "resolve_agy", return_value=("/fake/agy", worker.agent_env)), mock.patch.object(remote.subprocess, "Popen", side_effect=launch):
             worker.agy_open("catalog", "catalog", "1.5.18")
+        # The same sign-in as the server's agy sessions: no --gemini-dir of its own.
+        self.assertEqual(launched, [["/fake/agy", "acp"]])
         try:
-            self.assertTrue(profiles[0].is_dir())
             worker.codex_input("catalog", base64.b64encode(b"ACP frame\n").decode("ascii"), "agy")
             self.assertEqual(data.get(timeout=3), b"ACP frame\n")
         finally:
             worker.codex_close("catalog", "agy")
         self.assertTrue(exited.wait(5))
-        self.assertFalse(profiles[0].exists())
         self.assertEqual(worker.native_processes["agy"], {})
 
     def test_native_open_echoes_agy_and_addresses_the_role_server_to_agy(self):
@@ -153,6 +152,69 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(writes[0]["type"], "ready", writes)
         self.assertEqual(writes[0]["info"]["nativeAgent"], "agy")
         self.assertEqual(writes[0]["info"]["roleServer"]["args"], ["/helper", "mcp", "agy"])
+
+    def test_claude_lookup_skips_shims_and_names_a_missing_or_old_claude_on_the_login_path(self):
+        root = Path(self.temp.name)
+        shim, installed = root / "shim", root / "login"
+        for folder in (shim, installed):
+            folder.mkdir()
+            binary = folder / "claude"
+            binary.write_text("test only", encoding="utf-8")
+            binary.chmod(0o700)
+        (shim / ".agentrix-shims").touch()
+        tools = {"AGENTRIX_CLAUDE": str(shim / "claude"), "AGENTRIX_PATH": os.pathsep.join(map(str, (shim, installed)))}
+        process = mock.Mock(returncode=0)
+        with mock.patch.object(remote, "login_tools", return_value=tools), mock.patch.object(remote.subprocess, "Popen", return_value=process) as launch:
+            process.communicate.return_value = (b"2.1.316 (Claude Code)\n", None)
+            with self.assertRaises(ValueError) as failure: remote.resolve_claude({"HOME": "/home/u"}, "2.1.317")
+            self.assertEqual(failure.exception.code, "claude_cli_outdated")
+            process.communicate.return_value = (b"2.1.317 (Claude Code)\n", None)
+            self.assertEqual(remote.resolve_claude({"HOME": "/home/u"}, "2.1.317"),
+                             (str(installed / "claude"), {"HOME": "/home/u", "PATH": tools["AGENTRIX_PATH"]}, "2.1.317"))
+            self.assertEqual(launch.call_args[0][0], [str(installed / "claude"), "--version"])
+        with mock.patch.object(remote, "login_tools", return_value={"AGENTRIX_PATH": str(root / "none")}), \
+                mock.patch.object(remote.os.path, "expanduser", return_value=str(root / "nobody")):
+            with self.assertRaises(ValueError) as failure: remote.resolve_claude({}, "2.1.317")
+            self.assertEqual(failure.exception.code, "claude_cli_required")
+
+    def test_claude_runs_only_once_checked_in_the_project_folder_with_the_sdk_arguments_and_its_own_switches(self):
+        worker = self.worker
+        worker.agent_env = {"PATH": "/usr/bin", "ANTHROPIC_API_KEY": "the-servers-own"}
+        launched, original = [], subprocess.Popen
+        def launch(argv, **options):
+            launched.append((argv, options))
+            return original([sys.executable, "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+        with self.assertRaisesRegex(ValueError, "not checked"): worker.claude_open("first", ["-p"], {})
+        with mock.patch.object(remote, "resolve_claude", return_value=("/srv/bin/claude", dict(worker.agent_env, PATH="/login/bin"), "2.1.317")) as resolve:
+            for uid in (1000, 0):
+                with mock.patch.object(remote.os, "geteuid", create=True, return_value=uid):
+                    self.assertEqual(worker.claude_check("2.1.317"), {"version": "2.1.317", "root": uid == 0})
+            resolve.assert_called_with(worker.agent_env, "2.1.317", worker.dispatch_login)
+        for refused in ({"ANTHROPIC_API_KEY": "sk-ant-desktop"}, {"CLAUDE_CODE_OAUTH_TOKEN": "t"}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, {"PATH": "/x"}):
+            with self.assertRaisesRegex(ValueError, "environment"): worker.claude_open("refused", ["--verbose"], refused)
+        with mock.patch.object(remote.subprocess, "Popen", side_effect=launch):
+            worker.claude_open("first", ["--settings", '{"autoMemoryEnabled":false}'], {"CLAUDE_CODE_ENTRYPOINT": "sdk-ts"})
+        argv, options = launched[0]
+        self.assertEqual(argv, ["/srv/bin/claude", "--settings", '{"autoMemoryEnabled":false}'])
+        self.assertEqual(options["cwd"], worker.coding_root)
+        self.assertEqual(options["env"], {"PATH": "/login/bin", "ANTHROPIC_API_KEY": "the-servers-own", "CLAUDE_CODE_ENTRYPOINT": "sdk-ts"})
+        self.assertEqual(remote.NATIVE_PROCESS["claude"][1:], (True, 2), "its process group is reaped, and a retiring query may overlap the next")
+
+    def test_a_channel_answers_claude_check_with_the_workers_code_and_addresses_the_role_server_to_claude(self):
+        writes = []
+        channel = remote.Channel(1, writes.append)
+        self.addCleanup(channel.close)
+        worker = channel.worker
+        worker.agent_env, worker.coding_root = {}, self.temp.name
+        failure = remote.cli_error("claude_cli_required", "Claude Code was not found on the remote login PATH.")
+        with mock.patch.object(remote, "resolve_claude", side_effect=failure):
+            channel.dispatch({"op": "claude-check", "id": 3, "minimumVersion": "2.1.317"})
+        self.assertEqual((writes[-1]["ok"], writes[-1]["code"]), (False, "claude_cli_required"))
+        worker.claude_lead = {"conductor": True}
+        worker.dispatch_server = {"command": "/bin/node", "args": ["/helper", "mcp"], "env": {}}
+        with mock.patch.object(worker, "initialize", return_value={}), mock.patch.object(worker, "agent_environment"):
+            channel.open({"native": True, "nativeAgent": "claude"})
+        self.assertEqual((writes[-1]["info"]["nativeAgent"], writes[-1]["info"]["roleServer"]["args"]), ("claude", ["/helper", "mcp", "claude"]))
 
     def test_agy_stop_signals_the_remote_process_group_even_after_its_leader_exits(self):
         child = mock.Mock(pid=1234)

@@ -143,7 +143,8 @@ test('main SSH specification preserves the remote resume folder without local fi
     randomUUID: require('node:crypto').randomUUID, writeBootstrap: forbidden, nativeEnvironment: forbidden, createTerminalEnvironment: forbidden, disposeTerminal: forbidden });
   const spec = nativeSpec('terminal', 'codex', true);
   assert.equal(spec.kind, 'ssh'); assert.equal(spec.cwd, '/srv/project/subfolder'); assert.equal(spec.providerSessionId, 'remote-thread');
-  assert.deepEqual(Object.keys(spec.env), []); assert.throws(() => nativeSpec('terminal', 'claude', false), /SSH/);
+  // The one variable is Settings' background-task switch for a Claude Code process; no local file or credential reaches the server.
+  assert.deepEqual(spec.env, { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1' }); assert.throws(() => nativeSpec('terminal', 'no-such-cli', false), /SSH/);
 });
 
 test('SSH usage holds remote native limits without consulting local usage inputs', async t => {

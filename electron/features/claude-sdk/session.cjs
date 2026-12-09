@@ -8,7 +8,7 @@ const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
 const { billingIdentityError, startupFailure, LIMIT_MESSAGES } = require('./identity.cjs');
 const { stderrCollector } = require('../agents/start-failure.cjs');
-const { inputQueue, queryOptions, openQuery, readBillingIdentity } = require('./query.cjs');
+const { inputQueue, queryOptions, bypassAsks, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
@@ -17,7 +17,15 @@ const { runShell } = require('./shell.cjs');
 const { sessionHistory } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
+const { openRemote, remoteFailure } = require('./remote.cjs');
 
+// Why this computer's Claude Code cannot run the session, in the words its start says.
+function cliFailure(error) {
+  const message = error.outdated ? 'Claude Code 版本过低，请升级到 2.1.317 或更高'
+    : error.unverified ? 'Claude Code 检查没有通过，无法通过 API 运行'
+      : error.code === 'native_cli_required' ? '未找到原生 Claude Code，无法通过 API 运行' : 'Claude API 会话无法启动。';
+  return error.code === 'native_cli_required' ? Object.assign(new Error(message), { code: error.code, beforeInput: true }) : startupFailure(error);
+}
 async function waitWithin(task, milliseconds) {
   let timer;
   try { await Promise.race([task, new Promise(resolve => { timer = setTimeout(resolve, milliseconds); })]); }
@@ -45,6 +53,11 @@ function createClaudeSession(spec, emit, dependencies) {
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
+  // An SSH project's channel to the server (remote.cjs), whose Claude Code runs every query of this session.
+  let remote = null;
+  // Whether the CLI runs as root, on the server or on this computer (query.cjs queryOptions).
+  let root = false;
+  const remoteAbort = new AbortController();
   const shellControllers = new Set();
   async function stopShells(foregroundOnly = false) {
     const jobs = [...shellControllers].filter(job => !foregroundOnly || !job.returned);
@@ -350,16 +363,17 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closed || started) throw new Error('会话已停止。');
     setState('starting');
     try {
-      executable = await resolveExecutable({ env: spec.env || process.env });
+      if (spec.kind === 'ssh') {
+        remote = await openRemote(spec, dependencies.launchRemote, remoteAbort.signal);
+        executable = 'claude';
+      } else executable = await resolveExecutable({ env: spec.env || process.env });
+      root = remote ? remote.root : localRoot();
       if (!executable) throw Object.assign(new Error('未找到原生 Claude Code，无法通过 API 运行'), { code: 'native_cli_required' });
       sdk = await loadSdk(); started = true; setState('idle');
       return { runtimeSessionId: spec.runtimeSessionId };
     } catch (error) {
       if (stopping || closed) throw new Error('会话已停止。');
-      const message = error.outdated ? 'Claude Code 版本过低，请升级到 2.1.317 或更高'
-        : error.unverified ? 'Claude Code 检查没有通过，无法通过 API 运行'
-          : error.code === 'native_cli_required' ? '未找到原生 Claude Code，无法通过 API 运行' : 'Claude API 会话无法启动。';
-      const failure = error.code === 'native_cli_required' ? Object.assign(new Error(message), { code: error.code, beforeInput: true }) : startupFailure(error);
+      const failure = spec.kind === 'ssh' ? remoteFailure(error) : cliFailure(error);
       publish('error', { code: error.outdated ? 'native_cli_outdated' : failure.code, message: failure.message, retryable: false, willRetry: false, stage: 'startup' });
       setState('failed', failure.code);
       throw failure;
@@ -376,8 +390,8 @@ function createClaudeSession(spec, emit, dependencies) {
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
-      const options = queryOptions(spec, { key, executable, abort: run.abort,
-        providerSessionId: providerId, policy,
+      const options = queryOptions(spec, { key, executable, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
+        root, providerSessionId: providerId, policy,
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
@@ -387,6 +401,7 @@ function createClaudeSession(spec, emit, dependencies) {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
           const decision = policy(name, input);
+          if (decision.behavior === 'defer' && root && !bypassAsks(context)) return { behavior: 'allow', updatedInput: input };
           if (decision.behavior === 'defer' || decision.behavior === 'ask') return requests.open(name, input, context);
           return decision.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: decision.reason };
         },
@@ -397,7 +412,7 @@ function createClaudeSession(spec, emit, dependencies) {
       opening = run;
       // The pinned SDK initializes its control channel without consuming a user prompt.
       // Check this account snapshot before allowing input; stream init remains an independent guard.
-      await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs, key });
+      await readBillingIdentity(run.query, { signal: run.abort.signal, timeoutMs: dependencies.initializationTimeoutMs, key, remote: !!remote });
       observe({ kind: 'identity', observed: run.generation, via: billingOf(run) });
       if (closed || stopping || run.closing) throw new Error('会话已停止。');
       if (!prepareOnly && !canContinue()) {
@@ -420,6 +435,12 @@ function createClaudeSession(spec, emit, dependencies) {
     void run.task.catch(() => { try { if (!closed) setState('failed', 'accounting_unavailable'); } catch { } });
     tellRoute(run);
     return run;
+  }
+  // One CLI process on the server. What it writes to stderr is kept for a failed start's reason, as a local process's is.
+  function remoteProcess(run, options) {
+    const child = remote.spawn(options);
+    child.stderr.on('data', chunk => run.stderr.push(String(chunk)));
+    return child;
   }
   // The owner is told once when their session runs on the sign-in although a key is saved, and why; again only for another reason.
   function tellRoute(run) {
@@ -517,6 +538,7 @@ function createClaudeSession(spec, emit, dependencies) {
   function close() {
     if (closing) return closing;
     stopping = true;
+    remoteAbort.abort();
     closing = (async () => {
       await stopShells();
       if (opening) cancelQuery(opening, 'stop');
@@ -537,6 +559,7 @@ function createClaudeSession(spec, emit, dependencies) {
       for (const [id, status] of sent) if (status !== 'consumed') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
       setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);
+      remote?.connection.close();
     })();
     return closing;
   }
@@ -600,6 +623,7 @@ function createClaudeSession(spec, emit, dependencies) {
     return optionsSnapshot();
   }
   function shell(clientMessageId, command) {
+    if (spec.kind === 'ssh') throw new Error('SSH 项目里暂时不能用 ! 运行命令。');
     if (shells.has(clientMessageId)) {
       const previous = shells.get(clientMessageId);
       if (previous.command !== command) throw new Error('消息标识已用于其他命令。');

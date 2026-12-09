@@ -63,7 +63,7 @@ function blocked(agent: AgentProvider, agents: AgentsState | null, remote: boole
   return null;
 }
 
-// A seat whose CLI does not run on another computer (Claude Code over SSH) is refused before anything is made: the words stay in the box, no
+// A seat whose CLI does not run on another computer (one without the `ssh.native` capability) is refused before anything is made: the words stay in the box, no
 // split is added and nothing is sent. The pane's own start still opens its terminal, where main says the same (electron/features/ssh/view.cjs).
 function remoteRefusal(agent: AgentProvider | null | undefined, remote: boolean): Notice | null {
   if (!remote || !agent || support(adapterOf(agent)!.manifest, 'ssh.native').ok) return null;

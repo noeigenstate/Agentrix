@@ -54,6 +54,20 @@ test('A4 concurrent quit requests share one confirmation', async () => {
   assert.deepEqual(quits, [true]);
 });
 
+test('closing or restarting panes names the CLIs their conversations run, each by its own name, and a shell-only pane names none', async () => {
+  const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
+  const details = [], fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  const sessions = new Map([['claude-pane', { projectId: 'p', status: 'codex', agent: 'claude' }],
+    ['agy-pane', { projectId: 'p', status: 'codex', nativeSpec: { agent: 'agy' } }], ['shell', { projectId: 'q', status: 'shell' }]]);
+  const { confirmTerminalClose } = createCloseGuards({ app: {}, sessions, findProject: id => ({ id: id === 'shell' ? 'q' : 'p', name: 'x' }),
+    dialog: { showMessageBox: async (_window, options) => { details.push(options.detail); return { response: 0 }; } }, getWindow: () => ({}),
+    t: fill, allowEditorClose: async () => true, setQuitting() {} });
+  for (const [id, all] of [['claude-pane', false], ['agy-pane', true], ['shell', false]]) await confirmTerminalClose(id, '重启', all);
+  const [claude, agy] = ['claude', 'agy'].map(id => adapterOf(id).manifest.label);
+  assert.deepEqual(details, [`所选终端内的 ${claude} 和其他运行中的命令会被结束。项目文件会保留。`,
+    `所选终端内的 ${claude}、${agy} 和其他运行中的命令会被结束。项目文件会保留。`, '所选终端内运行中的命令会被结束。项目文件会保留。']);
+});
+
 test('B1 and B5 native errors are logged and every warning reaches the workspace snapshot', async t => {
   const file = path.join(temp(t), 'workspace.json');
   fs.writeFileSync(file, '{cut');

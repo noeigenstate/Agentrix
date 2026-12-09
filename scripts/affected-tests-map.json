@@ -603,7 +603,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "e8e3cc72a83f4cb98371b2719140c33cff9bcee09be8f4f2f0cf4ca1ed1f0a74",
+      "digest": "059e92ddd9ed6fb2c86722ba2138d27ef1ecc9fd8176262774becc8e1d3bb54b",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -677,7 +677,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "bb8d7f1521aceb41d6096bc6fe2525189dee56a80eb79511e130007f7db56511",
+      "digest": "d052d2a7c864f085d7b4c2b999c9eefb0d1f3f611aa0a62361921f2e7fcf4574",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

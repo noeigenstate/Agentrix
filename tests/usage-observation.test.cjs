@@ -165,12 +165,14 @@ test('router retains live limits across empty events and lets a newer account re
   assert.equal(router.usage({ limits: { claude: newer } }, 'p').agents.claude.limits.limitsById.subscription.primary.usedPercent, 0);
 });
 
-test('SSH Codex retains only its remote observations and never asks for local account inputs', async t => {
+test('an SSH project retains only what its own sessions observed and never asks for local account inputs', async t => {
   const f = facade(t, true); await f.native.usage('remote');
   f.set(new Error('offline SSH read failed'));
   const usage = await f.native.usage('remote');
   assert.equal(usage.agents.codex.connection.kind, 'subscription'); assert.equal(usage.agents.codex.connection.observedAt, 1000);
-  assert.equal(usage.agents.claude.connection.kind, 'none'); assert.equal(usage.agents.claude.limits, null);
+  // Claude Code runs on the server with the server's login: the pane shows what that session observed, and no plan usage is read there yet.
+  assert.equal(usage.agents.claude.connection.kind, 'subscription'); assert.equal(usage.agents.claude.connection.observedAt, 1000);
+  assert.equal(usage.agents.claude.limits, null);
 });
 
 const codexOnly = { cli: { claude: { status: 'missing' }, codex: { status: 'ok' } }, env: { CODEX_HOME: path.join(os.tmpdir(), 'fake-refresh-home') } };

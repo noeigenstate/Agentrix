@@ -12,6 +12,8 @@ const { sshArguments, readSSHSettings } = require('./ssh-config.cjs');
 // (integration/remote-worker.py) and each terminal is a channel of it, with its own folder, shell and requests. A
 // terminal after the first opens without another handshake, login or password.
 const links = new Map();
+// The worker's failure codes that say why a CLI cannot start on the server, kept on the request's error.
+const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated']);
 
 class RemoteLink {
   constructor(key, ssh, { integrationDir, auth, sshPath, askpassPath }) {
@@ -131,6 +133,8 @@ class RemoteConnection {
         this.events.emit('codex-process', message); return;
       case 'agy-data': case 'agy-exit':
         this.events.emit('agy-process', message); return;
+      case 'claude-data': case 'claude-exit':
+        this.events.emit('claude-process', message); return;
       case 'ready':
         if (typeof message.info?.root !== 'string' || !message.info.root.startsWith('/')) { this.fail(new Error('远程目录无效。')); return; }
         clearInterval(this.connectTimer);
@@ -155,7 +159,7 @@ class RemoteConnection {
         if (!request) return;
         if (message.ok === true) request.resolve(message.value);
         else request.reject(Object.assign(new Error(String(message.error || '远程请求失败。')),
-          ['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict'].includes(message.code) ? { code: message.code } : {}));
+          CLI_CODES.has(message.code) ? { code: message.code } : {}));
       }
     }
   }

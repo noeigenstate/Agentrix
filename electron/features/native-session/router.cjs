@@ -354,8 +354,9 @@ function createRouter({
     if (!active || record.reconnecting) return;
     if (event.provider === agent) roomEvent(record, event);
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
-    // SSH has no local rollout check. A thread/start reply alone does not establish history.
-    if (deferHistory && event.type === 'turn.started' && !event.replay) rememberSession(record, event.providerSessionId);
+    // SSH has no local rollout check. A thread/start reply alone does not establish history: a live turn does, from its first event
+    // that names the conversation (a CLI that names a new one only in its first reply names it after the turn started).
+    if (deferHistory && !event.replay && (event.type === 'turn.started' || record.turnActive)) rememberSession(record, event.providerSessionId);
     if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
       saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
     }

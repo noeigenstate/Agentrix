@@ -309,14 +309,21 @@ def image_type(data):
     return None
 
 # Marked lines, because a login shell's startup files may print anything before them.
-TOOL_LOOKUP = r'''printf '\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=%s\nAGENTRIX_AGY=%s\nAGENTRIX_NODE=%s\nAGENTRIX_PATH=%s\n' "$(type -P codex)" "$(type -P agy)" "$(type -P node)" "$PATH"'''
+TOOL_LOOKUP = r'''printf '\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=%s\nAGENTRIX_AGY=%s\nAGENTRIX_CLAUDE=%s\nAGENTRIX_NODE=%s\nAGENTRIX_PATH=%s\n' \
+    "$(type -P codex)" "$(type -P agy)" "$(type -P claude)" "$(type -P node)" "$PATH"'''
 
 # `curl -I www.google.com`, quiet and bounded, with curl's last words kept apart from what the login files print.
 NETWORK_PROBE = r'''if ! type -P curl >/dev/null; then printf '\nAGENTRIX_PROBE=no_curl\n'; exit 0; fi
 __pg_error=$(curl -sS -I --max-time 8 www.google.com 2>&1 >/dev/null); __pg_status=$?
 printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf '%s\n' "$__pg_error" | tail -n 1)"'''
 
-NATIVE_PROCESS = {"codex": ("Codex", False), "agy": ("agy", True)}
+# Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel. Claude Code
+# gets two: a query the session retires may still be exiting when the next one starts.
+NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, 2)}
+VERSION = r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}"
+# What the desktop may set for the server's Claude Code: the SDK's own switches, never a credential or the route it bills.
+CLAUDE_SWITCH = re.compile(r"CLAUDE_(?:CODE|AGENT_SDK)_[A-Z0-9_]{1,100}")
+CLAUDE_CREDENTIAL = re.compile(r"CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN|USE_)")
 
 def network_probe(env):
     """Whether this host reaches the outside network, asked in its login shell so the owner's proxy settings apply:
@@ -350,7 +357,7 @@ def login_tools(env):
     result = subprocess.run(["/bin/bash", "-lic", TOOL_LOOKUP], env=dict(env),
         stdin=subprocess.DEVNULL, start_new_session=True,
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
-    keys = (b"AGENTRIX_LOOKUP_VERSION", b"AGENTRIX_CODEX", b"AGENTRIX_AGY", b"AGENTRIX_NODE", b"AGENTRIX_PATH")
+    keys = (b"AGENTRIX_LOOKUP_VERSION", b"AGENTRIX_CODEX", b"AGENTRIX_AGY", b"AGENTRIX_CLAUDE", b"AGENTRIX_NODE", b"AGENTRIX_PATH")
     found = {}
     for line in result.stdout.splitlines():
         key, equals, value = line.partition(b"=")
@@ -377,25 +384,26 @@ def resolve_codex(env, tools=None):
     raise error
 
 
-def agy_error(code, message):
+def cli_error(code, message):
     error = ValueError(message)
     error.code = code
     return error
 
-def resolve_agy(env, minimum, tools=None):
-    tools = login_tools(env) if tools is None else tools
-    login_path = tools.get("AGENTRIX_PATH") or env.get("PATH", "")
-    preferred = login_executable(tools, "AGENTRIX_AGY")
+def login_cli(tools, name, key, missing):
+    """The login shell's `name`, else the first on its PATH, else ~/.local/bin's, never one in a folder of Agentrix's shims."""
+    login_path = tools.get("AGENTRIX_PATH") or ""
+    preferred = login_executable(tools, key)
     candidates = [preferred] if preferred else []
-    candidates.extend(os.path.abspath(os.path.join(folder, "agy")) for folder in login_path.split(os.pathsep) if folder)
-    candidates.append(os.path.join(os.path.expanduser("~"), ".local", "bin", "agy"))
+    candidates.extend(os.path.abspath(os.path.join(folder, name)) for folder in login_path.split(os.pathsep) if folder)
+    candidates.append(os.path.join(os.path.expanduser("~"), ".local", "bin", name))
     for file in candidates:
         directories = (os.path.dirname(file), os.path.dirname(os.path.realpath(file)))
         if any(os.path.exists(os.path.join(folder, ".agentrix-shims")) for folder in directories): continue
-        if os.path.isfile(file) and os.access(file, os.X_OK): break
-    else:
-        raise agy_error("agy_cli_required", "Antigravity CLI (agy) was not found on the remote login PATH.")
-    launch_env = dict(env, PATH=login_path, AGY_CLI_DISABLE_AUTO_UPDATE="true")
+        if os.path.isfile(file) and os.access(file, os.X_OK): return file
+    raise missing
+
+def cli_version(file, launch_env, minimum, outdated, unknown):
+    """The version `file --version` prints, at `minimum` or later; else the error code `outdated` with its message."""
     version = subprocess.Popen([file, "--version"], env=launch_env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
@@ -404,11 +412,28 @@ def resolve_agy(env, minimum, tools=None):
         try: os.killpg(version.pid, signal.SIGKILL)
         except ProcessLookupError: pass
         version.communicate()
-        raise agy_error("agy_cli_outdated", "Could not determine the remote Antigravity CLI version.") from None
+        raise cli_error(outdated[0], unknown) from None
     found = re.search(br"\b[0-9]+\.[0-9]+\.[0-9]+\b", stdout)
     if version.returncode or not found or tuple(map(int, found.group().split(b"."))) < tuple(map(int, minimum.split("."))):
-        raise agy_error("agy_cli_outdated", "Remote Antigravity CLI %s or later is required." % minimum)
+        raise cli_error(*outdated)
+    return found.group().decode("ascii")
+
+def resolve_agy(env, minimum, tools=None):
+    tools = login_tools(env) if tools is None else tools
+    file = login_cli(tools, "agy", "AGENTRIX_AGY", cli_error("agy_cli_required", "Antigravity CLI (agy) was not found on the remote login PATH."))
+    launch_env = dict(env, PATH=tools.get("AGENTRIX_PATH") or env.get("PATH", ""), AGY_CLI_DISABLE_AUTO_UPDATE="true")
+    cli_version(file, launch_env, minimum, ("agy_cli_outdated", "Remote Antigravity CLI %s or later is required." % minimum),
+        "Could not determine the remote Antigravity CLI version.")
     return file, launch_env
+
+def resolve_claude(env, minimum, tools=None):
+    """The server's own Claude Code, found as the owner's terminal finds it, with its version: (file, env, version)."""
+    tools = login_tools(env) if tools is None else tools
+    file = login_cli(tools, "claude", "AGENTRIX_CLAUDE", cli_error("claude_cli_required", "Claude Code was not found on the remote login PATH."))
+    launch_env = dict(env, PATH=tools.get("AGENTRIX_PATH") or env.get("PATH", ""))
+    version = cli_version(file, launch_env, minimum, ("claude_cli_outdated", "Remote Claude Code %s or later is required." % minimum),
+        "Could not determine the remote Claude Code version.")
+    return file, launch_env, version
 
 def check_agy_role_server(cwd):
     try:
@@ -418,7 +443,7 @@ def check_agy_role_server(cwd):
     except (OSError, ValueError):
         return
     if isinstance(names, dict) and any(name.lower() == "agentrix_role" for name in names):
-        raise agy_error("agy_role_server_conflict", "The remote project MCP server agentrix_role conflicts with Agentrix role tools.")
+        raise cli_error("agy_role_server_conflict", "The remote project MCP server agentrix_role conflicts with Agentrix role tools.")
 
 def valid_dispatch_modules(modules):
     """Relative .cjs names under the runtime folder with text bodies, within the open message's share for them."""
@@ -563,7 +588,8 @@ class Worker:
         self.codex_home = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
         self.uploads = {}
         self.codex_processes = {}
-        self.native_processes = {"codex": self.codex_processes, "agy": {}}
+        self.native_processes = {"codex": self.codex_processes, "agy": {}, "claude": {}}
+        self.claude_launch = None
         # Its channel opens in a thread of its own (main): a shutdown that arrives meanwhile waits for the shell.
         self.lock = threading.RLock()
 
@@ -571,35 +597,51 @@ class Worker:
         return self.native_open("codex", process_id)
 
     def agy_open(self, process_id, purpose, minimum):
-        if purpose not in ("session", "history", "catalog") or not isinstance(minimum, str) or not re.fullmatch(r"[0-9]{1,6}(?:\.[0-9]{1,6}){2}", minimum):
+        if purpose not in ("session", "history", "catalog") or not isinstance(minimum, str) or not re.fullmatch(VERSION, minimum):
             raise ValueError("Invalid remote Antigravity launch options.")
         executable, env = resolve_agy(self.agent_env, minimum, self.dispatch_login)
         if purpose == "session" and (self.claude_lead or {}).get("conductor") and self.role_server("agy"):
             check_agy_role_server(self.coding_root)
-        return self.native_open("agy", process_id, ([executable, "acp"], env), catalog=purpose == "catalog")
+        # Every purpose, the model catalog too, runs agy in its own data folder: on a server without a system credential store
+        # the sign-in lives there, so a folder of its own would see none.
+        return self.native_open("agy", process_id, ([executable, "acp"], env))
 
-    def native_open(self, agent, process_id, launch=None, catalog=False):
+    def claude_check(self, minimum):
+        """Finds the server's Claude Code and checks its version, for this channel's later claude_open. `root`: the server
+        user is root, where Claude Code refuses to skip its permission checks, so the desktop asks for them in another mode."""
+        if not isinstance(minimum, str) or not re.fullmatch(VERSION, minimum): raise ValueError("Invalid remote Claude Code check.")
+        file, env, version = resolve_claude(self.agent_env, minimum, self.dispatch_login)
+        self.claude_launch = (file, env)
+        return {"version": version, "root": os.geteuid() == 0}
+
+    def claude_open(self, process_id, args, overrides):
+        """Starts the checked Claude Code in the project folder with the Agent SDK's arguments and its own switches."""
+        if not self.claude_launch: raise ValueError("Remote Claude Code was not checked.")
+        if not isinstance(args, list) or not all(isinstance(arg, str) and "\0" not in arg for arg in args) or not isinstance(overrides, dict):
+            raise ValueError("Invalid remote Claude Code launch.")
+        file, env = self.claude_launch[0], dict(self.claude_launch[1])
+        for name, value in overrides.items():
+            if not CLAUDE_SWITCH.fullmatch(str(name)) or CLAUDE_CREDENTIAL.match(name) or not isinstance(value, str) or "\0" in value:
+                raise ValueError("Invalid remote Claude Code environment.")
+            env[name] = value
+        return self.native_open("claude", process_id, ([file] + args, env))
+
+    def native_open(self, agent, process_id, launch=None):
         if not isinstance(process_id, str) or not re.fullmatch(r"[\w-]{1,160}", process_id): raise ValueError("无效的远程进程标识。")
         processes = self.native_processes[agent]
-        label, reap_descendants = NATIVE_PROCESS[agent]
+        label, reap_descendants, limit = NATIVE_PROCESS[agent]
         with self.lock:
             if self.stopping or process_id in processes: raise ValueError("远程进程已关闭或已经启动。")
-            if processes: raise ValueError("远程 %s 进程数量已达上限。" % label)
+            if len(processes) >= limit: raise ValueError("远程 %s 进程数量已达上限。" % label)
         if launch is None:
             executable, login = resolve_codex(self.agent_env, tools=self.dispatch_login) if self.dispatch_login is not None else resolve_codex(self.agent_env)
             launch = [executable, "app-server", "--listen", "stdio://"], dict(self.agent_env, **login)
         argv, environment = launch
         with self.lock:
             if self.stopping or process_id in processes: raise ValueError("远程进程已关闭或已经启动。")
-            if processes and reap_descendants: raise ValueError("远程 %s 进程数量已达上限。" % label)
-            profile = tempfile.mkdtemp(prefix="agy-catalog-", dir=self.temp) if catalog else None
-            try:
-                child = subprocess.Popen(argv + (["--gemini-dir", profile] if profile else []), cwd=self.coding_root,
-                    env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                    start_new_session=os.name == "posix")
-            except Exception:
-                if profile: shutil.rmtree(profile, ignore_errors=True)
-                raise
+            if reap_descendants and len(processes) >= limit: raise ValueError("远程 %s 进程数量已达上限。" % label)
+            child = subprocess.Popen(argv, cwd=self.coding_root, env=environment, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE, start_new_session=os.name == "posix")
             processes[process_id] = child
         def pump(stream, name):
             try:
@@ -615,7 +657,6 @@ class Worker:
             if reap_descendants and os.name == "posix":
                 try: os.killpg(child.pid, signal.SIGKILL)
                 except ProcessLookupError: pass
-            if profile: shutil.rmtree(profile, ignore_errors=True)
             for thread in threads: thread.join(timeout=2)
             for stream in (child.stdin, child.stdout, child.stderr):
                 # Closing stdin flushes input the dead child never read (EPIPE): that must not cost the slot or the exit report.
@@ -1499,6 +1540,11 @@ class Channel:
             elif op == "agy-eof": value = worker.codex_eof(message.get("processId"), "agy")
             elif op == "agy-close": value = worker.codex_close(message.get("processId"), "agy")
             elif op == "agy-usage": value = worker.agy_usage()
+            elif op == "claude-check": value = worker.claude_check(message.get("minimumVersion"))
+            elif op == "claude-open": value = worker.claude_open(message.get("processId"), message.get("args"), message.get("env"))
+            elif op == "claude-input": value = worker.codex_input(message.get("processId"), message.get("data"), "claude")
+            elif op == "claude-eof": value = worker.codex_eof(message.get("processId"), "claude")
+            elif op == "claude-close": value = worker.codex_close(message.get("processId"), "claude")
             elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))
             elif op == "git": value = worker.git(message.get("action"), message.get("value"))
@@ -1523,7 +1569,8 @@ class Channel:
         except Exception as error:
             worker.emit({"type": "response", "id": identity, "ok": False, "error": str(error)[:1000],
                 **({"code": error.code} if getattr(error, "code", None) in
-                   ("codex_cli_required", "agy_cli_required", "agy_cli_outdated", "agy_role_server_conflict") else {})})
+                   ("codex_cli_required", "agy_cli_required", "agy_cli_outdated", "agy_role_server_conflict", "claude_cli_required",
+                    "claude_cli_outdated") else {})})
 
     def close(self):
         self.worker.stop()

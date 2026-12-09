@@ -6,7 +6,7 @@ const { randomUUID } = require('node:crypto');
 function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions }) {
   const child = new EventEmitter(), processId = randomUUID();
   child.on('error', () => {});
-  child.remote = true; child.exitCode = null; child.signalCode = null;
+  child.remote = true; child.exitCode = null; child.signalCode = null; child.killed = false;
   child.remoteScope = connection.link?.key || null;
   child.dispose = () => connection.close();
   child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -39,7 +39,7 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
   });
   void opened.catch(error => { child.emit('error', error); finish(1); });
   child.stop = () => opened.then(() => request('close'));
-  child.kill = () => { void child.stop().catch(() => finish(255)); return true; };
+  child.kill = () => { child.killed = true; void child.stop().catch(() => finish(255)); return true; };
   return child;
 }
 function createRemoteCodexProcess(connection) {
@@ -48,4 +48,15 @@ function createRemoteCodexProcess(connection) {
 function createRemoteAgyProcess(connection, options) {
   return createRemoteProcess(connection, { protocol: 'agy', timeoutMessage: '远端启动 Google Antigravity CLI（agy）超时，请重试。', openOptions: options });
 }
-module.exports = { createRemoteCodexProcess, createRemoteAgyProcess };
+// The Agent SDK's own switches for the server's Claude Code. Every other variable of this computer stays here: the server's
+// Claude Code runs on the server's environment and sign-in, never on this computer's key, route or paths.
+const CLAUDE_SWITCH = /^CLAUDE_(?:CODE|AGENT_SDK)_[A-Z0-9_]{1,100}$/;
+const CLAUDE_CREDENTIAL = /^CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN|USE_)/;
+// The Agent SDK's spawn seam over the channel: the worker starts the server's checked Claude Code in the project folder with
+// these arguments. The SDK's command and folder name this computer's view of it and are not sent.
+function createRemoteClaudeProcess(connection, { args, env }) {
+  const switches = Object.fromEntries(Object.entries(env).filter(([name, value]) => CLAUDE_SWITCH.test(name)
+    && !CLAUDE_CREDENTIAL.test(name) && typeof value === 'string'));
+  return createRemoteProcess(connection, { protocol: 'claude', timeoutMessage: '远端启动 Claude Code 超时，请重试。', openOptions: { args, env: switches } });
+}
+module.exports = { createRemoteCodexProcess, createRemoteAgyProcess, createRemoteClaudeProcess };

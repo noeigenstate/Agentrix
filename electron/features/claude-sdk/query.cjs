@@ -50,13 +50,24 @@ function inputQueue(onTake = () => {}) {
   };
 }
 
-function queryOptions(spec, { key, executable, abort, providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {} }) {
-  const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly;
+// What Claude Code still asks about under bypassPermissions (the CLI's `can_use_tool` fields): a tool whose card is the user's
+// answer, a call an ask rule of the settings names, and a safety check. Every other ask is one bypassPermissions runs unasked.
+const bypassAsks = context => context?.requiresUserInteraction === true || !!context?.matchedAskRule
+  || ['rule', 'safetyCheck'].includes(context?.decisionReasonType);
+// Whether a Claude Code this computer starts runs as root (Linux and macOS; never on Windows).
+const localRoot = () => process.getuid?.() === 0;
+
+// `spawn`: an SSH project's spawn seam (session.cjs). Everything the CLI is given then goes inline or names the server's own files:
+// the settings as JSON, and the role tools with the server's helper and environment. `root`: the CLI runs as root, where
+// Claude Code refuses bypassPermissions; the default mode then asks `canUseTool`, which answers as bypass would (bypassAsks).
+function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {},
+  onEffort = () => {} }) {
+  const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, remote = spec.kind === 'ssh';
   const resultServer = worker && spec.roleServer;
   // The SDK serializes this descriptor into --mcp-config in the child's argv.
   const roleServer = spec.roleServer && { type: 'stdio', ...spec.roleServer };
   if (resultServer) delete roleServer.toolNames;
-  if (!worker && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
+  if (!worker && !remote && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
   const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
   const reportSubagent = kind => async (input, toolUseId) => {
     // Visibility must never block the CLI or add context to either conversation.
@@ -65,22 +76,24 @@ function queryOptions(spec, { key, executable, abort, providerSessionId, policy,
   };
   // The effort Claude Code applied to the session's own turn, which only its hooks name (a sub-agent's hook carries its own).
   const reportEffort = input => { try { if (!input.agent_id && typeof input.effort?.level === 'string') onEffort(input.effort.level); } catch { } };
+  const settings = { fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(key && routeSettings(spec)) };
   return {
     cwd: spec.cwd, model: spec.model || undefined, effort: spec.effort || 'high', pathToClaudeCodeExecutable: executable,
     // A saved key pins the route so only that key is billed. Claude Code's own memory stays off: the project's knowledge
     // lives in its Agentrix memory, so nothing one project learns reaches another.
-    settings: privateSettings({ fastMode: spec.fast === true, autoMemoryEnabled: false, autoDreamEnabled: false, ...(key && routeSettings(spec)) }, abort.signal),
+    settings: remote ? settings : privateSettings(settings, abort.signal), ...(spawn && { spawnClaudeCodeProcess: spawn }),
     env: apiEnvironment(spec.env || process.env, key, spec.owner || 'gui'),
     // The owner's choice: SDK sessions do not ask about each tool. A worker's limits are its PreToolUse policy, which still denies under
     // this mode, and questions still reach canUseTool: both proved against the real CLI in tests/claude-sdk-real-cli.test.cjs.
-    abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : 'bypassPermissions',
-    ...(!readOnly && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
+    abortController: abort, permissionMode: readOnly ? READ_ONLY_MODE : root ? 'default' : 'bypassPermissions',
+    ...(!readOnly && !root && { allowDangerouslySkipPermissions: true }), includePartialMessages: true,
     // Only the repository's own settings and CLAUDE.md: the owner's global settings, hooks, plugins, skills and MCP servers
     // and their personal per-folder settings stay out, so the same project and input start every session alike.
     settingSources: ['project'], strictMcpConfig: true,
     ...(worker && { tools: workerTools(readOnly), disallowedTools: workerDenied.filter(tool => !resultServer || tool !== 'mcp__*') }),
     ...(resultServer && { allowedTools: roleMcpNames(resultServer) }),
-    systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' ? NATIVE_CONTEXT : IDENTITY_CONTEXT,
+    // The owner's ! commands run on this computer's Bash, so an SSH session does not suggest them.
+    systemPrompt: { type: 'preset', preset: 'claude_code', append: [spec.owner === 'gui' && !remote ? NATIVE_CONTEXT : IDENTITY_CONTEXT,
       spec.owner === 'gui' && !Object.entries(spec.env || process.env).some(([name, value]) => name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS' && value === '1')
         ? 'The fork subagent runs in the background, so you can keep chatting with the user while it works.' : null,
       spec.context].filter(Boolean).join('\n\n') },
@@ -109,7 +122,7 @@ function openQuery(sdk, prompt, options) {
 
 // The deadline yields one turn of the event loop before it fails: an initialize answer already waiting while main was
 // busy wins, so a busy main is not taken for a slow CLI. The failure says how long it waited.
-async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = null }) {
+async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = null, remote = false }) {
   const started = Date.now();
   let timer, abort, initialization;
   try {
@@ -125,7 +138,7 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = nul
   const source = initialization?.account?.apiKeySource, tokenSource = initialization?.account?.tokenSource;
   // Without a saved key any credential Claude Code signed in with is the owner's choice; only none at all is refused.
   if (!key) {
-    if (source === 'none' && [undefined, null, 'none'].includes(tokenSource)) throw loginRequired();
+    if (source === 'none' && [undefined, null, 'none'].includes(tokenSource)) throw loginRequired(remote);
     return source ?? null;
   }
   if (source !== 'ANTHROPIC_API_KEY' || ['apiKeyHelper', 'ANTHROPIC_AUTH_TOKEN'].includes(tokenSource)) {
@@ -134,4 +147,4 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = nul
   return source;
 }
 
-module.exports = { inputQueue, queryOptions, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };
+module.exports = { inputQueue, queryOptions, bypassAsks, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };

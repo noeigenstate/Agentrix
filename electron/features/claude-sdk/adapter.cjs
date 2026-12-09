@@ -1,7 +1,9 @@
 const { decide } = require('../claude-runtime/decide.cjs');
 
+// An SSH session runs the server's Claude Code on the server's sign-in: this computer's key, CLI and limits are no fact of it.
 function select(native, spec, card, _settings, options) {
-  return decide(native.facts(spec.projectId, card, { running: options.running === true }), { owner: spec.owner, trial: spec.apiTrial, ...options });
+  const facts = spec.kind === 'ssh' ? [] : native.facts(spec.projectId, card, { running: options.running === true });
+  return decide(facts, { owner: spec.owner, trial: spec.apiTrial, ...options });
 }
 
 function observeSubagents(spec, report) {
@@ -21,7 +23,7 @@ const nativePolicy = {
   configure(spec, _getSettings, mayContinue) { spec.mayContinue = mayContinue; },
   refresh: runtime => runtime.refreshAvailability?.(),
   // A provider limit held for the key lets one new owner session in ten minutes try the API again.
-  claimTrial(native, spec) { if (spec.owner !== 'dispatch') spec.apiTrial = native.claimApiRetry?.(spec.projectId); },
+  claimTrial(native, spec) { if (spec.owner !== 'dispatch' && spec.kind !== 'ssh') spec.apiTrial = native.claimApiRetry?.(spec.projectId); },
   prepareResume: (runtime, options) => runtime.prepareResume(options),
   fileCommands: true,
   observeSubagents,

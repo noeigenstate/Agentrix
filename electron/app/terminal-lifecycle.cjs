@@ -8,16 +8,22 @@ const TERMINAL_EXIT_TIMEOUT_MS = 5000;
 const RESTARTING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
+  // What closing the chosen panes ends: the CLIs their conversations run, by their own names, and whatever else runs there.
+  const ended = live => {
+    const labels = [...new Set(live.map(item => defaultAdapterOf(item.agent ?? item.nativeSpec?.agent)?.manifest.label).filter(Boolean))];
+    return labels.length ? t('所选终端内的 {agents} 和其他运行中的命令会被结束。项目文件会保留。', { agents: labels.join(t('、')) })
+      : t('所选终端内运行中的命令会被结束。项目文件会保留。');
+  };
   // always: ask even with nothing running (removing a project by its shortcut).
   async function confirmTerminalClose(id, verb, all = false, always = false) {
     const project = findProject(id);
     const chosen = all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
-    const count = chosen.filter(item => item.status !== 'exited').length;
+    const live = chosen.filter(item => item.status !== 'exited'), count = live.length;
     if (!count && !always) return true;
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
       message: count ? t('{verb}“{name}”的 {count} 个终端？', { verb: t(verb), name: project.name, count }) : t('移除项目“{name}”？', { name: project.name }),
-      detail: count ? t('所选终端内的 Codex 和其他运行中的命令会被结束。项目文件会保留。') : t('项目文件会保留，以后可以重新添加。'),
+      detail: count ? ended(live) : t('项目文件会保留，以后可以重新添加。'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
     return result.response === 1;

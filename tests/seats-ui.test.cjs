@@ -1095,6 +1095,18 @@ test('the SSH model tray shows the host’s Antigravity models without a local i
   assert.equal(byAttr(tree, 'data-chip', 'gemini-local'), undefined);
 });
 
+test('an SSH host whose Antigravity models cannot be read keeps the group in the orchestrator’s picker, saying why', async t => {
+  const h = dialogHarness(t, seatsInfo({ routing: { ...source(), remote: true }, installed: { claude: true, codex: true, agy: false } }));
+  const why = 'Sign in to the Google Antigravity CLI (agy) on the remote host first.', called = Promise.withResolvers();
+  window.agentrix.nativeSession = { remoteModels: async () => { called.resolve(); return { ok: false, error: why }; } };
+  h.render();
+  await called.promise;
+  await settle();
+  const group = byAttr(openMenu(h, 'orchestrator'), 'data-picker-unread', 'agy');
+  assert.equal(group.props['aria-label'], 'agy');
+  assert.equal(textOf(byAttr(group, 'role', 'status')), why);
+});
+
 test('dragging a model from the 模型盘 onto a seat assigns it, and a model the agent cannot run is greyed there', t => {
   const h = dialogHarness(t, seatsInfo({ catalog: REAL, installed: { claude: true, codex: false } }));
   const listeners = {};

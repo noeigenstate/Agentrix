@@ -22,6 +22,7 @@ const { CompletionWork } = require('../electron/completion-work.cjs');
 const { ActionLog } = require('../electron/agent-actions.cjs');
 const { ConversationLog } = require('../electron/conversation.cjs');
 const { createSSHFixture } = require('./helpers/ssh-fixture.cjs');
+const { remoteFailure } = require('../electron/features/claude-sdk/remote.cjs');
 
 const integrationDir = path.resolve(__dirname, '..', 'integration');
 const sshPath = process.platform === 'win32' ? path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/OpenSSH/ssh.exe') : 'ssh';
@@ -62,8 +63,9 @@ function provider(agent, pane) {
 }
 
 // The app shell's own parts around an SSH pane: the store, the terminal lifecycle, the shell reports, the terminal IPC, the
-// native router with its real spec, and the view; the server is the fixture's fake worker behind a real ssh client.
-async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable' } = {}) {
+// native router with its real spec, and the view; the server is the fixture's fake worker behind a real ssh client. `withheld`: a
+// CLI that stands for one without the SSH capability (every registered CLI has it).
+async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable', withheld = null } = {}) {
   const fixture = await createSSHFixture({ nativeWorker: false, probe, diagnostic: line => t.diagnostic(line) });
   const auth = await new SSHAuthServer().start();
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-ssh-view-'));
@@ -76,7 +78,8 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
   class FixtureConnection extends RemoteConnection { constructor(project, options) { super(project, { ...options, sshPath }); } }
   const host = pane.host = {
     store, sessions, nativeSpecs, restorePlans, startupErrors, legacyRestoreAgent: 'codex', quitting: false,
-    adapters, adapterOf, support, t: translate, report: error => pane.reports.push(error),
+    adapters, adapterOf, t: translate, report: error => pane.reports.push(error),
+    support: (manifest, name, ...rest) => name === 'ssh.native' && manifest.id === withheld ? { ok: false } : support(manifest, name, ...rest),
     findProject: id => {
       const found = store.findTerminal(id);
       if (!found) throw new Error('项目不存在。');
@@ -165,10 +168,10 @@ test('a server that does not reach the outside network, has no curl or cannot be
 
 test('an orchestrator seat on a CLI that cannot run over SSH leaves the terminal, names the CLIs that can and asks nothing of the network',
   { timeout: 40000 }, async t => {
-    const pane = await paneHost(t, { seats: { leadAgent: 'claude' } }), project = pane.add();
+    const pane = await paneHost(t, { seats: { leadAgent: 'claude' }, withheld: 'claude' }), project = pane.add();
     pane.host.startTerminal(project.id);
     await waitFor(() => pane.notices(project.id).length, 'the seat line');
-    const able = adapters().filter(({ manifest }) => support(manifest, 'ssh.native').ok).map(({ manifest }) => manifest.label);
+    const able = adapters().filter(({ manifest }) => pane.host.support(manifest, 'ssh.native').ok).map(({ manifest }) => manifest.label);
     assert.ok(able.length >= 2 && !able.includes(adapterOf('claude').manifest.label));
     assert.deepEqual(pane.notices(project.id), [`[Agentrix] 总指挥用的 ${adapterOf('claude').manifest.label} 不能在 SSH 项目里运行，这里仍是终端。`
       + `请在「团队与模型」里为总指挥选 ${able.join('、')} 之一，再输入 agentrix。`]);
@@ -209,6 +212,23 @@ test('agentrix typed in an SSH terminal opens the Agentrix view in the same pane
   assert.deepEqual(pane.opened.map(({ agent, mode, terminalId }) => [agent, mode, terminalId]), [['codex', 'start', project.id]]);
   assert.deepEqual([pane.fixture.network.asked, pane.fixture.workers, pane.reports], [1, 1, []], 'no second question and no second login');
 });
+
+test('agentrix typed in an SSH terminal whose orchestrator seat is Claude Code opens the view with Claude Code; a server without claude leaves a terminal that says so',
+  { timeout: 40000 }, async t => {
+    const pane = await paneHost(t, { probe: 'no_curl', seats: { leadAgent: 'claude' } }), project = pane.add();
+    pane.failure = remoteFailure(Object.assign(new Error('fixture'), { code: 'claude_cli_required' }));
+    pane.host.startTerminal(project.id);
+    await waitFor(() => pane.notices(project.id).length, 'the no-curl line');
+    pane.type(project.id, 'agentrix\r');
+    await waitFor(() => pane.notices(project.id).length === 2, 'the failed start’s line');
+    assert.equal(pane.notices(project.id)[1], `[Agentrix] Agentrix 版面没有启动成功：${pane.failure.message}已回到终端，输入 agentrix 可重试。`);
+    assert.ok(pane.shell(project.id), 'still a terminal');
+    pane.failure = null;
+    pane.type(project.id, 'agentrix\r');
+    await waitFor(() => pane.view(project.id), 'the view');
+    assert.deepEqual(pane.opened.map(({ agent, mode, terminalId }) => [agent, mode, terminalId]), [['claude', 'start', project.id]]);
+    assert.deepEqual([pane.fixture.network.asked, pane.fixture.workers, pane.reports], [1, 1, []]);
+  });
 
 test('agentrix typed in the owner’s own split is refused with a line: the split stays a terminal and nothing is asked of the network',
   { timeout: 40000 }, async t => {
@@ -296,7 +316,7 @@ test('restarting a pane whose conversation has no turn yet opens the view on a n
 });
 
 test('a line decided before the shell is up waits for the banner and the first prompt: banner, prompt, then Agentrix’s line', { timeout: 40000 }, async t => {
-  const pane = await paneHost(t, { seats: { leadAgent: 'claude' } }), project = pane.add();
+  const pane = await paneHost(t, { seats: { leadAgent: 'claude' }, withheld: 'claude' }), project = pane.add();
   let show;
   pane.fixture.prompt.wait = new Promise(resolve => { show = resolve; });
   pane.held = [];

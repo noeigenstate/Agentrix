@@ -45,9 +45,11 @@ const MISMATCHES = [
 ];
 const mismatchWhy = (reported, detail) => ({ text: MISMATCHES.find(([matches]) => matches(reported))[1], values: { detail } });
 
-// No key is saved and Claude Code reported no sign-in of its own: there is nothing to run the session on.
-function loginRequired() {
-  const text = 'Claude Code 还没有登录，也没有保存 API 密钥，尚未发送消息。请在终端运行 claude 完成登录，或在设置里保存 API 密钥。';
+// No key is saved and Claude Code reported no sign-in of its own: there is nothing to run the session on. A server's Claude Code
+// (`remote`) runs on the server's own sign-in only.
+function loginRequired(remote = false) {
+  const text = remote ? '远端 Claude Code 还没有登录，尚未发送消息。请在这个 SSH 项目的终端里运行 claude 完成登录。'
+    : 'Claude Code 还没有登录，也没有保存 API 密钥，尚未发送消息。请在终端运行 claude 完成登录，或在设置里保存 API 密钥。';
   const error = Object.assign(new Error(text), { code: 'claude_login_required', beforeInput: true, why: { text, values: {} } });
   identityFailures.add(error); return error;
 }

@@ -141,7 +141,7 @@ function createHostInputs(deps) {
     if (project.kind === 'ssh') {
       const launchInfo = routing?.launch?.(project, true, sessionId, { agent, started: true });
       const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
-        sessionId, sessionKey, cwd, env: {}, ...runOptions, memorySeat: leadMemorySeat(launchInfo),
+        sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
         providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
       nativeSpecs.set(id, spec); return spec;
     }

@@ -294,6 +294,7 @@ const host = {
   get safeStorage() { return require('electron').safeStorage; },
   createRemoteCodexProcess: remote => require('./features/ssh/codex-process.cjs').createRemoteCodexProcess(remote),
   createRemoteAgyProcess: (remote, options) => require('./features/ssh/codex-process.cjs').createRemoteAgyProcess(remote, options),
+  createRemoteClaudeProcess: (remote, options) => require('./features/ssh/codex-process.cjs').createRemoteClaudeProcess(remote, options),
   roleResultServer: (runId, folder) => require(path.join(integrationDir, 'role-artifacts.cjs')).roleResultServer(path.join(integrationDir, 'dispatch.cjs'), runId, folder),
 };
 host.readLeadRoles = async (...args) => {

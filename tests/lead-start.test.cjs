@@ -7,6 +7,7 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const starts = require('../src/features/terminal/lead-starts.ts');
 const first = require('../src/shared/first-message.ts');
+const capabilities = require('../electron/features/cli-adapters/capabilities.mjs');
 
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
 const elements = node => Array.isArray(node) ? node.flatMap(elements)
@@ -17,7 +18,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {}, terminalError = null, startGate = null,
+  hooks = {}, terminalError = null, startGate = null, sshWithheld = null,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -51,6 +52,9 @@ function leadStart(calls, {
   const harness = hookHarness('src/features/terminal/LeadStart.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
     './cli-names': { cliNames: (_joiner, remote) => remote ? 'Antigravity 或 Codex' : 'Claude Code、Antigravity 或 Codex' },
+    // `sshWithheld`: a CLI that stands for one without the SSH capability (every registered CLI has it).
+    ...(sshWithheld && { './capabilities.mjs': { ...capabilities, support: (manifest, name, ...rest) => name === 'ssh.native' && manifest.id === sshWithheld
+      ? { ok: false, reason: capabilities.UNSUPPORTED['ssh.native'] } : capabilities.support(manifest, name, ...rest) } }),
     './native-bridge.ts': { nativeBridge: () => window.agentrix.nativeSession ?? null },
     './native-store.ts': { refreshNativeSession: id => calls.push(['refresh', id]) },
     // The conversation's own parts: the room's history above, and the owner's words as the reading view draws them.
@@ -377,7 +381,7 @@ test('a seat whose CLI cannot run in an SSH project is refused before anything i
   const reason = /<p class="lead-start-notice" role="alert">总指挥用的 Claude Code 不能在 SSH 项目里运行，所以这里只能打开终端。请在「团队与模型」里为总指挥选 Antigravity 或 Codex，再发消息。<\/p>/;
   // A small card whose pane is the terminal main left it, and a pane with nothing in it yet.
   for (const terminals of [[{ id: 't1', sessionId: 's1', status: 'shell' }], [{ id: 't1', sessionId: null, status: 'stopped' }]]) {
-    const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, armed: false, split: true, routing: routingOf('opus'), terminals });
+    const calls = [], view = leadStart(calls, { kind: 'ssh', agents: null, armed: false, split: true, routing: routingOf('opus'), terminals, sshWithheld: 'claude' });
     try {
       await view.run();
       assert.match(view.text(), reason, 'the collapsed card says it before anything is typed');

@@ -25,7 +25,7 @@ export default Object.freeze({
     utilities: [...subcommands, ...versionHelp, ...print], harmless, print, subcommands, versionHelp,
     welcome: ['/init', '/help', '/status', '/review'],
   },
-  // Agentrix runs Claude only through the Agent SDK, on this computer.
+  // Agentrix runs Claude only through the Agent SDK: on this computer, or in an SSH project on the server over its channel.
   supports: {
     screenReading: { unsupported: UNSUPPORTED.screenReading }, terminal: { unsupported: UNSUPPORTED.terminal },
     native: { via: 'api' }, resume: { via: 'api' }, roleTools: { via: 'api' }, startupNote: { via: 'api' }, messageNote: { via: 'api' },
@@ -33,6 +33,6 @@ export default Object.freeze({
     permissionChoice: { unsupported: UNSUPPORTED.permissionChoice }, approvals: { via: 'api' },
     transcript: { via: 'api' }, accountLimits: { via: 'api' }, tokenRate: { via: 'api' }, subagents: { via: 'api' },
     readOnlyRole: { via: 'api' }, writableRole: { via: 'api' },
-    'ssh.terminal': { unsupported: UNSUPPORTED['ssh.terminal'] }, 'ssh.native': { unsupported: UNSUPPORTED['ssh.native'] },
+    'ssh.terminal': { unsupported: UNSUPPORTED['ssh.terminal'] }, 'ssh.native': { via: 'api' },
   },
 });

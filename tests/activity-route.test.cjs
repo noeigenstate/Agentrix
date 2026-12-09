@@ -989,6 +989,8 @@ test('the main card tells a round that ended unknown quietly: no check, not comp
   assert.match(unknown, /本轮已结束，完成状态未知。/); assert.doesNotMatch(unknown, /本轮已完成|已中断|is-done|data-icon="CheckCircle"/);
   assert.match(complete, /本轮已完成/); assert.doesNotMatch(complete, /完成状态未知/);
   assert.doesNotMatch(main(mainMarkup([], 'zh', { cliActive: true })), /完成状态未知/, 'a session that has not ended a round says nothing of one');
+  const fresh = main(mainMarkup([], 'zh', { cliActive: true, mainTurn: { state: 'unknown', updatedAt: null, background: null } }));
+  assert.doesNotMatch(fresh, /完成状态未知|本轮已完成|已中断/, 'a conversation with no round yet (main has no record of one) tells no end');
 });
 
 test('the main card says 失败 for a round that failed (a /compact that compacted nothing), as the conversation’s card does, and 已中断 for a real interruption or another session', () => {

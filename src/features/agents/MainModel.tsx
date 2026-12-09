@@ -86,7 +86,8 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
     actual && configured && actual !== configured && t('设置为 {configured}，实际回复来自 {actual}', { configured: modelName(configured), actual: name })].filter(Boolean).join('\n');
   // Only the prompts and the background command count up; an idle Orchestrator holds no clock.
   const live = prompts.length > 0 || !!background, now = useNow(Date.now, live);
-  const unknownEnd = activity === 'unknown' && terminal.mainTurn?.state === 'unknown';
+  // Only a round that ended has a time: a conversation with no round yet (main's turn without a record) tells no end at all.
+  const unknownEnd = activity === 'unknown' && terminal.mainTurn?.state === 'unknown' && !!terminal.mainTurn.updatedAt;
   // Native turns distinguish a failure from an interruption only for their own runtime session.
   const native = useNativeEntry(terminal.id)?.model;
   const failedEnd = activity === 'interrupted' && !!terminal.nativeRuntimeSessionId

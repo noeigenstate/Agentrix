@@ -77,6 +77,17 @@ export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names
   return parts;
 }
 
+// The room's groups as parts. A conversation that ended with nothing in it (a pane restarted before its first message) draws no new-conversation
+// line of its own: the line before it, or none, already stands where it began, so restarts never stack such lines.
+export function roomParts(groups: readonly RoomGroup[], names?: TargetNames): RoomPart[] {
+  let drawn = false;
+  return groups.flatMap(group => segmentParts(group, names)).filter(part => {
+    const empty = part.kind === 'seam' && part.seam.reason === 'new-conversation' && !drawn;
+    drawn = part.kind !== 'seam';
+    return !empty;
+  });
+}
+
 // An older page goes before the groups already shown; a segment cut between two pages is one group again, keeping the newer page's switch line.
 export function prependPage(older: readonly RoomGroup[], shown: readonly RoomGroup[]): RoomGroup[] {
   const last = older.at(-1), first = shown[0];

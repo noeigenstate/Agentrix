@@ -238,6 +238,7 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
   return createClaudeRuntime({ directory, safeStorage: deps.safeStorage,
     loadSdk: deps.createSdkLoader({ packaged: deps.app.isPackaged }), request: deps.netRequest(deps.electronNet),
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
+    launchRemote: (spec, options) => launchRemote(deps, spec, { ...options, spawner: true }),
     connectionSpec: deps.connectionSpec,
     onCost: entry => {
       if (entry.spec.owner === 'dispatch') return;
@@ -284,15 +285,18 @@ function registerUnavailableNative(deps, handle) {
     'key-save', 'key-clear', 'key-status', 'test-connection']) handle(`native:${name}`, unavailable);
 }
 
-async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
+// The project's channel for a native SSH session, with the server's folder, startup note and role tools. `spawner`: the session
+// starts its CLI's processes itself (the Agent SDK's spawn seam), so the channel comes with `spawn` and no child.
+async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spawner = false }) {
   const project = deps.findProject(spec.terminalId);
   const agent = spec.agent ?? deps.legacyRestoreAgent ?? 'codex';
-  const processOptions = deps.adapterOf(agent)?.nativePolicy.remoteProcessOptions?.(purpose);
+  const processOptions = spawner ? null : deps.adapterOf(agent)?.nativePolicy.remoteProcessOptions?.(purpose);
+  const named = !!processOptions || spawner;
   const launch = readOnly ? null : deps.routing.launch(project, true, spec.skillSessionId || spec.sessionId, { agent, started: true });
   const routing = readOnly ? null : deps.routing.seatsInfo(project.id);
   const remote = new deps.RemoteConnection({ ...project, id: spec.terminalId }, { integrationDir: deps.integrationDir, auth: deps.sshAuth,
     sessionKey: spec.sessionKey, onEvent: deps.onEvent, codingPath: spec.cwd, askpassPath: deps.prepareAskpass(), native: true,
-    ...(processOptions && { nativeAgent: agent }),
+    ...(named && { nativeAgent: agent }),
     guide: remoteGuide(launch?.guide), readingNote: readOnly ? '' : deps.startupNote(deps.READING_NOTE, '{AGENTRIX_HANDOFF}',
       deps.path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}') });
   const cancel = () => remote.close();
@@ -308,10 +312,11 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose }) {
     const info = await remote.ready;
     if (!readOnly && !signal?.aborted) await refreshNativeHandoff(deps, spec, remote, info.cwd || spec.cwd);
     if (signal?.aborted) throw new Error('session_closed');
-    if (processOptions && info.nativeAgent !== agent) throw Object.assign(new Error('Remote SSH worker does not support this CLI.'), { code: 'ssh_worker_outdated' });
+    if (named && info.nativeAgent !== agent) throw Object.assign(new Error('Remote SSH worker does not support this CLI.'), { code: 'ssh_worker_outdated' });
     // The host's alias and address are redacted from a failed start's reason.
     return { cwd: info.cwd || info.root, context: info.context, roleServer: info.roleServer, hosts: [project.ssh.host, project.ssh.host.split('@').at(-1)],
-      child: processOptions ? deps.createRemoteAgyProcess(remote, processOptions) : deps.createRemoteCodexProcess(remote),
+      ...(spawner ? { connection: remote, spawn: options => deps.createRemoteClaudeProcess(remote, options) }
+        : { child: processOptions ? deps.createRemoteAgyProcess(remote, processOptions) : deps.createRemoteCodexProcess(remote) }),
       ...(processOptions && !readOnly && { bindHost }) };
   } catch (error) { remote.close(); throw error; }
   finally { signal?.removeEventListener('abort', cancel); }
@@ -402,7 +407,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const { nativePolicy, manifest } = deps.adapterOf(agent) || {};
       const provider = providers[agent] || (nativePolicy?.structuredHistory && codexFactory);
       if (list && (!nativePolicy?.historyList || !provider)) throw new Error('此会话不提供历史列表。');
-      if (!provider) return deps.folderHistory(deps.folderOf(id));
+      // An SSH pane continues only the conversation it saved; this computer's records say nothing of the server's.
+      if (!provider) return project.kind === 'ssh' ? { [agent]: null } : deps.folderHistory(deps.folderOf(id));
       if (project.kind === 'ssh' && !deps.support(manifest, 'ssh.native').ok) throw new Error('此 CLI 不支持 SSH 原生会话。');
       const bound = project.kind === 'ssh' || spec?.agent === agent ? spec : null;
       const history = await provider.history({ agent, kind: project.kind, owner: 'gui', projectId: project.id, terminalId: id,
@@ -433,7 +439,8 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       return manifest.models.sshRoutingCatalog ? rows.map(row => modelRow(row)).filter(row => row?.family === agent) : rows;
     },
     readCommands: spec => {
-      if (spec.kind === 'ssh' && deps.adapterOf(spec.agent)?.nativePolicy.remoteProcessOptions) return Promise.resolve([]);
+      // The command files of an SSH project are on the server: its session lists the commands its CLI reports.
+      if (spec.kind === 'ssh') return Promise.resolve([]);
       const env = spec.env || (deps.process ?? process).env;
       const value = name => Object.entries(env).find(([key]) => key.toUpperCase() === name)?.[1];
       return deps.listAgentCommands({ agent: spec.agent, projectPath: spec.cwd,

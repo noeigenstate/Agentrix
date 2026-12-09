@@ -304,4 +304,40 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
   }
 }
 
-module.exports = { createSSHFixture, SSHWorker };
+// A host's worker for a native Claude Code session, without SSH: a link (RemoteConnection's `connect`) that answers the channel's
+// open and the worker's claude-* operations, and runs the stand-in CLI (tests/fixtures/claude-sdk-cli.cjs) as the server's own
+// `claude`: in `folder`, on `serverEnv` with the desktop's switches over it. `check` answers claude-check: a value, or an
+// error with the worker's code. `spawn` is the test's process scope (tests/fixtures/claude-sdk-processes.cjs). `requests` keeps
+// every message the desktop sent.
+function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: '2.1.317' }) }) {
+  const requests = [], children = new Map(), cli = path.join(__dirname, '..', 'fixtures', 'claude-sdk-cli.cjs');
+  const operations = {
+    'claude-check': () => check(),
+    'claude-open': (message, deliver) => {
+      const child = spawn(process.execPath, [cli, 'claude', ...message.args], { cwd: folder, env: { ...serverEnv, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      children.set(message.processId, child);
+      const data = stream => chunk => deliver({ type: 'claude-data', processId: message.processId, stream, data: chunk.toString('base64') });
+      child.stdout.on('data', data('stdout')); child.stderr.on('data', data('stderr'));
+      child.once('close', code => deliver({ type: 'claude-exit', processId: message.processId, code }));
+      return { started: true };
+    },
+    'claude-input': message => { children.get(message.processId)?.stdin.write(Buffer.from(message.data, 'base64')); return {}; },
+    'claude-eof': message => { children.get(message.processId)?.stdin.end(); return {}; },
+    'claude-close': message => { children.get(message.processId)?.kill(); return {}; },
+  };
+  return { requests, connect: () => ({
+    key: 'fake host',
+    attach(connection) { this.connection = connection; return 1; },
+    detach() {},
+    send(message) {
+      const deliver = value => this.connection.receive(value);
+      requests.push(message);
+      if (message.op === 'open') return queueMicrotask(() => deliver({ type: 'ready', info: { ...info, nativeAgent: message.nativeAgent } }));
+      const answer = operations[message.op]?.(message, deliver);
+      if (answer instanceof Error) return deliver({ type: 'response', id: message.id, ok: false, error: answer.message, code: answer.code });
+      deliver({ type: 'response', id: message.id, ok: true, value: answer ?? null });
+    },
+  }) };
+}
+
+module.exports = { createSSHFixture, SSHWorker, claudeHost };

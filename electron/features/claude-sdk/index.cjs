@@ -11,7 +11,7 @@ const { rememberClaudeSource } = require('../../prompt-queue.cjs');
 const { createResolver } = require('../claude-runtime/resolver.cjs');
 const { decide, nameOf } = require('../claude-runtime/decide.cjs');
 function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader(), resolveExecutable = resolveClaudeExecutable,
-  now = Date.now, timers = globalThis, onCost, onSession, audit, request, inspectCli = inspectClaudeExecutable, initializationTimeoutMs,
+  now = Date.now, timers = globalThis, onCost, onSession, audit, request, inspectCli = inspectClaudeExecutable, initializationTimeoutMs, launchRemote,
   connectionSpec = () => ({ agent: 'claude', owner: 'gui', cwd: process.cwd(), effort: 'high', fast: true }) } = {}) {
   const sessions = new Set(), leases = new Map();
   let credentialVersion = 0;
@@ -69,7 +69,11 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       return route === 'api' ? { status: 'ready' } : { status: nameOf(reason), ...(message ? { reason: message } : {}) };
     },
     create(spec, emit) {
+      // An SSH session runs the server's Claude Code on the server's own sign-in: this computer's key, its refusals and its
+      // limits neither steer it nor learn from it, and its conversations are no source of this computer's records.
+      const remote = spec.kind === 'ssh';
       const remember = id => {
+        if (remote) return;
         rememberClaudeSource(id, spec.owner === 'dispatch' ? 'dispatch' : 'gui', spec.cwd);
         if (spec.owner === 'dispatch' || !id || !spec.cwd || ownerSessions.get(id) === spec.cwd) return;
         ownerSessions.set(id, spec.cwd);
@@ -85,26 +89,29 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       }
       const release = () => { if (leasedId && leases.get(leasedId) === owner) leases.delete(leasedId); };
       const scope = spec.projectId || '', card = spec.terminalId || spec.runtimeSessionId;
-      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, credentials, usage, now, onCost,
-        generation: resolver.generation, initializationTimeoutMs,
+      const route = remote ? { credentialVersion: () => 0, takesKey: () => false, providerReady: () => true, observe: () => {} } : {
         credentialVersion: () => credentialVersion, takesKey: () => resolver.route() === 'api', keyRefusal: () => nameOf(resolver.keyRefusal()?.reason),
         providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
+        observe: observation => resolver.observe({ ...observation, scope, card, spec }) };
+      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, launchRemote, credentials, usage, now, onCost,
+        generation: resolver.generation, initializationTimeoutMs, ...route,
         canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
-        observe: observation => resolver.observe({ ...observation, scope, card, spec }),
         onSession: id => { acquire(id); remember(id); onSession?.(spec, id); }, audit: decision => recordDecision({ runId: spec.runId || null, ...decision }) });
+      // A billing refusal or a provider limit held for this project closes the session before it asks the SDK anything.
+      // The rest (no key, a key a session saw refused, its card's rate limit) is for its own start and first message to find.
+      const refuseHeld = async () => {
+        await resolver.refresh();
+        const held = apiFacts(scope).filter(value => ['billing', 'limit'].includes(value.name));
+        const blocked = decide(held, { owner: spec.owner, trial: spec.apiTrial });
+        if (blocked.path === 'api') return;
+        const failure = Object.assign(new Error(blocked.message || ''), { code: nameOf(blocked.reason), beforeInput: true });
+        await session.close(); throw failure;
+      };
       let closing;
       const open = async () => {
         acquire(spec.providerSessionId);
         try {
-          await resolver.refresh();
-          // A billing refusal or a provider limit held for this project closes the session before it asks the SDK anything.
-          // The rest (no key, a key a session saw refused, its card's rate limit) is for its own start and first message to find.
-          const held = apiFacts(scope).filter(value => ['billing', 'limit'].includes(value.name));
-          const blocked = decide(held, { owner: spec.owner, trial: spec.apiTrial });
-          if (blocked.path !== 'api') {
-            const failure = Object.assign(new Error(blocked.message || ''), { code: nameOf(blocked.reason), beforeInput: true });
-            await session.close(); throw failure;
-          }
+          if (!remote) await refuseHeld();
           return await session.start();
         } catch (error) { release(); throw error; }
       };

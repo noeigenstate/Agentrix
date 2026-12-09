@@ -5,7 +5,9 @@ const readline = require('node:readline');
 const { findClaudeSession, encodeClaudeCwd } = require('../../claude-sessions.cjs');
 const { containedFile } = require('../../session-files.cjs');
 
+// An SSH session's transcript is on the server: this computer's files are never read in its place, so it has no history here.
 async function sessionHistory(sdk, spec, id) {
+  if (spec.kind === 'ssh') return null;
   const history = await sdk.getSessionMessages?.(id, { dir: spec.cwd });
   if (!sdk.getSessionMessages) return history;
   const env = spec.env || process.env;

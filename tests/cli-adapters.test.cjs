@@ -342,7 +342,8 @@ test('support reports the implementation channel or an explicit unsupported reas
   const { manifest: claude } = adapterOf('claude'), { manifest: codex } = adapterOf('codex');
   assert.deepEqual(support(claude, 'messageNote'), { ok: true, via: 'api' });
   assert.deepEqual(support(codex, 'ssh.native', '0.166.0'), { ok: true, via: 'api' });
-  assert.deepEqual(support(claude, 'ssh.native'), { ok: false, reason: UNSUPPORTED['ssh.native'] });
+  assert.deepEqual(support(claude, 'ssh.native'), { ok: true, via: 'api' });
+  assert.deepEqual(support({ supports: {} }, 'ssh.native'), { ok: false, reason: UNSUPPORTED['ssh.native'] });
   for (const manifest of [claude, codex]) assert.deepEqual(support(manifest, 'terminal'), { ok: false, reason: UNSUPPORTED.terminal });
   assert.deepEqual(support({ supports: { native: true } }, 'native'), { ok: true });
   assert.deepEqual(support({ supports: {} }, 'resume'), { ok: false, reason: UNSUPPORTED.resume });

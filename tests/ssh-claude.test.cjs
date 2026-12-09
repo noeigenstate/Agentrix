@@ -1,0 +1,146 @@
+// Claude Code in an SSH project: the real Agent SDK drives the server's own `claude` over the project's channel. The server is
+// the SSH fixture's Claude host (no SSH), which runs the offline stand-in CLI as that `claude`.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { RemoteConnection } = require('../electron/remote-connection.cjs');
+const { createRemoteClaudeProcess } = require('../electron/features/ssh/codex-process.cjs');
+const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
+const { createSdkLoader } = require('../electron/features/claude-sdk/runtime.cjs');
+const { REQUIRED } = require('../electron/features/claude-runtime/locator.cjs');
+const { fixtureProcesses } = require('./fixtures/claude-sdk-processes.cjs');
+const { claudeHost } = require('./helpers/ssh-fixture.cjs');
+
+let sdkModule;
+try { sdkModule = require.resolve('@anthropic-ai/claude-agent-sdk'); } catch { }
+const skip = !sdkModule && 'SDK dependency is not installed';
+const integrationDir = path.resolve(__dirname, '..', 'integration');
+const key = 'sk-ant-api03-desktop-key-that-stays-on-this-computer';
+const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value).reverse(), decryptString: value => Buffer.from(value).reverse().toString() };
+
+// A desktop with a saved API key and an SSH project whose server folder, home and Claude login are the scope's own. `root`: the
+// server user is root, where the stand-in, as Claude Code does, refuses bypassPermissions.
+function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }) } = {}) {
+  const scope = fixtureProcesses(t, 'agx-ssh-claude-'), server = path.join(scope.directory, 'server');
+  const folder = path.join(server, 'project'), config = path.join(server, 'claude');
+  fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(config);
+  const serverEnv = { PATH: path.dirname(process.execPath), HOME: server, USERPROFILE: server, CLAUDE_CONFIG_DIR: config, AGENTRIX_FAKE_OUTPUT: server,
+    AGENTRIX_FAKE_API_SOURCE: 'none', AGENTRIX_FAKE_TOKEN_SOURCE: 'claude.ai', AGENTRIX_FAKE_ROOT: root ? '1' : '0', ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }) };
+  const host = claudeHost({ spawn: scope.spawn.bind(scope), folder, serverEnv, check,
+    info: { root: '/srv/project', cwd: '/srv/project', context: 'The server’s startup note.' } });
+  const factory = createClaudeRuntime({ directory: path.join(scope.directory, 'desktop'), safeStorage, loadSdk: createSdkLoader(),
+    resolveExecutable: () => assert.fail('a local Claude Code lookup'), inspectCli: () => assert.fail('a local Claude Code check'),
+    launchRemote: async (spec, { signal }) => {
+      const remote = new RemoteConnection({ id: spec.terminalId, path: spec.cwd, ssh: {} }, { integrationDir, auth: { hasPending: () => false },
+        native: true, nativeAgent: 'claude' }, host.connect);
+      signal?.addEventListener('abort', () => remote.close(), { once: true });
+      const info = await remote.ready;
+      return { cwd: info.cwd, context: info.context, connection: remote, spawn: options => createRemoteClaudeProcess(remote, options) };
+    } });
+  scope.defer(() => factory.close());
+  factory.credentials.save(key);
+  const open = (providerSessionId = null) => {
+    const events = [], waiters = [];
+    const emit = event => { events.push(event); for (const waiter of [...waiters]) if (waiter.match(event)) { waiters.splice(waiters.indexOf(waiter), 1); waiter.resolve(event); } };
+    const runtime = factory.create({ kind: 'ssh', agent: 'claude', owner: 'gui', projectId: 'p', terminalId: 't', runtimeSessionId: randomUUID(),
+      cwd: '/srv/project', env: { CLAUDE_CODE_DISABLE_BACKGROUND_TASKS: '1', AGENTRIX_SEATS: '{}' }, providerSessionId }, emit);
+    scope.defer(() => runtime.close());
+    const next = (match, label) => scope.wait(new Promise(resolve => {
+      const found = events.find(match);
+      if (found) resolve(found); else waiters.push({ match, resolve });
+    }), label, 15000);
+    const turn = async text => {
+      const done = events.filter(event => event.type === 'turn.completed').length;
+      await runtime.send({ clientMessageId: randomUUID(), text });
+      return next(event => event.type === 'turn.completed' && events.filter(item => item.type === 'turn.completed').indexOf(event) === done, `turn ${text}`);
+    };
+    return { runtime, events, next, turn };
+  };
+  return { scope, host, factory, folder, config, server, open, opened: () => host.requests.filter(message => message.op === 'claude-open') };
+}
+const reply = (events, turn) => events.filter(event => event.type === 'item.upsert' && event.turnId === turn.turnId && event.payload.kind === 'agent-message')
+  .map(event => event.payload.content?.text).join('');
+const flag = (args, name) => args.find(arg => arg.startsWith(`${name}=`))?.slice(name.length + 1) ?? (args.includes(name) ? args[args.indexOf(name) + 1] : null);
+const permissionMode = args => flag(args, '--permission-mode');
+// A command the owner never approves (bypassPermissions runs it, or the session answers as bypass would), then a question,
+// which reaches the owner in every mode.
+async function commandThenQuestion(session) {
+  assert.equal(reply(session.events, await session.turn('APPROVE')), session.expect);
+  assert.equal(session.events.some(event => event.type === 'request.opened'), false, 'no card for the command');
+  const answered = session.turn('ASK');
+  const asked = await session.next(event => event.type === 'request.opened', 'the question');
+  assert.deepEqual([asked.payload.kind, asked.payload.questions.map(question => question.question)], ['question', ['Which?']]);
+  session.runtime.answer(asked.payload.requestId, { answers: { 0: 'A' } });
+  assert.equal(reply(session.events, await answered), 'APPROVAL allow');
+}
+const resumed = args => flag(args, '--resume');
+
+test('SSH Claude Code runs the server’s checked claude in the project folder on the server’s sign-in, with no key, path or variable of this computer; a turn and a question round-trip',
+  { skip, timeout: 40000 }, async t => {
+    const f = sshClaude(t), session = f.open();
+    await session.runtime.start();
+    assert.deepEqual(f.host.requests.find(message => message.op === 'claude-check').minimumVersion, REQUIRED);
+    const first = await session.turn('first');
+    assert.equal(first.payload.status, 'completed');
+    assert.match(reply(session.events, first), /PACKAGED_CLAUDE_OK/);
+    const [launch] = f.opened(), words = [...launch.args, ...Object.values(launch.env)];
+    for (const local of [key, os.tmpdir(), os.homedir(), f.scope.directory, 'agx-claude-settings']) {
+      assert.equal(words.some(word => word.includes(local)), false, `the launch names ${local}`);
+    }
+    assert.ok(Object.keys(launch.env).every(name => /^CLAUDE_(?:CODE|AGENT_SDK)_/.test(name)), Object.keys(launch.env).join());
+    assert.equal(launch.env.CLAUDE_CODE_DISABLE_BACKGROUND_TASKS, '1');
+    assert.equal(JSON.parse(launch.args[launch.args.indexOf('--settings') + 1]).autoMemoryEnabled, false, 'the private settings go inline');
+    assert.equal(launch.args.includes('--debug-file') || launch.args.some(arg => arg.startsWith('--debug-file')), false);
+    assert.equal(resumed(launch.args), null, 'a pane without a saved conversation starts a new one');
+    // The server's Claude Code kept the conversation in its own records, under the server's project folder.
+    const id = first.providerSessionId;
+    assert.ok(fs.existsSync(path.join(f.config, 'projects', f.folder.replace(/[^A-Za-z0-9]/g, '-'), `${id}.jsonl`)));
+    assert.deepEqual([permissionMode(launch.args), launch.args.includes('--allow-dangerously-skip-permissions')], ['bypassPermissions', true]);
+    await commandThenQuestion(Object.assign(session, { expect: 'APPROVAL bypass' }));
+    assert.equal(f.opened().length, 1, 'one CLI process carries the conversation');
+    assert.throws(() => session.runtime.shell(randomUUID(), 'ls'), /SSH 项目里暂时不能用 ! 运行命令/);
+  });
+
+test('a root server user gets the owner’s own behaviour without bypassPermissions: commands run unasked and a question still reaches the owner',
+  { skip, timeout: 40000 }, async t => {
+    const f = sshClaude(t, { root: true }), session = f.open();
+    await session.runtime.start();
+    await commandThenQuestion(Object.assign(session, { expect: 'APPROVAL allow' }));
+    const [launch] = f.opened();
+    assert.deepEqual([permissionMode(launch.args), launch.args.filter(arg => /skip-permissions/.test(arg))], ['default', []]);
+    assert.equal(f.opened().length, 1);
+  });
+
+test('a pane resumes exactly the conversation it saved on the server', { skip, timeout: 40000 }, async t => {
+  const f = sshClaude(t), saved = randomUUID(), session = f.open(saved);
+  await session.runtime.resume();
+  const done = await session.turn('again');
+  assert.deepEqual([resumed(f.opened()[0].args), done.providerSessionId], [saved, saved]);
+});
+
+test('a server without claude, or with one too old, gives its sentence before anything starts there', { skip, timeout: 40000 }, async t => {
+  for (const [code, sentence] of [['claude_cli_required', /^远端未找到 Claude Code。/], ['claude_cli_outdated', /^远端 Claude Code 版本过低/]]) {
+    const f = sshClaude(t, { check: () => Object.assign(new Error('fixture'), { code }) }), session = f.open();
+    await assert.rejects(() => session.runtime.start(), error => sentence.test(error.message) && error.code === code && error.beforeInput === true);
+    assert.equal(session.runtime.snapshot().state, 'failed');
+    assert.deepEqual(f.opened(), []);
+  }
+});
+
+test('a CLI that runs as root, here or on a server, asks in the default mode and the session answers as bypassPermissions would; read-only roles keep their mode', () => {
+  const { queryOptions, bypassAsks } = require('../electron/features/claude-sdk/query.cjs');
+  const { READ_ONLY_MODE } = require('../electron/features/claude-runtime/decide.cjs');
+  const mode = (spec, root) => {
+    const options = queryOptions({ cwd: '/srv/project', env: {}, ...spec }, { abort: new AbortController(), executable: 'claude', root, policy: () => ({}) });
+    return [options.permissionMode, options.allowDangerouslySkipPermissions === true];
+  };
+  assert.deepEqual([mode({ owner: 'gui' }, false), mode({ owner: 'gui' }, true), mode({ owner: 'dispatch', allow: [] }, true)],
+    [['bypassPermissions', true], ['default', false], ['default', false]]);
+  assert.deepEqual(mode({ owner: 'dispatch', readOnly: true, allow: [] }, true), [READ_ONLY_MODE, false]);
+  assert.deepEqual([{}, { decisionReasonType: 'workingDir' }, { decisionReasonType: 'subcommandResults' }].map(bypassAsks), [false, false, false]);
+  assert.deepEqual([{ requiresUserInteraction: true }, { matchedAskRule: { source: 'projectSettings', toolName: 'Bash' } },
+    { decisionReasonType: 'rule' }, { decisionReasonType: 'safetyCheck' }].map(bypassAsks), [true, true, true, true]);
+});
