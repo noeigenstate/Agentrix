@@ -91,6 +91,8 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     async retry(room, item, { entry, images }, claim) {
       const prior = targetRun(room.runs, item.target);
       const role = room.roles.find(role => role.id === (prior?.seat ?? item.target.seat));
+      // A message kept for a member waits while the team is off: it is not delivered into a conversation that works alone.
+      if (!room.conductor) return null;
       if (role && !(prior && active(prior))) {
         if (item.status === 'waiting' && role.presence?.state === 'offline') return null;
         if (role.presence?.state !== 'offline' && role.access === 'all') {
@@ -168,13 +170,17 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   }
 
   return {
+    // The team is the owner's to talk to in conductor mode only. With it off the lead works alone: "@" names no member and
+    // a message to one is refused, whatever the window still shows.
     async members(projectId, terminalId) {
       const room = await getScope(projectId, terminalId);
+      if (!room.conductor) return [];
       return room.roles.slice().sort((a, b) => Number(b.id === room.leadSeat) - Number(a.id === room.leadSeat)).map(role => memberOf(room, role));
     },
     async send(projectId, terminalId, payload) {
       const { text, images, targets, withLead } = checkSend(payload);
       const room = await getScope(projectId, terminalId);
+      if (!room.conductor) throw new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。');
       if (room.project.kind === 'ssh') throw new Error(images.length
         ? '这个角色收不了图片：远程项目暂不支持从群聊直接发送给角色。' : 'SSH 窗格暂不支持主人直接 @ 角色。');
       return send({ ...room, terminalId }, { text, images, targets, withLead });

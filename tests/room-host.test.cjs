@@ -60,7 +60,7 @@ function hostFixture(t, intervene, presence) {
   const makeHost = (mem = memory) => {
     const pushed = [];
     const host = createRoomHost({ history: { context }, memory: mem, intervene, report: assert.fail,
-      routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { backend: { model: 'sonnet' } } }) }),
+      routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', conductor: true, effective: { backend: { model: 'sonnet' } } }) }),
       send: (channel, packet) => channel === 'room:entries' && pushed.push(...packet.entries) });
     return { host, pushed };
   };

@@ -142,7 +142,7 @@ async function fixture(t, { descendant = false, badSession = false, outsideScope
 test('a running Codex role takes the room image in steer and retains it when the turn has just ended', async t => {
   const f = await fixture(t);
   const role = { id: 'review', agent: 'codex' }, image = 'data:image/png;base64,AQID';
-  const api = createRoomSend({ scope: () => ({ project: { id: 'p' }, roles: [role],
+  const api = createRoomSend({ scope: () => ({ project: { id: 'p' }, roles: [role], conductor: true,
     runs: [{ id: f.id, seat: role.id, agent: role.agent, state: 'running' }] }), record: () => true, intervene: f.api.interveneRoom });
   await api.send('p', 'terminal', { text: '检查截图', targets: [{ seat: role.id }], images: [image] });
   const capture = path.join(f.root, 'steer.json');

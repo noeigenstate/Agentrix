@@ -48,7 +48,7 @@ test('a run stopped midway records the change of task with the files it left, ne
     reads.push(data.runId);
     return { available: true, run: { answer_text: data.runId === 'run-done' ? '结论' : '' }, files: 2, checks: [] };
   } };
-  const host = createRoomHost({ history: { context }, memory, routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: {} }) }),
+  const host = createRoomHost({ history: { context }, memory, routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', conductor: true, effective: {} }) }),
     send: (channel, packet) => channel === 'room:entries' && sent.push(...packet.entries), report: assert.fail });
   const call = (key, failure) => ({ dispatch: true, key, seat: 'review', title: '检查', sourceAgent: 'claude', model: 'sonnet', startedAt: 100,
     finishedAt: 144, done: true, failure });
@@ -123,7 +123,7 @@ test('replies update the conversation without notifying, and lead notes hide cre
   const context = () => ({ project, terminalId, segmentId: 'segment', segmentIds: ['segment'], session, lead });
   const notices = [];
   const host = createRoomHost({ history: { context }, memory: { openProjectMemory: async () => ({ available: true }) },
-    routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { lead: { model }, review: { model }, docs: { model } } }) }),
+    routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', conductor: true, effective: { lead: { model }, review: { model }, docs: { model } } }) }),
     send() {}, intervene: async () => ({ status: 'delivered' }), notify: (room, id) => notices.push(id), report: assert.fail });
   const { messageId, deliveries } = await host.send(project.id, terminalId,
     { text: '请都回答 password="fixture-pass" /repo/a example.test', targets: [{ seat: 'review' }, { seat: 'docs' }] });
@@ -188,7 +188,7 @@ test('the project record marks an undelivered owner message and a retry has only
   const roles = [{ id: 'review', name: '审查', enabled: true }];
   let released = false;
   const host = createRoomHost({ history: { context }, memory, send() {}, report: assert.fail,
-    routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', effective: { review: { model: 'sonnet' } } }) }),
+    routing: () => ({ seatsInfo: () => ({ roles, lead: 'lead', conductor: true, effective: { review: { model: 'sonnet' } } }) }),
     intervene: async () => ({ status: released ? 'delivered' : 'rejected' }) });
   const images = ['data:image/png;base64,AQID'];
   const send = () => host.send(project.id, terminalId, { text: '请复查', images, targets: [{ seat: 'review' }] });

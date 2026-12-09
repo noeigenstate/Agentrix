@@ -20,7 +20,7 @@ const roles = [
 
 function setup(runs = [], overrides = {}) {
   const sent = [], stored = [], launched = [];
-  const scope = { project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles, leadSeat: 'lead', runs };
+  const scope = { project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles, leadSeat: 'lead', runs, conductor: true };
   const api = createRoomSend({
     scope: async () => scope,
     record: async (room, entry) => { stored.push(entry); return true; },
@@ -30,6 +30,16 @@ function setup(runs = [], overrides = {}) {
   });
   return { ...api, sent, stored, launched };
 }
+
+test('with conductor mode off the room lists no member and refuses a message to a role', async () => {
+  const scope = { project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles, leadSeat: 'lead', runs: [], conductor: false };
+  const api = setup([], { scope: async () => scope });
+  assert.deepEqual(await api.members('project', 'pane'), []);
+  await assert.rejects(api.send('project', 'pane', { text: '看一下', targets: [{ seat: 'review' }] }), /指挥家模式已关闭/);
+  assert.deepEqual([api.stored.length, api.sent.length, api.launched.length], [0, 0, 0], 'nothing was recorded, sent or started');
+  scope.conductor = true;
+  assert.deepEqual((await api.members('project', 'pane')).map(member => member.seat), ['lead', 'review', 'docs']);
+});
 
 test('members put the lead first and derive active and last run from this pane', async () => {
   const stuck = { runId, reason: 'silent', since: 25 };
@@ -99,7 +109,7 @@ test('running and newly launched roles receive the validated room attachments', 
 
 test('image refusal keeps the owner text and picture, and SSH explains why role images cannot be sent', async () => {
   const payload = { text: '保留原文', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'docs' }] };
-  const room = { project: { id: 'p' }, roles, runs: [{ id: runId, seat: 'docs', state: 'running', agent: 'unregistered' }] };
+  const room = { project: { id: 'p' }, roles, conductor: true, runs: [{ id: runId, seat: 'docs', state: 'running', agent: 'unregistered' }] };
   const api = setup([], { scope: () => room });
   const { deliveries } = await api.send('p', 'pane', payload);
   assert.match(deliveries[0].reason, /这个角色收不了图片.*工具/);
@@ -173,7 +183,7 @@ test('the room wakes a role when its board and receipt show the old worker has g
   assert.equal(store.read(runId, { fresh: true }).ended.reason, 'lost');
 });
 
-test('direct roles follow their access tier and reserve the writer even with conductor off', async t => {
+test('direct roles follow their access tier and reserve the writer', async t => {
   const base = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(base, { recursive: true });
   const root = fs.mkdtempSync(path.join(base, 'room-launch-')), cwd = path.join(root, 'repo');
@@ -192,7 +202,7 @@ test('direct roles follow their access tier and reserve the writer even with con
       assert.deepEqual(run.allow, run.readOnly ? [] : ['**']);
       return true;
     } });
-  const room = { cwd, roles, runs: [], project: { kind: 'local' }, conductor: false, session: { agent: 'codex', bootstrapFile } };
+  const room = { cwd, roles, runs: [], project: { kind: 'local' }, conductor: true, session: { agent: 'codex', bootstrapFile } };
   const parsed = [];
   t.mock.method(dispatch, 'startDetached', async (argv, { env, store, roleArtifacts, beforeLaunch, onEvent }) => {
     const options = dispatch.argumentsOf(argv, env), id = randomUUID();
@@ -227,7 +237,7 @@ test('offline mail keeps its reason and original image through recovery; expiry 
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   let now = 100;
   const team = roles.map(role => ({ ...role, access: 'scoped', presence: { state: 'offline', reason: 'not_logged_in' } }));
-  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', runs: [], roles: team, leadSeat: 'lead' };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', runs: [], roles: team, leadSeat: 'lead', conductor: true };
   const changes = [], images = ['data:image/png;base64,AQID'];
   const options = { scope: () => room, now: () => now, pendingDirectory: directory, scheduleTimer: () => ({}), previewImage: () => 'thumbnail',
     completeTargets: (_room, entry, deliveries) => changes.push({ id: entry.id, deliveries }) };
@@ -255,7 +265,7 @@ test('reopened offline mail resolves seat and run aliases once, including an int
   const directory = fs.mkdtempSync(path.join(base, 'room-alias-'));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   const role = { ...roles[2], presence: { state: 'offline' } };
-  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role], runs: [{ id: runId, seat: role.id, state: 'ended' }] };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role], conductor: true, runs: [{ id: runId, seat: role.id, state: 'ended' }] };
   let latest;
   const options = { scope: () => room, pendingDirectory: directory, scheduleTimer: () => ({}), completeTargets: (_room, _entry, items) => { latest = items; } };
   const targets = [{ seat: role.id }, { runId }];
@@ -280,7 +290,7 @@ test('reopened offline mail resolves seat and run aliases once, including an int
 });
 
 test('a queued owner writer starts automatically after the registered writer ends', async () => {
-  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [{ ...roles[2], access: 'all' }], runs: [] };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [{ ...roles[2], access: 'all' }], runs: [], conductor: true };
   let blocker = { seat: 'review', name: '审查' }, starts = 0, latest;
   const api = setup([], { scope: () => room, blockedWriter: () => blocker, completeTargets: (_room, _entry, items) => { latest = items[0]; },
     launch(_room, _role, request) {
@@ -341,7 +351,7 @@ test('delivers a single message to more than three targets while rejecting empty
   ];
   const launched = [];
   const api = setup(runs, {
-    scope: async () => ({ project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles: team, leadSeat: 'lead', runs }),
+    scope: async () => ({ project: { id: 'project' }, terminalId: 'pane', segmentId: 'segment', roles: team, leadSeat: 'lead', runs, conductor: true }),
     launch: async (room, role, options) => { launched.push({ role, options }); return { runId: `started-${role.id}` }; },
   });
   const targets = [{ seat: 'review' }, { seat: 'docs' }, { runId: 'run-backend' }, { seat: 'frontend' }, { seat: 'qa' }];

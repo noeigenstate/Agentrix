@@ -198,7 +198,7 @@ test('a running role answers the owner through the inbox and signed outbox, with
   const host = createRoomHost({ history: { context }, memory: { async openProjectMemory(_project, method, data) {
     if (method === 'write') saved.push(...data.entries);
     return { available: true };
-  } }, routing: () => ({ seatsInfo: () => ({ lead: 'lead', roles: [{ id: 'dev', name: 'Developer', enabled: true }], effective: { dev: { model: 'gpt-test' } } }) }),
+  } }, routing: () => ({ seatsInfo: () => ({ lead: 'lead', conductor: true, roles: [{ id: 'dev', name: 'Developer', enabled: true }], effective: { dev: { model: 'gpt-test' } } }) }),
   async intervene(_pane, _call, text, ownerMessageId, images) {
     await team.queueControl(runId, { id: randomUUID(), at: Date.now(), text, room: { ownerMessageId, images } });
     return { status: 'queued' };
