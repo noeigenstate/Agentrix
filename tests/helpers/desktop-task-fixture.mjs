@@ -1,12 +1,9 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 
 const { hookText, sendHook } = createRequire(import.meta.url)('./claude-hook-client.cjs');
-
-const quote = value => "'" + value.replaceAll("'", "''") + "'";
 
 // One of Claude Code's hooks, as a PowerShell statement for an Agentrix terminal (tests/helpers/claude-hook-client.cjs):
 // the terminal's own session decides whether it goes over HTTP or through the hook script.
@@ -27,43 +24,40 @@ export async function terminalBootstrap(dataDir, terminalId) {
 // bootstrap names, as Claude Code sends it.
 export const sendClaudeHook = (bootstrap, kind, payload) => sendHook(bootstrap, kind, payload);
 
-// One round of an agent in a terminal, without the agent's CLI or a model. Claude Code is the agent a terminal runs
-// (Codex opens in native mode): the shell reports it as the wrapper does and stays occupied, the real hook script
-// reports the submitted prompt and the Stop, and the round's records are read from a transcript in this run's Claude
-// home. After the round the Stop repeats and an idle notification arrives, as they do while Claude Code waits at its
-// prompt: neither is new work, so neither may complete the round again. Then the agent exits to the shell.
-export async function runDesktopTask(page, project, claudeHome, turn, waitFor) {
-  const session = randomUUID(), folder = path.join(claudeHome, 'projects', 'desktop-task');
-  const file = suffix => path.join(folder, session + suffix);
-  const transcript = file('.jsonl'), prompt = `Run desktop test task ${turn}.`, hook = { session_id: session, transcript_path: transcript };
-  const row = record => JSON.stringify({ timestamp: new Date().toISOString(), sessionId: session, cwd: project.path, ...record }) + '\n';
-  const until = suffix => `for ($pgIndex = 0; $pgIndex -lt 400 -and -not (Test-Path -LiteralPath ${quote(file(suffix))}); $pgIndex++) { Start-Sleep -Milliseconds 50 }`;
-  await fs.mkdir(folder, { recursive: true });
-  await fs.writeFile(transcript, row({ type: 'user', uuid: randomUUID(), message: { role: 'user', content: prompt } }));
-  await fs.writeFile(file('.ps1'), '﻿' + [
-    "Send-AgentrixEvent 'agent-started' -Agent 'claude'",
-    // A fresh round includes received input; lifecycle callbacks alone must never arm completion.
-    claudeHook('start', { ...hook, prompt }),
-    until('.replied'), claudeHook('stop', hook),
-    until('.idle'), claudeHook('stop', hook), claudeHook('notify', { ...hook, notification_type: 'idle_prompt', message: 'Claude is waiting for your input' }),
-    `Set-Content -LiteralPath ${quote(file('.quiet'))} -Value 'sent'`,
-    until('.done'), "Send-AgentrixEvent 'agent-exited' -Agent 'claude'",
-  ].join('\r\n') + '\r\n');
-  const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(item => item.id === project.id);
-  const previous = (await state()).lastCompletedAt;
-  await page.evaluate(({ id, command }) => window.agentrix.writeTerminal(id, command), { id: project.id, command: `& ${quote(file('.ps1'))}\r` });
-  try {
-    await waitFor(async () => { const now = await state(); return now.cliActive && now.agent === 'claude' && now.codexActivity === 'working'; }, 'offline task starts with its prompt');
-    await fs.appendFile(transcript, row({ type: 'assistant', uuid: randomUUID(), message: { role: 'assistant', content: [{ type: 'text', text: `Finished ${turn}.` }], stop_reason: 'end_turn' } }));
-    await fs.writeFile(file('.replied'), '');
-    await waitFor(async () => (await state()).lastCompletedAt !== previous, 'interactive parent task completion');
-    const completed = await state();
-    await fs.writeFile(file('.idle'), '');
-    await waitFor(() => fs.access(file('.quiet')).then(() => true, () => false), 'the repeated Stop and the idle notification are sent');
-    await new Promise(resolve => setTimeout(resolve, 300));
-    const quiet = await state();
-    assert.deepEqual([quiet.lastCompletedAt, quiet.unread, quiet.codexActivity], [completed.lastCompletedAt, completed.unread, 'complete'],
-      'a repeated Stop and an idle notification never complete the round again');
-  } finally { await fs.writeFile(file('.done'), ''); }
-  await waitFor(async () => (await state()).shellReady, 'offline task returns to shell');
+const projectOf = async (page, id) => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(item => item.id === id);
+
+// A conversation pane of the project, its orchestrator's native session started on the offline Claude CLI the smokes put
+// on PATH (tests/fixtures/claude-sdk-cli.cjs). Since beta.8 an agent runs in the app, never in a terminal.
+export async function startConversation(page, projectId, waitFor) {
+  const terminalId = await page.evaluate(async projectId => {
+    const api = window.agentrix, added = await api.addTerminal(projectId, false);
+    if (!added.ok) throw new Error(added.error);
+    const started = await api.nativeSession.start(added.value, { agent: 'claude' });
+    if (!started.ok) throw new Error(started.error);
+    return added.value;
+  }, projectId);
+  await waitFor(async () => {
+    const pane = (await projectOf(page, projectId)).terminals.find(item => item.id === terminalId);
+    return pane?.cliActive && pane.agent === 'claude' && !!pane.nativeMode && !!pane.nativeRuntimeSessionId;
+  }, 'the conversation runs on the offline Claude CLI');
+  return terminalId;
+}
+
+// One owner round in the project's conversation (started first when it has none): the message is sent as the reading
+// view sends it, the offline CLI answers, and the round lights the card once. Nothing after the round completes it again.
+export async function runDesktopTask(page, project, turn, waitFor) {
+  const previous = (await projectOf(page, project.id)).lastCompletedAt;
+  const open = (await projectOf(page, project.id)).terminals.find(item => item.cliActive && item.nativeRuntimeSessionId);
+  const terminalId = open?.id ?? await startConversation(page, project.id, waitFor);
+  const sent = await page.evaluate(async ({ terminalId, text }) => {
+    const pane = (await window.agentrix.getState()).value.projects.flatMap(item => item.terminals).find(item => item.id === terminalId);
+    return window.agentrix.nativeSession.send(terminalId, pane.nativeRuntimeSessionId, crypto.randomUUID(), text);
+  }, { terminalId, text: `Run desktop test task ${turn}.` });
+  assert.equal(sent.ok, true, JSON.stringify(sent));
+  await waitFor(async () => (await projectOf(page, project.id)).lastCompletedAt !== previous, 'interactive parent task completion');
+  const completed = await projectOf(page, project.id);
+  await new Promise(resolve => setTimeout(resolve, 300));
+  const quiet = await projectOf(page, project.id);
+  assert.deepEqual([quiet.lastCompletedAt, quiet.unread], [completed.lastCompletedAt, completed.unread], 'nothing after the round completes it again');
+  return terminalId;
 }

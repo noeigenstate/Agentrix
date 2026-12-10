@@ -5,8 +5,6 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
-import { execFile } from 'node:child_process';
-import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import net from 'node:net';
@@ -18,7 +16,6 @@ import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const { initMemoryTestGit } = require('../tests/helpers/memory-test-repo.cjs');
-const exec = promisify(execFile);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const output = await testRun('desktop');
 const dataDir = path.join(output, 'user-data');
@@ -58,10 +55,9 @@ await fs.writeFile(path.join(previewProject, 'assets', 'preview.mjs'), 'import {
 await fs.writeFile(path.join(previewProject, 'reports', 'preview.html'), '<!doctype html><html lang="zh-CN"><meta charset="UTF-8"><title>HTML preview fixture</title><link rel="stylesheet" href="../assets/preview.css"><main><h1>HTML 页面已渲染</h1><img src="../image-preview.png" alt="相对路径图片"><p id="script-status">Loading scripts</p><p id="data-status"></p><button id="increment">点击计数</button><output id="count">0</output></main><script type="module" src="../assets/preview.mjs"></script></html>');
 // These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
 await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, sound: false, closeToTray: true, fontSize: 12 } }));
-// The agent a terminal runs here is Claude Code's offline stand-in (tests/helpers/desktop-task-fixture.mjs); its
-// records live in this run's own Claude home, and nothing reads the owner's.
+// The conversations here run on Claude Code's offline stand-in (tests/helpers/desktop-task-fixture.mjs); its records live
+// in this run's own Claude home, and nothing reads the owner's.
 const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: path.join(output, 'codex-home') };
-const claudeHome = env.CLAUDE_CONFIG_DIR;
 env.NO_COLOR = '1';
 env.NODE_DISABLE_COLORS = '1';
 env.FORCE_COLOR = '0';
@@ -135,10 +131,10 @@ try {
   assert.ok(!(await readProject(firstCard)).sessionId, 'keyboard navigation across cards starts nothing');
   await page.keyboard.press('Control+Shift+Enter');
   await waitFor(async () => (await page.locator(`.focus-mode [data-project-id="${firstCard}"].is-focused`).count()) === 1, 'Ctrl+Shift+Enter expands the current project');
+  // Since beta.8 the orchestrator runs in the app: expanding starts its native session on the offline Claude CLI.
   await waitFor(async () => {
     const lead = await readProject(firstCard);
-    const buffer = await page.evaluate(id => window.agentrix.attachTerminal(id), firstCard);
-    return lead.agent === 'claude' && lead.cliActive && buffer.ok && buffer.value.data.includes('OFFLINE_TERMINAL_READY');
+    return lead.agent === 'claude' && lead.cliActive && !!lead.terminals[0]?.nativeMode;
   }, 'expanding the empty card starts the orchestrator in the offline Claude CLI');
   await projectCard(firstCard).locator('.reading-view textarea').waitFor();
   await page.keyboard.press('Control+Shift+Enter');
@@ -221,21 +217,9 @@ try {
   const bootstraps = [];
   for (const filename of (await fs.readdir(path.join(dataDir, runtime))).filter(name => name.endsWith('.json'))) bootstraps.push(JSON.parse(await fs.readFile(path.join(dataDir, runtime, filename), 'utf8')));
   const info = bootstraps.find(b => b.projectId === projects[0].id);
-  const complete = async (turnId, target = info, threadId = 'smoke-thread') => {
-    const payload = JSON.stringify({ type: 'agent-turn-complete', 'thread-id': threadId, 'turn-id': turnId, cwd: projects[0].path, 'last-assistant-message': '验证完成 "quotes" 中文' });
-    await exec(target.powershellPath, ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', target.notifyPath, '-PipeName', target.pipeName, '-ProjectId', target.projectId, '-SessionKey', target.sessionKey, '-Payload', payload], { windowsHide: true, timeout: 12000 });
-  };
-  // A round of the terminal agent ends and lights the card once. Codex's notify callback still reaches the pipe (an
-  // older Codex, or one of its child agents, may send it): it never completes anything by itself.
-  await runDesktopTask(page, projects[0], claudeHome, 'turn-1', waitFor);
-  await complete('turn-1');
+  // A round of the project's conversation ends and lights the card once (runDesktopTask checks nothing completes it again).
+  await runDesktopTask(page, projects[0], 'turn-1', waitFor);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread === 1, 'the finished round marks the card red');
-  await complete('turn-1');
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread, 1);
-  const firstCompletedAt = (await page.evaluate(() => window.agentrix.getState())).value.projects[0].lastCompletedAt;
-  await complete('background-turn', info, 'background-thread');
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread, 1, 'different background IDs do not mean a fresh user submission');
-  assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].lastCompletedAt, firstCompletedAt);
   const animation = await page.locator(`[data-project-id="${projects[0].id}"]`).evaluate(el => ({
     panel: getComputedStyle(el).animationName, lit: el.classList.contains('attention-active'),
     lights: ['.panel-signal', '.status-dot'].map(selector => {
@@ -247,7 +231,7 @@ try {
   assert.ok(animation.lit, 'a finished turn lights its card');
   assert.deepEqual(animation.lights.map(([name]) => name), ['signal-breathe', 'none'], 'a finished turn breathes its glow, never the dot');
   assert.deepEqual(animation.lights[0].slice(1), ['2.5s', 'infinite'], 'the breath is a 2.5 s loop');
-  console.log('PASS: parent lifecycle marks the card with the white needs-you glow; a repeated Stop, an idle notification and unrelated notify callbacks are ignored');
+  console.log('PASS: a finished conversation round marks the card with the white needs-you glow, once');
 
   const projectOrder = () => page.locator('.agentrix > .project-slot > .project-panel').evaluateAll(panels => panels.map(panel => panel.dataset.projectId));
   const beginProjectDrag = async (sourceId, targetId) => {
@@ -575,8 +559,7 @@ try {
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[0].sessionId, sessionBefore);
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'SECOND_USER_INSTRUCTION'\r"), projects[0].id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].shellReady, 'new submitted instruction completes');
-  await runDesktopTask(page, projects[0], claudeHome, 'turn-2', waitFor);
-  await complete('turn-2');
+  await runDesktopTask(page, projects[0], 'turn-2', waitFor);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].unread === 1, 'second round red');
   console.log('PASS: red tile expands inside the window without native fullscreen, marks viewed, returns without restarting terminal, and next turn lights red');
 
@@ -587,11 +570,9 @@ try {
   assert.equal(await panel.evaluate(el => getComputedStyle(el).animationName), 'none');
   console.log('PASS: viewing an automatic completion clears attention without a manual project-finish action');
 
-  const target = bootstraps.find(b => b.projectId === projects[2].id);
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'IDLE_ALERT_FIXTURE'\r"), projects[2].id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[2].shellReady, 'idle notification fixture command completes');
-  await runDesktopTask(page, projects[2], claudeHome, 'other-project-turn', waitFor);
-  await complete('other-project-turn', target);
+  await runDesktopTask(page, projects[2], 'other-project-turn', waitFor);
   await page.keyboard.press('Control+Shift+F'); await page.getByRole('textbox', { name: '搜索项目' }).fill('不存在');
   await page.waitForSelector('.no-results');
   await page.getByRole('button', { name: '清除搜索' }).click();
@@ -608,27 +589,22 @@ try {
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   const idlePanel = page.locator(`[data-project-id="${projects[2].id}"]`);
   await waitFor(async () => idlePanel.evaluate(element => !element.classList.contains('attention-active')), 'completed idle project ends its initial alert', 13000);
-  await complete('other-project-turn', target);
   const idleCompletedAt = (await page.evaluate(() => window.agentrix.getState())).value.projects[2].lastCompletedAt;
   await page.evaluate(id => window.agentrix.writeTerminal(id, '\x1b[I\x1b[O\x1b[1;1R'), projects[2].id);
-  await complete('idle-background-turn', target, 'another-thread');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[2].lastCompletedAt, idleCompletedAt);
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[2].unread, 1, 'same completed turn never repeats the notification');
   assert.equal(await idlePanel.evaluate(element => element.classList.contains('attention-active')), false, 'an idle background callback does not restart the alert');
   assert.equal(await idlePanel.evaluate(element => element.getAnimations({ subtree: true }).some(animation => animation.animationName === 'signal-breathe')), true, 'an unread card keeps breathing until it is viewed');
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'draft-only'), projects[2].id);
-  await complete('draft-background-turn', target, 'yet-another-thread');
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[2].unread, 1, 'an unsubmitted draft does not rearm notifications');
   await page.evaluate(id => window.agentrix.writeTerminal(id, '\x03'), projects[2].id);
   await page.evaluate(id => window.agentrix.acknowledge(id), projects[2].id);
-  await complete('after-acknowledgment', target);
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[2].unread, 0, 'viewing a completed turn never rearms it');
   await page.evaluate(id => window.agentrix.writeTerminal(id, "Write-Output 'NEW_REQUEST_AFTER_IDLE'\r"), projects[2].id);
   await waitFor(async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[2].shellReady, 'new request after a quiet idle period');
-  await runDesktopTask(page, projects[2], claudeHome, 'actual-next-turn', waitFor);
-  await complete('actual-next-turn', target);
+  await runDesktopTask(page, projects[2], 'actual-next-turn', waitFor);
   assert.equal((await page.evaluate(() => window.agentrix.getState())).value.projects[2].unread, 1, 'newly submitted work can notify once again');
-  console.log('PASS: idle callbacks with different IDs, focus reports and unsubmitted drafts stay quiet; only a new submission rearms the next alert');
+  console.log('PASS: focus reports and unsubmitted drafts stay quiet; only a new submission rearms the next alert');
   for (const width of process.argv.includes('--compact-screen') ? [1600, 1400] : [1600, 1200, 900, 820]) {
     await application.evaluate(({ BrowserWindow }, width) => BrowserWindow.getAllWindows()[0].setSize(width, 700), width);
     await waitFor(async () => page.evaluate(() => {
