@@ -1,6 +1,6 @@
 import { guiCodexEnvironment, markStandIn } from './gui-codex-env.mjs';
 // Command Prompt terminals: the shell chosen in settings starts, reports its prompt and directory,
-// runs codex through the same wrapper as PowerShell, and restores an interrupted session with "继续".
+// runs a typed codex in the terminal itself, and restores an interrupted session with "继续".
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -55,14 +55,15 @@ try {
   await page.screenshot({ path: path.join(output, 'cmd-codex.png') });
   // Restarting the pane would reopen this conversation; the cmd prompt comes from stopping it and starting the pane's shell.
   await stopToPlainTerminal(page, project.id, 'cmd ready for manual Codex');
-  // Codex has no terminal run: typed at the cmd prompt it asks the host for a native session, and its argument is the
-  // first prompt. The host starts Codex as an app-server; the shell never runs it with the typed words.
+  // A terminal is the owner's own shell (since beta.8): codex typed at the cmd prompt runs there as the CLI itself, its
+  // Chinese argument intact, and opens no conversation.
+  await fs.rm(path.join(project.path, 'resume-receipt.json'), { force: true });
   await page.evaluate(id => window.agentrix.writeTerminal(id, 'codex "中文参数"\r'), terminalId);
-  await waitFor(async () => (await receipt())?.input === '中文参数' && (await terminal()).nativeMode === 'codex-app-server', 'manual Codex opens in native mode with its Chinese argument');
-  assert.deepEqual((await receipt()).args, ['app-server', '--listen', 'stdio://']);
-  assert.notEqual((await receipt()).threadId, sessionId, 'a typed codex starts its own conversation');
-  // Stopping it and starting the pane's shell brings the cmd prompt back, which reports itself through its invisible marker.
-  await stopToPlainTerminal(page, project.id, 'back at the cmd prompt after Codex stops');
+  await waitFor(async () => JSON.stringify((await receipt())?.args) === JSON.stringify(['中文参数']), 'typed Codex runs in the terminal with its Chinese argument');
+  assert.equal((await terminal()).nativeMode, null, 'a typed codex opens no conversation');
+  // Ctrl+C ends it, and the cmd prompt comes back, reporting itself through its invisible marker.
+  await page.evaluate(id => window.agentrix.writeTerminal(id, '\x03'), terminalId);
+  await waitFor(async () => (await terminal()).shellReady, 'back at the cmd prompt after Codex stops');
   shellSession = (await terminal()).sessionId;
   assert.equal(await page.locator('.focus-mode').count(), 0, 'exiting Codex keeps the project in the grid');
   await shell.waitFor({ state: 'hidden' });
@@ -99,7 +100,7 @@ try {
   const saved = JSON.parse(await fs.readFile(path.join(dataDir, 'workspace.json'), 'utf8'));
   assert.equal(saved.projects[0].restore.cwd, path.join(project.path, 'sub'), 'returning to the grid preserves the reported directory');
   await page.screenshot({ path: path.join(output, 'cmd-grid.png') });
-  console.log('PASS: Command Prompt terminals start from settings, report prompts and directories, run codex through the wrapper and resume interrupted sessions with 继续');
+  console.log('PASS: Command Prompt terminals start from settings, report prompts and directories, run a typed codex in the terminal and resume interrupted sessions with 继续');
   console.log('PASS: the current cmd prompt is visible on expansion and the hidden shell stays live on return');
 } catch (error) {
   console.error(error); process.exitCode = 1;
