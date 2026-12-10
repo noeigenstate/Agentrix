@@ -97,9 +97,13 @@ function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(),
   if (resultServer) delete roleServer.toolNames;
   if (!worker && !remote && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
   const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
+  // Agent and Task calls the hook let through and no sub-agent has started for yet. Claude Code's own helpers (the automatic
+  // compact among them) start sub-agents too, typed or not: only a start that one of these calls launched is the conversation's.
+  let launches = 0;
   const reportSubagent = kind => async (input, toolUseId) => {
+    const launched = kind === 'start' && launches > 0 && launches-- > 0;
     // Visibility must never block the CLI or add context to either conversation.
-    try { void Promise.resolve(onSubagent(kind, input, toolUseId)).catch(() => {}); } catch { }
+    try { void Promise.resolve(onSubagent(kind, input, toolUseId, launched)).catch(() => {}); } catch { }
     return {};
   };
   // The effort Claude Code applied to the session's own turn, which only its hooks name (a sub-agent's hook carries its own).
@@ -134,13 +138,20 @@ function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(),
       // The policy's 'defer' means "not ours to decide". To the CLI a hook's 'defer' means "pause this tool and end the turn",
       // so the owner's rules get their say by the hook answering nothing. The session's mode is read on every call, so a
       // conversation the owner switches to conductor mode loses its own sub-agents at once.
-      if (decision.behavior === 'defer') return OWN_AGENT_TOOLS.includes(input.tool_name) && ownAgentsOff(spec) ? OWN_AGENTS_DENIED : {};
+      const ownAgent = OWN_AGENT_TOOLS.includes(input.tool_name);
+      if (decision.behavior === 'defer') {
+        if (ownAgent && ownAgentsOff(spec)) return OWN_AGENTS_DENIED;
+        if (ownAgent) launches++;
+        return {};
+      }
+      if (ownAgent && decision.behavior !== 'deny') launches++;
       if (decision.behavior === 'deny' && decision.action) onRefusal({ action: decision.action, reason: decision.reasonCode });
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
     }] }],
     SubagentStart: [{ hooks: [reportSubagent('start')] }],
     SubagentStop: [{ hooks: [reportSubagent('stop')] }],
-    Stop: [{ hooks: [async input => { reportEffort(input); return {}; }] }] },
+    // A turn's end leaves no launch pending: an Agent call that was refused after the hook started nothing.
+    Stop: [{ hooks: [async input => { reportEffort(input); if (!input.agent_id) launches = 0; return {}; }] }] },
     canUseTool,
   };
 }
