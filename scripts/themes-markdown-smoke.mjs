@@ -58,10 +58,11 @@ try {
   const write = data => page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: terminalId, data });
   await waitFor(async () => (await terminalState())?.shellReady, 'shell ready');
   assert.equal((await terminalState()).ownerShell, true);
-  // Keep a visible agent terminal on the overview while its PowerShell fixture prints ANSI output.
+  // Small cards show conversations only: the owner's terminal is read in the open project while it prints ANSI output.
+  await first.getByRole('button', { name: `进入 ${projects[0].name}`, exact: true }).click();
+  await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const paint = "Write-Host (([string][char]27) + '[31mRED ' + ([string][char]27) + '[32mGREEN ' + ([string][char]27) + '[34mBLUE' + ([string][char]27) + '[0m')";
-  await write(`Clear-Host; ${paint}; function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r`);
-  await waitFor(async () => (await terminalState()).cliActive, 'appearance fixture agent active');
+  await write(`Clear-Host; ${paint}\r`);
   const sessionId = (await terminalState()).sessionId;
   await split.waitFor({ state: 'visible' });
   await terminalsSettled(page);
@@ -85,6 +86,8 @@ try {
   assert.equal((await terminalState()).sessionId, sessionId);
   assert.ok(await split.locator('.terminal-host').evaluate(node => node === globalThis.originalThemeTerminal));
   assert.deepEqual(await colors(), ansiColors);
+  await page.getByRole('button', { name: '返回总览', exact: true }).click();
+  await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   // A finished round not yet seen has the white glow, a soft inset vignette with no hard line, until it is viewed.
   const signal = await page.locator(`[data-project-id="${projects[1].id}"] .panel-signal`).evaluate(node => getComputedStyle(node).boxShadow);
   assert.ok(signal.endsWith(' 0px 0px 48px 8px inset') && !signal.includes('rgb('), `a soft white glow, not a ring: ${signal}`);

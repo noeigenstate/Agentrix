@@ -1,7 +1,8 @@
 import './clipboard-guard.mjs';
-// The GPU terminal renderer, as a user meets it with the default settings: the terminal draws on a canvas,
-// typed commands run, text can be selected and copied without the card expanding, and switching to the
-// compatible renderer and back keeps the session. Uses its own profile; never touches a real workspace.
+// The GPU terminal renderer, as a user meets it with the default settings: the owner's terminal in an open project draws
+// on a canvas, typed commands run, text can be selected and copied, and switching to the compatible renderer and back keeps
+// the session. Small cards show conversations only, so the terminal is met in the open project. Uses its own profile; never
+// touches a real workspace.
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -33,25 +34,23 @@ try {
   const state = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects[0].terminals.find(terminal => terminal.id === terminalId);
   await waitFor(async () => (await state()).shellReady, 'shell ready');
   assert.equal((await state()).ownerShell, true);
-  // Ordinary shell prompts clear agent state; this fixture keeps its agent visible while commands run.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
-  await waitFor(async () => (await state()).cliActive, 'GPU fixture agent active');
+  assert.equal(await page.locator(`.terminal-split[data-terminal-id="${terminalId}"]:visible`).count(), 0, 'a plain shell stays off the small card');
+  await page.getByRole('button', { name: `进入 ${project.name}`, exact: true }).click();
+  await page.locator('.focus-mode').waitFor();
   await terminalsSettled(page);
-  const host = page.locator('.terminal-split[data-codex-active="true"]:visible .terminal-host');
+  const host = page.locator(`.terminal-split[data-terminal-id="${terminalId}"]:visible .terminal-host`);
   await host.waitFor();
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'GPU interaction starts on a small agent card');
   const screen = () => page.evaluate(id => window.agentrix.attachTerminal(id).then(result => result.value.data), terminalId);
 
   // Drawn on the GPU: a WebGL canvas and no rows of HTML.
   await waitFor(async () => (await host.locator('.xterm-screen canvas').count()) > 0, 'terminal draws on a canvas');
   assert.equal(await host.locator('.xterm-rows > div').count(), 0, 'no HTML rows with the GPU renderer');
 
-  // Typing in the small card runs the command and does not expand the project.
+  // Typing in the terminal runs the command.
   await host.click({ position: { x: 120, y: 60 } });
   await page.keyboard.type('Write-Output ("GPU" + "_TERMINAL_OK")');
   await page.keyboard.press('Enter');
   await waitFor(async () => (await screen()).includes('GPU_TERMINAL_OK\r\n'), 'typed command ran');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'typing in a terminal never expands the project');
 
   // The canvas shows the text: bright pixels where the output is.
   const countPixels = async (bright) => {
@@ -78,14 +77,14 @@ try {
   await host.screenshot({ path: path.join(output, 'dim-text.png') });
   assert.ok(darkAfter - darkBefore < 500, `dim and italic text leave the background clear (near-black pixels ${darkBefore} -> ${darkAfter})`);
 
-  // Selecting by dragging and copying with Ctrl+C, inside the small card.
+  // Selecting by dragging and copying with Ctrl+C.
   const box = await host.boundingBox();
   await page.mouse.move(box.x + 4, box.y + 4); await page.mouse.down();
   await page.mouse.move(box.x + box.width - 30, box.y + box.height - 10, { steps: 8 }); await page.mouse.up();
   await waitFor(async () => (await host.getAttribute('data-has-selection')) === 'true', 'text selected');
   await page.keyboard.press('Control+c');
   await waitFor(async () => (await page.evaluate(() => window.agentrix.readClipboard())).value.includes('GPU_TERMINAL_OK'), 'selection copied');
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'selecting and copying never expands the project');
+  assert.equal(await page.locator('.focus-mode').count(), 1, 'selecting and copying keeps the project open');
 
   // Switching renderers keeps the session and its text.
   await page.evaluate(() => window.agentrix.settings({ terminalRenderer: 'dom' }));
@@ -93,11 +92,10 @@ try {
   assert.equal(await host.locator('.xterm-screen canvas').count(), 0);
   await page.evaluate(() => window.agentrix.settings({ terminalRenderer: 'gpu' }));
   await waitFor(async () => (await host.locator('.xterm-screen canvas').count()) > 0 && (await host.locator('.xterm-rows > div').count()) === 0, 'back on the GPU');
-  await page.keyboard.press('Escape');
   await host.click({ position: { x: 120, y: 60 } });
   await page.keyboard.type('Write-Output ("STILL" + "_LIVE")'); await page.keyboard.press('Enter');
   await waitFor(async () => (await screen()).includes('STILL_LIVE\r\n'), 'the session kept running through the switches');
-  assert.equal((await state()).cliActive, true, 'ordinary commands keep the fixture agent visible');
+  assert.equal((await state()).cliActive, false, 'a plain shell running commands is never taken for an agent');
   assert.ok(await countPixels(true) > 400, 'text is drawn again on the GPU');
   assert.deepEqual(errors, []);
   console.log('PASS: GPU terminal renderer draws, types, selects and copies, and switches renderers without losing the session');

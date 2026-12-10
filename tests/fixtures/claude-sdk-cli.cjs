@@ -184,6 +184,15 @@ function claudeUser(message) {
     fs.appendFileSync(history, JSON.stringify({ ...entry, sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), isSidechain: false, userType: 'external' }) + '\n');
   }
   if (text === 'HOLD') return;
+  // A turn that works until the test releases it: an agentrix-release file in the project folder ends it with RELEASED.
+  if (text === 'WAIT') {
+    const release = path.join(process.cwd(), 'agentrix-release');
+    const poll = setInterval(() => {
+      if (!fs.existsSync(release)) return;
+      clearInterval(poll); fs.rmSync(release, { force: true }); reply(message, 'RELEASED');
+    }, 100);
+    return;
+  }
   if (text === 'ROLE_EDITS') return void roleEdits(message).catch(error => { process.stderr.write(String(error?.stack || error)); process.exit(3); });
   // A role that is still working: a command of its own runs (role-hold.pid names it) and the turn does not end.
   if (text === 'ROLE_HOLD') {
