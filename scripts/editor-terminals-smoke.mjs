@@ -7,7 +7,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createRequire } from 'node:module';
 import { execFile } from 'node:child_process';
-import { promisify, stripVTControlCharacters } from 'node:util';
+import { promisify } from 'node:util';
 import { randomUUID } from 'node:crypto';
 import assert from 'node:assert/strict';
 import { _electron as electron } from 'playwright-core';
@@ -206,16 +206,13 @@ try {
   const [leadId, ownerId] = ids;
   const owner = (await state()).terminals[1];
   assert.equal(owner.ownerShell, true);
-  await write(ownerId, 'codex\r');
-  await waitFor(async () => {
-    const buffer = await page.evaluate(id => window.agentrix.attachTerminal(id), ownerId);
-    return buffer.ok && stripVTControlCharacters(buffer.value.data).replace(/\s/g, '').includes('不会在这里打开对话') && (await state()).terminals[1].shellReady;
-  }, 'the owner shell explains the Codex refusal and returns to its prompt');
+  // Since 1.6.12-beta.8 a terminal stays a plain shell (a codex typed there runs in it, as cmd-smoke checks); the project's
+  // conversation pane opens Codex in the app, and the owner shell beside it is untouched.
+  const started = await page.evaluate(id => window.agentrix.nativeSession.start(id, { agent: 'codex' }), leadId);
+  assert.equal(started.ok, true, JSON.stringify(started));
+  await waitFor(async () => (await state()).terminals[0].nativeMode === 'codex-app-server', 'the conversation pane opens native Codex');
   assert.equal((await state()).terminals[1].nativeMode, null);
   assert.equal((await state()).terminals[1].sessionId, owner.sessionId);
-
-  await write(leadId, 'codex\r');
-  await waitFor(async () => (await state()).terminals[0].nativeMode === 'codex-app-server', 'the conversation pane opens native Codex');
   const read = () => page.evaluate(id => window.agentrix.nativeSession.snapshot(id), leadId);
   await waitFor(async () => (await read()).value?.state === 'idle', 'native Codex is ready');
   const runtime = (await read()).value.runtimeSessionId;
