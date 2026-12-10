@@ -353,7 +353,8 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report, 
     if (!room.segmentId || room.session !== session) return;
     let known = observations.get(call.key);
     if (known && !room.segmentIds.includes(known.segmentId)) return;
-    const direct = ownerRun(call.key, session) ?? passThroughBinding(session, call.key);
+    const direct = ownerRun(call.key, session)
+      ?? (project.kind === 'ssh' ? call.toOwner === true ? { toOwner: true } : null : passThroughBinding(session, call.key));
     const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId, taskId: known?.taskId });
     const previous = known?.rows ?? Promise.resolve();
     if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null)) return;

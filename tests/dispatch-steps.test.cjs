@@ -356,7 +356,7 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
   }
   const remote = require(remoteHelper);
   const sent = [];
-  const code = await remote.run(['codex', '--role', 'review', '--title', 'Remote task', '--model', 'gpt-6.1-sol', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out], {
+  const code = await remote.run(['codex', '--role', 'review', '--title', 'Remote task', '--model', 'gpt-6.1-sol', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out, '--to-owner'], {
     env: { ...process.env, AGENTRIX_REMOTE_ROLE_TOOLS: '1', CODEX_HOME: codexHome },
     stdout: null,
     labMeter: event => sent.push(event),
@@ -364,6 +364,7 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
   });
   assert.equal(code, 0);
   assert.equal(sent.some(event => event.type === 'dispatch-steps'), false, 'SSH helper sends no dispatch-steps');
+  assert.equal(sent.find(event => event.type === 'dispatch-declared')?.toOwner, true, 'an SSH run passed through to the owner says so to main');
 
   // SSH project in dispatch-intake ignores dispatch-steps.
   const store = stepStore(), pushes = [];

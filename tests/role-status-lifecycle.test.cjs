@@ -251,6 +251,30 @@ test('a passed-through run wakes the lead only for a decision, an out-of-scope c
   }
 });
 
+// Over SSH the lead's signed record of a run stays on the server; the run's signed declaration says it was passed through.
+test('an SSH run declared toOwner is passed through: its clean end does not wake the lead, a run declared without it does', async t => {
+  for (const [toOwner, woken] of [[true, 0], [undefined, 1]]) {
+    const h = leadFixture(t, 'claude'), id = randomUUID(), told = [];
+    h.project.kind = 'ssh';
+    h.deps.roomHost.isPassThrough = () => { throw new Error('an SSH run is not looked up in a local record'); };
+    h.deps.roleEnded = (...args) => { told.push(args[2].id); };
+    h.deps.acceptDispatchEvent(h.s, h.project, { type: 'dispatch-declared', id, projectId: h.s.terminalId, sessionKey: h.s.sessionKey,
+      agent: 'agy', seat: 'developer', role: '执行', title: 'Fix', cwd: '/srv/project', worktree: '/srv/project',
+      requested: { model: 'agy:gemini-4-neon', effort: 'high', fast: false }, helperPid: 4321, source: 'dispatch', at: h.now(),
+      readOnly: false, allowDigest: 'a'.repeat(64), ...(toOwner !== undefined && { toOwner }) });
+    h.deps.acceptDispatchEvent(h.s, h.project, { type: 'dispatch-end', id, projectId: h.s.terminalId, sessionKey: h.s.sessionKey,
+      model: 'agy:gemini-4-neon', effort: 'high', fast: false, exitCode: 0, reason: 'exit', outputTokens: null, activeMs: null, endedAt: h.now() + 100,
+      filesChangedCount: 2 });
+    assert.equal(told.length, woken, `toOwner ${JSON.stringify(toOwner)}`);
+  }
+  // A signed declaration whose toOwner is anything but true is admitted without it: the run answers the lead.
+  const { admitDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+  const declared = { type: 'dispatch-declared', id: randomUUID(), agent: 'agy', seat: 'developer', role: '执行', title: 'Fix', cwd: '/srv/project',
+    worktree: '/srv/project', requested: { model: 'agy:gemini-4-neon', effort: 'high', fast: false }, helperPid: 4321, source: 'dispatch', at: 1000 };
+  assert.deepEqual(admitDispatch({ ...declared, toOwner: true }), { event: { ...declared, toOwner: true }, dropped: [] });
+  assert.deepEqual(admitDispatch({ ...declared, toOwner: 'yes' }), { event: declared, dropped: ['toOwner'] });
+});
+
 test('start_role toOwner records the pass-through in the lead’s signed run record and tells the role its answer goes to the owner', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-to-owner-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));

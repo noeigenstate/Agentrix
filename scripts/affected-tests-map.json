@@ -522,7 +522,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "e44cc4ec7a83af1b02a138500a91906632c80722fccac3baff16376137a894b8",
+      "digest": "b5e576a9b7ca298d7a6bd627096ac452660acc1c96406e84f06d23352b65a737",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -622,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "bd4edf14ca976a3ca6da586899f14839437ba1d1fb35c0e24b81d5d7d2e6eb28",
+      "digest": "fdfec289fd2c6175cf8b1eae0f66d282c3aa2c86a852ce255619a2163560ae61",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

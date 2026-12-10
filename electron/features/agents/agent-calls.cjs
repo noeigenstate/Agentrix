@@ -435,6 +435,8 @@ class AgentCalls {
         helperPid: event.helperPid, starting: true, unconfirmed: true, resumed: event.resumed === true, source: event.source, roomOwner: event.roomOwner === true,
         // An SSH run's scope as its lead declared it: what main runs its model with when its helper asks (dispatch-registration.cjs).
         readOnly: typeof event.readOnly === 'boolean' ? event.readOnly : null, allowDigest: event.allowDigest ?? null,
+        // An SSH run its lead passed through to answer the owner (start_role toOwner), as its signed declaration says.
+        toOwner: event.toOwner === true,
         startedAt: time(event.at), done: false, rate: null, meter: new TokenRates(event.agent) };
       this.calls.set(event.id, next); this.feeds.track(next);
       next.startNotice = setTimeout(() => {

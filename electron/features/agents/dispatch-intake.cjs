@@ -167,7 +167,9 @@ function createDispatchIntake(deps) {
       && deps.roomHost?.isOwnerRun(event.id, s));
     // A run the lead passed through answers the owner: the lead is told of its end only when it leaves a decision, changed files
     // out of scope or did not finish cleanly. One the owner started also tells the lead of the files it changed.
-    const passThrough = event.type === 'dispatch-end' && !ownerRun && deps.roomHost?.isPassThrough?.(event.id, s) === true;
+    // Over SSH the lead's record of it stays on the server: the run's signed declaration says it instead.
+    const passThrough = event.type === 'dispatch-end' && !ownerRun
+      && (project.kind === 'ssh' ? call?.toOwner === true : deps.roomHost?.isPassThrough?.(event.id, s) === true);
     const ending = event.type === 'dispatch-end', notifyLead = ending && (passThrough
       ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
       : !ownerRun || event.needsDecision || event.filesChangedCount > 0);

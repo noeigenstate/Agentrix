@@ -169,7 +169,8 @@ function validDispatch(event) {
     && (event.resumed == null || typeof event.resumed === 'boolean') && number(event.at)
     && (event.kind == null || TASK_KINDS.includes(event.kind)) && (event.seat == null || validSeat(event.seat))
     && (event.meeting == null || typeof event.meeting === 'string' && /^[\w.-]{1,64}$/.test(event.meeting))
-    && (event.readOnly == null || typeof event.readOnly === 'boolean') && (event.allowDigest == null || /^[a-f\d]{64}$/.test(event.allowDigest));
+    && (event.readOnly == null || typeof event.readOnly === 'boolean') && (event.allowDigest == null || /^[a-f\d]{64}$/.test(event.allowDigest))
+    && (event.toOwner == null || event.toOwner === true);
   if (event.type === 'dispatch-notice') return number(event.at) && (event.controlFailure === null
     || line(event.controlFailure, 160) && /^[\w.-]+\/[\w.-]+$/.test(event.controlFailure));
   if (event.type === 'dispatch-rate') return totals(event) && event.activeMs > 0;
@@ -258,7 +259,7 @@ function validStep(step) {
 // The fields main can do without. A signed event whose optional field fails its check is admitted without that field:
 // the field is not trusted, and one bad value never costs the event or the run's later events.
 const OPTIONAL_FIELDS = Object.freeze({
-  'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting', 'readOnly', 'allowDigest'],
+  'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting', 'readOnly', 'allowDigest', 'toOwner'],
   'dispatch-start': ['seat', 'log', 'declared', 'requestedModel', 'kind', 'taskId', 'meeting', 'skipMeeting'],
   'dispatch-end': ['needsDecision', 'mentionsOwner', 'ownerMentionExcerpt', 'refused', 'refusal', 'checks', 'treeStopFailure', 'stoppedBy',
     'detail', 'outOfScope', 'inputTokens', 'cachedTokens', 'totalOutputTokens', 'filesChanged', 'filesChangedCount', 'outOfScopeCount',

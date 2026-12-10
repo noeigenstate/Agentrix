@@ -2018,8 +2018,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       seat: options.seat ?? null, cwd: options.cwd, worktree: options.cwd, requested: declared(), source, parentId: null, resumed: !!options.resume,
       ...(options.expectedSeat && { expected: options.expectedSeat }),
       kind: taskKind(options), at: Date.now(),
-      // Over SSH main runs a broker role's model with the scope declared here: its request is checked against it.
-      ...(isSshDispatch(env) && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex') }) });
+      // Over SSH main runs a broker role's model with the scope declared here: its request is checked against it. A run the lead
+      // passed through to answer the owner says so here too, since the lead's own record of it stays on the server.
+      ...(isSshDispatch(env) && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex'),
+        ...(options.toOwner && { toOwner: true }) }) });
     workerEnv = withShims(workerEnv, { depth: 1 + (Number(env.AGENTRIX_DISPATCH_DEPTH) || 0), runId: id,
       proof: createHmac('sha256', send.bootstrap?.sessionKey || randomBytes(32)).update(`agentrix-run:${id}`).digest('hex') });
     if (team) {
