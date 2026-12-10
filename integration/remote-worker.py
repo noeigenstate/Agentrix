@@ -25,10 +25,10 @@ PAGE_BYTES = 256 * 1024
 MAX_READ = 256 * 1024
 MAX_MESSAGE = 2 * 1024 * 1024
 # The initial request carries more source than commands or replies do.
-MAX_OPEN_MESSAGE = 2304 * 1024
+MAX_OPEN_MESSAGE = 2560 * 1024
 # The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
-DISPATCH_HELPER_BYTES = 336 * 1024
+DISPATCH_HELPER_BYTES = 384 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
 DISPATCH_MODULE_BYTES = 864 * 1024
