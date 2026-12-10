@@ -241,6 +241,47 @@ test('a local question can wait for cold startup after authentication while ordi
   assert.ok(ask.client > 30000, 'the client can wait through the dispatch startup deadline');
 });
 
+test('room role socket stays writable after reading a request and enforces token, size and framing rules', async t => {
+  const net = require('node:net');
+  const asyncIter = t.mock.method(net.Socket.prototype, Symbol.asyncIterator);
+  const timeouts = t.mock.method(net.Socket.prototype, 'setTimeout');
+  const calls = [];
+  let serverState = null;
+  const server = await openRoomRoleServer(async (name, args) => {
+    const socket = timeouts.mock.calls.map(call => call.this).find(s => s.localPort === server.binding.port);
+    serverState = { destroyed: socket.destroyed, writable: socket.writable, dataListeners: socket.listenerCount('data') };
+    calls.push({ name, args });
+    return { ok: true, echoed: name, text: args.text };
+  });
+  t.after(() => server.close());
+
+  const reply = await callRoomRole(server.binding, 'reply_owner', { text: '已回执' });
+  assert.deepEqual(reply, { ok: true, echoed: 'reply_owner', text: '已回执' });
+  assert.deepEqual(serverState, { destroyed: false, writable: true, dataListeners: 0 });
+  assert.equal(asyncIter.mock.callCount(), 0);
+  assert.equal(calls.length, 1);
+
+  await assert.rejects(
+    callRoomRole({ port: server.binding.port, token: randomUUID() }, 'reply_owner', { text: 'wrong token' }),
+    /^Error: room_unavailable$/,
+  );
+  await assert.rejects(
+    callRoomRole(server.binding, 'reply_owner', { text: 'x'.repeat(16385) }),
+    /^Error: room_delivery_unavailable$/,
+  );
+  const badJson = await new Promise((resolve, reject) => {
+    const client = net.connect(server.binding.port, '127.0.0.1');
+    let body = '';
+    client.setEncoding('utf8');
+    client.on('data', chunk => { body += chunk; });
+    client.on('error', reject);
+    client.on('close', () => resolve(body));
+    client.end('{invalid');
+  });
+  assert.deepEqual(JSON.parse(badJson), { error: 'room_delivery_unavailable' });
+  assert.equal(calls.length, 1);
+});
+
 test('local peer questions enforce origin, read-only, one level, three exchanges per task and five wakes per turn', async () => {
   const caller = randomUUID(), taskId = randomUUID(), calls = [], records = [], charges = [];
   const roles = ['dev', 'review', 'docs', 'qa', 'design', 'backend', 'security'].map(id => ({ id, name: id, access: 'all' }));

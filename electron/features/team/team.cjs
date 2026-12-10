@@ -293,15 +293,36 @@ function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit,
   return { invoke, observe };
 }
 
-async function readRoomFrame(socket) {
-  let data = '', bytes = 0;
-  socket.setEncoding('utf8');
-  for await (const chunk of socket) {
-    bytes += Buffer.byteLength(chunk);
-    if (bytes > 16384) throw new Error('Invalid room request');
-    data += chunk;
-  }
-  return JSON.parse(data);
+// Collect events instead of for-await: Node 22 destroys half-open sockets when async iteration ends.
+function readRoomFrame(socket) {
+  return new Promise((resolve, reject) => {
+    if (socket.destroyed) { reject(new Error('Socket closed')); return; }
+    const chunks = [];
+    let bytes = 0, settled = false;
+    const done = (error, value) => {
+      if (settled) return;
+      settled = true;
+      socket.off('data', onData);
+      socket.off('end', onEnd);
+      socket.off('error', onError);
+      socket.off('close', onClose);
+      if (error) reject(error);
+      else resolve(value);
+    };
+    const onData = chunk => {
+      const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+      if ((bytes += buf.length) > 16384) { done(new Error('Invalid room request')); return; }
+      chunks.push(buf);
+    };
+    const onEnd = () => {
+      try { done(null, JSON.parse(Buffer.concat(chunks).toString('utf8'))); }
+      catch (error) { done(error); }
+    };
+    const onError = error => done(error);
+    const onClose = () => done(new Error('Socket closed'));
+    socket.on('data', onData).on('end', onEnd).on('error', onError).on('close', onClose);
+    if (socket.readableEnded) onEnd();
+  });
 }
 
 async function openDispatchRoom({ env, bootstrap, createHandler, client, earlyInputs, saveBinding, ...options }) {
@@ -336,7 +357,7 @@ async function openRoomRoleServer(invoke) {
       if (request.name === 'ask_role') socket.setTimeout(0); // Dispatch bounds startup; the authenticated ask can include a cold start.
       reply = { result: await invoke(request.name, request.args) };
     } catch (error) { reply = { error: /^room_\w+$/.test(error.message) ? error.message : 'room_delivery_unavailable' }; }
-    socket.end(JSON.stringify(reply));
+    if (!socket.destroyed) socket.end(JSON.stringify(reply));
   });
   server.listen(0, host);
   await once(server, 'listening');
@@ -347,9 +368,10 @@ async function openRoomRoleServer(invoke) {
 async function callRoomRole(binding, name, args) {
   if (!Number.isInteger(binding?.port) || binding.port < 1 || binding.port > 65535 || !runId(binding.token)) throw new Error('room_unavailable');
   const socket = net.connect(binding.port, '127.0.0.1');
+  socket.on('error', () => {});
   socket.setTimeout(name === 'ask_role' ? 120000 : 17000, () => socket.destroy(new Error('room_unavailable')));
   socket.end(JSON.stringify({ token: binding.token, name, args }));
-  const reply = await readRoomFrame(socket).catch(() => { throw new Error('room_unavailable'); });
+  const reply = await readRoomFrame(socket).catch(() => { socket.destroy(); throw new Error('room_unavailable'); });
   if (reply.error) throw new Error(reply.error);
   return reply.result;
 }
