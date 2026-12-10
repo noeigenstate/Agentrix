@@ -226,7 +226,6 @@ class RoutingStore {
     this.launches.clear();
     const moves = new Set(), leads = new Map();
     for (const project of this.getProjects()) {
-      if (project.kind === 'ssh') continue;
       const seats = this.seatsInfo(project.id), previous = this.localLeads.get(project.id);
       if (!seats?.leadAgent) continue;
       leads.set(project.id, seats.leadAgent);
@@ -567,10 +566,10 @@ class RoutingStore {
     return restore;
   }
 
-  saveRoutingOptions(context, patch) {
+  saveRoutingOptions(context, patch, savedProjectId) {
     try { this.applyRoutingOptions({ ...context.stored, ...patch }); }
     catch { return routingFailure('file-unwritable'); }
-    return this.routingChanged();
+    return this.routingChanged(savedProjectId);
   }
 
   routingChanged(savedProjectId) {
@@ -680,7 +679,8 @@ class RoutingStore {
     if (project.kind === 'ssh') {
       const v2 = readV2Markers(stored);
       v2.local[project.id] = configDigest(config);
-      return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) });
+      // Saved for this project: its running lead moves to the seat's CLI at idle, as a local project's does.
+      return this.saveRoutingOptions(context, { local: { ...stored.local, [project.id]: config }, v2: packV2Markers(v2) }, project.id);
     }
     return this.writeProjectRouting(context, project, config, base, true);
   }

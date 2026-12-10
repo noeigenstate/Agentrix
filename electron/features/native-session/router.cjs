@@ -148,7 +148,7 @@ function createRouter({
   readCommands = async () => [],
   activateNative = () => {},
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
-  chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
+  chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply,
   settleStart = () => {}, diagnosticLog = null, switchOptions = {}, ...providers
 }) {
@@ -672,6 +672,11 @@ function createRouter({
     return { session: { identity: record, record, spec, path: target.path }, cancel, ready, failure, async commit(handoff, commit) {
       const old = session.record;
       commit.beforeCommit();
+      // An SSH lead reads its handoff on the server: the file written above goes there before the switch commits.
+      if (crossProvider && !restoring && spec.kind === 'ssh') {
+        try { await sendSwitchHandoff(spec, commit.handoffFile); }
+        catch { throw Object.assign(new Error('无法保存交接文件，已保留原会话。'), { code: 'handoff_file_unavailable', beforeInput: true }); }
+      }
       if (commit.discardBackground) await old?.runtime.stopBackground?.();
       if (!ready()) throw failure();
       commit.beginCommit();
@@ -773,14 +778,14 @@ function createRouter({
   }
   function reconcileLead(projectId, terminals = new Set()) {
     for (const session of localSessions()) {
-      if (session.spec.projectId === projectId && session.spec.kind !== 'ssh' && terminals.has(session.spec.terminalId)) leadCandidates.add(session.identity);
+      if (session.spec.projectId === projectId && terminals.has(session.spec.terminalId)) leadCandidates.add(session.identity);
     }
     reroutedProjects.add(projectId);
     return reconcile();
   }
   function markRestoredLead(id) {
     const pending = restoredPanes.get(id);
-    const session = localSessions().find(candidate => candidate.spec.terminalId === id && candidate.spec.kind !== 'ssh');
+    const session = localSessions().find(candidate => candidate.spec.terminalId === id);
     if (!session || pending.threadId && !session.spec.providerSessionId) return;
     restoredPanes.delete(id);
     if (session.spec.agent !== pending.fromAgent || pending.threadId && session.spec.providerSessionId !== pending.threadId

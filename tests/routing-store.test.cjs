@@ -1169,3 +1169,17 @@ test('an unreadable guide at startup does not mark v1 settings as migrated, so t
   assert.equal(healthy.seatsInfo().effective.architect.model, 'haiku');
   assert.deepEqual(healthy.seatsInfo(ssh.id).seats, ['orchestrator', 'product', 'architect', 'designer', 'developer', 'reviewer']);
 });
+
+test('saving an SSH project’s routing names the project and its lead’s move, so its running lead switches at idle as a local one does', async t => {
+  const calls = [];
+  const { store, projects } = fixture(t);
+  store.changed = (moves, savedProjectId) => { calls.push({ moves: [...moves], savedProjectId }); };
+  const remote = projects[2];
+  store.observeModels('codex', [{ model: 'gpt-6.2-sol' }]);
+  store.readRemoteModels = async () => [{ model: 'gpt-6.2-sol' }];
+  await store.refreshSeats(remote.id);
+  calls.length = 0;
+  assert.deepEqual(store.setRouting('project', remote.id, { roles: { orchestrator: seat('gpt-6.2-sol') } }, null), { ok: true });
+  assert.equal(store.seatsInfo(remote.id).leadAgent, 'codex');
+  assert.deepEqual(calls.at(-1), { moves: [remote.id], savedProjectId: remote.id });
+});

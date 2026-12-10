@@ -80,6 +80,9 @@ function createSshView(deps) {
       if (interrupted && deps.adapterOf(agent).nativePolicy?.canContinueInterrupted) {
         await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })).catch(deps.report);
       }
+      // A conversation resumed on another CLI than the orchestrator seat's moves to it at idle with a handoff, as a local one does.
+      const { project } = deps.store.findTerminal(id), seat = deps.routing?.seatsInfo?.(project.id)?.leadAgent;
+      if (seat && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
     } catch (error) { failure = error; }
     opening.delete(id);
     if (failure) back(id, s, failure);

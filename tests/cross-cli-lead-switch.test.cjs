@@ -75,17 +75,17 @@ function appShell(project, fixture) {
   return { ...deps, host };
 }
 
-async function fixture(t, surface, switchOptions = {}, extra = {}) {
+async function fixture(t, surface, switchOptions = {}, extra = {}, kind = 'local') {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.mkdtempSync(path.join(parent, 'cross-cli-engine-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const project = { id: 'project', kind: 'local', path: root };
+  const project = { id: 'project', kind, path: root };
   const handoff = { handoffFile: path.join(root, 'lead-handoff.md') };
   fs.writeFileSync(handoff.handoffFile, 'Open work: parser tests and review.');
   const f = { hosts: new Map(), launches: [], runtimes: [], stages: new Map(), order: [], events: [], handed: [] };
   const shell = appShell(project, f);
-  const spec = { agent: surface.agent, owner: 'gui', kind: 'local', projectId: project.id, terminalId: 'pane', cwd: project.path,
+  const spec = { agent: surface.agent, owner: 'gui', kind, projectId: project.id, terminalId: 'pane', cwd: project.path,
     sessionId: 'original-pane', sessionKey: 'pane-key', controlCapability: 'pane-control', providerSessionId: null, model: surface.model };
   const provider = { create: (spec, emit) => fakeNative(spec, emit, f), facts: () => [], usage: { summary: () => ({}) },
     history: spec => f.history?.(spec) ?? [] };
@@ -184,6 +184,30 @@ test('a lead moved to Claude Code opens a new conversation in its real session, 
   assert.equal(fake.calls[0].options.resume, undefined, 'and resumes nothing');
   assert.equal(fake.inputs.length, 0);
   assert.equal(f.router.snapshot('pane').state, 'idle');
+});
+
+test('an SSH lead moves to the seat’s CLI at idle and its new process gets the switch handoff on the server before the commit', async t => {
+  const sent = [];
+  let refuse = false;
+  const sendSwitchHandoff = async (spec, file) => {
+    if (refuse) throw new Error('channel closed');
+    sent.push({ runtimeSessionId: spec.runtimeSessionId, takeover: spec.takeover, text: fs.readFileSync(file, 'utf8') });
+  };
+  const f = await fixture(t, sdk, {}, { sendSwitchHandoff }, 'ssh');
+  await f.route(codex);
+  await f.transfer(emptyDraft);
+  const state = f.state(), opened = f.runtimes.at(-1);
+  assert.equal(state.outcome, 'switched');
+  assert.equal(f.hosts.get('pane').agent, 'codex');
+  assert.deepEqual(sent, [{ runtimeSessionId: opened.spec.runtimeSessionId, takeover: { fromAgent: 'claude', fromModel: sdk.model },
+    text: 'Open work: parser tests and review.' }]);
+  // A handoff that cannot reach the server keeps the lead where it was, as a local handoff that cannot be written does.
+  refuse = true;
+  await f.route(sdk);
+  await f.transfer(emptyDraft);
+  assert.equal(f.state().outcome, 'failed');
+  assert.match(f.state().reason, /无法保存交接文件，已保留原会话/);
+  assert.equal(f.hosts.get('pane').agent, 'codex');
 });
 
 test('a lead moved to another CLI starts with the seat’s model, effort and speed', async t => {
@@ -463,14 +487,17 @@ test('a failed Antigravity switch can be retried only on the same pane, binding 
 test('the preflight of a move to Claude has the saved key checked and refuses nothing for it; a CLI that is not installed stops it', async () => {
   let checked = 0, installed = true;
   const deps = { agents: { getState: () => ({ claude: { installed }, codex: { installed: true } }) }, claudeRuntime: { checkKey: async () => { checked++; } } };
-  const host = createHostInputs(deps);
+  const host = createHostInputs(deps), local = { spec: { kind: 'local' } };
   // What the check saw is the runtime's to act on: a key that is refused or cannot pay starts the lead on the sign-in.
-  await host.checkLeadSwitch({}, sdk);
+  await host.checkLeadSwitch(local, sdk);
   assert.equal(checked, 1);
-  await host.checkLeadSwitch({}, codex);
+  await host.checkLeadSwitch(local, codex);
   assert.equal(checked, 1, 'only Claude has a key to check');
   installed = false;
-  assert.throws(() => host.checkLeadSwitch({}, sdk), /cli_not_installed/);
+  assert.throws(() => host.checkLeadSwitch(local, sdk), /cli_not_installed/);
+  // An SSH lead moves to the server's CLI on the server's sign-in: this computer's CLIs and key are no fact of it.
+  assert.equal(host.checkLeadSwitch({ spec: { kind: 'ssh' } }, sdk), undefined);
+  assert.equal(checked, 1);
 });
 
 test('a stalled native handshake reaps only the staged runtime', async t => {
@@ -607,7 +634,8 @@ test('the host exposes a seat on another CLI as the lead to move to, in either m
   seats = { ...seats, conductor: false };
   assert.deepEqual(host.leadSwitchTarget(source, select), { ...sdk, effort: null, fast: false }, 'the seat is the lead with conductor mode off as well');
   assert.equal(host.leadSwitchTarget({ spec: { agent: 'claude', projectId: 'project' } }, select), null, 'a lead already on the seat has nowhere to move');
-  assert.equal(host.leadSwitchTarget({ spec: { ...source.spec, kind: 'ssh' } }, select), null);
+  assert.deepEqual(host.leadSwitchTarget({ spec: { ...source.spec, kind: 'ssh' } }, select), { ...sdk, effort: null, fast: false },
+    'an SSH lead moves to the seat as a local one does');
 });
 
 test('cross-CLI switch notices show only input gates, failure and the history line in Chinese', t => {

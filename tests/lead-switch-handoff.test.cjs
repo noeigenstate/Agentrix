@@ -347,3 +347,34 @@ test('prepareHandoff writes the switch handoff from the project context and the 
   assert.match(written, /## Owner rules\n- Keep switches fast/);
   assert.deepEqual(reads.sort(), [['handoff', true], ['lead-handoff', false]]);
 });
+
+test('an SSH lead switch handoff carries the conversation and project records and leaves the server folder and roles to the new lead', async t => {
+  const os = require('node:os');
+  const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-handoff-ssh-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const project = { id: 'proj-ssh', kind: 'ssh', path: '/srv/app', ssh: { host: 'server' } };
+  const host = { terminalId: 't-ssh', sessionKey: 'k-ssh', nativeStructured: true, activityInputAt: 1 };
+  const session = { spec: { terminalId: 't-ssh', kind: 'ssh', cwd: '/srv/app', agent: 'claude', model: 'opus', providerSessionId: 's-ssh' }, record: { turnRevision: 1 } };
+  const folders = [];
+  const memory = { openProjectMemory(_project, op, _data, _cwd, folder) {
+    folders.push(folder);
+    return op === 'lead-handoff'
+      ? { available: true, replySaved: true, rounds: [{ turnId: 'u1', at: 100, owners: ['Move the lead'], replies: ['Moving'] }], roundTotal: 1 }
+      : { available: true, sections: [section('Owner rules', ['- Keep the server tidy\n'])] };
+  } };
+  let gitRuns = 0;
+  const handoff = createProjectHandoff({ app: { getPath: () => root }, getStore: () => ({ projects: [project], findTerminal: () => ({ project, record: {} }) }),
+    sessions: new Map([['t-ssh', host]]), execGit: async () => { gitRuns++; return ''; }, memory });
+  const file = path.join(root, 'handoff.md');
+  const prepared = await handoff.prepareHandoff(session, { agent: 'codex', model: 'gpt-6.2-sol' }, { current: () => true, handoffFile: file });
+  assert.equal(prepared.write(), true);
+  const written = fs.readFileSync(file, 'utf8');
+  assert.match(written, /> Move the lead[\s\S]*> Moving/);
+  assert.match(written, /- Keep the server tidy/);
+  assert.match(written, /Git state unavailable/, 'the folder is on the server: this computer runs no git there');
+  assert.match(written, /role list unavailable/, 'the roles run on the server: the new lead reads them with roles_status');
+  assert.equal(gitRuns, 0);
+  assert.deepEqual(prepared.roomRunIds(), []);
+  assert.ok(folders.every(folder => folder === 'ssh://server/srv/app'), 'the SSH project memory is the one the pane writes');
+});

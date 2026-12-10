@@ -149,13 +149,13 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
   function recordMemoryRound(project, cwd, { entries, change, legacy, completed, inputLookup }) {
     const folder = folderName(project, cwd);
     const host = sessions?.get(entries[0]?.metadata?.terminalId);
-    if (project.kind !== 'ssh') observeLeadTurns(recentTurns, host, entries);
+    observeLeadTurns(recentTurns, host, entries);
     if (inputLookup && memory) {
       recoverInput ||= createMemoryInputRecovery(app.getPath('userData'));
       const write = recoverInput(cwd, project.kind === 'ssh' ? folder : undefined, entries[0], inputLookup)
         .then(entry => {
           if (!entry) return;
-          if (project.kind !== 'ssh') observeLeadTurns(recentTurns, host, [entry]);
+          observeLeadTurns(recentTurns, host, [entry]);
           memory.record(project, cwd, { entries: [entry], change }, folder);
         });
       if (!host) return write;
@@ -176,7 +176,7 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
     const { terminalId } = session.spec;
     const host = sessions.get(terminalId);
     const project = getStore().findTerminal(terminalId)?.project;
-    return host && project && project.kind !== 'ssh' ? { host, project } : null;
+    return host && project ? { host, project } : null;
   }
   function ownerActivityRevision(session, host) {
     return [session.spec.providerSessionId, session.record?.turnRevision, host.activityInputAt, lastReply.get(host)].join('\n');
@@ -205,12 +205,15 @@ function createProjectHandoff({ app, getStore, sessions, memory, report, readRol
     const binding = { terminalId, sessionKey: host.sessionKey };
     const readLeadContext = () => memory?.openProjectMemory(project, 'handoff',
       { folderLabel: cwd, structured: true, leadSwitch: true }, cwd, folderName(project, cwd));
+    // An SSH project's folder and its roles are on the server: the handoff names them unavailable, and the new lead reads
+    // them there with git status and roles_status.
+    const local = project.kind !== 'ssh';
     const [stored, repo, context, runs, roomRoles] = await Promise.all([
       readOwnerActivity(session, source, current, read),
-      repositoryState(cwd, execGit, read),
+      local ? repositoryState(cwd, execGit, read) : null,
       read(readLeadContext),
-      read(() => leadRunSnapshot(host.bootstrapFile, { ...binding, calls: host.calls?.calls, readReceipt: readRoleReceipt })),
-      read(() => readLeadRoles(host.bootstrapFile, binding)),
+      local ? read(() => leadRunSnapshot(host.bootstrapFile, { ...binding, calls: host.calls?.calls, readReceipt: readRoleReceipt })) : null,
+      local ? read(() => readLeadRoles(host.bootstrapFile, binding)) : [],
     ]);
     if (!current()) return null;
     const isCurrent = () => current() && ownerActivityRevision(session, host) === stored?.revision;

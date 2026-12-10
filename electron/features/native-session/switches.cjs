@@ -362,6 +362,10 @@ function createSwitches({
   }
   function decisionFor(session) {
     const chosen = choose(session), value = typeof chosen === 'string' ? { path: chosen } : chosen;
+    // An SSH session runs on the server's sign-in: it moves only to another CLI, never to another path of its own.
+    if (session.spec.kind === 'ssh' && (value?.agent ?? session.spec.agent) === session.spec.agent) {
+      return { target: location(session), legacy: false, unavailable: null, legacyStable: false };
+    }
     const target = { ...value, agent: value?.agent || session.spec.agent, path: value?.path || session.path };
     return { target, legacy: !value?.agent, unavailable: value?.path ? null : value?.reason || null,
       legacyStable: !value?.agent && value?.path === session.path };
@@ -389,7 +393,7 @@ function createSwitches({
     if (closed) return;
     const live = new Set();
     for (const session of list()) {
-      if (session.spec.owner === 'dispatch' || session.spec.kind === 'ssh' || !session.spec.agent) continue;
+      if (session.spec.owner === 'dispatch' || !session.spec.agent) continue;
       const id = session.spec.terminalId; live.add(id);
       let entry = entries.get(id);
       if (entry?.committing || entry?.pendingSession?.identity === session.identity) { entry.reconcileAfterCommit = retryFailed || (() => false); continue; }

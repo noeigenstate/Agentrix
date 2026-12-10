@@ -29,15 +29,16 @@ function render(seats, language = 'zh', switchState) {
   return renderToStaticMarkup(React.createElement(() => React.createElement(MainModel, { turn: useMainTurn({ ...terminal, switchState }), seats })));
 }
 
-test('a lead seat moved to another CLI is named as it is, not as a switch to this CLI’s default', () => {
+test('a lead seat moved to another CLI is named as it is, not as a switch to this CLI’s default, on SSH as locally', () => {
   const localSeats = { conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: false } };
   const pending = { fromAgent: 'claude', toAgent: 'codex', phase: 'waiting-turn' };
   const local = render(localSeats, 'zh', pending);
   assert.match(local, /总指挥已改为 Codex · GPT-6\.2-Sol，空闲后切换/);
   assert.doesNotMatch(local, /正在切换到/);
-  const ssh = render({ conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: true } });
-  assert.match(ssh, /总指挥已改为 Codex · GPT-6\.2-Sol，新开会话时生效/);
-  assert.doesNotMatch(ssh, /空闲后切换|正在切换到/);
+  // An SSH lead moves the same way: at idle, with a handoff.
+  const sshSeats = { conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: true } };
+  assert.match(render(sshSeats, 'zh', pending), /总指挥已改为 Codex · GPT-6\.2-Sol，空闲后切换/);
+  assert.doesNotMatch(render(sshSeats), /总指挥已改为|新开会话时生效|正在切换到/);
   assert.match(render(localSeats, 'en', pending),
     /Orchestrator changed to Codex · GPT-6\.2-Sol; switches when this session is idle/);
   assert.doesNotMatch(render(localSeats), /空闲后切换|正在切换到/, 'a manually chosen CLI has no scheduled switch');

@@ -174,7 +174,6 @@ function createHostInputs(deps) {
   }
 
   function leadSwitchTarget({ spec }, select) {
-    if (spec.kind === 'ssh') return null;
     const seats = deps.routing?.seatsInfo(spec.projectId), agent = seats?.leadAgent;
     const policy = adapterOf(agent)?.nativePolicy;
     if (!policy || agent === spec.agent) return null;
@@ -182,7 +181,9 @@ function createHostInputs(deps) {
     return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false };
   }
 
-  function checkLeadSwitch(_session, { agent, path: targetPath }) {
+  // An SSH lead moves to the server's CLI on the server's sign-in: this computer's CLIs and saved key are no fact of it.
+  function checkLeadSwitch(session, { agent, path: targetPath }) {
+    if (session.spec.kind === 'ssh') return;
     if (deps.agents?.getState?.()?.[agent]?.installed === false) throw new Error('cli_not_installed');
     // A saved key that is refused or cannot pay is found here, before the lead starts: it then starts on Claude Code's own
     // sign-in, as it does with no saved key.
@@ -190,9 +191,14 @@ function createHostInputs(deps) {
   }
 
   function prepareSwitchEnvironment(spec) {
+    const permissions = adapterOf(spec.agent).nativePolicy.permissions?.(deps.store.settings);
+    if (spec.kind === 'ssh') {
+      Object.assign(spec, { env: claudeBackgroundEnvironment({}, deps.store.settings?.claudeBackgroundTasks), ...permissions });
+      return;
+    }
     const env = nativeEnvironment(spec.bootstrapFile || '');
     Object.assign(spec, { env, shellEnv: nativeEnvironment(spec.bootstrapFile || '', null, { planner: false }),
-      roleServer: roleServer(env, spec.agent), ...adapterOf(spec.agent).nativePolicy.permissions?.(deps.store.settings) });
+      roleServer: roleServer(env, spec.agent), ...permissions });
   }
 
   function prepareConversationBootstrap(spec, launch, lead) {

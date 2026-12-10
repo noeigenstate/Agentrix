@@ -74,7 +74,7 @@ test('I4: preparation failure retains the old path with a readable reason and ne
   assert.equal(f.switches.state('t').phase, 'preparing'); assert.equal(f.switches.state('t').cause, undefined, 'a retry starts without the last cause');
 });
 
-test('I5/I6: dispatch workers, shells, and SSH projects never enter switch preparation', async t => {
+test('I5/I6: dispatch workers, shells, and an SSH session on its own CLI never enter switch preparation', async t => {
   const extra = [
     { identity: {}, path: 'api', spec: { terminalId: 'worker', agent: 'claude', owner: 'dispatch' } },
     { identity: {}, path: 'terminal', spec: { terminalId: 'remote', agent: 'codex', kind: 'ssh' } },
@@ -83,6 +83,26 @@ test('I5/I6: dispatch workers, shells, and SSH projects never enter switch prepa
   const f = fixture(t, { sessions: extra }); f.switches.reconcile(); await settle(); f.handoff(); await settle();
   assert.equal(f.preparations.length, 1); assert.equal(f.preparations[0].value.spec.providerSessionId, 'same-provider');
   assert.ok(f.events.every(event => event.terminalId === 't'));
+});
+
+test('an SSH lead whose seat moved to another CLI is staged there like a local one, and never to another path of its own', async t => {
+  const remote = { identity: {}, path: 'native', spec: { owner: 'gui', terminalId: 'remote', agent: 'codex', kind: 'ssh', projectId: 'p' } };
+  let lead = 'claude';
+  const prepared = [];
+  const switches = createSwitches({ list: () => [remote], observe: () => ({ state: 'idle', background: { known: true, count: 0 } }),
+    choose: () => ({ agent: lead, path: lead === 'codex' ? 'api' : 'native' }), publish() {},
+    checkTarget: async () => {}, reserveLeadHandoff: () => ({ file: 'handoff.md', discard() {}, keep() {} }),
+    async prepare(value, target, _handoff, _current, _restoring, options) {
+      prepared.push({ target, crossProvider: options.crossProvider, handoffFile: options.handoffFile });
+      return { session: value, ready: () => true, failure: () => null, commit() {}, cancel() {} };
+    } });
+  t.after(() => switches.close());
+  switches.reconcile(); await settle();
+  assert.deepEqual(prepared, [{ target: { agent: 'claude', path: 'native' }, crossProvider: true, handoffFile: 'handoff.md' }]);
+  assert.equal(switches.state('remote').toAgent, 'claude');
+  lead = 'codex'; switches.reconcile(); await settle();
+  assert.equal(prepared.length, 1, 'a path change on its own CLI is not staged');
+  assert.equal(switches.state('remote').phase, 'stable');
 });
 
 test('I8: quick changes collapse to the latest target and cancel an in-flight obsolete preparation', async t => {

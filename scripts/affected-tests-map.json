@@ -678,7 +678,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "d052d2a7c864f085d7b4c2b999c9eefb0d1f3f611aa0a62361921f2e7fcf4574",
+      "digest": "270f00e34943379f7feaa28c02269d9495e24f6c225c7c5df1448460d04c9251",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

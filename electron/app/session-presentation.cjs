@@ -80,13 +80,13 @@ function createSessionPresentation(host) {
       const launched = routing.sessionSnapshot?.(project.id, s.skillSessionId || s.nativeSpec?.sessionId || s.sessionId);
       // It moves when the seat changed to another CLI under it, or when the owner saves this project's routing while it runs on
       // another CLI than the seat's. A pane merely restored on its own CLI stays there until then: nothing moves at startup.
-      const elsewhere = !!nativeSessions?.reconcileLead && project.kind !== 'ssh' && s.cliActive && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
+      const elsewhere = !!nativeSessions?.reconcileLead && s.cliActive && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
       const moving = elsewhere && (savedProjectId === project.id || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
       const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
       const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
         && state.toAgent === info?.leadAgent;
-      if (project.kind !== 'ssh' && (changing || moving || retry)) {
+      if (changing || moving || retry) {
         if (!reconcile.has(project.id)) reconcile.set(project.id, new Set());
         if (moving) reconcile.get(project.id).add(s.terminalId);
       }

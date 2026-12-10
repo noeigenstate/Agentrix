@@ -2895,7 +2895,6 @@
   "记录步骤": "Record steps",
   "改动历史": "Change history",
   "总指挥已改为 {target}，空闲后切换": "Orchestrator changed to {target}; switches when this session is idle",
-  "总指挥已改为 {target}，新开会话时生效": "Orchestrator changed to {target}; takes effect in a new session",
   "输入框里有未发送的文字，发送或清空后再切换到 {target}。": "Send or clear the unsent text to switch to {target}.",
   "未能切换到 {target}，已保留 {from} 的原会话。": "Could not switch to {target}. The original {from} session is still open.",
   "切换后的连接中断，已恢复 {from} 的原会话。": "The new connection closed. The original {from} session has been restored.",

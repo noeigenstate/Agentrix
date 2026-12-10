@@ -65,9 +65,9 @@ function LeadModelNotice({ terminal, seats, actual }: { terminal: ProjectTermina
   const change = terminal.switchState;
   const switching = change && change.phase !== 'stable' && change.fromAgent === agent && change.toAgent === moved?.agent;
   let words;
-  if (moved && (switching || seats?.routing?.remote)) {
+  if (moved && switching) {
     const target = [agentLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
-    words = seats?.routing?.remote ? t('总指挥已改为 {target}，新开会话时生效', { target }) : t('总指挥已改为 {target}，空闲后切换', { target });
+    words = t('总指挥已改为 {target}，空闲后切换', { target });
   } else if (pendingModel && terminal.nativeMode !== 'agy-acp') words = t('正在切换到 {model}', { model: pendingModel });
   return words ? <li className="activity-call-note" role="status"><span /><p>{words}</p><span /></li> : null;
 }

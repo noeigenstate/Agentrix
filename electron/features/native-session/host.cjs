@@ -1,4 +1,5 @@
 const path = require('node:path');
+const fs = require('node:fs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
@@ -298,6 +299,15 @@ function registerUnavailableNative(deps, handle) {
 // there from the start and follow later saves (session-presentation.cjs). `bindHost` makes the channel the pane's own once the
 // pane's record is this runtime's: the record may be made only after the start (a resume replays first), so the router calls it
 // again then (runtime.bindHost).
+// The SSH channels of leads staged to take over, by runtime session.
+const takeovers = new Map();
+// The switch handoff this computer wrote, sent to the server's handoff file the taking-over lead's note names.
+async function sendSwitchHandoff(spec, file) {
+  const remote = takeovers.get(spec.runtimeSessionId);
+  if (!remote || remote.closed) throw new Error('switch_target_exited');
+  await remote.request('write-handoff', { text: fs.readFileSync(file, 'utf8') });
+}
+
 async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spawner = false }) {
   const project = deps.findProject(spec.terminalId);
   const agent = spec.agent ?? deps.legacyRestoreAgent ?? 'codex';
@@ -310,7 +320,12 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
     sessionKey: spec.sessionKey, onEvent: deps.onEvent, onControl: (message, connection) => deps.controlTunnels?.receive(message, connection), codingPath: spec.cwd, askpassPath: deps.prepareAskpass(), native: true,
     ...(named && { nativeAgent: agent }),
     guide: remoteGuide(launch?.guide), readingNote: readOnly ? '' : deps.startupNote(deps.READING_NOTE, '{AGENTRIX_HANDOFF}',
-      deps.path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}') });
+      deps.path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}', spec.takeover) });
+  // A lead taking over from another CLI reads the switch handoff at its note's path on the server, sent there at the commit.
+  if (!readOnly && spec.takeover && spec.runtimeSessionId) {
+    for (const [id, open] of takeovers) if (open.closed) takeovers.delete(id);
+    takeovers.set(spec.runtimeSessionId, remote);
+  }
   const cancel = () => remote.close();
   if (routing) remote.appliedRouting = { effective: routing.effective, roles: routing.roles, conductor: routing.conductor === true };
   signal?.addEventListener('abort', cancel, { once: true });
@@ -352,7 +367,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     ...(deps.prepareHandoff && { prepareHandoff: (session, target, options) => deps.prepareHandoff(session, target, {
       ...options, roleEnds: () => deps.pendingRoleEnds?.(session.spec.terminalId),
     }), reserveLeadHandoff: deps.reserveLeadHandoff,
-      chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions }),
+      chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions, sendSwitchHandoff }),
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
     rooms: deps.rooms, roomError: deps.report, claimRoomNote: (...args) => deps.roomHost?.claimNote(...args),
     onOwnerReply: (id, info) => ownerDecisionsOf(deps.sessions)?.clear(id, { forget: info?.forget === true }),
@@ -566,4 +581,4 @@ function settleNativeStart(deps, spec, reason) {
   deps.broadcast();
 }
 
-module.exports = { createNativeHost, settleNativeStart, launchRemote };
+module.exports = { createNativeHost, settleNativeStart, launchRemote, sendSwitchHandoff };
