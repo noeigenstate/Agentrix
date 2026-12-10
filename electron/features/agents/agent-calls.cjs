@@ -815,11 +815,14 @@ class AgentCalls {
         if (alive !== false) call.missingSince = null;
         else call.missingSince ??= this.now();
         if (receipt?.activity) this.observeDispatchActivity(call, receipt, alive);
-        if ((!receipt?.activity || receipt.ended) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
+        // A receipt is settled without an end when its helper was stopped before it confirmed its start (it never sends its end):
+        // the run did not start.
+        const unconfirmed = !receipt?.ended && receipt?.settled === true && !!receipt.startFailed;
+        if ((!receipt?.activity || receipt.ended || unconfirmed) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
           const starting = call.starting === true;
           const event = {
-            type: 'dispatch-end', id, reason: 'killed',
-            detail: starting ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
+            type: 'dispatch-end', id, reason: unconfirmed ? 'unconfirmed' : 'killed',
+            detail: unconfirmed ? '没有在限定时间内确认启动，已被结束。' : starting ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
             exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
             endedAt: this.now(), outputTokens: null, activeMs: null,
           };

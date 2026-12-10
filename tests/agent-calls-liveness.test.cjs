@@ -161,3 +161,21 @@ test('dispatch start keeps taskId and dispatch end keeps valid stoppedBy on kill
   f.calls.dispatch({ type: 'dispatch-end', id: legacyRun, reason: 'killed', stoppedBy: 'system', exitCode: null, model: 'gpt-test', endedAt: 300, outputTokens: null, activeMs: null });
   assert.equal('stoppedBy' in f.calls.byId(`dispatch:${legacyRun}`).failure, false);
 });
+
+test('a role stopped before it confirmed its start ends as 未能启动 once its helper is gone, though its receipt has no end', async t => {
+  let now = 100;
+  const declared = { type: 'dispatch-declared', id: start().id, helperPid: 123, agent: 'agy', role: '校对', title: 'Synthetic proofreading', cwd: '/synthetic',
+    requested: { model: 'gemini-test', effort: null, fast: null }, at: now };
+  // The launcher's receipt: created with its activity, then settled with the start failure, and never given an end.
+  const receipt = { id: start().id, activity: {}, settled: true, exitCode: 1, startFailed: { type: 'start-failed', code: 'timeout', message: 'admission not confirmed within 60 s' } };
+  const f = tracker(t, { now: () => now, dispatchAlive: async () => false, readDispatchReceipt: async () => receipt });
+  f.calls.dispatch(declared); await f.poll();
+  assert.equal(activeCount(f.calls), 1, 'a missing helper is given a moment for its last packet');
+  now += 1050; await f.poll();
+  assert.equal(activeCount(f.calls), 0);
+  assert.deepEqual(f.calls.snapshot()[0].items[0].failure, { reason: 'unconfirmed', exitCode: null, detail: '没有在限定时间内确认启动，已被结束。' });
+  // A receipt that is only settled because the run still starts elsewhere, or whose helper lives, never ends the card.
+  const alive = tracker(t, { now: () => now, dispatchAlive: async () => true, readDispatchReceipt: async () => receipt });
+  alive.calls.dispatch({ ...declared, at: now }); await alive.poll(); now += 2000; await alive.poll();
+  assert.equal(activeCount(alive.calls), 1);
+});

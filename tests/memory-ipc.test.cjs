@@ -569,7 +569,12 @@ test('the room’s read of a handback writes the queued final record first, wait
     let read;
     await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
       const reading = memory.openProjectMemory(project, 'room-handback', { runId });
-      await new Promise(resolve => setTimeout(resolve, 300));
+      let settled = false;
+      void reading.finally(() => { settled = true; });
+      // While the other process holds the lock the queue cannot be written, so the read keeps waiting.
+      for (let n = 0; n < 30 && !settled; n++) await new Promise(resolve => setTimeout(resolve, 10));
+      assert.equal(settled, false, 'the read waits for the lock');
+      assert.equal(fs.existsSync(queued.file), true);
       await release();
       read = await reading;
     });
