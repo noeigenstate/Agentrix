@@ -60,13 +60,12 @@ test('conductor startup and mode switching both give the lead the role escalatio
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);
 });
 
-test('SSH conductor notes describe the tool connection and the lack of interactive role menus', () => {
+test('SSH conductor notes name no interactive role menus and never ask to reopen: every SSH lead has its role tools', () => {
   const context = launchNote({ conductor: true, remote: true, guidePath: '{AGENTRIX_ROUTING}' });
   assert.doesNotMatch(context, /answer_role/);
   const change = modeNote(true, null, true);
-  assert.match(change, /reopen it to connect the role tools/);
   assert.doesNotMatch(change, /read and follow/);
-  assert.doesNotMatch(modeNote(false, null, true), /reopen/);
+  for (const text of [change, context, modeNote(false, null, true), modeNote(true, null, true, true, false)]) assert.doesNotMatch(text, /reopen/i);
 });
 
 test('a running conductor is told changed roles once; native mode, an unchanged team and its own seat tell nothing', t => {
@@ -104,8 +103,6 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
     assert.match(text, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/i);
   }
   assert.doesNotMatch(modeNote(true, '/guide.md', false, false, false), /start roles with the start_role tool/);
-  assert.doesNotMatch(modeNote(true, null, true, false, false), /reopen it to connect the role tools/);
-  assert.doesNotMatch(modeNote(true, null, true, true, false), /reopen it to connect the role tools/);
 
   const { RoutingStore } = require('../electron/features/routing/store.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-solo-mode-'));
@@ -121,7 +118,6 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
     const switched = store.modeNote(target, 's1', 'claude');
     assert.match(switched, /only the orchestrator is on this team right now/i);
     assert.match(switched, /do not call start_role/i);
-    if (target.kind === 'ssh') assert.doesNotMatch(switched, /reopen it to connect the role tools/);
   }
 
   // Enabling a role switches back to normal team routing, and removing the last worker emits the solo notice again.

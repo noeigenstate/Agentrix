@@ -32,9 +32,8 @@ function modeNote(conductor, guidePath, remote = false, stopped = false, hasRole
     ? (hasRoles ? ` Before your next step, read and follow ${guidePath}; start roles with the start_role tool.` : ` Before your next step, read and follow ${guidePath}.`)
     : '';
   const text = !conductor ? NATIVE_MODE : hasRoles ? conductorMode(remote) : soloConductorMode();
-  const reopen = conductor && remote && hasRoles ? ' If this SSH conversation was opened in native mode, reopen it to connect the role tools.' : '';
   const resume = stopped ? ' Agentrix stopped your running turn to apply this: carry that work on in this mode.' : '';
-  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${reopen}${resume}`);
+  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${resume}`);
 }
 
 function launchNote({ conductor, remote, guidePath, hasRoles = true }) {
