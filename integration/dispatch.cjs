@@ -391,6 +391,16 @@ function claudeStreamInput(brief, images) {
   return JSON.stringify({ type: 'user', parent_tool_use_id: null, message: { role: 'user', content } }) + '\n';
 }
 
+// Over SSH the run's record stays on the server and main's memory holds none of it, so the role's words for its card in the
+// group chat ride on its end: cut to what a signed frame (16 KiB) holds beside the end's other fields.
+const END_ANSWER_CHARS = 3800, END_ANSWER_BYTES = 6 * 1024;
+function endAnswer(text) {
+  let answer = String(text ?? '').trim().slice(0, END_ANSWER_CHARS);
+  while (Buffer.byteLength(JSON.stringify(answer)) > END_ANSWER_BYTES) answer = answer.slice(0, Math.floor(answer.length * 0.9));
+  if ((answer.charCodeAt(answer.length - 1) & 0xfc00) === 0xd800) answer = answer.slice(0, -1);
+  return answer ? { answer } : null;
+}
+
 function reportChangedFiles(event, changed) {
   if (!changed?.length) return event;
   const filesChanged = [];
@@ -2375,6 +2385,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         ...(endStoppedBy && { stoppedBy: endStoppedBy }), ...(detail && { detail }),
         verdict: routeVerdict(), ...(needsDecision && { needsDecision: true }),
         ...(ownerMention && { mentionsOwner: true, ownerMentionExcerpt: ownerMention.excerpt }),
+        ...(isSshDispatch(env) && endAnswer(finalAnswer)),
         ...(outOfScope && !options.readOnly ? { outOfScopeCount: outOfScope.length } : {}),
         ...(outOfScope?.length ? { outOfScope: outOfScope.slice(0, 50) } : {}),
         ...(refused.length && { refused }), ...(refusal && { refusal }), ...(checks && reason !== 'permission' && { checks }),

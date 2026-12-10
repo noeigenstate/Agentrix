@@ -364,7 +364,8 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report, 
     known.original = original;
     known.rows = previous.catch(report).then(async () => {
       if (row.endedAt) {
-        const saved = await read(room, 'room-handback', { runId: row.id }), facts = handback(saved, event);
+        const saved = await read(room, 'room-handback', { runId: row.id });
+        const facts = handback(saved, event, project.kind === 'ssh' ? event?.answer : undefined);
         known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
         // A run stopped midway reports nothing: its record is the change of task, with the files it left in the working tree.
         if (row.state === 'stopped') {

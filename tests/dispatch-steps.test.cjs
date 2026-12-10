@@ -365,6 +365,7 @@ test('remote SSH runs neither send steps nor fail without local run-steps module
   assert.equal(code, 0);
   assert.equal(sent.some(event => event.type === 'dispatch-steps'), false, 'SSH helper sends no dispatch-steps');
   assert.equal(sent.find(event => event.type === 'dispatch-declared')?.toOwner, true, 'an SSH run passed through to the owner says so to main');
+  assert.ok(sent.find(event => event.type === 'dispatch-end')?.answer?.trim(), 'an SSH run’s end brings the role’s words for its card in the group chat');
 
   // SSH project in dispatch-intake ignores dispatch-steps.
   const store = stepStore(), pushes = [];

@@ -201,6 +201,7 @@ function validDispatch(event) {
   return event.type === 'dispatch-end' && END_REASONS.includes(event.reason) &&
     (event.needsDecision === undefined || typeof event.needsDecision === 'boolean') &&
     (event.mentionsOwner === undefined || typeof event.mentionsOwner === 'boolean') &&
+    (event.answer === undefined || typeof event.answer === 'string' && event.answer.length <= 3800 && !event.answer.includes('\0')) &&
     (event.ownerMentionExcerpt === undefined || typeof event.ownerMentionExcerpt === 'string' && event.ownerMentionExcerpt.length <= 300 && !/[\0\r\n]/.test(event.ownerMentionExcerpt)) &&
     (event.refused === undefined || validRefusals(event.refused)) &&
     (event.refusal === undefined || event.reason === 'permission' && validRefusalReason(event.refusal)) &&
@@ -261,7 +262,7 @@ function validStep(step) {
 const OPTIONAL_FIELDS = Object.freeze({
   'dispatch-declared': ['expected', 'leadMode', 'resumed', 'kind', 'seat', 'meeting', 'readOnly', 'allowDigest', 'toOwner'],
   'dispatch-start': ['seat', 'log', 'declared', 'requestedModel', 'kind', 'taskId', 'meeting', 'skipMeeting'],
-  'dispatch-end': ['needsDecision', 'mentionsOwner', 'ownerMentionExcerpt', 'refused', 'refusal', 'checks', 'treeStopFailure', 'stoppedBy',
+  'dispatch-end': ['needsDecision', 'mentionsOwner', 'ownerMentionExcerpt', 'answer', 'refused', 'refusal', 'checks', 'treeStopFailure', 'stoppedBy',
     'detail', 'outOfScope', 'inputTokens', 'cachedTokens', 'totalOutputTokens', 'filesChanged', 'filesChangedCount', 'outOfScopeCount',
     'reportedCostUsd', 'verdict'],
 });

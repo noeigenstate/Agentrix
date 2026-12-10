@@ -49,3 +49,18 @@ test('handback carries the role’s findings, each check it ran and what it left
   const old = handback({ run: { answer_text: '做完了。', needs_decision_json: null }, files: 0, checks: [] }, null);
   assert.equal(['findings', 'ran', 'unverified'].some(key => key in old), false, 'an older record has none of them');
 });
+
+test('an SSH run’s card takes the words its end brought when main holds no record of the run; a saved answer still wins', () => {
+  const { handback } = require('../electron/app/room-runs.cjs');
+  const { admitDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+  assert.equal(handback({ available: true }, {}, '做完了。').summary, '做完了。');
+  assert.equal(handback({ available: true }, {}, undefined).summary, '');
+  assert.equal(handback({ available: true, run: { answer_text: '本机记录。' } }, {}, '服务器带回。').summary, '本机记录。');
+  assert.equal(handback({ available: true }, {}, '@主人 请决定。').mentionsOwner, true, 'the words the end brought are read for an owner mention');
+  // The end's answer is optional: a value that is not a bounded string is dropped and the end is still admitted.
+  const end = { type: 'dispatch-end', id: '0f2a8a4e-6a0b-4d0e-9c53-0a2a3c0e5f11', model: 'opus', effort: 'high', fast: false, exitCode: 0, reason: 'exit',
+    outputTokens: null, activeMs: null, endedAt: 2000 };
+  assert.deepEqual(admitDispatch({ ...end, answer: '做完了。' }), { event: { ...end, answer: '做完了。' }, dropped: [] });
+  assert.deepEqual(admitDispatch({ ...end, answer: 'x'.repeat(3801) }), { event: end, dropped: ['answer'] });
+  assert.deepEqual(admitDispatch({ ...end, answer: { text: 'no' } }), { event: end, dropped: ['answer'] });
+});
