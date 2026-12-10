@@ -24,9 +24,10 @@ const theme = 'grey';
 const errors = [], performanceSamples = [], materials = [], typography = [], edges = [];
 const layoutGap = 12;
 // Every card keeps the same gap to its neighbours, the title bar and the bottom of the window. In an expanded project the explorer and the project are
-// panels that float one workbench gap (--space-2) from the window's sides and bottom and from each other, flush under the title bar (the activity
-// pane docks to the right one); the project's own content keeps the layout gap inside it. A panel's 1px edge stays within the tolerance.
-const focusedGap = (name, bench) => ({ top: 0, sideTop: 0, headerToContent: 0, headerTop: layoutGap, contentLeft: layoutGap + bench })[name] ?? bench;
+// one joined panel (dc88ec6e) that floats one workbench gap (--space-2) from the window's sides and bottom, flush under the title bar, the explorer
+// meeting the project at a divider (the activity pane docks to the right); the project's own content keeps the layout gap inside it. A panel's 1px
+// edge stays within the tolerance.
+const focusedGap = (name, bench) => ({ top: 0, sideTop: 0, sideToPanel: 0, headerToContent: 0, headerTop: layoutGap, contentLeft: layoutGap })[name] ?? bench;
 async function checkGaps(mode) {
   const { gaps, bench, ...layout } = await page.evaluate(() => {
     const rect = selector => document.querySelector(selector)?.getBoundingClientRect();
