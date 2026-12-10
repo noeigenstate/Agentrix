@@ -3,6 +3,13 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "简单任务直接交", text: "指挥家模式下，单个简单任务由总指挥判断后把你的原话直接交给一个角色，角色做完直接回复你（卡片标“@你”，总览小卡片上也看得到）；能拆开的任务会同时派给几个角色。", highlight: true },
+  { title: "Claude 计费方式", text: "设置里新增“Claude 计费方式”：选 API 用你保存的 API key，选订阅用 Claude Code 自己的登录；改了之后正在运行的会话直接切换，不再询问，有后台任务的等任务都结束后再切换。", highlight: true },
+  { title: "角色汇报更简洁", text: "角色交回的卡片只显示一两句结论和检查结果，完成状态、改动摘要、详细说明各收成一行，点开再看。", highlight: true },
+  { title: "角色回复不再缺失", text: "修复：角色交回时项目记录库正忙，卡片上只有检查结果、没有角色回复文字的问题。", highlight: true },
+  { title: "按风险安排检查", text: "总指挥只给有风险的改动安排独立检查，返工只针对会挡住进度的问题，不再重复跑已经通过的测试。", highlight: true },
+  { title: "默认只有总指挥", text: "新项目默认只有总指挥、指挥家模式关闭，团队角色由你在“团队与模型”里自己添加；已经配好的团队不受影响。", highlight: true },
+  { title: "侧栏与对话合并", text: "左侧栏和对话合成一个面板，中间只有一条分隔线，输入框两侧的留白一样。", highlight: true },
   { title: "SSH 显示用量", text: "SSH 项目的“运行方式与额度”现在显示服务器上 Claude Code、Codex 和 Antigravity 的额度：由服务器上的 CLI 用它自己的登录查询，只传回各时间窗口的使用百分比和重置时间，不发消息，不会触发模型回复，登录凭据不离开服务器。服务器上没有安装或没有登录某个 CLI 时，会写明原因。", highlight: true },
   { title: "SSH 角色更完整", text: "SSH 项目里 Claude Code 现在可以当角色。修复：Antigravity 角色提示未登录、交回时被拒绝的问题；角色启动失败时，总指挥和角色卡片现在会写出原因。连接断开或重新连接 SSH 时，服务器上正在运行的角色连同它启动的子进程会被结束，这次运行显示“已停止”并写明原因，总指挥会被告知一次；对话里的停止说明可以点“查看”打开这次运行。", highlight: true },
   { title: "SSH 指挥家模式修复", text: "修复：SSH 项目里打开指挥家模式后，设置没有传到服务器，总指挥仍然不能调用角色的问题（beta.8 起，三种 CLI 做总指挥时都受影响）。", highlight: true },

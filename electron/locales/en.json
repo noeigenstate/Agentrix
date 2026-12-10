@@ -3444,5 +3444,18 @@
   "{command} 没有连通外网。": "{command} did not reach the outside network.",
   "Agentrix 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。": "The Agentrix view did not start: {reason} Back in the terminal; type agentrix to try again.",
   "你已经在用这个终端，没有自动切换。": "You were already using this terminal, so it did not switch by itself.",
-  "这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。": "This split is your own terminal and stays one. To enter the Agentrix view, type agentrix in the project's main pane."
+  "这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。": "This split is your own terminal and stays one. To enter the Agentrix view, type agentrix in the project's main pane.",
+  "简单任务直接交": "Straight to a role",
+  "指挥家模式下，单个简单任务由总指挥判断后把你的原话直接交给一个角色，角色做完直接回复你（卡片标“@你”，总览小卡片上也看得到）；能拆开的任务会同时派给几个角色。": "In conductor mode the orchestrator passes a single simple task, in your own words, straight to one role, which answers you directly (its card says “@You”, also on the overview card); a task with independent parts goes to several roles at once.",
+  "设置里新增“Claude 计费方式”：选 API 用你保存的 API key，选订阅用 Claude Code 自己的登录；改了之后正在运行的会话直接切换，不再询问，有后台任务的等任务都结束后再切换。": "Settings gain “Claude billing”: API uses your saved API key, subscription uses Claude Code’s own sign-in; running sessions switch without asking, and one with background tasks switches once they have all finished.",
+  "角色汇报更简洁": "Tidier role reports",
+  "角色交回的卡片只显示一两句结论和检查结果，完成状态、改动摘要、详细说明各收成一行，点开再看。": "A role’s report shows its conclusion in a sentence or two with the check results; Status, Changes and Details each fold into one line you can open.",
+  "角色回复不再缺失": "Role answers kept",
+  "修复：角色交回时项目记录库正忙，卡片上只有检查结果、没有角色回复文字的问题。": "Fixed: when the project’s record store was busy as a role handed back, its card showed only the check results and none of the role’s words.",
+  "按风险安排检查": "Checks by risk",
+  "总指挥只给有风险的改动安排独立检查，返工只针对会挡住进度的问题，不再重复跑已经通过的测试。": "The orchestrator sets an independent check only for risky changes, sends work back only for problems that block progress, and no longer reruns tests that already passed.",
+  "默认只有总指挥": "Orchestrator alone",
+  "新项目默认只有总指挥、指挥家模式关闭，团队角色由你在“团队与模型”里自己添加；已经配好的团队不受影响。": "A new project starts with the orchestrator alone and conductor mode off; you add team roles yourself in Team & models. Teams you already set up stay as they are.",
+  "侧栏与对话合并": "One panel",
+  "左侧栏和对话合成一个面板，中间只有一条分隔线，输入框两侧的留白一样。": "The sidebar and the conversation are one panel with a single divider, and the message box has equal space on both sides."
 }
