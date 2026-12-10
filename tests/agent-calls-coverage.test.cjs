@@ -271,9 +271,16 @@ test("outside conductor mode the lead's own sub-agents stay tracked but are not 
   const calls = tracker(t, { conductor: () => conductor });
   calls.subagent(signal('start', 'child', 1, { toolUseId: 'toolu_child' }));
   assert.deepEqual(items(calls), []);
+  assert.equal(calls.calls.size, 1, 'it is tracked');
+  // A switch to conductor mode does not make a native step a temporary member.
   conductor = true;
-  assert.equal(active(calls).length, 1);
+  assert.deepEqual(items(calls), []);
   calls.subagent(signal('stop', 'child', 5));
+  assert.deepEqual(items(calls), []);
+  // One started in conductor mode is listed while the project stays there.
+  calls.subagent(signal('start', 'other', 6, { toolUseId: 'toolu_other' }));
+  assert.equal(active(calls).length, 1);
+  calls.subagent(signal('stop', 'other', 9));
   assert.equal(items(calls).length, 1);
   conductor = false;
   assert.deepEqual(items(calls), [], 'a finished sub-agent leaves 「最近完成」 too');

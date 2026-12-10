@@ -185,7 +185,7 @@ class AgentCalls {
     const call = { id: `agent:${toolUseId || agentId}`, key, agentId, toolUseId, toolGeneration: 0, sourceAgent: 'claude', agent: 'Claude Code',
       provider: null, ...requested, requested, startedAt, done: false, rate: null, cwd, background, agentType, ...labels,
       title: title || short(agentType) || 'Agent', task, role: agentRoles.get(agentType) || short(agentType) || agentRoles.get('none'),
-      preparing: this.local && !!this.folder, planner: planner || UNKNOWN_PLANNER };
+      preparing: this.local && !!this.folder, planner: planner || UNKNOWN_PLANNER, inConductor: this.conductor() === true };
     call.kind = taskKind(call);
     this.calls.set(key, call);
     this.feeds.track(call);
@@ -342,8 +342,9 @@ class AgentCalls {
   // The owner's 「最近完成」 bounds: this terminal's last ten finished calls, none older than thirty minutes, read at
   // each snapshot (nothing is polled; an older call drops out at the next publish, as the renderer also filters by age).
   // Outside conductor mode the lead's own sub-agents (its CLI's Agent tool, on its own model) are steps of its conversation,
-  // not team members: only dispatched roles are listed. They are still tracked, so a switch to conductor mode lists them.
-  listed(call) { return call.dispatch || this.conductor(); }
+  // not team members: only dispatched roles are listed. One started in native mode stays a step after a switch to conductor
+  // mode (it has no seat on the team, and would show as a temporary member).
+  listed(call) { return call.dispatch || call.inConductor && this.conductor(); }
   recent() {
     const end = call => call.finishedAt ?? call.completedAt ?? -Infinity, now = this.now();
     return new Set([...this.calls.values()].filter(call => call.done && !call.held && this.listed(call) && now - end(call) <= RECENT_AGE_MS)
