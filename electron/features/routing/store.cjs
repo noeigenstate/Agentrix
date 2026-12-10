@@ -791,46 +791,32 @@ class RoutingStore {
     }
   }
 
-  // The enabled seats of a conductor project as one line, from the saved routing or from the map a session started with;
+  // The enabled seats of a conductor project as one line, from the saved routing or from the map and roles a session started with;
   // null in native mode, where no seats are told.
-  seatTable(projectId, map = null) {
+  seatTable(projectId, map = null, roles = null) {
     const info = this.seatsInfo(projectId);
     if (!info?.conductor) return null;
     const seats = map ?? info.effective;
-    return info.roles.filter(role => role.enabled !== false && seats?.[role.id]).map(role => {
+    return (roles ?? info.roles).filter(role => role.enabled !== false && seats?.[role.id]).map(role => {
       const seat = dispatchChoice(seats[role.id], info.catalog, info.routing.remote);
       const ultracode = allowsUltracode(seat.model, role.id === info.lead) && seat.ultracode;
       return `${role.name} (${role.id}): ${modelWords({ ...seat, ultracode })}`;
     }).join('; ') || null;
   }
 
-  // Where the orchestrator seat went when it left the CLI a session runs: { target, remote }, or null on the same CLI.
-  // The callers that pass no agent tell Claude terminals only.
-  leadMove(projectId, agent) {
-    const info = this.seatsInfo(projectId), project = this.getProjects().find(item => item.id === projectId);
-    const owner = info?.leadAgent;
-    if (!owner || owner === agent) return null;
-    const seat = info.leads[owner], label = adapterOf(owner)?.manifest.label ?? owner;
-    return { target: seat ? `${label} · ${seat.model}` : label, remote: project?.kind === 'ssh' };
-  }
-
-  // What a running conductor conversation is told after a routing change: the note and the table it now knows, or null.
-  routingChange(projectId, sessionId, told, agent = 'claude', switching = true) {
-    const table = this.seatTable(projectId);
-    if (!table) return null;
-    const started = this.sessionSnapshot(projectId, sessionId);
-    if (started && !started.remote && !started.guide) {
-      // The local mode notice follows this check and supplies the first guide for this conversation.
-      if (started.notifiedSeats === undefined || started.notifiedSeats === table) return null;
-      started.notifiedSeats = table;
-    } else {
-      const known = told !== undefined ? told : started?.guide ? this.seatTable(projectId, started.seatsMap) : null;
-      if (known === table) return null;
-    }
-    const move = this.leadMove(projectId, agent);
-    const hasRoles = hasWorkerRoles(this.seatsInfo(projectId)?.roles);
-    return { table, note: routingChangeNote(table, move && { ...move, switching }, { hasRoles }),
-      ...(switching && move && !move.remote && { staying: routingChangeNote(table, { ...move, switching: false }, { hasRoles }) }) };
+  // What a running conductor conversation is told when the owner changes its roles without switching its mode: { team, note }, the
+  // note null when nothing changed. `team` is the roles' line (the orchestrator's seat moves the session instead); `told` the line it
+  // was last told, undefined for the one it started with.
+  teamChange(project, sessionId, told) {
+    const info = this.seatsInfo(project.id);
+    if (!info?.conductor) return null;
+    const workers = roles => roles?.filter(role => role.kind !== 'lead') ?? [];
+    const team = this.seatTable(project.id, null, workers(info.roles)) ?? '';
+    const started = told === undefined ? this.sessionSnapshot(project.id, sessionId) : null;
+    const known = told !== undefined ? told : started ? this.seatTable(project.id, started.seatsMap, workers(started.roles)) ?? '' : team;
+    if (known === team) return { team, note: null };
+    const remote = project.kind === 'ssh', guidePath = remote ? null : this.launch(project, false, sessionId)?.guide?.path ?? null;
+    return { team, note: routingChangeNote(this.seatTable(project.id), { remote, hasRoles: !!team, guidePath }) };
   }
 
   modeNote(project, sessionId, agent, stopped = false) {

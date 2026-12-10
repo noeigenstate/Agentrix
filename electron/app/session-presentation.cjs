@@ -24,30 +24,65 @@ function hasConversation(host, s) {
   return !policy?.newConversationIdentity && !!s.nativeSpec?.providerSessionId;
 }
 
+// A mode note waits for the owner's next message while the conversation has none; a change of a conductor's roles always waits for
+// it, so a running turn is never stopped for it. `told` keeps the roles' line each conversation was last told (routing teamChange).
 function createPendingModeNotes(host) {
-  const pending = new Map();
+  const pending = new Map(), teams = new Map(), told = new Map();
   const sameSession = (s, projectId, key) => !!s?.nativeStructured && s.status !== 'exited' && s.projectId === projectId && conversationKey(s) === key;
+  const project = projectId => host.store?.projects?.find(item => item.id === projectId);
+  const known = (s, key) => told.get(s.terminalId)?.key === key ? told.get(s.terminalId).team : undefined;
+  // The mode a conversation was just told carries its roles as they are now.
+  const toldMode = (s, item) => {
+    const key = conversationKey(s), change = key && host.routing?.teamChange?.(item, key, null);
+    if (change) told.set(s.terminalId, { key, team: change.team }); else told.delete(s.terminalId);
+  };
+  const sendable = (s, text) => host.adapterOf?.(s.agent)?.notes?.message?.(text)?.send ?? text;
   return {
-    defer(s, project) {
+    defer(s, item) {
       const key = conversationKey(s);
-      if (key) pending.set(s.terminalId, { projectId: project.id, key });
+      if (key) { pending.set(s.terminalId, { projectId: item.id, key }); teams.delete(s.terminalId); }
     },
-    forget(terminalId) { pending.delete(terminalId); },
+    told: toldMode,
+    // The owner changed the roles of a conductor whose mode stayed: the new line rides the next message, unless a mode note waits.
+    team(s, item) {
+      const key = conversationKey(s);
+      if (!key || pending.has(s.terminalId)) return;
+      const before = known(s, key), change = host.routing?.teamChange?.(item, key, before);
+      if (!change) { told.delete(s.terminalId); teams.delete(s.terminalId); return; }
+      if (change.note) { teams.set(s.terminalId, { projectId: item.id, key, team: change.team, text: change.note }); return; }
+      teams.delete(s.terminalId);
+      if (before === undefined) told.set(s.terminalId, { key, team: change.team });
+    },
+    forget(terminalId) { pending.delete(terminalId); teams.delete(terminalId); },
     claim(projectId, terminalId) {
-      const entry = pending.get(terminalId);
-      if (!entry) return null;
-      pending.delete(terminalId);
-      const s = host.sessions.get(terminalId);
-      if (!sameSession(s, projectId, entry.key)) return null;
-      const project = host.store?.projects?.find(item => item.id === projectId);
-      if (!project || !host.routing?.modeNote) return null;
-      const text = host.routing.modeNote(project, entry.key, s.agent, false);
-      const sendText = host.adapterOf?.(s.agent)?.notes?.message?.(text)?.send ?? text;
+      const entry = pending.get(terminalId), team = teams.get(terminalId);
+      if (!entry && !team) return null;
+      pending.delete(terminalId); teams.delete(terminalId);
+      const s = host.sessions.get(terminalId), item = project(projectId);
+      if (!item) return null;
+      if (entry) {
+        if (!sameSession(s, projectId, entry.key) || !host.routing?.modeNote) return null;
+        const sendText = sendable(s, host.routing.modeNote(item, entry.key, s.agent, false));
+        if (!sendText) return null;
+        toldMode(s, item);
+        return {
+          text: sendText,
+          restore() {
+            if (!pending.has(terminalId) && sameSession(host.sessions.get(terminalId), projectId, entry.key)) pending.set(terminalId, entry);
+          },
+        };
+      }
+      if (!sameSession(s, projectId, team.key)) return null;
+      const sendText = sendable(s, team.text);
       if (!sendText) return null;
+      const before = told.get(terminalId);
+      told.set(terminalId, { key: team.key, team: team.team });
       return {
         text: sendText,
         restore() {
-          if (!pending.has(terminalId) && sameSession(host.sessions.get(terminalId), projectId, entry.key)) pending.set(terminalId, entry);
+          if (teams.has(terminalId) || !sameSession(host.sessions.get(terminalId), projectId, team.key)) return;
+          teams.set(terminalId, team);
+          if (before) told.set(terminalId, before); else told.delete(terminalId);
         },
       };
     },
@@ -58,7 +93,7 @@ function createPendingModeNotes(host) {
 function createSessionPresentation(host) {
   const modes = createPendingModeNotes(host);
   const deliverMode = (s, project, leaving, notify) => {
-    if (leaving || hasConversation(host, s)) { modes.forget(s.terminalId); notify(); }
+    if (leaving || hasConversation(host, s)) { modes.forget(s.terminalId); modes.told(s, project); notify(); }
     else modes.defer(s, project);
   };
 
@@ -100,6 +135,7 @@ function createSessionPresentation(host) {
             bound: () => sessions.get(s.terminalId) === s && s.remoteConnection === remote,
             changed: modeChanged => {
               if (modeChanged && s.cliActive) deliverMode(s, project, false, () => tellRemoteRouting(s, project, true));
+              else if (s.cliActive) modes.team(s, project);
               send('routing:changed');
             },
             failed: () => report(new Error(t('远程请求失败。'))),
@@ -114,7 +150,7 @@ function createSessionPresentation(host) {
           if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) {
             const leaving = !!(moving || changing);
             deliverMode(s, project, leaving, () => tellMode(s, project, leaving));
-          }
+          } else if (s.cliActive && !moving && !changing) modes.team(s, project);
         } catch (error) { report(error); }
         if (lead && adapterOf(s.agent)?.nativePolicy?.bootstrapLead) {
           try { updateBootstrapLead(s.bootstrapFile, lead); } catch (error) { report(error); }

@@ -27,7 +27,7 @@ Sender-checked room IPC also exposes pane members, addressed messages and authen
 
 - `registerApplicationIpc` (`electron/app/application-ipc.cjs`) — application IPC registration and renderer sender checks
 - `createPublicState` (`electron/app/public-state.cjs`) — project and terminal lookups, ordering and the public workspace snapshot
-- `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes
+- `createSessionPresentation` (`electron/app/session-presentation.cjs`) — reading history, conversation batches and routing launch notes; a running conductor whose roles change (its mode unchanged) hears its new team with the owner's next message, once, local and SSH (test: `tests/mode-switch.test.cjs` › "local agy conductor hears roles enabled after its mode with the next owner message, once, without a turn of its own")
 - `createProjectPreviews` (`electron/app/project-previews.cjs`) — generated image and themed project previews
 - `createWindowHost` (`electron/app/window-host.cjs`) — theme, menus, indicators and completion notifications
 - `openMainWindow` (`electron/app/window-startup.cjs`) — primary and secondary window setup with deferred Lab loading; `launchFolder` gives the folder an `agentrix [folder]` launch opens

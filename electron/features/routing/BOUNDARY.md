@@ -14,7 +14,7 @@ switch returns drafts to the owner and sends no owner message. An SSH save updat
 ## Interface
 - `RoutingStore` (`electron/features/routing/store.cjs`) — confirms seats, captures launches and accepts `getUsedSeats(project)` history. Also exports remoteGuide and provider probes.
 - `registerRoutingIpc` (`electron/features/routing/ipc.cjs`) — routing reads, refreshes, saves and reviews.
-- `launchNote` (`electron/features/routing/mode-notes.cjs`) — startup mode and guide reference. Also exports modeNote, routingChangeNote and plain.
+- `launchNote` (`electron/features/routing/mode-notes.cjs`) — startup mode and guide reference. Also exports modeNote, routingChangeNote (the roles a running conductor now has, for `RoutingStore.teamChange`) and plain.
 - `resolveSeat` (`electron/features/routing/model-seats.cjs`) — model defaults, validation and effective seat choices.
 - `readRouting` (`electron/features/routing/project-routing.cjs`) — reads and validates project routing files. The module also writes files and builds review and watch state.
 - `resolveTeam` (`electron/features/routing/team-roles.cjs`) — validates, normalizes and resolves roles and their seats.

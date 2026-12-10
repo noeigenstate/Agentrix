@@ -69,23 +69,27 @@ test('SSH conductor notes describe the tool connection and the lack of interacti
   assert.doesNotMatch(modeNote(false, null, true), /reopen/);
 });
 
-test('a running conductor is told a changed seat table once; native mode and an unchanged table tell nothing', t => {
+test('a running conductor is told changed roles once; native mode, an unchanged team and its own seat tell nothing', t => {
   const { RoutingStore } = require('../electron/features/routing/store.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-routing-change-'));
   const project = { id: 'p', name: 'Isolated', path: path.join(root, 'project') }; fs.mkdirSync(project.path);
   const store = new RoutingStore({ dataDir: path.join(root, 'profile'), guideFile: path.join(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project], getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }) });
   t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true }); });
-  assert.equal(store.routingChange('p', 'session', undefined), null, 'native mode tells no seats');
+  assert.equal(store.teamChange(project, 'session', undefined), null, 'native mode tells no seats');
   const orchestrator = { model: 'claude-fable-5-2', effort: 'medium' };
-  const save = orchestrator => store.setRouting('project', 'p', { roles: { orchestrator }, conductor: true }, store.seatsInfo('p').routing.digest);
+  const save = (orchestrator, roles = {}) => store.setRouting('project', 'p', { roles: { orchestrator, ...roles }, conductor: true }, store.seatsInfo('p').routing.digest);
   assert.deepEqual(save(orchestrator), { ok: true });
-  const first = store.routingChange('p', 'session', undefined);
-  assert.match(first.note, /^Agentrix: the owner changed model routing\. .*\(orchestrator\): claude-fable-5-2 · medium/);
-  assert.match(first.note, /Agentrix will try to switch this session to the orchestrator seat\. Check the CLI for the active model, effort, and fast mode\.$/);
-  assert.equal(store.routingChange('p', 'session', first.table), null, 'an unchanged table is not told again');
-  assert.deepEqual(save({ ...orchestrator, effort: 'high' }), { ok: true });
-  assert.match(store.routingChange('p', 'session', first.table).note, /\(orchestrator\): claude-fable-5-2 · high/);
+  const solo = store.teamChange(project, 'session', undefined);
+  assert.deepEqual(solo, { team: '', note: null }, 'a conversation with no start of its own knows the team it has');
+  assert.deepEqual(save(orchestrator, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
+  const first = store.teamChange(project, 'session', solo.team);
+  assert.match(first.note, /^Agentrix: the owner changed this team's roles\. .*\(orchestrator\): claude-fable-5-2 · medium; .*\(reviewer\): claude-haiku-5-5 · low\. /);
+  assert.match(first.note, /in conductor mode: forget how you used to work/);
+  assert.doesNotMatch(first.note, /only the orchestrator is on this team/i);
+  assert.equal(store.teamChange(project, 'session', first.team).note, null, 'an unchanged team is not told again');
+  assert.deepEqual(save({ ...orchestrator, effort: 'high' }, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
+  assert.equal(store.teamChange(project, 'session', first.team).note, null, 'the orchestrator seat moves the session instead');
 });
 
 test('solo conductor mode notes, dynamic role removal, and start_role refusal tell the lead to work directly', async t => {
@@ -94,7 +98,7 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
     launchNote({ conductor: true, remote: true, hasRoles: false, guidePath: '{AGENTRIX_ROUTING}' }),
     modeNote(true, '/guide.md', false, false, false),
     modeNote(true, null, true, true, false),
-    routingChangeNote('总指挥 (orchestrator): opus · high', null, { hasRoles: false }),
+    routingChangeNote('总指挥 (orchestrator): opus · high', { hasRoles: false }),
   ]) {
     assert.match(text, /only the orchestrator is on this team right now/i);
     assert.match(text, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/i);
@@ -122,10 +126,10 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
 
   // Enabling a role switches back to normal team routing, and removing the last worker emits the solo notice again.
   assert.deepEqual(store.setRouting('project', 'p', { conductor: true, roles: { architect: { enabled: true } } }, null), { ok: true });
-  const withWorker = store.routingChange('p', 's2', undefined);
+  const withWorker = store.teamChange(project, 's2', '');
   assert.doesNotMatch(withWorker.note, /only the orchestrator is on this team right now/i);
   assert.deepEqual(store.setRouting('project', 'p', { conductor: true, roles: {} }, store.seatsInfo('p').routing.digest), { ok: true });
-  const backToSolo = store.routingChange('p', 's2', withWorker.table);
+  const backToSolo = store.teamChange(project, 's2', withWorker.team);
   assert.match(backToSolo.note, /only the orchestrator is on this team right now/i);
   assert.match(backToSolo.note, /do not call start_role/i);
 
@@ -316,7 +320,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
   const opened = await router.start('pane', { agent, resume: !!resumeId });
   t.after(async () => { await router.close(); await rooms.flush(); routing.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    router, save, state, sessions, remote, opened,
+    router, save, state, sessions, remote, opened, routing, project,
     runtime: () => state.runtimes.at(-1),
     completionArmed: () => completionArmed,
     sendOwner: (text, id = randomUUID()) => router.send('pane', sessions.get('pane').nativeRuntimeSessionId, { clientMessageId: id, text }, 'owner'),
@@ -363,6 +367,40 @@ for (const kind of ['local', 'ssh']) {
     });
   }
 }
+
+for (const kind of ['local', 'ssh']) {
+  for (const agent of ['claude', 'agy']) {
+    test(`${kind} ${agent} conductor hears roles enabled after its mode with the next owner message, once, without a turn of its own`, async t => {
+      const f = await modeSwitchFixture(t, { agent, kind, initialConductor: false });
+      await f.sendOwner('hello');
+      await f.save(true, {});
+      assert.match(f.runtime().sent.at(-1).text, /only the orchestrator is on this team right now/i, 'the mode came with no roles');
+      const turns = f.runtime().turns, sent = f.runtime().sent.length;
+      await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
+      assert.equal(f.runtime().turns, turns, 'a change of roles never starts a turn');
+      assert.equal(f.runtime().sent.length, sent);
+      await f.sendOwner('请让审查角色只回复 ok');
+      const note = f.runtime().sent.at(-1).roomNote;
+      assert.match(note, /the owner changed this team's roles\. .*\(reviewer\): claude-haiku-5-5 · low/);
+      assert.match(note, /start_role/);
+      assert.doesNotMatch(note, /do not call start_role/);
+      await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
+      await f.sendOwner('again');
+      assert.equal(f.runtime().sent.at(-1).roomNote, undefined, 'the same team is not told twice');
+    });
+  }
+}
+
+test('a conductor started with its roles hears a role added later', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'local', initialConductor: true });
+  // The launch the host freezes for the conversation (host-inputs.cjs): its roles are the team the lead was told.
+  f.routing.launch(f.project, false, f.sessions.get('pane').sessionId, { agent: 'codex', started: true });
+  await f.sendOwner('hello');
+  assert.equal(f.runtime().sent.at(-1).roomNote, undefined);
+  await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
+  await f.sendOwner('next');
+  assert.match(f.runtime().sent.at(-1).roomNote, /the owner changed this team's roles\. .*\(reviewer\)/);
+});
 
 test('toggling conductor mode on then off before the first message delivers only the final native mode note once', async t => {
   const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'local', initialConductor: false });

@@ -43,22 +43,11 @@ function launchNote({ conductor, remote, guidePath, hasRoles = true }) {
   return plain(text + (guidePath ? ' Before any task, read and follow ' + guidePath + '.' : ''));
 }
 
-// What a session hears about its own seat: a switch within its CLI, or the CLI and model the seat moved to.
-function leadMoveWords({ target, remote, switching = true } = {}) {
-  if (!target) return 'Agentrix will try to switch this session to the orchestrator seat. Check the CLI for the active model, effort, and fast mode.';
-  if (remote) return `The orchestrator seat now belongs to ${target}. This SSH conversation stays on its current CLI and model; `
-    + 'the new orchestrator takes effect in a new session. Do not change your model yourself.';
-  if (!switching) return `The orchestrator seat belongs to ${target}. This conversation stays on its current CLI and model.`;
-  return `The orchestrator seat now belongs to ${target}. Agentrix will switch this conversation directly to that CLI after this turn ends. `
-    + 'You do not need to do anything.';
-}
-
-// The seat table a conductor conversation runs with now, replacing the one it read when it started.
-// move names the seat's new CLI and model ({ target, remote }) when it left this session's CLI.
-function routingChangeNote(table, move = null, { hasRoles = true } = {}) {
-  const solo = hasRoles ? '' : ` ${SOLO_CONDUCTOR_CLAUSE}`;
-  return plain(`Agentrix: the owner changed model routing. These seats replace the ones you were told before, including the table in the routing guide: ${table}.${solo} `
-    + leadMoveWords(move ?? undefined));
+// The seat table a conductor conversation runs with now, replacing the one it was told, and the conductor's instructions for it:
+// roles that came or went change them (a team of the orchestrator alone works directly).
+function routingChangeNote(table, { remote = false, hasRoles = true, guidePath = null } = {}) {
+  return plain(`Agentrix: the owner changed this team's roles. These seats replace the ones you were told before, including the table in the routing guide: ${table}. `
+    + launchNote({ conductor: true, remote, guidePath, hasRoles }));
 }
 
 module.exports = { plain, launchNote, modeNote, routingChangeNote };
