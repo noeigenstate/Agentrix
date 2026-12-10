@@ -44,7 +44,7 @@ export type RoomBlock =
   | { kind: 'images'; items: RoomImage[]; omitted?: boolean; count?: number }
   | { kind: 'tool-group'; entries: RoomToolStep[] }
   | { kind: 'dispatch'; runId: string; seat: string | null; title: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
-      readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null }
+      readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null; toOwner?: boolean }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   // findings, ran and unverified: the role's own handed-back fields apart from its words (older records have none).
   | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number;

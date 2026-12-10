@@ -310,7 +310,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   const keys = ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'out', 'permission', 'ledger', 'resume', 'kind', 'seat'];
   const names = new Map(keys.map(key => [`--${key}`, key]));
   names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn');
-  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'], ['--no-auto-tests', 'noAutoTests']]);
+  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'], ['--to-owner', 'toOwner'], ['--no-auto-tests', 'noAutoTests']]);
   const seen = new Set();
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
@@ -473,6 +473,7 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
   + '(e.g. src/api/**; for external/temp scripts, list the affected repo path). '
   + 'Once finish_role saves, Agentrix uses it—reply with one short confirmation only.';
 
+
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
 function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
@@ -514,6 +515,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   parts.push(standingRules(options));
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
   if (options.ledger || team || options.small) parts.push(HANDING_BACK_SECTION);
+  if (options.toOwner) parts.push('# Your answer goes to the owner, not the lead\n\nOpen with the outcome in one or two sentences in the owner\'s language.');
   parts.push(REPORT_RULES_SECTION);
   parts.push(PLAIN_REPLIES);
   return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief]);

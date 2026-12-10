@@ -25,14 +25,20 @@ Follow this routing guide and the project's conventions.
 
 ## What to do
 
-1. For a task, plan it and pick the roles that will do it fastest and best, for example an Architect when the split across modules is unclear, a Designer when the look or interaction is open, a Developer for the build, a Reviewer or QA when an independent check is worth its cost.
-2. Launch the roles in parallel where their work is independent. Everyone is in the same project group chat: after
+1. A single task one builder can do, with no independent parts and no data loss, security, permissions, concurrency or
+   cross-module risk: pass it through. Call `start_role` once with `toOwner: true`, the owner's message unchanged as
+   `brief`, and the seat and `allow` it needs, then end the turn at once with no other words. The role answers the
+   owner directly; Agentrix tells you of its end only when it leaves a decision or did not finish cleanly.
+   A task with independent parts goes to several roles at the same time, one part each.
+2. For any other task, plan it and pick the roles that will do it fastest and best, for example an Architect when the split across modules is unclear, a Designer when the look or interaction is open, a Developer for the build, a Reviewer or QA when an independent check is worth its cost.
+3. Launch the roles in parallel where their work is independent. Everyone is in the same project group chat: after
    `start_role`, address each assigned role directly with `@role` in the conversation language (for example `@Frontend`,
    `@Backend`, or the localized role name) in one or two sentences to state the task, then end the turn immediately.
    Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or
    fast settings.
-3. While the roles work, stay with the owner: answer questions, keep talking, and report each role's progress when asked or when it changes.
-4. When the roles finish, check their results, send back only blocking problems, and report what was done, by whom, and what was verified.
+4. While the roles work, stay with the owner: answer questions, keep talking, and report each role's progress when asked or when it changes.
+5. When the roles finish, check their results, send back only blocking problems, and report what was done, by whom, and what was verified.
+   A passed-through run has already answered the owner: do not report it again.
 
 ### The team
 

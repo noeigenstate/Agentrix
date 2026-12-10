@@ -741,6 +741,17 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     imports.refresh(db, scope, location, true);
   }), needsRetry);
 
+  // A role's final record waits in the queue when the database was busy at the role's end: the room's read of its handback writes the queue first,
+  // waiting for the lock as an owner's write does, so the report has the role's words. A write that still fails leaves the queue to the retry.
+  function writeQueued(scope) {
+    try {
+      const opened = open(scope, undefined, true);
+      if (opened?.db.available && storage.hasQueuedWrites(opened.spoolDir)
+        && storage.waitForMemoryWrite(opened.db, () => replay(opened)).applied) idle.track(opened.db.dbPath, { written: true });
+    } catch { /* The queue stays for the retry. */ }
+    retry.sync();
+  }
+
   async function execute(op, data, scope) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
@@ -840,6 +851,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     idle.beginRequest();
     try {
       if (directReads.has(op)) {
+        if (op === 'room-handback') writeQueued(scope);
         const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
         if (!location) return unavailable(op);
         const db = storage.openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });

@@ -40,3 +40,13 @@ read and follow it first. This extension adds only what is particular to this re
     - Take the platform, the home folder and line endings from an injected value or the fixture, never from the host.
     - Example: four new role-run tests passed on Windows and failed on all three POSIX jobs because their runtime
       folder was created with the default mode.
+12. **Run tests outside the pane's team.** A terminal inside Agentrix carries `AGENTRIX_BOOTSTRAP`, `AGENTRIX_SEATS`,
+    `AGENTRIX_SHIMS`, `AGENTRIX_SHIM_NODE` and `AGENTRIX_DISPATCH_DEPTH`. A test that passes `process.env` on to a role
+    run then reports a fixture run to the owner's live app. Run tests with these unset
+    (`env -u AGENTRIX_BOOTSTRAP -u AGENTRIX_SEATS -u AGENTRIX_SHIMS -u AGENTRIX_SHIM_NODE -u AGENTRIX_DISPATCH_DEPTH node --test …`),
+    and a test that starts a role run passes an env without `AGENTRIX_*`.
+13. **Mind the role helper's budget and pins.** `integration/dispatch.cjs`, `role-tools.cjs` and `role-artifacts.cjs`
+    go to SSH servers together and must leave a quarter of `DISPATCH_HELPER_BYTES` free
+    (`tests/boundary-dispatch.test.cjs`): keep new text in them short. A file whose dynamic loads are pinned by its
+    whole text (`dynamicLoads` in `scripts/affected-tests-map.json`) needs `node scripts/affected-tests.mjs --repin <file>`
+    after any edit that adds no load.

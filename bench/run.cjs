@@ -73,6 +73,19 @@ async function stopEverything(page, projectId) {
   }
 }
 
+// The roles' cards at the end: how many entries main holds for the project's panes, how many cards the window has and how many of them can be seen,
+// so a run whose roles worked but whose cards the owner never saw shows in the results.
+async function roomCards(page, projectId) {
+  const project = (await app.state(page)).projects.find(item => item.id === projectId);
+  let held = 0;
+  for (const pane of project?.terminals ?? []) {
+    const got = await page.evaluate(([id, terminal]) => window.agentrix.room.entries?.(id, terminal), [projectId, pane.id]).catch(() => null);
+    held += got?.ok ? got.value.length : 0;
+  }
+  const drawn = await page.evaluate(() => [...document.querySelectorAll('[data-room-entry]')].map(node => node.getClientRects().length > 0)).catch(() => []);
+  return { held, drawn: drawn.length, shown: drawn.filter(Boolean).length };
+}
+
 // The window part of a run: up to the open conversation in a dry run; otherwise the prompt, the wait and the lead's record.
 async function windowRun(ctx, results) {
   const { page } = ctx.session = await app.launchApp(ctx.profile);
@@ -95,6 +108,7 @@ async function windowRun(ctx, results) {
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
   ctx.lead = await recorded(page);
   results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
+  results.roomCards = await roomCards(page, ids.projectId);
 }
 
 // The reference answer over the starter, tested and graded like a solver's project. The copy sits in the results folder,

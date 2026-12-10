@@ -165,7 +165,12 @@ function createDispatchIntake(deps) {
     const call = calls?.byId(`dispatch:${event.id}`);
     const ownerRun = call?.roomOwner ?? (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)
       && deps.roomHost?.isOwnerRun(event.id, s));
-    const ending = event.type === 'dispatch-end', notifyLead = ending && (!ownerRun || event.needsDecision || event.filesChangedCount > 0);
+    // A run the lead passed through answers the owner: the lead is told of its end only when it leaves a decision, changed files
+    // out of scope or did not finish cleanly. One the owner started also tells the lead of the files it changed.
+    const passThrough = event.type === 'dispatch-end' && !ownerRun && deps.roomHost?.isPassThrough?.(event.id, s) === true;
+    const ending = event.type === 'dispatch-end', notifyLead = ending && (passThrough
+      ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
+      : !ownerRun || event.needsDecision || event.filesChangedCount > 0);
     const release = notifyLead && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
     if (!accepted) release?.(false);

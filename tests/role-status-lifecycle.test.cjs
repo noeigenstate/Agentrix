@@ -230,3 +230,56 @@ test('start_role registers the run in lead-runs before spawning so a scoped lead
   assert.equal(registeredBeforeLaunch, true, 'lead-runs contains the run before the worker process starts');
 });
 
+
+// A task the lead passed through answers the owner: its clean end does not wake the lead, even with files changed; a decision, an out-of-scope change
+// or an end that did not finish cleanly still does.
+test('a passed-through run wakes the lead only for a decision, an out-of-scope change or an unclean end', async t => {
+  const end = (h, id, fields) => h.deps.acceptDispatchEvent(h.s, h.project, { type: 'dispatch-end', id, projectId: h.s.terminalId, sessionKey: h.s.sessionKey,
+    model: 'agy:gemini-4-neon', effort: 'high', fast: false, exitCode: 0, reason: 'exit', outputTokens: null, activeMs: null, endedAt: h.now() + 100, ...fields });
+  const cases = [[{ filesChangedCount: 3 }, 0], [{ needsDecision: true }, 1], [{ outOfScopeCount: 1 }, 1], [{ reason: 'error', exitCode: 1 }, 1]];
+  for (const [fields, woken] of cases) {
+    for (const passed of [true, false]) {
+      const h = leadFixture(t, 'claude'), id = randomUUID(), told = [];
+      h.deps.roomHost.isPassThrough = runId => passed && runId === id;
+      h.deps.roleEnded = (...args) => { told.push(args[2].id); };
+      h.deps.acceptDispatchEvent(h.s, h.project, { type: 'dispatch-declared', id, projectId: h.s.terminalId, sessionKey: h.s.sessionKey,
+        agent: 'agy', seat: 'reviewer', role: '执行', title: 'Fix', cwd: '/synthetic', worktree: '/synthetic',
+        requested: { model: 'agy:gemini-4-neon', effort: 'high', fast: false }, helperPid: 4321, source: 'dispatch', at: h.now() });
+      end(h, id, fields);
+      assert.equal(told.length, passed ? woken : 1, `${JSON.stringify(fields)} ${passed ? 'passed through' : 'lead run'}`);
+    }
+  }
+});
+
+test('start_role toOwner records the pass-through in the lead’s signed run record and tells the role its answer goes to the owner', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-role-to-owner-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const projectPath = path.join(root, 'project'), runtime = path.join(root, 'runtime');
+  fs.mkdirSync(projectPath, { recursive: true });
+  fs.mkdirSync(runtime, { mode: 0o700 });
+  const bootstrap = path.join(runtime, 'pane.json'), sessionKey = randomUUID(), leadScope = randomUUID();
+  fs.writeFileSync(bootstrap, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, projectId: 'pane', projectPath, sessionKey, pipeName: 'unused', leadScope }), { mode: 0o600 });
+  fs.writeFileSync(bootstrap + '.mode.env', 'format=agentrix.session-mode\nversion=1\nmode=conductor\n', { mode: 0o600 });
+  fs.writeFileSync(bootstrap + '.seats', JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: {
+    developer: { model: 'agy:gemini-4-neon', effort: 'high', fast: false },
+  } }), { mode: 0o600 });
+  const seen = [];
+  const { tools } = createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: projectPath, tempRoot: root,
+    engine: async (argv, options) => {
+      const id = randomUUID();
+      seen.push({ id, argv });
+      await options.beforeLaunch(id);
+      options.onEvent(dispatch.dispatchEvent('detached', id));
+      return 0;
+    } });
+  const passed = await tools.start_role({ seat: 'developer', title: 'Fix', brief: '把按钮改成蓝色。', allow: ['src/**'], toOwner: true });
+  const kept = await tools.start_role({ seat: 'developer', title: 'Fix', brief: 'Make the button blue.', allow: ['src/**'] });
+  assert.ok(seen[0].argv.includes('--to-owner') && !seen[1].argv.includes('--to-owner'));
+  const { passThroughBinding } = require('../electron/app/room-runs.cjs');
+  const session = { bootstrapFile: bootstrap, terminalId: 'pane', sessionKey };
+  assert.equal(passThroughBinding(session, passed.id)?.toOwner, true, 'main finds the pass-through by the lead’s own record');
+  assert.equal(passThroughBinding(session, kept.id), null);
+  const prompt = dispatch.briefOf({ agent: 'claude', cwd: projectPath, allow: [], toOwner: true }, Buffer.from('把按钮改成蓝色。')).toString();
+  assert.match(prompt, /# Your answer goes to the owner[\s\S]*# Task\n\n把按钮改成蓝色。$/, 'the role is told its answer reaches the owner directly');
+  assert.doesNotMatch(dispatch.briefOf({ agent: 'claude', cwd: projectPath, allow: [] }, Buffer.from('x')).toString(), /goes to the owner/);
+});

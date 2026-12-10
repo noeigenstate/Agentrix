@@ -39,6 +39,7 @@ function callRun(room, call, binding = {}) {
       : call.starting || call.unconfirmed ? 'starting' : 'running',
     ...(call.stuck && !call.done && { stuck: call.stuck }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
+    ...(binding.toOwner === true && { toOwner: true }),
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
     speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
       agent: call.sourceAgent ?? null, model, modelVerified: !!model, runId: call.key } };
@@ -52,6 +53,13 @@ async function registeredRuns(room) {
 function ownerRunBinding(session, id) {
   if (!session?.bootstrapFile) return null;
   try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && (run.ownerMessageId || run.origin === 'peer')) ?? null; }
+  catch { return null; }
+}
+
+// A run the lead passed through to answer the owner (start_role toOwner), by the lead's own signed record of it.
+function passThroughBinding(session, id) {
+  if (!session?.bootstrapFile) return null;
+  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.origin === 'lead' && run.toOwner === true) ?? null; }
   catch { return null; }
 }
 
@@ -124,4 +132,4 @@ function handback(result, event) {
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };
 }
 
-module.exports = { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding };
+module.exports = { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding };

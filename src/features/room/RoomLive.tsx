@@ -143,7 +143,8 @@ function RunEntry({ item, projectId, onError }: { item: RunItem } & Omit<Props, 
   if (item.stop) return <StopNote stop={item.stop} name={name} lead={leadOf(team)} onOpen={openMember(projectId, item)} />;
   const going = dispatch ? IN_PROGRESS.has(dispatch.state) : !item.handback, words = !item.handback && dispatch ? ENDED[dispatch.state] : undefined;
   const step = { at: item.at, kind: 'agent' as const, agent: item.speaker?.agent, mark: markOf(item.speaker, <Robot size={18} />) }, lead = leadOf(team);
-  const head = <RoleHead item={item} name={name} model={model} projectId={projectId} to={item.handback ? lead : null} />;
+  // A run the lead passed through answers the owner, so its report is marked to the owner ("@你").
+  const head = <RoleHead item={item} name={name} model={model} projectId={projectId} to={item.handback ? dispatch?.toOwner ? t('你') : lead : null} />;
   return <>
     {going ? <TimelineStep {...step} who={name} detail={model && modelName(model)} state="running">
       {dispatch && <RunLine item={item} dispatch={dispatch} projectId={projectId} />}
@@ -213,7 +214,9 @@ function SayEntry({ item, projectId, terminalId, onError }: { item: SayItem } & 
 
 export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: LiveItem } & Props) {
   const current = item.kind === 'run' && item.current;
-  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}`} data-room-entry={item.key}>
+  // A run the lead passed through answers the owner in the lead's place: its report shows on a small card as the lead's own reply would.
+  const answer = item.kind === 'run' && !!item.handback && item.dispatch?.toOwner === true;
+  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}`} data-room-entry={item.key}>
     {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} /> : item.kind === 'wake' ? <WakeNote item={item} projectId={projectId} />
       : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} />}
   </div>;

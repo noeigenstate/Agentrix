@@ -556,6 +556,29 @@ test('a reply already in the database gets one replay receipt and moves when the
   });
 });
 
+// A role that ended while the database was busy queued its final record: the room's read of its handback writes the queue first, waiting for the
+// lock another process holds, so the report has the role's words at once.
+test('the room’s read of a handback writes the queued final record first, waiting for a lock another process holds', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    let runId;
+    { using db = openMemoryDb(dbPath); ({ run_id: runId } = createMemoryWriter(db, { spoolDir: null }).createRun({ title: 'Fix it', description: 'Queued end', started_at: 10 })); }
+    await memory.openProjectMemory(project, 'handoff', {});
+    const queued = createMemoryWriter(null, { spoolDir: dir }).finalizeRun({ run_id: runId, reason: 'exit', ended_at: 20, answer_text: 'Fixed; the tests pass.' });
+    assert.equal(fs.existsSync(queued.file), true);
+    let read;
+    await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
+      const reading = memory.openProjectMemory(project, 'room-handback', { runId });
+      await new Promise(resolve => setTimeout(resolve, 300));
+      await release();
+      read = await reading;
+    });
+    assert.equal(read.run.answer_text, 'Fixed; the tests pass.');
+    assert.equal(fs.existsSync(queued.file), false, 'the queue is written');
+    assert.deepEqual(warnings, []);
+  });
+});
+
 test('opening a locked project retries the v5 upgrade even before a reply needs to be saved', async () => {
   await withMemory(async (memory, project, warnings) => {
     const { dbPath } = resolveDbPath(project.path, { create: true });

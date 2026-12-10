@@ -5,7 +5,7 @@ const { createRoomSend } = require('./room-send.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter } = require('./room-launch.cjs');
 const { pendingDelivery } = require('./room-pending.cjs');
 const { createRoomPeers } = require('./room-peers.cjs');
-const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding } = require('./room-runs.cjs');
+const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
 const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
@@ -305,6 +305,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     entries: (projectId, terminalId) => entries(context(projectId, terminalId)),
     claimNote: (projectId, terminalId) => combineNotes(claimModeNote?.(projectId, terminalId) ?? null, notes.claimNote(projectId, terminalId)),
     isOwnerRun: (id, session) => !!ownerRun(id, session),
+    isPassThrough: (id, session) => !ownerRun(id, session) && !!passThroughBinding(session, id),
     setOwnerDecisionObserver(next) { decisionObserver = next; },
   };
 }
@@ -352,7 +353,7 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report, 
     if (!room.segmentId || room.session !== session) return;
     let known = observations.get(call.key);
     if (known && !room.segmentIds.includes(known.segmentId)) return;
-    const direct = ownerRun(call.key, session);
+    const direct = ownerRun(call.key, session) ?? passThroughBinding(session, call.key);
     const row = callRun(room, call, { ...direct, segmentId: known?.segmentId ?? direct?.segmentId, taskId: known?.taskId });
     const previous = known?.rows ?? Promise.resolve();
     if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null)) return;

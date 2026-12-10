@@ -574,8 +574,23 @@ test('a role waking an idle colleague leaves one quiet line of who asked whom, b
   assertRule(css, '.room-wake-row', { display: 'grid', 'grid-template-columns': 'var(--step-node) minmax(0, 1fr)', 'column-gap': 'var(--step-gap)' });
   assertRule(css, '.room-wake', { color: 'var(--text-2)', margin: '0 0 0 max(0px, calc(var(--reading-inset) - var(--step-lead)))' }, 'quiet grey words on the names’ edge');
   assert.doesNotMatch(line, /接口叫什么/, 'the question stays in the member windows');
-  assert.ok(readCss('src/features/room/room-live.css').blocks.some(block => block.selectors.some(name => name.includes(':not(.is-current)'))),
+  assert.ok(readCss('src/features/room/room-live.css').blocks.some(block => block.selectors.some(name => name.includes(':not(.is-current'))),
     'a small card hides it like every item not in progress');
+});
+
+// A run the lead passed through (start_role toOwner) answers the owner in the lead's place: its report is marked to the owner, and a small card shows it
+// as it shows the lead's own reply, while a report to the lead stays hidden there.
+test('a passed-through run’s report is marked to the owner and shows on a small card; a report to the lead does not', () => {
+  const items = live.liveItems([dispatch('run-o', 'frontend', 'done', 1, { speaker: fe, endedAt: at(3), toOwner: true }), handback('run-o', 'frontend', 3),
+    dispatch('run-l', 'backend', 'done', 4, { speaker: be, endedAt: at(6) }), handback('run-l', 'backend', 6)]);
+  const [owner, lead] = items.map(item => html(React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} })));
+  assert.match(owner, /^<div class="room-live is-run is-answer" data-room-entry="run:run-o">/);
+  assert.match(owner, /<span class="reading-room-mark">@你<\/span>/, 'the report goes to the owner');
+  assert.match(lead, /^<div class="room-live is-run" data-room-entry="run:run-l">/);
+  assert.ok(lead.includes(toLead), 'a report to the lead keeps its mark');
+  const running = live.liveItems([dispatch('run-p', 'frontend', 'running', 1, { speaker: fe, toOwner: true })]);
+  assert.doesNotMatch(html(React.createElement(view.RoomLiveItem, { item: running[0], projectId: 'p', terminalId: 't', onError() {} })), /is-answer/,
+    'a passed-through run still at work is not an answer yet');
 });
 
 const feedEntries = [
@@ -773,7 +788,7 @@ test('an entry the history above the switch line draws is left to it: the live i
 
 test('a small card shows only the newest item in progress, and nothing of the room expands a project or raises a notice', t => {
   const css = readCss('src/features/room/room-live.css');
-  assertRule(css, '.project-panel:not(.is-focused) .room-live:not(.is-current)', { display: 'none' });
+  assertRule(css, '.project-panel:not(.is-focused) .room-live:not(.is-current, .is-answer)', { display: 'none' });
   assertRule(css,'.project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question)', { display: 'none' });
   assert.ok(!css.blocks.some(block => block.selectors.some(name => /\.room-(dispatch|tag|order)\b/.test(name))),'no rule is left for the removed state button, tag and dispatch bubble');
 

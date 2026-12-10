@@ -270,7 +270,9 @@ test('helper completion waits for its log file handle to close', async t => {
   try {
     const code = await require('../integration/dispatch.cjs').run(['codex', '--role', 'review', '--title', 'Log lifetime', '--model', 'fixture',
       '--effort', 'high', '--read-only', '--cwd', root, '--brief', brief, '--out', out], {
-      env: { ...process.env, HOME: root, USERPROFILE: root, CODEX_HOME: root, GIT_CEILING_DIRECTORIES: root },
+      // Without the Agentrix variables of the terminal running the tests: with them the helper reports this run to that live Agentrix.
+      env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.startsWith('AGENTRIX_'))),
+        HOME: root, USERPROFILE: root, CODEX_HOME: root, GIT_CEILING_DIRECTORIES: root },
       stdout: { write() {} }, resolveExecutable: (_agent, args) => ({ file: process.execPath,
         args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }),
     });

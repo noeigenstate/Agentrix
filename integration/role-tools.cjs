@@ -141,6 +141,7 @@ const TOOLS = [
       brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules'),
       readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
       small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
+      toOwner: { type: 'boolean', description: 'The role answers the owner directly.' },
       allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
       autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
       cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
@@ -795,7 +796,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async suggest_scope(args = {}) {
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
-    async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false,
+    async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
       task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
       bindConversation();
       const launchRuns = runs, launchRegistry = registry;
@@ -820,7 +821,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       let trackedId;
       try {
         const work = checkout?.cwd ?? (folder || cwd);
-        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead' };
+        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner }) };
         const artifacts = await createRoleArtifacts(tempRoot);
         const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
         fs.writeFileSync(briefFile, brief, { mode: 0o600 });
@@ -832,7 +833,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           return run;
         };
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
-          ...(small ? ['--small'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
+          ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
           ...worker.roleArgs(readOnly),
           '--cwd', work, '--brief', briefFile, '--out', out, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,

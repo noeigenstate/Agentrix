@@ -1,8 +1,9 @@
 /* The room's live items in the conversation's own rail: the role at work is one light line, a question stands out without a popup, a run that ended is
    the role's own message with one quiet line of facts. */
 .room-live { display: flex; flex-direction: column; min-width: 0; }
-/* A small card shows only the newest role in progress, and of it only the role's line: not the role's words or its question. */
-.project-panel:not(.is-focused) .room-live:not(.is-current) { display: none; }
+/* A small card shows only the newest role in progress, and of it only the role's line: not the role's words or its question. A passed-through run's
+   report is the owner's answer, shown as the lead's reply is. */
+.project-panel:not(.is-focused) .room-live:not(.is-current, .is-answer) { display: none; }
 .project-panel:not(.is-focused) .room-live.is-run :is(.room-run-said, .room-question) { display: none; }
 
 .room-run-said { margin: 0; color: var(--text-1); }

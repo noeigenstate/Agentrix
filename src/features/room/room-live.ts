@@ -10,8 +10,9 @@ export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
 // The blocks the room adds to a record (the contract in .test-output/plans/room-contract.md), read here until src/shared/room-types.ts carries them.
 export type LiveBlock =
   // speaker: the role sent (older records have none; the view then names it by its seat).
+  // toOwner: the lead passed the owner's task through, and the run answers the owner.
   | { kind: 'dispatch'; runId: string; seat: string; title: string; state: RunState; readOnly: boolean; startedAt: number; endedAt: number | null;
-      speaker?: RoomAgentSpeaker | null }
+      speaker?: RoomAgentSpeaker | null; toOwner?: boolean }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
   | Extract<RoomBlock, { kind: 'handback' }>
   | Extract<RoomBlock, { kind: 'run-stop' }>
