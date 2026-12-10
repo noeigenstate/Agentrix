@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
@@ -12,7 +11,6 @@ import { setTimeout as delay } from 'node:timers/promises';
 const [, , cli, ...args] = process.argv;
 const output = process.env.AGENTRIX_FAKE_OUTPUT;
 const file = name => path.join(output, name);
-const firstLine = text => text.includes('\n') ? text.slice(0, text.indexOf('\n')) : text;
 const log = value => fs.appendFileSync(file(cli + '-trace.jsonl'), JSON.stringify({ at: Date.now(), ...value }) + '\n');
 const versions = { claude: '2.1.317 (Claude Code)', codex: 'codex-cli 0.166.0', agy: 'agy 1.5.18' };
 const require = createRequire(import.meta.url);
@@ -23,7 +21,8 @@ if (args.includes('--version')) console.log(versions[cli]);
 else if (cli === 'codex' && process.env.AGENTRIX_RUN_ID) codexRole();
 else if (cli === 'codex') require('./claude-sdk-cli.cjs');
 else if (cli === 'agy' && args.includes('acp')) acp();
-else if (cli === 'claude') await claude();
+// Claude runs in the app (beta.8): the offline SDK peer answers in echo mode, traced in claude-trace.jsonl.
+else if (cli === 'claude') { process.env.AGENTRIX_FAKE_ECHO = '1'; require('./claude-sdk-cli.cjs'); }
 
 function acp() {
   const sessionId = randomUUID();
@@ -118,99 +117,3 @@ async function replyToOwner({ command, args, env }, messageId) {
   const result = JSON.parse(stdout).result;
   assert.deepEqual(JSON.parse(result.content[0].text), { ok: true });
 }
-
-async function startIndependentRole(cwd) {
-  const { run } = require('../../integration/dispatch.cjs');
-  const { createRoleTools } = require('../../integration/role-tools.cjs');
-  const { tools } = createRoleTools({ cwd, engine: run });
-  const role = await tools.start_role({ seat: 'developer', title: 'Independent Codex fixture', brief: 'Wait until the switch is checked.', readOnly: true });
-  log({ role: role.id });
-}
-
-async function claude() {
-  const cwd = process.cwd(), resume = args.includes('--resume') ? args[args.indexOf('--resume') + 1] : null;
-  const sessionId = resume || randomUUID();
-  const transcript = path.join(process.env.CLAUDE_CONFIG_DIR, 'projects', cwd.replace(/[^A-Za-z0-9]/g, '-'), sessionId + '.jsonl');
-  const bootstrap = JSON.parse(fs.readFileSync(process.env.AGENTRIX_BOOTSTRAP, 'utf8'));
-  const settings = JSON.parse(fs.readFileSync(args[args.indexOf('--settings') + 1], 'utf8'));
-  const socket = process.platform === 'win32' && !bootstrap.pipeName.startsWith('\\') ? '\\\\.\\pipe\\' + bootstrap.pipeName : bootstrap.pipeName;
-  const append = value => fs.appendFileSync(transcript, JSON.stringify({ cwd, sessionId, timestamp: new Date().toISOString(), ...value }) + '\n');
-  fs.mkdirSync(path.dirname(transcript), { recursive: true });
-  fs.appendFileSync(transcript, '');
-  await new Promise((resolve, reject) => {
-    const client = net.connect(socket);
-    client.once('error', reject);
-    client.once('connect', () => client.end(JSON.stringify({ projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, type: 'agent-activity',
-      agent: 'claude', state: 'session', sessionId, eventId: randomUUID(), sentAt: Date.now(), sessionSource: resume ? 'resume' : 'startup', transcriptPath: transcript }) + '\n'));
-    client.once('close', resolve);
-  });
-  log({ sessionId, resume });
-  const hook = async (kind, extra) => {
-    const { url, headers } = settings.hooks[kind][0].hooks[0];
-    assert.ok(new URL(url).hostname === '127.0.0.1');
-    const response = await fetch(url, { method: 'POST', headers,
-      body: JSON.stringify({ session_id: sessionId, transcript_path: transcript, ...extra }) });
-    assert.equal(response.status, 200);
-    const { hookSpecificOutput } = await response.json();
-    if (hookSpecificOutput?.additionalContext) log({ routingNote: hookSpecificOutput.additionalContext });
-  };
-  const draw = (text = '') => process.stdout.write('\x1b[2J\x1b[HClaude Code v2.1.317\r\n' +
-    '\u2500'.repeat(32) + '\r\n\u276f ' + firstLine(text).slice(0, 70) + '\r\n' + '\u2500'.repeat(32) + '\r\n');
-  terminalInput(draw, async prompt => {
-    log({ prompt, sessionId });
-    const promptId = randomUUID();
-    await hook('UserPromptSubmit', { prompt, prompt_id: promptId });
-    append({ type: 'user', uuid: promptId, message: { role: 'user', content: [{ type: 'text', text: prompt }] } });
-    const hold = prompt === 'Hold this owner turn' ? 'hold-turn' : null;
-    while (hold && fs.existsSync(file(hold))) await delay(40);
-    if (prompt === 'Start the independent role') await startIndependentRole(cwd);
-    if (hold === 'hold-turn' && fs.existsSync(file('hold-background'))) {
-      const task = { agent_id: randomUUID(), agent_type: 'developer', prompt_id: promptId };
-      await hook('SubagentStart', task);
-      void (async () => {
-        while (fs.existsSync(file('hold-background'))) await delay(40);
-        await hook('SubagentStop', task);
-        log({ backgroundFinished: true });
-      })().catch(error => log({ error: error.message }));
-    }
-    const reply = 'Fixture reply to ' + prompt;
-    append({ type: 'assistant', uuid: randomUUID(), parentUuid: promptId, effort: 'high', message: { id: randomUUID(), role: 'assistant',
-      model: 'claude-opus-5-5', stop_reason: 'end_turn', content: [{ type: 'text', text: reply }] } });
-    log({ turnFinished: prompt, sessionId });
-    await hook('Stop', { stop_hook_active: false, prompt_id: promptId });
-    draw();
-  });
-}
-
-const pasteStart = '\x1b[200~', pasteEnd = '\x1b[201~';
-function terminalInput(draw, submit) {
-  let buffer = '', draft = '', pasting = false, turns = Promise.resolve();
-  process.stdin.setRawMode?.(true);
-  process.stdin.setEncoding('utf8');
-  draw();
-  process.stdin.on('data', data => {
-    buffer += data;
-    while (buffer) {
-      const marker = pasting ? pasteEnd : pasteStart;
-      if (buffer.startsWith(marker)) { buffer = buffer.slice(marker.length); pasting = !pasting; continue; }
-      if (marker.startsWith(buffer)) break;
-      if (!pasting && buffer.startsWith('\x1b[')) {
-        // xterm answers terminal queries when a renderer attaches again.
-        const reply = /^\x1b\[[0-?]*[ -/]*[@-~]/.exec(buffer);
-        if (!reply) break;
-        buffer = buffer.slice(reply[0].length);
-        continue;
-      }
-      const char = buffer[0];
-      buffer = buffer.slice(1);
-      if (!pasting && (char === '\r' || char === '\n')) {
-        const prompt = draft.trim();
-        draft = '';
-        if (prompt) turns = turns.then(() => submit(prompt)).catch(error => { log({ error: error.message }); process.exit(1); });
-      } else if (!pasting && char === '\x15') { draft = ''; draw(); }
-      else if (pasting || char >= ' ') draft += char;
-    }
-    if (draft && !pasting) draw(draft);
-  });
-}
-

@@ -160,6 +160,7 @@ function claudeUser(message) {
   for (const state of ['queued', 'started']) send({ type: 'command_lifecycle', command_uuid: message.uuid, state, uuid: randomUUID(), session_id: sessionId });
   send({ type: 'system', subtype: 'init', session_id: sessionId, apiKeySource: 'ANTHROPIC_API_KEY', model: 'fake-claude',
     tools: ['Read'], mcp_servers: [], permissionMode: 'default', slash_commands: [], claude_code_version: '2.1.317', uuid: randomUUID() });
+  if (process.env.AGENTRIX_FAKE_ECHO === '1') return void echoTurn(message, text).catch(error => { trace({ error: String(error?.stack || error) }); process.exit(3); });
   if (text === 'CREDITS_TURN') {
     send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, uuid: randomUUID(), user_message_uuid: message.uuid,
       error: 'billing_error', message: { id: randomUUID(), role: 'assistant', model: '<synthetic>',
@@ -229,6 +230,42 @@ function claudeUser(message) {
   }
   reply(message, 'PACKAGED_CLAUDE_OK');
 }
+// The lead-switch fixture's Claude (AGENTRIX_FAKE_ECHO=1, tests/fixtures/lead-switch-cli.mjs): every turn answers "Fixture reply to
+// <text>" and is traced in claude-trace.jsonl. The held turn waits while hold-turn exists and, with hold-background present, ends
+// with a background task running until that file goes too; "Start the independent role" starts a read-only role with the lead's
+// role tools.
+const trace = value => fs.appendFileSync(path.join(output, 'claude-trace.jsonl'), JSON.stringify({ at: Date.now(), ...value }) + '\n');
+const held = name => fs.existsSync(path.join(output, name));
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+async function echoTurn(message, text) {
+  trace({ prompt: text, sessionId });
+  if (text === 'Hold this owner turn') {
+    while (held('hold-turn')) await pause(40);
+    if (held('hold-background')) {
+      const task = { task_id: randomUUID(), session_id: sessionId };
+      send({ type: 'system', subtype: 'task_started', ...task, is_backgrounded: true, description: 'Fixture background task', uuid: randomUUID() });
+      void (async () => {
+        while (held('hold-background')) await pause(40);
+        send({ type: 'system', subtype: 'task_notification', ...task, status: 'completed', summary: 'Fixture background task finished', uuid: randomUUID() });
+        trace({ backgroundFinished: true });
+      })();
+    }
+  }
+  if (text === 'Start the independent role') {
+    const result = await callTool('agentrix', 'start_role', { seat: 'developer', title: 'Independent Codex fixture', brief: 'Wait until the switch is checked.', readOnly: true });
+    const body = result.content?.[0]?.text ?? '';
+    if (result.isError) throw new Error(body);
+    trace({ role: JSON.parse(body).id });
+  }
+  const answer = 'Fixture reply to ' + text, history = transcriptFile(), answerId = randomUUID();
+  fs.mkdirSync(path.dirname(history), { recursive: true });
+  for (const entry of [{ type: 'user', uuid: message.uuid, parentUuid: null, message: message.message },
+    { type: 'assistant', uuid: answerId, parentUuid: message.uuid, message: { role: 'assistant', model: 'claude-opus-5-5', content: [{ type: 'text', text: answer }] } }]) {
+    fs.appendFileSync(history, JSON.stringify({ ...entry, sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), isSidechain: false, userType: 'external' }) + '\n');
+  }
+  reply(message, answer);
+  trace({ turnFinished: text, sessionId });
+}
 function reply(message, text) {
   send({ type: 'assistant', session_id: sessionId, parent_tool_use_id: null, uuid: randomUUID(), user_message_uuid: message.uuid,
     message: { id: randomUUID(), type: 'message', role: 'assistant', model: 'fake-claude', content: [{ type: 'text', text }],
@@ -246,7 +283,10 @@ reader.on('line', line => {
   if (mode === 'claude') {
     if (message.type === 'control_request') {
       append({ control: message.request?.subtype });
-      if (message.request?.subtype === 'initialize') preToolUseHook = message.request.hooks?.PreToolUse?.[0]?.hookCallbackIds?.[0] ?? null;
+      if (message.request?.subtype === 'initialize') {
+        preToolUseHook = message.request.hooks?.PreToolUse?.[0]?.hookCallbackIds?.[0] ?? null;
+        if (process.env.AGENTRIX_FAKE_ECHO === '1') trace({ sessionId, resume });
+      }
       if (process.env.AGENTRIX_FAKE_INIT_FAILURE === '1') return process.exit(7);
       // The plan usage the server's account reads (get_usage), as AGENTRIX_FAKE_USAGE gives it.
       // The session's mode changed between messages (Settings → Claude Code 权限): later asks follow it.

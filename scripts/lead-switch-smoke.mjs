@@ -60,31 +60,39 @@ const trace = async (output, name) => (await fs.readFile(path.join(output, name)
   return '';
 })).trim().split('\n').filter(Boolean).map(line => JSON.parse(line));
 
+// The state of the pane's conversation in the app: running during a turn, idle between turns.
+const sourceState = async (page, id) => (await page.evaluate(paneId => window.agentrix.nativeSession.snapshot(paneId), id)).value?.state ?? null;
+
 async function runningClaude(page, id) {
   await waitFor(async () => {
     const terminal = await pane(page);
-    return terminal.id === id && terminal.agent === 'claude' && terminal.cliState?.state === 'idle';
-  }, 'Claude terminal reports idle');
+    return terminal.id === id && terminal.agent === 'claude' && !!terminal.nativeMode && await sourceState(page, id) === 'idle';
+  }, 'the Claude conversation is idle');
   const card = page.locator('[data-terminal-id="' + id + '"]');
   await card.locator('.reading-view textarea').waitFor();
   return card;
 }
 
-async function startSource(page, projectId, paneId) {
+async function startSource(page, projectId, paneId, withRole) {
   await waitFor(async () => {
     const { value } = await page.evaluate(() => window.agentrix.getAgents());
     return value?.claude?.version === '2.1.317' && value?.agy?.version === '1.5.18';
   }, 'discover the installed fixture providers');
-  await page.evaluate(async ({ projectId, paneId }) => {
+  await page.evaluate(async ({ projectId, paneId, withRole }) => {
     const current = await window.agentrix.routingSeats(projectId, paneId);
     const saved = await window.agentrix.saveRouting('project', projectId, { conductor: true, roles: {
       orchestrator: { model: 'claude-opus-5-5', effort: 'high' },
+      // The owner adds team members; the independent role runs as the developer, on Codex.
+      ...(withRole && { developer: { enabled: true, model: 'gpt-6.2-sol', effort: 'high' } }),
     } }, current.routing.digest ?? null);
     if (!saved.ok) throw new Error(JSON.stringify(saved));
-  }, { projectId, paneId });
-  // The small card is the conversation: the owner's first message starts the orchestrator seat's CLI (Claude Code, saved above) and goes to it.
+  }, { projectId, paneId, withRole });
+  // The small card is the conversation: the owner's first message starts the orchestrator seat's CLI (Claude Code, saved above) in the
+  // app and goes to it.
   const first = page.locator('.lead-start textarea');
   await first.fill('Start the conversation'); await first.press('Enter');
+  // The session is idle before it takes the first message: the reply marks the end of that first turn.
+  await page.locator('[data-terminal-id="' + paneId + '"] .reading-assistant').getByText('Fixture reply to Start the conversation', { exact: true }).waitFor();
   return runningClaude(page, paneId);
 }
 
@@ -97,24 +105,21 @@ async function submitOwner(card, text) {
 async function sendOwner(page, card, text) {
   await submitOwner(card, text);
   await card.locator('.reading-assistant').getByText('Fixture reply to ' + text, { exact: true }).waitFor();
-  await waitFor(async () => (await pane(page)).cliState?.state === 'idle', 'owner turn is idle');
+  await waitFor(async () => await sourceState(page, (await pane(page)).id) === 'idle', 'owner turn is idle');
 }
 
+// The conversation in the app draws a switch's notes in its own feed.
 async function waitInOldPane(card, text) {
-  await card.locator('.native-path-note').getByText(text).first().waitFor();
-  assert.equal(await card.locator('.reading-view[data-native-session]').count(), 0);
+  await card.getByText(text).first().waitFor();
+  assert.equal((await pane(card.page())).agent, 'claude', 'the Claude conversation still holds the pane');
 }
 
-async function releaseGates(card, output, id) {
-  const release = name => fs.unlink(path.join(output, name));
-  const key = data => card.page().evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id, data });
-  await key('Unsubmitted terminal draft');
-  await release('hold-turn');
-  await waitInOldPane(card, /输入框里有未发送的文字/);
-  await key('\x15');
+// A draft in the message box goes with the switch (fresh checks it); a background task the turn leaves running asks the owner.
+async function releaseGates(card, output) {
+  await fs.unlink(path.join(output, 'hold-turn'));
   await card.getByRole('button', { name: '等它们结束', exact: true }).click();
   await waitInOldPane(card, /后台任务结束后将切换到 Antigravity/);
-  await release('hold-background');
+  await fs.unlink(path.join(output, 'hold-background'));
 }
 
 async function watchSwitch(page, id) {
@@ -200,7 +205,7 @@ async function saveTarget(page, projectId, paneId, beforeSave, model = 'gemini-4
 }
 
 async function verifySignedOut(page, card, output, id) {
-  const note = card.locator('.native-path-note');
+  const note = card;
   await note.getByText(/Antigravity.*(没有登录|登录)/).first().waitFor();
   const source = await pane(page);
   assert.equal(source.id, id);
@@ -212,17 +217,16 @@ async function verifySignedOut(page, card, output, id) {
   await sendOwner(page, card, 'Continue on the original Claude session');
   const rows = await trace(output, 'claude-trace.jsonl');
   assert.doesNotMatch(rows.map(event => event.prompt ?? '').join('\n'), /<agentrix-handoff>/);
-  const text = rows.findLast(event => event.routingNote)?.routingNote ?? '';
-  assert.match(text, /stays on its current CLI/);
   await page.reload();
-  await note.getByText(/Antigravity 没有登录/).waitFor();
+  await note.getByText(/Antigravity 没有登录/).first().waitFor();
   await page.screenshot({ path: path.join(output, 'signed-out.png') });
   await fs.unlink(path.join(output, 'agy-signed-out'));
   await note.getByRole('button', { name: '重试切换', exact: true }).click();
 }
 
 async function verifyHandoff(profile, output, card, id, roleId) {
-  await card.locator('.reading-view[data-native-session]').waitFor({ timeout: 25000 * timeoutScale });
+  await waitFor(async () => (await pane(card.page())).agent === 'agy', 'Antigravity takes over the pane');
+  await card.locator('.reading-view[data-native-session]').waitFor();
   const target = await pane(card.page());
   assert.equal(target.id, id);
   assert.equal(target.agent, 'agy');
@@ -259,21 +263,16 @@ async function verifyPreviousHistory(page, card, output, id) {
   assert.equal((await trace(output, 'claude-trace.jsonl')).length, before, 'reading history starts no Claude session');
 }
 
-async function verifyPictureHandoff(page, card, output, profile, projectId, id) {
+async function verifyPictureHandoff(page, card, output, projectId, id) {
   const draftImage = await attachDraft(card);
   const before = (await trace(output, 'claude-trace.jsonl')).filter(event => event.prompt).length;
   await saveTarget(page, projectId, id, null, 'opus');
-  const terminal = await runningClaude(page, id);
-  await terminal.locator('.reading-attachments').getByText('已附加 1 张图片，随下一条消息发送').waitFor({ timeout: 5000 * timeoutScale });
-  assert.equal(await terminal.locator('.reading-view textarea').inputValue(), draftText);
-  assert.equal(await terminal.locator('.reading-attachments img').getAttribute('src'), draftImage);
+  const conversation = await runningClaude(page, id);
+  await conversation.locator('.reading-attachments').getByText('已附加 1 张图片，随下一条消息发送').waitFor({ timeout: 5000 * timeoutScale });
+  assert.equal(await conversation.locator('.reading-view textarea').inputValue(), draftText);
+  // Between conversations in the app the picture travels as its data, so the same picture comes back.
+  assert.equal(await conversation.locator('.reading-attachments img').getAttribute('src'), draftImage, 'the carried picture is the pasted one');
   assert.equal((await trace(output, 'claude-trace.jsonl')).filter(event => event.prompt).length, before);
-  const folder = path.join(profile, 'attachments');
-  const expected = Buffer.from(draftImage.split(',')[1], 'base64');
-  await waitFor(async () => {
-    const files = await fs.readdir(folder).catch(() => []);
-    return files.length === 1 && expected.equals(await fs.readFile(path.join(folder, files[0])));
-  }, 'the carried picture keeps the original bytes');
 }
 
 async function exerciseSwitch(name, { page, card, evidence, profile, projectId, id, roleId }) {
@@ -281,7 +280,7 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
     await fs.writeFile(path.join(evidence, 'hold-turn'), '');
     if (name === 'gates') await fs.writeFile(path.join(evidence, 'hold-background'), '');
     await submitOwner(card, heldTurn);
-    await waitFor(async () => (await pane(page)).cliState?.state === 'working', 'Claude started the held turn');
+    await waitFor(async () => await sourceState(page, id) === 'running', 'Claude started the held turn');
   }
   if (name === 'fresh') await card.locator('.reading-view textarea').fill(draftText);
   if (['fresh', 'restored'].includes(name)) await watchSwitch(page, id);
@@ -290,15 +289,15 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
   if (name === 'fresh') await stages.run(name + ': the destination warms while the owner turn continues', async () => {
     await waitFor(async () => (await trace(evidence, 'agy-trace.jsonl')).some(event => event.ready), 'Antigravity handshake while Claude still works');
     const old = await pane(page);
-    assert.equal(old.cliState?.state, 'working');
+    assert.equal(await sourceState(page, id), 'running');
     assert.equal(old.switchState?.phase, 'waiting-turn');
-    assert.equal(await card.locator('.native-path-note').count(), 0);
+    assert.equal(await card.getByText(/切换到 Antigravity/).count(), 0, 'a switch waiting for the turn to end shows no note');
     await fs.unlink(path.join(evidence, 'hold-turn'));
   });
-  if (name === 'gates') await stages.run(name + ': respect the raw draft and background task choice', () => releaseGates(card, evidence, id));
+  if (name === 'gates') await stages.run(name + ': respect the background task choice', () => releaseGates(card, evidence));
   if (name === 'signed-out') await stages.run(name + ': show failed login during the old turn, then retry', async () => {
     await waitInOldPane(card, /Antigravity 没有登录/);
-    assert.equal((await pane(page)).cliState?.state, 'working');
+    assert.equal(await sourceState(page, id), 'running');
     await fs.unlink(path.join(evidence, 'hold-turn'));
     await runningClaude(page, id);
     await verifySignedOut(page, card, evidence, id);
@@ -311,8 +310,8 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
   }
   await page.screenshot({ path: path.join(evidence, 'switched.png') });
   if (name === 'restored') await stages.run(name + ': read the original conversation in the same pane', () => verifyPreviousHistory(page, card, evidence, id));
-  if (name === 'picture') await stages.run(name + ': carry a pasted native picture into the terminal composer',
-    () => verifyPictureHandoff(page, card, evidence, profile, projectId, id));
+  if (name === 'picture') await stages.run(name + ': carry a pasted picture back to the Claude conversation',
+    () => verifyPictureHandoff(page, card, evidence, projectId, id));
 }
 
 async function scenario(runtime, searchPath, output, name) {
@@ -332,8 +331,8 @@ async function scenario(runtime, searchPath, output, name) {
     app = await stages.run(name + ': open isolated application', () => open(env));
     page = await app.firstWindow();
     const { id } = await pane(page);
-    let card = await stages.run(name + ': start Claude Code in conductor mode', () => startSource(page, projectId, id));
-    await stages.run(name + ': record three real terminal turns', async () => {
+    let card = await stages.run(name + ': start Claude Code in conductor mode', () => startSource(page, projectId, id, name === 'independent-role'));
+    await stages.run(name + ': record three owner turns', async () => {
       for (const message of ownerMessages) await sendOwner(page, card, message);
     });
     if (name === 'independent-role') {
@@ -350,7 +349,7 @@ async function scenario(runtime, searchPath, output, name) {
         const roleSetup = (await trace(evidence, 'codex-trace.jsonl')).find(event => event.roleSandbox);
         assert.equal(roleSetup?.roleSandbox, 'read-only');
         assert.equal(roleSetup?.approvalPolicy, 'never');
-        await waitFor(async () => (await pane(page)).cliState?.state === 'idle', 'Claude was ready while the role ran');
+        await waitFor(async () => await sourceState(page, id) === 'idle', 'Claude was ready while the role ran');
       });
       await stages.run(name + ': ask the running fake role', async () => {
         const text = 'Is the independent role still working?';
@@ -370,11 +369,14 @@ async function scenario(runtime, searchPath, output, name) {
       app = await open(env);
       page = await app.firstWindow();
       card = await stages.run(name + ': restore the original Claude session', () => runningClaude(page, id));
+      // The restored conversation starts its CLI on the next message, resuming the same Claude session.
+      await stages.run(name + ': continue the restored conversation', () => sendOwner(page, card, 'Continue after the restart'));
       await waitFor(async () => (await trace(evidence, 'claude-trace.jsonl')).some(event => event.resume), 'Claude confirmed its resume id');
       const records = await trace(evidence, 'claude-trace.jsonl');
       const started = records.find(event => event.resume === null), resumed = records.findLast(event => event.resume);
       assert.equal(resumed.resume, started.sessionId);
-      assert.equal((await page.evaluate(paneId => window.agentrix.nativeSession.snapshot(paneId), id)).value?.switchState ?? null, null);
+      // No switch is under way: an app conversation keeps only its stable run-mode record.
+      assert.equal((await page.evaluate(paneId => window.agentrix.nativeSession.snapshot(paneId), id)).value?.switchState?.phase ?? 'stable', 'stable');
     }
     await exerciseSwitch(name, { page, card, evidence, profile, projectId, id, roleId });
   } catch (error) {
