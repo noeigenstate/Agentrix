@@ -18,13 +18,6 @@ import './room-report.css';
 
 type Props = { item: RunItem; name: string; words: string; projectId: string; onError: (message: string) => void };
 
-// The checks a role handed back as tags, each count before its word: the passed ones and, only when there are any, the failed ones. Each tag is an item
-// of its own row, so the two counts read apart with no mark between them.
-function Checks({ passed, failed }: { passed: number; failed: number }) {
-  return <span className="room-checks"><span className="soft-tag room-checks-passed">{t('{passed} 通过', { passed })}</span>
-    {failed > 0 && <span className="soft-tag room-checks-failed">{t('{failed} 失败', { failed })}</span>}</span>;
-}
-
 // The decision the report leaves to the lead, by main's own fields: its count and the words of the first one, when main recorded them. The label and
 // the count of the others hold together, so on a narrow window no piece of the row wraps to a line of its own.
 function Decision({ item }: { item: RunItem }) {
@@ -65,7 +58,7 @@ function Status({ ran, unverified }: { ran: HandbackCheck[]; unverified: string[
 }
 
 export function RoomReport({ item, name, words, projectId, onError }: Props) {
-  const { block: { checks, needsDecision, summary, findings = [], ran = [], unverified = [] }, mentionsOwner } = item.handback!;
+  const { block: { needsDecision, summary, findings = [], ran = [], unverified = [] }, mentionsOwner } = item.handback!;
   const key = `${projectId}\u0000${item.key}`;
   // A piece that calls the owner, by main's own rule, is never folded away.
   const fold = useMemo(() => foldReport(reportUnits(words), text => mentionsOwner && ownerAskParts(text).some(part => part.token !== null)), [words, mentionsOwner]);
@@ -74,9 +67,8 @@ export function RoomReport({ item, name, words, projectId, onError }: Props) {
   const unit = (shown: ShownUnit, index: number) => <div key={index} className={`room-report-unit is-${shown.kind}`}>
     <Markdown text={shown.text} ownerAsk={mentionsOwner} paths="short" /></div>;
   const asking = rest.filter(shown => !shown.folded), folded = rest.filter(shown => shown.folded);
-  const tally = checks.passed + checks.failed > 0 ? <Checks {...checks} /> : null;
-  const top = (heading: ShownUnit | null) => (heading || tally) && <div className="room-report-top">
-    {heading && <div className="room-report-lead">{unit(heading, -1)}</div>}{tally}</div>;
+  // The opening alone: the checks' results are in 完成状态, so no count stands beside it.
+  const top = lead && <div className="room-report-lead">{unit(lead, -1)}</div>;
   const panels = <>
     {(ran.length > 0 || unverified.length > 0) && <Panel id={`${key}\u0000status`} label={t('完成状态')}
       meta={ran.length ? t('{count} 项检查', { count: ran.length }) : null}><Status ran={ran} unverified={unverified} /></Panel>}
@@ -87,11 +79,11 @@ export function RoomReport({ item, name, words, projectId, onError }: Props) {
   </>;
   return <div className="room-report">
     {words ? <Message id={`${item.key}:handback`} className="room-report-body" text={words} who={name} onError={onError}>
-      {top(lead)}
+      {top}
       {needsDecision > 0 && <Decision item={item} />}
       {asking.length > 0 && <div className="room-report-asks">{asking.map(unit)}</div>}
       {panels}
-    </Message> : <>{top(null)}{needsDecision > 0 && <Decision item={item} />}{panels}</>}
+    </Message> : <>{needsDecision > 0 && <Decision item={item} />}{panels}</>}
     {named.length > 0 && <FileCards projectId={projectId} files={named} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}
   </div>;
 }

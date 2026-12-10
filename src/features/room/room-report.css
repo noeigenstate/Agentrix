@@ -1,5 +1,5 @@
 /* A role's report in a light card under its avatar (layout B, soft and layered): the head and every line of the report start on one left edge, the card's
-   inner edge. The opening sentence is a size larger and semibold with the check counts beside it as soft tags, the decision sits on a lighter row with a
+   inner edge. The opening sentence is a size larger and semibold, the decision sits on a lighter row with a
    tinted label, the points stand one under another with no bullets, no indents and no bold lines. Only this block's type changes: the conversation's
    own Markdown elsewhere is untouched. Sizes and weights are the shared scale (typography.css), every colour a theme token, so both themes hold. */
 .reading-step.is-report > .reading-step-body { gap: var(--space-1); margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-3) var(--space-4);
@@ -9,14 +9,9 @@
 .room-report > * { max-width: 100%; }
 .room-report-body { align-self: stretch; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-report-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-/* The opening sentence and the counts on one row, the counts wrapping under it on a narrow card. */
-.room-report-top { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-3); }
-.room-report-lead { flex: 0 1 auto; min-width: 0; font-size: calc(var(--fs-verdict) * var(--reading-text, 1)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
+.room-report-lead { min-width: 0; font-size: calc(var(--fs-verdict) * var(--reading-text, 1)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
 .room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; padding: 0; border: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .room-report-lead .reading-markdown strong { font-weight: inherit; }
-.room-checks { display: inline-flex; flex: none; align-items: center; gap: var(--space-1); font-variant-numeric: tabular-nums; }
-.room-checks-passed { --tone: var(--success); --tone-text: var(--success-text); }
-.room-checks-failed { --tone: var(--danger); }
 .room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
 
 /* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. */
@@ -48,7 +43,7 @@
    line's name, a caret's width in. The words that call the owner stand above them, never folded. */
 .room-report-asks { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-2); }
 .room-report-panel { align-self: stretch; min-width: 0; margin-top: var(--space-1); border-top: 1px solid var(--divider); }
-.room-report-decide + .room-report-panel, .room-report-top + .room-report-panel, .room-report-asks + .room-report-panel { margin-top: var(--space-3); }
+.room-report-decide + .room-report-panel, .room-report-lead + .room-report-panel, .room-report-asks + .room-report-panel { margin-top: var(--space-3); }
 .room-report-panel-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: var(--space-2) 0 0; border: 0; background: none; text-align: left;
   font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text, 1))/var(--lh-ui) var(--font-ui); color: var(--text-2); cursor: pointer; }
 .room-report-panel-head:hover { color: var(--text-1); }

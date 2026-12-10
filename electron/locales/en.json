@@ -3311,8 +3311,6 @@
   "界面修正": "Layout fixes",
   "@ 成员名单恢复成图标在左、名字紧跟其后；卡死的成员会把原因完整写出来；报错提示挪到输入框上方，不再挡住输入框和发送按钮。": "The mention list is back to icon first with the name right after it, a stuck member shows its full reason, and error notices sit above the input instead of covering it and the send button.",
   "{files} 个文件改动": "{files} files changed",
-  "{passed} 通过": "{passed} passed",
-  "{failed} 失败": "{failed} failed",
   "待总指挥决定": "For the orchestrator to decide",
   "另有 {count} 件": "{count} more",
   "完成状态": "Status",

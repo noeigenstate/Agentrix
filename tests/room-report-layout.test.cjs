@@ -109,9 +109,9 @@ function measure() {
   const label = document.querySelector('.room-report-decide-label').getBoundingClientRect(), words = document.querySelector('.room-report-decide-text').getBoundingClientRect();
   const cells = [...document.querySelectorAll('.reading-markdown td')].map(cell => ({ text: cell.textContent.trim(), lines: lines(cell) }));
   const scroller = document.querySelector('.reading-scroll');
-  const top = document.querySelector('.room-report-top'), lead = top.querySelector('.room-report-lead');
+  const lead = document.querySelector('.room-report-lead');
   return { body: width(body), pieces: [...body.querySelectorAll('.room-report-points > .room-report-unit')].filter(shown).map(width), items, cells,
-    lead: { width: width(lead), top: width(top), lines: lines(lead), checksTop: top.querySelector('.room-checks').getBoundingClientRect().top, leadTop: lead.getBoundingClientRect().top },
+    lead: { width: width(lead), lines: lines(lead) },
     decide: { labelBottom: label.bottom, wordsTop: words.top },
     tables: [...document.querySelectorAll('.reading-markdown table')].map(table => ({ scroll: table.scrollWidth, shown: table.clientWidth })),
     page: { scroll: scroller.scrollWidth, shown: scroller.clientWidth } };
@@ -145,8 +145,7 @@ test('a role report keeps its width at every list depth and a table breaks no st
     // The pieces stack one under another, each the full width of the words, never columns side by side.
     for (const piece of laid.pieces) assert.ok(piece >= laid.body - 2, `${width}px: a piece takes the words' width (${piece} of ${laid.body})`);
     // The opening shares its row with the counts only while it fits on one line; a longer one takes the row and the counts go under it.
-    assert.ok(laid.lead.lines === 1 || laid.lead.width >= laid.lead.top - 2, `${width}px: the opening is never squeezed beside the counts (${laid.lead.width} of ${laid.lead.top})`);
-    if (width === 1180) assert.ok(Math.abs(laid.lead.checksTop - laid.lead.leadTop) < 8, 'on a wide window the counts stand beside the opening');
+    assert.ok(laid.lead.width >= laid.body - 2, `${width}px: the opening takes the report's whole width (${laid.lead.width} of ${laid.body})`);
     for (const item of laid.items) {
       assert.ok(item.width >= item.room - 2, `${width}px: "${item.text}" keeps the width its depth leaves (${item.width} < ${item.room})`);
       assert.deepEqual([item.indent, item.marker], [0, 'none'], `${width}px: "${item.text}" has no bullet and no indent`);

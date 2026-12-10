@@ -22,12 +22,6 @@ async function colorCheck(target, name, token, property = 'backgroundColor', pse
   return check(name, actual === expected, actual + ' / ' + expected);
 }
 
-// A soft tag (layout B): its words in their colour on a light tint of it, never a bare line of coloured words.
-const tinted = (target, name) => target.evaluate(el => {
-  const fill = getComputedStyle(el).backgroundColor;
-  return fill !== 'rgba(0, 0, 0, 0)' && fill !== 'transparent';
-}).then(pass => check(name, pass));
-
 // Words that never arrived (layout B): the quiet grey, with the warning colour only on the dot before them.
 const quietWarning = target => Promise.all([colorCheck(target, '未送达的话为灰字', '--text-2', 'color'),
   colorCheck(target, '未送达前的点为警示色', '--warning', 'backgroundColor', '::before')]);
@@ -162,15 +156,11 @@ async function workbenchFrame(page) {
 async function results({ page, shot }) {
   // The member list arrives a moment after the reload; the whole-window shots show it.
   await page.locator('.team-member-main').first().waitFor();
-  const group = page.locator('.room-checks'), passed = '.room-checks-passed', failed = '.room-checks-failed';
-  await group.scrollIntoViewIfNeeded();
   const opening = page.locator('[data-room-entry="run:report"] .room-report-lead');
-  await shot('counts', group, [label('通过数', passed), label('失败数', failed)], [
-    check('通过和失败次数', (await group.locator('.soft-tag').allInnerTexts()).join('|') === '3 通过|1 失败', await group.innerText()),
-    await colorCheck(group.locator(passed), '通过为绿色', '--success-text', 'color'), await colorCheck(group.locator(failed), '失败为红色', '--danger', 'color'),
-    await tinted(group.locator(passed), '通过是浅底小标签'), await tinted(group.locator(failed), '失败是浅底小标签'),
-    check('数字小于结论', await group.locator(passed).evaluate(el => parseFloat(getComputedStyle(el).fontSize)) < await opening.evaluate(el => parseFloat(getComputedStyle(el).fontSize))),
-    check('标签在结论旁边', Math.abs(await group.evaluate(el => el.getBoundingClientRect().top) - await opening.evaluate(el => el.getBoundingClientRect().top)) < 8),
+  await opening.scrollIntoViewIfNeeded();
+  // The checks' results are in 完成状态: no count stands beside the opening.
+  await shot('opening', opening, [label('结论', '.room-report-lead')], [
+    check('结论旁没有通过和失败次数', await page.locator('[data-room-entry="run:report"] .room-checks').count() === 0),
   ]);
   const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
   const points = body.locator('.room-report-points > .room-report-unit'), visible = () => points.evaluateAll(all => all.filter(el => !el.hidden).length);
@@ -402,7 +392,7 @@ async function narrowReport({ page, shot }) {
   await body.locator('.file-card.is-thumb img').waitFor({ timeout: 10000 });
   await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .file-card.is-thumb img')?.complete);
   await wheelIntoView(page, body.locator('.room-report-lead'));
-  const fields = [label('通过和失败', '.room-checks'), label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
+  const fields = [label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
   const fitted = async () => { const out = await sideways(item); return check('没有内容横向超出 ' + narrow.width + ' 宽', !out.length, out.join('、')); };
   const head = await item.evaluate(el => { const name = el.querySelector('.room-who').getBoundingClientRect(), meta = el.querySelector('.room-report-meta');
     return { line: !meta || Math.abs(meta.getBoundingClientRect().top - name.top) < name.height, width: el.getBoundingClientRect().width }; });
