@@ -170,9 +170,8 @@ function nativeSubagent(deps, spec, signal, { runtimeSessionId, providerSessionI
     || signal.terminalId !== spec.terminalId) return;
   const calls = deps.callsOf(s, project);
   if (folder) calls.setFolder(folder);
-  // A start no Agent or Task call of the conversation launched belongs to Claude Code's own helpers (the automatic compact
-  // among them, typed or not): it is held, never listed as a member.
-  calls.subagent(signal, !signal.agentType || !signal.launched);
+  // An untyped SDK hook may belong to Claude's own helper.
+  calls.subagent(signal, !signal.agentType);
   deps.scheduleState();
 }
 

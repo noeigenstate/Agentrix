@@ -184,7 +184,7 @@ function createClaudeSession(spec, emit, dependencies) {
     } else return;
     setState(state);
   }
-  function reportSubagent(run, kind, input, toolUseId, launched) {
+  function reportSubagent(run, kind, input, toolUseId) {
     const at = now();
     // Folder discovery is asynchronous. Keep start/stop order and recheck ownership after that read.
     return run.subagentReports = (run.subagentReports || Promise.resolve()).then(async () => {
@@ -195,9 +195,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (!current()) return;
       const signal = { kind, terminalId: spec.terminalId, agentId: input.agent_id, agentType: (input.agent_type ?? '').trim(),
         transcriptPath: kind === 'stop' && typeof input.agent_transcript_path === 'string' ? input.agent_transcript_path : null,
-        toolUseId: typeof toolUseId === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(toolUseId) ? toolUseId : null, at,
-        // A stop is the conversation's when its start was.
-        launched: kind === 'start' ? launched === true : run.subagents.get(input.agent_id)?.signal.launched === true };
+        toolUseId: typeof toolUseId === 'string' && /^[A-Za-z0-9_-]{1,160}$/.test(toolUseId) ? toolUseId : null, at };
       const binding = { runtimeSessionId: spec.runtimeSessionId, providerSessionId: providerId, folder };
       if (kind === 'start') run.subagents.set(signal.agentId, { signal, binding });
       await spec.onSubagent(signal, binding);
@@ -407,7 +405,7 @@ function createClaudeSession(spec, emit, dependencies) {
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
-        onSubagent: (kind, input, toolUseId, launched) => reportSubagent(run, kind, input, toolUseId, launched),
+        onSubagent: (kind, input, toolUseId) => reportSubagent(run, kind, input, toolUseId),
         onEffort: level => observeEffort(run, level),
         canUseTool: async (name, input, context) => {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };

@@ -91,19 +91,15 @@ test("a native Claude session's Agent-tool sub-agent has its row from SubagentSt
   const helperStopped = Promise.withResolvers();
   const runtime = await sessionFixture(t, f, (signal, binding) => {
     host.spec.onSubagent(signal, binding);
-    if (!signal.agentId.startsWith('internal-')) return;
+    if (signal.agentId !== 'internal-helper') return;
     helperRows.push(calls.snapshot());
-    if (signal.kind === 'stop' && signal.agentId === 'internal-typed') helperStopped.resolve();
+    if (signal.kind === 'stop') helperStopped.resolve();
   });
-  // Claude Code's own helpers (the automatic compact among them) start sub-agents no Agent call launched, typed or not.
   await runtime.hook('SubagentStart', { agent_id: 'internal-helper', agent_type: '' });
   await runtime.hook('SubagentStop', { agent_id: 'internal-helper', agent_type: undefined });
-  await runtime.hook('SubagentStart', { agent_id: 'internal-typed', agent_type: 'general-purpose' });
-  await runtime.hook('SubagentStop', { agent_id: 'internal-typed' });
   await helperStopped.promise;
-  assert.deepEqual(helperRows, [[], [], [], []]);
+  assert.deepEqual(helperRows, [[], []]);
   assert.equal(fs.existsSync(f.folder), false);
-  await runtime.hook('PreToolUse', { agent_id: undefined, tool_name: 'Agent', tool_input: { description: 'Explore', prompt: 'Look around' } });
   assert.deepEqual(await runtime.hook('SubagentStart'), {});
   const rows = () => calls.snapshot().flatMap(group => group.items);
   await until(() => rows().length === 1);
@@ -147,31 +143,13 @@ test('the sub-agent callbacks answer {} and change no query option', async t => 
   for (const [event, kind] of [['SubagentStart', 'start'], ['SubagentStop', 'stop']]) {
     const callback = options.hooks[event]?.[0]?.hooks[0]; assert.equal(typeof callback, 'function');
     assert.deepEqual(await callback(input, 'toolu_child', { signal: abort.signal }), {});
-    assert.deepEqual(reports.at(-1), [kind, input, 'toolu_child', false], 'no Agent call launched it');
+    assert.deepEqual(reports.at(-1), [kind, input, 'toolu_child']);
   }
   assert.deepEqual({ ...options, hooks: null }, before);
   assert.equal(fs.readFileSync(options.settings, 'utf8'), settings);
   const policy = await options.hooks.PreToolUse[0].hooks[0]({ tool_name: 'Read', tool_input: { file_path: 'file' } });
   assert.equal(policy.hookSpecificOutput.permissionDecision, 'deny');
   assert.equal(options.systemPrompt.append.includes('Existing context'), true);
-});
-
-test('a sub-agent start is the conversation’s only against an Agent or Task call the hook let through, once each, until the turn ends', async t => {
-  const f = workspace(t), abort = new AbortController(), reports = [];
-  t.after(() => abort.abort());
-  let decision = { behavior: 'defer' };
-  const options = queryOptions({ owner: 'gui', cwd: f.cwd, env: { PATH: '' } }, { abort, key: 'offline-only', executable: 'offline-only',
-    policy: () => decision, canUseTool: async () => ({ behavior: 'deny' }), onSubagent: (...args) => reports.push(args[3]) });
-  const hook = (event, input) => options.hooks[event][0].hooks[0]({ session_id: f.parentId, agent_id: 'child', agent_type: 'Explore', ...input },
-    undefined, { signal: abort.signal });
-  const agent = () => hook('PreToolUse', { agent_id: undefined, tool_name: 'Agent', tool_input: { description: 'Look', prompt: 'Look around' } });
-  await hook('SubagentStart');
-  await agent(); await hook('SubagentStart'); await hook('SubagentStart');
-  await hook('PreToolUse', { agent_id: undefined, tool_name: 'Read', tool_input: { file_path: 'file' } }); await hook('SubagentStart');
-  decision = { behavior: 'deny', reason: 'Refused' }; await agent(); await hook('SubagentStart');
-  decision = { behavior: 'defer' }; await agent(); await hook('Stop', { agent_id: undefined }); await hook('SubagentStart');
-  await hook('SubagentStop');
-  assert.deepEqual(reports, [false, true, false, false, false, false, false]);
 });
 
 test('native sub-agent signals stay ordered and ignore invalid or retired query callbacks', async t => {
@@ -181,7 +159,7 @@ test('native sub-agent signals stay ordered and ignore invalid or retired query 
   await until(() => reports.length === 2);
   assert.equal(reports.length, 2);
   assert.deepEqual(reports[0].signal, { kind: 'start', terminalId: 'terminal', agentId: 'child', agentType: 'Explore',
-    transcriptPath: null, toolUseId: 'toolu_child', at: at(0), launched: false });
+    transcriptPath: null, toolUseId: 'toolu_child', at: at(0) });
   assert.equal(reports[1].signal.kind, 'stop'); assert.equal(reports[1].signal.toolUseId, null);
   assert.deepEqual(reports[0].binding, { runtimeSessionId: 'native-run', providerSessionId: f.parentId, folder: f.folder });
   await runtime.hook('SubagentStart', { session_id: 'other-session' });
