@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { chooseFromAppMenu } from './app-menu-helper.mjs';
-import { closeLiveTerminal, showLiveTerminal, startOwnerTerminal } from './mode-switch.mjs';
+import { startOwnerTerminal } from './mode-switch.mjs';
+import { startConversation } from '../tests/helpers/desktop-task-fixture.mjs';
 import { desktopEnvironment, prepareProviders } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url), root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -43,19 +44,11 @@ const errors = [];
 try {
   app = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
-  await app.evaluate(({ app, shell, dialog }) => {
-    globalThis.navigationOpened = []; globalThis.editorCloseReply = 2; globalThis.navigationSSH = new Map();
+  await app.evaluate(({ shell, dialog }) => {
+    globalThis.navigationOpened = []; globalThis.editorCloseReply = 2;
     shell.openPath = async target => { globalThis.navigationOpened.push(target); return ''; };
     shell.openExternal = async target => { globalThis.navigationOpened.push(target); };
     dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? globalThis.editorCloseReply : 1 });
-    // The Windows SSH fixture echoes input; retain its authenticated prompt to seed an agent lifecycle below.
-    const require = process.getBuiltinModule('module').createRequire(process.getBuiltinModule('path').join(app.getAppPath(), 'package.json'));
-    const { RemoteConnection } = require('./electron/remote-connection.cjs');
-    const receive = RemoteConnection.prototype.receive;
-    RemoteConnection.prototype.receive = function(message) {
-      receive.call(this, message);
-      if (message.type === 'event' && message.event?.type === 'shell-prompt') globalThis.navigationSSH.set(this.project.id, { connection: this, event: message.event });
-    };
   });
   await page.waitForSelector('.project-panel');
   await waitFor(async () => (await state()).projects.find(project => project.id === local.id).shellReady, 'ordinary shell restores while legacy-finished terminals remain stopped');
@@ -103,52 +96,25 @@ try {
   assert.equal(await page.getByRole('button', { name: /VS Code|标记开发完成/ }).count(), 0);
   await page.screenshot({ path: path.join(output, 'unsupported.png') });
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
-  const owners = new Map();
   const fixtureTerminal = async (project, id) => (await state()).projects.find(item => item.id === project.id).terminals.find(terminal => terminal.id === id);
   const remoteId = await startOwnerTerminal(page, remote.id);
   await waitFor(async () => (await fixtureTerminal(remote, remoteId))?.shellReady, 'real SSH transport ready');
   assert.equal((await fixtureTerminal(remote, remoteId)).ownerShell, true);
   const sessionId = (await fixtureTerminal(remote, remoteId)).sessionId;
-  await app.evaluate((_, id) => {
-    const { connection, event } = globalThis.navigationSSH.get(id);
-    connection.receive({ type: 'event', event: { ...event, type: 'agent-started', sequence: event.sequence + 1, agent: 'claude', cwd: connection.project.path } });
-  }, remoteId);
-  await waitFor(async () => (await fixtureTerminal(remote, remoteId))?.cliActive, 'visible SSH fixture agent');
-  // Cycle all four cards, including a live reading view whose hidden xterm cannot take focus.
-  for (const project of [legacy, closed]) {
-    const terminalId = await startOwnerTerminal(page, project.id);
-    owners.set(project.id, terminalId);
-    await waitFor(async () => (await fixtureTerminal(project, terminalId))?.shellReady, 'navigation shell ready');
-    await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'AGENT_FIXTURE> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
-    await waitFor(async () => (await fixtureTerminal(project, terminalId))?.cliActive, 'visible navigation fixture agent');
-    assert.equal((await fixtureTerminal(project, terminalId)).ownerShell, true);
-  }
+  // Small cards show conversations only: a plain shell, local or over SSH, stays in the open project.
+  assert.equal(await second.locator(`[data-terminal-id="${remoteId}"]`).isVisible(), false, 'the SSH owner shell stays off the small card');
   const hiddenShell = (await state()).projects.find(project => project.id === local.id).terminals[0].id;
-  const agentId = (await page.evaluate(async id => {
-    const result = await window.agentrix.addTerminal(id, false);
-    if (!result.ok) throw new Error(result.error);
-    const terminal = await window.agentrix.startTerminal(result.value);
-    if (!terminal.ok) throw new Error(terminal.error);
-    return result.value;
-  }, local.id));
-  await waitFor(async () => (await fixtureTerminal(local, agentId))?.shellReady, 'navigation agent shell ready');
-  // Agent lifecycle alone no longer enables the composer: draw the CLI's positive idle-input evidence too.
-  // The agent a terminal runs is Claude Code (Codex opens in native mode), so the frame is Claude Code's input box.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "Send-AgentrixEvent 'agent-started' -Agent 'claude'; Clear-Host; Write-Host '────'; Write-Host '❯ '; Write-Host '────'; Write-Host '  ⏸ manual mode on'; Start-Sleep 3600\r"), agentId);
-  await waitFor(async () => (await state()).projects.find(project => project.id === local.id).terminals.find(terminal => terminal.id === agentId)?.cliActive, 'navigation fake agent session');
+  const agentId = await startConversation(page, local.id, waitFor);
   const agent = first.locator(`[data-terminal-id="${agentId}"]`);
   await agent.locator('.reading-composer textarea').waitFor();
   await page.waitForFunction(id => document.querySelector(`[data-terminal-id="${id}"] .reading-composer textarea`)?.disabled === false, agentId);
-  assert.equal(await first.locator(`[data-terminal-id="${hiddenShell}"]`).isVisible(), false, 'the ordinary shell stays hidden beside the visible reading agent');
+  assert.equal(await first.locator(`[data-terminal-id="${hiddenShell}"]`).isVisible(), false, 'the ordinary shell stays hidden beside the visible conversation');
   assert.equal(await first.locator('.terminal-split:visible').count(), 1);
-  const popup = await showLiveTerminal(page, agentId);
-  assert.equal(await popup.locator('.terminal-host').isVisible(), true, 'the popup uses the picked agent terminal');
-  assert.equal(await agent.locator('.reading-view').count(), 1, 'the reading view remains mounted under the terminal');
-  await closeLiveTerminal(page, agentId);
-  await agent.locator('.reading-composer textarea').waitFor();
+  // Since 1.6.12-beta.8 a conversation pane shows only its reading view; it has no terminal popup.
+  assert.equal(await agent.locator('.reading-view').count(), 1, 'the agent pane reads its conversation');
   const order = [legacy, closed, remote, local], hud = page.locator('.project-switch-hud');
   assert.equal(await hud.getAttribute('aria-live'), 'polite');
-  const assertSwitch = async (project, overview = true, input = project === local ? '.reading-composer textarea' : '.xterm-helper-textarea') => {
+  const assertSwitch = async (project, overview = true, input = '.reading-composer textarea') => {
     const panel = page.locator(`[data-project-id="${project.id}"]`), position = order.indexOf(project) + 1;
     await page.waitForFunction(({ id, overview, input }) => {
       const panel = document.querySelector(`[data-project-id="${id}"]`);
@@ -167,14 +133,13 @@ try {
     if (overview) assert.equal(await page.locator('.focus-mode').count(), 0, 'shortcut focus never expands a small card');
     else assert.equal(await panel.isVisible(), true);
   };
-  // An empty xterm can give its helper textarea zero width; visibility belongs to its terminal host.
-  const remoteSplit = second.locator(`[data-terminal-id="${remoteId}"]`);
-  const remoteInput = remoteSplit.locator('.terminal-host .xterm-helper-textarea');
+  // Every card, with a conversation or not, takes a shortcut's focus in its message box.
+  const remoteInput = second.locator('.reading-composer textarea');
   await remoteInput.focus();
   for (const project of [local, legacy, closed, remote]) { await page.keyboard.press('Control+Shift+ArrowRight'); await assertSwitch(project); }
   for (const project of [closed, legacy, local, remote]) { await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(project); }
   await page.keyboard.press('Control+Shift+ArrowRight'); await page.waitForTimeout(350); await page.screenshot({ path: path.join(output, 'project-switch-overview.png') }); await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(remote);
-  // If the composer refuses focus, the hidden xterm also fails and the card is the final fallback.
+  // If the composer refuses focus, the card is the final fallback.
   await first.locator('.reading-composer textarea').evaluate(node => { node.focus = () => {}; });
   try { await page.keyboard.press('Control+Shift+ArrowRight'); await assertSwitch(local, true, null); }
   finally { await first.locator('.reading-composer textarea').evaluate(node => { delete node.focus; }); }
@@ -183,10 +148,7 @@ try {
   await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(remote);
   // A card with no agent running is the conversation with its message box: switching lands in the box, ready for the first message.
   // Even when both the box and the card refuse focus, the cursor must advance.
-  const closedTerminal = owners.get(closed.id);
-  assert.deepEqual(await page.evaluate(id => window.agentrix.closeTerminal(id), closedTerminal), { ok: true, value: true });
-  await page.locator(`[data-terminal-id="${closedTerminal}"]`).waitFor({ state: 'detached' });
-  await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(closed, true, '.reading-composer textarea');
+  await page.keyboard.press('Control+Shift+ArrowLeft'); await assertSwitch(closed);
   await remoteInput.focus();
   const refuseFocus = (id, refuse) => page.evaluate(({ id, refuse }) => {
     const card = document.querySelector(`[data-project-id="${id}"]`);
@@ -219,8 +181,15 @@ try {
   await page.getByRole('menuitem', { name: '打开项目目录', exact: true }).click(); await settled(true);
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).waitFor();
-  await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
+  // The owner's SSH terminal is read in the open project, where a folder link shows the folder in its file list.
+  const remoteSplit = page.locator(`[data-terminal-id="${remoteId}"]`);
+  // The alias is a link to docs/nested: both links open that folder, so it is closed before each.
+  const nested = page.getByRole('treeitem', { name: 'nested', exact: true });
   for (const target of ['/srv/fixture/docs/nested', '/srv/fixture/docs-alias']) {
+    if (await nested.count() && await nested.getAttribute('aria-expanded') === 'true') {
+      await nested.click();
+      await waitFor(async () => (await nested.getAttribute('aria-expanded')) === 'false', 'the linked folder is closed before its link');
+    }
     // The SSH fixture echoes through the real transport, including this OSC-8 link.
     await page.evaluate(({ id, target }) => window.agentrix.writeTerminal(id, `\x1b[2J\x1b[H\x1b]8;;${target}\x07REMOTE_DOCS_LINK\x1b]8;;\x07\r\n`), { id: remoteId, target });
     const link = remoteSplit.locator('.xterm-rows').getByText('REMOTE_DOCS_LINK', { exact: true });
@@ -244,16 +213,12 @@ try {
     await screen.hover({ position });
     await waitFor(async () => remoteSplit.locator('.terminal-host').getAttribute('title').then(title => title?.includes(target)), 'terminal link hover ready');
     await screen.click({ position, modifiers: ['Control'] });
-    // The folder opens in a popup over the overview: only a project's header or a shortcut opens its page.
-    const popup = page.locator('.file-popup');
-    await popup.getByRole('listitem').filter({ hasText: 'note.txt' }).waitFor();
-    assert.equal(await page.locator('.focus-mode').count(), 0, 'a folder link never opens the project page');
-    await page.waitForTimeout(400); // past the popup's fade-in
+    // With its page open, a folder link expands the folder in the file list; no popup covers the page.
+    await waitFor(async () => (await nested.getAttribute('aria-expanded')) === 'true', 'the linked folder opens in the file list');
+    assert.equal(await page.locator('.file-popup').count(), 0, 'with its page open, a folder link opens no popup');
+    assert.equal(await page.locator('.focus-mode').count(), 1);
     await page.screenshot({ path: path.join(output, target.endsWith('docs-alias') ? 'ssh-link-alias.png' : 'ssh-link-directory.png') });
-    await page.keyboard.press('Escape'); await popup.waitFor({ state: 'detached' });
   }
-  await second.getByRole('button', { name: `进入 ${remote.name}`, exact: true }).click(); await settled(true);
-  await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'README.md', exact: true }).click();
   const editor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
   await editor.fill('# 未保存草稿\n\n[查看文档目录](docs/nested/)\n');
@@ -285,6 +250,6 @@ try {
   }
   assert.deepEqual(errors, []);
   console.log('PASS: project entry and return preserve F11 fullscreen; the app menu still enters and exits fullscreen');
-  console.log(`PASS: project shortcuts cycle reading/terminal/card focus with renewed ring and HUD in both views; removed sidebar/manual-finish/VS Code actions, local folder/browser retained, SSH root/nested/symlink/Markdown directories stay internal (terminal links in a popup, never the project page) and protect drafts. Screenshots: ${output}`);
+  console.log(`PASS: project shortcuts cycle message-box/card focus with renewed ring and HUD in both views; removed sidebar/manual-finish/VS Code actions, local folder/browser retained, SSH root/nested/symlink/Markdown directories stay internal (a terminal link in the open project shows its folder in the file list) and protect drafts. Screenshots: ${output}`);
 } catch (error) { if (page) await page.screenshot({ path: path.join(output, 'failure.png') }).catch(() => {}); throw error; }
 finally { if (app) await app.close(); await ssh.close(); }
