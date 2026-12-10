@@ -59,7 +59,7 @@ for (const [input, expected] of assignments) {
 }
 
 test('URL credentials keep the scheme and host', () => {
-  check('Connect https://lisa:p%40ss@build.example.org:8443/api and ssh://root:abc@192.168.122.2/repo',
+  check('Connect https://lisa:p%40ss@build.example.org:8443/api and ssh://root:abc@192.168.50.7/repo',
     'Connect https://<user>:<secret>@build.example.org:8443/api and ssh://<user>:<secret>@<ip>/repo',
     { 'url-credentials': 2, ip: 1 });
 });
@@ -91,7 +91,7 @@ test('ID numbers require a real calendar date and are counted before phones', ()
 });
 
 test('IPv4 addresses validate octets and preserve punctuation and ports', () => {
-  check('Host 192.168.122.2:22; peer 10.0.0.8. DNS 8.8.8.8; invalid 256.12.3.4, 10.400.0.1',
+  check('Host 192.168.50.7:22; peer 10.0.0.8. DNS 8.8.8.8; invalid 256.12.3.4, 10.400.0.1',
     'Host <ip>:22; peer <ip>. DNS <ip>; invalid 256.12.3.4, 10.400.0.1', { ip: 3 });
 });
 
@@ -132,10 +132,10 @@ test('context literals ignore case, regex syntax, duplicates, and short entries'
   const context = {
     homes: ['E:\\Work\\Lisa', '/srv/staff/Lisa/', '/root', 'ab', ''],
     users: ['Lisa', 'LISA', 'xy', ''],
-    hosts: ['BUILD[01]', '192.168.122.2', 'ab', ''],
+    hosts: ['BUILD[01]', '192.168.50.7', 'ab', ''],
     words: ['Internal (Alpha)', 'SECRET', 'xy', ''],
   };
-  check(String.raw`e:\work\LISA\src /SRV/staff/lisa/tools /root/data Lisa lisa LISA Lisa2 alisa BUILD[01] 192.168.122.2 INTERNAL (alpha) ab xy <secret>`,
+  check(String.raw`e:\work\LISA\src /SRV/staff/lisa/tools /root/data Lisa lisa LISA Lisa2 alisa BUILD[01] 192.168.50.7 INTERNAL (alpha) ab xy <secret>`,
     String.raw`<home>\src <home>/tools <home>/data <user> <user> <user> Lisa2 alisa <host> <host> <redacted> ab xy <secret>`,
     { home: 3, user: 3, host: 2, word: 1 }, context);
 });
@@ -167,7 +167,7 @@ test('context replacements that expose new token boundaries are scrubbed in the 
 });
 
 test('SSH user@IP addresses are scrubbed while scoped npm package versions are kept', () => {
-  check('ssh deploy@192.168.122.2\nscp lisa@10.0.0.8:/repo ./repo\n@scope/pkg@1.2.3.4',
+  check('ssh deploy@192.168.50.7\nscp lisa@10.0.0.8:/repo ./repo\n@scope/pkg@1.2.3.4',
     'ssh deploy@<ip>\nscp lisa@<ip>:/repo ./repo\n@scope/pkg@1.2.3.4', { ip: 2 });
 });
 
@@ -279,7 +279,7 @@ test('a missing skills folder returns an empty list', async t => {
 
 test('an agent-written projectgrid SKILL.md leaves none of the original private values', async t => {
   const folder = await temporaryFolder(t);
-  const sensitive = ['C:\\Users\\fixture\\Desktop\\projectgrid', 'root@192.168.122.2', 'fg@xxxx', 'fixture.personal@example.com', '13800138000'];
+  const sensitive = ['C:\\Users\\fixture\\Desktop\\projectgrid', 'root@192.168.50.7', 'fg@xxxx', 'fixture.personal@example.com', '13800138000'];
   const skill = '# Project Grid 调试步骤\n\n'
     + `在 ${sensitive[0]} 运行 npm test。\n远程排查：ssh ${sensitive[1]}\n密码是 ${sensitive[2]}\n`
     + `如需联系作者：${sensitive[3]}，电话 ${sensitive[4]}。\n记录 git version 1.8.3.1，保持 CRLF。\n`;

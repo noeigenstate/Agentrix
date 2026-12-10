@@ -16,7 +16,7 @@ test('shared scrubText redacts secrets, personal data, paths and caller literals
     'API_KEY=sk-proj-Abc123def456Ghi789',
     '密码是 local-pass99',
     'Contact lisa.dev@example.org / 13800138000 / 110105200002290021',
-    'ssh root@192.168.122.2 from C:\\Users\\fixture\\code on BUILDNODE by alex',
+    'ssh root@192.168.50.7 from C:\\Users\\fixture\\code on BUILDNODE by alex',
   ].join('\n');
   const context = { homes: ['/srv/custom/fixture'], users: ['alex'], hosts: ['buildnode'] };
   const first = privacyScrub.scrubText(input, context);
