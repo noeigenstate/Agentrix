@@ -3,6 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "SSH 换总指挥", text: "SSH 项目在“团队与模型”里把总指挥换到另一款 CLI 后，正在进行的对话会在这一轮结束后带着交接搬过去，和本地项目一样。", highlight: true },
+  { title: "角色变动通知", text: "修复：指挥家模式下启用或移除角色后，正在运行的总指挥不知道，仍说角色没有启用；现在会随你的下一条消息告诉它。", highlight: true },
+  { title: "卡片不再卡住", text: "修复：角色在限定时间内没确认启动、被结束后，卡片一直停在“启动中 · 未确认”；现在显示“未能启动”，本地和 SSH 项目都一样。", highlight: true },
+  { title: "临时成员修正", text: "修复：关着指挥家模式时总指挥自己开的子任务，打开指挥家模式后被列成“临时 Developer”成员。", highlight: true },
+  { title: "Antigravity 完成状态", text: "修复：Antigravity 每次正常回答后都显示“本轮已结束，完成状态未知。”；现在只有模型没能回答时才这样显示。", highlight: true },
+  { title: "汇报去掉计数", text: "角色交回的卡片开头不再显示检查数目，检查情况在“完成状态”里看。", highlight: true },
   { title: "简单任务直接交", text: "指挥家模式下，单个简单任务由总指挥判断后把你的原话直接交给一个角色，角色做完直接回复你（卡片标“@你”，总览小卡片上也看得到）；能拆开的任务会同时派给几个角色。", highlight: true },
   { title: "Claude 计费方式", text: "设置里新增“Claude 计费方式”：选 API 用你保存的 API key，选订阅用 Claude Code 自己的登录；改了之后正在运行的会话直接切换，不再询问，有后台任务的等任务都结束后再切换。", highlight: true },
   { title: "角色汇报更简洁", text: "角色交回的卡片只显示一两句结论和检查结果，完成状态、改动摘要、详细说明各收成一行，点开再看。", highlight: true },

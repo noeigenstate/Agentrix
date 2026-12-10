@@ -3454,5 +3454,17 @@
   "默认只有总指挥": "Orchestrator alone",
   "新项目默认只有总指挥、指挥家模式关闭，团队角色由你在“团队与模型”里自己添加；已经配好的团队不受影响。": "A new project starts with the orchestrator alone and conductor mode off; you add team roles yourself in Team & models. Teams you already set up stay as they are.",
   "侧栏与对话合并": "One panel",
-  "左侧栏和对话合成一个面板，中间只有一条分隔线，输入框两侧的留白一样。": "The sidebar and the conversation are one panel with a single divider, and the message box has equal space on both sides."
+  "左侧栏和对话合成一个面板，中间只有一条分隔线，输入框两侧的留白一样。": "The sidebar and the conversation are one panel with a single divider, and the message box has equal space on both sides.",
+  "SSH 换总指挥": "SSH lead moves",
+  "SSH 项目在“团队与模型”里把总指挥换到另一款 CLI 后，正在进行的对话会在这一轮结束后带着交接搬过去，和本地项目一样。": "When you move an SSH project's orchestrator to another CLI in Team & models, the running conversation moves there with a handoff after its turn ends, as on a local project.",
+  "角色变动通知": "Role changes told",
+  "修复：指挥家模式下启用或移除角色后，正在运行的总指挥不知道，仍说角色没有启用；现在会随你的下一条消息告诉它。": "Fixed: after you enabled or removed roles in conductor mode, the running orchestrator was not told and still said the role was not enabled; it now hears the change with your next message.",
+  "卡片不再卡住": "No stuck cards",
+  "修复：角色在限定时间内没确认启动、被结束后，卡片一直停在“启动中 · 未确认”；现在显示“未能启动”，本地和 SSH 项目都一样。": "Fixed: a role stopped because it did not confirm its start in time kept its card at Starting · not confirmed; it now shows Failed to start, on local and SSH projects.",
+  "临时成员修正": "No stray members",
+  "修复：关着指挥家模式时总指挥自己开的子任务，打开指挥家模式后被列成“临时 Developer”成员。": "Fixed: sub-tasks the orchestrator started itself with conductor mode off were listed as a Temporary Developer member once conductor mode was turned on.",
+  "Antigravity 完成状态": "Antigravity status",
+  "修复：Antigravity 每次正常回答后都显示“本轮已结束，完成状态未知。”；现在只有模型没能回答时才这样显示。": "Fixed: every normal Antigravity answer was followed by This round ended; its completion state is unknown. It now shows only when the model could not answer.",
+  "汇报去掉计数": "No check counts",
+  "角色交回的卡片开头不再显示检查数目，检查情况在“完成状态”里看。": "A role's report no longer shows check counts beside its opening; the checks are under Status."
 }
