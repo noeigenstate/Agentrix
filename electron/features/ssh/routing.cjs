@@ -1,13 +1,14 @@
 const connecting = new WeakMap();
 const updating = new WeakMap();
 
-// Keep only the latest save for a connecting host. Its readiness never holds the save receipt.
-function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed }) {
+// Keep only the latest save for a connecting host. Its readiness never holds the save receipt. `guide` is the team's guide
+// as it is now: the server keeps it for the cards of roles added or redefined since the session opened.
+function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, guide = null }) {
   if (remote.closed) return null;
   const update = async () => {
     if (remote.closed || !bound()) return;
     try {
-      await remote.request('claude-lead', { claudeLead: lead }, { timeout: 3000 });
+      await remote.request('claude-lead', { claudeLead: lead, ...(guide && { guide }) }, { timeout: 3000 });
       if (remote.closed || !bound()) return;
       const previous = remote.appliedRouting?.conductor;
       remote.appliedRouting = { effective: routing?.effective ?? {}, roles: routing?.roles ?? [],

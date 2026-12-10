@@ -232,5 +232,15 @@ test('solo conductor launch on local and SSH tells the lead to work directly and
   }
   assert.ok(!remote.guide.text.endsWith('\n\n'), 'SSH solo guide must not append extra blank lines');
   assert.doesNotMatch(remote.guide.text, /agentrix-role-card/);
+
+  // A role added while that SSH session is open: the guide a routing save sends the server holds the card its seat names.
+  assert.deepEqual(f.save({ developer: { enabled: true, model: 'claude-sonnet-5-5', effort: 'low' } }, true), { ok: true });
+  const card = f.store.dispatchSeats(f.remote.id).developer.card, sent = f.store.remoteGuide(f.remote.id, 'claude');
+  assert.match(card, /^[a-f0-9]{32}$/);
+  assert.doesNotMatch(remote.guide.text, new RegExp('agentrix:role:' + card), 'the guide the session opened with has no such card');
+  assert.match(sent.text, new RegExp('^<!-- agentrix:role:' + card + ' [A-Za-z0-9+/=]+ -->$', 'm'));
+  assert.match(sent.key, /^[a-f0-9]{64}$/);
+  assert.deepEqual(f.save({}, false), { ok: true });
+  assert.equal(f.store.remoteGuide(f.remote.id, 'claude'), null, 'conductor mode off sends no guide');
 });
 

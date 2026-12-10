@@ -772,6 +772,14 @@ class RoutingStore {
       guide, note: launchNote({ conductor, remote, guidePath: guide?.path, hasRoles }) };
   }
 
+  // The guide of an SSH project's team as it is now, for a server whose session is already open: the cards of its roles ride
+  // in it (renderedGuide), and the card of a role added or redefined since the session opened is nowhere else on the server.
+  remoteGuide(projectId, agent) {
+    const seats = this.seatsInfo(projectId);
+    if (seats?.conductor !== true) return null;
+    return remoteGuide(this.launchSnapshot(true, seats, agent, String(this.routingNote() || '').slice(0, 8192)).guide);
+  }
+
   sessionKey(projectId, sessionId) {
     return JSON.stringify([canonical(this.dataDir), projectId, sessionId]);
   }

@@ -1921,8 +1921,11 @@ class Channel:
     def receive(self, message):
         op, worker = message.get("op"), self.worker
         if op == "claude-lead":
-            # Apply the complete seat before accepting later terminal input.
+            # Apply the complete seat before accepting later terminal input. The team's guide as it is now comes with a
+            # save made while the session is open: the cards of roles added or redefined since ride in it, and the role
+            # helper reads a card from any guide kept here.
             try:
+                if message.get("guide") is not None: worker.install_guide(message["guide"])
                 worker.write_claude_lead(message["claudeLead"])
                 worker.emit({"type": "response", "id": message.get("id"), "ok": True, "value": True})
             except (KeyError, OSError, ValueError):

@@ -56,13 +56,26 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
         assert 'start_role' in [tool['name'] for tool in replies[2]['tools']], replies
         assert json.loads(replies[3]['content'][0]['text'])['roles'] == [], replies
         assert json.loads(replies[5]['content'][0]['text']) == {'available': False, 'reason': 'ssh_memory_on_desktop'}, replies
+        # A save made while the session is open brings the team's guide: a role added since has its card on the server.
+        import hashlib
+        text = 'Guide\n\n<!-- agentrix:role:' + 'ab' * 16 + ' Um9sZQ== -->\n'
+        key = hashlib.sha256(text.encode()).hexdigest()
+        channel.receive({'op': 'claude-lead', 'id': 40, 'claudeLead': {'seatsMap': {}, 'conductor': True}, 'guide': {'key': key, 'text': text}})
+        assert messages[-1]['ok'], messages
+        kept = os.path.join(home, '.local', 'state', 'agentrix', 'ssh-routing', key, 'model-routing.md')
+        assert open(kept, encoding='utf-8').read() == text, kept
+        channel.receive({'op': 'claude-lead', 'id': 41, 'claudeLead': {'seatsMap': {}, 'conductor': True}, 'guide': {'key': 'bad', 'text': text}})
+        assert not messages[-1]['ok'], messages
         channel.receive({'op': 'claude-lead', 'id': 4, 'claudeLead': {'seatsMap': {}, 'conductor': False}})
         assert messages[-1]['ok'], messages
+        frames = request(1, 'initialize', {'protocolVersion': '2025-06-18'}) + request(2, 'tools/list', {})
+        frames += request(3, 'tools/call', {'name':'start_role', 'arguments': {'seat':'developer', 'title':'Check', 'brief':'Check.', 'readOnly': True}})
         result = subprocess.run([server['command']] + server['args'], input=frames.encode(), cwd=info['cwd'],
                                 env=dict(os.environ, **server['env']), stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
         assert result.returncode == 0, result.stderr.decode()
         replies = {item['id']: item['result'] for item in map(json.loads, result.stdout.splitlines())}
-        assert replies[2]['tools'] == [] and replies[3]['isError'], replies
+        # The lead lists its role tools in either mode (a CLI reads the list once); they refuse while the mode is native.
+        assert 'start_role' in [tool['name'] for tool in replies[2]['tools']] and replies[3]['isError'], replies[3]
         assert 'Conductor mode is off' in replies[3]['content'][0]['text'], replies
     finally:
         channel.close()
@@ -215,6 +228,11 @@ test('routing saves queue only the latest connecting-host update and bound ready
   await changed.promise;
   assert.deepEqual(requests, [['claude-lead', { claudeLead: next }, { timeout: 3000 }]]);
   assert.deepEqual(remote.appliedRouting, routing);
+  // The team's guide as it is now goes with the save, beside the seats.
+  const guide = { key: 'a'.repeat(64), text: 'Guide' };
+  await refreshRemoteRouting(remote, next, routing, { ...callbacks, changed() {}, guide });
+  assert.deepEqual(requests.at(-1), ['claude-lead', { claudeLead: next, guide }, { timeout: 3000 }]);
+  requests.pop();
 
   const receipt = Promise.withResolvers(), failed = [];
   remote.request = () => receipt.promise;

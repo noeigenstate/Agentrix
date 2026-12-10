@@ -131,7 +131,11 @@ function createSessionPresentation(host) {
         const remote = s.remoteConnection;
         if (remote?.request && !remote.closed) {
           const refresh = { seatsMap: routing.dispatchSeats(project.id) ?? {}, conductor: info?.conductor === true };
+          // A guide too large for the channel is left out: the seats still apply, and a role whose card is missing says so.
+          let guide = null;
+          try { guide = routing.remoteGuide?.(project.id, s.agent) ?? null; } catch (error) { report(error); }
           const update = refreshRemoteRouting(remote, refresh, info, {
+            guide,
             bound: () => sessions.get(s.terminalId) === s && s.remoteConnection === remote,
             changed: modeChanged => {
               if (modeChanged && s.cliActive) deliverMode(s, project, false, () => tellRemoteRouting(s, project, true));
