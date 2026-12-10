@@ -229,17 +229,24 @@ function isOwnedDirectory(stat, uid, forbiddenMode) {
   return stat.isDirectory() && (uid === undefined || stat.uid === uid) && !(stat.mode & forbiddenMode);
 }
 
+// The private folder of a project's role receipts outside Git, in the shared temporary folder: each level is this user's own real
+// folder that only they can open. A level this user owns whose mode was widened (a folder made by hand or by another tool, with
+// the umask's group bits) is narrowed back to 0700, since only its owner could have widened it; a level of another user, or a
+// link, is refused.
 function standaloneReceiptDirectory(cwd, { create = false, files = fs, temporary = tmpdir(), platform = process.platform, uid = process.getuid?.() } = {}) {
   const key = createHmac('sha256', 'agentrix-detached-directory').update(files.realpathSync(cwd)).digest('hex');
-  const root = files.realpathSync(temporary), owner = uid ?? files.statSync(root).uid;
+  const root = files.realpathSync(temporary), owner = uid ?? files.statSync(root).uid, forbidden = platform === 'win32' ? 0 : 0o077;
   const names = [platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, 'detached'];
   let folder = root;
   for (const name of names) {
     folder = path.join(folder, name);
     if (create) { try { files.mkdirSync(folder, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; } }
-    const stat = files.lstatSync(folder, { throwIfNoEntry: false });
+    let stat = files.lstatSync(folder, { throwIfNoEntry: false });
     if (!stat) break;
-    if (!isOwnedDirectory(stat, owner, platform === 'win32' ? 0 : 0o077)) throw new Error('Unsafe standalone receipt directory');
+    if (isOwnedDirectory(stat, owner, 0) && !isOwnedDirectory(stat, owner, forbidden)) {
+      try { files.chmodSync(folder, 0o700); stat = files.lstatSync(folder); } catch { /* Refused below. */ }
+    }
+    if (!isOwnedDirectory(stat, owner, forbidden)) throw new Error(`Unsafe standalone receipt directory: ${folder}`);
   }
   return path.join(root, ...names);
 }

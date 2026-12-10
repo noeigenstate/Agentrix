@@ -372,6 +372,30 @@ test('standalone Linux receipts use separate uid roots while Windows keeps its p
   assert.ok(locate('win32', 1001).startsWith(legacy + path.sep));
 });
 
+test('a Linux receipt folder this user owns with a widened mode is narrowed to 0700; another user\'s folder is still refused', t => {
+  const { standaloneReceiptDirectory } = require('../electron/session-files.cjs');
+  const temporary = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-receipt-mode-')));
+  t.after(() => fs.rmSync(temporary, { recursive: true, force: true }));
+  const cwd = fs.realpathSync(temporary);
+  // Every level exists with the given owner and mode until chmodSync narrows it (unless chmod fails).
+  function locate({ owner, mode, chmodFails = false }) {
+    const modes = new Map(), chmods = [];
+    const files = { ...fs, mkdirSync: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
+      lstatSync: folder => ({ uid: owner, mode: modes.get(folder) ?? mode, isDirectory: () => true }),
+      chmodSync: (folder, value) => { chmods.push(value); if (chmodFails) throw Object.assign(new Error('denied'), { code: 'EPERM' }); modes.set(folder, 0o40000 | value); } };
+    try { return { directory: standaloneReceiptDirectory(cwd, { create: true, files, temporary, platform: 'linux', uid: 1000 }), chmods }; }
+    catch (error) { return { error: error.message, chmods }; }
+  }
+  const widened = locate({ owner: 1000, mode: 0o40775 });
+  assert.ok(widened.directory?.startsWith(path.join(temporary, 'agentrix-dispatch-1000') + path.sep), JSON.stringify(widened));
+  assert.deepEqual(widened.chmods, [0o700, 0o700, 0o700]);
+  assert.deepEqual(locate({ owner: 1000, mode: 0o40700 }).chmods, [], 'a private folder is left as it is');
+  const foreign = locate({ owner: 1001, mode: 0o40700 });
+  assert.match(foreign.error, /^Unsafe standalone receipt directory: /);
+  assert.deepEqual(foreign.chmods, [], 'another user\'s folder is never changed');
+  assert.match(locate({ owner: 1000, mode: 0o40775, chmodFails: true }).error, /^Unsafe standalone receipt directory: /);
+});
+
 test('prune removes old orphaned receipt temp files and preserves recent replacements', t => {
   const store = receipts(t), now = Date.now(), old = store.file(randomUUID()) + '.123.tmp', recent = store.file(randomUUID()) + '.456.tmp';
   fs.writeFileSync(old, 'orphan'); fs.writeFileSync(recent, 'active');
