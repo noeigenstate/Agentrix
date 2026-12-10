@@ -122,7 +122,11 @@ function motionPage(log) {
     animations.push(animation); return animation;
   };
   const slot = { getBoundingClientRect: read('slot', rect(240, 40, 960, 700)), getClientRects: read('slot shown', [{}]) };
-  const panel = { parentElement: slot, classList: writes('panel'), style, animate: animate('panel'), getBoundingClientRect: read('panel', rect(20, 60, 300, 200)) };
+  const flight = new Proxy({}, {
+    set(target, key, value) { log.push(['write', `panel+${key}`]); target[key] = value; return true; },
+    deleteProperty(target, key) { log.push(['write', `panel-${key}`]); delete target[key]; return true; },
+  });
+  const panel = { parentElement: slot, classList: writes('panel'), dataset: flight, style, animate: animate('panel'), getBoundingClientRect: read('panel', rect(20, 60, 300, 200)) };
   const other = { getClientRects: read('other shown', []), animate: animate('other') };
   const sidebar = { animate: animate('sidebar') };
   const titlebar = { getBoundingClientRect: read('titlebar', rect(0, 0, 1280, 36)) };
@@ -156,7 +160,7 @@ test('expanding a card reads every size it starts from in one go, before the fli
   const kinds = log.map(([kind]) => kind).join(' ');
   assert.match(kinds, /^(write )*(read )+(write ?)+$/, `one run of reads, then writes only: ${log.map(entry => entry.join(':')).join(', ')}`);
   const motion = log.slice(0, log.findIndex(([kind]) => kind === 'read')).map(([, what]) => what);
-  assert.deepEqual(motion, ['motion=opening', 'panel+focus-motion-panel'], 'only the marks that move the card go before the reads');
+  assert.deepEqual(motion, ['motion=opening', 'panel+focusFlight'], 'only the marks that move the card go before the reads');
   const [flight] = page.animations;
   assert.deepEqual(flight.frames, [
     { transform: 'translate3d(20px, 60px, 0) scale(0.3125, 0.2857142857142857)' },

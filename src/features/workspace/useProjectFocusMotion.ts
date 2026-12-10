@@ -60,12 +60,13 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     // size the flight starts from is then read in one go, and only after that is anything else written: one layout for the whole start.
     const opening = flight.opening;
     shell.dataset.focusMotion = opening ? 'opening' : 'closing';
-    panel.classList.add('focus-motion-panel');
+    // An attribute React does not own: the card's className is rewritten when, say, opening it marks its round as seen.
+    panel.dataset.focusFlight = '';
     const shown = !!slot.getClientRects().length && getComputedStyle(panel).visibility !== 'hidden';
     const first = shown ? course(shell, slot, flight.from) : null;
     const siblings = first && !opening ? [...shell.querySelectorAll<HTMLElement>('.project-slot')].filter(item => item !== slot && item.getClientRects().length) : [];
     const sidebar = first && opening ? shell.querySelector('.focus-sidebar') : null;
-    if (!first) { panel.classList.remove('focus-motion-panel'); delete shell.dataset.focusMotion; return; }
+    if (!first) { delete panel.dataset.focusFlight; delete shell.dataset.focusMotion; return; }
 
     const duration = opening ? 720 : 560;
     const deadline = performance.now() + duration;
@@ -82,7 +83,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       stopMotion();
       animation?.cancel();
       supporting.forEach(item => item.cancel());
-      panel.classList.remove('focus-motion-panel');
+      delete panel.dataset.focusFlight;
       panel.style.removeProperty('--focus-width');
       panel.style.removeProperty('--focus-height');
       delete shell.dataset.focusMotion;

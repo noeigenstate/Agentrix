@@ -9,7 +9,8 @@ import { _electron as electron } from 'playwright-core';
 import { waitFor, terminalsSettled } from './wait.mjs';
 import { pick, picked } from './select-helper.mjs';
 import { openSettings } from './app-menu-helper.mjs';
-import { startOwnerTerminal } from './mode-switch.mjs';
+import { startConversation } from '../tests/helpers/desktop-task-fixture.mjs';
+import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -22,16 +23,16 @@ for (const name of ['界面开发', '服务接口', '数据处理', '工具项�
   await fs.mkdir(project.path); await fs.writeFile(path.join(project.path, 'README.md'), '# Animation fixture');
   projects.push(project);
 }
-// These checks read the terminal's rows as HTML, so the compatible (DOM) renderer draws them; gpu-terminal-smoke covers the GPU one.
-await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', terminalRenderer: 'dom', autoSave: false, notifications: false, closeToTray: false, restoreSessions: false } }));
-const env = { ...process.env, AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(dataDir), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { language: 'zh', autoSave: false, notifications: false, closeToTray: false, restoreSessions: false } }));
+// The card's conversation runs on the offline Claude CLI (tests/fixtures/claude-sdk-cli.cjs) the helper puts on PATH.
+const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(dataDir), 'codex-home-')) }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 const packaged = process.argv.includes('--packaged');
 const executableIndex = process.argv.indexOf('--executable');
 const actualExecutable = executableIndex >= 0 ? path.resolve(process.argv[executableIndex + 1]) : null;
 let application, page;
 const errors = [];
 async function settled(focused) {
-  await page.waitForFunction(expected => !document.querySelector('.focus-motion-panel') && !!document.querySelector('.focus-mode') === expected, focused);
+  await page.waitForFunction(expected => !document.querySelector('[data-focus-flight]') && !!document.querySelector('.focus-mode') === expected, focused);
   await page.waitForFunction(() => !document.querySelector('[data-focus-motion]'));
   await terminalsSettled(page);
 }
@@ -51,7 +52,7 @@ async function holdMotion(panel) {
   await panel.evaluate(panel => {
     panel.animate = function(keyframes, options) {
       const animation = Element.prototype.animate.call(this, keyframes, options);
-      if (this.classList.contains('focus-motion-panel')) animation.pause();
+      if (this.hasAttribute('data-focus-flight')) animation.pause();
       return animation;
     };
   });
@@ -74,47 +75,42 @@ try {
   console.log('System reduced motion:', await page.evaluate(() => matchMedia('(prefers-reduced-motion: reduce)').matches));
   assert.equal(await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.getBackgroundThrottling()), false, 'the installed app itself keeps visible animations rendering');
   const id = projects.at(-1).id, panel = page.locator(`[data-project-id="${id}"]`);
-  const terminalId = await startOwnerTerminal(page, id);
-  const split = panel.locator(`[data-terminal-id="${terminalId}"]`), host = split.locator('.terminal-host');
+  // A small card shows its conversation (plain shells stay in the open project): its message box and its text are used in place.
+  const terminalId = await startConversation(page, id, waitFor);
+  const split = panel.locator(`[data-terminal-id="${terminalId}"]`), host = split.locator('.reading-view'), composer = split.locator('.reading-composer textarea');
   const terminalState = async () => (await page.evaluate(() => window.agentrix.getState())).value.projects.find(project => project.id === id)
     .terminals.find(terminal => terminal.id === terminalId);
-  await waitFor(async () => (await terminalState())?.shellReady, 'initial PowerShell prompt');
-  assert.equal((await terminalState()).ownerShell, true);
-  // Keep the real PowerShell editor active as an offline agent terminal, including after each submitted command.
-  await page.evaluate(id => window.agentrix.writeTerminal(id, "function global:prompt { 'PS ' + (Get-Location).Path + '> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r"), terminalId);
-  await waitFor(async () => (await terminalState()).cliActive, 'authenticated agent fixture');
   await settled(false);
-  assert.equal(await split.isVisible(), true, 'the owner terminal is visible before the small-card input checks');
-  await panel.locator('.panel-terminal-area').click({ position: { x: 36, y: 95 } });
-  await page.keyboard.type("[IO.File]::WriteAllText('first-line.txt', 'FIRST')");
+  assert.equal(await split.isVisible(), true, 'the conversation is visible before the small-card input checks');
+  await composer.click();
+  await page.keyboard.type('First line');
   await page.keyboard.press('Shift+Enter');
-  await page.keyboard.type("[IO.File]::WriteAllText('second-line.txt', 'SECOND')");
-  assert.equal(await fs.access(path.join(projects.at(-1).path, 'first-line.txt')).then(() => true, () => false), false, 'Shift+Enter inserts a line without executing a complete PowerShell command');
+  await page.keyboard.type('Second line');
+  assert.equal(await composer.inputValue(), 'First line\nSecond line', 'Shift+Enter inserts a line without sending');
   assert.equal(await page.locator('.focus-mode').count(), 0);
   await page.keyboard.press('Enter');
-  await waitFor(async () => fs.access(path.join(projects.at(-1).path, 'second-line.txt')).then(() => true, () => false), 'both submitted PowerShell lines execute');
-  await waitFor(async () => split.locator('.xterm-rows > div').allTextContents().then(rows => rows.join('').replace(/\s/g, '').endsWith(`PS${projects.at(-1).path}>`.replace(/\s/g, ''))), 'PowerShell prompt after multiline input');
-  assert.equal((await terminalState()).cliActive, true, 'the fixture remains an agent after multiline execution');
-  assert.equal(await fs.readFile(path.join(projects.at(-1).path, 'first-line.txt'), 'utf8'), 'FIRST');
-  assert.equal(await fs.readFile(path.join(projects.at(-1).path, 'second-line.txt'), 'utf8'), 'SECOND');
-  console.log('PASS: real PowerShell edits two lines with Shift+Enter and executes both only after Enter');
-  const sessionId = (await terminalState()).sessionId;
-  await panel.locator('.panel-terminal-area').click({ position: { x: 36, y: 95 } });
-  await page.keyboard.type("Write-Output 'PENDING_INPUT'");
-  assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the terminal input and typing stays in the small card');
-  assert.equal(await split.locator('textarea').evaluate(element => element === document.activeElement), true);
+  await split.locator('.reading-assistant').getByText('PACKAGED_CLAUDE_OK', { exact: true }).waitFor();
+  assert.equal(await composer.inputValue(), '', 'Enter sends both lines');
+  console.log("PASS: the small card's message box takes two lines with Shift+Enter and sends both only on Enter");
+  const sessionId = (await terminalState()).nativeRuntimeSessionId;
+  await composer.click();
+  await page.keyboard.type('PENDING_INPUT');
+  assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the message box and typing stays in the small card');
+  assert.equal(await composer.evaluate(element => element === document.activeElement), true);
   const area = panel.locator('.panel-terminal-area'), areaBox = await area.boundingBox();
   await area.click({ position: { x: areaBox.width - 20, y: areaBox.height - 12 } });
   assert.equal(await page.locator('.focus-mode').count(), 0, 'clicking the bottom of the card body does not expand it');
   await host.evaluate(node => { globalThis.motionTerminal = node; });
-  // The welcome banner can legitimately scroll out of a small terminal after
-  // multiline input. Select the current prompt, which remains on screen.
-  const outputRow = split.locator('.xterm-rows > div').filter({ hasText: /^PS / }).last();
-  const rowBox = await outputRow.boundingBox();
-  await page.mouse.move(rowBox.x + 12, rowBox.y + rowBox.height / 2); await page.mouse.down();
-  await page.mouse.move(rowBox.x + 108, rowBox.y + rowBox.height / 2, { steps: 6 }); await page.mouse.up();
+  // Select text by dragging across the reply. Run from source, Agentrix refuses this project's record (it lies inside the
+  // repository) and says so in a notice that can cover the card; the notice is closed first.
+  const notice = page.locator('.error-toast');
+  if (await notice.count()) { await notice.getByRole('button', { name: '关闭提示', exact: true }).click(); await notice.waitFor({ state: 'detached' }); }
+  const reply = split.locator('.reading-assistant').getByText('PACKAGED_CLAUDE_OK', { exact: true });
+  const rowBox = await reply.boundingBox();
+  await page.mouse.move(rowBox.x + 2, rowBox.y + rowBox.height / 2); await page.mouse.down();
+  await page.mouse.move(rowBox.x + rowBox.width - 2, rowBox.y + rowBox.height / 2, { steps: 6 }); await page.mouse.up();
   assert.equal(await page.locator('.focus-mode').count(), 0, 'dragging text in an ordinary card keeps it in the overview');
-  assert.equal(await host.getAttribute('data-has-selection'), 'true');
+  assert.equal(await host.evaluate(node => { const selected = getSelection(); return !!selected.toString() && node.contains(selected.anchorNode); }), true, 'the dragged text is selected');
   const original = await panel.boundingBox();
   const overviewViewport = await page.evaluate(() => ({ width: innerWidth, height: innerHeight }));
   await page.screenshot({ path: path.join(output, 'overview.png') });
@@ -130,7 +126,7 @@ try {
   await settled(false); await landed(id);
   console.log('PASS: a held header finishes its drag landing while focus sampling is armed');
   await header.click({ position: { x: 8, y: 8 } });
-  await page.waitForSelector('[data-focus-motion="opening"] .focus-motion-panel');
+  await page.waitForSelector('[data-focus-motion="opening"] [data-focus-flight]');
   const mid = await panel.evaluate(panel => {
     const animation = panel.getAnimations().find(animation => animation.effect.getKeyframes().some(frame => frame.transform));
     animation.currentTime = Number(animation.effect.getTiming().duration) * .35;
@@ -149,10 +145,10 @@ try {
   const full = await panel.boundingBox();
   await holdMotion(panel);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
-  await page.waitForSelector('[data-focus-motion="closing"] .focus-motion-panel');
+  await page.waitForSelector('[data-focus-motion="closing"] [data-focus-flight]');
   await page.waitForFunction(({ id, viewport }) => {
     const panel = document.querySelector(`[data-project-id="${id}"]`);
-    return innerWidth === viewport.width && innerHeight === viewport.height && panel.classList.contains('focus-motion-panel') && Math.abs(panel.offsetWidth - panel.parentElement.offsetWidth) < 2;
+    return innerWidth === viewport.width && innerHeight === viewport.height && panel.hasAttribute('data-focus-flight') && Math.abs(panel.offsetWidth - panel.parentElement.offsetWidth) < 2;
   }, { id, viewport: overviewViewport });
   const shrinking = await panel.evaluate(panel => {
     const animation = panel.getAnimations().find(animation => animation.effect.getKeyframes().some(frame => frame.transform));
@@ -166,10 +162,9 @@ try {
   await playMotion(panel);
   await settled(false); await landed(id);
   assert.ok(await host.evaluate(node => node === globalThis.motionTerminal));
-  assert.equal((await terminalState()).sessionId, sessionId);
-  // A narrow card wraps the line, so the rows are joined before looking for the draft.
-  assert.ok((await panel.innerText()).replace(/\s+/g, '').includes("Write-Output'PENDING_INPUT'"), 'unsubmitted terminal input survives both transitions');
-  console.log('PASS: last card expands and shrinks through intermediate bounds, with the same live terminal and pending input');
+  assert.equal((await terminalState()).nativeRuntimeSessionId, sessionId);
+  assert.equal(await composer.inputValue(), 'PENDING_INPUT', 'the unsent message survives both transitions');
+  console.log('PASS: last card expands and shrinks through intermediate bounds, with the same live conversation and pending input');
 
   // Observe natural playback as well as the paused screenshots above. The old
   // fast easing completed almost all visible growth in its first 150 ms.
@@ -179,7 +174,7 @@ try {
     const sample = () => {
       // clock: the animation's own time, which a slow or busy machine cannot compress the way it bunches frames.
       const animation = panel.getAnimations().find(item => item.effect?.getKeyframes().some(frame => frame.transform));
-      globalThis.focusMotionSamples.push({ time: performance.now() - started, clock: animation ? Number(animation.currentTime) : null, width: panel.getBoundingClientRect().width, moving: panel.classList.contains('focus-motion-panel') });
+      globalThis.focusMotionSamples.push({ time: performance.now() - started, clock: animation ? Number(animation.currentTime) : null, width: panel.getBoundingClientRect().width, moving: panel.hasAttribute('data-focus-flight') });
       if (performance.now() - started < 1600) requestAnimationFrame(sample);
     };
     requestAnimationFrame(sample);
@@ -211,7 +206,7 @@ try {
   console.log('PASS: only the header/expand button opens the card; unpaused animation works without test-only rendering flags');
 
   await panel.locator('.panel-name').click();
-  await page.waitForSelector('.focus-motion-panel');
+  await page.waitForSelector('[data-focus-flight]');
   await page.keyboard.press('Control+Shift+g');
   await settled(false); await landed(id);
   assert.equal(await page.locator('.project-panel:visible').count(), projects.length);
@@ -228,7 +223,7 @@ try {
 
   await page.emulateMedia({ reducedMotion: 'reduce' });
   await panel.locator('.panel-name').click();
-  await page.waitForSelector('.focus-motion-panel');
+  await page.waitForSelector('[data-focus-flight]');
   await settled(true); await landed(id);
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
   console.log('PASS: default smooth zoom remains enabled when Windows reduces system animations');
@@ -239,7 +234,7 @@ try {
   await pick(page, page.getByLabel('界面动画', { exact: true }), 'system');
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   await panel.locator('.panel-name').click(); await settled(true);
-  assert.equal(await page.locator('.focus-motion-panel').count(), 0);
+  assert.equal(await page.locator('[data-focus-flight]').count(), 0);
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
   await landed(id); assert.deepEqual(errors, []);
   console.log('PASS: choosing follow-system respects reduced motion');
@@ -249,7 +244,7 @@ try {
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   await page.emulateMedia({ reducedMotion: 'no-preference' });
   await panel.locator('.panel-name').click(); await settled(true);
-  assert.equal(await page.locator('.focus-motion-panel').count(), 0);
+  assert.equal(await page.locator('[data-focus-flight]').count(), 0);
   await page.getByRole('button', { name: '返回总览', exact: true }).click(); await settled(false);
   const persisted = JSON.parse(await fs.readFile(path.join(dataDir, 'workspace.json'), 'utf8'));
   assert.equal(persisted.settings.focusAnimation, 'off');

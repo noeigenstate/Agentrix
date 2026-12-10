@@ -11,13 +11,13 @@
 .agentrix { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(140px, 1fr)); gap: 12px; height: 100%; min-height: 0; }
 .focus-mode .agentrix { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
 .project-slot { position: relative; min-width: 0; min-height: 0; container-type: size; container-name: project-slot; }
-.project-slot:has(> .focus-motion-panel) { z-index: 50; }
+.project-slot:has(> [data-focus-flight]) { z-index: 50; }
 .project-slot > .project-panel { height: 100%; }
 .project-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); border-radius: 16px; pointer-events: none; }
 .project-panel { --panel-header-height: 40px; --panel-pad: 0px; --pane-top: calc(var(--panel-pad) + var(--panel-header-height)); position: relative; display: flex; flex-direction: column; min-width: 0; min-height: 0; container-type: inline-size; isolation: isolate; border-radius: 16px; background: var(--bg-card); outline: none; }
 .project-panel:has(.panel-menu) { z-index: 20; }
 .focus-mode .project-panel { --panel-pad: 12px; padding: var(--panel-pad); border-radius: 0; background: var(--bg-app); }
-.project-slot > .project-panel.focus-motion-panel { position: fixed; left: 0; top: 0; width: var(--focus-width); height: var(--focus-height); margin: 0; transform-origin: 0 0; will-change: transform; animation: none; transition: none; }
+.project-slot > .project-panel[data-focus-flight] { position: fixed; left: 0; top: 0; width: var(--focus-width); height: var(--focus-height); margin: 0; transform-origin: 0 0; will-change: transform; animation: none; transition: none; }
 
 /* A card's state is its edge: the signal span is a 2px inset ring in the error colour or a white breath (finished, not yet seen), none at rest; a working card draws no edge. */
 .panel-signal { position: absolute; inset: 0; z-index: 3; border-radius: inherit; pointer-events: none; }
@@ -26,7 +26,7 @@
 .focus-mode .project-panel .panel-signal { display: none; }
 /* A finished round that has not been seen breathes a white glow, a soft vignette from the card's edge inward with no line. It stops when the card is viewed; a round-complete card draws nothing.
    Only the glow's opacity moves, never the card or its terminal. data-motion="off" and "system" with reduced motion stop it in styles.css, leaving the glow still. */
-.app-shell:not(.focus-mode) .project-panel.has-unread:not(.focus-motion-panel, .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / .3); animation: signal-breathe 2.5s ease-in-out infinite; }
+.app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / .3); animation: signal-breathe 2.5s ease-in-out infinite; }
 @keyframes signal-breathe { 0%, 100% { opacity: .25; } 50% { opacity: 1; } }
 .project-switch-hud { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; pointer-events: none; }
 .project-panel > .panel-nav-hud { position: absolute; left: 50%; top: 50%; z-index: 5; display: flex; align-items: center; gap: 12px; max-width: calc(100% - 32px); padding: 12px 16px; border: 1px solid var(--border); border-radius: 16px; transform: translate(-50%, -50%); pointer-events: none; font-size: 15px; color: var(--text-1); background: var(--bg-menu); }

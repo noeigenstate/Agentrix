@@ -86,7 +86,7 @@
 
 
 /* The grid card under the pointer lifts with the one soft shadow of the light theme. Not while dragged, during the focus motion, or in focus mode; the completion glow is an inset shadow on a child and sits inside it. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not(.focus-motion-panel, .drag-source) { box-shadow: 0 4px 12px rgb(0 0 0 / .05); }
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel:hover:not([data-focus-flight], .drag-source) { box-shadow: 0 4px 12px rgb(0 0 0 / .05); }
 
 /* The main canvas is #f8f9fb and carries no grey slab: a card (grid project, decision detail) is white and set off by a 1px border, and the grey operation area on it is the
    input (#fafafb, bordered by #e4e7eb). The input colour is a field's and nothing else: a quiet well (a code block, a tag, a goal, a file card, a theme option) takes the hover grey #f3f5f7,
@@ -103,7 +103,7 @@
 
 /* The completion glow of a finished, not yet seen grid card: the same inset vignette from the edge inward, no line, now in ink: --text-1 at 0.22 alpha
    (the dark theme's white at .3 would be invisible on white). Same selector as the rule in workspace.css, behind the theme attribute. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not(.focus-motion-panel, .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / 0.22); }
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / 0.22); }
 
 /* The box on the decision page (the owner's values): its border #cbd5e1 (soft, against the white box), the brand blue #5686c4 for its focused border and its send button once there is
    text (3.75:1 on white and for a white icon on it), the 0 4px 18px shadow. Dark keeps the token border, no shadow, and the same blue, which is 4.1:1 on the card. */
