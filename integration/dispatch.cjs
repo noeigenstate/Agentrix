@@ -176,12 +176,13 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   [--task-id <uuid>]      dispatch an existing project task
   [--parent-task-id <uuid>] [--depends-on <uuid,uuid>] link tasks at admission
   [--kind <${DISPATCH_TASK_KINDS.join('|')}>] task category for long-term evaluation
-  [--detach]             survive the launching shell; collect results with wait
+  [--detach] [--run-id <uuid>] [--reserve-writer] survive the launching shell; collect with wait
   Codex: [--fast] [--image <file> ...] [--read-only]
   Antigravity: [--read-only] (requires a local Agentrix broker)
   Claude: --permission <dontAsk|acceptEdits> (dontAsk is read-only)
 
   node dispatch.cjs stop <run id> [--reason <text>] [--no-resume] [--cwd <dir>]
+  node dispatch.cjs intervene <run id> --cwd <dir> --control-id <uuid> --message-id <uuid>
   node dispatch.cjs wait <run id> [<run id> ...] [--timeout <seconds>] [--cwd <dir>]
 `;
 
@@ -288,6 +289,22 @@ function stopOptions([id, ...flags]) {
   return options;
 }
 
+function interveneOptions([id, ...flags]) {
+  if (!runId(id)) throw new Error('Expected a run id for intervene');
+  const options = { agent: 'intervene', id }, seen = new Set(), names = { '--cwd': 'cwd', '--control-id': 'controlId', '--message-id': 'messageId' };
+  for (let i = 0; i < flags.length; i++) {
+    const flag = flags[i], key = names[flag], value = flags[++i];
+    if (!key || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
+    if (!value || value.startsWith('--') || /[\0\r\n]/.test(value) || !validText(value)) throw new Error(`Expected a value for ${flag}`);
+    seen.add(flag); options[key] = value;
+  }
+  for (const [flag, key] of Object.entries(names)) if (!options[key]) throw new Error(`Missing ${flag}`);
+  if (!runId(options.controlId) || !runId(options.messageId)) throw new Error('Expected UUIDs for --control-id and --message-id');
+  options.cwd = path.resolve(options.cwd);
+  if (options.cwd.length > 4096) throw new Error('Path is too long');
+  return options;
+}
+
 const roundtablesRemoved = 'Roundtables were removed. Run without --meeting, minutes or consolidate.';
 const usesRoundtable = ([command, ...flags]) => command === 'minutes' || command === 'consolidate'
   || flags.some(flag => flag === '--meeting' || flag.startsWith('--meeting='));
@@ -304,13 +321,15 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   const [agent, ...flags] = argv;
   if (agent === 'wait') return waitOptions(flags);
   if (agent === 'stop') return stopOptions(flags);
+  if (agent === 'intervene') return interveneOptions(flags);
   const worker = workerOf(agent);
   if (!worker) throw new Error(`Expected one of: ${workerIds().join(', ')}`);
   const options = { agent, images: [], allow: [], fast: false, readOnly: false };
   const keys = ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'out', 'permission', 'ledger', 'resume', 'kind', 'seat'];
   const names = new Map(keys.map(key => [`--${key}`, key]));
-  names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn');
-  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'], ['--to-owner', 'toOwner'], ['--no-auto-tests', 'noAutoTests']]);
+  names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn').set('--run-id', 'runId');
+  const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'],
+    ['--to-owner', 'toOwner'], ['--no-auto-tests', 'noAutoTests'], ['--reserve-writer', 'reserveWriter']]);
   const seen = new Set();
   for (let i = 0; i < flags.length; i++) {
     const flag = flags[i];
@@ -355,6 +374,7 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
     throw new Error('This role requires --allow for its editable file scope.');
   }
   for (const key of ['taskId', 'parentTaskId']) if (options[key] !== undefined && !runId(options[key])) throw new Error('Expected a task UUID');
+  if (options.runId !== undefined && !runId(options.runId)) throw new Error('Expected a run UUID for --run-id');
   if (options.dependsOn !== undefined) {
     options.dependsOn = options.dependsOn.split(',');
     if (!options.dependsOn.every(runId)) throw new Error('Expected dependency task UUIDs');
@@ -702,6 +722,7 @@ const lineRenderers = {
   'dispatch.request': renderRequest,
   'dispatch.resume': ({ id, state, message }) => `${state === 'resuming' ? 'resuming' : 'resume failed'} ${id}: ${message}`,
   'dispatch.notice': renderNotice,
+  'dispatch.blocked': ({ id, blockedBy }) => `blocked ${id}: ${blockedBy.seat || blockedBy.id} (${blockedBy.title})`,
   'dispatch.failed': event => `failed: ${event.message}`,
 };
 function renderDispatchLine(event, { compactFailure = false } = {}) {
@@ -767,6 +788,56 @@ async function stopWorker(argv, emit, { env, labMeter }) {
     return 0;
   } catch (error) {
     emit(dispatchEvent('failed', null, { message: oneLine(error.message) })); return 1;
+  }
+}
+
+async function readStdinText(stream = process.stdin, limit = 32768) {
+  if (typeof stream === 'string' || Buffer.isBuffer(stream)) return Buffer.byteLength(stream) > limit ? null : String(stream);
+  const chunks = []; let bytes = 0;
+  for await (const chunk of stream) {
+    const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+    if ((bytes += buf.length) > limit) return null;
+    chunks.push(buf);
+  }
+  return Buffer.concat(chunks).toString('utf8');
+}
+
+async function interveneWorker(argv, emit, { stdin = process.stdin } = {}) {
+  const send = (id, messageId, status, reason) => {
+    emit(dispatchEvent('intervention', id, { messageId, status, ...(reason && { reason: oneLine(reason).slice(0, 160) }) }));
+    return status === 'queued' ? 0 : 1;
+  };
+  let options, text;
+  try { options = argumentsOf(argv); } catch (error) {
+    const i = argv.indexOf('--control-id');
+    return send(runId(argv[1]) ? argv[1] : null, i > 0 && runId(argv[i + 1]) ? argv[i + 1] : null, 'rejected', error.message);
+  }
+  const { id, controlId, messageId, cwd } = options;
+  const reject = reason => send(id, controlId, 'rejected', reason), queued = () => send(id, controlId, 'queued');
+  try { text = await readStdinText(stdin); } catch (error) { return reject(error.message); }
+  if (text === null || !validText(text)) return reject('invalid_text');
+  if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return reject('invalid_cwd');
+  const team = projectTeam(cwd);
+  if (!team) {
+    try { execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, stdio: 'ignore', windowsHide: true }); return reject('worker_unavailable'); }
+    catch { return reject('not_a_git_repository'); }
+  }
+  const dup = Symbol('dup');
+  const has = () => {
+    let active = false;
+    for (const line of fs.readFileSync(path.join(fs.realpathSync(team.directory), 'inbox', id + '.jsonl'), 'utf8').split('\n')) {
+      if (line) try { const r = JSON.parse(line); if (r?.id === controlId) active = r.type !== 'withdrawn'; } catch {}
+    }
+    return active;
+  };
+  try {
+    await team.queueControl(id, { id: controlId, at: Date.now(), text, room: { ownerMessageId: messageId } }, () => { if (has()) throw dup; });
+    return queued();
+  } catch (error) {
+    if (error === dup) return queued();
+    if (error?.code === 'worker_unavailable') return reject(error.closing ? 'inbox_closed' : 'worker_unavailable');
+    if (/收件箱已满/.test(error?.message)) { try { if (has()) return queued(); } catch {} return reject('inbox_full'); }
+    return reject(error?.message || 'intervene_failed');
   }
 }
 
@@ -1134,30 +1205,56 @@ function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, faile
 // What a role said last, as one scrubbed line within the receipt's detail limit: the reason a run without a handback shows.
 const lastWords = answer => stderrTail(answer, { limit: 300 }) || 'no final text';
 
+async function reserveWriter(team, options, id) {
+  let blockedBy = null;
+  await team.locked(() => {
+    const w = team.live().find(r => r.id !== id && (r.readOnly === false || r.readOnly === undefined && !['调查', '审查'].includes(r.role)));
+    if (w) blockedBy = { id: w.id, seat: w.seat ?? null, title: w.title }; else team.register(options, id);
+  });
+  return blockedBy;
+}
+const releaseWriter = (team, id) => team?.locked(() => {
+  if (team.live().some(r => r.id === id && r.pid === process.pid)) team.release(id);
+}).catch(() => {});
+
 async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming,
   roleArtifacts, beforeLaunch, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const seatSnapshot = argv.includes('--seat') ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   const launchSnapshot = argv.includes('--seat') ? parseSeatMap(env.AGENTRIX_SEATS) ?? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   env = { ...env, AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
-  const id = randomUUID();
-  let options, file, descriptor;
+  let id, options, file, descriptor, team = null, reserved = false;
   try {
     options = argumentsOf(argv, env, seatSnapshot);
+    id = options.runId || randomUUID();
     timeout ??= 60000;
-    store ||= detachedRuns(options.cwd, true);
+    if (options.reserveWriter && !(isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = projectTeam(options.cwd, true);
+    store ||= team ? detachedRuns(options.cwd, true, team) : detachedRuns(options.cwd, true);
     file = store.file(id);
-    const saved = argv.filter(arg => arg !== '--detach');
+    const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
     const launchRuntime = !isSshDispatch(env) && env.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
-    store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts,
-      ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
+    try {
+      store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts,
+        ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
+    } catch (e) { throw e.code === 'EEXIST' ? Object.assign(new Error(`Run id already exists: ${id}`), { code: 'EEXIST' }) : e; }
+    if (team) {
+      const blockedBy = await reserveWriter(team, options, id);
+      if (blockedBy) {
+        fs.rmSync(file, { force: true }); store.cache?.delete(id);
+        if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
+        emit(dispatchEvent('blocked', id, { blockedBy })); return 1;
+      }
+      reserved = true;
+    }
     await beforeLaunch?.(id, options);
     try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
     descriptor = fs.openSync(file + '.log', 'ax', 0o600);
   } catch (error) {
+    if (reserved) await releaseWriter(team, id);
     if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
     throw error;
   }
+  const done = async code => { if (code !== 0 && reserved) await releaseWriter(team, id); return code; };
   let child, exit;
   const exited = new Promise(resolve => { exit = resolve; }), controller = new AbortController();
   try {
@@ -1175,7 +1272,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const failure = startFailed(id, 'spawn', error.message);
     await store.update(id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) }).catch(() => {});
     emit(failure);
-    return 1;
+    return done(1);
   } finally { fs.closeSync(descriptor); }
   let announcedWait;
   const read = receiptReader(store, emit);
@@ -1191,8 +1288,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     }
     return current?.started || legacyLine(current, 'started') || current?.settled ? current : undefined;
   }, timeout, { signal: controller.signal });
-  let failure;
-  let entry;
+  let failure, entry;
   try {
     entry = await Promise.race([observed, exited.then(result => { failure = result; return null; })]);
   } finally { controller.abort(); }
@@ -1205,7 +1301,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
   }
   if (current?.started || legacyLine(current, 'started') || current?.settled || failure) {
-    return detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait);
+    return done(detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait));
   }
   if (current && !current.admitted) {
     child.kill();
@@ -1216,14 +1312,14 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     if (stopped) {
       current = await store.update(id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) }, { unlessEnded: true }).catch(() => null);
       settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'unconfirmed', env, emit);
-      if (current?.started || current?.ended || legacyLine(current, 'started')) return detachedLaunchState(current, emit, onTiming, store, announcedWait);
+      if (current?.started || current?.ended || legacyLine(current, 'started')) return done(detachedLaunchState(current, emit, onTiming, store, announcedWait));
     } else {
       // Without evidence of exit the caller must retain the worker's worktree.
       emit(dispatchEvent('detached', id));
       return 0;
     }
     emit(failure);
-    return 1;
+    return done(1);
   }
   emit(dispatchEvent('detached', id));
   return 0;
@@ -1394,17 +1490,19 @@ async function run(argv, deps = {}) {
   }
   const { args, jsonl, error } = dispatchArguments(argv);
   const roundtable = usesRoundtable(args);
-  const emit = dispatchOutput({ ...deps, jsonl, compactFailure: !error && (roundtable || args[0] === 'stop') });
+  const help = args.at(-1) === '--help' && (args.length === 1 || args.length === 2 && (workerOf(args[0]) || ['stop', 'wait', 'intervene'].includes(args[0])));
+  const emit = dispatchOutput({ ...deps, jsonl: jsonl || args[0] === 'intervene' && !help, compactFailure: !error && (roundtable || args[0] === 'stop') });
   const fail = message => { emit(dispatchEvent('failed', null, { message: oneLine(message) })); return 1; };
   if (error) return fail(error);
   argv = args;
   if (roundtable) return fail(roundtablesRemoved);
-  if (argv.at(-1) === '--help' && (argv.length === 1 || argv.length === 2 && (workerOf(argv[0]) || ['stop', 'wait'].includes(argv[0])))) {
+  if (help) {
     if (jsonl) emit(dispatchEvent('notice', randomUUID(), { code: 'usage', detail: USAGE }));
     else stdout?.write(USAGE);
     return 0;
   }
   if (argv[0] === 'stop') return stopWorker(argv, emit, { env, labMeter: deps.labMeter });
+  if (argv[0] === 'intervene') return interveneWorker(argv, emit, { stdin: deps.stdin });
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
@@ -1963,7 +2061,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     stop('SIGHUP');
   };
   try {
-    options = argumentsOf(argv, env, env[PINNED_SEATS]);
+    const parsed = argumentsOf(argv, env, env[PINNED_SEATS]);
+    if (!detached && (parsed.runId || parsed.reserveWriter)) throw new Error('--run-id and --reserve-writer require --detach');
+    options = parsed;
     worker = workerOf(options.agent);
     // Only the Lab still runs Claude Code itself: its sandbox has no control channel to main's SDK broker.
     const launchPath = (labMeter && worker.labCommand || worker.command)(options);

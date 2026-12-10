@@ -82,7 +82,6 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
         if (!pendingDelivery(item)) continue;
         let delivery;
         if (item.status === 'waiting' && item.expiresAt <= now()) delivery = { status: 'failed', reason: '等了 24 小时仍未上线' };
-        else if (room.project.kind === 'ssh') delivery = { status: 'failed', reason: '远程项目不支持本机留言。' };
         else if (!room.segmentId) continue;
         else if (!(room.segmentIds ?? [room.segmentId]).includes(record.entry.segmentId)) delivery = { status: 'failed', reason: '窗格已切换到新的对话。' };
         else delivery = await retry(room, item, record, async () => { record = { ...record, inFlight: i }; await persist(record); });

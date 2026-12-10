@@ -8,7 +8,7 @@ The application shell supplies the signed worker events, project memory and send
 
 ## Interface
 - `createRoomHistory` (`electron/app/room-history.cjs`) — prior conversation segments, bounded snapshots and paged history
-- `createRoomHost` (`electron/app/room-host.cjs`) — roster, message delivery, live entries and the lead's next-input note
+- `createRoomHost` (`electron/app/room-host.cjs`) — roster, message delivery, live entries and the lead's next-input note; SSH projects use shell-injected remote launch, writer-check and receipt callbacks without importing `remote-connection.cjs`
 
 ## May import
 - `electron/features/memory/room-records.cjs` (room entries, delivery proofs and detached handback records)
@@ -28,6 +28,7 @@ The application shell supplies the signed worker events, project memory and send
 - An owner message with no successful target has an undelivered revision. A retry has its own identity — test: `tests/room-entries.test.cjs` › "the project record marks an undelivered owner message and a retry has only one delivered revision"
 - The owner addresses roles in conductor mode only: with it off the room lists no member, refuses a message to one and holds queued mail. Owner-addressed roles use their configured access. A scoped role answers read-only and an all-access role waits for current writers — test: `tests/room-send.test.cjs` › "direct roles follow their access tier and reserve the writer" — test: `tests/room-send.test.cjs` › "with conductor mode off the room lists no member and refuses a message to a role"
 - A stop-and-resume waits for settled process-exit evidence for the addressed run and uses a known prior conversation — test: `tests/room-send.test.cjs` › "stop and resume waits for exact exit proof and resumes the same conversation once"
+- An SSH room launch pre-books owner run identity and delivery proof before calling the server, rolls back on non-start, queues blocked writers, falls back to `event.answer` for owner replies and refuses images — test: `tests/room-ssh-send.test.cjs` › "SSH idle launch pre-books owner binding before dispatch-launch and rolls back on failure"
 
 ## Not ours
 - Provider processes, project memory schema, sender validation and window rendering.

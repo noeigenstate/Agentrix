@@ -2,7 +2,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries } = require('./room-entries.cjs');
 const { createRoomSend } = require('./room-send.cjs');
-const { createRoomLaunch, writerBoard, blockingWriter } = require('./room-launch.cjs');
+const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf } = require('./room-launch.cjs');
 const { pendingDelivery } = require('./room-pending.cjs');
 const { createRoomPeers } = require('./room-peers.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
@@ -192,7 +192,7 @@ function combineNotes(first, second) {
 }
 
 function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage,
-  ownerDecision = null, claimModeNote = null }) {
+  ownerDecision = null, claimModeNote = null, remoteLaunch = null, remoteWriters = null, readRemoteReceipt = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = new Map(), messages = new Map(), notes = createRoomNotes(history);
   const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
@@ -226,11 +226,15 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     return true;
   }
   const launch = createRoomLaunch({ integrationDir, report,
-    current,
+    current, remoteLaunch,
     async admit(room, run) {
       if (run.origin === 'peer' ? !current(room) : !await authorize(room, run.ownerMessageId, run.id)) return false;
       bounded(ownerRuns, run.id, { ...run, segmentId: room.segmentId, terminalId: room.terminalId }, 512);
       return true;
+    },
+    unadmit(_room, run) {
+      ownerRuns.delete(run.id);
+      if (run.ownerMessageId) messages.get(run.ownerMessageId)?.targets.delete(run.id);
     },
   });
   async function scope(projectId, terminalId) {
@@ -242,7 +246,15 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   }
   const api = createRoomSend({
     scope, pendingDirectory: history.pendingDirectory, report,
-    blockedWriter: async (room, prior) => blockingWriter(await writerBoard(prior?.cwd ?? room.cwd), room),
+    blockedWriter: async (room, prior) => {
+      if (room.project.kind === 'ssh') {
+        if (!remoteWriters) return { uncertain: true };
+        const result = await remoteWriters(room, prior?.cwd ?? room.cwd).catch(() => ({ uncertain: true }));
+        if (!result || result.uncertain || !Array.isArray(result.writers)) return { uncertain: true };
+        return blockedByOf(result.writers[0], room);
+      }
+      return blockingWriter(await writerBoard(prior?.cwd ?? room.cwd), room);
+    },
     async record(room, entry) {
       if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
       if (!await feed.put(room, entry)) return false;
@@ -252,7 +264,10 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       return true;
     },
     intervene, authorize, launch, awaitStart: starts.wait, stop, current, translate, previewImage,
-    confirmStop: (run, stillCurrent) => confirmRoleStop(run, stillCurrent, readReceipt),
+    confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent,
+      (cwd, id) => room?.project?.kind === 'ssh'
+        ? readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)
+        : readReceipt(cwd, id)),
     async completeTargets(room, entry, deliveries) {
       const delivered = deliveries.filter(item => !pendingDelivery(item) && !['failed', 'withdrawn'].includes(item.status));
       // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
@@ -376,7 +391,8 @@ function createRoomObservations({ context, read, write, feed, ownerRun, report, 
           known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
           delete known.handback.decisionText;
         }
-        const answer = saved?.run?.answer_text?.trim().slice(0, 3800);
+        const rawAnswer = saved?.run?.answer_text ?? (project.kind === 'ssh' && typeof event?.answer === 'string' ? event.answer : '');
+        const answer = rawAnswer.trim().slice(0, 3800);
         const replyTo = direct?.ownerMessageId;
         if (replyTo && answer && direct.readOnly === false) {
           say(room, { id: 'end:' + row.id, at: row.endedAt, from: row.speaker, to: room.lead, text: answer });

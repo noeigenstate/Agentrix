@@ -522,7 +522,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "3bb1ee4dd3095efc217f94f9ac0e436c4040e85ef982f55954b67b23ac4fce2b",
+      "digest": "116d5e62da8b03da88ab29e686d2736fa036cb9ad01d4ffc3b59167c09506fed",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -536,7 +536,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "3ee0effe05a2272c9ac007efe26d13cbd1001d4a2c4edc919a01c02f2b253fae",
+      "digest": "8bfee5ee20626d0ed1e1c37f30155cfbcbcac3f3c3ceb0ccd277ed7ada2bcbe1",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -622,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "5bba0c8b8687bacb1365174323a8915e75125e4f07c52ecd26002355c3a41677",
+      "digest": "fd3818aeae1dc395605c368e974e8210fb707175430f7539060c9fe09874dfec",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

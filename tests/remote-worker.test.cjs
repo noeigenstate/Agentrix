@@ -226,12 +226,12 @@ test('routing saves queue only the latest connecting-host update and bound ready
   remote.connected = true;
   ready.resolve();
   await changed.promise;
-  assert.deepEqual(requests, [['claude-lead', { claudeLead: next }, { timeout: 3000 }]]);
+  assert.deepEqual(requests, [['claude-lead', { claudeLead: next }, { timeout: 15000 }]]);
   assert.deepEqual(remote.appliedRouting, routing);
   // The team's guide as it is now goes with the save, beside the seats.
   const guide = { key: 'a'.repeat(64), text: 'Guide' };
   await refreshRemoteRouting(remote, next, routing, { ...callbacks, changed() {}, guide });
-  assert.deepEqual(requests.at(-1), ['claude-lead', { claudeLead: next, guide }, { timeout: 3000 }]);
+  assert.deepEqual(requests.at(-1), ['claude-lead', { claudeLead: next, guide }, { timeout: 15000 }]);
   requests.pop();
 
   const receipt = Promise.withResolvers(), failed = [];

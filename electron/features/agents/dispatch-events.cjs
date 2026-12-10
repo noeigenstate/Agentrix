@@ -346,6 +346,7 @@ const WIRE_FIELDS = Object.freeze({
     'dispatch.request': dispatchFields('requestId resolution'),
     'dispatch.resume': dispatchFields('state message'),
     'dispatch.notice': dispatchFields('code', 'detail'),
+    'dispatch.blocked': dispatchFields('blockedBy'),
     'dispatch.failed': dispatchFields('message'),
   }),
   shell: Object.freeze({

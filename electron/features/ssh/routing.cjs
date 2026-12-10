@@ -8,7 +8,7 @@ function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, g
   const update = async () => {
     if (remote.closed || !bound()) return;
     try {
-      await remote.request('claude-lead', { claudeLead: lead, ...(guide && { guide }) }, { timeout: 3000 });
+      await remote.request('claude-lead', { claudeLead: lead, ...(guide && { guide }) }, { timeout: 15000 });
       if (remote.closed || !bound()) return;
       const previous = remote.appliedRouting?.conductor;
       remote.appliedRouting = { effective: routing?.effective ?? {}, roles: routing?.roles ?? [],

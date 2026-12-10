@@ -228,6 +228,18 @@ const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuar
 // The modules carved out of main read the app shell through `host` on every call, the way main's own functions read
 // its scope, so its late values (the store, the event server, the native runtime) are current. Their functions join
 // it, which is how they reach each other.
+// Refresh pending room mail when an SSH channel becomes ready or reconnects.
+class RoomRemoteConnection extends RemoteConnection {
+  constructor(project, options, connect) {
+    const onReady = options?.onReady;
+    super(project, { ...options, onReady: info => {
+      onReady?.(info);
+      const found = store?.findTerminal(project.id);
+      if (found?.project?.id) void roomHost?.refreshRoom(found.project.id, project.id).catch(report);
+    } }, connect);
+  }
+}
+
 const host = {
   sessions, nativeSpecs, projectAccounts, claudeAccounts, codexAccounts, memberAvailability, randomUUID, send, broadcast, scheduleState, findProject, rooms, report,
   refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
@@ -252,7 +264,7 @@ const host = {
   ActionLog, adapterOf, adapters, AgentCalls, app, bashArguments, captureBranch,
   CompletionWork, ConversationLog, dashboard, fs, InputGate, legacyRestoreAgent, linuxShell,
   macShell, onPath, os, path, prepareAskpass, PromptMarkers, PromptQueue, pty, quotaScope,
-  remoteBranch, RemoteConnection, removeBootstrap, restorePlans, retryFileOperation, shellEnvironment, startupErrors,
+  remoteBranch, RemoteConnection: RoomRemoteConnection, removeBootstrap, restorePlans, retryFileOperation, shellEnvironment, startupErrors,
   t, terminalLocale, writeFileAtomic, zshEnvironment,
   get claudeFirst() { return claudeFirst; },
   get claudeLocator() { return claudeLocator; }, get cmdPath() { return cmdPath; }, get codexFirst() { return codexFirst; },
@@ -315,7 +327,7 @@ host.ciWatch = createCiWatch({ report,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
   wakeLead: (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice) });
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting } = host;
-const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun } = host;
+const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt } = host;
 const { firstLooksSettled, remoteFor, localShell, restoreTerminal, startTerminal, disposeTerminal } = host;
 const { clearDispatchAccount, disposeDispatchInbox } = host;
 const { readNativeSubscriptionLimits } = host;
@@ -363,7 +375,16 @@ function broadcast() {
     const remote = session.remoteConnection || session.terminal;
     return [id, session.agent, session.cliActive, session.status === 'exited', !!session.bootstrapFile, remote?.connected === true && !remote.closed];
   }));
-  if (leadStates !== leadPresence) { leadPresence = leadStates; refreshMemberPresence(); }
+  if (leadStates !== leadPresence) {
+    leadPresence = leadStates;
+    refreshMemberPresence();
+    for (const [id, session] of sessions) {
+      const remote = session.remoteConnection || session.terminal;
+      if (session.cliActive && session.status !== 'exited' && remote?.connected === true && !remote.closed) {
+        void roomHost?.refreshRoom(session.projectId, id).catch(report);
+      }
+    }
+  }
   dashboardWindow?.sync();
   labWindow?.sync();
   routing?.syncWatchers();
@@ -388,7 +409,7 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
     const project = store.findTerminal(target.terminalId)?.project;
     if (project) memory.recordControl(project, target, receipt, stopping);
   },
-  pushControl: (runId, control) => dispatchControl?.pushControl(runId, control), stopRemote: stopRemoteRun,
+  pushControl: (runId, control) => dispatchControl?.pushControl(runId, control), stopRemote: stopRemoteRun, interveneRemote: interveneRemoteRun,
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 host.memberPresence = (info, projectId, terminalId) => {
   const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
@@ -399,7 +420,10 @@ host.memberPresence = (info, projectId, terminalId) => {
 };
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
   previewImage: src => roomPreview(window.webContents, src), claimModeNote,
-  intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t });
+  intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t,
+  remoteLaunch: (room, payload) => launchRemoteRun(room.terminalId, payload),
+  remoteWriters: (room, cwd) => readRemoteWriters(room.terminalId, cwd),
+  readRemoteReceipt: (room, cwd, runId) => readRemoteReceipt(room.terminalId, cwd, runId) });
 host.roomHost = roomHost;
 // `agentrix [folder]` in a terminal: the folder (the terminal's own by default) opens as a project, added if new. The first
 // launch keeps its project for the window to ask for once it has loaded; a later one is shown at once.

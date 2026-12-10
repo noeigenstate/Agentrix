@@ -432,6 +432,26 @@ class RemoteFilesTest(unittest.TestCase):
         for run_id, cwd in [("not-a-run", self.worker.root), (run, os.path.dirname(self.worker.root)), (run, "relative")]:
             with self.assertRaises(ValueError): self.worker.dispatch_run(run_id, cwd)
 
+    def test_dispatch_run_receipt_includes_optional_execution_exited_and_started_session(self):
+        if shutil.which("git") is None: self.skipTest("git is unavailable")
+        self.worker.root = os.path.realpath(self.temp.name)
+        subprocess.run(["git", "init", "-q", self.worker.root], check=True)
+        run = str(uuid.uuid4())
+        detached = Path(self.worker.root, ".git", "agentrix", "detached")
+        detached.mkdir(parents=True)
+        base = {"version": 2, "format": "agentrix.detached-run", "id": run, "argv": [], "source": "dispatch", "cwd": self.worker.root, "out": "x",
+                "createdAt": 1, "helperPid": 41, "activity": {}, "settled": True, "ended": {"type": "dispatch.ended"}, "endedAt": 10}
+        (detached / (run + ".json")).write_text(json.dumps(dict(base, executionExited=True, started={"session": "sess-xyz_1"})), encoding="utf-8")
+        with mock.patch.object(remote, "process_alive", return_value=False):
+            found = self.worker.dispatch_run(run, self.worker.root)
+        self.assertEqual(found["receipt"]["executionExited"], True)
+        self.assertEqual(found["receipt"]["startedSession"], "sess-xyz_1")
+        (detached / (run + ".json")).write_text(json.dumps(dict(base, executionExited="yes", started={"session": "x" * 161})), encoding="utf-8")
+        with mock.patch.object(remote, "process_alive", return_value=False):
+            sanitized = self.worker.dispatch_run(run, self.worker.root)["receipt"]
+        self.assertNotIn("executionExited", sanitized)
+        self.assertNotIn("startedSession", sanitized)
+
     def test_the_owners_stop_for_a_role_names_a_run_and_a_folder_inside_the_project(self):
         self.worker.root = os.path.realpath(self.temp.name)
         run = "670f1895-da18-4940-b596-4e80e0c3c387"
@@ -478,6 +498,144 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(sorted(pid for pid, _ in hangups), [1234, 2000, 3000])
         self.assertLess(max(sent.index(entry) for entry in hangups), sent.index(("group", 1234, 9)), "the tree is hung up before it is killed")
         self.assertEqual(remote.CHANNEL_HANGUP_SECONDS, 5)
+
+    def test_stop_hangs_up_and_ends_tracked_dispatch_launch_helpers_but_skips_settled_runs(self):
+        if shutil.which("git") is None: self.skipTest("git is unavailable")
+        subprocess.run(["git", "init", "-q", str(self.root)], check=True)
+        detached = self.root / ".git" / "agentrix" / "detached"
+        detached.mkdir(parents=True)
+        live_run, settled_run = str(uuid.uuid4()), str(uuid.uuid4())
+        (detached / (live_run + ".json")).write_text(json.dumps({
+            "version": 2, "format": "agentrix.detached-run", "id": live_run, "argv": [], "source": "dispatch",
+            "cwd": str(self.root), "out": "x", "createdAt": 1, "helperPid": 5000, "activity": {},
+        }), encoding="utf-8")
+        (detached / (settled_run + ".json")).write_text(json.dumps({
+            "version": 2, "format": "agentrix.detached-run", "id": settled_run, "argv": [], "source": "dispatch",
+            "cwd": str(self.root), "out": "x", "createdAt": 1, "helperPid": 6000, "activity": {}, "settled": True,
+        }), encoding="utf-8")
+        self.worker.launched_runs[live_run] = {"cwd": str(self.root), "pid": 5000}
+        self.worker.launched_runs[settled_run] = {"cwd": str(self.root), "pid": 6000}
+        table = [(5000, 1, 5000), (5001, 5000, 5000), (6000, 1, 6000)]
+        sent = []
+        with mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.signal, "SIGKILL", 9, create=True), \
+                mock.patch.object(remote.signal, "SIGHUP", 1, create=True), mock.patch.object(remote, "process_table", return_value=table), \
+                mock.patch.object(remote, "living", return_value=set()), \
+                mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: sent.append(("group", pid, sig))), \
+                mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))):
+            self.worker.stop()
+        hangups = [entry[0] for entry in sent if entry[-1] == 1]
+        self.assertEqual(sorted(hangups), [5000, 5001])
+        self.assertIn(("group", 5000, 9), sent)
+        self.assertNotIn(6000, [entry[0] for entry in sent if entry[0] != "group"])
+        self.assertNotIn(("group", 6000, 9), sent)
+        self.assertEqual(self.worker.launched_runs, {})
+
+    def test_dispatch_launch_timeout_reaps_live_detached_tree_before_cleanup(self):
+        self.worker.temp = tempfile.mkdtemp(prefix="agentrix-")
+        self.addCleanup(shutil.rmtree, self.worker.temp, True)
+        self.worker.agent_env = {}
+        self.worker.dispatch_server = {"command": "/bin/node", "args": ["/h/dispatch.cjs", "mcp"], "env": {}}
+        seats = {"backend": {"model": "claude-opus-5-5", "effort": "high", "access": "all"}}
+        self.worker.write_claude_lead({"conductor": True, "seatsMap": seats})
+        req = lambda rid: {
+            "runId": rid, "messageId": str(uuid.uuid4()), "seat": "backend", "agent": "claude",
+            "title": "后端 · 回答主人", "text": "内容", "readOnly": False, "cwd": str(self.root),
+        }
+        # 1. Live detached helper and reparented descendant in its session are killed before run_dir is removed.
+        run_live = str(uuid.uuid4())
+        child = mock.Mock(pid=4100)
+        child.communicate.side_effect = [subprocess.TimeoutExpired(["node"], 68), (b"", b"")]
+        table = [(4100, 1, 4100), (7777, 1, 7777), (7778, 7777, 7777), (7779, 1, 7777)]
+        events = []
+        run_dir = Path(self.worker.temp, "room-runs", run_live)
+        rmtree = shutil.rmtree
+        def track_rmtree(path, *args, **kwargs):
+            if str(path) == str(run_dir): events.append(("rmtree", run_live))
+            return rmtree(path, *args, **kwargs)
+        with mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.signal, "SIGKILL", 9, create=True), \
+                mock.patch.object(remote.subprocess, "Popen", return_value=child), \
+                mock.patch.object(self.worker, "dispatch_run_pid", return_value=7777), \
+                mock.patch.object(remote, "process_alive", side_effect=lambda pid: pid == 7777), \
+                mock.patch.object(remote, "process_table", return_value=table), \
+                mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: events.append(("group", pid, sig))), \
+                mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: events.append(("kill", pid, sig))), \
+                mock.patch.object(remote.shutil, "rmtree", side_effect=track_rmtree):
+            reply = self.worker.dispatch_launch(req(run_live))
+        self.assertEqual(reply["status"], "failed")
+        self.assertEqual(reply["code"], "timeout")
+        self.assertTrue(reply["reason"])
+        self.assertNotIn(run_live, self.worker.launched_runs)
+        self.assertNotIn(run_live, self.worker.dispatch_launchers)
+        self.assertFalse(run_dir.exists())
+        self.assertIn(("group", 4100, 9), events)
+        self.assertIn(("group", 7777, 9), events)
+        self.assertIn(("kill", 7778, 9), events)
+        self.assertIn(("kill", 7779, 9), events)
+        self.assertLess(events.index(("group", 7777, 9)), events.index(("rmtree", run_live)))
+
+        # 2. Already-dead detached pid is not signaled; late-appearing live pid after launcher exit is still reaped.
+        for dead_case in (True, False):
+            run_id = str(uuid.uuid4())
+            proc = mock.Mock(pid=4200)
+            proc.communicate.side_effect = [subprocess.TimeoutExpired(["node"], 68), (b"", b"")]
+            pids = [8888, 8888] if dead_case else [None, 9999]
+            alive_fn = (lambda pid: False) if dead_case else (lambda pid: pid == 9999)
+            reaped = []
+            with mock.patch.object(remote.os, "name", "posix"), \
+                    mock.patch.object(remote.subprocess, "Popen", return_value=proc), \
+                    mock.patch.object(self.worker, "dispatch_run_pid", side_effect=pids), \
+                    mock.patch.object(remote, "process_alive", side_effect=alive_fn), \
+                    mock.patch.object(remote, "end_tree", side_effect=reaped.append):
+                result = self.worker.dispatch_launch(req(run_id))
+            self.assertEqual((result["status"], result["code"]), ("failed", "timeout"))
+            self.assertEqual(reaped, [4200] if dead_case else [4200, 9999])
+            self.assertNotIn(run_id, self.worker.launched_runs)
+
+    def test_parse_launch_output_reads_pid_and_helper_pid_and_fills_empty_blocked_title(self):
+        run_id, blocker_id = str(uuid.uuid4()), str(uuid.uuid4())
+        line = lambda obj: (json.dumps(obj) + "\n").encode("utf-8")
+        self.assertEqual(
+            self.worker._parse_launch_output(line({"type": "dispatch.started", "id": run_id, "pid": 55123}), 0, run_id, None),
+            ({"status": "started", "runId": run_id}, 55123),
+        )
+        self.assertEqual(
+            self.worker._parse_launch_output(line({"type": "dispatch.started", "id": run_id, "helperPid": 55124, "pid": 55123}), 0, run_id, None),
+            ({"status": "started", "runId": run_id}, 55124),
+        )
+        self.assertEqual(
+            self.worker._parse_launch_output(line({"type": "dispatch.started", "id": run_id, "pid": "broker"}), 0, run_id, None),
+            ({"status": "started", "runId": run_id}, None),
+        )
+        self.assertEqual(
+            self.worker._parse_launch_output(line({"type": "dispatch.detached", "id": run_id}), 0, run_id, None),
+            ({"status": "started", "runId": run_id}, None),
+        )
+        blocked_seat, _ = self.worker._parse_launch_output(
+            line({"type": "dispatch.blocked", "id": run_id, "blockedBy": {"id": blocker_id, "seat": "backend", "title": "   "}}), 1, run_id, None)
+        self.assertEqual(blocked_seat, {"status": "blocked", "blockedBy": {"id": blocker_id, "seat": "backend", "title": "backend"}})
+        blocked_no_seat, _ = self.worker._parse_launch_output(
+            line({"type": "dispatch.blocked", "id": run_id, "blockedBy": {"id": blocker_id, "seat": None, "title": ""}}), 1, run_id, None)
+        self.assertEqual(blocked_no_seat, {"status": "blocked", "blockedBy": {"id": blocker_id, "seat": None, "title": blocker_id}})
+
+    def test_dispatch_launch_rejects_orchestrator_seat_even_when_present_in_seats_map(self):
+        self.worker.temp = tempfile.mkdtemp(prefix="agentrix-")
+        self.addCleanup(shutil.rmtree, self.worker.temp, True)
+        self.worker.dispatch_server = {"command": "/bin/node", "args": ["/h/dispatch.cjs", "mcp"], "env": {}}
+        seats = {
+            "orchestrator": {"model": "claude-opus-5-5", "effort": "high", "access": "all"},
+            "backend": {"model": "claude-opus-5-5", "effort": "high", "access": "all"},
+        }
+        self.worker.write_claude_lead({"conductor": True, "seatsMap": seats})
+        with mock.patch.object(remote.subprocess, "Popen") as launch:
+            for bad_seat in ("orchestrator", "orchestrator/lead", "developer/orchestrator"):
+                for read_only in (True, False):
+                    reply = self.worker.dispatch_launch({
+                        "runId": str(uuid.uuid4()), "messageId": str(uuid.uuid4()), "seat": bad_seat, "agent": "claude",
+                        "title": "总指挥 · 回答主人", "text": "hello", "readOnly": read_only, "cwd": str(self.root),
+                    })
+                    self.assertEqual((reply["status"], reply["code"]), ("failed", "invalid_request"), (bad_seat, read_only, reply))
+                    self.assertIn("Orchestrator", reply["reason"])
+            launch.assert_not_called()
 
     def test_codex_process_uses_app_server_and_channel_scoped_bounded_bytes(self):
         events, commands = [], []
@@ -775,6 +933,52 @@ class RemoteFilesTest(unittest.TestCase):
         saved = folder / "ack.json"
         self.assertEqual(json.loads(saved.read_text(encoding="utf-8")), end_ack)
         self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
+
+    def test_replay_dispatch_run_replays_room_message_and_skips_other_types(self):
+        events = []
+        self.worker.emit = events.append
+        identity = str(uuid.uuid4())
+        frames = {
+            "1.json": {"id": identity, "seq": 1, "version": 1, "projectId": self.worker.project_id, "type": "dispatch-declared"},
+            "2.json": {"id": identity, "seq": 2, "version": 1, "projectId": self.worker.project_id, "type": "room-message", "kind": "owner-reply", "text": "收到"},
+            "3.json": {"id": identity, "seq": 3, "version": 1, "projectId": self.worker.project_id, "type": "shell-prompt"},
+            "4.json": {"id": identity, "seq": 4, "version": 1, "projectId": self.worker.project_id, "type": "dispatch-end"},
+        }
+        with mock.patch.object(remote, "dispatch_sequences", return_value=[1, 2, 3, 4]), \
+                mock.patch.object(remote, "read_dispatch_frame", side_effect=lambda name, _folder: dict(frames[name])):
+            self.worker.replay_dispatch_run(identity, 0)
+        self.assertEqual([e["event"]["type"] for e in events], ["dispatch-declared", "room-message", "dispatch-end"])
+        self.assertEqual([e["event"]["sequence"] for e in events], [1, 2, 3])
+        self.assertTrue(all(e["event"]["sessionKey"] == self.worker.token for e in events))
+
+    def test_claude_lead_lazily_installs_dispatch_when_switching_to_conductor(self):
+        messages = []
+        channel = remote.Channel(1, messages.append)
+        self.addCleanup(channel.close)
+        worker = channel.worker
+        worker.initialize({"path": str(self.root), "token": "tok", "projectId": "proj"})
+        worker.temp = tempfile.mkdtemp(prefix="agentrix-")
+        worker.agent_env = {}
+        worker.dispatch_source = "// helper\n"
+        worker.dispatch_companions = {name: "// comp\n" for name in remote.DISPATCH_COMPANIONS}
+        worker.dispatch_modules = {"features/agents/token-rate.cjs": "// meter\n"}
+        worker.handoff_path = lambda: os.path.join(worker.temp, "handoff.md")
+        install_calls = []
+        def fake_install():
+            install_calls.append(True)
+            worker.dispatch_server = {"command": "/bin/node", "args": ["/h/dispatch.cjs", "mcp"],
+                                      "env": {"AGENTRIX_BOOTSTRAP": os.path.join(worker.temp, "dispatch.json"), "AGENTRIX_REMOTE_ROLE_TOOLS": "1"}}
+            return "installed"
+        with mock.patch.object(worker, "install_dispatch", side_effect=fake_install), \
+                mock.patch.object(worker, "start_dispatch_replay") as replay:
+            channel.receive({"op": "claude-lead", "id": 1, "claudeLead": {"conductor": False, "seatsMap": {}}})
+            self.assertEqual((messages[-1]["ok"], install_calls), (True, []))
+            channel.receive({"op": "claude-lead", "id": 2, "claudeLead": {"conductor": True, "seatsMap": {}}})
+            self.assertEqual((messages[-1]["ok"], len(install_calls)), (True, 1))
+            replay.assert_called_once_with()
+            self.assertEqual(worker.agent_env["AGENTRIX_REMOTE_ROLE_TOOLS"], "1")
+            channel.receive({"op": "claude-lead", "id": 3, "claudeLead": {"conductor": True, "seatsMap": {}}})
+            self.assertEqual(len(install_calls), 1, "already installed dispatch is not reinstalled")
 
 
     def test_the_owner_shell_reports_its_prompt_and_the_typed_agentrix_and_nothing_else(self):

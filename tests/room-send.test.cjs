@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { createRoomLaunch } = require('../electron/app/room-launch.cjs');
+const { createRoomLaunch, blockedByOf } = require('../electron/app/room-launch.cjs');
 const { createRoomSend } = require('../electron/app/room-send.cjs');
 const { confirmRoleStop } = require('../electron/app/room-host.cjs');
 const { rosterRuns, reconcileRoster } = require('../electron/app/room-runs.cjs');
@@ -117,7 +117,7 @@ test('image refusal keeps the owner text and picture, and SSH explains why role 
   assert.equal(api.stored[0].blocks[1].items[0].src, payload.images[0]);
   assert.equal(api.sent.length, 0);
   room.project.kind = 'ssh';
-  await assert.rejects(api.send('p', 'pane', payload), /这个角色收不了图片.*远程项目/);
+  await assert.rejects(api.send('p', 'pane', payload), /远程项目的角色暂时收不了图片/);
 });
 
 test('resumes a finished role and falls back to a new read-only run only on explicit resume failure', async () => {
@@ -374,4 +374,13 @@ test('delivers a single message to more than three targets while rejecting empty
   assert.equal(api.stored.length, 1);
   assert.equal(api.sent.length, 2);
   assert.equal(launched.length, 3);
+});
+
+test('blockedByOf falls back to seat when worker title is null, empty or whitespace', () => {
+  const room = { roles, runs: [] };
+  assert.deepEqual(blockedByOf({ id: runId, seat: 'ops', title: '' }, room), { seat: 'ops', name: 'ops' });
+  assert.deepEqual(blockedByOf({ id: runId, seat: 'ops', title: '   ' }, room), { seat: 'ops', name: 'ops' });
+  assert.deepEqual(blockedByOf({ id: runId, seat: 'ops', title: null }, room), { seat: 'ops', name: 'ops' });
+  assert.deepEqual(blockedByOf({ id: runId, seat: 'ops', title: '部署任务' }, room), { seat: 'ops', name: '部署任务' });
+  assert.deepEqual(blockedByOf({ id: runId, seat: 'review', title: '' }, room), { seat: 'review', name: '审查' });
 });

@@ -42,6 +42,23 @@ DISPATCH_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
 AGY_TRANSCRIPT_TAIL = 1024 * 1024
 DISPATCH_SEQ = re.compile(r"([1-9][0-9]{0,15})\.json")
 DISPATCH_FRAME_BYTES = 16384
+DISPATCH_LAUNCH_BYTES = 64 * 1024
+DISPATCH_INTERVENE_BYTES = 32 * 1024
+DISPATCH_WRITERS_BYTES = 8 * 1024
+DISPATCH_WRITERS_REPLY_BYTES = 16 * 1024
+DISPATCH_WRITERS_LIMIT = 32
+DISPATCH_LAUNCH_TEXT_BYTES = 16 * 1024
+DISPATCH_LAUNCH_TEXT_CHARS = 4500
+DISPATCH_INTERVENE_TEXT_CHARS = 4000
+DISPATCH_LAUNCH_TIMEOUT = 68
+DISPATCH_INTERVENE_TIMEOUT = 12
+DISPATCH_AGENTS = frozenset(("claude", "codex", "agy"))
+VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?")
+RESUME_SESSION_ID = re.compile(r"[A-Za-z0-9][\w-]{0,159}")
+CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
+INVALID_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
+RESUME_UNAVAILABLE_PATTERN = re.compile(r"thread_resume|resume|session.*not found", re.I)
+TIMEOUT_PATTERN = re.compile(r"timeout|timed out", re.I)
 PREFIX = "PGW1 "
 REFERENCE_STATE_LOCK = threading.Lock()
 REFERENCE_LEASE_SECONDS = 10 * 60
@@ -261,11 +278,64 @@ class NotRegularFile(ValueError): pass
 def open_regular(name, folder=None):
     """A regular file opened for reading without following a final link or waiting on a pipe (name is within folder, a
     descriptor, when given)."""
-    descriptor = os.open(name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=folder)
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(name, flags) if folder is None else os.open(name, flags, dir_fd=folder)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
         raise NotRegularFile("只能读取普通文件。")
     return os.fdopen(descriptor, "rb")
+
+
+def is_dispatch_event_type(kind):
+    return kind == "room-message" or (isinstance(kind, str) and kind.startswith("dispatch-"))
+
+
+def agent_of_model(model):
+    if not isinstance(model, str) or not model: return None
+    if re.match(r"^(?:opus|sonnet|haiku|fable|claude-)", model): return "claude"
+    if re.match(r"^(?:agy:|gemini-)", model): return "agy"
+    return "codex"
+
+
+def launch_seat_choice(seat, seats):
+    if not isinstance(seat, str) or not isinstance(seats, dict): return None, None
+    base, _, specialty = seat.partition("/")
+    chosen = specialty if base == "developer" and specialty and specialty in seats else (base if base in seats else None)
+    if base == "orchestrator" or chosen == "orchestrator": return None, None
+    choice = seats.get(chosen) if chosen else None
+    return (chosen, choice) if isinstance(choice, dict) else (None, None)
+
+
+def seat_access(choice):
+    access = choice.get("access")
+    if access is None and isinstance(choice.get("tools"), dict):
+        return "scoped" if choice["tools"].get("write") == "scoped" else "read"
+    return access
+
+
+def valid_room_text(value, limit):
+    return isinstance(value, str) and bool(value.strip()) and len(value) <= limit and not INVALID_TEXT_CONTROL.search(value)
+
+
+def clean_diagnostic(value, limit=300):
+    if not isinstance(value, str): return ""
+    return " ".join(CONTROL_CHAR.sub(" ", value).split())[:limit]
+
+
+def writer_summary(run_id, seat, title):
+    valid_seat = seat if isinstance(seat, str) and VALID_SEAT.fullmatch(seat) else None
+    clean_title = clean_diagnostic(title, 1024) if isinstance(title, str) else ""
+    return {"id": run_id, "seat": valid_seat, "title": clean_title or valid_seat or run_id}
+
+
+def real_target(file):
+    parent, suffix = file, []
+    while not os.path.lexists(parent):
+        following = os.path.dirname(parent)
+        if following == parent: return None
+        suffix.insert(0, os.path.basename(parent))
+        parent = following
+    return os.path.normpath(os.path.join(os.path.realpath(parent), *suffix))
 
 
 def file_digest(source):
@@ -390,7 +460,9 @@ def end_tree(leader):
     if os.name != "posix": return
     doomed = tree_of(leader)
     try: os.killpg(leader, signal.SIGKILL)
-    except OSError: pass
+    except OSError:
+        try: os.kill(leader, signal.SIGKILL)
+        except OSError: pass
     for pid in doomed - {leader}:
         try: os.kill(pid, signal.SIGKILL)
         except OSError: pass
@@ -690,15 +762,24 @@ class Worker:
     def __init__(self, emit):
         self.emit = emit
         self.root = None
+        self.coding_root = None
         self.temp = None
+        self.token = None
+        self.project_id = None
         self.claude_lead = None
         self.guide = None
         self.dispatch_source = None
+        self.dispatch_modules = {}
+        self.dispatch_companions = None
         self.dispatch_note = None
         self.dispatch_error = None
         self.dispatch_lease = None
         self.dispatch_login = None
         self.dispatch_server = None
+        self.dispatch_replay_started = False
+        self.launch_seats = "null"
+        self.launched_runs = {}
+        self.dispatch_launchers = {}
         self.dispatch_halt = threading.Event()
         self.dispatch_ack_lock = threading.Lock()
         self.guide_state_dir = None
@@ -800,15 +881,7 @@ class Worker:
         if not isinstance(paths, list) or len(paths) > 64 or not all(isinstance(item, str) and os.path.isabs(item) and "\0" not in item
                                                                      and len(item) <= 4096 for item in paths):
             raise ValueError("Invalid remote paths.")
-        def real(file):
-            parent, suffix = file, []
-            while not os.path.lexists(parent):
-                following = os.path.dirname(parent)
-                if following == parent: return None
-                suffix.insert(0, os.path.basename(parent))
-                parent = following
-            return os.path.normpath(os.path.join(os.path.realpath(parent), *suffix))
-        return {"paths": [real(item) for item in paths]}
+        return {"paths": [real_target(item) for item in paths]}
 
     def shell_open(self, process_id, command):
         """The owner's `!` command in the project folder, run by bash as the desktop runs a local one: on the environment the
@@ -1515,18 +1588,64 @@ class Worker:
         if self.dispatch_server:
             return dict(self.dispatch_server, args=self.dispatch_server["args"] + [agent])
 
+    def start_dispatch_replay(self):
+        with self.lock:
+            if self.stopping or self.dispatch_replay_started: return
+            self.dispatch_replay_started = True
+        threading.Thread(target=self.dispatch_replay_loop, daemon=True).start()
+
+    def ensure_dispatch(self):
+        if self.stopping or self.dispatch_server is not None: return
+        self.install_dispatch()
+        if not self.dispatch_server: return
+        if hasattr(self, "agent_env") and isinstance(self.agent_env, dict):
+            server_env = self.dispatch_server["env"]
+            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE"):
+                if key in server_env: self.agent_env[key] = server_env[key]
+        self.start_dispatch_replay()
+
+    def inside_root(self, folder):
+        if not self.root or not folder: return False
+        try: return os.path.commonpath([folder, self.root]) == self.root
+        except ValueError: return False
+
+    def resolve_project_cwd(self, cwd):
+        if not isinstance(cwd, str) or not cwd or len(cwd) > 4096 or not os.path.isabs(cwd) or "\0" in cwd:
+            raise ValueError("Invalid role run.")
+        folder = os.path.realpath(cwd)
+        if not self.inside_root(folder) or not os.path.isdir(folder): raise ValueError("Invalid role run.")
+        return folder
+
+    def dispatch_receipt_paths(self, folder):
+        common = self.git_common(folder)
+        if common:
+            return os.path.join(common, "agentrix", "detached"), os.path.join(common, "agentrix", "board")
+        uid = os.getuid() if hasattr(os, "getuid") else 0
+        key = hmac.new(b"agentrix-detached-directory", folder.encode("utf-8"), hashlib.sha256).hexdigest()
+        return os.path.join(os.path.realpath(tempfile.gettempdir()), "agentrix-dispatch-%d" % uid, key, "detached"), None
+
+    def read_dispatch_run_files(self, run_id, folder):
+        receipts, board = self.dispatch_receipt_paths(folder)
+        def read(name, format=None):
+            try:
+                with open_regular(name) as file: text = file.read(256 * 1024 + 1)
+                if len(text) > 256 * 1024: return False
+                value = read_wire_envelope(text.decode("utf-8"), format, versions=(1, 2))["value"] if format else json.loads(text.decode("utf-8"))
+                return value if isinstance(value, dict) and value.get("id") == run_id else False
+            except FileNotFoundError: return None
+            except (OSError, ValueError, UnicodeDecodeError, WireError): return False
+        return read(os.path.join(receipts, run_id + ".json"), "agentrix.detached-run"), (read(os.path.join(board, run_id + ".json")) if board else None)
+
     def dispatch_stop(self, run_id, cwd):
         """The owner's stop for one role run, as the lead's stop_role asks it: the server's helper queues the stop in the run's
         inbox, and the role's worker ends its whole tree and records the run stopped by the owner. Its end reaches the desktop as
         any end does."""
         server = self.dispatch_server
-        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id) or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd:
-            raise ValueError("Invalid role run.")
-        folder = os.path.realpath(cwd)
-        if os.path.commonpath([folder, self.root]) != self.root or not os.path.isdir(folder): raise ValueError("Invalid role run.")
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): raise ValueError("Invalid role run.")
+        folder = self.resolve_project_cwd(cwd)
         if not server or self.stopping: return {"status": "rejected", "reason": "worker_unavailable"}
         child = subprocess.Popen([server["command"], server["args"][0], "stop", run_id, "--events", "jsonl", "--reason", "owner", "--cwd", folder],
-            env=dict(self.agent_env, **server["env"]), cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            env=dict(getattr(self, "agent_env", {}), **server["env"]), cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try: stdout, _ = child.communicate(timeout=12)
         except subprocess.TimeoutExpired:
             child.kill(); child.communicate()
@@ -1545,33 +1664,329 @@ class Worker:
         what its receipt settled. The desktop's own check reads the same files (agent-calls.cjs readModels, run-liveness.cjs):
         the team's board and receipts in Git's common folder, or the private standalone folder outside Git
         (session-files.cjs standaloneReceiptDirectory). alive is None when nothing here names the run."""
-        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id) or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd:
-            raise ValueError("Invalid role run.")
-        folder = os.path.realpath(cwd)
-        if os.path.commonpath([folder, self.root]) != self.root or not os.path.isdir(folder): raise ValueError("Invalid role run.")
-        common = self.git_common(folder)
-        if common:
-            receipts, board = os.path.join(common, "agentrix", "detached"), os.path.join(common, "agentrix", "board")
-        else:
-            key = hmac.new(b"agentrix-detached-directory", folder.encode("utf-8"), hashlib.sha256).hexdigest()
-            receipts = os.path.join(os.path.realpath(tempfile.gettempdir()), "agentrix-dispatch-%d" % os.getuid(), key, "detached")
-            board = None
-        def read(name, format=None):
-            try:
-                with open_regular(name) as file: text = file.read(256 * 1024 + 1)
-                if len(text) > 256 * 1024: return False
-                value = read_wire_envelope(text.decode("utf-8"), format, versions=(1, 2))["value"] if format else json.loads(text.decode("utf-8"))
-                return value if isinstance(value, dict) and value.get("id") == run_id else False
-            except FileNotFoundError: return None
-            except (OSError, ValueError, UnicodeDecodeError, WireError): return False
-        receipt = read(os.path.join(receipts, run_id + ".json"), "agentrix.detached-run")
-        entry = read(os.path.join(board, run_id + ".json")) if board else None
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): raise ValueError("Invalid role run.")
+        folder = self.resolve_project_cwd(cwd)
+        receipt, entry = self.read_dispatch_run_files(run_id, folder)
         if receipt is False or entry is False: return {"alive": None, "receipt": None}
         # A registered helper answers for itself; before it registers (or outside Git) the receipt names it.
         pid = entry.get("pid") if entry else receipt.get("helperPid") if receipt else None
         alive = process_alive(pid) if pid is not None else None
         kept = {key: receipt[key] for key in ("settled", "startFailed", "ended", "endedAt") if receipt and key in receipt}
+        if receipt:
+            if type(receipt.get("executionExited")) is bool: kept["executionExited"] = receipt["executionExited"]
+            started = receipt.get("started")
+            session = started.get("session") if isinstance(started, dict) else None
+            if isinstance(session, str) and 0 < len(session) <= 160 and not CONTROL_CHAR.search(session):
+                kept["startedSession"] = session
         return {"alive": alive, "receipt": kept or None}
+
+    def session_mode(self):
+        if not self.temp: return "native"
+        try:
+            with open_regular(os.path.join(self.temp, "dispatch.json.mode.env")) as source:
+                return read_key_value(source.read(KEY_VALUE_LIMIT).decode("utf-8"), "agentrix.session-mode").get("mode", "native")
+        except (OSError, ValueError, UnicodeDecodeError): pass
+        try:
+            with open_regular(os.path.join(self.temp, "dispatch.json.mode")) as source:
+                return source.read(64).decode("utf-8").strip()
+        except (OSError, UnicodeDecodeError): return "native"
+
+    def read_seats_map(self):
+        if not self.temp: return None
+        try:
+            with open_regular(os.path.join(self.temp, "dispatch.json.seats")) as source:
+                raw = source.read(SEAT_MAP_LIMIT + 1024 + 1)
+            if len(raw) > SEAT_MAP_LIMIT + 1024: return None
+            seats = read_wire_envelope(raw.decode("utf-8"), "agentrix.seat-map", versions=(1,))["value"].get("seats")
+            return seats if isinstance(seats, dict) else None
+        except (OSError, ValueError, UnicodeDecodeError, WireError): return None
+
+    def dispatch_writers(self, cwd, frame_bytes=None):
+        """Live writable roles currently registered on the Git team board for `cwd`."""
+        size = frame_bytes if frame_bytes is not None else (len(json.dumps({"cwd": cwd}, ensure_ascii=False).encode("utf-8")) if isinstance(cwd, str) else 0)
+        if size > DISPATCH_WRITERS_BYTES: raise ValueError("Dispatch writers request exceeds 8 KiB limit.")
+        if self.stopping: raise ValueError("Remote terminal is closed.")
+        folder = self.resolve_project_cwd(cwd)
+        common = self.git_common(folder)
+        if not common: return {"git": False, "writers": []}
+        board = os.path.join(common, "agentrix", "board")
+        try:
+            if os.path.islink(board) or not os.path.isdir(board): return {"git": True, "writers": []}
+            names = sorted(name for name in os.listdir(board) if name.endswith(".json"))
+        except OSError: return {"git": True, "writers": []}
+        writers = []
+        for name in names:
+            if len(writers) >= DISPATCH_WRITERS_LIMIT: break
+            stem = name[:-5]
+            if not DISPATCH_ID.fullmatch(stem): continue
+            try:
+                with open_regular(os.path.join(board, name)) as source: raw = source.read(256 * 1024 + 1)
+                if len(raw) > 256 * 1024: continue
+                entry = json.loads(raw.decode("utf-8"))
+                if not isinstance(entry, dict): continue
+                if "format" in entry: entry = read_wire_envelope(entry, "agentrix.board", versions=(1,), legacy=False)["value"]
+            except (OSError, ValueError, UnicodeDecodeError, WireError): continue
+            pid = entry.get("pid")
+            if entry.get("id") != stem or type(pid) is not int or pid <= 0 or process_alive(pid) is False: continue
+            read_only = entry.get("readOnly")
+            if read_only is True or (read_only is None and entry.get("role") in ("调查", "审查")): continue
+            if read_only is not None and type(read_only) is not bool: continue
+            item = writer_summary(stem, entry.get("seat"), entry.get("title"))
+            if len(json.dumps({"git": True, "writers": writers + [item]}, ensure_ascii=True)) > DISPATCH_WRITERS_REPLY_BYTES: break
+            writers.append(item)
+        return {"git": True, "writers": writers}
+
+    def _parse_intervene_output(self, stdout, returncode, run_id):
+        status, reason, failed = None, "", ""
+        for line in stdout.decode("utf-8", "replace").splitlines()[-64:]:
+            try: event = json.loads(line)
+            except ValueError: continue
+            if not isinstance(event, dict) or event.get("id") not in (None, run_id): continue
+            if event.get("status") in ("queued", "rejected", "unknown"):
+                status = event["status"]
+                reason = clean_diagnostic(event.get("reason") or event.get("message"), 300)
+            elif event.get("type") == "dispatch.failed":
+                failed = clean_diagnostic(event.get("message"), 300)
+        if status == "rejected": return {"status": "rejected", "reason": reason or failed or "intervene_rejected"}
+        if status == "queued" and returncode == 0: return {"status": "queued"}
+        if status == "unknown": return {"status": "unknown", **({"reason": reason} if reason else {})}
+        return {"status": "rejected", "reason": failed or reason or "intervene_failed"}
+
+    def dispatch_intervene(self, request, frame_bytes=None):
+        """Queue an owner room intervention into a running SSH role's Git inbox via `dispatch.cjs intervene`."""
+        if not isinstance(request, dict): return {"status": "rejected", "reason": "invalid_request"}
+        size = frame_bytes if frame_bytes is not None else len(json.dumps(request, ensure_ascii=False, default=str).encode("utf-8"))
+        if size > DISPATCH_INTERVENE_BYTES: return {"status": "rejected", "reason": "request_too_large"}
+        run_id, control_id, message_id = request.get("runId"), request.get("controlId"), request.get("messageId")
+        cwd, text = request.get("cwd"), request.get("text")
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): return {"status": "rejected", "reason": "invalid_run_id"}
+        if not isinstance(control_id, str) or not DISPATCH_ID.fullmatch(control_id): return {"status": "rejected", "reason": "invalid_control_id"}
+        if not isinstance(message_id, str) or not DISPATCH_ID.fullmatch(message_id): return {"status": "rejected", "reason": "invalid_message_id"}
+        if not valid_room_text(text, DISPATCH_INTERVENE_TEXT_CHARS): return {"status": "rejected", "reason": "invalid_text"}
+        try: folder = self.resolve_project_cwd(cwd)
+        except ValueError: return {"status": "rejected", "reason": "invalid_cwd"}
+        with self.lock: server, stopping = self.dispatch_server, self.stopping
+        if stopping or not server: return {"status": "rejected", "reason": "worker_unavailable"}
+        if not self.git_common(folder): return {"status": "rejected", "reason": "git_required"}
+        argv = [server["command"], server["args"][0], "intervene", run_id, "--events", "jsonl",
+                "--cwd", folder, "--control-id", control_id, "--message-id", message_id]
+        try:
+            child = subprocess.Popen(argv, env=dict(getattr(self, "agent_env", {}), **server["env"]), cwd=folder,
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
+        except OSError: return {"status": "rejected", "reason": "worker_unavailable"}
+        try: stdout, _ = child.communicate(input=text.encode("utf-8"), timeout=DISPATCH_INTERVENE_TIMEOUT)
+        except subprocess.TimeoutExpired:
+            if os.name == "posix": end_tree(child.pid)
+            else: child.kill()
+            child.communicate()
+            return {"status": "unknown", "reason": "timeout"}
+        return self._parse_intervene_output(stdout, child.returncode, run_id)
+
+    def _resolve_launch_cwd(self, cwd, resume):
+        target = self.coding_root if cwd is None else cwd
+        if not isinstance(target, str) or not target or len(target) > 4096 or "\0" in target or not os.path.isabs(target):
+            return None, {"status": "failed", "code": "invalid_cwd", "reason": "Invalid working directory."}
+        resolved = real_target(target)
+        if not resolved or not self.inside_root(resolved):
+            return None, {"status": "failed", "code": "invalid_cwd", "reason": "Working directory is outside the project root."}
+        if not os.path.isdir(resolved):
+            if resume: return None, {"status": "resume_unavailable", "reason": "Previous working directory no longer exists."}
+            return None, {"status": "failed", "code": "invalid_cwd", "reason": "Working directory does not exist."}
+        return resolved, None
+
+    def _validate_launch(self, request):
+        fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
+        if self.session_mode() != "conductor": return fail("conductor_required", "Conductor mode is off.")
+        run_id, message_id, seat = request.get("runId"), request.get("messageId"), request.get("seat")
+        agent, title, text, read_only = request.get("agent"), request.get("title"), request.get("text"), request.get("readOnly")
+        resume, include_bg = request.get("resume"), request.get("includeBackground")
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): return fail("invalid_request", "Invalid runId.")
+        if not isinstance(message_id, str) or not DISPATCH_ID.fullmatch(message_id): return fail("invalid_request", "Invalid messageId.")
+        if not isinstance(seat, str) or not VALID_SEAT.fullmatch(seat): return fail("invalid_request", "Invalid seat.")
+        base, _, specialty = seat.partition("/")
+        if base == "orchestrator" or (base == "developer" and specialty == "orchestrator"):
+            return fail("invalid_request", "Orchestrator seat cannot be launched as a role.")
+        if agent not in DISPATCH_AGENTS: return fail("invalid_request", "Invalid agent.")
+        if not isinstance(title, str) or not 1 <= len(title) <= 1024 or CONTROL_CHAR.search(title): return fail("invalid_request", "Invalid title.")
+        if not isinstance(text, str) or len(text) > DISPATCH_LAUNCH_TEXT_CHARS or "\0" in text or len(text.encode("utf-8")) > DISPATCH_LAUNCH_TEXT_BYTES:
+            return fail("invalid_request", "Invalid text.")
+        if type(read_only) is not bool: return fail("invalid_request", "Invalid readOnly flag.")
+        if resume is not None and (not isinstance(resume, str) or not RESUME_SESSION_ID.fullmatch(resume)):
+            return fail("invalid_request", "Invalid resume session.")
+        if include_bg is not None and type(include_bg) is not bool: return fail("invalid_request", "Invalid includeBackground flag.")
+        chosen, choice = launch_seat_choice(seat, self.read_seats_map())
+        if not choice: return fail("unknown_seat", "Seat is not enabled in the team.")
+        if agent_of_model(choice.get("model")) != agent: return fail("agent_mismatch", "Agent does not match the seat model.")
+        if not read_only and (seat_access(choice) != "all" or chosen == "reviewer"):
+            return fail("read_only_required", "Seat only allows read-only room launches.")
+        folder, cwd_error = self._resolve_launch_cwd(request.get("cwd"), resume)
+        if cwd_error: return None, cwd_error
+        return {"run_id": run_id, "message_id": message_id, "seat": seat, "agent": agent, "title": title, "text": text,
+                "read_only": read_only, "folder": folder, "resume": resume, "include_background": include_bg is True}, None
+
+    def _launch_env(self, server, message_id, include_background):
+        env = dict(getattr(self, "agent_env", {}), **server["env"], AGENTRIX_ROOM_OWNER_MESSAGE_ID=message_id)
+        if not include_background:
+            env.pop("AGENTRIX_SSH_HANDOFF_FILE", None)
+            return env
+        try:
+            handoff = self.handoff_path()
+            with open_regular(handoff): pass
+            env["AGENTRIX_SSH_HANDOFF_FILE"] = handoff
+        except (OSError, ValueError, AttributeError): env.pop("AGENTRIX_SSH_HANDOFF_FILE", None)
+        return env
+
+    def _launch_argv(self, server, parsed, brief_path, out_path):
+        agent, read_only = parsed["agent"], parsed["read_only"]
+        argv = [server["command"], server["args"][0], agent, "--events", "jsonl", "--run-id", parsed["run_id"], "--detach",
+                "--seat", parsed["seat"], "--role", "investigate" if read_only else "exec", "--title", parsed["title"]]
+        if agent == "claude": argv.extend(["--permission", "dontAsk" if read_only else "acceptEdits"])
+        elif read_only: argv.append("--read-only")
+        if not read_only: argv.extend(["--allow", "**", "--reserve-writer"])
+        argv.extend(["--cwd", parsed["folder"], "--brief", brief_path, "--out", out_path])
+        if parsed["resume"]: argv.extend(["--resume", parsed["resume"]])
+        return argv
+
+    def _parse_launch_output(self, stdout, returncode, run_id, resume):
+        started, blocked, failure = None, None, None
+        for line in stdout.decode("utf-8", "replace").splitlines()[-64:]:
+            try: event = json.loads(line)
+            except ValueError: continue
+            if not isinstance(event, dict): continue
+            kind = event.get("type")
+            if kind in ("dispatch.started", "dispatch.detached") and event.get("id") == run_id: started = event
+            elif kind == "dispatch.blocked" and event.get("id") in (None, run_id):
+                info = event.get("blockedBy")
+                if isinstance(info, dict) and isinstance(info.get("id"), str) and DISPATCH_ID.fullmatch(info["id"]):
+                    blocked = writer_summary(info["id"], info.get("seat"), info.get("title"))
+            elif kind in ("dispatch.start-failed", "dispatch.failed") and event.get("id") in (None, run_id): failure = event
+        if started is not None and returncode == 0:
+            pid = started.get("helperPid")
+            if type(pid) is not int or pid <= 0: pid = started.get("pid")
+            return {"status": "started", "runId": run_id}, pid if type(pid) is int and pid > 0 else None
+        if blocked is not None: return {"status": "blocked", "blockedBy": blocked}, None
+        code = failure.get("code") if isinstance(failure, dict) and isinstance(failure.get("code"), str) else None
+        message = clean_diagnostic(failure.get("message") if isinstance(failure, dict) else "", 500)
+        combined = "%s %s" % (code or "", message)
+        if resume and RESUME_UNAVAILABLE_PATTERN.search(combined) and not TIMEOUT_PATTERN.search(combined):
+            return {"status": "resume_unavailable", "reason": message or "Resume session is unavailable."}, None
+        if code == "duplicate_run" or "eexist" in combined.lower() or "already exists" in message.lower():
+            return {"status": "failed", "code": "duplicate_run", "reason": message or "Run ID already exists."}, None
+        reply = {"status": "failed", "reason": message or "Failed to start role."}
+        if code and re.fullmatch(r"[\w.-]{1,64}", code): reply["code"] = code
+        return reply, None
+
+    def dispatch_run_pid(self, run_id, folder):
+        try: receipt, entry = self.read_dispatch_run_files(run_id, folder)
+        except (OSError, ValueError): return None
+        if isinstance(entry, dict) and type(entry.get("pid")) is int and entry["pid"] > 0: return entry["pid"]
+        if isinstance(receipt, dict) and type(receipt.get("helperPid")) is int and receipt["helperPid"] > 0: return receipt["helperPid"]
+        return None
+
+    def _stop_launch_processes(self, child, run_id, folder):
+        reaped = {child.pid}
+        before_pid = self.dispatch_run_pid(run_id, folder)
+        before_alive = bool(before_pid) and process_alive(before_pid) is True
+        if os.name == "posix": end_tree(child.pid)
+        else:
+            try: child.kill()
+            except OSError: pass
+        if before_pid and before_alive and before_pid not in reaped:
+            end_tree(before_pid)
+            reaped.add(before_pid)
+        child.communicate()
+        after_pid = self.dispatch_run_pid(run_id, folder)
+        if after_pid and after_pid not in reaped and process_alive(after_pid) is True:
+            end_tree(after_pid)
+
+    def dispatch_launch(self, request, frame_bytes=None):
+        """Start an idle SSH room role directly via `dispatch.cjs --run-id <uuid> --detach` and track its helper for cleanup."""
+        if not isinstance(request, dict): return {"status": "failed", "code": "invalid_request", "reason": "Invalid request."}
+        size = frame_bytes if frame_bytes is not None else len(json.dumps(request, ensure_ascii=False, default=str).encode("utf-8"))
+        if size > DISPATCH_LAUNCH_BYTES: return {"status": "failed", "code": "invalid_request", "reason": "Request exceeds 64 KiB limit."}
+        with self.lock: server, stopping = self.dispatch_server, self.stopping
+        if stopping or not server: return {"status": "failed", "code": "worker_unavailable", "reason": "Dispatch helper is unavailable on this server."}
+        parsed, error = self._validate_launch(request)
+        if error: return error
+        run_id, folder = parsed["run_id"], parsed["folder"]
+        run_dir = os.path.join(self.temp, "room-runs", run_id)
+        brief_path, out_path = os.path.join(run_dir, "brief.md"), os.path.join(run_dir, "answer.md")
+        with self.lock:
+            if self.stopping: return {"status": "failed", "code": "worker_unavailable", "reason": "Remote terminal is closed."}
+            if run_id in self.launched_runs or run_id in self.dispatch_launchers:
+                return {"status": "failed", "code": "duplicate_run", "reason": "Run ID already exists."}
+            self.launched_runs[run_id] = {"cwd": folder, "pid": None}
+        created_dir = False
+        try:
+            os.makedirs(os.path.join(self.temp, "room-runs"), mode=0o700, exist_ok=True)
+            os.mkdir(run_dir, mode=0o700)
+            created_dir = True
+            descriptor = os.open(brief_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as target: target.write(parsed["text"])
+        except FileExistsError:
+            with self.lock: self.launched_runs.pop(run_id, None)
+            return {"status": "failed", "code": "duplicate_run", "reason": "Run ID already exists."}
+        except OSError:
+            with self.lock: self.launched_runs.pop(run_id, None)
+            if created_dir: shutil.rmtree(run_dir, ignore_errors=True)
+            return {"status": "failed", "code": "io_error", "reason": "Could not prepare remote role brief."}
+        argv = self._launch_argv(server, parsed, brief_path, out_path)
+        env = self._launch_env(server, parsed["message_id"], parsed["include_background"])
+        try:
+            child = subprocess.Popen(argv, env=env, cwd=folder, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
+        except OSError:
+            with self.lock: self.launched_runs.pop(run_id, None)
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return {"status": "failed", "code": "spawn_failed", "reason": "Could not run remote dispatch helper."}
+        with self.lock:
+            if self.stopping:
+                self.launched_runs.pop(run_id, None)
+                stopped = True
+            else:
+                self.dispatch_launchers[run_id] = child
+                stopped = False
+        if stopped:
+            self._stop_launch_processes(child, run_id, folder)
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return {"status": "failed", "code": "worker_unavailable", "reason": "Remote terminal is closed."}
+        try:
+            stdout, _ = child.communicate(timeout=DISPATCH_LAUNCH_TIMEOUT)
+            reply, event_pid = self._parse_launch_output(stdout, child.returncode, run_id, parsed["resume"])
+        except subprocess.TimeoutExpired:
+            self._stop_launch_processes(child, run_id, folder)
+            reply, event_pid = {"status": "failed", "code": "timeout", "reason": "Timed out waiting for role to start."}, None
+        finally:
+            with self.lock: self.dispatch_launchers.pop(run_id, None)
+        if reply["status"] != "started":
+            with self.lock: self.launched_runs.pop(run_id, None)
+            shutil.rmtree(run_dir, ignore_errors=True)
+            return reply
+        pid = self.dispatch_run_pid(run_id, folder) or event_pid
+        with self.lock:
+            if self.stopping:
+                self.launched_runs.pop(run_id, None)
+                stopped = True
+            else:
+                self.launched_runs[run_id] = {"cwd": folder, "pid": pid}
+        if stopped:
+            if pid: hang_up([pid], CHANNEL_HANGUP_SECONDS); end_tree(pid)
+            return {"status": "failed", "code": "worker_unavailable", "reason": "Remote terminal is closed."}
+        return reply
+
+    def live_launched_pids(self, launched):
+        pids = []
+        for run_id, entry in launched:
+            folder, recorded = entry.get("cwd"), entry.get("pid")
+            pid = recorded
+            if folder:
+                try: receipt, board = self.read_dispatch_run_files(run_id, folder)
+                except (OSError, ValueError): receipt, board = None, None
+                if isinstance(receipt, dict) and (receipt.get("settled") is True or receipt.get("ended")): continue
+                if isinstance(board, dict) and type(board.get("pid")) is int and board["pid"] > 0: pid = board["pid"]
+                elif isinstance(receipt, dict) and type(receipt.get("helperPid")) is int and receipt["helperPid"] > 0: pid = receipt["helperPid"]
+            if type(pid) is int and pid > 0: pids.append(pid)
+        return pids
 
     def git_common(self, folder):
         """Git's common folder for a folder in the project, as the role helper's projectTeam finds it; None outside Git."""
@@ -1680,7 +2095,7 @@ class Worker:
         self.agent_env, self.agent_context = env, reading_note
         threading.Thread(target=self.events_loop, daemon=True).start()
         if self.dispatch_server or (native and self.guide_leases):
-            threading.Thread(target=self.dispatch_replay_loop, daemon=True).start()
+            self.start_dispatch_replay()
         return env, rc_file
 
     def dispatch_outbox(self):
@@ -1710,7 +2125,7 @@ class Worker:
             try: frame = read_dispatch_frame("%d.json" % seq, folder)
             except (OSError, ValueError): continue
             if not isinstance(frame, dict) or frame.get("projectId") != self.project_id or frame.get("version") != 1: continue
-            if frame.get("id") != identity or frame.get("seq") != seq or not str(frame.get("type", "")).startswith("dispatch-"): continue
+            if frame.get("id") != identity or frame.get("seq") != seq or not is_dispatch_event_type(frame.get("type")): continue
             with self.sequence_lock:
                 self.sequence += 1
                 frame.update(sessionKey=self.token, sequence=self.sequence)
@@ -1806,7 +2221,7 @@ class Worker:
                     if len(data) > 65536: return
                     event = json.loads(data)
                     if not isinstance(event, dict): return
-                    dispatch = event.get("type") == "room-message" or str(event.get("type", "")).startswith("dispatch-")
+                    dispatch = is_dispatch_event_type(event.get("type"))
                     if dispatch:
                         if event.pop("sessionKey", None) != self.token or event.get("projectId") != self.project_id: return
                     else:
@@ -1864,10 +2279,24 @@ class Worker:
             self.stopping = True
         self.dispatch_halt.set()
         # The channel went away: the trees are hung up first, so the roles they run record why they ended.
-        with self.lock: leaders = [child.pid for processes in self.native_processes.values() for child in processes.values() if child.poll() is None]
+        with self.lock:
+            leaders = [child.pid for processes in self.native_processes.values() for child in processes.values() if child.poll() is None]
+            launchers = [child for child in self.dispatch_launchers.values() if child.poll() is None]
+            launched = list(self.launched_runs.items())
+            self.launched_runs.clear()
+        launched_pids = self.live_launched_pids(launched)
+        leaders = list(dict.fromkeys(pid for pid in leaders + [child.pid for child in launchers] + launched_pids if type(pid) is int and pid > 0))
         hang_up(leaders, CHANNEL_HANGUP_SECONDS)
         for agent, processes in self.native_processes.items():
             for process_id in list(processes): self.codex_close(process_id, agent)
+        for child in launchers:
+            if os.name == "posix": end_tree(child.pid)
+            else:
+                try: child.kill()
+                except OSError: pass
+            try: child.wait(timeout=3)
+            except (OSError, subprocess.TimeoutExpired): pass
+        for pid in launched_pids: end_tree(pid)
         for identity in list(self.uploads): self.cancel_upload(identity)
         if self.master is not None:
             try: os.close(self.master)
@@ -1918,7 +2347,7 @@ class Channel:
             worker.emit({"type": "error", "error": str(error)[:1000]})
             self.close()
 
-    def receive(self, message):
+    def receive(self, message, wire_bytes=None):
         op, worker = message.get("op"), self.worker
         if op == "claude-lead":
             # Apply the complete seat before accepting later terminal input. The team's guide as it is now comes with a
@@ -1926,7 +2355,10 @@ class Channel:
             # helper reads a card from any guide kept here.
             try:
                 if message.get("guide") is not None: worker.install_guide(message["guide"])
-                worker.write_claude_lead(message["claudeLead"])
+                lead = message["claudeLead"]
+                worker.write_claude_lead(lead)
+                if isinstance(lead, dict) and lead.get("conductor") is True and worker.dispatch_server is None:
+                    worker.ensure_dispatch()
                 worker.emit({"type": "response", "id": message.get("id"), "ok": True, "value": True})
             except (KeyError, OSError, ValueError):
                 worker.emit({"type": "response", "id": message.get("id"), "ok": False, "error": "Could not update routing seats."})
@@ -1935,9 +2367,9 @@ class Channel:
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
         # Each carried connection keeps its own order and writer (CarriedControl): queuing never waits for a helper.
         elif op in ("control-data", "control-close"): worker.carry_desktop(message)
-        else: self.requests.submit(self.dispatch, message)
+        else: self.requests.submit(self.dispatch, message, wire_bytes)
 
-    def dispatch(self, message):
+    def dispatch(self, message, wire_bytes=None):
         worker, identity = self.worker, message.get("id")
         try:
             op = message["op"]
@@ -1953,6 +2385,9 @@ class Channel:
             elif op == "agy-transcript": value = worker.agy_transcript(message.get("sessionId"))
             elif op == "dispatch-stop": value = worker.dispatch_stop(message.get("runId"), message.get("cwd"))
             elif op == "dispatch-run": value = worker.dispatch_run(message.get("runId"), message.get("cwd"))
+            elif op == "dispatch-launch": value = worker.dispatch_launch(message, wire_bytes)
+            elif op == "dispatch-intervene": value = worker.dispatch_intervene(message, wire_bytes)
+            elif op == "dispatch-writers": value = worker.dispatch_writers(message.get("cwd"), wire_bytes)
             elif op == "claude-check": value = worker.claude_check(message.get("minimumVersion"))
             elif op == "claude-open": value = worker.claude_open(message.get("processId"), message.get("args"), message.get("env"), message.get("cwd"),
                                                                  message.get("hidden"))
@@ -2023,7 +2458,7 @@ def serve(read_line, write, channels):
                         threading.Thread(target=channel.open, args=(message,), daemon=True).start()
                 elif channel is None: continue
                 elif op == "shutdown": channels.pop(name).close()
-                else: channel.receive(message)
+                else: channel.receive(message, len(line))
             except Exception as error:
                 # Unidentifiable garbage is discarded. An unscoped error would disconnect every terminal on this host.
                 if name is not None:

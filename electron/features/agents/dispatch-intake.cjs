@@ -317,13 +317,45 @@ function createDispatchIntake(deps) {
     if (!s?.sessionId || !project || !call) return null;
     return { terminalId, callId, parentSessionId: `${s.plannerSessionId || s.sessionId}:${s.claudeSessionId || s.rootThreadId || s.reportedThreadId || ''}`,
       confirmed: !call.unconfirmed, done: !!call.done, title: call.title, route: call.dispatch ? 'dispatch' : 'parent', projectPath: project.path,
-      ...(call.dispatch ? { local: project.kind !== 'ssh', runId: callId.slice('dispatch:'.length), cwd: call.cwd } : {}) };
+      ...(call.dispatch ? { local: project.kind !== 'ssh', runId: callId.slice('dispatch:'.length), cwd: call.cwd, agent: call.sourceAgent } : {}) };
   }
-  // The owner's stop for a role of an SSH project, over the pane's own channel.
+  // The owner's stop, intervention, launch, writer check and receipt read for a role of an SSH project, over the pane's own channel.
   function stopRemoteRun(target) {
     const remote = deps.sessions.get(target.terminalId)?.remoteConnection;
     if (!remote || remote.closed) return Promise.resolve({ status: 'rejected', reason: 'connection_closed' });
     return remote.request('dispatch-stop', { runId: target.runId, cwd: target.cwd }, { timeout: 16000 });
+  }
+  function interveneRemoteRun(target, control) {
+    const remote = deps.sessions.get(target.terminalId)?.remoteConnection;
+    if (!remote || remote.closed) return Promise.resolve({ status: 'unknown' });
+    if (!control?.room?.ownerMessageId) return Promise.resolve({ status: 'rejected', reason: 'invalid_message_id' });
+    const payload = {
+      runId: target.runId, cwd: target.cwd, controlId: control.id, text: control.text,
+      messageId: control.room.ownerMessageId,
+    };
+    return remote.request('dispatch-intervene', payload, { timeout: 16000 });
+  }
+  function launchRemoteRun(terminalId, payload) {
+    const remote = deps.sessions.get(terminalId)?.remoteConnection;
+    if (!remote || remote.closed || !remote.connected) return Promise.resolve({ status: 'offline', reason: 'ssh' });
+    return remote.request('dispatch-launch', payload, { timeout: 75000, timeoutMessage: '启动远程角色超时，请重试。' });
+  }
+  function readRemoteWriters(terminalId, cwd) {
+    const remote = deps.sessions.get(terminalId)?.remoteConnection;
+    if (!remote || remote.closed || !remote.connected) return Promise.resolve({ uncertain: true });
+    const targetCwd = typeof cwd === 'string' && cwd.startsWith('/') ? cwd : remote.info?.cwd || remote.info?.root;
+    if (!targetCwd) return Promise.resolve({ uncertain: true });
+    return remote.request('dispatch-writers', { cwd: targetCwd }, { timeout: 10000 }).catch(() => ({ uncertain: true }));
+  }
+  async function readRemoteReceipt(terminalId, cwd, runId) {
+    const remote = deps.sessions.get(terminalId)?.remoteConnection;
+    if (!remote || remote.closed || !/^[a-f\d-]{36}$/i.test(runId) || typeof cwd !== 'string') return null;
+    const result = await remote.request('dispatch-run', { runId, cwd }, { timeout: 10000 }).catch(() => null);
+    const receipt = result?.receipt;
+    if (!receipt || typeof receipt !== 'object') return null;
+    const session = typeof receipt.startedSession === 'string' && receipt.startedSession && receipt.startedSession.length <= 160
+      ? receipt.startedSession : receipt.started?.session;
+    return session && !receipt.started ? { ...receipt, started: { session } } : receipt;
   }
   function dispatchedOnly(s) {
     const calls = s?.calls?.snapshot(null) || [];
@@ -344,7 +376,7 @@ function createDispatchIntake(deps) {
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
   return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, bindRoleDelivery, disposeDispatchInbox, settleRoleDelivery,
-    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, waitStuckRole };
+    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt, waitStuckRole };
 
 }
 

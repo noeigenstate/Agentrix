@@ -6,10 +6,54 @@ const { controlOf, recordControl, validText, runId } = require('../team/inbox.cj
 const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
 const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
 const NO_FACTS = { read: async () => [] };
+const REMOTE_INTERVENE_REASONS = Object.freeze({
+  git_required: '远程目录不是 Git 仓库，角色运行中收不到插话，请等它结束后再 @。',
+  not_a_git_repository: '远程目录不是 Git 仓库，角色运行中收不到插话，请等它结束后再 @。',
+  inbox_closed: '角色正在结束，收不到这条插话，请等它结束后再 @。',
+  inbox_full: '角色的待处理消息太多，暂时收不下新插话，请等它处理完或结束后再 @。',
+  worker_unavailable: '远程角色已结束或暂时联系不上，请等它结束后再 @。',
+  worker_ended_before_read: '角色结束前未收到消息，请等它结束后再 @。',
+  worker_ended_without_resume: '角色结束前未收到消息，请等它结束后再 @。',
+  invalid_cwd: '远程目录无效或超出项目范围，插话未送达，请等角色结束后重新 @。',
+  invalid_text: '消息内容不符合远程插话要求，请修改后再发。',
+  request_too_large: '消息内容过长，请精简后再发。',
+  invalid_run_id: '这次远程插话请求无效，请重新 @ 该角色。',
+  invalid_control_id: '这次远程插话请求无效，请重新 @ 该角色。',
+  invalid_message_id: '这次远程插话请求无效，请重新 @ 该角色。',
+  invalid_request: '这次远程插话请求无效，请重新 @ 该角色。',
+});
+const REMOTE_INTERVENE_FALLBACK = '远程角色暂时收不到这条插话，请等它结束后再 @。';
+
+function remoteInterventionReason(code) {
+  const key = typeof code === 'string' ? code.trim() : '';
+  return key && Object.hasOwn(REMOTE_INTERVENE_REASONS, key) ? REMOTE_INTERVENE_REASONS[key] : REMOTE_INTERVENE_FALLBACK;
+}
 
 // `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
-// `stopRemote(target)` stops a role of an SSH project on its server and resolves to its receipt status.
-function createInterventions({ resolve, pushControl, sendDirect, stopRemote, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
+// `stopRemote(target)` / `interveneRemote(target, control)` deliver controls for an SSH project's role on its server.
+async function submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput }) {
+  if (images?.length) throw new Error('远程项目的角色暂时收不了图片。');
+  await notify();
+  const result = await interveneRemote(target, control).catch(() => ({ status: 'unknown' }));
+  receipt.status = RECEIPT_STATUSES.includes(result?.status) ? result.status : 'unknown';
+  if (receipt.status === 'rejected') {
+    receipt.reason = remoteInterventionReason(result?.reason);
+    return receipt;
+  }
+  try { noteInput(target, control.id, { text, at: control.at }); } catch {}
+  if (receipt.status === 'queued' && target.agent === 'claude' && pushControl) {
+    try {
+      const pushed = await pushControl(target.runId, { messageId: control.id, type: 'intervene', text });
+      if (['delivered', 'consumed', 'rejected'].includes(pushed?.status)) {
+        receipt.status = pushed.status;
+        if (receipt.status === 'rejected') receipt.reason = remoteInterventionReason(pushed?.reason);
+      }
+    } catch { /* Server inbox already persisted the control; 250ms polling will deliver it. */ }
+  }
+  return receipt;
+}
+
+function createInterventions({ resolve, pushControl, sendDirect, stopRemote, interveneRemote, noteInput = () => {}, onControl = () => {}, facts = NO_FACTS, now = Date.now }) {
   const pending = new Map();
   const recorder = (target, receipt) => async fact => {
     const audit = fact.type === 'withdrawn' ? fact : { ...fact, origin: 'owner',
@@ -55,6 +99,9 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, not
         if (receipt.status === 'rejected' && typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
         try { onControl(target, receipt, stopping); } catch {}
         return receipt;
+      }
+      if (!stopping && room && target.local === false && interveneRemote && runId(target.runId) && callId === `dispatch:${target.runId}` && typeof target.cwd === 'string') {
+        return submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput });
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);

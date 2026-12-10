@@ -147,8 +147,9 @@ test('wire readers expose role results and shell seats by field name', () => {
 
 test('the wire field tables declare the envelope, payload and optional keys', () => {
   assert.deepEqual(Object.keys(WIRE_FIELDS.dispatch).sort(), [
-    'detached', 'ended', 'failed', 'intervention', 'notice', 'request', 'resume', 'running', 'start-failed', 'started', 'transport', 'unknown-run', 'waiting',
+    'blocked', 'detached', 'ended', 'failed', 'intervention', 'notice', 'request', 'resume', 'running', 'start-failed', 'started', 'transport', 'unknown-run', 'waiting',
   ].map(type => 'dispatch.' + type));
+  assert.deepEqual(WIRE_FIELDS.dispatch['dispatch.blocked'], { required: ['v', 'type', 'id', 'at', 'blockedBy'], optional: [] });
   for (const group of Object.values(WIRE_FIELDS)) for (const { required, optional } of Object.values(group)) {
     const all = [...required, ...optional];
     assert.equal(new Set(all).size, all.length);
