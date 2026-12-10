@@ -256,11 +256,14 @@ class AgentCalls {
   // A terminal lifecycle hook or an untyped SDK hook can belong to Claude Code's internal helpers.
   // Alone it proves no sub-agent the conversation started, so the call it opens is held: followed and metered, but
   // not listed, counted or recorded until an Agent/Task tool call or a SendMessage of the conversation names it.
+  // Such a hook's tool-use ID proves nothing either unless a tool call of the conversation already has it: Claude Code's
+  // context compaction reports its helper with an ID of its own, and was listed as a member.
   subagent(signal, hookOnly = false) {
     if (!signal || !['start', 'stop', 'continue'].includes(signal.kind) || !REMOTE_ID.test(text(signal.agentId))
       || time(signal.at) === null || this.terminalId != null && signal.terminalId !== this.terminalId
       || signal.toolUseId != null && !TOOL_ID.test(text(signal.toolUseId))) return false;
-    const toolUseId = signal.kind === 'continue' ? null : signal.toolUseId;
+    const named = signal.kind === 'continue' ? null : signal.toolUseId;
+    const toolUseId = hookOnly && named && !this.toolCall(named) ? null : named;
     let call = this.bindSubagent(signal.agentId, toolUseId);
     if (signal.kind === 'continue' && call) this.admit(call);
     if (signal.kind === 'continue' && signal.toolUseId && call?.continuations?.has(signal.toolUseId)) return false;

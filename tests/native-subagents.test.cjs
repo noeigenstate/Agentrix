@@ -91,14 +91,18 @@ test("a native Claude session's Agent-tool sub-agent has its row from SubagentSt
   const helperStopped = Promise.withResolvers();
   const runtime = await sessionFixture(t, f, (signal, binding) => {
     host.spec.onSubagent(signal, binding);
-    if (signal.agentId !== 'internal-helper') return;
+    if (!['internal-helper', 'compaction-helper'].includes(signal.agentId)) return;
     helperRows.push(calls.snapshot());
-    if (signal.kind === 'stop') helperStopped.resolve();
+    if (signal.kind === 'stop' && signal.agentId === 'compaction-helper') helperStopped.resolve();
   });
   await runtime.hook('SubagentStart', { agent_id: 'internal-helper', agent_type: '' });
   await runtime.hook('SubagentStop', { agent_id: 'internal-helper', agent_type: undefined });
+  // Context compaction's helper comes untyped with a tool-use ID that no tool call of the conversation has.
+  const compaction = randomUUID();
+  await runtime.hook('SubagentStart', { agent_id: 'compaction-helper', agent_type: '' }, compaction);
+  await runtime.hook('SubagentStop', { agent_id: 'compaction-helper', agent_type: '' }, compaction);
   await helperStopped.promise;
-  assert.deepEqual(helperRows, [[], []]);
+  assert.deepEqual(helperRows, [[], [], [], []]);
   assert.equal(fs.existsSync(f.folder), false);
   assert.deepEqual(await runtime.hook('SubagentStart'), {});
   const rows = () => calls.snapshot().flatMap(group => group.items);
