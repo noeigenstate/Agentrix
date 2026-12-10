@@ -1,7 +1,7 @@
 // How smooth each interaction is: the frame times while it plays, with the window maximised under a theme with its
 // wallpaper (Catalina) and the terminals drawn by the GPU, as a person runs Agentrix. It covers
-// the decision inbox's selection, the page switches, hovering, opening and closing a project, the
-// reading view (scrolling, the activity pane, terminal and reading), and the settings. For each it prints the frames,
+// hovering the overview's cards, opening and closing a project, the reading view (scrolling, the activity pane, a
+// shell opened beside it), the settings, and the title bar's page switches. For each it prints the frames,
 // the 95th percentile and the worst, and how many took over 33 ms (a stutter a person sees).
 //   --trace=<name>        record that interaction and print, for each frame over 33 ms, what every thread spent 4 ms
 //                         or more on inside it
@@ -15,7 +15,8 @@ import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { _electron as electron } from 'playwright-core';
 import { openSettings } from './app-menu-helper.mjs';
-import { showLiveTerminal, closeLiveTerminal } from './mode-switch.mjs';
+import { startConversation } from '../tests/helpers/desktop-task-fixture.mjs';
+import { offlineDesktopEnvironment } from './native-session-smoke.mjs';
 
 const require = createRequire(import.meta.url);
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -24,57 +25,35 @@ const theme = 'catalina', traced = option('trace'), only = option('only')?.split
 // --css="…": a style change to try, compared against a run without it.
 const css = process.argv.find(arg => arg.startsWith('--css='))?.slice(6);
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-const output = await testRun('smooth'), profile = path.join(output, 'profile'), claude = path.join(output, 'claude');
+const output = await testRun('smooth'), profile = path.join(output, 'profile');
 const projects = ['支付服务', '登录页', '订单服务', '阅读'].map(name => ({ id: randomUUID(), name, path: path.join(output, 'p', name), restore: { terminal: false, codex: false } }));
-for (const directory of [profile, path.join(claude, 'projects'), path.join(output, 'codex-home'), ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
-await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { terminalRenderer: 'gpu', activityPane: true, startView: 'decisions',
+for (const directory of [profile, path.join(output, 'codex-home'), ...projects.map(project => project.path)]) await fs.mkdir(directory, { recursive: true });
+await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ version: 2, projects, settings: { terminalRenderer: 'gpu', activityPane: true, startView: 'workspace',
   language: 'zh', restoreSessions: false, closeToTray: false, notifications: false, sound: false, announce: false, guideVersion: '9.9.9' } }));
-// Three agents waiting on a decision, drawn the way Claude Code draws them.
-const fixture = async (name, lines) => {
-  const script = path.join(output, `${name}.ps1`);
-  await fs.writeFile(script, String.fromCharCode(0xfeff) + ['Clear-Host', ...lines.map(line => `Write-Host '${line.replaceAll("'", "''")}'`), 'Start-Sleep -Seconds 3600'].join('\n'), 'utf8');
-  return script;
-};
-const approval = command => ['● I will run it.', '', ' Bash command', '', `   ${command}`, '   Run it', '', ' Do you want to proceed?', ' ❯ 1. Yes', "   2. Yes, and don't ask again", '   3. No, and tell Claude what to do differently (esc)'];
-const scripts = [await fixture('a', approval('npm run migrate')), await fixture('b', approval('git push origin main')), await fixture('c', approval('rm -rf dist && npm run build'))];
-// A long conversation for the reading view: questions, laid-out answers with lists, code and tables, and steps.
-const at = Date.now() - 3600 * 1000, stamp = offset => new Date(at + offset * 1000).toISOString();
-const records = [];
-for (let i = 0; i < 40; i++) {
-  records.push({ type: 'user', uuid: `u${i}`, timestamp: stamp(i * 60), message: { role: 'user', content: `第 ${i} 个需求：给结算页加功能 ${i}` } });
-  records.push({ type: 'assistant', uuid: `t${i}`, timestamp: stamp(i * 60 + 5), message: { role: 'assistant', model: 'claude-opus-5-5', usage: { speed: 'standard' }, content: [{ type: 'tool_use', id: `c${i}`, name: 'Bash', input: { command: `npm test -- checkout-${i}` } }] }, effort: 'high' });
-  records.push({ type: 'user', uuid: `r${i}`, timestamp: stamp(i * 60 + 9), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: `c${i}`, content: 'ok' }] } });
-  records.push({ type: 'assistant', uuid: `a${i}`, timestamp: stamp(i * 60 + 20), message: { role: 'assistant', model: 'claude-opus-5-5', usage: { speed: 'standard' }, content: [{ type: 'text', text:
-    `## 第 ${i} 步\n\n这一步改了 **结算页**，并补了测试。\n\n- 新增 \`applyCoupon\`\n- 更新 \`Checkout.tsx\`\n\n\`\`\`ts\nexport function applyCoupon(total: number, rate: number) {\n  return Math.round(total * (1 - rate));\n}\n\`\`\`\n\n| 文件 | 改动 |\n| --- | --- |\n| Checkout.tsx | +24 −3 |\n| coupon.ts | +12 |` }] }, effort: 'high' });
-}
-const transcript = path.join(claude, 'projects', 's1.jsonl');
-await fs.writeFile(transcript, records.map(item => JSON.stringify(item)).join('\n') + '\n');
-// A Claude Code hook typed into the terminal, over the channel its session names (tests/helpers/claude-hook-client.cjs).
-const { hookText } = require('../tests/helpers/claude-hook-client.cjs');
-const hook = (kind, payload) => hookText(kind, payload) + '\r';
 
-const env = { ...process.env, AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_HOME: '1', CLAUDE_CONFIG_DIR: claude, CODEX_HOME: path.join(output, 'codex-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
+// The offline Claude CLI (tests/fixtures/claude-sdk-cli.cjs) plays every conversation: three wait on a question's answer
+// (ASK), the fourth holds a long laid-out answer for the reading view (LONG).
+const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_HOME: '1', CODEX_HOME: path.join(output, 'codex-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 const app = await electron.launch({ executablePath: require('electron'), args: [root], cwd: root, env, timeout: 30000 });
 const page = await app.firstWindow(); const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const waitFor = async (check, what, tries = 150) => { for (let i = 0; i < tries; i++) { if (await check().catch(() => false)) return; await sleep(200); } throw new Error('timed out: ' + what); };
-const state = async index => (await page.evaluate(() => window.agentrix.getState())).value.projects[index];
+const say = (id, text) => page.evaluate(async ({ id, text }) => {
+  const pane = (await window.agentrix.getState()).value.projects.flatMap(project => project.terminals).find(terminal => terminal.id === id);
+  return window.agentrix.nativeSession.send(id, pane.nativeRuntimeSessionId, crypto.randomUUID(), text);
+}, { id, text });
 const results = [];
 try {
   await app.evaluate(({ BrowserWindow }) => { const w = BrowserWindow.getAllWindows()[0]; w.maximize(); w.webContents.setBackgroundThrottling(false); });
-  const home = page.locator('.decision-home'); await home.waitFor({ timeout: 20000 });
+  await page.locator('.project-panel').first().waitFor({ timeout: 20000 });
+  const panes = [];
   for (const index of [0, 1, 2, 3]) {
-    await page.evaluate(id => window.agentrix.startTerminal(id), projects[index].id);
-    await waitFor(async () => (await state(index)).terminals[0].shellReady, 'shell');
-    const data = index < 3 ? `Send-AgentrixEvent 'agent-started' -Agent 'claude'; [Console]::OutputEncoding = [Text.Encoding]::UTF8; & '${scripts[index]}'\r`
-      : "function global:prompt { 'reading> ' }; Send-AgentrixEvent 'agent-started' -Agent 'claude'\r";
-    await page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: projects[index].id, data });
+    panes[index] = await startConversation(page, projects[index].id, waitFor);
+    const sent = await say(panes[index], index < 3 ? 'ASK' : 'LONG');
+    if (!sent.ok) throw new Error(sent.error);
   }
-  await waitFor(async () => (await state(3)).terminals[0].cliActive, 'the reading project');
-  await page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: projects[3].id, data: hook('start', { session_id: 's1', transcript_path: transcript, prompt: '第 39 个需求' }) });
-  await sleep(1200);
-  await page.evaluate(({ id, data }) => window.agentrix.writeTerminal(id, data), { id: projects[3].id, data: hook('stop', { session_id: 's1' }) });
-  await waitFor(async () => (await home.locator('.inbox-row').count()) >= 3, 'three inbox rows');
+  await waitFor(async () => (await page.locator('.project-panel[data-status="working"]').count()) >= 3, 'three cards working on a turn that asks a question');
+  await page.locator(`[data-project-id="${projects[3].id}"]`).getByText('Step 39').first().waitFor({ state: 'attached', timeout: 30000 });
   await sleep(1500);
 
   if (css) await page.addStyleTag({ content: css });
@@ -123,10 +102,6 @@ try {
       }
     }
   }
-  await home.locator('.inbox-list').focus();
-  await measure('inbox-select', () => page.keyboard.press('ArrowDown'), 600);
-  await measure('inbox-click', () => home.locator('.inbox-row').nth(2).click(), 600);
-  await measure('to-workbench', () => page.keyboard.press('Control+Shift+G'), 900);
   const panels = page.locator('.project-panel');
   await measure('hover-cards', async () => {
     for (let index = 0; index < 4; index++) { const card = await panels.nth(index).boundingBox(); await page.mouse.move(card.x + card.width / 2, card.y + card.height / 2, { steps: 10 }); await sleep(200); }
@@ -142,12 +117,19 @@ try {
     for (let i = 0; i < 24; i++) { await page.mouse.wheel(0, 240); await sleep(30); }
   }, 500);
   await measure('activity-toggle', async () => { await page.getByRole('button', { name: '隐藏活动栏', exact: true }).click(); await sleep(700); await page.getByRole('button', { name: /显示活动栏/ }).click(); }, 700);
-  await measure('terminal-toggle', async () => { await showLiveTerminal(page); await sleep(700); await closeLiveTerminal(page); }, 700);
+  // A plain shell opened beside the conversation and closed again.
+  await measure('terminal-toggle', async () => {
+    const added = await page.evaluate(id => window.agentrix.addTerminal(id, true), projects[3].id);
+    await sleep(700);
+    await page.evaluate(id => window.agentrix.closeTerminal(id), added.value);
+  }, 700);
   // Nothing done: what keeps repainting by itself (a light breathing, a spinner) shows here.
   await measure('idle', () => sleep(1400), 0);
   await measure('settings', async () => { await openSettings(page); await sleep(700); await page.keyboard.press('Escape'); }, 700);
-  await measure('restore', () => page.locator('.focus-sidebar').getByRole('button', { name: /总览/ }).first().click({ timeout: 3000 }), 1000);
-  await measure('to-decisions', () => page.keyboard.press('Control+Shift+D'), 900);
+  const overview = () => page.getByRole('button', { name: '返回总览', exact: true }).click({ timeout: 3000 });
+  await measure('restore', overview, 1000);
+  await measure('to-workbench', () => page.locator('.home-nav').getByRole('button', { name: '工作台' }).click({ timeout: 3000 }), 1100);
+  await measure('to-overview', overview, 1000);
   const janky = results.filter(result => result.dropped);
   console.log(`theme ${theme}, display ${refresh.toFixed(1)} ms a frame: ${results.length} interactions, ${janky.length} dropped frames: ${janky.map(result => `${result.name} ${result.dropped}×, worst ${result.worst} ms`).join('; ') || 'none'}; ${results.reduce((sum, result) => sum + result.dropped, 0)} in all`);
   if (errors.length) console.log('page errors:', errors.slice(0, 5));

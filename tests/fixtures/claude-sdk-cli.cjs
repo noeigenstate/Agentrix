@@ -185,6 +185,12 @@ function claudeUser(message) {
     fs.appendFileSync(history, JSON.stringify({ ...entry, sessionId, cwd: process.cwd(), timestamp: new Date().toISOString(), isSidechain: false, userType: 'external' }) + '\n');
   }
   if (text === 'HOLD') return;
+  // A long laid-out answer (headings, lists, code, tables) for a reading view to scroll.
+  if (text === 'LONG') {
+    return reply(message, Array.from({ length: 40 }, (_, i) => `## Step ${i}\n\nThis step changed the **checkout page** and added its tests.\n\n`
+      + '- adds `applyCoupon`\n- updates `Checkout.tsx`\n\n```ts\nexport function applyCoupon(total: number, rate: number) {\n  return Math.round(total * (1 - rate));\n}\n```\n\n'
+      + `| File | Change |\n| --- | --- |\n| price.ts | +12 −3 |\n| Checkout.tsx | +${i} −1 |`).join('\n\n'));
+  }
   // A turn that works until the test releases it: an agentrix-release file in the project folder ends it with RELEASED.
   if (text === 'WAIT') {
     const release = path.join(process.cwd(), 'agentrix-release');
