@@ -3463,7 +3463,7 @@
   "修复：角色在限定时间内没确认启动、被结束后，卡片一直停在“启动中 · 未确认”；现在显示“未能启动”，本地和 SSH 项目都一样。": "Fixed: a role stopped because it did not confirm its start in time kept its card at Starting · not confirmed; it now shows Failed to start, on local and SSH projects.",
   "临时成员修正": "No stray members",
   "修复：关着指挥家模式时总指挥自己开的子任务，打开指挥家模式后被列成“临时 Developer”成员。": "Fixed: sub-tasks the orchestrator started itself with conductor mode off were listed as a Temporary Developer member once conductor mode was turned on.",
-  "Antigravity 完成状态": "Antigravity status",
+  "回答完成状态": "Antigravity answer status",
   "修复：Antigravity 每次正常回答后都显示“本轮已结束，完成状态未知。”；现在只有模型没能回答时才这样显示。": "Fixed: every normal Antigravity answer was followed by This round ended; its completion state is unknown. It now shows only when the model could not answer.",
   "汇报去掉计数": "No check counts",
   "角色交回的卡片开头不再显示检查数目，检查情况在“完成状态”里看。": "A role's report no longer shows check counts beside its opening; the checks are under Status."

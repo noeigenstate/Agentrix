@@ -179,6 +179,9 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
     read('electron/features/agents/owner-mention.mjs').replace(/^export\s*(\{[^}]+\});[ \t]*\r?$/m, 'module.exports = $1;'));
   assert.ok(count <= limit('DISPATCH_MODULE_COUNT') * 0.75, `${count} runtime modules leave under 25% of DISPATCH_MODULE_COUNT`);
   assert.ok(bytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${bytes} bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
+  // A Windows checkout (CI's included) has CRLF endings, and the worker counts the bytes it is sent.
+  const crlfBytes = Object.values(carried).reduce((sum, text) => sum + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
+  assert.ok(crlfBytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${crlfBytes} CRLF bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
   assert.ok(count === 65, `SSH carries ${count} runtime modules; expected 65`);
   assert.equal(carried['features/team/run-liveness.cjs'], read('electron/features/team/run-liveness.cjs'));
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);

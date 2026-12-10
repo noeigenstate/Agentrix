@@ -46,6 +46,9 @@ test('each native provider gets a fresh database handoff before start and /new',
       body: `回复 ${i} ${text}`, turn_id: 'turn-' + i, occurred_at: now + i });
   }
   db.close();
+  // A start waits at most a second for the record, then starts with the empty handoff. Open the memory worker first: a
+  // cold worker on a slow CI disk took longer, and this test is about what the handoff holds.
+  assert.equal((await memory.openProjectMemory(project, 'handoff', { folderLabel: 'Fixture', maxBytes: 16384 })).empty, false);
   const starts = [];
   const runtime = { facts: () => [], create(spec) {
     return { async start() {

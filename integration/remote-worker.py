@@ -31,7 +31,7 @@ MAX_OPEN_MESSAGE = 2560 * 1024
 DISPATCH_HELPER_BYTES = 384 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
-DISPATCH_MODULE_BYTES = 864 * 1024
+DISPATCH_MODULE_BYTES = 960 * 1024
 AGY_USAGE_SECONDS = 10
 # How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
 CHANNEL_HANGUP_SECONDS = 5

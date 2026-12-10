@@ -116,7 +116,8 @@ test('every Codex start and resume carries the projection, runs without host rou
   }
   const notice = events.find(event => event.type === 'session.notice');
   assert.equal(notice.payload.code, 'host_rules');
-  assert.equal(fs.realpathSync(notice.payload.path), fs.realpathSync(path.join(home, 'AGENTS.md')));
+  // native: a CI temp folder under an 8.3 short name (RUNNER~1) resolves to its long name only through the OS call.
+  assert.equal(fs.realpathSync.native(notice.payload.path), fs.realpathSync.native(path.join(home, 'AGENTS.md')));
 });
 
 test("a role and a conductor-mode lead run without their CLI's own sub-agents, and a native-mode lead keeps them", t => {
