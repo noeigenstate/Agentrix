@@ -179,3 +179,36 @@ test('a role stopped before it confirmed its start ends as 未能启动 once its
   alive.calls.dispatch({ ...declared, at: now }); await alive.poll(); now += 2000; await alive.poll();
   assert.equal(activeCount(alive.calls), 1);
 });
+
+test('over SSH a role card asks the server for its helper and receipt, and ends as the desktop check would', async t => {
+  let now = 100;
+  const declared = { type: 'dispatch-declared', id: start().id, helperPid: 123, agent: 'agy', role: '校对', title: 'Synthetic proofreading', cwd: '/srv/project',
+    requested: { model: 'gemini-test', effort: null, fast: null }, at: now };
+  const receipt = { settled: true, startFailed: { type: 'start-failed', code: 'timeout', message: 'admission not confirmed within 60 s' } };
+  const asked = [];
+  const f = tracker(t, { local: false, now: () => now, remoteDispatch: async call => { asked.push([call.key, call.cwd]); return { alive: false, receipt }; } });
+  f.calls.dispatch(declared);
+  assert.equal(f.calls.follows(f.calls.byId(`dispatch:${start().id}`)), true, 'an SSH role card is followed while it runs');
+  await f.poll(); now += 3000; await f.poll();
+  assert.equal(activeCount(f.calls), 1, 'a helper gone for less than the wait keeps its card: its end may still be on the channel');
+  now += 2100; await f.poll();
+  assert.deepEqual(asked.at(-1), [start().id, '/srv/project']);
+  assert.equal(activeCount(f.calls), 0);
+  assert.deepEqual(f.calls.snapshot()[0].items[0].failure, { reason: 'unconfirmed', exitCode: null, detail: '没有在限定时间内确认启动，已被结束。' });
+  assert.equal(f.calls.follows(f.calls.byId(`dispatch:${start().id}`)), false, 'an ended card is no longer asked about');
+
+  // A living helper, an unknown answer, or a failed request never ends the card; a receipt's own end gives the reason.
+  for (const answer of [() => ({ alive: true, receipt }), () => ({ alive: null, receipt: null }), () => { throw new Error('closed'); }]) {
+    const kept = tracker(t, { local: false, now: () => now, remoteDispatch: async () => answer() });
+    kept.calls.dispatch({ ...declared, at: now }); await kept.poll(); now += 6000; await kept.poll();
+    assert.equal(activeCount(kept.calls), 1);
+  }
+  const ended = { agent: 'agy', reason: 'lost', exitCode: 1, detail: 'The registered worker is gone.', at: 400 };
+  const lost = tracker(t, { local: false, now: () => now, remoteDispatch: async () => ({ alive: false, receipt: { settled: true, ended, endedAt: 450 } }) });
+  lost.calls.dispatch({ ...declared, at: now }); await lost.poll(); now += 6000; await lost.poll();
+  assert.deepEqual(lost.calls.snapshot()[0].items[0].failure, { reason: 'lost', exitCode: 1, detail: 'The registered worker is gone.' });
+  // A helper gone without settling its receipt crashed.
+  const crashed = tracker(t, { local: false, now: () => now, remoteDispatch: async () => ({ alive: false, receipt: null }) });
+  crashed.calls.dispatch({ ...declared, at: now }); await crashed.poll(); now += 6000; await crashed.poll();
+  assert.deepEqual(crashed.calls.snapshot()[0].items[0].failure, { reason: 'killed', exitCode: null, detail: '角色进程在启动确认前意外退出。' });
+});

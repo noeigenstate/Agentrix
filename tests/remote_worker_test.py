@@ -404,6 +404,33 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertIsNone(self.worker.agy_transcript("3fae06d2-2995-4784-a0a0-2ea80260aa02"))
         with self.assertRaises(ValueError): self.worker.agy_transcript("../" + session)
 
+    def test_a_role_runs_helper_and_receipt_are_read_from_the_teams_files_in_git(self):
+        if shutil.which("git") is None: self.skipTest("git is unavailable")
+        self.worker.root = os.path.realpath(self.temp.name)
+        subprocess.run(["git", "init", "-q", self.worker.root], check=True)
+        run = "670f1895-da18-4940-b596-4e80e0c3c387"
+        team = Path(self.worker.root, ".git", "agentrix")
+        (team / "board").mkdir(parents=True); (team / "detached").mkdir()
+        receipt = {"version": 2, "format": "agentrix.detached-run", "id": run, "argv": [], "source": "lead", "cwd": self.worker.root, "out": "x",
+                   "createdAt": 1, "helperPid": 41, "activity": {}, "settled": True, "exitCode": 1, "lease": {"token": "secret"},
+                   "startFailed": {"type": "start-failed", "code": "timeout"}}
+        (team / "detached" / (run + ".json")).write_text(json.dumps(receipt), encoding="utf-8")
+        # Windows has no O_NOFOLLOW, and its os.kill(pid, 0) is a console break: both stand in here.
+        with mock.patch.object(remote, "open_regular", lambda name: open(name, "rb")), \
+                mock.patch.object(remote, "process_alive", side_effect=lambda pid: {41: True, 52: False}.get(pid)) as alive:
+            found = self.worker.dispatch_run(run, self.worker.root)
+            self.assertEqual(found, {"alive": True, "receipt": {"settled": True, "startFailed": {"type": "start-failed", "code": "timeout"}}},
+                             "before it registers the receipt names the helper, and only the settlement leaves the server")
+            (team / "board" / (run + ".json")).write_text(json.dumps({"id": run, "pid": 52}), encoding="utf-8")
+            self.assertEqual(self.worker.dispatch_run(run, self.worker.root)["alive"], False, "a registered helper answers for itself")
+            alive.assert_called_with(52)
+            (team / "board" / (run + ".json")).write_text(json.dumps({"id": "another", "pid": 52}), encoding="utf-8")
+            self.assertEqual(self.worker.dispatch_run(run, self.worker.root), {"alive": None, "receipt": None}, "an unreadable file tells nothing")
+            other = "3fae06d2-2995-4784-a0a0-2ea80260aa02"
+            self.assertEqual(self.worker.dispatch_run(other, self.worker.root), {"alive": None, "receipt": None}, "nothing names an unknown run")
+        for run_id, cwd in [("not-a-run", self.worker.root), (run, os.path.dirname(self.worker.root)), (run, "relative")]:
+            with self.assertRaises(ValueError): self.worker.dispatch_run(run_id, cwd)
+
     def test_the_owners_stop_for_a_role_names_a_run_and_a_folder_inside_the_project(self):
         self.worker.root = os.path.realpath(self.temp.name)
         run = "670f1895-da18-4940-b596-4e80e0c3c387"

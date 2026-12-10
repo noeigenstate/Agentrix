@@ -270,10 +270,16 @@ function createDispatchIntake(deps) {
           return runLiveness(location?.team?.board, call.key, { files, isAlive: AgentCalls.alive,
             validate: entry => typeof entry.cwd === 'string' && path.resolve(entry.cwd) === path.resolve(call.cwd) });
         },
+        // Over SSH the server reads the helper and its receipt; the pane's own check brings its end.
+        remoteDispatch: project.kind === 'ssh' ? call => {
+          const remote = current()?.remoteConnection;
+          if (!remote || remote.closed || !/^[a-f\d-]{36}$/i.test(call.key) || typeof call.cwd !== 'string') return null;
+          return remote.request('dispatch-run', { runId: call.key, cwd: call.cwd }, { timeout: 10000 });
+        } : null,
         dispatchLost: async event => {
           const call = calls.byId(`dispatch:${event.id}`);
           let receipt;
-          try { receipt = await deps.readRoleReceipt?.(call.cwd, event.id); } catch { /* The signed outbox already had a chance to replay. */ }
+          try { if (project.kind !== 'ssh') receipt = await deps.readRoleReceipt?.(call.cwd, event.id); } catch { /* The signed outbox already had a chance to replay. */ }
           if (calls.byId(`dispatch:${event.id}`) !== call || call?.done) return false;
           const end = receipt?.ended;
           if (end?.agent) {

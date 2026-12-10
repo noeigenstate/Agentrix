@@ -364,6 +364,14 @@ def living(pids):
         except (OSError, ValueError, IndexError): continue
     return alive
 
+def process_alive(pid):
+    """run-liveness.cjs processAlive on this computer: True or False, None when it cannot be told."""
+    if type(pid) is not int or pid <= 0: return None
+    try: os.kill(pid, 0)
+    except ProcessLookupError: return False
+    except OSError: return None
+    return True
+
 def hang_up(leaders, seconds):
     """Hangs up the trees of `leaders` as a closed terminal is, and waits up to `seconds` for them to end: a role helper then records
     its run ended by the lost connection (integration/dispatch.cjs onHangup) and stops its role. end_tree kills what is left."""
@@ -1531,6 +1539,52 @@ class Worker:
         # A run that had already ended, or whose inbox had closed, was not stopped by this request.
         return {"status": "queued"} if "stop_queued" in codes else {"status": "rejected", "reason": "worker_ended_before_read"}
 
+    def dispatch_run(self, run_id, cwd):
+        """What this computer knows of one role run whose end has not reached the desktop: whether its helper still runs and
+        what its receipt settled. The desktop's own check reads the same files (agent-calls.cjs readModels, run-liveness.cjs):
+        the team's board and receipts in Git's common folder, or the private standalone folder outside Git
+        (session-files.cjs standaloneReceiptDirectory). alive is None when nothing here names the run."""
+        if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id) or not isinstance(cwd, str) or not os.path.isabs(cwd) or "\0" in cwd:
+            raise ValueError("Invalid role run.")
+        folder = os.path.realpath(cwd)
+        if os.path.commonpath([folder, self.root]) != self.root or not os.path.isdir(folder): raise ValueError("Invalid role run.")
+        common = self.git_common(folder)
+        if common:
+            receipts, board = os.path.join(common, "agentrix", "detached"), os.path.join(common, "agentrix", "board")
+        else:
+            key = hmac.new(b"agentrix-detached-directory", folder.encode("utf-8"), hashlib.sha256).hexdigest()
+            receipts = os.path.join(os.path.realpath(tempfile.gettempdir()), "agentrix-dispatch-%d" % os.getuid(), key, "detached")
+            board = None
+        def read(name, format=None):
+            try:
+                with open_regular(name) as file: text = file.read(256 * 1024 + 1)
+                if len(text) > 256 * 1024: return False
+                value = read_wire_envelope(text.decode("utf-8"), format, versions=(1, 2))["value"] if format else json.loads(text.decode("utf-8"))
+                return value if isinstance(value, dict) and value.get("id") == run_id else False
+            except FileNotFoundError: return None
+            except (OSError, ValueError, UnicodeDecodeError, WireError): return False
+        receipt = read(os.path.join(receipts, run_id + ".json"), "agentrix.detached-run")
+        entry = read(os.path.join(board, run_id + ".json")) if board else None
+        if receipt is False or entry is False: return {"alive": None, "receipt": None}
+        # A registered helper answers for itself; before it registers (or outside Git) the receipt names it.
+        pid = entry.get("pid") if entry else receipt.get("helperPid") if receipt else None
+        alive = process_alive(pid) if pid is not None else None
+        kept = {key: receipt[key] for key in ("settled", "startFailed", "ended", "endedAt") if receipt and key in receipt}
+        return {"alive": alive, "receipt": kept or None}
+
+    def git_common(self, folder):
+        """Git's common folder for a folder in the project, as the role helper's projectTeam finds it; None outside Git."""
+        cache = self.__dict__.setdefault("_git_common", {})
+        if folder in cache: return cache[folder]
+        env = {key: val for key, val in os.environ.items() if not key.upper().startswith("GIT_")}
+        try:
+            found = subprocess.run(["git", "rev-parse", "--git-common-dir"], cwd=folder, env=env, stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, timeout=5)
+        except (OSError, subprocess.TimeoutExpired): return None
+        common = os.path.realpath(os.path.join(folder, found.stdout.decode("utf-8", "replace").strip())) if found.returncode == 0 else None
+        if common and len(cache) < 64: cache[folder] = common
+        return common
+
     def agy_transcript(self, session_id):
         """The tail of an Antigravity conversation's transcript in agy's own data folder on this server, read as a local view reads
         it from its profile (agy-acp/index.cjs readReplayTranscript), for the times of the messages a resumed view replays."""
@@ -1894,6 +1948,7 @@ class Channel:
             elif op == "agy-usage": value = worker.agy_usage()
             elif op == "agy-transcript": value = worker.agy_transcript(message.get("sessionId"))
             elif op == "dispatch-stop": value = worker.dispatch_stop(message.get("runId"), message.get("cwd"))
+            elif op == "dispatch-run": value = worker.dispatch_run(message.get("runId"), message.get("cwd"))
             elif op == "claude-check": value = worker.claude_check(message.get("minimumVersion"))
             elif op == "claude-open": value = worker.claude_open(message.get("processId"), message.get("args"), message.get("env"), message.get("cwd"),
                                                                  message.get("hidden"))

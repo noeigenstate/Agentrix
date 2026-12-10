@@ -27,6 +27,8 @@ function taskNotificationRecord(record) {
     || record.promptSource === 'system' && record.turnOrigin === 'task_notification');
 }
 const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
+// An SSH role card asks the server about its helper this often, and ends only after it has been gone this long.
+const REMOTE_DISPATCH_POLL = 3000, REMOTE_DISPATCH_GONE = 5000;
 const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
 const FINISHED_ID_LIMIT = 4096, META_CACHE_LIMIT = 1024, POLL_CACHE_LIMIT = 1024;
 const rememberFinished = (set, id) => {
@@ -95,12 +97,13 @@ class AgentCalls {
   }
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => processAlive(call.helperPid),
-    dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, workerAlive = processAlive, roles = () => null, conductor = () => true, facts } = {}) {
+    dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, remoteDispatch = null, workerAlive = processAlive, roles = () => null, conductor = () => true,
+    facts } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
     this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.conductor = conductor;
-    this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive;
+    this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive; this.remoteDispatch = remoteDispatch;
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
       read: async call => { this.refresh(call.key); await this.work; } });
@@ -705,7 +708,8 @@ class AgentCalls {
     if (changed) this.changed();
   }
   follows(call) {
-    return this.local && !call.feedExpired && (call.dispatch ? !call.done || !call.feedDrained : this.folder && (call.done ? !call.drained : !call.reviewed));
+    if (!this.local) return !!this.remoteDispatch && !!call.dispatch && !call.done && !call.reviewed;
+    return !call.feedExpired && (call.dispatch ? !call.done || !call.feedDrained : this.folder && (call.done ? !call.drained : !call.reviewed));
   }
   // Follow running workers too; generation identity cancels even an already queued callback.
   schedule() {
@@ -717,12 +721,12 @@ class AgentCalls {
       if (this.calls !== calls) return;
       this.timer = null;
       for (const [id, call] of calls) if (this.follows(call)) this.refresh(id);
-    }, active.some(call => !call.preparing) ? 1000 : 2500);
+    }, !this.local ? REMOTE_DISPATCH_POLL : active.some(call => !call.preparing) ? 1000 : 2500);
     this.timer.unref();
   }
   // Batch related history records; bound workers retain offsets and partial lines.
   refresh(id) {
-    if (!this.local || !this.calls.has(id) || this.calls.get(id).feedExpired) return;
+    if (!this.calls.has(id) || this.calls.get(id).feedExpired || !this.local && !this.follows(this.calls.get(id))) return;
     if (!this.calls.get(id).dispatch && !this.folder) return;
     clearTimeout(this.timer); this.timer = null;
     this.pending.add(id);
@@ -756,6 +760,34 @@ class AgentCalls {
     delete call.stuck;
     this.changed();
     return true;
+  }
+  // The pane's end for a role whose helper is gone without sending one, read from the receipt the same way on both sides.
+  async endLostDispatch(id, call, unconfirmed, end = null) {
+    const event = {
+      type: 'dispatch-end', id, reason: unconfirmed ? 'unconfirmed' : 'killed',
+      detail: unconfirmed ? '没有在限定时间内确认启动，已被结束。' : call.starting === true ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
+      exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
+      endedAt: this.now(), outputTokens: null, activeMs: null,
+      ...(end?.agent && { reason: end.reason, exitCode: end.exitCode ?? null, stoppedBy: end.stoppedBy, detail: end.detail, endedAt: end.endedAt }),
+    };
+    if (this.dispatchLost) await this.dispatchLost(event);
+    else this.dispatch(event);
+  }
+  // Over SSH the server answers for the helper and its receipt (integration/remote-worker.py dispatch_run). An end still in
+  // flight on the channel arrives within the longer wait.
+  async checkRemoteDispatch(id, call, calls) {
+    let found = null;
+    try { found = await this.remoteDispatch(call); } catch { /* Unknown: the card stays. */ }
+    if (this.calls !== calls || calls.get(id) !== call || call.done || call.reviewed) return;
+    const receipt = found?.receipt;
+    if (found?.alive !== false) { call.missingSince = null; return; }
+    call.missingSince ??= this.now();
+    if (this.now() - call.missingSince < REMOTE_DISPATCH_GONE) return;
+    // No stuck check runs over SSH: a helper gone without settling its receipt has crashed.
+    const unconfirmed = !receipt?.ended && receipt?.settled === true && !!receipt.startFailed;
+    const ended = receipt?.ended;
+    await this.endLostDispatch(id, call, unconfirmed,
+      ended?.agent ? { ...ended, endedAt: Number.isFinite(receipt.endedAt) ? receipt.endedAt : ended.at } : null);
   }
   observeDispatchActivity(call, receipt, alive) {
     if (call.done || call.reviewed || !receipt?.activity) return;
@@ -803,6 +835,11 @@ class AgentCalls {
   async readModels(folder, ids, calls) {
     for (const id of ids) {
       const call = calls.get(id);
+      if (call?.dispatch && !this.local) {
+        await this.checkRemoteDispatch(id, call, calls);
+        if (this.calls !== calls) return;
+        continue;
+      }
       if (call?.dispatch) {
         let alive, receipt;
         if (!call.done) { try { alive = await this.dispatchAlive(call); } catch {} }
@@ -819,15 +856,7 @@ class AgentCalls {
         // the run did not start.
         const unconfirmed = !receipt?.ended && receipt?.settled === true && !!receipt.startFailed;
         if ((!receipt?.activity || receipt.ended || unconfirmed) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
-          const starting = call.starting === true;
-          const event = {
-            type: 'dispatch-end', id, reason: unconfirmed ? 'unconfirmed' : 'killed',
-            detail: unconfirmed ? '没有在限定时间内确认启动，已被结束。' : starting ? '角色进程在启动确认前意外退出。' : '角色进程已意外退出。',
-            exitCode: null, model: call.model, effort: call.effort, fast: call.fast,
-            endedAt: this.now(), outputTokens: null, activeMs: null,
-          };
-          if (this.dispatchLost) await this.dispatchLost(event);
-          else this.dispatch(event);
+          await this.endLostDispatch(id, call, unconfirmed);
         }
         await this.feeds.readDispatch(call);
       }
