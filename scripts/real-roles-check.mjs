@@ -133,7 +133,8 @@ async function startLead(ctx, mode) {
   const ready = async () => ['idle', 'ready'].includes((await ctx.room.lead())?.state);
   // A saved Codex conversation is restored by the app itself on start; launching beside it is refused while it starts.
   if (!await waitUntil(ready, { timeout: 20000 })) {
-    const refused = await ipc(ctx.page, 'agentLaunch', ctx.terminalId, 'codex', mode).then(() => null, error => error.message);
+    const refused = await ipc(ctx.page, 'nativeSession.start', ctx.terminalId, { agent: 'codex', ...(mode === 'continue' && { resume: true }) })
+      .then(() => null, error => error.message);
     if (!await waitUntil(ready, { timeout: 120000 })) {
       const away = await awaySeats(ctx);
       throw new Error('总指挥的 Codex 对话两分钟内没有就绪' + (refused ? '：' + refused.replace(/。$/, '') : '') + (away.length ? '。离线的角色：' + away.join('；') : ''));
