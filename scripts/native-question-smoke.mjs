@@ -49,7 +49,12 @@ export async function runNativeQuestion(theme, output, inspectQuestion) {
     stages.attach(app);
     const page = await app.firstWindow(); page.on('pageerror', error => errors.push(error.message));
     await app.evaluate(({ BrowserWindow }, [width, height]) => BrowserWindow.getAllWindows()[0].setContentSize(width, height), [minWidth, minHeight]);
-    const launched = await page.evaluate(() => window.agentrix.agentLaunch('questions', 'codex', 'new')); assert.equal(launched.ok, true, JSON.stringify(launched));
+    // The project's conversation pane opens Codex in the app (window.agentrix.agentLaunch went with beta.8).
+    const launched = await page.evaluate(async () => {
+      const added = await window.agentrix.addTerminal('questions', false);
+      return added.ok ? window.agentrix.nativeSession.start(added.value, { agent: 'codex' }) : added;
+    });
+    assert.equal(launched.ok, true, JSON.stringify(launched));
     const card = page.locator('[data-project-id="questions"]'); await card.waitFor();
     // Workbench expands the project, whose header then hides its name; a native title bar has no Workbench button, so the name opens it.
     const workbench = page.getByRole('button', { name: 'Workbench', exact: true });
