@@ -607,7 +607,8 @@ def install_dispatch_files(state, files):
                         os.chmod(parent, 0o700)
                         parent = os.path.dirname(parent)
                     descriptor = os.open(filename, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                    with os.fdopen(descriptor, "w", encoding="utf-8") as target: target.write(body)
+                    # Written as sent (newline=""): the digest names these exact bytes on every host.
+                    with os.fdopen(descriptor, "w", encoding="utf-8", newline="") as target: target.write(body)
                 os.replace(stage, folder)
             finally:
                 if os.path.exists(stage): shutil.rmtree(stage)

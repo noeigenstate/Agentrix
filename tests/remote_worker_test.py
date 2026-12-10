@@ -12,6 +12,7 @@ import os
 import re
 import shlex
 import shutil
+import socket
 import subprocess
 import sys
 from pathlib import Path
@@ -63,7 +64,7 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual([name for name in modules if name.startswith("features/memory/")], [])
         fake_node = Path(self.temp.name) / "fake-node"
         module = self.install_agy_usage_helper(fake_node, modules)
-        self.assertEqual(module.read_text(encoding="utf-8"), modules["features/agy-acp/usage-reader.cjs"])
+        self.assertEqual(module.read_bytes().decode("utf-8"), modules["features/agy-acp/usage-reader.cjs"])
         launch = subprocess.Popen
         def fake_node_process(argv, **options):
             self.assertEqual([argv[0], argv[1], argv[3]], [str(fake_node), "-e", str(module)])
@@ -452,7 +453,7 @@ class RemoteFilesTest(unittest.TestCase):
                     mock.patch.object(remote.os, "killpg", create=True) as group, mock.patch.object(remote.os, "kill") as kill:
                 self.worker.codex_close("role", "claude")
                 group.assert_called_once_with(1234, 9)
-                self.assertEqual(sorted(call.args[0] for call in kill.call_args_list), [2000, 3000, 3001, 4000])
+                self.assertEqual(sorted(call[0][0] for call in kill.call_args_list), [2000, 3000, 3001, 4000])
         finally:
             processes.clear()
 
@@ -509,11 +510,11 @@ class RemoteFilesTest(unittest.TestCase):
             + os.fsencode(executable) + b"\nAGENTRIX_PATH=/home/u/.nvm/bin:/usr/bin\nbye\n"
         with mock.patch.object(remote.subprocess, "run", return_value=found(output)) as run:
             self.assertEqual(remote.resolve_codex(dict(os.environ, GIT_CEILING_DIRECTORIES=self.temp.name)), (executable, {"PATH": "/home/u/.nvm/bin:/usr/bin"}))
-            self.assertEqual(run.call_args.args[0][:2], ["/bin/bash", "-lic"])
-            self.assertIn("type -P codex", run.call_args.args[0][2])
-            self.assertIs(run.call_args.kwargs["stdin"], subprocess.DEVNULL)
-            self.assertTrue(run.call_args.kwargs["start_new_session"])
-            self.assertNotIn("universal_newlines", run.call_args.kwargs, "bytes: a session without LANG decodes text as ASCII on 3.6")
+            self.assertEqual(run.call_args[0][0][:2], ["/bin/bash", "-lic"])
+            self.assertIn("type -P codex", run.call_args[0][0][2])
+            self.assertIs(run.call_args[1]["stdin"], subprocess.DEVNULL)
+            self.assertTrue(run.call_args[1]["start_new_session"])
+            self.assertNotIn("universal_newlines", run.call_args[1], "bytes: a session without LANG decodes text as ASCII on 3.6")
         # A bare path printed by a startup file is not the lookup's answer.
         with mock.patch.object(remote.subprocess, "run", return_value=found(os.fsencode(executable) + b"\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=\nAGENTRIX_PATH=/usr/bin\n")):
             with self.assertRaisesRegex(ValueError, "type -P codex") as failure: remote.resolve_codex({})
@@ -684,7 +685,10 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(meter.read_text(encoding="utf-8"), self.worker.dispatch_modules["features/agents/token-rate.cjs"])
         binding = Path(server["env"]["AGENTRIX_BOOTSTRAP"])
         bootstrap = json.loads(binding.read_text(encoding="utf-8"))
-        self.assertEqual(bootstrap, {"pipeName": os.path.join(self.worker.temp, "events.sock"), "sessionKey": self.worker.token, "projectId": self.worker.project_id})
+        expected = {"pipeName": os.path.join(self.worker.temp, "events.sock"), "sessionKey": self.worker.token, "projectId": self.worker.project_id}
+        if hasattr(socket, "AF_UNIX"):  # a host with Unix sockets also carries a Claude role's control address
+            expected.update(controlAddress=os.path.join(self.worker.temp, "control.sock"), controlCapability=self.worker.control_capability)
+        self.assertEqual(bootstrap, expected)
         for filename in [binding, helper, meter] + [helper.parent / name for name in remote.DISPATCH_COMPANIONS]:
             self.assertTrue(filename.is_file())
             if os.name == "posix": self.assertEqual(filename.stat().st_mode & 0o777, 0o600)
@@ -873,7 +877,7 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertNotIn("{AGENTRIX_", result)
 
     def setUp(self):
-        self.temp = tempfile.TemporaryDirectory(prefix="agentrix-worker-test-")
+        self.temp = tempfile.TemporaryDirectory(prefix="worker-test-")
         self.root = Path(self.temp.name) / "project"
         self.root.mkdir()
         self.worker = remote.Worker(lambda _: None)
@@ -1285,6 +1289,11 @@ class RemoteNetworkProbeTest(unittest.TestCase):
 
 TEST_BASH = os.environ.get("AGENTRIX_TEST_BASH", "/bin/bash")
 
+def write_lf(filename, text):
+    """Bash reads these: LF endings on every host (Path.write_text takes newline= only from 3.10, and servers run 3.6)."""
+    with open(str(filename), "w", encoding="utf-8", newline="\n") as target: target.write(text)
+
+
 @unittest.skipUnless(os.path.exists(TEST_BASH), "needs Bash")
 class RemoteOwnerShellTest(unittest.TestCase):
     """The rc file of the owner's SSH terminal, run by Bash with a stand-in for the notifier that records its words."""
@@ -1295,14 +1304,14 @@ class RemoteOwnerShellTest(unittest.TestCase):
         self.root = Path(self.temp.name) / "project"
         self.home.mkdir(); self.root.mkdir()
         self.record = Path(self.temp.name) / "words"
-        (Path(self.temp.name) / "notify.sh").write_text('printf \'%s\\n\' "$*" >> "$RECORD"\n', encoding="utf-8", newline="\n")
+        write_lf(Path(self.temp.name) / "notify.sh", 'printf \'%s\\n\' "$*" >> "$RECORD"\n')
 
     def write(self, name, text):
-        (self.home / name).write_text(text, encoding="utf-8", newline="\n")
+        write_lf(self.home / name, text)
 
     def shell(self, script):
         probe = Path(self.temp.name) / "probe.sh"
-        probe.write_text(remote.BASH_SOURCE + script, encoding="utf-8", newline="\n")
+        write_lf(probe, remote.BASH_SOURCE + script)
         env = dict(os.environ, HOME=self.home.as_posix(), AGENTRIX_ROOT=self.root.as_posix(), AGENTRIX_PYTHON=TEST_BASH,
                    AGENTRIX_NOTIFY_FILE=(Path(self.temp.name) / "notify.sh").as_posix(), RECORD=self.record.as_posix(),
                    AGENTRIX_BOOTSTRAP="stale", LOADS="")
@@ -1424,6 +1433,7 @@ def newer_python(source):
 
 
 class RemoteWorkerPython36Test(unittest.TestCase):
+    @unittest.skipIf(sys.version_info < (3, 8), "the samples are newer syntax; an older Python cannot parse them")
     def test_the_checker_finds_each_newer_form_and_ignores_strings_comments_and_feature_detection(self):
         newer = {"subprocess.run(['x'], text=True)": "run(text=)", "subprocess.run(['x'], capture_output=True)": "run(capture_output=)",
             "datetime.fromisoformat('x')": "datetime.fromisoformat", "import dataclasses": "module dataclasses",
