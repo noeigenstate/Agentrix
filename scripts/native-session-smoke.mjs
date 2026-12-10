@@ -245,14 +245,17 @@ async function runtimeSmoke(output, stages) {
         const seats = page.locator('.seats-dialog');
         await page.locator('[data-native-session="' + id + '"] .native-toast').waitFor();
         await seats.waitFor();
-        const team = require('../tests/fixtures/team-seats.json');
-        assert.equal(await seats.locator('[data-seat]').count(), team.seats.length);
+        // A fresh profile's team is the orchestrator alone: the owner adds its members.
+        assert.deepEqual(await seats.locator('[data-seat]').evaluateAll(nodes => nodes.map(node => node.dataset.seat)), ['orchestrator']);
         const teamTab = seats.locator('[data-routing-tab="team"]');
-        const libraryTab = seats.locator('[data-routing-tab="library"]');
+        const libraryTab = seats.locator('[data-routing-tab="library"]'), memoryTab = seats.locator('[data-routing-tab="memory"]');
+        // The arrow keys cycle the three tabs: team, role library, team memory.
         await teamTab.press('ArrowRight');
         assert.equal(await libraryTab.getAttribute('aria-selected'), 'true');
         await libraryTab.press('ArrowRight');
-        assert.equal(await seats.getByRole('tab').count(), 2);
+        assert.equal(await memoryTab.getAttribute('aria-selected'), 'true');
+        await memoryTab.press('ArrowRight');
+        assert.equal(await seats.getByRole('tab').count(), 3);
         assert.equal(await teamTab.getAttribute('aria-selected'), 'true');
         await seats.locator('[data-pick="orchestrator"]').click();
         await seats.getByRole('menu').waitFor();
