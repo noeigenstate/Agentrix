@@ -79,8 +79,15 @@ test('the carried SSH helper runs agy without a broker on the server’s own agy
   assert.match(prompts[1].params.prompt[0].text, /Agentrix denied this operation.*finish_role/);
 });
 
-test('an agy end_turn and ordinary answer alone cannot confirm a carried role handed back', { timeout: 15000 }, async t => {
+test('a carried agy role answered with its model\'s usage ends on its final text without a handback', { timeout: 15000 }, async t => {
   const { status, events } = await runCarriedRole(t, 'no-handback');
+  const end = events.find(event => event.type === 'dispatch.ended');
+  assert.equal(status, 0, JSON.stringify(end));
+  assert.equal(end.result.source, 'final-text');
+});
+
+test('an agy end_turn without usage cannot confirm a carried role handed back', { timeout: 15000 }, async t => {
+  const { status, events } = await runCarriedRole(t, 'no-usage');
   const end = events.find(event => event.type === 'dispatch.ended');
   assert.equal(status, 1);
   assert.equal(end.reason, 'error');

@@ -49,7 +49,8 @@ function completeTurn(stopReason = 'end_turn') {
     }) + '\n');
   }
   update('usage_update', { used: 10220, size: 1048576 });
-  sendResult(turn.id, { stopReason, usage });
+  // no-usage: agy's end of a turn its model never answered (its reply a "⚠" line) carries no usage.
+  sendResult(turn.id, { stopReason, ...(scenario !== 'no-usage' && { usage }) });
   turn = null;
   approvals.clear();
 }

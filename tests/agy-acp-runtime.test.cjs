@@ -167,7 +167,7 @@ test('answers exact string IDs using structured tool intents', { timeout: 10000 
   } });
   await runtime.start();
   const done = await sendTurn(runtime, events, 'ALLOW');
-  assert.equal(done.payload.status, 'unknown');
+  assert.equal(done.payload.status, 'completed');
   assert.equal(done.payload.terminalReason, 'end_turn');
   assert.equal(done.payload.error, null);
   assert.ok(events.all.some(event => event.type === 'worker.activity' && event.payload.confirmedAt));
@@ -512,7 +512,7 @@ test('interrupts a waiting turn and sends the next prompt on the same session', 
   assert.equal((await cancelled).payload.status, 'interrupted');
   for (const { payload } of pending) assert.throws(() => runtime.cancel(payload.requestId), { code: 'request_expired' });
   assert.deepEqual(runtime.snapshot().requests, []);
-  assert.equal((await sendTurn(runtime, events, 'NEXT')).payload.status, 'unknown');
+  assert.equal((await sendTurn(runtime, events, 'NEXT')).payload.status, 'completed');
   assert.deepEqual(wire().filter(row => row.method === 'session/cancel'), [{ jsonrpc: '2.0', method: 'session/cancel', params: { sessionId: SESSION } }]);
   assert.deepEqual(wire().filter(row => row.result), ['jetski-acp-front:1', 'jetski-acp-front:2']
     .map(id => ({ jsonrpc: '2.0', id, result: { outcome: { outcome: 'cancelled' } } })));
@@ -540,7 +540,7 @@ test('a process exit after the prompt response preserves the completed turn', { 
   const completed = events.wait(event => event.type === 'turn.completed');
   const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
   await runtime.send(input('EXIT_AFTER_REPLY'));
-  assert.equal((await completed).payload.status, 'unknown');
+  assert.equal((await completed).payload.status, 'completed');
   await disconnected;
   assert.equal((await runtime.send(input('EXIT_AFTER_REPLY'))).status, 'consumed');
 });
@@ -829,4 +829,14 @@ test("a sub-agent of agy's own that starts while they are off ends the turn at o
   await role.runtime.start();
   assert.equal((await sendTurn(role.runtime, role.events, 'OWN_AGENT')).payload.status, 'interrupted');
   assert.ok(role.events.all.some(event => event.type === 'worker.notice' && /sub-agent of its own/.test(event.payload.text)));
+});
+
+test('an end_turn is a completed turn only when the model reported its output', () => {
+  const { turnOutcome } = require('../electron/features/agy-acp/turns.cjs');
+  // Seen from agy 1.5.25: a turn whose model never ran ends with end_turn, a "⚠ failed to construct executor" reply and no usage.
+  assert.deepEqual(turnOutcome({ stopReason: 'end_turn' }), { status: 'unknown', terminalReason: 'end_turn', error: null });
+  assert.equal(turnOutcome({ stopReason: 'end_turn', usage: { outputTokens: 0 } }).status, 'unknown');
+  assert.equal(turnOutcome({ stopReason: 'end_turn', usage: { inputTokens: 10065, outputTokens: 23 } }).status, 'completed');
+  assert.equal(turnOutcome({ stopReason: 'cancelled', usage: { outputTokens: 23 } }).status, 'interrupted');
+  assert.deepEqual(turnOutcome({ stopReason: 'max_tokens', usage: { outputTokens: 23 } }), { status: 'failed', terminalReason: 'max_tokens', error: 'max_tokens' });
 });

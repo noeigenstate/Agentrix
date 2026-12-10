@@ -144,7 +144,7 @@ test('agy full answers automatically and ask waits for the owner through allow, 
         await assert.rejects(runtime.setModelOptions({ model: neon }), { code: 'agy_session_busy' });
         runtime.answer(requestId, { decision: 'allow' });
       }
-      assert.partialDeepStrictEqual((await finished).payload, { status: 'unknown', terminalReason: 'end_turn' });
+      assert.partialDeepStrictEqual((await finished).payload, { status: 'completed', terminalReason: 'end_turn' });
       if (!opened) {
         assert.ok(!events.all.some(event => event.type === 'request.opened'));
         continue;
@@ -163,7 +163,7 @@ test('agy full answers automatically and ask waits for the owner through allow, 
       assert.throws(() => runtime.answer(requestId, { decision: 'allow' }), { code: 'request_expired' });
       finished = done(events);
       await send(runtime, 'OK');
-      assert.partialDeepStrictEqual((await finished).payload, { status: 'unknown', terminalReason: 'end_turn' });
+      assert.partialDeepStrictEqual((await finished).payload, { status: 'completed', terminalReason: 'end_turn' });
     } finally { await runtime.close(); }
   }
   const wire = await log();
@@ -190,7 +190,7 @@ test('agy applies the changed lead model and effort before a queued turn starts'
     assert.partialDeepStrictEqual(await changed, { model: neon, effort: 'xhigh' });
     const { turnId } = await second;
     const finished = event => event.type === 'turn.completed' && event.turnId === turnId;
-    assert.partialDeepStrictEqual((events.all.find(finished) ?? await events.wait(finished)).payload, { status: 'unknown', terminalReason: 'end_turn' });
+    assert.partialDeepStrictEqual((events.all.find(finished) ?? await events.wait(finished)).payload, { status: 'completed', terminalReason: 'end_turn' });
     const methods = (await log()).filter(row => row.method === 'session/set_config_option' || row.method === 'session/prompt');
     assert.deepEqual(methods.slice(-4).map(row => row.params.value ?? row.params.prompt[0].text), ['ALLOW', neon, 'xhigh', 'OK']);
   } finally { await router.close(); }

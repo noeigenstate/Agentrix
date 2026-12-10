@@ -20,8 +20,13 @@ const STOP_STATUS = new Map([['end_turn', 'unknown'], ['cancelled', 'interrupted
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
 const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是关闭的，但仍有一个启动了：Agentrix 已停止本轮。';
 
+// agy also ends with end_turn a turn its model never answered: its reply is then a "⚠" line and no usage comes. Only output the
+// model reported makes end_turn a completed turn.
+const answered = result => Number.isFinite(result?.usage?.outputTokens) && result.usage.outputTokens > 0;
+
 function turnOutcome(result) {
-  const terminalReason = result?.stopReason ?? 'missing_stop_reason', status = STOP_STATUS.get(terminalReason) || 'failed';
+  const terminalReason = result?.stopReason ?? 'missing_stop_reason';
+  const status = terminalReason === 'end_turn' && answered(result) ? 'completed' : STOP_STATUS.get(terminalReason) || 'failed';
   return { status, terminalReason, error: status === 'failed' ? terminalReason : null };
 }
 
