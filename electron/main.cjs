@@ -393,7 +393,7 @@ const interventions = createInterventions({ resolve: resolveIntervention, facts:
 host.memberPresence = (info, projectId, terminalId) => {
   const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
   const decorated = withMemberPresence(info, project, terminalId, sessions, memberAvailability.presence,
-    () => claudeRuntime?.credentials.status().saved === true);
+    () => claudeRuntime?.route().billing === 'api');
   for (const role of [...decorated?.roles ?? [], ...decorated?.currentRoles ?? []]) refreshMemberPresenceAt(role.presence?.resetsAt);
   return decorated;
 };

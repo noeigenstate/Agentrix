@@ -57,7 +57,7 @@ test('the page shows whether a key is saved and that Claude uses its own sign-in
   try {
     view.render(); await settle();
     assert.equal(view.status(), '已保存');
-    assert.match(view.html(), /没有保存，或保存的 key 无效、余额用完时，自动使用 Claude Code 自己的登录（Pro\/Max 套餐）/);
+    assert.match(view.html(), /选 API 用保存的 API key 按量计费，key 无效或余额用完时自动改用 Claude Code 自己的登录（Pro\/Max 套餐）；选订阅始终用 Claude Code 自己的登录/);
     assert.equal(view.select('Claude 的运行方式'), undefined, 'Claude runs one way: there is nothing to choose');
     assert.doesNotMatch(view.html(), /Codex 的界面/, 'Codex has only app-server, so there is nothing to choose');
     assert.equal(view.select('Codex 权限').props.className, 'runtime-select', 'its trigger is wide enough for “（默认）”');
@@ -565,6 +565,48 @@ test('Claude Code background tasks: a switch that is off unless the setting says
   try { view.render(); await settle(); box(view).props.onChange({ target: { checked: true } }); assert.deepEqual(chosen, [true]); } finally { view.done(); }
   const readonly = page(fake(), wordsStub, {});
   try { readonly.render(); await settle(); assert.equal(box(readonly).props.disabled, true); } finally { readonly.done(); }
+});
+
+test('Claude 计费方式: never chosen it shows what sessions do, a choice is sent alone and moves sessions without asking, and API without a key sends the owner to the key field', async () => {
+  const BILLING = 'Claude 计费方式', hint = '选了 API，但还没有保存 API key，现在用 Claude Code 自己的登录。';
+  for (const [saved, stored, shown] of [[true, undefined, 'api'], [false, undefined, 'subscription'], [true, 'subscription', 'subscription'], [false, 'api', 'api'], [true, 'bogus', 'api']]) {
+    const bridge = fake(); bridge.state.saved = saved;
+    if (stored !== undefined) bridge.state.settings.claudeBilling = stored;
+    const view = page(bridge);
+    try {
+      view.render(); await settle();
+      assert.equal(view.select(BILLING).props.value, shown, `saved ${saved}, stored ${stored}`);
+      assert.equal(view.html().includes(hint), shown === 'api' && !saved, `the missing-key hint, saved ${saved}, stored ${stored}`);
+    } finally { view.done(); }
+  }
+  const bridge = fake({ testConnection: async () => answer(LINES) }); bridge.state.saved = true;
+  const view = page(bridge);
+  try {
+    view.render(); await settle();
+    const control = view.select(BILLING);
+    assert.deepEqual(control.props.options.map(option => [option.value, option.label]), [['api', 'API'], ['subscription', '订阅']]);
+    assert.match(String(control.props.options[1].description), /保存的 API key 保留但不使用/);
+    assert.match(view.html(), /你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录/);
+    assert.match(view.html(), /同时应用到正在运行的会话，不再询问/); assert.doesNotMatch(view.html(), /先问你/);
+    view.button('测试连接').props.onClick(); await settle(); assert.ok(view.html().includes('检测于'));
+    control.props.onChange('subscription'); await settle();
+    assert.deepEqual(bridge.calls.at(-1), ['set', { claudeBilling: 'subscription' }], 'only the choice is sent');
+    assert.equal(view.select(BILLING).props.value, 'subscription');
+    assert.equal(view.usage.length, 1, 'the usage card reads the new path'); assert.ok(!view.html().includes('检测于'), 'an earlier test is stale');
+    control.props.onChange('free'); await settle();
+    assert.equal(bridge.calls.length, 1, 'an unknown value is never sent');
+    bridge.setSettings = async () => ({ ok: false, error: 'disk full' });
+    view.select(BILLING).props.onChange('api'); await settle();
+    assert.equal(view.select(BILLING).props.value, 'subscription'); assert.equal(view.alert(), 'disk full');
+  } finally { view.done(); }
+  const missing = fake(); missing.state.settings.claudeBilling = 'api';
+  const keyless = page(missing), focused = [];
+  try {
+    keyless.render(); await settle();
+    keyless.secret().props.ref.current = { focus: () => focused.push('key') };
+    keyless.button('去填写 API key').props.onClick();
+    assert.deepEqual(focused, ['key'], 'the hint’s button takes the owner to the key field');
+  } finally { keyless.done(); }
 });
 
 test('the terminal font field commits only an Enter outside the IME composition', t => {

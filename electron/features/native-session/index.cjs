@@ -14,8 +14,11 @@ function createNativeSessions(options) {
   // Per project: its read counter, the last usage sent and, per agent, the time a quota that names no account must be newer than.
   const projects = new Map();
   const storedSettings = createSettings(path.join(options.directory, 'settings.json'));
+  // Settings → Claude 计费方式 bills the owner's sessions and the Claude roles alike (claude-sdk/index.cjs).
+  options.claude.setBilling?.(storedSettings.get().claudeBilling ?? null);
   const settings = { ...storedSettings, set(patch) {
     const result = storedSettings.set(patch);
+    if (Object.hasOwn(patch, 'claudeBilling')) { options.claude.setBilling?.(result.claudeBilling); router.policyChanged(); }
     if (Object.keys(patch).some(key => key !== 'codexAutoReset')) { options.claude.resetAvailability?.(); router.reconcile(true); }
     return result;
   } };

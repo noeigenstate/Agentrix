@@ -807,6 +807,7 @@ function createRouter({
     return receipt;
   }
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
+  const policyChanged = () => { for (const record of sessions.values()) record.runtime.policyChanged?.(); };
   return { start,
     history,
     async openPrevious(id, changeId) {
@@ -1082,9 +1083,12 @@ function createRouter({
     },
     keyClear() {
       const result = api.credentials.clear();
-      for (const record of sessions.values()) record.runtime.policyChanged?.();
+      policyChanged();
       reconcile(true); return result;
     },
+    // The credential a new query takes changed (Settings → Claude 计费方式): idle queries on the old one end now, busy ones at
+    // their turn's end; none is asked about.
+    policyChanged,
     keySave(key) { const result = api.credentials.save(key); reconcile(true); return result; },
     // The same settle point without asking for a pass: whatever was already requested has run and every change has settled.
     settled: () => Promise.resolve(reconcileQueued)

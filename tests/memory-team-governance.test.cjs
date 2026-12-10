@@ -20,6 +20,7 @@ const { proposalFields } = require('../electron/features/memory/entry-shape.cjs'
 const { syncNewCommits } = require('../electron/features/memory/git-ci-sync.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { commandKey } = require('../electron/features/memory/path-scopes.cjs');
+const { storeDeadEnds } = require('../electron/features/memory/team-entries.cjs');
 
 const STATE = 'sha256-v1:' + 'a'.repeat(64), EARLIER = 'sha256-v1:' + 'b'.repeat(64);
 // A command the helper saw the role run, with its result and the code state read when it finished.
@@ -270,6 +271,33 @@ test('the dead ends of a handback are stored once as drafts of the task of the r
   const legacy = startRole(f, { title: 'An older helper', allow: ['docs/**'] });
   handBack(memory, legacy);
   assert.equal(db.prepare('SELECT count(*) AS n FROM team_entries WHERE author_run=?').get(legacy.runId).n, 0);
+});
+
+test('finish_role and team memory apply identical path validation to deadEnds.paths', async t => {
+  const f = fixture(t), { memory } = f, { db } = memory;
+  const role = startRole(f, { title: 'Validate dead end paths', allow: ['src/**'] });
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-path-parity-')));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 3 }));
+  const { folder } = await createRoleArtifacts(root);
+  const { tools } = createRoleResultTools({ folder, runId: role.runId });
+  const run = { id: role.runId, task_id: role.taskId, cwd: f.cwd };
+  const cases = [
+    ['src/api/**', true], ['tests/a.test.cjs', true], ['./src/api/cache.js', true], ['.\\src\\api\\cache.js', true],
+    ['src\\api\\cache.js', true], [' src/a.js ', true], ['.github/workflows/ci.yml', true],
+    ['/etc/passwd', false], ['\\etc\\passwd', false], ['C:\\Windows', false], ['C:/temp/repro.js', false],
+    ['../other/repo.js', false], ['src/../other.js', false], ['.', false], ['./', false], ['./.', false],
+    ['././src/a.js', false], ['src/./a.js', false], ['src/.', false], ['src/api/', false], ['src\\api\\', false],
+    ['src//a.js', false], ['   ', false], [' /tmp/a.js ', false], [' ../a.js ', false],
+  ];
+  for (const [index, [candidate, expected]] of cases.entries()) {
+    const item = { tried: `Approach ${index}`, failedBecause: 'Failed', constraint: 'Avoid', paths: [candidate] };
+    let finishAccepted = true;
+    try { await tools.finish_role({ answer: 'Done', deadEnds: [item] }); } catch { finishAccepted = false; }
+    const memoryAccepted = storeDeadEnds(db, { at: 1000 + index }, run, [item]).length === 0;
+    assert.equal(finishAccepted, expected, `finish_role mismatch for ${JSON.stringify(candidate)}`);
+    assert.equal(memoryAccepted, expected, `storeDeadEnds mismatch for ${JSON.stringify(candidate)}`);
+    assert.equal(finishAccepted, memoryAccepted, `parity mismatch for ${JSON.stringify(candidate)}`);
+  }
 });
 
 test('a passing check promotes a draft only on a check the program observed pass on the handed-back code or on a commit recorded for its task', async t => {

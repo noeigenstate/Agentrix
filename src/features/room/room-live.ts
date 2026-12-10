@@ -13,7 +13,7 @@ export type LiveBlock =
   | { kind: 'dispatch'; runId: string; seat: string; title: string; state: RunState; readOnly: boolean; startedAt: number; endedAt: number | null;
       speaker?: RoomAgentSpeaker | null }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
-  | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
+  | Extract<RoomBlock, { kind: 'handback' }>
   | Extract<RoomBlock, { kind: 'run-stop' }>
   // woke: the asked role was idle, and main started it to answer.
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null;

@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { reportUnits, foldReport, SHOWN_POINTS } = require('../src/features/room/report-units.ts');
+const { reportUnits, foldReport, leadCut, LEAD_SENTENCES } = require('../src/features/room/report-units.ts');
 
-// A role's report as the room shows it (layout B): split into pieces that are each the role's own Markdown, never rewritten or cut, its opening
-// sentence first and the points after the first few folded until the owner opens the whole report.
+// A role's report as the room shows it: split into pieces that are each the role's own Markdown, never rewritten, its opening (one or two sentences)
+// first and the rest folded under 详细说明 until the owner opens it.
 const kinds = units => units.map(unit => unit.kind);
 
 test('a report splits into its paragraphs, headings, top-level items with what is nested under them, code, and rules; joined again it is the report', () => {
@@ -19,28 +19,43 @@ test('a report splits into its paragraphs, headings, top-level items with what i
   assert.equal(words(units.map(unit => unit.text).join('')), words(text), 'no word is dropped or changed');
 });
 
-test('a long report shows its opening and the first points; the rest fold, counted without rules; a short one or one barely over is shown whole', () => {
-  const points = count => Array.from({ length: count }, (_, index) => ({ kind: 'item', text: `- ${index + 1}` }));
-  const long = foldReport([{ kind: 'text', text: '结论' }, ...points(8)]);
-  assert.equal(long.hidden, 8 - SHOWN_POINTS);
-  assert.deepEqual(long.units.map(unit => [unit.lead, unit.folded]).slice(0, 5), [[true, false], [false, false], [false, false], [false, false], [false, true]]);
-  assert.equal(foldReport([{ kind: 'text', text: '结论' }, ...points(SHOWN_POINTS + 1)]).hidden, 0, 'one point over is not worth a button');
-  const ruled = foldReport([{ kind: 'text', text: '结论' }, ...points(4), { kind: 'rule', text: '---' }, ...points(2)]);
-  assert.equal(ruled.hidden, 3, 'a rule is no point');
-  const opensWithItem = foldReport(points(6));
-  assert.equal(opensWithItem.units[0].lead, false, 'a report opening with a list has no lead sentence');
-  assert.equal(opensWithItem.hidden, 3);
+// The owner saw a report whose first "paragraph" was its whole answer, one line per point with no blank line between: all of it was drawn large and bold.
+test('the opening is the first paragraph’s first one or two sentences; the rest of that paragraph is the first folded piece, its words kept', () => {
+  assert.equal(LEAD_SENTENCES, 2);
+  const wall = ['完成：指南已改好，测试角色也收窄了。五个测试只剩边界检查没过。原因是另一个角色的改动。', '按风险派检查：单个开发改完直接交付。', '还没对齐：见待决定事项。'].join('\n');
+  const fold = foldReport(reportUnits(wall));
+  assert.equal(fold.units[0].text, '完成：指南已改好，测试角色也收窄了。五个测试只剩边界检查没过。', 'two sentences lead');
+  assert.equal(fold.units[0].lead, true);
+  assert.equal(fold.units[1].text, '原因是另一个角色的改动。\n按风险派检查：单个开发改完直接交付。\n还没对齐：见待决定事项。');
+  assert.equal(fold.units[1].folded, true);
+  assert.equal(fold.hidden, 1);
+  const words = string => string.replace(/\s+/g, '');
+  assert.equal(words(fold.units.map(unit => unit.text).join('')), words(wall), 'joined again it is the report');
+  assert.equal(leadCut('第一句。\n第二行。'), '第一句。'.length, 'a line break ends the opening when it comes first');
+  assert.equal(leadCut('“好了。”他说。然后呢？还有。'), '“好了。”他说。'.length, 'closing quotes stay with their sentence');
+  assert.equal(leadCut('Fixed it. Tests pass. More here.'), 'Fixed it. Tests pass.'.length);
+  assert.equal(leadCut('改了 `a.b. c` 和 **x。y** 两处。完了。再说。'), '改了 `a.b. c` 和 **x。y** 两处。完了。'.length, 'never inside code or bold');
+  assert.equal(foldReport(reportUnits('只有一句。')).hidden, 0, 'a short report is its opening alone');
 });
 
-test('a piece that calls the owner is never folded, and a heading shown last keeps the piece it introduces', () => {
-  const units = [{ kind: 'text', text: '结论' }, ...['a', 'b', 'c', 'd', 'e'].map(text => ({ kind: 'item', text: `- ${text}` })), { kind: 'text', text: '@主人 发不发？' }];
+test('everything after the opening folds, counted without rules; a report opening with a list has no opening', () => {
+  const points = count => Array.from({ length: count }, (_, index) => ({ kind: 'item', text: `- ${index + 1}` }));
+  const long = foldReport([{ kind: 'text', text: '结论' }, ...points(8)]);
+  assert.equal(long.hidden, 8);
+  assert.deepEqual(long.units.map(unit => [unit.lead, unit.folded]).slice(0, 3), [[true, false], [false, true], [false, true]]);
+  const ruled = foldReport([{ kind: 'text', text: '结论' }, ...points(4), { kind: 'rule', text: '---' }, ...points(2)]);
+  assert.equal(ruled.hidden, 6, 'a rule is no point');
+  const opensWithItem = foldReport(points(6));
+  assert.equal(opensWithItem.units[0].lead, false, 'a report opening with a list has no lead sentence');
+  assert.equal(opensWithItem.hidden, 6);
+});
+
+test('a piece that calls the owner is never folded, nor the options straight after it', () => {
+  const units = [{ kind: 'text', text: '结论' }, ...['a', 'b', 'c'].map(text => ({ kind: 'item', text: `- ${text}` })), { kind: 'text', text: '@主人 发不发？' }];
   const fold = foldReport(units, text => text.startsWith('@主人'));
   assert.equal(fold.units.at(-1).folded, false);
-  assert.equal(fold.hidden, 2);
+  assert.equal(fold.hidden, 3);
   const options = foldReport([...units, { kind: 'item', text: '1. 允许' }, { kind: 'item', text: '2. 不允许' }, { kind: 'text', text: '其余都过了。' }],
     text => text.startsWith('@主人'));
   assert.deepEqual(options.units.slice(-4).map(unit => unit.folded), [false, false, false, true], 'the options straight after the question stay with it');
-  const headed = foldReport([{ kind: 'text', text: '结论' }, { kind: 'item', text: '- a' }, { kind: 'item', text: '- b' }, { kind: 'heading', text: '## 风险' },
-    { kind: 'item', text: '- c' }, { kind: 'item', text: '- d' }, { kind: 'item', text: '- e' }, { kind: 'item', text: '- f' }]);
-  assert.deepEqual(headed.units.map(unit => unit.folded), [false, false, false, false, false, true, true, true], 'the heading’s first point stays with it');
 });

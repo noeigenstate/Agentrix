@@ -2,13 +2,13 @@
 // and its preload wiring belong to the main side; this file is the consumer-side shape of it, so the rest of the module never reaches
 // into window. Every call returns a Result; a build or a test without the bridge reads as "no native sessions" (null).
 import type { AgentCommand, ConnectionTest, NativeRunOptions, NativeRunOptionsPatch, Result } from '../../shared/types';
-import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSnapshot } from '../../shared/agent-events';
+import type { AgentEvent, AgentProvider, LimitsPayload as SharedLimits, NativeAnswer, NativeSettings, NativeSnapshot } from '../../shared/agent-events';
 export type { NativeAnswer, NativeHistoryPage, NativeHistoryPageRequest, NativeSnapshot, NativeDraft, NativeHandoff, NativeHandoffReceipt, NativePendingInput, SwitchState,
   ModeChange } from '../../shared/agent-events';
 
 export type NativeAgent = AgentProvider;
 type SessionApi = Window['agentrix']['nativeSession'];
-export type NativeSettings = { codexAutoReset: boolean };
+export type { NativeSettings };
 
 // One quota window (Codex's 5 hours or week, an API rate limit); a value the provider did not give is null, never 0.
 export type LimitWindow = { usedPercent: number | null; windowDurationMins: number | null; resetsAtMs: number | null };

@@ -27,7 +27,8 @@ function createInstall(locator = createLocator()) {
 async function modelProbe(host, cwd, installed) {
   const { app, probeClaude, createSdkLoader, resolveClaudeExecutable, claudeLocator, apiEnvironment,
     listModels, netRequest, electronNet, process = globalThis.process } = host;
-  const key = host.claudeRuntime?.credentials.read();
+  // Billed to the subscription (Settings → Claude 计费方式), the models are the sign-in's: the saved key is not used.
+  const key = host.claudeRuntime?.route?.().choice === 'subscription' ? null : host.claudeRuntime?.credentials.read();
   let rows = [];
   try {
     if (installed()) rows = await probeClaude({

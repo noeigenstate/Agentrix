@@ -55,20 +55,23 @@ async function readStamp(folder, name, limit) {
 const string = { type: 'string' };
 const list = (items, maxItems) => ({ type: 'array', items, ...(maxItems && { maxItems }) });
 const object = (properties, required = Object.keys(properties)) => ({ type: 'object', properties, required, additionalProperties: false });
-// A dead end as a role states it at handback. The sizes are those of the dead_end memory entry it becomes; this helper is
-// carried to SSH without the memory module, so they are written out here and a test holds them equal to the entry shape.
+// Dead-end handback schema; kept equal to dead_end entry shape by test (SSH omits memory module).
 const words = maxLength => ({ ...string, minLength: 1, maxLength });
 const deadEnd = object({ tried: words(600), failedBecause: words(600), constraint: words(600),
   paths: { ...list(words(200), 20), minItems: 1 }, check: words(300) }, ['tried', 'failedBecause', 'constraint', 'paths']);
 const DEAD_ENDS_REQUIRED = 'Handback refused: finish_role needs deadEnds. List every approach you tried and abandoned as '
   + '{ tried, failedBecause, constraint, paths } (add check, the id or exact command of a check that shows the failure, when there is one), '
   + 'or pass deadEnds: [] to state that there was none. Then call finish_role again.';
-const repoRelative = file => !/^(?:[\\/]|[A-Za-z]:)/.test(file) && !file.split(/[\\/]/).includes('..');
+const repoRelative = file => {
+  const p = file.trim().replaceAll('\\', '/').replace(/^\.\//, '');
+  return Boolean(p) && !/^\/|^[a-z]:/i.test(p) && !p.split('/').some(part => !part || part === '..' || part === '.');
+};
 const finishRole = {
   name: 'finish_role',
   description: 'Save your concise final handback for the lead (answer, decisions, approvals, findings, verification, dead ends). '
     + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details. '
-    + 'Agentrix checks the handback before it saves it: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do.',
+    + 'Agentrix checks the handback before it saves it: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do. '
+    + 'Once saved, reply with one short confirmation only—Agentrix uses what finish_role saved.',
   inputSchema: object({
     answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES,
       get description() { return require('./dispatch.cjs').ROLE_ANSWER_RULE.en; } },
@@ -82,9 +85,10 @@ const finishRole = {
       unverified: list(string),
     }),
     deadEnds: { ...list(deadEnd, 10),
-      description: 'Required. Every approach you tried and abandoned, so nobody walks the same dead end: what you tried, why it failed, the constraint '
-        + 'that follows for the next role, and the repository paths it concerns. [] states that you abandoned none. Each becomes an UNVERIFIED 待核实 '
-        + 'team memory draft under your name.' },
+      description: 'Required. Every approach you tried and abandoned (tried, failedBecause, constraint, paths). '
+        + 'paths must be repo-relative paths or globs (no leading /, drive, ., .., or trailing /; e.g. "src/api/**", '
+        + '"tests/a.test.cjs"; if an external/temp script failed, name the affected repo path). '
+        + '[] states that you abandoned none. Each becomes an UNVERIFIED 待核实 team memory draft.' },
   }, ['answer', 'deadEnds']),
 };
 
@@ -115,8 +119,7 @@ async function writeRoleBinding(folder, binding) {
   await fs.writeFile(path.join(folder, BINDING_FILE), JSON.stringify(binding), { mode: 0o600, flag: 'wx' });
 }
 
-// Compatibility, remove in 1.6.13: before 1.6.12-beta.2 the legacy import could claim a run that was still starting, so
-// its binding names the run's own legacy task. That one shape still reads; the import no longer produces it.
+// Compat (remove 1.6.13): legacy import binding with run's own legacy task.
 const misclaimed = binding => binding.taskId === 'legacy:jrn:' + binding.runId;
 
 async function readRoleBinding(folder, runId) {
@@ -169,7 +172,7 @@ function writeRoleResult(folder, result) {
   return writeRoleJson(folder, RESULT_FILE, result);
 }
 
-// checkHandback is the program's gate on a handback: it answers the text of a refusal the role can act on, or nothing.
+// checkHandback returns a refusal message or nothing.
 function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback, checkHandback }) {
   let tail = Promise.resolve();
   function finish_role(input) {
@@ -179,19 +182,20 @@ function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roo
         throw new Error('Invalid finish_role arguments: provide an answer up to 200 KiB in UTF-8 and use the listed field shapes and limits.');
       }
       const outside = input.deadEnds.flatMap(item => item.paths).find(file => !repoRelative(file));
-      if (outside !== undefined) throw new Error(`Handback refused: deadEnds paths are repository-relative paths or globs, not "${outside}".`);
+      if (outside !== undefined) throw new Error('Handback refused: deadEnds paths are repository-relative paths or globs '
+        + `(no leading /, drive, ., .., or trailing /; e.g. "src/api/**", or the affected repo path for an external/temp script), not "${outside}".`);
       await checkResultFolder(folder, runId);
       const refusal = await checkHandback?.(input);
       if (refusal) throw new Error(refusal);
       const previous = await readRoleResultFile(folder, runId);
       const calls = (previous?.calls ?? 0) + 1, at = now();
       const reported = input.verification?.ran ?? [];
-      // The code state is read at every handback: what the program observed is judged against it, reported checks or not.
+      // Read code state on every handback for observed checks.
       if (checkEvidence) {
         try {
           const state = await checkEvidence(reported);
           if (state) await writeRoleJson(folder, CHECK_STATE_FILE, { runId, at, calls, ...state, verificationHash: verificationHash(reported) });
-        } catch { /* The existing finish receipt remains usable when the code state cannot be captured. */ }
+        } catch { /* Keep receipt usable without code state. */ }
       }
       const result = { format: FORMAT, version: 1, runId, source: 'finish-role',
         needsDecision: [], needsApproval: [], findings: [], ...input, calls, at };
@@ -228,7 +232,7 @@ async function settleRoleResult({ folder, runId, answer, legacyDecision, warning
 
 const roleNeedsDecision = ({ source, needsDecision }) => source === 'legacy-heading' ? true : needsDecision === null ? null : needsDecision.length > 0;
 
-// The checks a role reported through finish_role, counted by result, for the dashboard; null when it reported none.
+// Count finish_role reported checks by result, or null.
 function roleChecks({ source, verification }) {
   if (source !== 'finish-role' || !Array.isArray(verification?.ran) || !verification.ran.length) return null;
   const count = result => verification.ran.filter(check => check?.result === result).length;
@@ -245,7 +249,7 @@ async function stampRoleArtifacts({ folder, token }, state, now = Date.now()) {
     if (!NAME.test(path.basename(folder)) || !privateFolder(await fs.lstat(folder)) || await readStamp(folder, MARKER, 36) !== token) return;
     const value = state === 'ended' ? `${token}:${now}` : token;
     await fs.writeFile(path.join(folder, `${MARKER}-${state}`), value, { flag: 'wx', mode: 0o600 });
-  } catch { /* Artifact bookkeeping must not change a role's result. */ }
+  } catch { /* Bookkeeping is best-effort. */ }
 }
 
 function trackRoleProcess({ folder, token }, pid) {
@@ -305,7 +309,7 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
         if (orphan && !(await inspectRole(folder, now))?.orphan) continue;
         const current = await fs.lstat(folder);
         if (!privateFolder(current) || !sameFile(identity, current)) continue;
-        // Retain the ownership and settlement stamps if deleting a locked artifact fails.
+        // Keep stamps if deleting a locked file fails.
         for (const name of names) {
           if (name === MARKER || name.startsWith(MARKER + '-')) continue;
           await remove(path.join(folder, name), { recursive: true, force: true });
@@ -318,7 +322,7 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
         onRemoved(folder, days);
       } catch { failed.set(folder, now + RETRY_DELAY); }
     }
-  } catch { /* A missing or unreadable temp root does not block MCP. */ }
+  } catch { /* Missing temp root does not block MCP. */ }
 }
 
 module.exports = { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,

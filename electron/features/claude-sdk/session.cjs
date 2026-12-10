@@ -135,11 +135,11 @@ function createClaudeSession(spec, emit, dependencies) {
     run.queue.close(); run.abort.abort();
     try { run.query.close(); } catch { }
   }
+  // Only a query with no background tasks is renewed: one with tasks keeps its credential, and the session's messages
+  // and automatic turns go on with it until they finish; its next turn end (pump) or next message then renews it.
+  const renewable = run => outdated(run) && !run.background.size;
   async function renewCredentials(run) {
-    try { await stopBackground(); }
-    catch { return false; }
     cancelQuery(run, 'credentials_changed'); await run.task;
-    return true;
   }
   function unknownInput() {
     for (const [id, status] of sent) if (!['consumed', 'rejected'].includes(status)) receipt(id, 'unknown');
@@ -333,6 +333,9 @@ function createClaudeSession(spec, emit, dependencies) {
 
           run.onStoppedResult?.();
           if (spec.owner === 'dispatch' || stopping && !run.background.size) { idle = !stopping; cancelQuery(run, stopping ? 'stop' : 'idle'); break; }
+          // The billing choice or the key changed during this turn: the query ends with it, so no automatic turn bills the old
+          // credential and the next message opens one on the new. A query with background tasks keeps them (and its credential).
+          if (renewable(run)) { idle = true; cancelQuery(run, 'path_changed'); break; }
           setState('idle');
         }
       }
@@ -488,7 +491,6 @@ function createClaudeSession(spec, emit, dependencies) {
     return { clientMessageId, status: 'consumed', local: JSON.parse(clean(JSON.stringify(local))) };
   }
   async function send({ clientMessageId, text, images = [], roomNote, internal }, shellContent) {
-    const blockedKey = '无法确认后台任务已经停止，暂时无法使用新密钥。';
     if (!shellContent && spec.owner !== 'dispatch' && routingText(text)) throw routingOwned();
     const command = !shellContent && spec.owner !== 'dispatch' && typeof text === 'string' ? panelCommand(text) : null;
     if (command) return panel(command, images, clientMessageId);
@@ -511,14 +513,14 @@ function createClaudeSession(spec, emit, dependencies) {
     if (active?.closing) await active.task;
     if (active && outdated(active)) {
       if (active.busy) return { status: 'rejected' };
-      if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
+      if (renewable(active)) await renewCredentials(active);
     }
     if (!active) await prepare(false);
     if (closed || stopping) throw new Error('会话已停止。');
     if (!active || !canContinue()) return { status: 'rejected' };
     // No input has been queued yet; a key replaced during initialization must initialize again before delivery.
-    if (outdated(active)) {
-      if (!await renewCredentials(active)) return { status: 'rejected', reason: blockedKey };
+    if (renewable(active)) {
+      await renewCredentials(active);
       return send({ clientMessageId, text, images, roomNote, internal }, shellContent);
     }
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };

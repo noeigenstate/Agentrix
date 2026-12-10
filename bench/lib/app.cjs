@@ -56,17 +56,19 @@ async function addProject(app, page, dir) {
 }
 
 // The project's team as the app resolved it: the mode, its trust and the seats. Mode and lead model must match the run's.
+// A new project has no team file of its own (state 'absent'): its team is the profile's template; a file in it must be trusted.
 async function checkTeam(page, ids, conductor, projectDir) {
   const { ipc, waitUntil } = await scripts('real-roles-check-room.mjs');
   const seats = await waitUntil(async () => {
     const value = await ipc(page, 'refreshRouting', ids.projectId, ids.terminalId, 'manual');
-    return value?.routing?.state === 'trusted' ? value : null;
+    return ['trusted', 'absent'].includes(value?.routing?.state) ? value : null;
   }, { timeout: 60000, every: 2000 });
-  if (!seats) throw new Error('项目的团队设置 60 秒内没有生效（没有变成已信任）');
-  const file = JSON.parse(fs.readFileSync(path.join(projectDir, '.agentrix', 'routing.json'), 'utf8'));
+  if (!seats) throw new Error('项目的团队设置 60 秒内没有生效（项目文件没有变成已信任）');
+  const filePath = path.join(projectDir, '.agentrix', 'routing.json');
+  const file = seats.routing.state === 'trusted' ? JSON.parse(fs.readFileSync(filePath, 'utf8')) : null;
   const lead = seats.effective?.[seats.lead];
-  if (seats.conductor !== conductor || !!file.conductor !== conductor) {
-    throw new Error('指挥家模式不对：应用说 ' + seats.conductor + '，项目文件说 ' + !!file.conductor + '，应为 ' + conductor);
+  if (seats.conductor !== conductor || file && !!file.conductor !== conductor) {
+    throw new Error('指挥家模式不对：应用说 ' + seats.conductor + '，项目文件说 ' + !!file?.conductor + '，应为 ' + conductor);
   }
   if (lead?.model !== LEAD_MODEL) throw new Error('总指挥的模型是 ' + lead?.model + '，应为 ' + LEAD_MODEL);
   const roles = (seats.roles ?? []).filter(role => role.enabled !== false && role.id !== seats.lead && seats.effective?.[role.id])

@@ -469,8 +469,9 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
   + 'Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress. '
   + 'Put only essential handoff facts and pitfalls (file:line where needed) in finish_role.findings; '
   + 'they join the shared context. '
-  + 'finish_role.deadEnds is required: every approach you tried and abandoned, with why it failed, the constraint that follows and its paths, '
-  + 'or [] when there was none. Each is kept as UNVERIFIED team memory so the next role does not walk the same dead end.';
+  + 'finish_role.deadEnds is required ([] if none): abandoned approaches with why they failed, constraint, and repo-relative paths/globs '
+  + '(e.g. src/api/**; for external/temp scripts, list the affected repo path). '
+  + 'Once finish_role saves, Agentrix uses it—reply with one short confirmation only.';
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.

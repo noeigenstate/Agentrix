@@ -53,7 +53,8 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions.+or product decisions they have not delegated/);
     assert.match(text, /Ask once with options and a recommendation/);
     assert.match(text, /Claude roles can run commands and tests.*never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
-    assert.match(text, /Ask implementation roles for simple functional checks only\. Assign comprehensive testing separately to a testing role/);
+    assert.match(text, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change\. /);
+    assert.match(text, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\. For each needsApproval/);
     assert.match(text, /For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved/);
   }
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);

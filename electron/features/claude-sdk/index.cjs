@@ -10,13 +10,18 @@ const { readJson, writeJson } = require('../native-session/storage.cjs');
 const { rememberClaudeSource } = require('../../prompt-queue.cjs');
 const { createResolver } = require('../claude-runtime/resolver.cjs');
 const { decide, nameOf } = require('../claude-runtime/decide.cjs');
+const { CLAUDE_BILLING } = require('../../claude-billing.mjs');
 function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader(), resolveExecutable = resolveClaudeExecutable,
   now = Date.now, timers = globalThis, onCost, onSession, audit, request, inspectCli = inspectClaudeExecutable, initializationTimeoutMs, launchRemote, permissions,
   connectionSpec = () => ({ agent: 'claude', owner: 'gui', cwd: process.cwd(), effort: 'high', fast: true }) } = {}) {
   const sessions = new Set(), leases = new Map();
   let credentialVersion = 0;
+  // Settings → Claude 计费方式 (native-session/index.cjs sets it): 'subscription' leaves a saved key unused; 'api' or never
+  // chosen (null) bills the saved key while it can be used.
+  let billing = null;
+  const keyInUse = () => billing !== 'subscription' && credentials.status().saved;
   // What the path is decided from: the key, its limits, billing per project, a card's own rate limit and the CLI.
-  const resolver = createResolver({ keySaved: () => credentials.status().saved, keyVersion: () => credentialVersion, inspectCli, now, timers });
+  const resolver = createResolver({ keySaved: keyInUse, keyVersion: () => credentialVersion, inspectCli, now, timers });
   const credentials = createCredentials({ file: path.join(directory, 'credentials.json'), safeStorage, onChange: () => { credentialVersion++; resolver.reset(); } });
   const usage = createUsage({ file: path.join(directory, 'usage.json'), now });
   const ownerFile = path.join(directory, 'owner-sessions.json');
@@ -49,9 +54,16 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       } }),
     connection(id) { return [...sessions].find(session => session.snapshot().runtimeSessionId === id)?.connection() || { kind: 'none', source: null, observedAt: null }; },
     claimApiRetry: () => resolver.claimTrial(),
-    // What a new session is billed to ('api': the saved key; 'subscription': Claude Code's own sign-in), and the fact that
-    // keeps a saved key from being it.
-    route: () => ({ billing: resolver.route(), refusal: resolver.keyRefusal() }),
+    // What a new session is billed to ('api': the saved key; 'subscription': Claude Code's own sign-in), the fact that
+    // keeps a saved key from being it, and the owner's choice (null: never chosen).
+    route: () => ({ billing: resolver.route(), refusal: resolver.keyRefusal(), choice: billing }),
+    // A changed choice moves sessions as a saved or cleared key does: nothing is asked. Facts held for the old choice are
+    // dropped, and the change is told to whoever watches availability (the router reconciles, idle queries end).
+    setBilling(choice) {
+      if (choice !== null && !CLAUDE_BILLING.includes(choice)) throw new Error('无效的 Claude 计费方式。');
+      if (choice === billing) return;
+      billing = choice; resolver.reset();
+    },
     // The free check of the saved key (its model list), told to the resolver: a key that is refused or whose account cannot
     // pay moves sessions to the sign-in before one starts on it, and one that answers ends a refusal seen earlier. A check
     // that got no answer changes nothing.

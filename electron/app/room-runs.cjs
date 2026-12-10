@@ -96,6 +96,15 @@ async function reconcileRoster(runs, { readRun }) {
   }));
 }
 
+// A handed-back list as the report's panels show it: its first entries as one-line words, each cut to a length a panel row holds.
+function listed(json, limit, length) {
+  let rows;
+  try { rows = JSON.parse(json ?? '[]'); } catch { rows = []; }
+  return (Array.isArray(rows) ? rows : []).map(row => typeof row === 'string' ? row : row?.text ?? row?.summary ?? row?.title ?? '')
+    .map(text => String(text).trim()).filter(Boolean).slice(0, limit).map(text => text.slice(0, length));
+}
+const CHECK_STATES = new Set(['pass', 'fail', 'skipped', 'error', 'running']);
+
 function handback(result, event) {
   const run = result?.run;
   let decisions;
@@ -103,8 +112,13 @@ function handback(result, event) {
   const count = status => result?.checks?.find(check => check.status === status)?.count ?? 0;
   const mention = detectOwnerMention(run?.answer_text ?? '');
   const mentionsOwner = !!(mention || event?.mentionsOwner === true);
+  // The role's own fields, apart from its words: what it found or changed, each check it ran and what it left unchecked.
+  const findings = listed(run?.findings_json, 12, 500), unverified = listed(run?.unverified_json, 8, 300);
+  const ran = (Array.isArray(result?.ran) ? result.ran : []).filter(row => typeof row?.command === 'string' && CHECK_STATES.has(row.status))
+    .slice(0, 12).map(row => ({ command: row.command.slice(0, 200), status: row.status, ...(row.note && { note: String(row.note).slice(0, 300) }) }));
   return { summary: run?.answer_text ?? '', changedFiles: Math.max(result?.files ?? 0, event?.filesChangedCount ?? 0),
     checks: { passed: event?.checks?.passed ?? count('pass'), failed: event?.checks?.failed ?? (count('fail') + count('error')) },
+    ...(findings.length && { findings }), ...(ran.length && { ran }), ...(unverified.length && { unverified }),
     ...(decisions?.[0]?.question && { decisionText: decisions[0].question.slice(0, 600) }),
     ...(mentionsOwner && { mentionsOwner: true, ownerMentionExcerpt: mention?.excerpt ?? event?.ownerMentionExcerpt ?? '' }),
     needsDecision: decisions?.length ?? (event?.needsDecision || run?.answer_source === 'legacy-heading' ? 1 : 0) };

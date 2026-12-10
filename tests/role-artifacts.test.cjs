@@ -10,7 +10,7 @@ const { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArti
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult,
   roleNeedsDecision, roleResultFields } = require('../integration/role-artifacts.cjs');
 const { createRoleTools, serve } = require('../integration/role-tools.cjs');
-const { startDetached } = require('../integration/dispatch.cjs');
+const { HANDING_BACK_SECTION, startDetached } = require('../integration/dispatch.cjs');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { ROLE_MCP_TOOLS } = require('../electron/features/cli-adapters/workers.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
@@ -235,4 +235,56 @@ test('a detached launch rejected before a helper exists can expire without a rec
   await assert.rejects(startDetached(['codex', '--detach'], { env: {}, roleArtifacts, launch: () => assert.fail('invalid launch') }));
   await sweepRoleArtifacts(root, { now: Date.now() + RETENTION });
   assert.deepEqual(await fs.readdir(root), []);
+});
+
+test('handback rules and finish_role tell roles to send only a short confirmation while keeping the full saved result', async t => {
+  const { directory, root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
+  const roles = createRoleResultTools({ folder, runId, now: () => 456 });
+  const tool = roles.list().find(item => item.name === 'finish_role');
+  assert.match(HANDING_BACK_SECTION, /short confirmation/i);
+  assert.match(HANDING_BACK_SECTION, /repo-relative.*src\/api\/\*\*.*temp script/i);
+  assert.match(tool.description, /short confirmation.*finish_role saved/i);
+  assert.match(tool.inputSchema.properties.deadEnds.description, /repo-relative.*src\/api\/\*\*.*temp script/i);
+
+  const deadEnd = { tried: 'Temp probe script', failedBecause: 'Timed out', constraint: 'Use unit fixture', paths: ['tests/role-artifacts.test.cjs'] };
+  await roles.tools.finish_role({ answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd] });
+  const settled = await settleRoleResult({ folder, runId, answer: 'Saved.' });
+  assert.equal(settled.source, 'finish-role');
+  assert.equal(settled.answer, 'Full saved handback');
+  assert.deepEqual(settled.findings, ['detail']);
+  assert.deepEqual(settled.deadEnds, [deadEnd]);
+
+  const bootstrap = path.join(directory, 'boot.json');
+  await fs.writeFile(bootstrap + '.mode', 'conductor');
+  await fs.writeFile(bootstrap + '.seats', JSON.stringify({ developer: { model: 'opus', effort: 'high' } }));
+  const { tools } = createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: directory, tempRoot: root,
+    engine: async (args, { onEvent, roleArtifacts }) => {
+      if (args.includes('--detach')) {
+        await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({
+          answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd] });
+        await fs.writeFile(path.join(roleArtifacts.folder, 'answer.md'), 'Saved.');
+        await stampRoleArtifacts(roleArtifacts, 'ended', Date.now() - 1);
+        onEvent(started(runId, 'claude'));
+      } else onEvent(ended(runId, 'exit', { agent: 'claude', result: { source: 'finish-role', out: 'answer.md' } }));
+    } });
+  const { id } = await tools.start_role({ seat: 'developer', title: 'Check handback', brief: 'Verify result', readOnly: true });
+  const loaded = await tools.role_result({ id });
+  assert.equal(loaded.answer, 'Full saved handback');
+  assert.deepEqual(loaded.findings, ['detail']);
+  assert.deepEqual(loaded.deadEnds, [deadEnd]);
+  assert.equal(loaded.notice, undefined);
+});
+
+test('finish_role refusal for invalid deadEnds paths gives the required format and examples', async t => {
+  const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
+  const { tools } = createRoleResultTools({ folder, runId });
+  const base = { tried: 'Run helper', failedBecause: 'Failed', constraint: 'Keep repo path' };
+  for (const bad of ['/tmp/repro.js', 'C:\\temp\\repro.ps1', '../outside.js', '.', './', 'src/api/', 'src//a.js', 'src/./a.js', '   ', ' /tmp/a.js ']) {
+    await assert.rejects(
+      tools.finish_role({ answer: 'Done', deadEnds: [{ ...base, paths: [bad] }] }),
+      /Handback refused: deadEnds paths are repository-relative paths or globs .*no leading \/, drive, \., \.\., or trailing \/.*src\/api\/\*\*.*temp script/i,
+      `expected refusal format for ${JSON.stringify(bad)}`,
+    );
+  }
+  assert.equal(await readRoleResultFile(folder, runId), null);
 });

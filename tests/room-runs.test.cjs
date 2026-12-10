@@ -33,3 +33,19 @@ test('rosterRuns classifies saved lost runs as failed and killed runs as stopped
   );
   assert.deepEqual(runs.map(run => [run.id, run.state]), [['run-lost', 'failed'], ['run-killed', 'stopped']]);
 });
+
+// The report's 完成状态 and 改动摘要 come from the role's own handed-back fields, never from its words; an older record without them has none.
+test('handback carries the role’s findings, each check it ran and what it left unchecked, bounded; bad rows are left out', () => {
+  const { handback } = require('../electron/app/room-runs.cjs');
+  const run = { answer_text: '做完了。', needs_decision_json: null, findings_json: JSON.stringify(['改了按钮', { text: '对象里的一条' }, '', 'x'.repeat(900)]),
+    unverified_json: JSON.stringify(['没在 macOS 上看']) };
+  const ran = [{ command: 'npm test', status: 'pass', note: '12/12' }, { command: 'npx tsc', status: 'fail', note: null }, { command: 7, status: 'pass' }, { command: 'x', status: 'odd' }];
+  const facts = handback({ run, files: 2, checks: [{ status: 'pass', count: 1 }, { status: 'fail', count: 1 }], ran }, null);
+  assert.deepEqual(facts.findings.slice(0, 2), ['改了按钮', '对象里的一条']);
+  assert.equal(facts.findings.length, 3, 'an empty one is left out');
+  assert.equal(facts.findings[2].length, 500, 'each cut to what a row holds');
+  assert.deepEqual(facts.ran, [{ command: 'npm test', status: 'pass', note: '12/12' }, { command: 'npx tsc', status: 'fail' }]);
+  assert.deepEqual(facts.unverified, ['没在 macOS 上看']);
+  const old = handback({ run: { answer_text: '做完了。', needs_decision_json: null }, files: 0, checks: [] }, null);
+  assert.equal(['findings', 'ran', 'unverified'].some(key => key in old), false, 'an older record has none of them');
+});

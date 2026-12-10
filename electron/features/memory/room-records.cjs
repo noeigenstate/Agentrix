@@ -110,14 +110,17 @@ function withStopNext(db, entry) {
 }
 
 function readRoomHandback(db, { runId }) {
-  const run = db.prepare('SELECT rowid, id, task_id, started_at, answer_text, needs_decision_json, answer_source FROM runs WHERE id=?').get(runId);
+  const run = db.prepare(`SELECT rowid, id, task_id, started_at, answer_text, needs_decision_json, answer_source, findings_json, unverified_json
+    FROM runs WHERE id=?`).get(runId);
   if (!run) return { available: true };
   const files = db.prepare(`SELECT COUNT(DISTINCT file_path) AS count FROM change_files JOIN changes ON changes.id=change_files.change_id
     WHERE changes.run_id=? AND changes.change_kind='worker_diff'`).get(runId).count;
   const checks = db.prepare("SELECT status, COUNT(*) AS count FROM checks WHERE run_id=? AND source='finish_role' GROUP BY status").all(runId);
+  // The checks the role handed back one by one, in its order, for the report's 完成状态.
+  const ran = db.prepare("SELECT command, status, summary AS note FROM checks WHERE run_id=? AND source='finish_role' ORDER BY rowid LIMIT 12").all(runId);
   const next = nextTaskRun(db, run);
   const { rowid: _rowid, id: _id, started_at: _startedAt, ...summary } = run;
-  return { available: true, run: summary, files, checks, taskId: run.task_id ?? null, ...(next ? { next } : {}) };
+  return { available: true, run: summary, files, checks, ran, taskId: run.task_id ?? null, ...(next ? { next } : {}) };
 }
 
 module.exports = { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord, readRoomRecords, readRoomHandback };

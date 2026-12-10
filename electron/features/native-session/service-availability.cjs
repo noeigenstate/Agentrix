@@ -130,8 +130,9 @@ function watchAvailability(changed) {
   };
 }
 
-// Claude bills the saved key through the API, or else the plan Claude Code is signed in to.
-function withMemberPresence(info, project, terminalId, sessions, presence, keySaved = () => false) {
+// Claude bills the route its runtime takes now (Settings → Claude 计费方式): the saved key through the API, or else the
+// plan Claude Code is signed in to.
+function withMemberPresence(info, project, terminalId, sessions, presence, takesKey = () => false) {
   if (!info) return info;
   const localHosts = [...sessions.values()]
     .filter(session => session.projectId === project?.id);
@@ -150,7 +151,7 @@ function withMemberPresence(info, project, terminalId, sessions, presence, keySa
     const model = seats?.[role.id]?.model, agent = model && agentOfModel(model);
     const activity = presence({ projectId: project?.id, model, agent, running: running.has(role.id) || lead && leadOnline,
       remote, ssh: remote && !connected, noLead: !!project && !lead && !hasLead,
-      billingPath: usesClaudeApi(adapterOf, agent) ? (keySaved() ? 'api' : 'subscription') : 'unknown' });
+      billingPath: usesClaudeApi(adapterOf, agent) ? (takesKey() ? 'api' : 'subscription') : 'unknown' });
     return { ...role, presence: activity };
   }) ?? null;
   return { ...info, roles: decorate(info.roles, info.effective), currentRoles: decorate(info.currentRoles, info.current) };

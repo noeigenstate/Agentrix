@@ -45,7 +45,14 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.doesNotMatch(rendered, /tell the owner what you launched|state them when you launch it/i);
     assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
-    assert.match(rendered, /Ask implementation roles for simple functional checks only\. Assign comprehensive\s+testing separately to a testing role\./);
+    assert.match(rendered, /Ask implementation roles for simple functional checks only\. Send an independent check by risk/);
+    assert.match(rendered, /touches no data loss, security, permissions,\s+concurrency or cross-module interface, deliver it without a tester or reviewer\./);
+    assert.match(rendered, /not to rerun tests `check_result` shows reusable/);
+    assert.match(rendered, /Send work back to its builder only for a blocking problem/);
+    assert.match(rendered, /List non-blocking suggestions from a check as open items for the owner instead of another round\./);
+    assert.match(rendered, /Dispatch the first round without reading the source yourself/);
+    assert.match(rendered, /summarize them instead of running them again\./);
+    assert.doesNotMatch(rendered, /Assign comprehensive\s+testing separately/);
     assert.doesNotMatch(rendered, /the files changed/i);
     assert.ok(rendered.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
     assert.match(rendered, /without listing changed files/i);
@@ -64,16 +71,23 @@ test('routing renderer matches the model and launch cells for template, project 
   }
 });
 
-test('conductor launch and mode changes enforce short turns and separate comprehensive testing', () => {
-  for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
+test('conductor launch and mode changes enforce short turns and risk-based checks', () => {
+  for (const note of [launchNote({ conductor: true }), modeNote(true), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
     assert.match(note, /Everyone is in the same project group chat\. After your start_role calls, address each assigned role directly with @role/);
     assert.match(note, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
     assert.match(note, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate all multistep investigations, verification and long commands to roles\./);
     assert.match(note, /Never wait or poll just to keep a turn open\./);
+    assert.match(note, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change\./);
+    assert.match(note, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\./);
+    assert.doesNotMatch(note, /comprehensive testing/);
+  }
+  for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
     assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
-    assert.match(note, /Ask implementation roles for simple functional checks only\. Assign comprehensive testing separately to a testing role\./);
+  }
+  for (const note of [launchNote({ conductor: true, hasRoles: false }), modeNote(true, null, false, false, false)]) {
+    assert.doesNotMatch(note, /independent check|blocking problems/);
   }
 });
 

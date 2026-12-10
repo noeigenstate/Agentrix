@@ -373,3 +373,11 @@ test('local transcript records come from the registered CLI', () => {
   const evt = codex.transcript.record({ type: 'event_msg', timestamp, payload: { type: 'turn_aborted', turn_id: 'turn' } });
   assert.deepEqual(evt, { state: 'interrupted', done: true, turnId: 'turn', at: Date.parse(timestamp) });
 });
+
+test('worker rules tell every CLI not to repeat the answer after finish_role saves', () => {
+  const { workerIds, workerOf } = require('../electron/features/cli-adapters/workers.cjs');
+  for (const id of workerIds()) for (const small of [false, true]) {
+    const rules = workerOf(id).rules({ allow: ['src/**'], small });
+    assert.match(rules, /^- Call finish_role; once saved,.*short confirmation.*do not repeat.*final text if the tool is unavailable\.$/m, `${id} small=${small}`);
+  }
+});

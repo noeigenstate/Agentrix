@@ -37,6 +37,8 @@ export type RoomToolStep = {
   output: string;
 };
 
+// One check a role ran, as it handed it back: its command, result and note.
+export type HandbackCheck = { command: string; status: 'pass' | 'fail' | 'skipped' | 'error' | 'running'; note?: string };
 export type RoomBlock =
   | { kind: 'text'; text: string }
   | { kind: 'images'; items: RoomImage[]; omitted?: boolean; count?: number }
@@ -44,7 +46,9 @@ export type RoomBlock =
   | { kind: 'dispatch'; runId: string; seat: string | null; title: string; state: 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
       readOnly: boolean; startedAt: number; endedAt: number | null; speaker?: RoomAgentSpeaker | null }
   | { kind: 'role-question'; runId: string; text: string; awaiting: 'owner' | 'lead' }
-  | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number }
+  // findings, ran and unverified: the role's own handed-back fields apart from its words (older records have none).
+  | { kind: 'handback'; runId: string; summary: string; changedFiles: number; checks: { passed: number; failed: number }; needsDecision: number;
+      findings?: string[]; ran?: HandbackCheck[]; unverified?: string[] }
   // A run stopped midway hands nothing back: its end is the task's change. changedFiles: what it left in the working tree. by: who stopped it, only when
   // main proved it; next: the run that carries the same task on, only when main proved it.
   | { kind: 'run-stop'; runId: string; seat: string | null; title: string; startedAt: number; endedAt: number | null; changedFiles: number;

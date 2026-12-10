@@ -19,7 +19,8 @@ const conductorMode = remote => 'Agentrix runs this session in conductor mode: f
   + 'Ask the owner only about irreversible or outward-facing actions '
   + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '
   + 'Claude roles can run commands and tests. They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
-  + 'Ask implementation roles for simple functional checks only. Assign comprehensive testing separately to a testing role. '
+  + 'Ask implementation roles for simple functional checks only. Send one independent check only for a risky change. '
+  + 'Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner. '
   + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved.';
 
 // What a running session is told when the owner switches its mode: the mode itself and, for a conductor, its instructions.

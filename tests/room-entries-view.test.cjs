@@ -190,8 +190,8 @@ test('the role’s line, question and own message stay under its name; a run tha
   assert.match(old, /data-icon="Robot"/);
 });
 
-// The owner's choice (layout B) replaces the earlier rule that a handback is always shown whole: a long report shows its opening and first points.
-test('a role’s question speaks as the role, plainly and with a way to answer; a long handback shows its counts, opening and first three points, the rest behind 展开全文 · 还有 N 条, and stays open once opened', () => {
+// The owner's choice (layout B, then structured parts): a report shows its opening and counts; the rest of its words fold under 详细说明.
+test('a role’s question speaks as the role, plainly and with a way to answer; a handback shows its counts and opening, the rest folded under 详细说明, and stays open once opened', () => {
   const items = live.liveItems([dispatch('run-f', 'frontend', 'waiting'), question('run-f', 'frontend', 3)]);
   const asked = html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
   assert.match(asked, /data-agent-brand="openai"|agent-brand/);
@@ -221,25 +221,42 @@ test('a role’s question speaks as the role, plainly and with a way to answer; 
   assertRule(css, '.room-report-lead', { 'font-size': 'calc(var(--fs-verdict) * var(--reading-text, 1))', 'font-weight': 'var(--fw-strong)' });
   assertRule(css, '.reading-step.is-report > .reading-step-body', { background: 'var(--soft)', 'border-radius': 'var(--radius-panel)' });
   assertRule(css, '.reading-step.is-report > .reading-step-body > .reading-step-head', { 'padding-left': '0' }, 'the head and the report share one left edge');
-  const point = n => `<div class="room-report-unit is-item"( hidden="")?><div class="md">- 第 ${n} 条</div></div>`;
-  const shown = text => Array.from({ length: 8 }, (_, index) => { const found = new RegExp(point(index + 1)).exec(text);
-    return found ? found[1] === undefined : 'missing'; });
+  const head = (open, label, meta) => `<button type="button" class="room-report-panel-head" aria-expanded="${open}"><svg data-icon="${open ? 'CaretDown' : 'CaretRight'}"></svg>`
+    + `<span class="room-report-panel-label">${label}</span><span class="room-report-panel-meta">${meta}</span></button>`;
+  const folded = text => /<div class="room-report-panel-body" hidden="">/.test(text);
   assert.match(card, /<div class="room-report-lead"><div class="room-report-unit is-text"><div class="md">按钮做完了。<\/div><\/div><\/div>/, 'the opening sentence leads');
-  assert.deepEqual(shown(card), [true, true, true, false, false, false, false, false], 'the first three points shown, the rest folded');
-  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">展开全文 · 还有 5 条<svg data-icon="CaretDown"><\/svg><\/button>/);
-  assert.ok(card.includes('- 第 8 条'), 'a folded point is kept whole, only hidden: the words are never cut');
+  assert.ok(card.includes(head(false, '详细说明', '8 条')), 'the points fold under one line naming them and their count');
+  assert.ok(folded(card), 'folded at first');
+  for (let n = 1; n <= 8; n++) assert.ok(card.includes(`<div class="room-report-unit is-item"><div class="md">- 第 ${n} 条</div></div>`), 'a folded point is kept whole, only hidden: the words are never cut');
   assert.doesNotMatch(card, /打开分屏/, 'no split to open');
-  assert.equal((card.match(/<button /g) ?? []).length, 2, 'the role’s name opens the member window; the other button opens the whole report');
-  const opened = load('src/features/room/report-open.ts');
-  opened.setReportOpen('p\u0000run:run-f', true);
+  assert.equal((card.match(/<button /g) ?? []).length, 2, 'the role’s name opens the member window; the other button opens the details');
+  const opened = load('src/features/room/report-open.ts'), id = 'p\u0000run:run-f\u0000words';
+  opened.setReportOpen(id, true);
   try {
     const open = draw();
-    assert.deepEqual(shown(open), Array(8).fill(true), 'opened, every point is shown');
-    assert.match(open, /<button type="button" class="room-report-more" aria-expanded="true">收起<svg data-icon="CaretUp"><\/svg><\/button>/, 'and it closes again');
-    assert.deepEqual(shown(draw()), Array(8).fill(true), 'drawn again (scrolled away and back), it stays open');
-  } finally { opened.setReportOpen('p\u0000run:run-f', false); }
-  assert.deepEqual(shown(draw()), shown(card), 'closed, it folds as before');
-  assertRule(readCss('src/features/room/room-report.css'), '.room-report-points > [hidden]', { display: 'none' });
+    assert.ok(open.includes(head(true, '详细说明', '8 条')) && !folded(open), 'opened, every point is shown, and it closes again');
+    assert.ok(!folded(draw()), 'drawn again (scrolled away and back), it stays open');
+  } finally { opened.setReportOpen(id, false); }
+  assert.ok(folded(draw()), 'closed, it folds as before');
+  assertRule(readCss('src/features/room/room-report.css'), '.room-report-panel-body[hidden]', { display: 'none' });
+});
+
+test('a report’s own fields fold as 完成状态 (each check and what is left unchecked) and 改动摘要 (what it found or changed); older records have none', () => {
+  const back = handback('run-f', 'frontend', 6, '按钮做完了。样式也对齐了。还补了一条测试。');
+  Object.assign(back.blocks[0], { findings: ['按钮改成 `<button>`', '颜色用主题变量'], unverified: ['没有在 macOS 上看'],
+    ran: [{ command: 'npm test', status: 'pass', note: '12/12' }, { command: 'npx tsc', status: 'fail' }] });
+  const card = drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), back])[0]);
+  assert.match(card, /<div class="room-report-lead"><div class="room-report-unit is-text"><div class="md">按钮做完了。样式也对齐了。<\/div><\/div><\/div>/,
+    'the opening is the first two sentences');
+  const labels = [...card.matchAll(/room-report-panel-label">([^<]+)<\/span><span class="room-report-panel-meta">([^<]+)</g)].map(match => match[1] + ' ' + match[2]);
+  assert.deepEqual(labels, ['完成状态 2 项检查', '改动摘要 2 条', '详细说明 1 条'], 'in this order, each folded under one line');
+  assert.ok(card.includes('<span class="soft-tag room-report-check-tag is-pass">通过</span><div class="room-report-check-text"><code>npm test</code>'
+    + '<div class="room-report-check-note">12/12</div></div>'), 'a check: its result as a tag, its command, its note');
+  assert.ok(card.includes('<span class="soft-tag room-report-check-tag is-fail">失败</span><div class="room-report-check-text"><code>npx tsc</code></div>'));
+  assert.match(card, /<span class="room-report-subhead">没有验证<\/span><div class="room-report-unit"><div class="md">没有在 macOS 上看<\/div><\/div>/);
+  assert.ok(card.includes('<div class="md">还补了一条测试。</div>'), 'the rest of the first paragraph is kept, under 详细说明');
+  const old = drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '按钮做完了。')])[0]);
+  assert.doesNotMatch(old, /room-report-panel/, 'an older record without the fields has no panel');
 });
 
 test('the decision a report leaves stands apart under its opening, with main’s question words when main recorded them, else its count', () => {
@@ -250,8 +267,8 @@ test('the decision a report leaves stands apart under its opening, with main’s
   const card = draw([decided, asked]);
   assert.match(card, new RegExp('<div class="room-report-lead">.*</div><div class="room-report-decide" role="note"><span class="room-report-decide-head">'
     + '<span class="soft-tag room-report-decide-label">待总指挥决定</span><span class="room-report-decide-more">另有 1 件</span></span>'
-    + '<div class="room-report-decide-text"><div class="md">报错提示放哪里？</div></div></div><div class="room-report-points">', 's'),
-  'between the opening and the points; the count of the others holds with the label, never alone on a line');
+    + '<div class="room-report-decide-text"><div class="md">报错提示放哪里？</div></div></div><div class="room-report-panel">', 's'),
+  'between the opening and the folded parts; the count of the others holds with the label, never alone on a line');
   assert.doesNotMatch(card, /room-question-body|等总指挥回答/, 'said in the report, not as a second question');
   const bare = draw([decided]);
   assert.match(bare,
@@ -274,11 +291,14 @@ test('a handback and a question are laid out as Markdown, never as one plain par
   assert.ok(back.includes('<div data-reading-entry="run:run-f:handback" class="room-report-body">'
     + `<div class="room-report-top"><div class="room-report-lead">${unit('heading', '## 前端改动摘要')}</div><span class="room-checks">`
     + '<span class="soft-tag room-checks-passed">5 通过</span><span class="soft-tag room-checks-failed">1 失败</span></span></div>'
+    + '<div class="room-report-panel"><button type="button" class="room-report-panel-head" aria-expanded="false"><svg data-icon="CaretRight"></svg>'
+    + '<span class="room-report-panel-label">详细说明</span><span class="room-report-panel-meta">3 条</span></button><div class="room-report-panel-body" hidden="">'
     + '<div class="room-report-points">'
-    + `${unit('item', '- 改了 `<section>`')}${unit('item', '- 第二条')}${unit('item', '- 第三条')}</div></div>`), 'each piece goes to Markdown as written, none folded');
-  assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要|room-report-more/, 'no raw heading in a paragraph and nothing to open');
+    + `${unit('item', '- 改了 `<section>`')}${unit('item', '- 第二条')}${unit('item', '- 第三条')}</div></div></div></div>`), 'each piece goes to Markdown as written, under 详细说明');
+  assert.doesNotMatch(back, /<p[^>]*>## 前端改动摘要/, 'no raw heading in a paragraph');
   const short = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '**已完成**')])[0]);
   assert.ok(short.includes(`<div class="room-report-lead">${unit('text', '**已完成**')}</div><span class="room-checks">`), 'a short summary is its opening alone');
+  assert.doesNotMatch(short, /room-report-panel/, 'and has nothing to open');
   const asked = { ...question('run-f', 'frontend', 3), blocks: [{ kind: 'role-question', runId: 'run-f', text: ask, awaiting: 'owner' }] };
   const card = draw(live.liveItems([dispatch('run-f', 'frontend', 'waiting'), asked])[0]);
   assert.ok(card.includes(`<div data-reading-entry="run:run-f:question" class="room-question-body">${md(ask)}</div>`), 'the question goes to Markdown');
@@ -334,14 +354,15 @@ test('a handback that calls the owner stacks its pieces in one column at full wi
     if (saved.window === undefined) delete globalThis.window; else globalThis.window = saved.window;
     document.createElement = saved.create;
   }
-  const column = card.slice(card.indexOf('<div class="room-report-points">') + '<div class="room-report-points">'.length);
-  const pieces = topElements(column);
-  assert.equal(pieces.length, 7, 'every piece is a child of the one column');
-  assert.ok(pieces.every(open => /^<div class="room-report-unit is-(item|text)"( hidden="")?>$/.test(open)), 'and nothing else shares its rows');
-  const ask = column.split('<div class="room-report-unit').find(piece => piece.includes('reading-owner-ask'));
-  assert.ok(ask && !ask.startsWith(' is-text" hidden'), 'the @主人 paragraph is set apart and shown though it comes after the fold');
-  assert.match(card, /<button type="button" class="room-report-more" aria-expanded="false">[^<]*\b3\b[^<]*<svg[^>]*><\/svg><\/button>/,
-    'the points after the first three fold, the @主人 piece not among them');
+  const after = mark => card.slice(card.indexOf(mark) + mark.length);
+  const column = after('<div class="room-report-points">'), asks = after('<div class="room-report-asks">');
+  const pieces = topElements(column), asking = topElements(asks);
+  assert.equal(pieces.length, 6, 'every folded piece is a child of the one column');
+  assert.ok([...pieces, ...asking].every(open => /^<div class="room-report-unit is-(item|text)">$/.test(open)), 'and nothing else shares its rows');
+  assert.equal(asking.length, 1);
+  assert.ok(asks.slice(0, asks.indexOf('room-report-panel')).includes('reading-owner-ask'), 'the @主人 paragraph is set apart and shown, never folded');
+  assert.match(card, /<span class="room-report-panel-meta">[^<]*\b6\b[^<]*<\/span>/,
+    'the rest fold, the @主人 piece not among them');
   const css = readCss('src/features/room/room-report.css');
   assertRule(css, '.room-report-points', { display: 'flex', 'flex-direction': 'column' });
 });

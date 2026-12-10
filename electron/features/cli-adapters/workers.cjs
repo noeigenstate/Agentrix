@@ -286,7 +286,7 @@ const readOnlyArgs = readOnly => readOnly ? ['--read-only'] : [];
 
 function workerRules(rules) {
   return options => {
-    const { allow = [], files = [], inline, small } = options;
+    const { allow = [], files = [], inline } = options;
     const readOnly = isReadOnly(options);
     const scope = readOnly ? rules.readOnlyScope
       : allow.length === 1 && allow[0] === '**' ? 'You may change any project file; stay inside the task.'
@@ -311,13 +311,10 @@ function workerRules(rules) {
         + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.',
       'Skip a named skill only if it is neither installed nor present under the repository\'s skills/ folder. Do not search elsewhere.',
       'Never ask the user. Finish independent work. Record exact refusals in finish_role.needsApproval. Do not work around them.',
-      ...(small ? ['Decide implementation (one line with why), take the smaller viable approach (note the other), '
-        + 'and defer scope changes, irreversible actions, or changes to UI or behavior in finish_role.needsDecision (options, effects, recommendation).'] : [
-        'Decide implementation in one line with why. Choose the smaller viable option and note the other.',
-        'Stop before scope changes, irreversible actions, or changes to UI or behavior. Give the lead options, effects and a recommendation in finish_role.needsDecision.',
-      ]),
+      'Decide implementation (one line, why), take the smaller option (note the other), '
+        + 'defer scope changes, irreversible actions, or changes to UI or behavior in finish_role.needsDecision (options, effects, recommendation).',
       ...(rules.answer ? [rules.answer] : []),
-      'Call finish_role. Give the lead the full answer as final text if the tool is unavailable.',
+      'Call finish_role; once saved, reply with one short confirmation only (do not repeat the answer). Send final text if the tool is unavailable.',
       `Report ${readOnly ? 'what you found' : 'what you changed'}, what you ran with its result, and what stays unverified.`,
       'Write your messages and report in the language the task is written in; code, identifiers and comments follow the project\'s convention.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');

@@ -1,14 +1,15 @@
-// 运行方式: how Claude and Codex run — Claude through the Agent SDK in the app's own view, on the saved Anthropic API key or, without one,
-// Claude Code's own sign-in; Codex always on app-server, with nothing to choose. The key is write-only here: it is sent to the main process, the field is
-// emptied, and only "saved or not" ever comes back.
+// 运行方式: how Claude and Codex run — Claude through the Agent SDK in the app's own view, billed as Claude 计费方式 says: the saved Anthropic
+// API key (Claude Code's own sign-in while there is none or it cannot be used) or always the sign-in; Codex always on app-server, with nothing
+// to choose. The key is write-only here: it is sent to the main process, the field is emptied, and only "saved or not" ever comes back.
 import { useEffect, useRef, useState } from 'react';
-import { ArrowCounterClockwise, CheckCircle, CircleNotch, Key, PlugsConnected, Info, ShieldCheck, TreeStructure, WarningCircle, XCircle } from '@phosphor-icons/react';
+import { ArrowCounterClockwise, CheckCircle, CircleNotch, CreditCard, Key, PlugsConnected, Info, ShieldCheck, TreeStructure, WarningCircle, XCircle } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import type { Settings } from '../../shared/types';
 import { isCodexPermissions } from '../../shared/codex-permissions.ts';
 import { AGY_PERMISSIONS, isAgyPermissions, type AgyPermissions } from '../../shared/agy-permissions.ts';
 import { DEFAULT_CLAUDE_PERMISSIONS, isClaudePermissions, type ClaudePermissions } from '../../shared/claude-permissions.ts';
+import { isClaudeBilling, type ClaudeBilling } from '../../shared/claude-billing.ts';
 import { type ConnectionTest, type NativeSettings, type NativeUsage, nativeBridge } from '../native-session/native-bridge.ts';
 import { usageChanged, useUsageRevision } from '../native-session/native-store.ts';
 import { clockWords, connectionLines } from '../native-session/native-words';
@@ -30,6 +31,12 @@ const CLAUDE_PERMISSION_OPTIONS = (): { value: ClaudePermissions; label: string;
   { value: 'ask', label: t('先询问'), hint: t('Claude Code 的默认方式：运行命令、修改文件前先问你，读文件不问。') },
 ];
 const claudePermissionOf = (value: unknown): ClaudePermissions => isClaudePermissions(value) ? value : DEFAULT_CLAUDE_PERMISSIONS;
+// How Claude is billed. Never chosen, it is what sessions already do: the API with a saved key, else the subscription.
+const CLAUDE_BILLING_OPTIONS = (): { value: ClaudeBilling; label: string; description: string }[] => [
+  { value: 'api', label: 'API', description: t('用保存的 API key 按量计费；key 无效或余额用完时自动改用订阅。') },
+  { value: 'subscription', label: t('订阅'), description: t('用 Claude Code 自己的登录（Pro/Max 套餐）；保存的 API key 保留但不使用。') },
+];
+const claudeBillingOf = (value: unknown, saved: boolean | null): ClaudeBilling => isClaudeBilling(value) ? value : saved ? 'api' : 'subscription';
 // A mark per tone, so a line reads without its colour.
 const TONE_MARKS = { ok: <CheckCircle size={16} weight="fill" />, warn: <WarningCircle size={16} weight="fill" />, bad: <XCircle size={16} weight="fill" /> };
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
@@ -97,6 +104,9 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     setBusy(false);
     if (result.ok) setSettings(current => current && { ...current, codexAutoReset }); else setError(result.error);
   };
+  // A new billing choice changes the path as a key does: an earlier test is stale and the usage card reads again.
+  const setBilling = (claudeBilling: ClaudeBilling) => void run(() => bridge.setSettings({ claudeBilling }),
+    () => setSettings(current => current && { ...current, claudeBilling }));
   const refreshKey = async () => { const status = await bridge.keyStatus().catch(failure); if (status.ok) setSaved(status.value.saved); else setError(status.error); };
   const saveKey = () => {
     const secret = key;
@@ -106,9 +116,17 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   };
 
   const permissionOptions = CODEX_PERMISSIONS(), permission = codexPermissionOf(codexPermissions);
+  const billing = claudeBillingOf(settings?.claudeBilling, saved);
   return <>
-    <p className="agents-intro">{t('Claude 在应用自己的界面里运行：保存了 API key 就用这个 key 按量计费；没有保存，或保存的 key 无效、余额用完时，自动使用 Claude Code 自己的登录（Pro/Max 套餐）。')}</p>
-    <p className="settings-note"><Info size={15} /><span>{t('保存或清除 API key 会同时应用到正在运行的会话：空闲的立刻切换，工作中的等本轮结束，有后台任务的先问你。')}</span></p>
+    <p className="agents-intro">{t('Claude 在应用自己的界面里运行，按「Claude 计费方式」计费：选 API 用保存的 API key 按量计费，key 无效或余额用完时自动改用 Claude Code 自己的登录（Pro/Max 套餐）；选订阅始终用 Claude Code 自己的登录。')}</p>
+    <label className="setting-row"><span><CreditCard size={19} /><span><b>{t('Claude 计费方式')}</b><small>{t('你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录，不受这里影响。')}</small></span></span>
+      <Select label={t('Claude 计费方式')} className="runtime-select" value={billing} disabled={!settings || saved === null || busy}
+        options={CLAUDE_BILLING_OPTIONS()} onChange={value => { if (isClaudeBilling(value)) setBilling(value); }} /></label>
+    {/* API chosen with no key saved: sessions run on the sign-in until one is, and the owner is sent to the key field. */}
+    {billing === 'api' && saved === false && <p className="settings-note" role="status"><WarningCircle size={15} />
+      <span>{t('选了 API，但还没有保存 API key，现在用 Claude Code 自己的登录。')}</span>
+      <button type="button" className="text-button" onClick={() => keyField.current?.focus()}>{t('去填写 API key')}</button></p>}
+    <p className="settings-note"><Info size={15} /><span>{t('改计费方式、保存或清除 API key 会同时应用到正在运行的会话，不再询问：空闲的立刻切换，工作中的等本轮结束；有后台任务的，不停止任务，等任务都结束后再切换。')}</span></p>
     {waiting !== null && waiting > 0 && <p className="settings-note" role="status"><Info size={15} /><span>{t('有 {count} 个会话在等待切换', { count: waiting })}</span></p>}
     <p className="settings-note"><Info size={15} /><span>{t('派发的工作者看不到你的 API 密钥。')}</span></p>
     <p className="settings-note"><Info size={15} /><span>{t('你自己的 API 会话里运行的命令能读到密钥；这些命令产生的花费不计入 API 花费估算。')}</span></p>

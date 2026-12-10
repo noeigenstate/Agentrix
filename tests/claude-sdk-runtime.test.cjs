@@ -297,21 +297,34 @@ test('the effort Claude Code applied to a turn is told as observed; before one i
   assert.deepEqual([routing().observed.effort, routing().effective.effort], [null, 'medium'], 'a new seat is not yet observed');
 });
 
-test('failed retirement of a background task after credential change returns a rejected receipt', async t => {
+test('a credential change waits for background tasks: nothing is stopped, and the query renews once they have finished', async t => {
   let generation = 1;
+  const stops = [];
   const f = sessionFixture(t, { auto: false, credentialVersion: () => generation,
-    configure: () => ({ stopTask: async () => { throw new Error('background_stop_unconfirmed'); } }) });
+    configure: () => ({ stopTask: async id => { stops.push(id); } }) });
   await f.session.start();
-  const idle = f.idle();
+  let idle = f.idle();
   await f.session.send({ clientMessageId: 'first', text: 'test' });
   await f.ready;
   f.fake.emit({ type: 'system', subtype: 'task_started', task_id: 'task', run_id: 'job' });
   f.fake.emit({ type: 'result', uuid: 'result', user_message_uuid: 'first', subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0 });
   await idle;
   generation++;
-  assert.deepEqual(await f.session.send({ clientMessageId: 'next', text: 'test' }),
-    { status: 'rejected', reason: '无法确认后台任务已经停止，暂时无法使用新密钥。' });
-  assert.equal(f.fake.inputs.length, 1);
+  f.session.policyChanged();
+  assert.equal(f.fake.closes.length, 0, 'a query with background tasks is not ended for the new credential');
+  idle = f.idle();
+  assert.deepEqual(await f.session.send({ clientMessageId: 'next', text: 'test' }), { status: 'queued' });
+  assert.deepEqual(stops, [], 'no background task is stopped');
+  await until(() => f.fake.inputs.length === 2);
+  assert.equal(f.fake.calls.length, 1, 'the message goes on in the old query');
+  f.fake.emit({ type: 'system', subtype: 'task_notification', task_id: 'task', run_id: 'job' });
+  f.fake.emit({ type: 'result', uuid: 'result-2', user_message_uuid: 'next', subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0 });
+  await idle;
+  assert.equal(f.fake.closes.length, 1, 'the turn that ends with no background task left ends the old query');
+  assert.deepEqual(await f.session.send({ clientMessageId: 'third', text: 'test' }), { status: 'queued' });
+  await until(() => f.fake.inputs.length === 3);
+  assert.equal(f.fake.calls.length, 2, 'the next message opens a query on the new credential');
+  assert.deepEqual(stops, []);
 });
 
 test('input gets a rejection when a route change aborts initialization and the route subsequently returns', async t => {

@@ -32,7 +32,7 @@ Follow this routing guide and the project's conventions.
    Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or
    fast settings.
 3. While the roles work, stay with the owner: answer questions, keep talking, and report each role's progress when asked or when it changes.
-4. When the roles finish, check their results, send back what falls short, and report what was done, by whom, and what was verified.
+4. When the roles finish, check their results, send back only blocking problems, and report what was done, by whom, and what was verified.
 
 ### The team
 
@@ -82,7 +82,7 @@ it then moves into the team table with its own model. When one would clearly hel
 | backend | Backend | Implement scoped APIs, services, schema migrations, and integrations, verified by simple functional checks. | scoped writes |
 | performance | Performance | Profile measurable CPU, GPU, memory, GC, or startup bottlenecks and deliver benchmarked optimizations. | scoped writes |
 | reviewer | Reviewer | Independently audit code diffs for correctness, architecture compliance, and risk, returning plain-language findings. | read-only |
-| qa | QA Tester | Run complete regression, guards, edge-case, multi-env, and real-data checks with a plain-language test report. | read-only |
+| qa | QA Tester | Verify changes against requirements and acceptance criteria with affected, edge-case, and real-data checks in a plain-language report. | read-only |
 | devops | DevOps | Maintain build, packaging, CI/CD, environment, and rollback scripts and verify artifact generation. | scoped writes |
 | security | Security | Independently audit permissions, untrusted inputs, secrets, and dependencies with a plain-language security report. | read-only |
 | game-designer | Game Design | Design core game loops, mechanics, system rules, numerical balance models, and playable acceptance criteria. | read-only |
@@ -129,14 +129,15 @@ Agentrix decides how each role runs and is billed; billing follows the run mode 
 | Lead | Role | How the role runs | Billing |
 | --- | --- | --- | --- |
 | Codex | Codex | Native mode: the Codex app-server | Codex account |
-| Claude, native mode | Claude | Native: the Claude Agent SDK | API |
+| Claude, native mode | Claude | Native: the Claude Agent SDK | Settings → Claude billing: API or subscription |
 | Claude, terminal mode | Claude | A hidden interactive Claude Code session | Subscription |
 | Claude, either mode | Codex | Native mode: the Codex app-server | Codex account |
 | Codex | Claude | Claude's run mode in Settings | API or subscription |
 
 - **Codex always runs in native mode.**
-- **Claude roles run through Agentrix's Claude Agent SDK:** billed to the saved API key, or to Claude Code's own
-  sign-in when no key is saved. They cannot run in SSH projects.
+- **Claude roles run through Agentrix's Claude Agent SDK,** billed as Settings → Claude billing says: API uses the
+  saved API key, subscription uses Claude Code's own sign-in. With no choice made, the saved key when there is one, otherwise
+  the sign-in. They cannot run in SSH projects.
 
 ### Calling roles
 
@@ -166,6 +167,7 @@ Six tools call the team; they are yours alone, and a role cannot call them.
 - To follow remote GitHub Actions CI in a local session, call `watch_ci` and end the turn at once; Agentrix wakes you
   once when the runs finish. Do not poll CI on a timer.
 - Keep a brief short and task-only: the goal, what was wrong before, the behaviour it must keep, and done-when.
+  Dispatch the first round without reading the source yourself; the role reads it.
   Agentrix puts before it the project memory, the roles working now, the repository's state, the boundaries of the
   modules in `allow`, the paths in `allow`, and the standing rules every role follows: the project's code standard,
   stay in scope (no file changes for a read-only role), no commit or push, no other workers, no GUI smoke tests or
@@ -179,9 +181,15 @@ Six tools call the team; they are yours alone, and a role cannot call them.
   could prove (a commit, check, file or run), when a review by a different model family passes the task, or when the owner
   confirms it. Each brief already carries the entries that apply to that role: verified entries are facts to follow, an
   UNVERIFIED entry is a guess to check. Do not restate them in a brief and never assume unproposed knowledge is shared.
-- Ask implementation roles for simple functional checks only. Assign comprehensive testing separately to a testing role.
-  Use QA Tester for software and Game QA for games. They run regressions, guards, and multi-environment checks,
-  and hand fixes back to the responsible role. Game QA also verifies saves, asset references, progression, and frame budgets.
+- Ask implementation roles for simple functional checks only. Send an independent check by risk: when one builder's
+  change passes its own tests (`check_result` shows them reusable) and touches no data loss, security, permissions,
+  concurrency or cross-module interface, deliver it without a tester or reviewer. With such a risk, send one
+  independent check first; a Reviewer is usually faster than a tester.
+- Use QA Tester for software and Game QA for games. Brief a tester to verify the requirement and its acceptance criteria
+  only, not to rerun tests `check_result` shows reusable, and not to write multi-environment or stress runs unless the
+  task asks for them. Game QA also verifies saves, asset references, progression, and frame budgets.
+- Send work back to its builder only for a blocking problem: a requirement not met, a failing test or a real defect.
+  List non-blocking suggestions from a check as open items for the owner instead of another round.
 - Set `small: true` for a read-only lookup with a named target or an edit limited to one or two named files in `allow`.
   Small briefs omit project memory and also omit active roles and repository state for lookups.
   For a small edit, list each allowed file explicitly and have the role read the referenced module boundaries before editing.
@@ -212,8 +220,8 @@ alone: the goal, what was wrong before, the behaviour it must keep, and done-whe
 Every role's task card opens with its definition and explains its permissions.
 
 **An independent check.** A reviewer, QA, Security or Accessibility worker that neither planned nor wrote the work,
-given the diff range and the requirement, not your conclusions. Each confirmed finding goes back to the worker that owns
-the file, or to a new worker.
+given the diff range and the requirement, not your conclusions. Each confirmed blocking finding goes back to the worker
+that owns the file, or to a new worker; non-blocking suggestions go to the owner as open items.
 
 ## Rules
 
@@ -229,5 +237,6 @@ the file, or to a new worker.
 
 ## Done when
 
-- The roles have done the task and it is checked to the depth its risk calls for.
+- The roles have done the task and it is checked to the depth its risk calls for. When `check_result` shows the
+  checks reusable at the end, summarize them instead of running them again.
 - The owner has been told the outcome directly (without listing changed files), which roles did the work, what was verified and what was not, and any remaining limits.
