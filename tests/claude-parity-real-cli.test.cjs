@@ -407,7 +407,7 @@ test('S4 real normal resume preserves the transcript model', { skip, timeout: 60
   assert.equal(bodies.at(-1).model, bodies[0].model);
 });
 
-test('S5 real CLI user key precedence is observed and product refuses that billing conflict', { skip, timeout: 60000 }, async t => {
+test('S5 real CLI ignores a user-settings key, and the product still refuses that billing conflict', { skip, timeout: 60000 }, async t => {
   const f = await harness(t, data => [opening(data), ...textBlock(0, 'KEY_ACK'), ...finish('end_turn')]);
   const abort = new AbortController(), options = f.options({}, abort);
   fs.writeFileSync(path.join(f.env.CLAUDE_CONFIG_DIR, 'settings.json'), JSON.stringify({ env: { ANTHROPIC_API_KEY: 'sk-ant-offline-conflicting-not-a-real-key' } }));
@@ -415,7 +415,8 @@ test('S5 real CLI user key precedence is observed and product refuses that billi
     const query = f.sdk.query({ prompt: 'Observe fixture key precedence', options });
     for await (const message of query) if (message.type === 'result') break;
   } finally { abort.abort(); }
-  assert.equal(f.stats.keys.at(-1), 'sk-ant-offline-conflicting-not-a-real-key');
+  // Since beta.9 a session reads project settings only (settingSources ['project']): the user's key never reaches the CLI.
+  assert.equal(f.stats.keys.at(-1), f.env.ANTHROPIC_API_KEY);
   const count = f.stats.keys.length;
   await assert.rejects(f.run(), /用户设置不能覆盖应用保存的 API 密钥/);
   assert.equal(f.stats.keys.length, count, 'conflict rejected before network input');

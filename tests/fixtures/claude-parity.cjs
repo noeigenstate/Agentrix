@@ -74,6 +74,13 @@ function compareSystem(left, right, { gui, worker = false } = {}) {
     if (index === 0) {
       text = 'BILLING_HEADER'; // CLI-generated entrypoint and prompt fingerprint, never an agent instruction.
     } else {
+      // Agentrix keeps a project's memory itself and turns the CLI's auto memory off (claude-sdk/query.cjs): the
+      // terminal's whole "# auto memory" section, with its home-dependent folder, is the one admitted addition.
+      if (gui && !isGui && !worker && index === blocks.length - 1) {
+        const start = text.indexOf('\n# auto memory\n'), end = text.indexOf('\n# ', start + 1);
+        assert.ok(start >= 0 && end > start, 'the terminal prompt carries its auto memory section');
+        text = text.slice(0, start) + text.slice(end);
+      }
       if (isGui && index === blocks.length - 1) {
         assert.ok(text.endsWith(guiAppend), 'unexpected system-prompt GUI capability append');
         text = text.slice(0, -guiAppend.length);

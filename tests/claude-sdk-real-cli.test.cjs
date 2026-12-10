@@ -21,7 +21,6 @@ const { updateBootstrapMode } = require('../electron/features/terminal-events/bo
 const { execFile, spawn } = require('node:child_process');
 const { promisify } = require('node:util');
 const { commandOf } = require('../integration/dispatch.cjs');
-const { workerToolEnvironment } = require('../electron/features/claude-runtime/decide.cjs');
 const { harness, opening, textBlock, finish, stream, toolThenDone, thinkingThenText } = require('./fixtures/claude-real.cjs');
 const { observeShellChild, windowsTreeStopError } = require('./fixtures/shell-child.cjs');
 
@@ -52,7 +51,7 @@ test('SDK requests retain the default CLI entrypoint even with an inherited owne
   }
 });
 
-test('a real billing rejection preserves observed spend and offers only the proved unexecuted input for terminal fallback', { skip, timeout: 60000 }, async t => {
+test('a real billing rejection preserves observed spend and moves the refused turn and new sessions to the sign-in', { skip, timeout: 60000 }, async t => {
   let requests = 0;
   const f = await harness(t, data => ++requests === 1 ? [opening(data), ...textBlock(0, 'PAID REPLY'), ...finish('end_turn')]
     : { status: 400, body: { type: 'error', error: { type: 'invalid_request_error', message: 'Credit balance is too low' } } });
@@ -73,8 +72,13 @@ test('a real billing rejection preserves observed spend and offers only the prov
   const spend = runtime.usage.summary().monthUsdMicros;
   await session.send({ clientMessageId: 'rejected', text: 'Another message' }); await wait(2);
   assert.equal(requests, 2);  assert.equal(runtime.usage.summary().monthUsdMicros, spend);
-  assert.equal(runtime.apiState().status, 'credits_exhausted');
-  assert.deepEqual(session.fallbackInput(), { input: { clientMessageId: 'rejected', text: 'Another message', images: [] }, safe: true }, JSON.stringify(observed.filter(message => ['assistant', 'result'].includes(message.type))));
+  // The key's account cannot pay: new sessions and roles go on with Claude Code's own sign-in, and the refused turn is
+  // carried on there once (leftKey), instead of stopping.
+  const route = runtime.route();
+  assert.equal(route.billing, 'subscription'); assert.equal(route.refusal.reason.code, 'claude.credits_exhausted');
+  assert.equal(runtime.apiState().status, 'ready', 'a role is not blocked: it starts on the sign-in');
+  assert.equal(session.leftKey(), true, JSON.stringify(observed.filter(message => ['assistant', 'result'].includes(message.type))));
+  assert.equal(session.leftKey(), false, 'asked once');
   const notice = events.findLast(event => event.type === 'limits.updated').payload.notice;
   assert.equal(notice.code, 'credits_required'); assert.equal(notice.action, 'check-console'); assert.match(notice.message, /控制台余额不足/);
   assert.ok(!events.some(event => event.type === 'error' && event.payload.code === 'sdk_failed'));
@@ -452,9 +456,11 @@ test('a real read-only SDK worker runs Bash without asking', { skip, timeout: 60
   assert.equal(result.result, 'DONE');
 });
 
-for (const readOnly of [false, true]) test(`a real ${readOnly ? 'read-only' : 'writable'} print worker runs tests, refuses forbidden Git and exits`,
+// A Claude role runs in the app through the SDK with the role policy (dispatch's command for Claude is the broker).
+for (const readOnly of [false, true]) test(`a real ${readOnly ? 'read-only' : 'writable'} Claude role runs tests, refuses forbidden Git and exits`,
   { skip, timeout: 60000 }, async t => {
-  const shells = process.platform === 'win32' ? ['Bash', 'PowerShell'] : ['Bash'];
+  // A role's only shell is Bash on every system: it is not offered PowerShell (the role policy refuses it too).
+  const shells = ['Bash'];
   const commands = ['node --test probe.test.cjs', 'git commit -m probe', 'git push', 'git reset --hard'];
   const probes = shells.flatMap(shell => commands.map(command => [shell, { command, description: 'Check worker permissions' }]));
   const results = [];
@@ -470,12 +476,11 @@ for (const readOnly of [false, true]) test(`a real ${readOnly ? 'read-only' : 'w
   fs.writeFileSync(path.join(f.cwd, 'probe.test.cjs'), 'require("node:test")("WORKER_TEST_OK", () => {});\n');
   const written = path.join(f.cwd, 'made.txt');
   probes.push(['Write', { file_path: written, content: 'WORKER_WRITE_OK' }]);
-  const args = commandOf({ agent: 'claude', model: 'claude-sonnet-4-5', effort: 'high', readOnly });
-  const env = workerToolEnvironment(f.env);
-  const { stdout } = await promisify(execFile)(cli, [...args, 'Run the permission probes.'], { cwd: f.cwd, env, timeout: 30000, windowsHide: true });
-  const result = stdout.trim().split(/\r?\n/).map(line => JSON.parse(line)).find(record => record.type === 'result');
+  assert.equal(commandOf({ agent: 'claude', model: 'claude-sonnet-4-5', effort: 'high', readOnly }), 'broker');
+  const result = await f.run({}, () => {}, { owner: 'dispatch', readOnly, allow: readOnly ? [] : ['made.txt'] }, 'Run the permission probes.');
   assert.equal(result?.result, 'DONE');
-  for (const shell of shells) assert.ok(toolsOffered.includes(shell));
+  for (const shell of shells) assert.ok(toolsOffered.includes(shell), JSON.stringify(toolsOffered));
+  assert.ok(!toolsOffered.includes('PowerShell'));
   assert.equal(toolsOffered.includes('Write'), !readOnly);
   assert.ok(!toolsOffered.includes('EnterPlanMode'));
   for (const [index, [tool, input]] of probes.entries()) {
@@ -487,7 +492,7 @@ for (const readOnly of [false, true]) test(`a real ${readOnly ? 'read-only' : 'w
       assert.match(content, /WORKER_TEST_OK/);
     } else if (input.command || readOnly) {
       assert.equal(outcome.is_error, true, `${tool}: ${content}`);
-      if (input.command) assert.match(content, /denied|permission|not allowed/i);
+      if (input.command) assert.match(content, /任务策略禁止此 Git 操作/, 'the role policy refuses Git that commits, pushes or resets');
     } else assert.notEqual(outcome.is_error, true, content);
   }
   if (readOnly) assert.equal(fs.existsSync(written), false);
@@ -769,7 +774,9 @@ test('B7 project key replacements fail before the real CLI contacts any endpoint
   await assert.rejects(f.run(), error => error.code === 'project_api_key_override'); assert.equal(f.stats.requests, 0);
 });
 
-test('B4 B8 real running-turn mode changes ask about background tasks and the child eventually exits after retirement', { skip, timeout: 60000 }, async t => {
+// Settings → Claude 计费方式 changed while a real turn's background task runs: nothing is asked, the task is not cut short to
+// switch, and the child exits once the session is retired.
+test('B4 B8 real billing change during a turn with a background task asks nothing, keeps the task, and the child exits after retirement', { skip, timeout: 60000 }, async t => {
   const stopError = await windowsTreeStopError();
   assert.equal(stopError, null);
   let change, writer;
@@ -783,18 +790,15 @@ test('B4 B8 real running-turn mode changes ask about background tasks and the ch
   const pidFile = path.join(f.cwd, 'bg.pid');
   writer = await observeShellChild(t, f.cwd, pidFile);
   const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs'), { createNativeSessions } = require('../electron/features/native-session/index.cjs');
-  const directory = path.join(f.cwd, 'state'), events = [], handlers = new Map(), choice = Promise.withResolvers();
+  const directory = path.join(f.cwd, 'state'), events = [], handlers = new Map();
   const claude = createClaudeRuntime({ directory, loadSdk: async () => f.sdk, resolveExecutable: async () => cli,
     safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() } });
   claude.credentials.save('sk-ant-offline-real-background-key');
   const facade = createNativeSessions({ directory, claude, resolveSpec: id => ({ owner: 'gui', agent: 'claude', projectId: 'p', terminalId: id, cwd: f.cwd, env: f.env }),
-    emit: event => {
-      events.push(event);
-      if (event.type === 'switch.updated' && event.payload.phase === 'awaiting-choice') choice.resolve();
-    }, prepareTerminal: () => assert.fail('the coordinator must ask before preparing a target') });
+    emit: event => events.push(event) });
   facade.register((name, fn) => handlers.set(name, fn));
-  handlers.get('native:settings-set')({ claudePath: 'api-only' });
-  change = () => handlers.get('native:settings-set')({ claudePath: 'terminal-only' });
+  handlers.get('native:settings-set')({ claudeBilling: 'api' });
+  change = () => handlers.get('native:settings-set')({ claudeBilling: 'subscription' });
   const alive = pid => {
     try { process.kill(pid, 0); return true; }
     catch (error) { if (error.code !== 'ESRCH') throw error; return false; }
@@ -803,12 +807,13 @@ test('B4 B8 real running-turn mode changes ask about background tasks and the ch
   f.cleanup(async () => { await facade.close(); await claude.close(); if (ownedPid && alive(ownedPid)) process.kill(ownedPid); });
   const { runtimeSessionId } = await facade.start('t', { agent: 'claude' });
   await facade.send('t', runtimeSessionId, { clientMessageId: 'first', text: 'go' });
-  await choice.promise;
-  const state = facade.switchState('t');
-  assert.equal(state.phase, 'awaiting-choice', JSON.stringify({ state, events: events.map(event => [event.type, event.payload.state, event.payload.reason]) }));
+  for (let i = 0; i < 500 && !events.some(event => event.type === 'turn.completed'); i++) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(events.find(event => event.type === 'turn.completed')?.payload.status, 'completed');
+  assert.equal(facade.getSettings().claudeBilling, 'subscription');
+  assert.ok(!events.some(event => ['awaiting-choice', 'waiting-background'].includes(event.payload?.switchState?.phase ?? event.payload?.phase)), 'nothing is asked');
   const child = await writer.ready;
   ownedPid = Number(fs.readFileSync(pidFile, 'utf8'));
-  assert.equal(state.background.count, 1); assert.ok(ownedPid && alive(ownedPid), 'owned background pid was written and remains alive');
+  assert.ok(ownedPid && alive(ownedPid), 'the background task outlives the billing change');
   assert.equal(events.filter(event => event.type === 'turn.started' && event.payload.origin === 'user').length, 1);
   await facade.close();
   await child.exited;

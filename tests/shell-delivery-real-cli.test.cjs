@@ -2,23 +2,9 @@ require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test'), assert = require('node:assert/strict');
 const path = require('node:path');
 const fs = require('node:fs');
-const { fork } = require('node:child_process');
-const { once } = require('node:events');
 const { harness, opening, textBlock, finish } = require('./fixtures/claude-real.cjs');
 const skip = !process.env.AGENTRIX_REAL_CLAUDE && 'set AGENTRIX_REAL_CLAUDE';
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
-async function terminalResume(f, providerId, beforePrompt) {
-  const env = { ...f.env }; delete env.CI;
-  fs.writeFileSync(path.join(env.CLAUDE_CONFIG_DIR, '.claude.json'), JSON.stringify({ hasCompletedOnboarding: true,
-    lastOnboardingVersion: '2.1.318', theme: 'dark', customApiKeyResponses: { approved: [env.ANTHROPIC_API_KEY.slice(-20)], rejected: [] },
-    projects: { [f.cwd.replaceAll('\\', '/')]: { hasTrustDialogAccepted: true, hasCompletedProjectOnboarding: true } } }));
-  const child = fork(path.join(__dirname, 'fixtures/claude-terminal-peer.cjs'), [], { env, stdio: ['ignore', 'ignore', 'pipe', 'ipc'] });
-  child.stderr.resume(); const ended = once(child, 'exit');
-  f.cleanup(async () => { if (child.exitCode === null && child.signalCode === null) child.send({ type: 'stop' }); await ended; });
-  const ready = new Promise(resolve => child.on('message', message => { if (message.type === 'ready') resolve(); }));
-  child.send({ type: 'start', cli: process.env.AGENTRIX_REAL_CLAUDE, cwd: f.cwd, env, args: ['--resume', providerId], capture: false });
-  await ready; beforePrompt(); child.send({ type: 'input', text: 'AFTER_SHELL_FAILURE' });
-}
 for (const mode of ['credit-400', 'server-500', 'generic-400', 'success', 'owner-stop']) {
   test(`shell delivery real CLI ${mode} preserves output and reports only unanswered failures`, { skip, timeout: 45000 }, async t => {
     const bodies = [], raw = [], events = []; let healthy = false;
@@ -42,17 +28,7 @@ for (const mode of ['credit-400', 'server-500', 'generic-400', 'success', 'owner
       safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() } });
     f.cleanup(() => runtime.close()); runtime.credentials.save(f.env.ANTHROPIC_API_KEY);
     const spec = { owner: 'gui', projectId: 'shell-project', terminalId: 't', cwd: f.cwd, env: f.env, runtimeSessionId: 'shell-delivery' };
-    const fallback = mode === 'credit-400';
-    let router, session, opened, committed = false, draft;
-    if (fallback) {
-      router = require('../electron/features/native-session/router.cjs').createRouter({ claude: runtime, codex: {}, emit: event => events.push(event),
-        resolveSpec: () => spec, settings: { get: () => ({ claudePath: 'api-then-terminal' }) }, terminal() { assert.fail('no startup fallback'); },
-        prepareTerminal: async (terminalSpec, handoff) => ({ session: { identity: {}, spec: terminalSpec, path: 'terminal' }, cancel() {},
-          commit() { draft = handoff.draft; assert.ok(events.some(event => event.payload.code === 'shell_context_rejected')); committed = true; },
-          send() { assert.fail('fallback must not execute !command twice'); } }) });
-      f.cleanup(() => router.close()); opened = await router.start('t', { agent: 'claude' });
-      session = { shell: (id, command) => router.shell('t', opened.runtimeSessionId, id, command) };
-    } else { session = runtime.create(spec, event => events.push(event)); await session.start(); }
+    const session = runtime.create(spec, event => events.push(event)); await session.start();
     if (mode === 'generic-400') {
       healthy = true; await session.send({ clientMessageId: 'previous-reply', text: 'Warm up' });
       for (let n = 0; n < 500 && session.snapshot().state !== 'idle'; n++) await pause(20);
@@ -83,22 +59,7 @@ for (const mode of ['credit-400', 'server-500', 'generic-400', 'success', 'owner
         'shell_context_rejected', 'a later switch notice cannot hide the shell delivery explanation');
     }
     assert.match(JSON.stringify(bodies.at(-1).messages), /SHELL_DELIVERY_OUTPUT/);
-    if (fallback) {
-      assert.match(notices[0].payload.message, /切换到终端后会随下一条消息发送给模型/);
-      for (let n = 0; n < 500 && router.switchState('t')?.phase !== 'preparing'; n++) await pause(20);
-      const snapshot = router.snapshot('t'); assert.equal(snapshot.switchState.phase, 'preparing');
-      router.answer('t', snapshot.runtimeSessionId, 'handoff', { handoff: { changeId: snapshot.switchState.changeId, draft: { version: 1, text: '', images: [], undelivered: [] } } });
-      for (let n = 0; n < 500 && router.snapshot('t')?.switchState?.outcome !== 'switched'; n++) await pause(20);
-      assert.equal(committed, true); assert.equal(draft.text, ''); assert.equal(draft.undelivered.length, 0);
-      healthy = true; const beforeResume = bodies.length;
-      await terminalResume(f, raw.find(message => message.type === 'system' && message.subtype === 'init').session_id,
-        () => assert.equal(bodies.length, beforeResume, 'opening the resumed terminal does not submit another model request'));
-      for (let n = 0; n < 500 && bodies.length === beforeResume; n++) await pause(20);
-      assert.ok(bodies.length > beforeResume, 'the real resumed terminal sent its next owner prompt');
-      assert.match(JSON.stringify(bodies.at(-1).messages.at(-1)), /AFTER_SHELL_FAILURE/);
-      assert.match(JSON.stringify(bodies.at(-1).messages), /SHELL_DELIVERY_OUTPUT/, 'the same CLI transcript retains shell output for the next model request');
-      assert.equal(fs.readFileSync(path.join(f.cwd, 'shell-count.txt'), 'utf8').trim().split(/\r?\n/).length, 1, 'resuming never reruns the shell');
-      t.diagnostic('terminal resume retained shell context; next prompt sends output; command ran once');
-    }
+    // The key's account cannot pay: new turns go on with Claude Code's own sign-in (there is no terminal fallback since beta.8).
+    if (mode === 'credit-400') assert.equal(runtime.route().billing, 'subscription');
   });
 }
