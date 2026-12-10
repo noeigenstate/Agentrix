@@ -53,10 +53,13 @@ function loadMainWindow(host) {
 
 // The folder Agentrix was asked to open from a command line (`agentrix` in a terminal, or a second launch): the first
 // argument after the program (and, unpackaged, after the app path) that is an existing directory, resolved against the
-// directory the launch came from. Flags (Chromium's included) are never a folder.
+// directory the launch came from. Flags (Chromium's and Node's included) are never a folder. Unpackaged, the app path is
+// the first argument that is not a flag, wherever it stands: `electron --inspect=0 <app>` puts flags before it.
 function launchFolder(argv, cwd = process.cwd(), { packaged = true } = {}) {
-  for (const arg of argv.slice(packaged ? 1 : 2)) {
+  let appPath = !packaged;
+  for (const arg of argv.slice(1)) {
     if (typeof arg !== 'string' || !arg || arg.startsWith('-')) continue;
+    if (appPath) { appPath = false; continue; }
     const folder = path.resolve(cwd, arg);
     try { if (fs.statSync(folder).isDirectory()) return folder; } catch { }
   }

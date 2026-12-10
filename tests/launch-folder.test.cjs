@@ -17,4 +17,7 @@ test('the folder a launch asks for is its first existing directory argument, res
   assert.equal(launchFolder([exe, file, 'missing', project], root), project, 'files and missing paths are skipped');
   assert.equal(launchFolder([exe]), null, 'a plain launch opens nothing');
   assert.equal(launchFolder([exe, '.', project], root, { packaged: false }), project, 'unpackaged, the app path is not a folder to open');
+  assert.equal(launchFolder([exe, '--inspect=0', '--remote-debugging-port=0', root], root, { packaged: false }), null,
+    'unpackaged, flags before the app path do not make the app path a folder to open');
+  assert.equal(launchFolder([exe, '--inspect=0', '.', 'project'], root, { packaged: false }), project);
 });
