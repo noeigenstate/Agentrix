@@ -104,7 +104,7 @@ test('dispatch pins restrictions from the accepted seat and hands description pl
   assert.doesNotMatch(brief, /## 1\. Mission & Position|## 2\. Strict Boundaries|## 3\. Workflow|## 4\. Output Contract|## Completion and Escalation/);
   assert.match(brief, /Trust the task brief and its attached materials as the source/);
   assert.match(brief, /Done when the work described in the role and task is finished with simple checks run/);
-  assert.ok(brief.endsWith('# Task\n\nThe original brief'));
+  assert.ok(brief.endsWith('# Task\n\nThe original brief' + require('../integration/dispatch.cjs').TASK_HANDBACK));
 });
 
 test('read-only task cards give Git inspection instructions', t => {

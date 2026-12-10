@@ -6,7 +6,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
-const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION } = require('../integration/dispatch.cjs');
+const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION, TASK_HANDBACK } = require('../integration/dispatch.cjs');
 const { ROLE_ANSWER_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { frontMatter } = require('../electron/shared/front-matter.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
@@ -36,7 +36,7 @@ test('local and SSH layouts give both providers the shipped plain replies body i
   assert.deepEqual(remote.openDispatchMemory(cwd, { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' } }), { available: false, reason: 'ssh_memory_on_desktop' });
   for (const render of [briefOf, remote.briefOf]) for (const agent of ['claude', 'codex', 'agy']) for (const small of [false, true]) {
     const [rules, prompt] = render({ agent, cwd, allow: [], small }, task).toString('utf8').split('\n\n# Task\n\n');
-    assert.equal(prompt, task.toString('utf8'));
+    assert.equal(prompt, task.toString('utf8') + (small ? TASK_HANDBACK : ''), 'a role that hands back is reminded after its task');
     assert.ok(rules.includes(`\n\n${REPORT_RULES_SECTION}\n\n${body}`));
     assert.equal(rules.split(REPORT_RULES_SECTION).length, 2);
     assert.ok(rules.includes(ROLE_ANSWER_RULE.en) && rules.includes(ROLE_ANSWER_RULE.zh));

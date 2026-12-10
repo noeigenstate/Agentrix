@@ -18,7 +18,7 @@ const { createRoleArtifacts, createRoleResultTools, sweepRoleArtifacts, RETENTIO
 const { TokenRates } = require('../electron/features/agents/token-rate.cjs');
 const { dispatchDirectory, validDispatch, readEnvelope, WIRE_FIELDS } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
-const { PLAIN_REPLIES, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, HANDING_BACK_SECTION } = require('../integration/dispatch.cjs');
+const { PLAIN_REPLIES, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK } = require('../integration/dispatch.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
@@ -1385,7 +1385,7 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   assert.match(finishRoleTool.description, /progress, delegation, interface\/data changes, or decisions; omit filler, process logs, and irrelevant details/);
   assert.equal(finishRoleTool.inputSchema.properties.answer.description, ROLE_ANSWER_RULE.en);
   assert.match(finishRoleTool.inputSchema.properties.findings.description, /Essential handoff details only.*omit trivial or unchanged notes/);
-  assert.match(text, /# Task\n\nDo the task\.$/);
+  assert.match(text, /# Task\n\nDo the task\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
   assert.match(briefOf({ cwd: directory, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
   assert.equal(recordFindings(options, 'Done.\n\n## Findings for the ledger\n\n- `src/a.js:1` parses cents.\n', 'now · T'), true);
   assert.match(await fs.readFile(options.ledger, 'utf8'), /### now · T\n\n- `src\/a\.js:1` parses cents\./);
@@ -1406,6 +1406,7 @@ test('small role briefs trim context by permission and preserve the default byte
   // Pin the rest of the default brief without the shared rules.
   const withoutSharedRules = options => render(options).toString()
     .replace(HANDING_BACK_SECTION, legacyHandingBack)
+    .replace(TASK_HANDBACK, '')
     .replace(`\n\n${REPORT_RULES_SECTION}\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
     .replace(checkReuseRule, '')
     .replace(roomReplyRule, '')
@@ -1430,7 +1431,7 @@ test('small role briefs trim context by permission and preserve the default byte
   assert.match(edit, /# Working now\n\nPeers\.\n\n# Repository\n\n\(clean\)/);
   assert.match(edit, /# Module boundary: src\/BOUNDARY\.md\n\nRead this file from the repository root before editing\./);
   assert.match(edit, /# Files you may change\n\n- `src\/a\.js`[\s\S]*out of scope/);
-  for (const text of [lookup, edit]) assert.match(text, /# Standing rules[\s\S]*finish_role\.findings[\s\S]*# Task\n\nInspect src\/a\.js\.$/);
+  for (const text of [lookup, edit]) assert.match(text, /# Standing rules[\s\S]*finish_role\.findings[\s\S]*# Task\n\nInspect src\/a\.js\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
 });
 
 test('standing rules inline bounded standards for normal briefs and keep references for small or oversized briefs', async t => {

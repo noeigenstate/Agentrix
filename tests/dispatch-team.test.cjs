@@ -330,7 +330,7 @@ test('briefs inject the ledger first, then live peers and bounded repository con
   assert.doesNotMatch(text, /# Project memory|memory\.md/);
   assert.match(text, /Owner of A \(codex gpt-6.1-sol, 执行\): src\/b.js/);
   assert.match(text, /… and 5 more/); assert.match(text, /[a-f0-9]+ base/);
-  assert.match(text, /finish_role\.findings/); assert.match(text, /# Task\n\nActual dispatch task\.$/);
+  assert.match(text, /finish_role\.findings/); assert.match(text, /# Task\n\nActual dispatch task\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
   const noLedger = briefOf({ cwd: f.repo, allow: [] }, Buffer.from('Read.'), team).toString();
   assert.match(noLedger, /# Handing back/);
   team.release(id);

@@ -473,6 +473,7 @@ const HANDING_BACK_SECTION = '# Handing back\n\n'
   + '(e.g. src/api/**; for external/temp scripts, list the affected repo path). '
   + 'Once finish_role saves, Agentrix uses it—reply with one short confirmation only.';
 
+const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
@@ -514,11 +515,13 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   }
   parts.push(standingRules(options));
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
-  if (options.ledger || team || options.small) parts.push(HANDING_BACK_SECTION);
+  const handsBack = !!(options.ledger || team || options.small);
+  if (handsBack) parts.push(HANDING_BACK_SECTION);
   if (options.toOwner) parts.push('# Your answer goes to the owner, not the lead\n\nOpen with the outcome in one or two sentences in the owner\'s language.');
   parts.push(REPORT_RULES_SECTION);
   parts.push(PLAIN_REPLIES);
-  return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief]);
+  // Last, after the task: a task that names the exact reply ("only reply ok") left a role answering in plain text.
+  return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief, Buffer.from(handsBack ? TASK_HANDBACK : '')]);
 }
 
 const oneLine = message => String(message).replace(/[\r\n]+/g, ' ');
@@ -2710,7 +2713,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
+module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
   ROLE_ANSWER_RULE, runtimeFiles, dispatchCompanions,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
