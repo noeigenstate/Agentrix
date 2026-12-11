@@ -13,7 +13,7 @@ const { createRoleTools } = require('../integration/role-tools.cjs');
 const { leadBatch, leadTurnFile, readLeadTurn, readLeadRolesSync, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
-const { HOLD_MS } = require('../electron/features/native-session/role-batches.cjs');
+const { UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
 const { started, ended } = require('./helpers/dispatch-events.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
@@ -49,7 +49,8 @@ function roleEngine() {
 }
 
 // A local pane as main writes it, its lead a native Claude session under the real router, and the pane's real host.
-function team(t, { ssh = false } = {}) {
+// `route`: the host's sends go to the real router, as main's do, instead of being taken at once.
+function team(t, { ssh = false, route = false } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-turn-batch-')));
   const runtime = fs.mkdtempSync(path.join(root, 'runtime-')), claudeDir = fs.mkdtempSync(path.join(root, 'claude-'));
   const projectPath = path.join(root, 'project'), artifacts = path.join(root, 'artifacts');
@@ -68,7 +69,10 @@ function team(t, { ssh = false } = {}) {
     routing: { seatsInfo: () => ({ conductor: true }) }, hasRoleNotice: (id, notice) => marked.has(`${id}:${notice.kind}:${notice.id}`),
     markRoleNotice: (id, notice) => marked.add(`${id}:${notice.kind}:${notice.id}`), readRoleReceipt: async () => null,
     everyRoleBatch: check => { checks.add(check); return () => checks.delete(check); },
-    nativeSessions: { switchState: () => ({ phase: 'stable' }), async send(_id, _runtime, message) { sent.push(message.text); return { status: 'consumed' }; } } };
+    nativeSessions: { switchState: () => ({ phase: 'stable' }), async send(id, _runtime, message, source) {
+      sent.push(message.text);
+      return route ? router.send(id, session, message, source) : { status: 'consumed' };
+    } } };
   Object.assign(deps, createNativeHost(deps));
 
   const fake = fakeSdk({ auto: false }), seals = [];
@@ -85,7 +89,7 @@ function team(t, { ssh = false } = {}) {
   let session, input;
   const frame = extra => ({ uuid: randomUUID(), session_id: fake.sessionId, parent_tool_use_id: null, user_message_uuid: input, user_message_uuids: [input], ...extra });
   const sealed = async count => { await waitFor(() => seals.length >= count, 'the turn is sealed', SOON); await Promise.all(seals); };
-  return { ...roles, tools: tools.tools, list: tools.list, env, projectPath, artifacts, bootstrap, sent, state, checks, router, seals,
+  return { ...roles, tools: tools.tools, list: tools.list, env, projectPath, artifacts, bootstrap, sent, state, checks, router, seals, fake,
     async start() { session = (await router.start(terminalId, { agent: 'claude' })).runtimeSessionId; },
     // Begins a turn with the owner's message, or with Agentrix's own input (`system`); returns its id as the role tools read it.
     async begin(text, source = 'owner') {
@@ -178,25 +182,48 @@ test('roles started in two turns are two batches; wakeAlone, toOwner and a start
 test('a role that ends while its turn still runs a long command waits for the turn to end, then wakes the lead once', async t => {
   const lead = team(t);
   await lead.start();
-  await lead.begin('Check the change and run the whole tests');
+  const turn = await lead.begin('Check the change and run the whole tests');
   const check = await lead.tools.start_role(role('Check', { readOnly: true, allow: [] }));
   await lead.ended(check.id);
-  // The lead's own command runs on long past every wait a held end has.
-  lead.state.clock += HOLD_MS + SEAL_MS + 1;
+  lead.state.clock += UNSEALED_MS - 1;
   await lead.check();
-  assert.deepEqual(lead.sent, [], 'nothing interrupts the running turn, and the end is not let go alone');
-  assert.ok(fs.existsSync(leadTurnFile(lead.bootstrap)));
+  assert.deepEqual(lead.sent, [], 'the end waits for its turn');
+  assert.equal(readLeadTurn(lead.bootstrap)?.id, turn);
   await lead.finish();
   await lead.check();
   assert.deepEqual(lead.sent, [told(check.id)], 'the turn\'s end wakes the lead once');
+});
 
+test('an end held past UNSEALED_MS in a turn that really runs on goes by the single end\'s way and never interrupts the turn', async t => {
+  const lead = team(t, { route: true });
+  await lead.start();
+  const turn = await lead.begin('Check the change and run the whole tests');
+  const check = await lead.tools.start_role(role('Check', { readOnly: true, allow: [] }));
+  await lead.ended(check.id);
+  // The lead's own command runs on past the longest wait a held end has.
+  lead.state.clock += UNSEALED_MS;
+  const written = lead.fake.inputs.length;
+  await lead.check();
+  assert.deepEqual(lead.sent, [told(check.id)], 'the end goes on its own');
+  await waitFor(() => lead.fake.inputs.length > written, 'the notice is handed to the CLI', SOON);
+  assert.deepEqual(lead.fake.interrupts, [], 'the running turn is not stopped');
+  assert.equal(readLeadTurn(lead.bootstrap)?.id, turn, 'and stays the turn that runs');
+  await lead.finish();
+  await lead.check();
+  await lead.ended(check.id);
+  assert.equal(lead.sent.length, 1, 'the turn\'s end tells it no second time');
+});
+
+test('a member that ended before its turn listed the batch waits for the rest of it', async t => {
+  const lead = team(t);
+  await lead.start();
   await lead.begin('Two more parts');
   const [a, b] = [await lead.tools.start_role(role('A')), await lead.tools.start_role(role('B'))];
   await lead.ended(a.id);
   await lead.finish();
-  assert.equal(lead.sent.length, 1, 'a member that ended before the list waits for the rest of its batch');
+  assert.deepEqual(lead.sent, [], 'a member that ended before the list waits for the rest of its batch');
   await lead.ended(b.id);
-  assert.deepEqual(lead.sent.slice(1), [told(a.id, b.id)]);
+  assert.deepEqual(lead.sent, [told(a.id, b.id)]);
 });
 
 test('a turn whose end never comes lets its held ends go one by one once the unlisted wait is over', async t => {
@@ -242,6 +269,22 @@ test('a stopped turn lists its batch too; a start saved after that joins none, a
   assert.deepEqual(await lead.members(a.id), [a.id, b.id]);
   assert.deepEqual(await lead.members(b.id), [a.id, b.id]);
   assert.equal(await leadBatch(lead.bootstrap, stray.id), null, 'a start the stopped turn did not list wakes the lead on its own');
+});
+
+test('the one start of a turn stopped before that start was saved joins no batch and wakes the lead at once when it ends', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('One part');
+  const late = Promise.withResolvers();
+  lead.beforeSave.set('L', late.promise);
+  const pending = lead.tools.start_role(role('L'));
+  await waitFor(() => lead.launches.length === 1, 'the start has begun', SOON);
+  await lead.stop();
+  late.resolve();
+  const only = await pending;
+  assert.equal(await leadBatch(lead.bootstrap, only.id), null, 'saved after its turn was over, it joins no batch');
+  await lead.ended(only.id);
+  assert.deepEqual(lead.sent, [told(only.id)], 'its end wakes the lead at once, with no unlisted wait');
 });
 
 test('ownerMessage gives each start of the owner\'s turn the owner\'s words, and is refused in a turn Agentrix started or over SSH', async t => {

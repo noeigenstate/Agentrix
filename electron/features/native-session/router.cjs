@@ -481,13 +481,25 @@ function createRouter({
     entry.task = task;
     reconnecting.set(id, entry);
   }
+  // A new event of this session's runtime that the checks accept. One they refuse is dropped, but a refused turn end still ends the
+  // lead's turn, and is logged: the role tools and the batch of the roles the turn started wait on that end (role-batches.cjs).
+  function ownEvent(record, event) {
+    const { spec } = record;
+    if (event?.projectId !== spec.projectId || event.terminalId !== spec.terminalId || event.runtimeSessionId !== spec.runtimeSessionId
+      || record.epoch && event.connectionEpoch !== record.epoch || !(event.sequence > (record.sequence || 0))) return false;
+    if (validEvent(event)) return true;
+    if (event.type === 'turn.completed' && event.replay !== true && sessions.get(spec.terminalId) === record && !record.reconnecting) {
+      recordDiagnostic('turn_end_refused', record, { code: 'invalid_event', reason: String(event.payload?.status ?? '').slice(0, 40) });
+      endLeadTurn(record);
+    }
+    return false;
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
     if (!active && !record.releasing) return;
     if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
-    if (!validEvent(event) || event.projectId !== spec.projectId || event.terminalId !== id || event.runtimeSessionId !== spec.runtimeSessionId ||
-      record.epoch && event.connectionEpoch !== record.epoch || event.sequence <= (record.sequence || 0)) return;
+    if (!ownEvent(record, event)) return;
     if (event.type === 'turn.started') {
       if (record.automaticInputs?.delete(event.payload.clientMessageId)) {
         event = { ...event, payload: { ...event.payload, origin: 'automatic' } };

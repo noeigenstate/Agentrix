@@ -281,8 +281,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (occupied.has(key) && occupied.get(key) !== spec.runtimeSessionId) throw new Error('thread_in_use');
         occupied.set(key, spec.runtimeSessionId); lockKey = key; events.binding.providerSessionId = threadId;
       }
+      // The turn a notice names: an inline review's notices name its child turn, and the turn the review began as its root. Codex
+      // runs one turn at a time, so a completion that names another turn is a late one of a turn a newer one replaced: it ends nothing.
+      const turnId = turn => manualCommand === 'review' && turn?.rootTurnId ? turn.rootTurnId : turn?.id;
       function started(turn) {
-        if (manualCommand === 'review' && turn?.rootTurnId) turn = { ...turn, id: turn.rootTurnId };
+        if (turnId(turn) !== turn?.id) turn = { ...turn, id: turnId(turn) };
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
         if (finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
@@ -346,9 +349,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (method === 'skills/changed') { ++skillsGeneration; skills = null; skillsRead = null; }
         if (method === 'turn/started') started(params.turn);
         else if (method === 'turn/completed') {
-          const turn = params.turn;
-          if (!turn || typeof turn.id !== 'string' || finished.has(turn.id) || turn.id !== events.binding.turnId) return;
-          finished.add(turn.id); active = false; requests.cancelAll();
+          const turn = params.turn, id = turnId(turn);
+          if (typeof id !== 'string' || finished.has(id) || id !== events.binding.turnId) return;
+          finished.add(id); active = false; requests.cancelAll();
           const outcome = turnCompletion(turn, currentUsage);
           const scope = spec.scopeId || spec.runtimeSessionId, previous = scopes.get(scope);
           const limited = outcome.status === 'failed' && ['usageLimitExceeded', 'rateLimitExceeded'].includes(outcome.terminalReason);
@@ -363,7 +366,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             const entry = receipts.get(clientMessageId);
             const safe = !executionSeen && !currentUsage && Array.isArray(turn.items) && turn.items.length === 0 && entry?.input
               && ['queued', 'delivered'].includes(entry.status) && !entry.retried;
-            if (!entry?.retried) void resetLimit(safe ? entry : null, turn.id);
+            if (!entry?.retried) void resetLimit(safe ? entry : null, id);
           }
           releaseTurnInputs(turnEntries, resetRetry?.entry);
         } else if (method === 'serverRequest/resolved') requests.resolved(params.requestId);
@@ -518,7 +521,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           return await guardThreadConfig(rpc, { cwd: wireCwd, hook: guardHookCommand(processGuard, platform), config,
             release: threadId => { announced.delete(threadId); releaseThread(threadId); } });
         } catch (error) {
-          if (error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
+          if (error.probeThread && error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
           for (const threadId of announced) releaseThread(threadId);
           onGuardUnavailable(String(error.code ?? error.message));
           return null;

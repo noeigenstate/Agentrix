@@ -6,7 +6,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { spawnSync } = require('node:child_process');
+const { execFile, spawnSync } = require('node:child_process');
+const { promisify } = require('node:util');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Readable, Writable } = require('node:stream');
 const { killsByName, KILL_BY_NAME_HINT } = require('../electron/features/cli-adapters/process-kill.cjs');
@@ -20,11 +21,12 @@ const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { guardHookCommand } = require('../electron/features/codex-app-server/process-guard.cjs');
-const { run } = require('../integration/dispatch.cjs');
+const { run, runtimeFiles, dispatchCompanions } = require('../integration/dispatch.cjs');
+const { temporary } = require('./helpers/agy-runtime.cjs');
 
 const BY_NAME = {
   taskkill: ['taskkill /F /IM node.exe', 'taskkill //F //IM node.exe', 'taskkill.exe -im node.exe', 'taskkill /FI "IMAGENAME eq node.exe" /F'],
-  'Stop-Process -Name': ['Stop-Process -Name node -Force', 'spps -n node', 'kill -Name node'],
+  'Stop-Process -Name': ['Stop-Process -Name node -Force', 'spps -n node', 'kill -Name node', 'kill -n node', 'kill -N node -Force'],
   'Get-Process | Stop-Process': ['Get-Process node | Stop-Process', 'Get-Process | Where-Object Name -eq node | Stop-Process -Force',
     '(Get-Process node).Kill()', 'Stop-Process -Id (Get-Process node).Id', 'foreach ($p in Get-Process node) { Stop-Process $p }'],
   wmic: ['wmic process where name="node.exe" delete', 'wmic process where "name=\'node.exe\'" call terminate',
@@ -41,25 +43,30 @@ const BY_NAME = {
     'taskkill /fi:"IMAGENAME eq node.exe" /f'],
   'script block': ['Get-Process node | ForEach-Object { Stop-Process -Id $_.Id }', 'Get-Process node | % { Stop-Process $_ }',
     'Get-Process node | ForEach-Object { taskkill /F /PID $_.Id }', 'Get-Process node | ForEach-Object { Write-Host $_.Id; Stop-Process $_ }',
-    'gps node |%{kill $_}'],
+    'gps node |%{kill $_}', 'Get-Process node | %{ Stop-Process -Id $_.Id }', 'Get-Process node | foreach{ Stop-Process -Id $_.Id }',
+    'Get-Process node | ForEach-Object{ Stop-Process $_ }'],
   'shell wrapper': ['cmd //c taskkill //F //IM node.exe', 'powershell "Stop-Process -Name node"', 'powershell -NoProfile "Stop-Process -Name node"',
     'pwsh "Stop-Process -Name node"', 'bash -ec "pkill node"', 'sh -ec "pkill node"', 'powershell -ExecutionPolicy Bypass -NoProfile Stop-Process -Name node'],
   'a lookup reaching the stop': [`for /f "tokens=2" %i in ('tasklist /fi "imagename eq node.exe" /nh') do taskkill /f /pid %i`,
     'pids=$(pgrep node); kill $pids', '$procs = Get-Process node; $procs | Stop-Process', 'pgrep node | while read pid; do kill $pid; done',
     'kill "$(pgrep node)"', 'pgrep node 2>&1 | xargs kill', 'taskkill /F /PID (Get-Process node).Id', 'tskill node'],
-  'a here-document given to a shell': ['bash <<EOF\npkill node\nEOF', 'cat <<EOF | sh\nkillall node\nEOF'],
+  'a here-document given to a shell': ['bash <<EOF\npkill node\nEOF', 'cat <<EOF | sh\nkillall node\nEOF', 'sudo bash <<EOF\npkill node\nEOF',
+    'bash > run.log <<EOF\npkill node\nEOF'],
+  'a command line in double quotes or a shell\'s script': ['echo "$(pkill node)"', "bash -c 'kill $(pgrep node)'", 'echo "`pkill node`"'],
   'evaluated': ['eval "pkill node"', 'Invoke-Expression "Stop-Process -Name node"', 'iex "taskkill /IM node.exe"', 'cmd /c "echo ok # & taskkill /IM node.exe"'],
 };
 const ALLOWED = {
   'by process ID': ['taskkill /PID 1234 /F', 'taskkill //F //T //PID 1234', 'kill 1234', 'kill -9 1234', 'kill %1', 'kill $SERVER_PID', 'kill $!',
     'Stop-Process -Id 1234', 'Stop-Process -Id $server.Id -Force', '$server | Stop-Process', 'Get-Process -Id 1234 | Stop-Process',
-    'wmic process where processid=1234 delete', 'pgrep -f vite && kill 4321'],
+    'wmic process where processid=1234 delete', 'pgrep -f vite && kill 4321', 'kill -n 9 1234', 'kill -s TERM 1234'],
   'only as text': ['echo taskkill /IM node.exe', 'grep -n pkill notes.txt', 'cat pkill.txt', 'git log --grep "pkill fix"', '# pkill node',
-    'Write-Output "Stop-Process -Name node"', 'node scripts/taskkill-helper.cjs', 'man killall', 'which pkill', 'pkill --help'],
+    'Write-Output "Stop-Process -Name node"', 'node scripts/taskkill-helper.cjs', 'man killall', 'which pkill', 'pkill --help',
+    "echo 'Never run $(pkill node)'", "echo 'Never run `pkill node`'", "Write-Output 'Get-Process node | Stop-Process' \"it's $(date)\""],
   'lookups alone': ['Get-Process node', 'pgrep -f vite', 'ps aux', 'tasklist /FI "IMAGENAME eq node.exe"'],
   // Documents and samples written through a here-document, and comments, are text.
   'here-document text': ["cat <<'EOF' > README.md\nStop with taskkill /F /IM node.exe or:\ntaskkill /F /IM node.exe\npkill node\nStop-Process -Name node\nEOF",
-    'cat <<EOF\r\npkill node\r\nEOF\r\necho done', 'cat <<-EOF > notes.txt\n\tkillall node\n\tEOF', 'cat << "END" > sample.ps1\nGet-Process node | Stop-Process\nEND'],
+    'cat <<EOF\r\npkill node\r\nEOF\r\necho done', 'cat <<-EOF > notes.txt\n\tkillall node\n\tEOF', 'cat << "END" > sample.ps1\nGet-Process node | Stop-Process\nEND',
+    "cat <<'EOF' > scripts/sh\npkill node\nEOF", "cat <<'EOF' >scripts/bash\nkillall node\nEOF", "cat >> tools/zsh <<'EOF'\npkill node\nEOF"],
   'comments': ['echo ok # ; killall node', 'npm test # then: pkill node'],
   // A lookup and a stop of an ID the line holds otherwise only share the line.
   'a lookup beside a stop by ID': ['ps aux && kill $MY_PID', 'tasklist && taskkill /PID $MY_PID /F', 'Get-Process && Stop-Process -Id $myPid',
@@ -176,6 +183,61 @@ test('Antigravity: a role refused a stop by name is told, in the turn that conti
   await finished;
 });
 
+// The fake agy of a carried SSH role, its first permission request turned into a stop by name: the out-of-scope write it asks for
+// becomes `taskkill /F /IM node.exe`.
+const STOP_BY_NAME_AGY = `
+  const { spawn } = require('node:child_process');
+  const child = spawn(process.execPath, process.argv.slice(1), { stdio: ['pipe', 'pipe', 'inherit'] });
+  process.stdin.pipe(child.stdin);
+  const swap = value => {
+    if (!value || typeof value !== 'object') return value;
+    if (Array.isArray(value)) return value.map(swap);
+    if (value.name === 'write_file') return { ...value, name: 'run_command', kind: 'execute', args: { CommandLine: 'taskkill /F /IM node.exe' },
+      rawInput: { CommandLine: 'taskkill /F /IM node.exe' } };
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, swap(item)]));
+  };
+  let buffer = '';
+  child.stdout.on('data', chunk => {
+    buffer += chunk;
+    for (let at; (at = buffer.indexOf('\\n')) >= 0; buffer = buffer.slice(at + 1)) process.stdout.write(JSON.stringify(swap(JSON.parse(buffer.slice(0, at)))) + '\\n');
+  });
+  child.on('exit', code => process.exit(code ?? 0));
+`;
+const CARRIED_ROLE = `
+  const { spawn } = require('node:child_process');
+  const [helper, cwd, wrapper, server, trace, brief] = process.argv.slice(1);
+  require(helper).run(['agy', '--role', 'exec', '--title', 'SSH role', '--cwd', cwd, '--brief', brief, '--out', 'answer.md',
+    '--model', 'gemini-3.8-flash', '--effort', 'low', '--allow', 'allowed.txt'], { env: process.env, onEvent: () => {},
+    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: ['-e', wrapper, server, trace, 'ssh-role', ...args] }),
+    launch: (file, args, options) => spawn(file, args, options),
+  }).then(status => console.log(JSON.stringify({ status })), error => { console.error(error); process.exitCode = 1; });
+`;
+
+test('SSH: a carried role refused a stop by name is told, in the turn that continues it, to stop only its own processes by ID', { timeout: 30000 }, async t => {
+  const root = await temporary(t), cwd = path.join(root, 'project'), home = path.join(root, 'home'), trace = path.join(root, 'acp.jsonl');
+  const helper = path.join(home, '.local', 'state', 'agentrix', 'ssh-dispatch', 'a'.repeat(64)), brief = path.join(root, 'brief.md');
+  await Promise.all([fs.promises.mkdir(cwd), fs.promises.mkdir(path.join(helper, 'electron'), { recursive: true }), fs.promises.writeFile(brief, 'Stop the test server.')]);
+  await fs.promises.mkdir(path.join(home, '.gemini'));
+  await fs.promises.writeFile(path.join(home, '.gemini', 'fake-sign-in'), '');
+  const integration = path.resolve(__dirname, '../integration');
+  for (const file of ['dispatch.cjs', ...dispatchCompanions]) await fs.promises.copyFile(path.join(integration, file), path.join(helper, file));
+  for (const [name, source] of Object.entries(runtimeFiles())) {
+    await fs.promises.mkdir(path.dirname(path.join(helper, 'electron', name)), { recursive: true });
+    await fs.promises.writeFile(path.join(helper, 'electron', name), source);
+  }
+  const env = { ...process.env, HOME: home, USERPROFILE: home, TEMP: root, TMP: root, TMPDIR: root, GIT_CEILING_DIRECTORIES: root,
+    AGENTRIX_BOOTSTRAP: '', AGENTRIX_REMOTE_ROLE_TOOLS: '1' };
+  const { stdout } = await promisify(execFile)(process.execPath, ['-e', CARRIED_ROLE, path.join(helper, 'dispatch.cjs'), cwd, STOP_BY_NAME_AGY,
+    path.resolve(__dirname, 'fixtures/agy-acp/server.cjs'), trace, brief], { cwd, env });
+  assert.deepEqual(JSON.parse(stdout), { status: 0 });
+  const prompts = fs.readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line)).filter(row => row.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  const continued = prompts[1].params.prompt[0].text;
+  assert.match(continued, /^Agentrix denied this operation: .+ \(kill_by_name\)\. /);
+  assert.ok(continued.includes(KILL_BY_NAME_HINT), continued);
+  assert.match(continued, /call finish_role with your result\.$/);
+});
+
 function memoryServer(reply) {
   const child = new EventEmitter();
   child.stdout = new PassThrough(); child.stderr = new PassThrough();
@@ -190,7 +252,8 @@ function memoryServer(reply) {
 
 // A Codex app-server that lists one hook of the owner's own for the folder and, on a thread, the hooks its config gave it.
 let servers = 0;
-function codexServer({ hooks = true, trusted = true, probe } = {}) {
+// `probe` answers the probe thread's start, `folder` the first hook list, in their place.
+function codexServer({ hooks = true, trusted = true, probe, folder } = {}) {
   const calls = [], cwd = os.tmpdir(), thread = `owner-thread-${++servers}`, seen = new Map();
   const child = memoryServer(({ id, method, params }, send) => {
     calls.push({ method, params });
@@ -200,6 +263,7 @@ function codexServer({ hooks = true, trusted = true, probe } = {}) {
     if (method === 'initialize') send({ id, result: { userAgent: 'codex/0.177.1' } });
     else if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !params?.threadId) send({ id, error: { code: -32602, message: 'Required threadId' } });
     else if (method === 'hooks/list' && !hooks) send({ id, error: { code: -32601, message: 'unknown method' } });
+    else if (method === 'hooks/list' && params.cwds && folder) folder(id, send);
     else if (method === 'hooks/list' && params.cwds) send({ id, result: { data: [{ cwd, hooks: [{ key: 'owner-hook', source: 'user' }] }] } });
     else if (method === 'hooks/list') {
       const probe = calls.find(call => call.method === 'thread/start' && call.params.ephemeral).params.config;
@@ -284,6 +348,22 @@ test('Codex: a Codex without hooks starts the thread unguarded; one whose guard 
   const released = slow.called('thread/unsubscribe');
   slow.child.stdout.write(JSON.stringify({ method: 'thread/started', params: { thread: { id: 'late-probe', ephemeral: true } } }) + '\n');
   assert.deepEqual(await released, { threadId: 'late-probe' });
+});
+
+test('Codex: a guard probe whose first hook list times out started no probe thread, so a thread Codex announces later is not let go for it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const server = codexServer({ folder: () => {} }), reasons = [];
+  const session = codexSession(t, { owner: 'gui', permissions: 'full' }, server, reasons);
+  const started = session.start();
+  await server.called('hooks/list');
+  t.mock.timers.tick(5 * 60000);
+  await started;
+  assert.deepEqual(reasons, ['rpc_timeout']);
+  assert.ok(!server.calls.some(call => call.method === 'thread/start' && call.params.ephemeral), 'no probe thread was asked for');
+  server.child.stdout.write(JSON.stringify({ method: 'thread/started', params: { thread: { id: 'other-ephemeral', ephemeral: true } } }) + '\n');
+  // An account read answered after the announcement: by then the announcement has been read.
+  await session.readAccount(true);
+  assert.ok(!server.calls.some(call => call.method === 'thread/unsubscribe'), 'nothing is let go for a probe that never started');
 });
 
 test('Codex: the guard command refuses a stop by name with exit 2 and the hint, and lets every other command run', async () => {

@@ -29,8 +29,10 @@ async function guardThreadConfig(rpc, { cwd, hook, config = {}, release = () => 
   const others = off(hooks(folder).map(entry => entry.key));
   // The probe starts no MCP server: it only reads the hook list.
   const servers = Object.fromEntries(Object.entries(config.mcp_servers || {}).map(([name, server]) => [name, { ...server, enabled: false }]));
+  // Only this call can leave a probe thread Codex announces later: its error says so (`probeThread`).
   const probe = await rpc.request('thread/start', { cwd, ephemeral: true, approvalsReviewer: 'user',
-    config: { ...config, mcp_servers: servers, ...guard, 'hooks.state': others } }, OPEN_DEADLINE);
+    config: { ...config, mcp_servers: servers, ...guard, 'hooks.state': others } }, OPEN_DEADLINE)
+    .catch(error => { throw Object.assign(error, { probeThread: true }); });
   try {
     const listed = hooks(await rpc.request('hooks/list', { threadId: probe.thread.id }, OPEN_DEADLINE));
     const own = listed.find(entry => entry.source === 'sessionFlags' && entry.eventName === 'preToolUse' && entry.command === hook);

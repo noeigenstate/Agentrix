@@ -17,7 +17,11 @@ const MODEL_UPDATE_PHASE = new Map([
   ['agent_message_chunk', 'message'],
 ]);
 const STOP_STATUS = new Map([['end_turn', 'unknown'], ['cancelled', 'interrupted']]);
+const REASON_LIMIT = 160;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
+// A turn end's reason as the session reports it (native-session/validate.cjs): text, never empty, at most REASON_LIMIT characters.
+// An empty or long stop reason or error text from agy is kept as far as it fits, so the router never refuses the turn's end.
+const reasonText = value => (typeof value === 'string' ? value.replaceAll('\0', '').trim() : '').slice(0, REASON_LIMIT) || 'missing_stop_reason';
 const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是关闭的，但仍有一个启动了：Agentrix 已停止本轮。';
 
 // agy also ends with end_turn a turn its model never answered: its reply is then a "⚠" line and no usage comes. Only output the
@@ -129,8 +133,9 @@ class TurnQueue {
     this.requests.clear();
     this.receipt(turn.entry, delivery);
     turn.items.finish(outcome.terminalReason === 'end_turn' ? 'completed' : outcome.status);
-    const tokens = this.events.tokens(result?.usage);
-    this.events.publish('turn.completed', { ...outcome, durationMs: Math.max(0, this.now() - turn.startedAt), tokens });
+    const tokens = this.events.tokens(result?.usage), terminalReason = reasonText(outcome.terminalReason);
+    this.events.publish('turn.completed', { ...outcome, terminalReason, error: outcome.error == null ? null : reasonText(outcome.error),
+      durationMs: Math.max(0, this.now() - turn.startedAt), tokens });
     this.active = null;
   }
 

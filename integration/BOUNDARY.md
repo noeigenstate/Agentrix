@@ -19,7 +19,7 @@ each keeps its heading and one line to read the file from the repository root, s
 A command-line worker that exits before its session reports its exit code or signal and its redacted last stderr lines
 in the failed-start line and end detail — test: `tests/dispatch.test.cjs` › "a command-line worker that exits before its session reports its exit code and redacted last stderr line".
 Claude roles can run commands and tests. They decide whether to run tests and which ones the task needs.
-The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations. Every role of every CLI, here or on an SSH server, is refused a command that stops processes by program name or pattern (`kill_by_name`), and `node dispatch.cjs guard-command` is the hook that refuses one in an owner's Codex thread — test: `tests/process-kill-guard.test.cjs`.
+The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations. Every role of every CLI, here or on an SSH server, is refused a command that stops processes by program name or pattern (`kill_by_name`), and `node dispatch.cjs guard-command` is the hook that refuses one in every Codex thread on this computer, an owner's (lead or not) and a role's — test: `tests/process-kill-guard.test.cjs`.
 Both CLI paths allow the read tools and Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.
 Read-only roles leave project files untouched and use dontAsk with editing, planning, questions and MCP tools disabled.
 All-access roles default their editable scope to the full repository (`**`) on the same enforcement path, still forbidding Git commit, push and reset --hard.

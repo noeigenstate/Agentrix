@@ -7,11 +7,16 @@
 // An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation. So
 // does a wait while a member waits before it can start, a member the pane's own check finds stuck (member-stuck.cjs), and a wait
 // held HOLD_MS: that notice names the members still running, and their ends wait anew under the same rules. A batch the run list
-// no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended, lets its ends go one by one. While the pane has no
-// session (its lead restarting) nothing is let go: the ends wait for it.
+// no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended or UNSEALED_MS after its first end was
+// held, lets its ends go one by one. While the pane has no session (its lead restarting) nothing is let go: the ends wait for it.
 const CHECK_MS = 10_000;
 const SEAL_MS = 120_000;
 const HOLD_MS = 5 * 60_000;
+// The longest an end waits for a batch its turn never listed, whatever the turn file says: a turn's end can be lost (one the router
+// refused, a cancel agy never answers) and the file then says the turn runs on. An unlisted batch holds an end no longer than a
+// listed one does. Letting an end go while the turn really runs costs one more wake, never the turn: the single end's way waits
+// behind it (Claude Code keeps the notice for its next turn, agy queues it, Codex steers it into the running turn).
+const UNSEALED_MS = HOLD_MS;
 const PASSED_LIMIT = 512;
 
 const count = list => Array.isArray(list) ? list.length : list?.count ?? 0;
@@ -74,7 +79,7 @@ function createRoleBatches(deps, send) {
   function settle(entry, batch) {
     entry.batch = batch;
     if (!batch?.members && deps.turnOf?.(entry.terminalId) !== batch?.id) entry.over ??= deps.now();
-    if (!batch || !batch.members && deps.now() - entry.over > SEAL_MS) return letGo(entry, batch, true);
+    if (!batch || !batch.members && (deps.now() - entry.over > SEAL_MS || deps.now() - entry.since >= UNSEALED_MS)) return letGo(entry, batch, true);
     if (batch.members) {
       const running = batch.members.filter(member => !finished(entry, member));
       if (!running.length) return letGo(entry, batch);
@@ -159,4 +164,4 @@ function createRoleBatches(deps, send) {
   };
 }
 
-module.exports = { createRoleBatches, HOLD_MS };
+module.exports = { createRoleBatches, HOLD_MS, UNSEALED_MS };

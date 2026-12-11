@@ -227,6 +227,16 @@ function keepBatchMembers(chosen, copies) {
   return alone;
 }
 
+// A start joins its turn's batch only while that turn runs. One first saved after its turn ended (the router clears the turn file
+// before the list is written) joins none: sealLeadBatch may have looked already and found nothing, so it would wait SEAL_MS
+// unlisted (role-batches.cjs); alone, its end wakes the lead at once.
+function joinLiveTurn(run, prior, bootstrap) {
+  const id = run.batch?.id;
+  if (!id || Array.isArray(run.batch.members) || prior?.batch?.id === id || readLeadTurn(bootstrap)?.id === id) return run;
+  const { batch, ...alone } = run;
+  return alone;
+}
+
 // Edits a lead's run list on disk, one edit at a time, each under the list's lock. An edit that returns false writes nothing.
 function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign }, now) {
   const stillCurrent = () => {
@@ -265,7 +275,7 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       for (const run of edits) {
         const prior = known.get(run.id);
         if (!prior || belongs(prior)) {
-          known.set(run.id, { ...keepBatchMembers(latestLeadRun(prior, run), [prior, run, ...known.values()]),
+          known.set(run.id, { ...joinLiveTurn(keepBatchMembers(latestLeadRun(prior, run), [prior, run, ...known.values()]), prior, bootstrap),
             ...(prior?.answerRead || run.answerRead ? { answerRead: true } : {}) });
         }
       }

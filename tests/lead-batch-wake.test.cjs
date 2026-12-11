@@ -7,9 +7,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { leadRunRegistry, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
+const { leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
-const { HOLD_MS } = require('../electron/features/native-session/role-batches.cjs');
+const { HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { SILENCE_MS } = require('../electron/features/agents/member-stuck.cjs');
 
@@ -38,11 +38,14 @@ function nativeLead(t, agent, { kind = 'local' } = {}) {
   t.after(() => deps.discardRoleEnds(s.terminalId));
   const registry = leadRunRegistry(s.bootstrapFile, folder, new Map(), () => state.clock);
   return { s, project, deps, sent, state, receipts, folder,
-    // The roles one turn of the lead started (role-tools.cjs start_role), listed as its batch once the turn ended
-    // (router.cjs → host.cjs leadTurnEnded); `sealed: false` for a turn whose end never came.
-    batch: async (ids, { sealed = true } = {}) => {
-      const turn = randomUUID();
+    // The roles one turn of the lead started (role-tools.cjs start_role) while the router's turn file named it, listed as its batch
+    // once the turn ended (router.cjs → host.cjs leadTurnEnded); `sealed: false` for a turn whose end never came, its file left on
+    // disk with `running` (the end was lost before the router saw it) or cleared without it (the end reached no host).
+    batch: async (ids, { sealed = true, running = false } = {}) => {
+      const turn = randomUUID(), record = { spec: { sessionKey: s.sessionKey }, ownerInputs: new Map(), leadTurn: { id: turn, state: 'automatic', inputs: [] } };
+      writeLeadTurn(s.bootstrapFile, record);
       await registry.save(ids.map(id => ({ id, cwd: projectPath, calledAt: 1, batch: { id: turn } })));
+      if (!running) writeLeadTurn(s.bootstrapFile, { ...record, leadTurn: null });
       if (sealed) await deps.leadTurnEnded({ terminalId: s.terminalId, bootstrapFile: s.bootstrapFile, kind }, turn);
       return { id: turn, ...(sealed && { members: ids }) };
     },
@@ -151,6 +154,30 @@ test('a batch the run list no longer describes, or one never listed, lets its en
   h.state.clock += 120_001;
   await h.check();
   assert.deepEqual(h.texts().slice(2), [told([c])], 'and lets its ends go one by one once that wait is over');
+});
+
+test('a batch whose turn end was lost while its turn file stays lets each end go alone once UNSEALED_MS passed, and never twice', async t => {
+  assert.equal(UNSEALED_MS, HOLD_MS, 'no end waits longer for an unlisted batch than for a listed one');
+  for (const agent of AGENTS) {
+    const h = nativeLead(t, agent), [a, b] = [randomUUID(), randomUUID()];
+    await h.batch([a, b], { sealed: false, running: true });
+    assert.ok(fs.existsSync(leadTurnFile(h.s.bootstrapFile)), `${agent}: Agentrix still takes the turn for running`);
+    await h.ended(a);
+    h.state.clock += UNSEALED_MS - 1;
+    await h.check();
+    assert.deepEqual(h.sent, [], `${agent}: the end waits for its batch until then`);
+    h.state.clock += 1;
+    await h.check();
+    assert.deepEqual(h.texts(), [told([a])], `${agent}: then it goes alone, by the single end's way`);
+    await h.check();
+    await h.ended(a);
+    assert.equal(h.sent.length, 1, `${agent}: a later look or a replayed end tells it no second time`);
+    await h.ended(b);
+    h.state.clock += UNSEALED_MS;
+    await h.check();
+    assert.deepEqual(h.texts().slice(1), [told([b])], `${agent}: the next end of the batch waits anew, at most as long`);
+    assert.equal(h.checks.size, 0);
+  }
 });
 
 test('a result the lead read in the owner\'s turn is left out of the batch\'s notice; a member waiting to start, or ended unheard, wakes it', async t => {

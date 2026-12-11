@@ -78,18 +78,20 @@ function simpleCommand(command, words, visit, depth, { text, fresh }) {
 // How many `{ }` blocks a word opens, outside its quotes (`ForEach-Object {` opens one, `${PID}` none).
 const braces = ({ raw }) => (bare => bare.split('{').length - bare.split('}').length)(raw.replace(/'[^']*'|"(?:[^"\\]|\\.)*"/g, ''));
 const asPattern = value => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+// A word a redirection names (`> scripts/sh`, `>scripts/sh`, `2>>log`): a file, never a shell that reads the line.
+const redirected = (word, before) => /^\d*[<>]/.test(word.raw) || /^(?:\d*[<>]+|&>>?)$/.test(before?.raw ?? '');
 
 // Whether `visit` holds for a simple command of the line, in its own words: text that only mentions a program never counts.
 // A statement starts at the line's start and after `;`, `&&`, `||`, `&` or a line break outside parentheses and `{ }` blocks;
 // `|` and parentheses continue it (`kill $(pgrep node)`). With `text`, a comment and the body of a here-document that no
-// shell on its line reads (`cat <<'EOF' > README.md`) are text too.
+// shell on its line reads (`cat <<'EOF' > README.md`, `cat <<'EOF' > scripts/sh`) are text too.
 function someCommand(input, visit, depth = 0, { text = false } = {}) {
   const command = input.replace(continuedLine, '');
   const pattern = new RegExp(text ? textToken : token);
   let words = [], fresh = true, nesting = 0, heredoc = null, lineShell = false;
   const flush = () => {
     if (!words.length) return false;
-    lineShell ||= words.some(word => SHELLS.has(commandName(word.value)));
+    lineShell ||= words.some((word, at) => SHELLS.has(commandName(word.value)) && !redirected(word, words[at - 1]));
     nesting = Math.max(0, nesting + words.reduce((sum, word) => sum + braces(word), 0));
     const found = simpleCommand(command, words, visit, depth, { text, fresh });
     words = []; fresh = false;

@@ -48,10 +48,11 @@ function stopProcess(args) {
   return targets.length && targets.every(literalId) ? null : 'open';
 }
 
-// kill, POSIX or PowerShell's alias: `-1` as a target is every process the user may signal, `-Name` is PowerShell's by name.
-// A written ID or a shell job (`%1`) is one process; no target at all stops what the pipeline hands it (`ps node | kill`).
+// kill, POSIX or PowerShell's alias: `-1` as a target is every process the user may signal, `-Name` is PowerShell's by name, as
+// is a `-n` that names no signal number (`kill -n node`). A written ID or a shell job (`%1`) is one process; no target at all
+// stops what the pipeline hands it (`ps node | kill`).
 function kill(args) {
-  if (args.some(arg => /^-(?:name|processname)(?::|$)/i.test(arg))) return 'name';
+  if (args.some((arg, at) => /^-(?:name|processname)(?::|$)/i.test(arg) || /^-n$/i.test(arg) && !/^\d+$/.test(args[at + 1] ?? '0'))) return 'name';
   const targets = [];
   for (let at = 0, options = true; at < args.length; at++) {
     const arg = args[at];
@@ -77,10 +78,11 @@ function wmic(args) {
 // One simple command's part. 'name': it stops processes by name or pattern itself. 'lookup': it finds processes by name.
 // 'open': it stops processes it was handed rather than ones it names by a written ID.
 function partOf(program, args) {
-  // A script block's first command joined to its brace (`%{kill $_}`, `{Stop-Process $_}`).
-  const block = /^(?:%|foreach(?:-object)?)?\{(.+)$/.exec(program ?? '');
-  if (block) return partOf(block[1], args);
-  if (WRAPPERS.has(program)) {
+  // A script block's first command joined to its brace (`%{kill $_}`, `{Stop-Process $_}`), or a brace joined to the command
+  // that runs it (`%{ kill $_ }`, `foreach{ … }`), which then runs the block's first word.
+  const block = /^(?:%|foreach(?:-object)?)?\{(.*)$/.exec(program ?? '');
+  if (block?.[1]) return partOf(block[1], args);
+  if (WRAPPERS.has(program) || block) {
     const at = args.findIndex(arg => !arg.startsWith('-') && !/^\w+=/.test(arg));
     return at === -1 ? null : partOf(commandName(args[at]), args.slice(at + 1));
   }
@@ -108,8 +110,10 @@ function assignedNames(words) {
   return names.filter(Boolean);
 }
 
-// Command lines a simple command holds in its words: `$(…)` inside double quotes and `…` in backquotes.
-const substitutions = line => [...line.matchAll(/\$\(([^()]*)\)|`([^`]+)`/g)].map(match => match[1] ?? match[2]);
+// Command lines a simple command holds in its words: `$(…)` and `…` in backquotes, bare or inside double quotes. Inside single
+// quotes they are text no shell runs (`echo 'Never run $(pkill node)'`).
+const substitutions = line => [...line.replace(/("(?:[^"\\]|\\.)*")|'[^']*'/g, (_text, double) => double ?? ' ')
+  .matchAll(/\$\(([^()]*)\)|`([^`]+)`/g)].map(match => match[1] ?? match[2]);
 
 // Whether a command line stops processes by program name or pattern, whose reach is the whole computer: taskkill /IM or /FI,
 // Stop-Process -Name, pkill, killall, wmic … delete, or a stop of what a lookup by name (pgrep, Get-Process, tasklist, ps) found.
