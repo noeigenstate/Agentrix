@@ -53,6 +53,7 @@
     "tests/main-material-cleanup.test.cjs",
     "tests/material-teardown.test.cjs",
     "tests/memory-fixture-isolation.test.cjs",
+    "tests/mode-speed-check.test.cjs",
     "tests/module-boundaries.test.cjs",
     "tests/motion-bounds.test.cjs",
     "tests/native-approval-probe.test.cjs",

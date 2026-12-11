@@ -15,6 +15,20 @@ node bench/run.cjs <题号> <team|solo> [--dry-run] [--tasks <题目目录>] [--
 
 成功时退出码为 0（正式运行为 `done`，试运行为 `dry-run-ok`），否则为 1。终端最后打印一行摘要和 `results.json` 的位置。
 
+### 批量运行、汇总和对比
+
+```sh
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|both] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+  [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]
+node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
+node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
+```
+
+- 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。
+- 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
+- `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行和还没写出 `results.json` 的运行不计）。
+- `--compare` 按题号和模式并排两组的用时中位数、变化、隐藏测试全过的次数、角色运行和输出 token 的中位数；两组各是上面任一种结果目录。
+
 一次运行的步骤：
 
 1. 建两个同名目录：做题目录 `<系统临时目录>/agentrix-bench/<运行编号>/` 和结果目录 `<本仓库>/.test-output/bench/<运行编号>/`（见下文“目录与答案隔离”）。把 `starter/` 复制到做题目录的 `project/`，`git init` 并提交初始状态（这个提交是之后比较改动的基准）。

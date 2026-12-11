@@ -1,0 +1,138 @@
+// Runs the bench/tasks questions in solo mode (conductor mode off) and team mode (on) in a batch, one `node bench/run.cjs <task> <mode>`
+// at a time, so each run is set up, measured and recorded exactly as a single bench run (isolated profile, the four run settings
+// and team template copied read-only from the real profile, the same results.json). This script only orders the runs, lists
+// their results folders in batch.json and writes summary.md; it also summarizes and compares runs bench/run.cjs wrote before.
+import { spawn } from 'node:child_process';
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { parseArgs } from 'node:util';
+import { compareTable, readGroup, readGroups, summaryMarkdown } from './mode-speed-check-report.mjs';
+
+export const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
+export const RUNNER = path.join(ROOT, 'bench', 'run.cjs');
+const TASKS_DIR = path.join(ROOT, 'bench', 'tasks');
+const MODES = ['solo', 'team'];
+const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|both] [--repeat N] [--label <名字>] [--tasks <题目目录>]'
+  + ' [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]\n'
+  + 'node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]\n'
+  + 'node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>';
+
+// The task ids of a task folder: its sub-folders holding a prompt.md, in id order.
+export function taskIds(dir) {
+  let items;
+  try { items = fs.readdirSync(dir, { withFileTypes: true }); } catch (error) { throw new Error('读不了题目目录 ' + dir + '：' + error.message); }
+  return items.filter(item => item.isDirectory() && fs.existsSync(path.join(dir, item.name, 'prompt.md'))).map(item => item.name)
+    .sort((a, b) => a.localeCompare(b, 'en', { numeric: true }));
+}
+
+function repeatCount(text) {
+  if (!/^[1-9]\d*$/.test(text)) throw new Error('--repeat 要是正整数：' + text + '\n' + help);
+  return Number(text);
+}
+
+export function options(args) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: {
+    mode: { type: 'string', default: 'both' }, repeat: { type: 'string', default: '1' }, label: { type: 'string' }, tasks: { type: 'string' },
+    'source-profile': { type: 'string' }, out: { type: 'string' }, 'dry-run': { type: 'boolean' }, summarize: { type: 'boolean' },
+    compare: { type: 'boolean' }, help: { type: 'boolean' } } });
+  if (values.help) return { help: true };
+  const label = values.label ?? null, out = values.out ? path.resolve(values.out) : null;
+  if (values.summarize && values.compare) throw new Error('--summarize 和 --compare 只能选一个\n' + help);
+  if (values.compare) {
+    if (positionals.length !== 2) throw new Error('--compare 需要两个结果目录\n' + help);
+    return { compare: positionals.map(dir => path.resolve(dir)) };
+  }
+  if (values.summarize) {
+    if (!positionals.length) throw new Error('--summarize 至少需要一个结果目录\n' + help);
+    return { summarize: positionals.map(dir => path.resolve(dir)), label, out };
+  }
+  const tasksDir = path.resolve(values.tasks ?? TASKS_DIR), known = taskIds(tasksDir);
+  for (const id of positionals) if (!known.includes(id)) throw new Error('题目目录里没有题号 ' + id + '（有：' + known.join('、') + '）\n' + help);
+  if (![...MODES, 'both'].includes(values.mode)) throw new Error('--mode 只能是 solo、team 或 both\n' + help);
+  return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: values.mode === 'both' ? MODES : [values.mode],
+    repeat: repeatCount(values.repeat), label, tasksDir, sourceProfile: values['source-profile'] ? path.resolve(values['source-profile']) : null,
+    out, dryRun: !!values['dry-run'] };
+}
+
+// The runs in order: task by task, each round of a task running both modes back to back, solo first in odd rounds and team first in even ones.
+export function schedule({ tasks, modes, repeat }) {
+  return tasks.flatMap(task => Array.from({ length: repeat }, (_, index) => (index % 2 ? [...MODES].reverse() : MODES)
+    .filter(mode => modes.includes(mode)).map(mode => ({ task, mode, round: index + 1 }))).flat());
+}
+
+// The results folder bench/run.cjs announces in its first line: "[<mode>] 做题目录 <work>，结果目录 <results>".
+export function announcedResults(output) {
+  return output.match(/，结果目录 ([^\r\n]+)/)?.[1].trim() ?? null;
+}
+
+// A path as batch.json keeps it: relative to the repository when inside it, so the batch folder reads the same on another checkout.
+const stored = dir => { const relative = path.relative(ROOT, dir); return relative.startsWith('..') || path.isAbsolute(relative) ? dir : relative.replaceAll('\\', '/'); };
+
+// One `node bench/run.cjs`, its output shown as it comes; gives the results folder it wrote, or why there is none.
+function runOnce(runner, { task, mode }, opts) {
+  const args = [runner, task, mode, '--tasks', opts.tasksDir, ...opts.sourceProfile ? ['--source-profile', opts.sourceProfile] : [],
+    ...opts.dryRun ? ['--dry-run'] : []];
+  return new Promise(resolve => {
+    const child = spawn(process.execPath, args, { cwd: ROOT, stdio: ['ignore', 'pipe', 'inherit'] });
+    let output = '';
+    child.stdout.on('data', chunk => { output += chunk; process.stdout.write(chunk); });
+    child.on('error', error => resolve({ dir: null, error: 'bench/run.cjs 没有启动：' + error.message }));
+    child.on('close', code => {
+      const dir = announcedResults(output);
+      resolve(dir ? { dir: stored(dir), exitCode: code } : { dir: null, exitCode: code, error: 'bench/run.cjs 没有给出结果目录，退出码 ' + code });
+    });
+  });
+}
+
+const stamp = () => new Date().toISOString().replace(/[-:]/g, '').replace('T', '-').slice(0, 15);
+
+function outDir(out) {
+  const dir = out ?? path.join(ROOT, '.test-output', 'mode-speed', stamp());
+  fs.mkdirSync(dir, { recursive: true });
+  return dir;
+}
+
+// batch.json lists the runs; summary.md is rewritten from their results.json after each, so a stopped batch keeps what it measured.
+function writeBatch(dir, batch) {
+  fs.writeFileSync(path.join(dir, 'batch.json'), JSON.stringify(batch, null, 2) + '\n');
+  const summary = summaryMarkdown(readGroup(dir, { root: ROOT }));
+  fs.writeFileSync(path.join(dir, 'summary.md'), summary);
+  return summary;
+}
+
+export async function runBatch(opts, { runner = RUNNER } = {}) {
+  const dir = outDir(opts.out);
+  const batch = { format: 'mode-speed-batch', label: opts.label, createdAt: new Date().toISOString(),
+    settings: { tasks: opts.tasks, modes: opts.modes, repeat: opts.repeat, dryRun: opts.dryRun }, runs: [] };
+  console.log('汇总目录 ' + stored(dir));
+  let summary = writeBatch(dir, batch);
+  for (const spec of schedule(opts)) {
+    console.log(`[批量] 题 ${spec.task} ${spec.mode} 第 ${spec.round} 次`);
+    batch.runs.push({ ...spec, ...await runOnce(runner, spec, opts) });
+    summary = writeBatch(dir, batch);
+  }
+  const passed = opts.dryRun ? 'dry-run-ok' : 'done';
+  return { dir, summary, ok: readGroup(dir, { root: ROOT }).runs.every(run => run.status === passed) };
+}
+
+// A batch folder from runs measured earlier, for --compare: batch.json lists the given folders' runs by results folder.
+export function summarize(opts) {
+  const group = readGroups(opts.summarize, { root: ROOT, label: opts.label });
+  const dir = outDir(opts.out);
+  const runs = group.runs.map(run => ({ task: run.task, mode: run.mode, dir: run.dir && stored(run.dir), ...run.dir ? {} : { error: run.error } }));
+  return { dir, summary: writeBatch(dir, { format: 'mode-speed-batch', label: group.label, createdAt: new Date().toISOString(), runs }) };
+}
+
+async function main() {
+  const opts = options(process.argv.slice(2));
+  if (opts.help) console.log(help);
+  else if (opts.compare) console.log(compareTable(...opts.compare.map(dir => readGroup(dir, { root: ROOT }))));
+  else {
+    const done = opts.summarize ? summarize(opts) : await runBatch(opts);
+    console.log(done.summary + '\n汇总已写到 ' + stored(path.join(done.dir, 'summary.md')));
+    if (done.ok === false) process.exitCode = 1;
+  }
+}
+
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) main().catch(error => { console.error(error.message); process.exitCode = 1; });
