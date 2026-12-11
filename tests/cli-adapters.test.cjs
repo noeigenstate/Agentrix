@@ -271,7 +271,9 @@ test('Antigravity roles use the main-process broker and describe their file scop
   assert.deepEqual(worker.roleArgs(true), ['--read-only']);
   assert.deepEqual(worker.roleArgs(false), []);
   assert.match(worker.rules({ readOnly: true }), /do not change, create, or delete project files/);
-  assert.match(worker.rules({ allow: ['src/**'] }), /Change only the paths under "Files you may change"/);
+  // A scoped brief states its paths under "Files you may change"; the rules do not repeat them.
+  assert.doesNotMatch(worker.rules({ allow: ['src/**'] }), /Scope:/);
+  assert.match(worker.rules({ allow: [] }), /Scope: Change only what the task needs\./);
   for (const model of ['gemini-4-neon', 'agy:gemini-4-neon', 'agy:claude-opus-5-5', 'agy:gpt-oss-120b-medium']) {
     assert.doesNotThrow(() => worker.validate({ model, images: [] }));
   }
@@ -374,10 +376,13 @@ test('local transcript records come from the registered CLI', () => {
   assert.deepEqual(evt, { state: 'interrupted', done: true, turnId: 'turn', at: Date.parse(timestamp) });
 });
 
-test('worker rules tell every CLI not to repeat the answer after finish_role saves', () => {
-  const { workerIds, workerOf } = require('../electron/features/cli-adapters/workers.cjs');
-  for (const id of workerIds()) for (const small of [false, true]) {
-    const rules = workerOf(id).rules({ allow: ['src/**'], small });
-    assert.match(rules, /^- Call finish_role; once saved,.*short confirmation.*do not repeat.*final text if the tool is unavailable\.$/m, `${id} small=${small}`);
+test('every CLI brief tells the role to send nothing after finish_role saves', () => {
+  const { workerIds } = require('../electron/features/cli-adapters/workers.cjs');
+  const { briefOf } = require('../integration/dispatch.cjs');
+  for (const agent of workerIds()) for (const options of [{}, { small: true }, { toOwner: true }]) {
+    const brief = briefOf({ agent, cwd: __dirname, allow: ['src/a.js'], ...options }, Buffer.from('Task.'), { context: () => [] }).toString();
+    assert.match(brief, /^Call finish_role with answer and deadEnds \(required, \[\] if none.*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\./m,
+      `${agent} ${JSON.stringify(options)}`);
+    assert.doesNotMatch(brief, /reply with one short confirmation/);
   }
 });

@@ -52,6 +52,16 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /List non-blocking suggestions from a check as open items for the owner instead of another round\./);
     assert.match(rendered, /Dispatch the first round without reading the source yourself/);
     assert.match(rendered, /summarize them instead of running them again\./);
+    assert.match(rendered, /^1\. Do a task yourself, as a plain CLI session would, and answer the owner without `start_role`/m);
+    assert.match(rendered, /give a task with independent parts or any risk to\s+roles/);
+    assert.match(rendered, /^2\. Pass a task through when the owner named a role or one seat clearly suits it better than you\./m);
+    assert.match(rendered, /`toOwner: true`, no `brief`/);
+    assert.match(rendered, /In a local native session, start a batch with one `start_roles` call/);
+    assert.match(rendered, /Use `ownerMessage` only in the turn the owner's message began/);
+    assert.match(rendered, /Limit a check's brief to this change and the\s+named risks, not a rerun of every test\./);
+    assert.match(rendered, /run at most one command as you integrate/);
+    assert.doesNotMatch(rendered, /You do not carry out the tasks|run the tests at most once/);
+    assert.doesNotMatch(rendered, /message unchanged as\s+`?brief/);
     assert.doesNotMatch(rendered, /Assign comprehensive\s+testing separately/);
     assert.doesNotMatch(rendered, /the files changed/i);
     assert.ok(rendered.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
@@ -72,21 +82,48 @@ test('routing renderer matches the model and launch cells for template, project 
 });
 
 test('conductor launch and mode changes enforce short turns and risk-based checks', () => {
-  for (const note of [launchNote({ conductor: true }), modeNote(true), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
-    assert.match(note, /Everyone is in the same project group chat\. After your start_role calls, address each assigned role directly with @role/);
+  const local = [launchNote({ conductor: true, ownerWords: true }), modeNote(true, null, false, false, undefined, true)];
+  for (const note of local) {
+    assert.match(note, /start_role with toOwner: true and no brief .*then end the turn without a word.*After a toOwner start, say nothing and address no one\./);
+    assert.match(note, /Start a batch in one start_roles call: roles is an array of start_role fields \(seat, title, brief, allow\), heaviest part first,/);
+    assert.match(note, /heaviest part first, with ownerMessage: true for the batch\./);
+    assert.match(note, /Use ownerMessage only in the turn the owner's message began; in a turn Agentrix starts \(such as a check after roles end\), write the task into each brief\./);
+    assert.match(note, /Each brief: only that role's part, its allowed files and where the interfaces it uses are, never a copy of the owner's words;/);
+    assert.match(note, /never a copy of the owner's words; no test commands; tell it not to read other roles' files\./);
+    assert.match(note, /start_role and start_roles are the only ways to get a helper\./);
+    assert.match(note, /Agentrix wakes you once when a start_roles batch has all ended, earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;/);
+    assert.match(note, /then handle what it lists and end the turn, as the roles still running wake you when they end\./);
+    assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
+  }
+  for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
+    assert.match(note, /Everyone is in the same project group chat\. After a start that does not pass the task through, address each assigned role directly with @role/);
+    assert.match(note, /start_role with toOwner: true.* then end the turn without a word.*After a toOwner start, say nothing and address no one\./);
+    assert.match(note, /all at once, not layer by layer\. Do not explore before dispatching \(no ls, no reading project files\)/);
+    assert.match(note, /Send one independent check only for a risky change, limited to this change and the named risks, not a rerun of every test\./);
+    assert.match(note, /When every role has handed back with its tests passing and their files do not overlap, run at most one command /);
+    assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) as you integrate, then report\./);
+    assert.doesNotMatch(note, /run the tests at most once/);
+    assert.doesNotMatch(note, /message unchanged as brief/);
     assert.match(note, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
     assert.match(note, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate all multistep investigations, verification and long commands to roles\./);
     assert.match(note, /Never wait or poll just to keep a turn open\./);
-    assert.match(note, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change\./);
+    assert.match(note, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change,/);
     assert.match(note, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
     assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
+    assert.match(note, /start_role is the only way to get a helper\./);
+    assert.doesNotMatch(note, /start_roles|ownerMessage/, 'a terminal lead starts each role with start_role');
   }
-  for (const note of [launchNote({ conductor: true, hasRoles: false }), modeNote(true, null, false, false, false)]) {
+  for (const note of [launchNote({ conductor: true, remote: true }), launchNote({ conductor: true, remote: true, ownerWords: true }), modeNote(true, null, true)]) {
+    assert.doesNotMatch(note, /start_roles|ownerMessage/, 'an SSH lead starts each role with start_role');
+    assert.match(note, /start_role is the only way to get a helper\./);
+    assert.match(note, /every start_role in one reply, heaviest part first\./);
+  }
+  for (const note of [launchNote({ conductor: true, roles: [] }), modeNote(true, null, false, false, false)]) {
     assert.doesNotMatch(note, /independent check|blocking problems/);
   }
 });

@@ -614,7 +614,8 @@ def login_cli(tools, name, key, missing):
     raise missing
 
 def cli_version(file, launch_env, minimum, outdated, unknown):
-    """The version `file --version` prints, at `minimum` or later; else the error code `outdated` with its message."""
+    """The version `file --version` prints, at `minimum` or later, as (version, release); else the error code `outdated` with
+    its message. `version` is its x.y.z; `release` says no prerelease (-beta.1) or build (+abc) suffix follows it."""
     version = subprocess.Popen([file, "--version"], env=launch_env, stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=True)
     try:
@@ -627,7 +628,7 @@ def cli_version(file, launch_env, minimum, outdated, unknown):
     found = re.search(br"\b[0-9]+\.[0-9]+\.[0-9]+\b", stdout)
     if version.returncode or not found or tuple(map(int, found.group().split(b"."))) < tuple(map(int, minimum.split("."))):
         raise cli_error(*outdated)
-    return found.group().decode("ascii")
+    return found.group().decode("ascii"), stdout[found.end():found.end() + 1] not in (b"-", b"+")
 
 def resolve_agy(env, minimum, tools=None):
     tools = login_tools(env) if tools is None else tools
@@ -638,13 +639,13 @@ def resolve_agy(env, minimum, tools=None):
     return file, launch_env
 
 def resolve_claude(env, minimum, tools=None):
-    """The server's own Claude Code, found as the owner's terminal finds it, with its version: (file, env, version)."""
+    """The server's own Claude Code, found as the owner's terminal finds it, with its version: (file, env, version, release)."""
     tools = login_tools(env) if tools is None else tools
     file = login_cli(tools, "claude", "AGENTRIX_CLAUDE", cli_error("claude_cli_required", "Claude Code was not found on the remote login PATH."))
     launch_env = dict(env, PATH=tools.get("AGENTRIX_PATH") or env.get("PATH", ""))
-    version = cli_version(file, launch_env, minimum, ("claude_cli_outdated", "Remote Claude Code %s or later is required." % minimum),
+    version, release = cli_version(file, launch_env, minimum, ("claude_cli_outdated", "Remote Claude Code %s or later is required." % minimum),
         "Could not determine the remote Claude Code version.")
-    return file, launch_env, version
+    return file, launch_env, version, release
 
 def check_agy_role_server(cwd):
     try:
@@ -854,11 +855,12 @@ class Worker:
 
     def claude_check(self, minimum):
         """Finds the server's Claude Code and checks its version, for this channel's later claude_open. `root`: the server
-        user is root, where Claude Code refuses to skip its permission checks, so the desktop asks for them in another mode."""
+        user is root, where Claude Code refuses to skip its permission checks, so the desktop asks for them in another mode.
+        `release`: its version printed as a plain release, with no prerelease or build suffix."""
         if not isinstance(minimum, str) or not re.fullmatch(VERSION, minimum): raise ValueError("Invalid remote Claude Code check.")
-        file, env, version = resolve_claude(self.agent_env, minimum, self.dispatch_login)
+        file, env, version, release = resolve_claude(self.agent_env, minimum, self.dispatch_login)
         self.claude_launch = (file, env)
-        return {"version": version, "root": os.geteuid() == 0}
+        return {"version": version, "release": release, "root": os.geteuid() == 0}
 
     def claude_transcript(self, session_id, offset):
         """A page of one saved conversation's transcript, from where the checked Claude Code keeps this project folder's

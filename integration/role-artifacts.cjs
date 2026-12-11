@@ -68,17 +68,18 @@ const repoRelative = file => {
 };
 const finishRole = {
   name: 'finish_role',
-  description: 'Save your concise final handback for the lead (answer, decisions, approvals, findings, verification, dead ends). '
+  description: 'Save your concise final handback (answer,decisions, approvals, findings, verification, dead ends). '
     + 'Report only key info affecting progress, delegation, interface/data changes, or decisions; omit filler, process logs, and irrelevant details. '
     + 'Agentrix checks the handback before it saves it: a missing deadEnds, or a team contract that changed while you worked, is refused with what to do. '
-    + 'Once saved, reply with one short confirmation only—Agentrix uses what finish_role saved.',
+    + 'Once saved, send nothing more, not even a short confirmation: Agentrix uses what finish_role saved.',
   inputSchema: object({
-    answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES,
-      get description() { return require('./dispatch.cjs').ROLE_ANSWER_RULE.en; } },
+    // The brief carries these rules once, in the task's language.
+    answer: { ...string, minLength: 1, maxLength: ANSWER_BYTES, description: 'Results for a person, written by the "Plain replies" rules of your brief.' },
     needsDecision: list(object({ question: string, options: list(object({ label: string, effect: string })), recommendation: string })),
     needsApproval: list(object({ action: string, reason: string })),
     findings: { ...list({ ...string, maxLength: 1000 }, 20),
-      description: 'Essential handoff details only for the lead or next role (changed interfaces/data, pitfalls, file:line, commands); '
+      description: 'Essential handoff details only for the lead or next role (changed interfaces/data, pitfalls, file paths, commands; '
+        + 'line numbers only for a defect or blocker); '
         + 'omit trivial or unchanged notes. Up to 20 items, 1000 chars each.' },
     verification: object({
       ran: list(object({ command: string, result: { ...string, enum: ['pass', 'fail', 'skipped'] }, note: string })),

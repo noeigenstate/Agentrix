@@ -484,3 +484,62 @@ test('withoutShims also puts back a hook variable that still names an Agentrix h
   assert.equal('AGENTRIX_SHIM_USER_BASH_ENV' in clean, false);
   assert.deepEqual(withoutShims({ BASH_ENV: 'user-bash-env', ZDOTDIR: 'user-zdotdir' }), { BASH_ENV: 'user-bash-env', ZDOTDIR: 'user-zdotdir' }, "the user's own values stay");
 });
+
+// Claude Code on Windows refuses a command too long for one piece while bash reads BASH_ENV first, so a Claude planner
+// there gets the CLAUDE_ENV_FILE hook and the PATH shims, never Agentrix's BASH_ENV; the user's own BASH_ENV is theirs.
+test("withShims without bashEnv leaves Agentrix's BASH_ENV out and keeps the user's own, nested or not, for withoutShims to give back", t => {
+  const { withoutShims } = require('../electron/shared/agentrix-shims.cjs');
+  const { file, claudeEnvFile } = sessionBootstrap(temporary(t)), hook = `${posix(shims)}/hooks/bash-env.sh`;
+  const plain = shim().withShims({ PATH: 'tools', AGENTRIX_BOOTSTRAP: file }, { depth: 0, bashEnv: false });
+  assert.equal('BASH_ENV' in plain, false); assert.equal('AGENTRIX_SHIM_USER_BASH_ENV' in plain, false);
+  assert.equal(plain.CLAUDE_ENV_FILE, claudeEnvFile); assert.equal(plain.PATH.split(path.delimiter)[0], shims);
+  const own = shim().withShims({ PATH: 'tools', BASH_ENV: 'user-bash-env', AGENTRIX_BOOTSTRAP: file }, { depth: 0, bashEnv: false });
+  assert.equal(own.BASH_ENV, 'user-bash-env'); assert.equal(own.AGENTRIX_SHIM_USER_BASH_ENV, 'user-bash-env');
+  assert.equal(withoutShims(own).BASH_ENV, 'user-bash-env', "the owner's terminal gets the user's own BASH_ENV back");
+  // A Claude planner started inside a planner that has Agentrix's hook.
+  for (const user of [{ BASH_ENV: 'user-bash-env' }, {}]) {
+    const outer = shim().withShims({ PATH: 'tools', ...user, AGENTRIX_BOOTSTRAP: file }, { depth: 0 });
+    assert.equal(outer.BASH_ENV, hook, 'other sessions keep the hook');
+    const inner = shim().withShims(outer, { depth: 0, bashEnv: false });
+    assert.equal(inner.BASH_ENV, user.BASH_ENV, "the incoming hook gives way to the user's own, or to none");
+    assert.equal(inner.AGENTRIX_SHIM_USER_BASH_ENV, user.BASH_ENV);
+    assert.equal(withoutShims(inner).BASH_ENV, user.BASH_ENV);
+  }
+});
+
+test('a native Claude session on Windows gets no BASH_ENV of Agentrix\'s; Codex there and every session elsewhere keep it', t => {
+  const { file: bootstrapFile, claudeEnvFile } = sessionBootstrap(temporary(t)), hook = `${posix(shims)}/hooks/bash-env.sh`;
+  const inputs = (platform, BASH_ENV) => require('../electron/features/native-session/host-inputs.cjs').createHostInputs({ platform,
+    withoutAppImage: env => env, createTerminalEnvironment: (_env, bootstrap) => require('../electron/terminal-env.cjs').createTerminalEnvironment({
+      PATH: 'tools', ...(BASH_ENV && { BASH_ENV }) }, bootstrap) });
+  const env = (platform, agent, BASH_ENV) => inputs(platform, BASH_ENV).nativeEnvironment(bootstrapFile, null, { agent });
+  const claude = env('win32', 'claude');
+  assert.equal('BASH_ENV' in claude, false);
+  assert.equal(claude.CLAUDE_ENV_FILE, claudeEnvFile); assert.equal(claude.PATH.split(path.delimiter)[0], shims);
+  assert.equal(env('win32', 'claude', 'user-bash-env').BASH_ENV, 'user-bash-env', "the user's own BASH_ENV is theirs to keep");
+  for (const [platform, agent] of [['win32', 'codex'], ['win32', 'agy'], ['darwin', 'claude'], ['linux', 'claude'], ['linux', 'codex']]) {
+    assert.equal(env(platform, agent).BASH_ENV, hook, `${agent} on ${platform}`);
+    assert.equal(env(platform, agent, 'user-bash-env').AGENTRIX_SHIM_USER_BASH_ENV, 'user-bash-env', `${agent} on ${platform}`);
+  }
+});
+
+test("a Claude Code a Windows planner starts from its shell gets the user's own BASH_ENV, not Agentrix's; elsewhere and for Codex it is as it was", async () => {
+  const runs = [], launch = (file, args, options) => {
+    const child = new EventEmitter(); runs.push(options.env);
+    queueMicrotask(() => child.emit('exit', 0, null));
+    return child;
+  };
+  const hook = `${posix(shims)}/hooks/bash-env.sh`;
+  const env = user => ({ ...planner, AGENTRIX_SHIMS: posix(shims), BASH_ENV: hook, ...(user && { AGENTRIX_SHIM_USER_BASH_ENV: user }) });
+  const run = async (agent, platform, user) => {
+    runs.length = 0;
+    await shim().intercept([agent, '--', '--version'], { env: env(user), stderr: output(), locate: async () => 'real', launch, platform });
+    return runs[0];
+  };
+  assert.equal('BASH_ENV' in await run('claude', 'win32'), false);
+  assert.equal((await run('claude', 'win32', 'user-bash-env')).BASH_ENV, 'user-bash-env');
+  assert.equal((await run('claude', 'win32', 'user-bash-env')).AGENTRIX_SHIM_USER_BASH_ENV, 'user-bash-env', 'withoutShims can still give it back');
+  for (const [agent, platform] of [['claude', 'linux'], ['claude', 'darwin'], ['codex', 'win32']]) {
+    assert.equal((await run(agent, platform, 'user-bash-env')).BASH_ENV, hook, `${agent} on ${platform}`);
+  }
+});

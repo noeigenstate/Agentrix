@@ -6,9 +6,9 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { builtinModules } = require('node:module');
-const { briefOf, runtimeFiles, dispatchCompanions, REPORT_RULES_SECTION, TASK_HANDBACK } = require('../integration/dispatch.cjs');
-const { ROLE_ANSWER_RULE } = require('../electron/features/agents/role-definition.cjs');
-const { frontMatter } = require('../electron/shared/front-matter.cjs');
+const { briefOf, runtimeFiles, dispatchCompanions, PLAIN_REPLIES, TASK_HANDBACK } = require('../integration/dispatch.cjs');
+const { ROLE_ANSWER_RULE, reportRules } = require('../electron/features/agents/role-definition.cjs');
+const { LOCKED_CONTEXT } = require('../electron/features/agents/dispatch-memory.cjs');
 const { readKeyValue } = require('../electron/features/agents/dispatch-events.cjs');
 const { copyHelper } = require('../electron/features/lab/session.cjs');
 const { memoryModules } = require('../electron/features/lab/executor.cjs');
@@ -17,7 +17,40 @@ const root = path.resolve(__dirname, '..');
 const read = file => fs.readFileSync(path.join(root, file), 'utf8');
 const requires = source => [...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"]\s*\)/g)].map(match => match[1]);
 
-test('local and SSH layouts give both providers the shipped plain replies body in every brief size', t => {
+// The rules a shorter brief must never lose, whatever the CLI, the brief's size, its reader or the machine the helper runs on.
+function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
+  const has = (pattern, what) => assert.match(text, pattern, `${label}: ${what}`);
+  if (readOnly) {
+    has(agent === 'codex' ? /^- Scope: This task is read-only: change, create and delete no file\.$/m
+      : /^- Scope: This task is read-only: do not change, create, or delete project files\.$/m, 'read-only scope');
+    if (agent === 'claude') has(/^- Read-only tool permissions do not sandbox shell commands\. Run only commands that leave files unchanged\.$/m, 'shell scope');
+    if (agent === 'agy') has(/^- For this read-only role, execute only commands that leave files unchanged\.$/m, 'shell scope');
+    if (small) has(/# Files you may change\n\nNone\./, 'no files');
+  } else {
+    has(/# Files you may change\n\n- `src\/a\.js`\n\nChange nothing else; other changes are rejected\. If you need another file, stop and say which and why\./, 'file scope');
+    // The helper looked in the project, on the server for SSH, and found none: the role is told so and searches for none.
+    has(/^- Code standard: this project has none\.$/m, 'code standard');
+  }
+  if (agent === 'agy') has(/^- ACP approvals do not sandbox other commands: run only what this role allows\.$/m, 'ACP commands');
+  // Tools may write the system temp folder and caches, so a role does not point them into the project.
+  has(new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
+    + '\\(system temp and caches aside; never move them into it\\), or start another worker or agent\\.$', 'm'), 'git, project, temp and agents');
+  has(/^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working\.$/m, 'user, GUI and clipboard');
+  has(/^- Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$|^- Take the smaller option and note the other\. Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$/m, 'refusals');
+  has(/^Call finish_role with answer and deadEnds \(required, \[\] if none[^)]*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\.$/m, 'finish_role');
+  assert.ok(text.endsWith(TASK_HANDBACK), `${label}: the handback reminder follows the task`);
+  has(/^- Write in the task's language; code and comments follow the project\.$/m, 'task language');
+  assert.equal(text.split(reportRules('zh')).length, 2, `${label}: the Chinese answer rule once`);
+  assert.ok(!text.includes(ROLE_ANSWER_RULE.en), `${label}: no English answer rule`);
+  if (agent === 'claude') has(/^- Never call ExitPlanMode\.$/m, 'ExitPlanMode');
+  else assert.doesNotMatch(text, /ExitPlanMode/);
+  if (toOwner) {
+    has(/# Your answer goes to the owner\n\nAnswer the owner, not the lead\.\nCall finish_role /, 'owner answer');
+    assert.doesNotMatch(text, /finish_role\.findings/, `${label}: no notes for the lead`);
+  }
+}
+
+test('local and SSH helpers keep every safety, scope, handback and language rule in each CLI and brief size', t => {
   const install = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'agx-dispatch-carried-'));
   t.after(() => fs.rmSync(install, { recursive: true, force: true }));
   const cwd = path.join(install, 'project'), remoteHelper = path.join(install, 'dispatch.cjs');
@@ -30,19 +63,27 @@ test('local and SSH layouts give both providers the shipped plain replies body i
     fs.writeFileSync(target, content);
   }
   const remote = require(remoteHelper);
-  const body = frontMatter(read('resources/skills/plain-reply/SKILL.md')).body.replace(/\r\n/g, '\n').trim();
-  const task = Buffer.from('用户的任务。');
+  const task = Buffer.from('用户的任务。'), team = { context: () => [] };
   assert.deepEqual(JSON.parse(JSON.stringify(remote.runtimeFiles())), carried);
   assert.deepEqual(remote.openDispatchMemory(cwd, { env: { AGENTRIX_REMOTE_ROLE_TOOLS: '1' } }), { available: false, reason: 'ssh_memory_on_desktop' });
-  for (const render of [briefOf, remote.briefOf]) for (const agent of ['claude', 'codex', 'agy']) for (const small of [false, true]) {
-    const [rules, prompt] = render({ agent, cwd, allow: [], small }, task).toString('utf8').split('\n\n# Task\n\n');
-    assert.equal(prompt, task.toString('utf8') + (small ? TASK_HANDBACK : ''), 'a role that hands back is reminded after its task');
-    assert.ok(rules.includes(`\n\n${REPORT_RULES_SECTION}\n\n${body}`));
-    assert.equal(rules.split(REPORT_RULES_SECTION).length, 2);
-    assert.ok(rules.includes(ROLE_ANSWER_RULE.en) && rules.includes(ROLE_ANSWER_RULE.zh));
-    assert.ok(rules.endsWith(`\n\n${body}`));
-    assert.equal(rules.split(body).length, 2);
-    assert.match(rules, /# Standing rules/);
+  assert.equal(remote.PLAIN_REPLIES, PLAIN_REPLIES);
+  const variants = { write: { allow: ['src/a.js'] }, read: { allow: [], readOnly: true }, smallWrite: { allow: ['src/a.js'], small: true },
+    smallRead: { allow: [], readOnly: true, small: true }, toOwner: { allow: ['src/a.js'], toOwner: true } };
+  for (const [where, render, env] of [['local', briefOf, {}], ['ssh', remote.briefOf, { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }]]) {
+    for (const agent of ['claude', 'codex', 'agy']) for (const [name, variant] of Object.entries(variants)) {
+      const options = { agent, cwd, ...variant, ...(agent === 'claude' && variant.readOnly && { readOnly: false, permission: 'dontAsk' }) };
+      const text = render(options, task, team, { env }).toString('utf8');
+      const label = `${where}/${agent}/${name}`;
+      assertKeptRules(text, { agent, readOnly: !!variant.readOnly, small: !!variant.small, toOwner: !!variant.toOwner, label });
+      // No project memory reached this brief, so it names no memory tool.
+      assert.doesNotMatch(text, /memory_search|memory_get|file_history|my_task|task_board|check_result|propose_memory/, label);
+    }
+  }
+  // The owner's locked entries and rules come in the memory context, which a role card never pushes out.
+  const locked = LOCKED_CONTEXT + '- contract billing: amounts are cents\n\n## Owner rules\n- Keep cents: never floats';
+  for (const agent of ['claude', 'codex', 'agy']) for (const small of [false, true]) {
+    const text = briefOf({ agent, cwd, allow: ['src/a.js'], small, roleCard: 'R'.repeat(4096) }, task, team, { memoryContext: locked }).toString();
+    assert.ok(text.includes(locked), `${agent} small=${small} keeps the locked context and owner rules`);
   }
 });
 
@@ -101,7 +142,7 @@ test("the lab's private helper bundle carries runtimeFiles() and loads every mod
   const expected = ['dispatch.cjs', ...Object.keys(runtimeFiles()).map(file => 'electron/' + file)].sort();
   assert.deepEqual(Object.keys(modules).sort(), expected);
   const bundledDispatch = memoryModules(modules);
-  assert.equal(bundledDispatch.REPORT_RULES_SECTION, REPORT_RULES_SECTION);
+  assert.equal(bundledDispatch.PLAIN_REPLIES, PLAIN_REPLIES);
   for (const name of Object.keys(modules)) memoryModules(modules, name);
   const ownerMention = memoryModules(modules, 'electron/features/agents/owner-mention.cjs');
   assert.equal(ownerMention.detectOwnerMention('@主人 请确认')?.token, '@主人');

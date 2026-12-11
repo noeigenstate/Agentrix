@@ -161,8 +161,9 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     const lockedOnly = ({ locked } = {}) => locked?.lines.length ? deliver(locked.delivered, LOCKED_CONTEXT + locked.lines.join('\n')) : '';
     if (budget <= 0) return lockedOnly(teamOf(0));
     const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
-    const footer = 'Use my_task, task_board, memory_search, file_history or check_result for details. '
-      + 'Propose what the team should keep with propose_memory; it stays an UNVERIFIED draft until Agentrix verifies it.';
+    const active = activeTasks(memory.db, taskId);
+    const { others, checks } = memorySignals(memory.db, taskId, id, code_fingerprint);
+    const footer = memoryFooter({ board: !!(task.parent_task_id || task.depends_on.length || active.length), checks });
     const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450)].filter(Boolean);
     const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
     if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
@@ -171,13 +172,15 @@ function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_
     const team = teamOf(Math.min(small ? 560 : 1500, remaining()));
     if (team?.markdown) sections.push(team.markdown);
     if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
-    const board = !small && briefTaskBoard(memory.db, taskId, remaining());
+    const board = !small && briefTaskBoard(active, remaining());
     if (board) sections.push(board);
-    const related = briefRelatedRecords(memory.reader, { taskId, files, brief: text, small, code_fingerprint }, remaining());
+    const related = briefRelatedRecords(memory, { taskId, runId: id, files, brief: text, small, code_fingerprint }, remaining());
     if (related.markdown) sections.push(related.markdown);
     const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
     if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
-    return deliver(team?.delivered, [...sections, footer].join('\n\n'));
+    // Beside this task and run alone the project holds nothing a memory tool could find, so the brief names none.
+    const usable = sections.length > 1 || others || checks;
+    return deliver(team?.delivered, [...sections, ...(usable ? [footer] : [])].join('\n\n'));
   } catch {
     notice('memory_write_unavailable', 'brief');
     return '';
@@ -230,7 +233,7 @@ function briefOwnerRules(reader, files, limit) {
   return briefSection(heading, lines, limit);
 }
 
-function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerprint }, limit) {
+function briefRelatedRecords({ reader, db }, { taskId, runId, files, brief, small, code_fingerprint }, limit) {
   const count = small ? 1 : 2;
   const failures = reader.recentFailedChecks?.({ task_id: taskId, files, limit: count, code_fingerprint })?.checks ?? [];
   const bugs = reader.protectedBugs?.({ files, limit: count })?.bugs ?? [];
@@ -239,21 +242,44 @@ function briefRelatedRecords(reader, { taskId, files, brief, small, code_fingerp
     ...bugs.map(bug => '- Fixed issue ' + utf8Prefix(bug.title, 110) + ' | ' + utf8Prefix(bug.protections.map(item => item.command).join(', '), 140)),
   ])];
   const slotsLeft = 5 - lines.length;
-  const history = !small && slotsLeft > 0 ? briefFileHistory(reader, files, brief, taskId, slotsLeft) : [];
+  const history = !small && slotsLeft > 0 ? briefFileHistory(reader, files, brief, item => !ownRecord(db, item, taskId, runId), slotsLeft) : [];
   const markdown = briefSection('Related checks and fixes', [...lines, ...history.map(item => item.line)], Math.min(small ? 530 : 1010, limit));
   const shown = new Set(markdown.split('\n'));
   return { markdown, exclude: history.filter(item => item.id && shown.has(item.line)).map(item => item.id) };
 }
 
-function briefTaskBoard(db, taskId, limit) {
-  if (!db?.prepare) return '';
+// The other tasks on the board: live, or handed back and not yet settled.
+function activeTasks(db, taskId) {
+  if (!db?.prepare) return [];
   // A wait nobody is running and a task delivered long ago do not take a slot. Both are read from the rows now.
   const left = memoryModules().excludedBoardTasks(db, " WHERE archived=0 AND status IN ('waiting','handed_back')", [],
     { excludeStaleWaiting: true, excludeSettled: true });
-  const active = db.prepare("SELECT id,seat,status,title,coalesce((SELECT r.allow_globs_json FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL "
+  return db.prepare("SELECT id,seat,status,title,coalesce((SELECT r.allow_globs_json FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL "
     + "ORDER BY r.started_at DESC,r.rowid DESC LIMIT 1),t.allow_globs_json) AS scope FROM tasks t "
     + "WHERE id<>? AND archived=0 AND status IN ('planned','queued','running','waiting','blocked','changes_requested','handed_back')"
     + ' AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC,id DESC LIMIT 12').all(taskId, JSON.stringify(left));
+}
+
+// Whether the project holds records beside this task and run: another task or an earlier run of this one, and a check
+// saved at this code state that check_result would answer as reusable.
+function memorySignals(db, taskId, runId, codeFingerprint) {
+  if (!db?.prepare) return { others: false, checks: false };
+  const others = !!db.prepare('SELECT 1 FROM tasks WHERE id<>? UNION ALL SELECT 1 FROM runs WHERE task_id=? AND id<>? LIMIT 1')
+    .get(taskId, taskId, runId);
+  const checks = !!codeFingerprint && !!db.prepare("SELECT 1 FROM checks WHERE code_fingerprint=? AND code_fingerprint_inferred=0 "
+    + "AND status IN ('pass','fail') LIMIT 1").get(codeFingerprint);
+  return { others, checks };
+}
+
+// The last lines of a brief that carries project records: they are already all that relate to the task, so a tool is for more detail only.
+function memoryFooter({ board, checks }) {
+  return 'That is every record related to this task; use memory_search, memory_get'
+    + (board ? ', file_history, my_task or task_board' : ' or file_history') + ' only for more detail.'
+    + (checks ? ' Before rerunning a check, look it up with check_result; skip the rerun only when check.reusable is true.' : '')
+    + ' Use propose_memory only for a non-obvious fact others would otherwise hit again.';
+}
+
+function briefTaskBoard(active, limit) {
   if (!active.length) return '';
   const lines = active.map(({ id, seat, status, title, scope }) =>
     '- ' + id + ' | ' + (seat ?? 'unassigned') + ' | ' + status + ' | '
@@ -261,14 +287,28 @@ function briefTaskBoard(db, taskId, limit) {
   return briefSection('Project tasks', lines, Math.min(1010, limit));
 }
 
-function briefFileHistory(reader, files, brief, taskId, limit) {
+// A record of this task or this run, or the owner's message of a turn not yet answered, is what the dispatch itself is
+// carrying out: the lead's brief restates that message, so its words match the search and it would only send the role to the tools.
+const OWN_TIMELINE = "SELECT 1 FROM timeline t WHERE t.id=? AND (t.run_id=? OR t.task_id=? OR t.kind='owner_ask' AND NOT EXISTS ("
+  + "SELECT 1 FROM timeline r WHERE r.kind='orchestrator_reply' AND (t.provider_session_id IS NULL OR r.provider_session_id=t.provider_session_id)"
+  + ' AND (r.turn_id=t.turn_id OR t.turn_id IS NULL AND r.occurred_at>=t.occurred_at)))';
+
+function ownRecord(db, item, taskId, runId) {
+  if (item.task_id === taskId) return true;
+  if (!db?.prepare) return false;
+  if (item.entity_type === 'timeline') return !!db.prepare(OWN_TIMELINE).get(item.entity_id, runId, taskId);
+  return item.entity_type === 'change' && !!db.prepare('SELECT 1 FROM changes WHERE id=? AND run_id=?').get(item.entity_id, runId);
+}
+
+function briefFileHistory(reader, files, brief, related, limit) {
   const path = files.find(file => !/[*?]/.test(file));
   const history = path ? reader.fileHistory?.({ path, limit: Math.min(3, limit), include_checks: false, include_bugs: false })?.entries ?? [] : [];
   if (history.length) return history.map(row => ({ line: '- ' + path + ' | ' + utf8Prefix(row.commit_subject ?? row.change_kind, 120) }));
   if (limit < 4) return [];
   const query = brief.match(/[\p{L}\d_.-]{3,}/gu)?.slice(0, 2).join(' ');
-  const matches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: 2 })?.items ?? [] : [];
-  return matches.filter(item => item.task_id !== taskId).map(item => ({
+  // Search past the two shown, so the dispatch's own records leave no gap.
+  const matches = query ? reader.search?.({ query, kinds: ['change', 'bug', 'timeline'], limit: 6 })?.items ?? [] : [];
+  return matches.filter(related).slice(0, 2).map(item => ({
     line: '- ' + utf8Prefix(item.title, 120) + ' | ' + utf8Prefix(item.snippet, 120),
     id: item.entity_type === 'timeline' ? item.entity_id : null,
   }));

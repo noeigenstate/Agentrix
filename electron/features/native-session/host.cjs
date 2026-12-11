@@ -4,7 +4,8 @@ const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, roleEndText } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, leadBatch, roleEndText } = require('../agents/lead-runs.cjs');
+const { createRoleBatches } = require('./role-batches.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 
@@ -34,8 +35,41 @@ function settleRoleInput(pending, { type, payload }) {
 // A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
 // is sent on the owner's next turn or once the switch settles.
 const noticeKeyOf = ({ event, system }) => system ? { id: system.key, kind: 'system' } : { id: event.id, kind: 'finished' };
-const noticeText = ({ event, system }, result) => system ? system.text : roleEndText(event, result);
 const noticeName = ({ id, kind }) => `${kind}:${id}`;
+
+// Codex takes one input of up to 1 MiB. A notice stays under this: past it each handback is cut to its share, and the cut one says
+// to read the rest with role_result.
+const NOTICE_BYTES = 960 * 1024;
+function endsText(ends, note) {
+  const join = texts => [...texts, ...(note ? [note] : [])].join('\n\n');
+  const full = ends.map(end => roleEndText(end.event, end.result));
+  if (Buffer.byteLength(join(full)) <= NOTICE_BYTES) return join(full);
+  const texts = [...full];
+  let room = NOTICE_BYTES - Buffer.byteLength(join(ends.map(() => ''))), left = ends.length;
+  // Shortest first: one within its share stays whole and leaves the rest of it to the longer ones.
+  for (const index of [...ends.keys()].sort((a, b) => Buffer.byteLength(full[a]) - Buffer.byteLength(full[b]))) {
+    const share = Math.floor(room / left--);
+    // A UTF-16 unit takes at most 3 bytes in UTF-8.
+    if (Buffer.byteLength(full[index]) > share) texts[index] = roleEndText(ends[index].event, ends[index].result, Math.max(0, Math.floor(share / 3)));
+    room -= Buffer.byteLength(texts[index]);
+  }
+  return join(texts);
+}
+
+// A batch let go again while its earlier ends still wait for the lead joins them in one notice; a lone end queued again replaces
+// itself. Either way the earlier hold is freed.
+function joinHeld(prior, next) {
+  if (!next.members) { prior.release?.(true); return next; }
+  const ids = new Set(next.members.map(end => end.event.id));
+  return { ...next, members: [...prior.members.filter(end => !ids.has(end.event.id)), ...next.members],
+    release: replay => { prior.release?.(replay); next.release?.(replay); } };
+}
+
+// The pane's own stuck check of a running role (agent-calls.cjs observeDispatchActivity), or nothing.
+function roleStuck(deps, id, runId) {
+  const call = (deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id))?.byId?.(`dispatch:${runId}`);
+  return call && !call.done ? call.stuck ?? null : null;
+}
 
 function createRoleDelivery(deps) {
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap();
@@ -43,30 +77,38 @@ function createRoleDelivery(deps) {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
   };
+  const batches = createRoleBatches({ readBatch: leadBatch, readReceipt: deps.readRoleReceipt, report: deps.report,
+    told: (id, runId) => deps.hasRoleNotice?.(id, { id: runId, kind: 'finished' }) === true,
+    readResult: (id, project, runId) => project?.kind !== 'ssh' && deps.readLeadHandback ? deps.readLeadHandback(deps.sessions.get(id), project, runId) : null,
+    stuck: (id, runId) => roleStuck(deps, id, runId),
+    bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
+    every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
+  (id, notice) => send(deps.sessions.get(id), notice));
   function holdSystem(id, notice) {
     if (!systems.has(id)) systems.set(id, new Map());
     const held = systems.get(id);
     held.set(notice.system.key, notice);
     if (held.size > 32) held.delete(held.keys().next().value);
   }
+  // `notice`: a system notice, one role end, or a start_roles batch's ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
-    const { project, event, release, system } = notice;
+    const { project, event, release, system, members } = notice;
     if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
     const id = s.terminalId;
     const hold = shouldWait => {
       if (system) return holdSystem(id, notice);
       if (!shouldWait) return release?.();
       if (!ends.has(id)) ends.set(id, new Map());
-      const pending = ends.get(id);
-      pending.set(event.id, notice);
+      const pending = ends.get(id), key = members ? `batch:${notice.batch}` : event.id, prior = pending.get(key);
+      pending.delete(key);
+      pending.set(key, prior && prior !== notice ? joinHeld(prior, notice) : notice);
       if (pending.size > 128) {
         const oldest = pending.keys().next().value;
         pending.get(oldest).release?.(true);
         pending.delete(oldest);
       }
     };
-    const key = noticeKeyOf(notice);
-    if (deps.hasRoleNotice?.(id, key)) return release?.(true);
+    if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) return release?.(true);
     const change = switching(id);
     if (change) return hold(change.fromAgent);
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
@@ -76,26 +118,40 @@ function createRoleDelivery(deps) {
     }
     if (deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(true);
     const conversation = s.roleDeliveryId;
-    const result = !system && project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, event.id) : null;
-    if (!system && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, event.id)) return release?.();
-    // A result the lead already read is told; the notice is recorded as delivered so no other lead gets it either.
-    if (!system && s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, event.id)) {
-      try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
-      return release?.(true);
+    // The role ends this lead has still to hear, each with its handback. One the lead already read is recorded as told, so no
+    // other lead gets it either; one of another conversation is let go. A single end awaits only what it reads.
+    const told = system ? [notice] : [];
+    for (const end of system ? [] : members ?? [notice]) {
+      const key = noticeKeyOf(end), runId = end.event.id;
+      if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
+      const result = end.result ?? (project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
+      if (!result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) { end.release?.(); continue; }
+      if (s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, runId)) {
+        try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
+        end.release?.(true);
+        continue;
+      }
+      told.push({ ...end, result });
     }
+    if (!told.length) return;
+    if (!system && !members && !notice.alone && project.kind !== 'ssh' && s.bootstrapFile && await batches.hold(s, told[0])) return;
     if (conversation !== s.roleDeliveryId) return release?.();
     const next = switching(id);
     if (deps.sessions.get(id) !== s || next) return hold(next?.fromAgent);
     // A notice the lead still holds queued is not sent again: it is recorded once the lead takes it.
     if (!sending.has(s)) sending.set(s, new Set());
-    const inFlight = sending.get(s), name = noticeName(key);
-    if (inFlight.has(name) || deps.hasRoleNotice?.(id, key)) return release?.(true);
-    inFlight.add(name);
-    const text = noticeText(notice, result), clientMessageId = system ? deps.randomUUID() : event.id;
+    const inFlight = sending.get(s), fresh = told.filter(end => !inFlight.has(noticeName(noticeKeyOf(end))) && !deps.hasRoleNotice?.(id, noticeKeyOf(end)));
+    if (!fresh.length) return release?.(true);
+    const names = fresh.map(end => noticeName(noticeKeyOf(end)));
+    for (const name of names) inFlight.add(name);
+    const text = system ? system.text : endsText(fresh, notice.note);
+    const clientMessageId = system || members ? deps.randomUUID() : event.id;
     const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
-      inFlight.delete(name);
-      try { if (!replay) deps.markRoleNotice?.(id, key); else if (system) holdSystem(id, notice); }
-      catch (error) { deps.report(error); }
+      for (const name of names) inFlight.delete(name);
+      try {
+        if (!replay) for (const end of fresh) deps.markRoleNotice?.(id, noticeKeyOf(end));
+        else if (system) holdSystem(id, notice);
+      } catch (error) { deps.report(error); }
       finally { release?.(replay); }
     });
     try {
@@ -107,13 +163,15 @@ function createRoleDelivery(deps) {
   function send(s, notice, inherited) {
     return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
   }
-  async function flushRoleEnds(id) {
+  // `batches: false` leaves the batches' waits alone: an owner's turn is no reason to tell a batch early.
+  async function flushRoleEnds(id, { batches: waits = true } = {}) {
     const events = ends.get(id);
     ends.delete(id);
     for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
     const held = systems.get(id);
     systems.delete(id);
     for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
+    if (waits) await batches.flush(id);
   }
   return {
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
@@ -127,13 +185,14 @@ function createRoleDelivery(deps) {
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
       settleRoleInput(inputs.get(s), event);
-      if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId);
+      if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId, { batches: false });
     },
     pendingRoleEnds: id => ends.get(id),
-    flushRoleEnds,
+    flushRoleEnds: id => flushRoleEnds(id),
     discardRoleEnds(id) {
       for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
       ends.delete(id); systems.delete(id);
+      batches.discard(id);
     },
     trackSystemInput: (s, clientMessageId) => rememberRoleInput(inputs, s, clientMessageId),
   };
@@ -359,9 +418,14 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   finally { signal?.removeEventListener('abort', cancel); }
 }
 
-function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
+// A local, non-takeover note was made before this refresh: once the handoff holds only the placeholder, the note no
+// longer asks to read it (handoff.cjs withoutEmptyHandoff).
+async function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
   if (!deps.refreshHandoff || spec.kind === 'ssh' && !remote) return;
-  return deps.refreshHandoff(deps.findProject(spec.terminalId), spec.terminalId, cwd, remote).catch(() => {});
+  await deps.refreshHandoff(deps.findProject(spec.terminalId), spec.terminalId, cwd, remote).catch(() => {});
+  if (spec.kind !== 'ssh' && !spec.takeover && deps.withoutEmptyHandoff) {
+    spec.context = deps.withoutEmptyHandoff(spec.context, deps.handoffFile(spec.terminalId));
+  }
 }
 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {

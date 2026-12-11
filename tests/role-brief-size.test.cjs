@@ -1,0 +1,35 @@
+require('./fixtures/team-isolation.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { briefOf } = require('../integration/dispatch.cjs');
+
+// What Agentrix adds around a task, in characters: the brief without the task's own words. A role reads it on every run.
+function addedChars(options, task) {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-brief-size-'));
+  try {
+    const text = briefOf({ cwd, ...options }, Buffer.from(task), { context: () => [] }, { env: options.env ?? {} }).toString();
+    return [...text].length - [...task].length;
+  } finally { fs.rmSync(cwd, { recursive: true, force: true }); }
+}
+
+const SHORT_LIMIT = 2000, REGULAR_LIMIT = 2500;
+const readOnly = agent => agent === 'claude' ? { permission: 'dontAsk' } : { readOnly: true };
+
+test('small and owner-bound briefs add under 2,000 characters, and regular briefs under 2,500, in each CLI, language and machine', () => {
+  for (const agent of ['claude', 'codex', 'agy']) for (const task of ['Fix the bug.', '修复这个问题。']) {
+    for (const env of [{}, { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }]) {
+      const label = `${agent} ${task} ${env.AGENTRIX_REMOTE_ROLE_TOOLS ? 'ssh' : 'local'}`;
+      for (const options of [{ allow: ['src/a.js'], small: true }, { allow: [], small: true, ...readOnly(agent) }, { allow: ['src/a.js'], toOwner: true }]) {
+        const chars = addedChars({ agent, env, ...options }, task);
+        assert.ok(chars < SHORT_LIMIT, `${label} ${JSON.stringify(options)}: ${chars} characters`);
+      }
+      for (const options of [{ allow: ['src/a.js'] }, { allow: [], ...readOnly(agent) }]) {
+        const chars = addedChars({ agent, env, ...options }, task);
+        assert.ok(chars < REGULAR_LIMIT, `${label} ${JSON.stringify(options)}: ${chars} characters`);
+      }
+    }
+  }
+});

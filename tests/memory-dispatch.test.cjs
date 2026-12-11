@@ -14,7 +14,7 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
 const { diffStatsBetween, snapshot } = require('../electron/boundaries.cjs');
-const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetached, waitDetached } = require('../integration/dispatch.cjs');
+const { run, openDispatchMemory, readCodeFingerprint, startMemoryRun, startDetached, waitDetached, briefOf } = require('../integration/dispatch.cjs');
 const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
 const { readRoleBinding, roleResultServer } = require('../integration/role-artifacts.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
@@ -592,8 +592,9 @@ test('dispatch attaches task, dependency, previous failure and protection eviden
   });
   assert.equal(delivery.exitCode, 0);
   assert.match(delivery.modelPrompt, /Depends on .*handed_back/);
-  assert.match(delivery.modelPrompt, /Skip a rerun only when check\.reusable is true\. If it is false, rerun the check and use the saved result for reference/);
-  assert.match(delivery.modelPrompt, /Consult failed results as usual/);
+  // A dependency keeps my_task and task_board in the hint; no check is saved at this code state, so check_result is not named.
+  assert.match(delivery.modelPrompt, /That is every record related to this task; use memory_search, memory_get, file_history, my_task or task_board only for more detail\./);
+  assert.doesNotMatch(delivery.modelPrompt, /check_result|check\.reusable/);
   assert.match(delivery.modelPrompt, /Failed check node --test old \| Former crash detail/);
   assert.match(delivery.modelPrompt, /Fixed issue Old crash \| node --test guard/);
   const saved = memory.reader.getEntry({ entity_type: 'run', entity_id: binding.runId }).data;
@@ -949,4 +950,82 @@ test('a role brief is the task, owner rules, the board, related records and role
   assert.ok(Buffer.byteLength(tight) + Buffer.byteLength(roleCard) <= 1536);
   assert.match(tight, /## Your task\n/);
   assert.match(tight, /## Owner rules\n[\s\S]*Never drop formal owner rules/);
+});
+
+test('the owner message of the turn not yet answered and the records of this task and run are no related records', t => {
+  const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
+  const f = fixture(t), memory = f.connect(), now = Date.now();
+  const tools = /memory_search|memory_get|file_history|my_task|task_board|check_result|propose_memory/;
+  const run = memory.writer.createRun({ title: 'Rename the guard', description: 'Rename the guard', seat: 'backend', allow: ['lib/*.js'] });
+  const owner = (id, turn, at) => memory.writer.appendTimeline({ id, kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send',
+    provider_session_id: 'lead-session', turn_id: turn, body: 'Rename the guard in lib, please', occurred_at: at });
+  const card = () => dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['lib/*.js'] }, Buffer.from('Rename the guard'), () => {}, null);
+  // The lead restates the owner's message of its running turn, so the search matches it; so it does the run's and the task's own records.
+  owner('owner-now', 'turn-now', now);
+  for (const own of [false, true]) {
+    if (own) {
+      memory.writer.appendTimeline({ id: 'own-run', kind: 'system_notice', speaker_kind: 'system', provenance: 'system_recovery',
+        run_id: run.run_id, body: 'Rename the guard started', occurred_at: now });
+      memory.writer.appendTimeline({ id: 'own-task', kind: 'decision', speaker_kind: 'orchestrator', provenance: 'ipc_send',
+        task_id: run.task_id, body: 'Rename the guard first', occurred_at: now });
+    }
+    const fresh = card();
+    assert.match(fresh, /^## Your task\n/);
+    assert.doesNotMatch(fresh, /## Related checks and fixes|Rename the guard (?:in lib|started|first)/);
+    assert.doesNotMatch(fresh, tools, 'the brief sends the role to no memory tool');
+  }
+  // An owner message of a turn the lead answered is an earlier round, and the brief still carries it.
+  owner('owner-before', 'turn-before', now - 60000);
+  memory.writer.appendTimeline({ id: 'reply-before', kind: 'orchestrator_reply', speaker_kind: 'orchestrator', provenance: 'ipc_send',
+    provider_session_id: 'lead-session', turn_id: 'turn-before', body: 'Done', occurred_at: now - 30000 });
+  const earlier = card();
+  assert.equal(earlier.match(/Rename the guard in lib/g)?.length, 1, 'the earlier round alone');
+  assert.match(earlier, /## Related checks and fixes\n/);
+});
+
+test('a brief names memory tools only for records beside its own task and run, and check_result only for a check saved at this code state', t => {
+  const f = fixture(t), memory = f.connect();
+  const tools = /memory_search|memory_get|file_history|my_task|task_board|check_result|propose_memory/;
+  const card = (options = {}, openMemory) => {
+    const started = startMemoryRun({ id: randomUUID(), brief: Buffer.from('Fix the guard'), env: f.env, ...(openMemory && { openMemory }),
+      options: { cwd: f.cwd, title: 'Fix the guard', role: 'exec', allow: ['src/protected.js'], ...options } });
+    try { return started.memoryContext; } finally { started.memory?.close?.(); }
+  };
+  const archiveAll = () => memory.db.prepare('UPDATE tasks SET archived=1').run();
+  // A new project holds only the task and run this dispatch has just made: no tool is named and the brief points to no lookup.
+  const fresh = card();
+  assert.match(fresh, /^## Your task\n/);
+  assert.doesNotMatch(fresh, tools);
+  const codex = briefOf({ agent: 'codex', cwd: f.cwd, allow: ['src/protected.js'] }, Buffer.from('Fix the guard'), null, { memoryContext: fresh }).toString();
+  assert.doesNotMatch(codex, tools);
+  // An earlier task makes the records worth a search, as all the brief carries; nothing links this task to the board.
+  archiveAll();
+  const earlier = card();
+  assert.match(earlier, /\n\nThat is every record related to this task; use memory_search, memory_get or file_history only for more detail\. /);
+  assert.match(earlier, /Use propose_memory only for a non-obvious fact others would otherwise hit again\.$/);
+  assert.doesNotMatch(earlier, /my_task|task_board|check_result|Use my_task/);
+  // A parent task brings back my_task and task_board.
+  archiveAll();
+  const parent = memory.writer.planTask({ title: 'Parent plan', description: 'Plan', allow: [] }).task_id;
+  archiveAll();
+  assert.match(card({ parentTaskId: parent }), /use memory_search, memory_get, file_history, my_task or task_board only for more detail\./);
+  // check_result is named for a check saved at this code state, never for one whose state was inferred.
+  archiveAll();
+  const fingerprint = readCodeFingerprint(f.cwd);
+  memory.writer.recordChecks([{ id: 'chk-inferred', command: 'node --test guard', status: 'pass', code_fingerprint: fingerprint, code_fingerprint_inferred: true }]);
+  assert.doesNotMatch(card(), /check_result/);
+  archiveAll();
+  memory.writer.recordChecks([{ id: 'chk-observed', command: 'node --test guard', status: 'pass', code_fingerprint: fingerprint }]);
+  assert.match(card(), /Before rerunning a check, look it up with check_result; skip the rerun only when check\.reusable is true\./);
+  // A locked or damaged memory does not stop the dispatch; its brief then holds no memory and names no tool.
+  memory.db.exec('BEGIN EXCLUSIVE');
+  try { assert.equal(card(), ''); } finally { memory.db.exec('COMMIT'); }
+  const damaged = path.join(f.root, 'damaged', 'memory.db');
+  fs.mkdirSync(path.dirname(damaged));
+  fs.writeFileSync(damaged, 'not a database '.repeat(512));
+  const broken = card({}, (cwd, options) => openDispatchMemory(cwd, { ...options, dbPath: damaged }));
+  assert.equal(broken, '');
+  for (const agent of ['claude', 'codex', 'agy']) {
+    assert.doesNotMatch(briefOf({ agent, cwd: f.cwd, allow: ['src/protected.js'] }, Buffer.from('Fix'), null, { memoryContext: broken }).toString(), tools);
+  }
 });

@@ -62,7 +62,9 @@ function runtimeFiles() {
 // A folder as a POSIX shell names it: Git Bash spells C:\x as /c/x.
 const shellFolder = folder => process.platform === 'win32' ? folder.replace(/^([A-Za-z]):/, (_, drive) => '/' + drive.toLowerCase()).replace(/\\/g, '/') : folder;
 
-function withShims(source, { depth, runId, proof }) {
+// bashEnv false: Agentrix's BASH_ENV hook is left out (the user's own stays): Claude Code on Windows refuses a command too
+// long for one piece while bash reads a start-up file first, and its CLAUDE_ENV_FILE hook keeps the shims first instead.
+function withShims(source, { depth, runId, proof, bashEnv = true }) {
   if (!Number.isSafeInteger(depth) || depth < 0) throw new Error('Invalid dispatch depth');
   const env = { ...source }, key = Object.keys(env).find(name => name.toUpperCase() === 'PATH') || 'PATH';
   const inherited = env[key] || '';
@@ -84,13 +86,21 @@ function withShims(source, { depth, runId, proof }) {
     // SessionStart hooks append to it.
     const session = nested && source.CLAUDE_ENV_FILE || readBootstrap(source.AGENTRIX_BOOTSTRAP)?.value.claudeEnvFile;
     env.AGENTRIX_SHIMS = shell;
-    for (const [name, file] of [['BASH_ENV', `${shell}/hooks/bash-env.sh`], ['CLAUDE_ENV_FILE', session], ['ZDOTDIR', `${shell}/hooks/zsh`]]) {
+    for (const [name, file] of [['BASH_ENV', bashEnv && `${shell}/hooks/bash-env.sh`], ['CLAUDE_ENV_FILE', session], ['ZDOTDIR', `${shell}/hooks/zsh`]]) {
       const saved = `AGENTRIX_SHIM_USER_${name}`;
       if (!nested && !shimHook(source[name])) { if (source[name]) env[saved] = source[name]; else delete env[saved]; }
       if (file) env[name] = file;
     }
+    if (!bashEnv) withoutBashEnvHook(env);
   }
   return env;
+}
+
+// An incoming BASH_ENV that is an Agentrix hook (a planner inside a planner) gives way to the user's own, or to none.
+function withoutBashEnvHook(env) {
+  if (!shimHook(env.BASH_ENV)) return;
+  const own = env.AGENTRIX_SHIM_USER_BASH_ENV;
+  if (own && !shimHook(own)) env.BASH_ENV = own; else delete env.BASH_ENV;
 }
 
 // Whether a hook value lies in an Agentrix shim folder (<shims>/hooks/<file> or <shims>/hooks/zsh).
@@ -104,9 +114,11 @@ function readBootstrap(file, format = 'agentrix.bootstrap') {
   } catch { return undefined; }
 }
 
-// A Claude Code a planner runs gets the background-task policy Settings chose (shared/claude-background.cjs).
-function claudeLaunchEnvironment(source) {
+// A Claude Code a planner runs gets the background-task policy Settings chose (shared/claude-background.cjs), and on Windows
+// no BASH_ENV of Agentrix's (withShims bashEnv).
+function claudeLaunchEnvironment(source, platform) {
   const next = { ...source };
+  if (platform === 'win32') withoutBashEnvHook(next);
   for (const name of Object.keys(next)) if (name.toUpperCase() === 'CLAUDE_CODE_DISABLE_BACKGROUND_TASKS') delete next[name];
   const policy = source.AGENTRIX_BOOTSTRAP && source.AGENTRIX_BOOTSTRAP + '.background.json';
   const allow = (policy && fs.existsSync(policy) ? readBootstrap(policy, 'agentrix.background-policy')
@@ -180,11 +192,11 @@ function roleToolArgs(agent, env) {
 }
 
 // Not a delegation: the real CLI, found outside the shim folder, runs with this process's streams and its exit status.
-async function passThrough(agent, args, { env, cwd, stderr, locate, launch }) {
+async function passThrough(agent, args, { env, cwd, stderr, locate, launch, platform }) {
   const file = await Promise.resolve().then(() => locate(agent, env)).catch(() => null);
   if (!file) { stderr.write(`[dispatch] not run: ${agent} was not found outside the Agentrix shim folder\n`); return 127; }
   // The launcher set this only to run Node; a CLI that starts an Electron app must not inherit it.
-  const childEnv = agent === 'claude' ? claudeLaunchEnvironment(env) : { ...env }; delete childEnv.ELECTRON_RUN_AS_NODE;
+  const childEnv = agent === 'claude' ? claudeLaunchEnvironment(env, platform) : { ...env }; delete childEnv.ELECTRON_RUN_AS_NODE;
   return new Promise(resolve => {
     const child = launch(file, args, { cwd, env: childEnv, stdio: 'inherit' });
     // Ctrl+C reaches the child from the terminal; a signal sent to this process alone is passed on.
@@ -196,9 +208,10 @@ async function passThrough(agent, args, { env, cwd, stderr, locate, launch }) {
   });
 }
 
-async function intercept(argv, { env = process.env, cwd = process.cwd(), stderr = process.stderr, locate = locateCli, launch = spawn } = {}) {
+async function intercept(argv, { env = process.env, cwd = process.cwd(), stderr = process.stderr, locate = locateCli, launch = spawn,
+  platform = process.platform } = {}) {
   const [agent, ...rest] = argv, args = rest[0] === '--' ? rest.slice(1) : rest;
-  const options = { env, cwd, stderr, locate, launch };
+  const options = { env, cwd, stderr, locate, launch, platform };
   const adapters = terminalFacets(), adapter = Object.hasOwn(adapters, agent) ? adapters[agent] : null;
   const isPlanner = planner(env), terminal = adapter?.terminal;
   if (terminal?.shimPassthrough && args.length === 1 && adapter.words.utilities.includes(args[0])) return passThrough(agent, args, options);

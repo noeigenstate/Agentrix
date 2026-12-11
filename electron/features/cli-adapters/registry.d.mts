@@ -34,6 +34,8 @@ type Manifest = Readonly<{
     catalogAge: Readonly<{ startup: number | null; dialog: number; manual: number }>;
     aliases: readonly string[];
   }>;
+  shell?: Readonly<{ windowsBashEnv?: boolean }>;
+  roleServer?: Readonly<{ alwaysLoadFrom?: string }>;
   words: Readonly<{ utilities: readonly string[]; harmless?: readonly string[]; print?: readonly string[]; welcome?: readonly string[] }>;
   supports: Readonly<Partial<Record<string, Capability>>>;
 }>;

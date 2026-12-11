@@ -33,7 +33,7 @@ const { isolatedRoot } = require(path.join(runtime, 'features/cli-adapters/worke
 const { validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
   require(path.join(runtime, 'features/agents/call-seat.cjs'));
-const { ROLE_ANSWER_RULE, REPORT_RULES_SECTION } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
+const { reportRules, briefLanguage } = require(path.join(runtime, 'features/agents/role-definition.cjs'));
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
@@ -128,30 +128,8 @@ const memoryAdmissionFailures = new Map([
   ['memory.unknown_record', 'The task, parent task, or a dependency could not be found.'],
 ]);
 
-const PLAIN_REPLIES = `# Plain replies
-
-## When this applies
-
-Read and follow this skill before every task in every session, across all projects and languages.
-
-## What to do
-
-1. Start with the result and any action the user needs to take. Give the details afterward.
-2. Explain what happened in the user's language and in everyday words.
-3. Explain unfamiliar technical terms in the same sentence where they first appear. Use product and tool names the user already uses, such as Claude Code and Git, as they are.
-
-## Rules
-
-- Describe what happened in place of made-up labels, internal names, task numbers, or module names.
-- Say “The confirmation dialog Agentrix should answer automatically now pops up, and the role waits there.” Avoid shorthand such as “permission regression / hook / gating.”
-- These rules guide your wording and the order of your reply. Follow the project's own reply format.
-
-## Done when
-
-- The reply opens with the result and any action the user needs to take.
-- It uses the user's language and everyday words.
-- It explains unfamiliar technical terms where they first appear.
-- It follows the project's reply format.`;
+// The plain-reply section of an English brief; a Chinese brief carries the same rules in Chinese.
+const PLAIN_REPLIES = reportRules('en');
 
 const START_TIMEOUT = 30000;
 const RATE_INTERVAL = 5000;
@@ -583,16 +561,20 @@ function readSshHandoff(filename) {
   } catch { return ''; }
 }
 
-const HANDING_BACK_SECTION = '# Handing back\n\n'
-  + 'Report to the lead only what affects project progress, follow-up delegation, interface/data changes, or decisions. '
-  + 'Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress. '
-  + 'Put only essential handoff facts and pitfalls (file:line where needed) in finish_role.findings; '
-  + 'they join the shared context. '
-  + 'finish_role.deadEnds is required ([] if none): abandoned approaches with why they failed, constraint, and repo-relative paths/globs '
-  + '(e.g. src/api/**; for external/temp scripts, list the affected repo path). '
-  + 'Once finish_role saves, Agentrix uses it—reply with one short confirmation only.';
+// Every brief says how to hand back. One for a wider task the lead takes back adds what the lead needs from it, and one passed
+// through to the owner says first whom its answer reaches; finish_role's own schema repeats the details for every role.
+const handingBack = (lead, owner) => (owner ? '# Your answer goes to the owner\n\nAnswer the owner, not the lead.\n' : '# Handing back\n\n')
+  + 'Call finish_role with answer and deadEnds (required, [] if none' + (lead ? '; repo-relative paths, e.g. src/api/**, or the affected '
+  + 'repo path for a temp script' : '') + '). Once it saves, send nothing more, not even a short confirmation; without the tool, send final text.'
+  + (lead ? '\nfinish_role.findings: only facts that affect progress, follow-up work, interfaces, data or decisions (file paths; '
+    + 'line numbers only for a defect or blocker); '
+    + 'they join the shared context.' : '');
+const HANDING_BACK_SECTION = handingBack(true);
 
 const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the task asks for is its answer.';
+// The task's own words choose the language a role reports in. A task of code or images alone falls back to the role card,
+// which the app writes in its interface language, and then to English, the interface's default.
+const reportLanguage = (brief, roleCard) => briefLanguage(brief) ?? briefLanguage(roleCard) ?? 'en';
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
@@ -624,8 +606,8 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
       const text = inline ? boundary.text.trim() : 'Read this file from the repository root before editing.';
       parts.push(`# Module boundary: ${boundary.file}\n\n${text}`);
     }
-    parts.push(`# Files you may change\n\n${options.allow.map(glob => `- \`${glob}\``).join('\n')}\n\nChange nothing else. Any other changed file is `
-      + 'reported to the lead as out of scope and the work is rejected. If the task cannot be done within these paths, stop and say which file you would need and why.');
+    parts.push(`# Files you may change\n\n${options.allow.map(glob => `- \`${glob}\``).join('\n')}\n\nChange nothing else; other changes are rejected. `
+      + 'If you need another file, stop and say which and why.');
     if (options.autoAllowedTests?.length) {
       parts.push('# Auto-allowed direct tests\n\n'
         + 'These direct test files were automatically added to your editable scope because they reference your allowed source files:\n\n'
@@ -634,11 +616,9 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   }
   parts.push(standingRules(options));
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
-  const handsBack = !!(options.ledger || team || options.small);
-  if (handsBack) parts.push(HANDING_BACK_SECTION);
-  if (options.toOwner) parts.push('# Your answer goes to the owner, not the lead\n\nOpen with the outcome in one or two sentences in the owner\'s language.');
-  parts.push(REPORT_RULES_SECTION);
-  parts.push(PLAIN_REPLIES);
+  const handsBack = !!(options.ledger || team || options.small || options.toOwner);
+  parts.push(handingBack(handsBack && !options.toOwner && !options.small, options.toOwner));
+  parts.push(reportRules(options.language ?? reportLanguage(brief, options.roleCard)));
   // Last, after the task: a task that names the exact reply ("only reply ok") left a role answering in plain text.
   return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief, Buffer.from(handsBack ? TASK_HANDBACK : '')]);
 }
@@ -2406,6 +2386,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
+    // An owner's words added on a resume do not change the language the task set.
+    options.language = reportLanguage(taskBrief, options.roleCard);
     let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
@@ -3111,9 +3093,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf,
+module.exports = { PLAIN_REPLIES, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf,
   recordFindings, WorkerOutput, CodexRollout, workerInput,
-  ROLE_ANSWER_RULE, runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
+  runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };

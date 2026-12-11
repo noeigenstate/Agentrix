@@ -98,14 +98,16 @@ function createHostInputs(deps) {
 
   // The environment a native session's CLI runs with, and an account read: a pane shell's, pointed at the session's
   // bootstrap file, with the Codex home its launch names. A planner's env has the shims; the owner's own commands
-  // (`planner: false`) run without them.
-  function nativeEnvironment(bootstrapFile, codexHome, { planner = true } = {}) {
+  // (`planner: false`) run without them. On Windows (`deps.platform`) an agent whose manifest declares
+  // `shell.windowsBashEnv: false` gets no BASH_ENV hook of Agentrix's (withShims bashEnv).
+  function nativeEnvironment(bootstrapFile, codexHome, { planner = true, agent = null } = {}) {
     const { createTerminalEnvironment, withoutAppImage } = deps;
     // Settings decide whether a Claude Code process Agentrix starts may run background tasks (shared/claude-background.cjs).
     let env = claudeBackgroundEnvironment(createTerminalEnvironment(withoutAppImage(process.env), bootstrapFile), deps.store?.settings?.claudeBackgroundTasks);
     if (planner && bootstrapFile && fs.existsSync(bootstrapFile)) {
       const { shims } = JSON.parse(fs.readFileSync(bootstrapFile, 'utf8'));
-      if (shims) env = require(path.join(shims, 'intercept.cjs')).withShims(env, { depth: 0 });
+      const bashEnv = deps.platform !== 'win32' || adapterOf(agent)?.manifest.shell?.windowsBashEnv !== false;
+      if (shims) env = require(path.join(shims, 'intercept.cjs')).withShims(env, { depth: 0, bashEnv });
     }
     if (codexHome) {
       for (const key of Object.keys(env)) if (key.toUpperCase() === 'CODEX_HOME') delete env[key];
@@ -154,7 +156,7 @@ function createHostInputs(deps) {
       sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
       lead: nativePolicy.bootstrapLead ? lead : undefined, dispatchSeats: launchInfo?.agentSeats ?? null, conductor });
     // The owner's own ! commands run without the shims: a typed claude or codex is the real CLI.
-    const env = deps.nativeEnvironment(bootstrapFile, launch?.codexHome);
+    const env = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { agent });
     const shellEnv = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { planner: false });
     const context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), path.join(project.path, 'skills'), launchInfo);
     const spec = { agent, owner: 'gui', projectId: project.id, terminalId: id, cwd, env, shellEnv, context,
@@ -197,7 +199,7 @@ function createHostInputs(deps) {
       Object.assign(spec, { env: claudeBackgroundEnvironment({}, deps.store.settings?.claudeBackgroundTasks), ...permissions });
       return;
     }
-    const env = nativeEnvironment(spec.bootstrapFile || '');
+    const env = nativeEnvironment(spec.bootstrapFile || '', null, { agent: spec.agent });
     Object.assign(spec, { env, shellEnv: nativeEnvironment(spec.bootstrapFile || '', null, { planner: false }),
       roleServer: roleServer(env, spec.agent), ...permissions });
   }

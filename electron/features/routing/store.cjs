@@ -45,8 +45,11 @@ const isTrustV2 = (stored, id, trust) => Boolean(
   && typeof stored?.v2?.trust?.[id] === 'string'
   && stored.v2.trust[id] === trustDigest(trust.digest, trust.config),
 );
-const hasWorkerRoles = roles => Boolean(roles?.some(role => role.enabled && role.kind !== 'lead'));
 const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
+// Whether a conductor's role tools read the owner's message of its turn (mode-notes.cjs passThrough). The notes made here go
+// only to native sessions (native-session host, session-presentation), and a local native lead's router records its turn;
+// an SSH lead has no record. A terminal lead takes none of these notes.
+const ownerWords = remote => !remote;
 const sshCatalogAgents = adapters().filter(({ manifest }) => manifest.models.sshRoutingCatalog).map(({ manifest }) => manifest.id);
 // CLIs whose models an SSH project offers when the server's own CLI passes its check (Claude Code: this computer's list of models).
 const sshCheckedAgents = adapters().filter(({ manifest }) => manifest.models.sshCheck).map(({ manifest }) => manifest.id);
@@ -767,9 +770,8 @@ class RoutingStore {
       if (!frozen) this.freezeLaunch(project.id, sessionId, snapshot);
       if (guide && !remote) this.sessionSnapshot(project.id, sessionId).files.add(guide.path);
     }
-    const hasRoles = hasWorkerRoles(snapshot.roles);
     return { conductor, seatsMap: snapshot.seatsMap, agentSeats: snapshot.agentSeats, roles: snapshot.roles,
-      guide, note: launchNote({ conductor, remote, guidePath: guide?.path, hasRoles }) };
+      guide, note: launchNote({ conductor, remote, guidePath: guide?.path, roles: snapshot.roles ?? false, ownerWords: ownerWords(remote) }) };
   }
 
   // The guide of an SSH project's team as it is now, for a server whose session is already open: the cards of its roles ride
@@ -824,7 +826,7 @@ class RoutingStore {
     const known = told !== undefined ? told : started ? this.seatTable(project.id, started.seatsMap, workers(started.roles)) ?? '' : team;
     if (known === team) return { team, note: null };
     const remote = project.kind === 'ssh', guidePath = remote ? null : this.launch(project, false, sessionId)?.guide?.path ?? null;
-    return { team, note: routingChangeNote(this.seatTable(project.id), { remote, hasRoles: !!team, guidePath }) };
+    return { team, note: routingChangeNote(info.roles, { remote, guidePath, rules: !known, ownerWords: ownerWords(remote) }) };
   }
 
   modeNote(project, sessionId, agent, stopped = false) {
@@ -832,8 +834,8 @@ class RoutingStore {
     const launch = this.launch(project, remote, sessionId, { agent, started: true });
     const started = this.sessionSnapshot(project.id, sessionId);
     if (!remote && started && !started.guide) started.notifiedSeats = launch.guide ? this.seatTable(project.id) : undefined;
-    const hasRoles = hasWorkerRoles(this.seatsInfo(project.id)?.roles ?? launch.roles);
-    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped, hasRoles);
+    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped, this.seatsInfo(project.id)?.roles ?? launch.roles ?? false,
+      ownerWords(remote));
   }
 
   syncRoutingWatchers() {

@@ -1,0 +1,174 @@
+require('./fixtures/team-isolation.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { RoutingStore } = require('../electron/features/routing/store.cjs');
+const { launchNote, modeNote, routingChangeNote } = require('../electron/features/routing/mode-notes.cjs');
+const { ensureHandoff, startupNote, withoutEmptyHandoff } = require('../electron/features/agents/handoff.cjs');
+const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs');
+
+const SSH_NOTE_LIMIT = 8000; // integration/remote-worker.py startup_note keeps note[:8000]
+// What the server puts in place of each placeholder, at generous lengths.
+const SERVER = { '{AGENTRIX_ROUTING}': '/home/a-long-user-name/.local/state/agentrix/ssh-guides/' + 'f'.repeat(64) + '/model-routing.md',
+  '{AGENTRIX_HANDOFF}': '/tmp/agentrix-handoff-100000/' + 'p'.repeat(36) + '.md',
+  '{AGENTRIX_DISPATCH_NOTE}': 'Dispatch helper: /usr/local/bin/node /home/a-long-user-name/.local/state/agentrix/ssh-dispatch/' + 'd'.repeat(64)
+    + '/dispatch.cjs — start command-line workers through it (see the agent-dispatch rules).' };
+const onServer = note => Object.entries(SERVER).reduce((text, [mark, value]) => text.replaceAll(mark, value), note);
+
+function fixture(t) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-inline-note-')));
+  const project = { id: 'p', name: 'Local', path: path.join(root, 'project') };
+  const ssh = { id: 's', kind: 'ssh', name: 'Remote', path: '/srv/app' };
+  fs.mkdirSync(project.path);
+  const store = new RoutingStore({ dataDir: path.join(root, 'profile'), guideFile: path.join(__dirname, '../resources/routing/model-routing.md'),
+    getProjects: () => [project, ssh], getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }), report: assert.fail });
+  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const save = roles => assert.deepEqual(store.setRouting('template', null, { conductor: true, roles }, null), { ok: true });
+  return { root, project, ssh, store, save };
+}
+
+test('a local note does not send the lead to an empty handoff, but a takeover still reads its handoff', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-empty-handoff-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const file = path.join(root, 'pane.md');
+  const note = startupNote('Reading.', file, null);
+  assert.match(note, /read the file .*pane\.md.*Follow repository rules and Owner rules first\./);
+  assert.equal(withoutEmptyHandoff(note, file), note, 'a handoff not written yet is kept');
+  ensureHandoff(file, true);
+  const trimmed = withoutEmptyHandoff(note, file);
+  assert.doesNotMatch(trimmed, /pane\.md|read the file|Owner rules first/);
+  assert.match(trimmed, /^Reading\. When you finish a task.*with these labels exactly\.$/);
+  fs.writeFileSync(file, '# Earlier work in this folder\n\nRound one.\n');
+  assert.equal(withoutEmptyHandoff(note, file), note, 'a handoff with earlier work is read');
+
+  ensureHandoff(file, true);
+  const takeover = startupNote('Reading.', file, null, null, null, { fromAgent: 'codex', fromModel: 'gpt-6' });
+  assert.equal(withoutEmptyHandoff(takeover, file), takeover);
+  assert.match(takeover, /taking over work in progress.*Before your first reply, read the whole file .*pane\.md/);
+});
+
+test('a local project without a usable skill is not told to look in or write to skills/; SSH keeps the skills sentence', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-skills-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const skills = path.join(root, 'skills');
+  const told = () => /keeps its skills in|create or update a skill/.test(startupNote('Reading.', null, skills));
+  assert.equal(told(), false, 'no skills folder');
+  fs.mkdirSync(path.join(skills, 'notes'), { recursive: true });
+  fs.writeFileSync(path.join(skills, 'notes', 'SKILL.md'), '# Notes\nNo front matter.\n');
+  fs.writeFileSync(path.join(skills, 'README.md'), '---\nname: loose\ndescription: not in a skill folder\n---\n');
+  assert.equal(told(), false, 'a SKILL.md without its front matter and a loose file are no skill');
+  fs.mkdirSync(path.join(skills, 'release'));
+  fs.writeFileSync(path.join(skills, 'release', 'SKILL.md'), '﻿---\r\nname: release\r\ndescription: Use when cutting a release.\r\n---\r\n\r\nSteps.\r\n');
+  assert.equal(told(), true);
+
+  const remote = startupNote(READING_NOTE, '{AGENTRIX_HANDOFF}', '/srv/app/skills', null, '{AGENTRIX_DISPATCH}');
+  assert.ok(remote.includes(' {AGENTRIX_DISPATCH_NOTE} Before your first reply in this session, read the file {AGENTRIX_HANDOFF} for any recent development work in this folder. '
+    + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked. Follow repository rules and Owner rules first. '
+    + 'This project keeps its skills in /srv/app/skills (a folder per skill holding a SKILL.md that starts with name and description front matter). '));
+});
+
+test('the conductor note lists only enabled workers without models and carries the dispatch rules instead of the guide', t => {
+  const f = fixture(t);
+  f.save({ frontend: { enabled: true, model: 'claude-sonnet-5-5', effort: 'low' }, reviewer: { enabled: true } });
+  const launch = f.store.launch(f.project, false, 'one', { agent: 'claude', started: true });
+  const team = launch.note.match(/Your team \(seat = name \(permissions\): duty\): (.*?) Do a task yourself/)?.[1];
+  assert.ok(team, launch.note);
+  assert.deepEqual([...team.matchAll(/(?:^|; )([a-z-]+) = /g)].map(match => match[1]), ['frontend', 'reviewer']);
+  assert.match(team, /frontend = 前端 \(scoped writes\): Implement scoped UI/);
+  assert.match(team, /reviewer = 审查 \(read-only\): /);
+  assert.doesNotMatch(launch.note, /orchestrator =|backend =|architect =|sonnet|opus|haiku|gpt-|·/, 'no lead row, library role or model');
+  assert.doesNotMatch(launch.note, /read and follow|Before any task/);
+  assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
+  assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
+  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /not layer by layer/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
+    /start_role and start_roles are the only ways to get a helper/,/Send one independent check only for a risky change/, /run at most one command/, /needsDecision/, /needsApproval/,
+    /Ask the owner only about irreversible or outward-facing actions/, /without listing changed files/]) assert.match(launch.note, rule);
+});
+
+test('a running conductor hears the seats of each change, the rules with its first role, and works alone again when they go', t => {
+  const f = fixture(t);
+  f.save({});
+  f.store.launch(f.project, false, 'live', { agent: 'claude', started: true });
+  f.save({ frontend: { enabled: true } });
+  const first = f.store.teamChange(f.project, 'live', '');
+  assert.match(first.note, /including the table in the routing guide: see below\. .*Your team .*frontend = 前端 .*toOwner: true/);
+  f.save({ frontend: { enabled: true }, backend: { enabled: true } });
+  const second = f.store.teamChange(f.project, 'live', first.team);
+  assert.match(second.note, /including the table in the routing guide: frontend = 前端 \(scoped writes\): .*; backend = 后端 \(scoped writes\): .* Start them with start_role by seat\.$/);
+  assert.doesNotMatch(second.note, /toOwner|forget how you used to work/, 'a team that had roles is told its seats alone');
+  f.save({});
+  const solo = f.store.teamChange(f.project, 'live', second.team);
+  assert.match(solo.note, /: none but you\. .*only the orchestrator is on this team right now.*do not call start_role/);
+  assert.doesNotMatch(solo.note, /toOwner/);
+  for (const { note } of [first, second, solo]) assert.ok(!/["\\\n\r]/.test(note));
+});
+
+test('a local native conductor lets Agentrix hand roles the owner’s message; an SSH or terminal conductor writes the words into each brief', t => {
+  const f = fixture(t);
+  f.save({ frontend: { enabled: true }, reviewer: { enabled: true } });
+  const roles = f.store.seatsInfo(f.project.id).roles;
+  const local = { launch: f.store.launch(f.project, false, 'local', { agent: 'claude', started: true }).note, mode: f.store.modeNote(f.project, 'local', 'claude'),
+    change: f.store.teamChange(f.project, 'local', '').note };
+  const others = { sshLaunch: f.store.launch(f.ssh, true, 'remote', { agent: 'claude', started: true }).note, sshMode: f.store.modeNote(f.ssh, 'remote', 'claude'),
+    sshChange: f.store.teamChange(f.ssh, 'remote', '').note, terminalLaunch: launchNote({ conductor: true, roles }),
+    terminalMode: modeNote(true, null, false, false, roles), terminalChange: routingChangeNote(roles, { rules: true }),
+    sshClaimingWords: launchNote({ conductor: true, remote: true, roles, ownerWords: true }) };
+  for (const [name, note] of Object.entries(local)) {
+    assert.match(note, /one start_role with toOwner: true and no brief \(Agentrix hands the role the owner's words\)/, name);
+    assert.match(note, /Start a batch in one start_roles call: .*heaviest part first, with ownerMessage: true for the batch\. Use ownerMessage only in the turn the owner's message began;/, name);
+    assert.match(note, /never a copy of the owner's words; no test commands; tell it not to read other roles' files\./, name);
+  }
+  for (const [name, note] of Object.entries(others)) {
+    assert.doesNotMatch(note, /start_roles|ownerMessage|no brief/, name);
+    assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
+    assert.match(note, /every start_role in one reply, heaviest part first\. Each brief: only that role's part, its allowed files and where the interfaces it uses are, with/, name);
+    assert.match(note, /with the owner's words that part needs, quoted exactly; no test commands; tell it not to read other roles' files\./, name);
+  }
+});
+
+test('a conductor with roles does a small safe task itself first and gives parts, risks and named roles to roles', t => {
+  const f = fixture(t);
+  f.save({ frontend: { enabled: true }, backend: { enabled: true }, reviewer: { enabled: true } });
+  const notes = { local: f.store.launch(f.project, false, 'local', { agent: 'claude', started: true }).note, mode: f.store.modeNote(f.project, 'local', 'claude'),
+    change: f.store.teamChange(f.project, 'local', '').note, ssh: f.store.launch(f.ssh, true, 'remote', { agent: 'claude', started: true }).note,
+    terminal: launchNote({ conductor: true, roles: f.store.seatsInfo(f.project.id).roles }) };
+  for (const [name, note] of Object.entries(notes)) {
+    const rules = note.split(/Your team \(seat = name \(permissions\): duty\): .*? (?=Do a task yourself)/)[1];
+    assert.ok(rules?.startsWith('Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files'), name);
+    const own = rules.slice(0, rules.indexOf('Pass a task through'));
+    for (const condition of [/\(2\) small: about 3 source files or fewer \(tests aside\), clear, no design or repo-wide search first;/,
+      /\(3\) no concurrency, locks, atomic writes, crash recovery, data migration or deletion, auth, permissions, security, sending, publishing, payment or cross-module interface change;/,
+      /\(4\) its own tests suffice, no GUI or independent check;/, /\(5\) the owner named no role or model and asked for no independent check\./,
+      /If it then splits, outgrows \(2\) or meets \(3\), stop and give it to roles, with what is done in the brief; if the change ends clearly larger, send one independent check\./,
+      /Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check\. $/]) assert.match(own, condition, name);
+    assert.match(rules, /^[^]*?Pass a task through when the owner named a role or one seat clearly suits it better than you: one start_role with toOwner: true/, name);
+  }
+  assert.match(notes.ssh, /frontend = 前端 \(scoped writes\): Implement scoped UI/, 'a small SSH team keeps its duties');
+  const solo = launchNote({ conductor: true, roles: [] });
+  assert.doesNotMatch(solo, /Do a task yourself|Pass a task through/, 'a solo conductor keeps its own sentence');
+});
+
+test('the SSH lead note of the largest team fits the server limit for every lead CLI, and the role cards still ride in the guide', t => {
+  const f = fixture(t);
+  const shipped = ['product', 'architect', 'designer', 'developer', 'frontend', 'backend', 'performance'];
+  const custom = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`x-${'long-custom-seat'}${i}`.slice(0, 24), {
+    enabled: true, name: '很长的项目自定义角色'.slice(0, 10) + i, definition: { description: 'Handle a very long project-specific duty '.repeat(20).trim(), access: 'scoped' } }]));
+  f.save({ ...Object.fromEntries(shipped.map(id => [id, { enabled: true }])), ...custom });
+  const workers = f.store.seatsInfo(f.ssh.id).roles.filter(role => role.enabled && role.kind !== 'lead');
+  assert.equal(workers.length, 15, 'the most workers a team can enable');
+  const lengths = {};
+  for (const agent of ['claude', 'codex', 'agy']) {
+    const launch = f.store.launch(f.ssh, true, 'ssh-' + agent, { agent, started: true });
+    const note = startupNote(READING_NOTE, '{AGENTRIX_HANDOFF}', '/srv/app/skills', launch, '{AGENTRIX_DISPATCH}');
+    assert.ok(!/["\\\n\r]/.test(note), agent);
+    assert.deepEqual([...new Set(note.match(/\{AGENTRIX_[A-Z_]+\}/g))].sort(), ['{AGENTRIX_DISPATCH_NOTE}', '{AGENTRIX_HANDOFF}', '{AGENTRIX_ROUTING}'],
+      'only placeholders the server replaces');
+    assert.match(note, /Rows marked \(project role\) were written in this project/);
+    for (const id of [...shipped, ...Object.keys(custom)]) assert.match(note, new RegExp(`[:;] ${id} = `), `${agent}: every seat stays, its duty may yield`);
+    lengths[agent] = onServer(note).length;
+    assert.ok(lengths[agent] <= SSH_NOTE_LIMIT, `${agent}: ${lengths[agent]} characters`);
+    for (const id of Object.keys(custom)) assert.match(launch.guide.text, new RegExp('^<!-- agentrix:role:' + f.store.dispatchSeats(f.ssh.id)[id].card + ' ', 'm'));
+  }
+});

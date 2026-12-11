@@ -27,6 +27,13 @@ export default Object.freeze({
     utilities: [...subcommands, ...versionHelp, ...print], harmless, print, subcommands, versionHelp,
     welcome: ['/init', '/help', '/status', '/review'],
   },
+  // On Windows Claude Code refuses a command too long for one piece while bash reads a start-up file first, so a planner's
+  // environment gives it no BASH_ENV of Agentrix's (integration/shims withShims bashEnv).
+  shell: { windowsBashEnv: false },
+  // The oldest Claude Code proved to accept `alwaysLoad` on a server of its --mcp-config (2.1.341). A lead on it or later has its
+  // role tools loaded as a whole, so the CLI connects them before the first turn; an older one, or one whose version is not
+  // known, is given the server without it (claude-sdk/query.cjs).
+  roleServer: { alwaysLoadFrom: '2.1.341' },
   // Agentrix runs Claude only through the Agent SDK: on this computer, or in an SSH project on the server over its channel.
   supports: {
     screenReading: { unsupported: UNSUPPORTED.screenReading }, terminal: { unsupported: UNSUPPORTED.terminal },

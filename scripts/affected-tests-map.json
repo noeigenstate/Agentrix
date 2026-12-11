@@ -551,7 +551,7 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "5864aba70f622640e1d3ac4eb9f66731c9962bc3ad026570930c2b4401bd6077"
+      "digest": "b30f020bac836ed8e8d7121070672b1fe8775319e1a768296d0d27839a824491"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
@@ -623,7 +623,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "4d888959b70359f564ffc132e6eb4f16c7c3cb349e88111fe370a16bd9f43f46",
+      "digest": "e41d499df5e2a3659255158ecb9e1c22772a5a601c906f22780cf67d840cc834",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -667,7 +667,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "f15dff1f24185f1979a60532abf55f2d371d8beb7326d0dad7bfe7c6767cddb5",
+      "digest": "b5444471ec48a252f03010fc132e6134314607df37ec357e464a20f76a3bd8e1",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -679,7 +679,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "0bcc898db67cb788537ed782d8b8dcdc9c0fef8e499252c4ebab722d9c2d4ae4",
+      "digest": "ca9c1eb0b97ab210323f77e2a8bb5ae3458e12a8d2664ed927cda71c1905bbfb",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
@@ -702,7 +702,7 @@
       "reason": "The Lab loads the configured source or packaged dispatch helper to get its runtime bundle and render delegated events."
     },
     "integration/shims/intercept.cjs": {
-      "digest": "f8141fad0dfa284034b5162d51ee62a7a4dbf0174d26428701c9b4161851d5ef",
+      "digest": "b5fd9b44b56c5a0e9602c4719171d0f941a1a251c7d1f664bc8cbca78027c849",
       "targets": [
         "integration/dispatch.cjs",
         "electron/features/agents/call-seat.cjs",
@@ -735,7 +735,7 @@
         "electron/features/ssh/codex-process.cjs"
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
-      "digest": "b448a2d797085b1e7dd3c5c61989dc22fce511fb7b66907dad264421620ddf05"
+      "digest": "1d481a59dd6dc6c9c8ffce62da5d188caf9257e8af08da8dd722acb920c47396"
     }
   },
   "unresolvedImports": {

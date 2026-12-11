@@ -13,6 +13,8 @@ const VIAS = Object.freeze(['path', 'npm', 'platform-package', 'local-bin', 'cla
 // version is trusted this long before a locate or a throttled refresh runs it again (an explicit refresh always does).
 const REFRESH_MS = 60000, FAILURE_RETRY_MS = 10000;
 const VERSION = /\b(\d+)\.(\d+)\.(\d+)\b/;
+// Whether the version VERSION found in a CLI's output is a plain release: no prerelease (-beta.1) or build (+abc) suffix follows it.
+const plainRelease = match => !/^[-+]/.test(match.input.slice(match.index + match[0].length));
 // npm's package ships bin/claude.exe as a shell-script placeholder of a few hundred bytes; its postinstall puts the
 // native program of the platform package in its place. install.cjs tells the two apart by this size.
 const STUB_BYTES = 4096, NPM_BIN = /[\\/]@anthropic-ai[\\/]claude-code[\\/]bin[\\/]claude\.exe$/i, SHIM_BYTES = 65536;
@@ -179,7 +181,7 @@ function createLocator({ probe = execFile, files = fs, storedPath = readStoredPa
       const match = stdout === undefined ? null : VERSION.exec(stdout);
       if (!match) { failure ||= { reason: 'unreadable', ...run, found: real }; return; }
       const kind = generic(via) && NPM_BIN.test(real) ? 'npm' : via;
-      found.push({ meets: meets(match), candidate: { file: real, path: file, fileShown: shown(real), version: match[0], via: kind,
+      found.push({ meets: meets(match), release: plainRelease(match), candidate: { file: real, path: file, fileShown: shown(real), version: match[0], via: kind,
         fingerprint: { file: real, size: stat.size, mtimeMs: stat.mtimeMs, pathHash } } });
     }
 
@@ -198,8 +200,9 @@ function createLocator({ probe = execFile, files = fs, storedPath = readStoredPa
       if (found.some(item => item.meets)) break;
     }
 
-    const terminal = found[0]?.candidate ?? null, native = found.find(item => item.meets)?.candidate ?? null;
-    const result = { terminal, native, pathHash, effectivePath: effective };
+    const terminal = found[0]?.candidate ?? null, chosen = found.find(item => item.meets), native = chosen?.candidate ?? null;
+    // `nativeRelease`: the native CLI printed a plain release (its `version` keeps the x.y.z it printed either way).
+    const result = { terminal, native, nativeRelease: chosen?.release === true, pathHash, effectivePath: effective };
     if (native) return { ...result, reason: native === terminal ? null : 'cli_split_versions' };
     if (outdated || terminal) return { ...result, reason: 'too_old', version: terminal?.version || outdated };
     if (failure) return { ...result, reason: failure.reason, failure };

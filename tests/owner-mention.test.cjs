@@ -6,7 +6,7 @@ const path = require('node:path');
 const {
   OWNER_MENTIONS, detectOwnerMention, hasOwnerMention, annotateConversationEntry, annotateRoomEntry,
 } = require('../electron/features/agents/owner-mention.mjs');
-const { REPORT_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
+const { REPORT_RULE, reportRules } = require('../electron/features/agents/role-definition.cjs');
 const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
 const factory = require('../electron/features/routing/role-defaults.json');
 const { createOwnerDecisions, ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
@@ -139,7 +139,8 @@ test('owner-mention parser recognizes @主人 and @Owner at paragraph/line start
     '@User please decide',
     REPORT_RULE.zh,
     REPORT_RULE.en,
-    REPORT_RULES_SECTION,
+    reportRules('zh'),
+    reportRules('en'),
   ]) {
     assert.equal(detectOwnerMention(text), null, `expected NO match for: ${JSON.stringify(text)}`);
     assert.equal(hasOwnerMention(text), false);
@@ -256,7 +257,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   for (const agent of ['claude', 'codex', 'agy']) {
     const rendered = briefOf({ cwd, agent, readOnly: true, allow: [] }, Buffer.from('检查方案。')).toString('utf8');
-    assert.ok(rendered.includes(REPORT_RULES_SECTION), `${agent} brief must carry the worker answer rule`);
+    assert.ok(rendered.includes(reportRules('zh')), `${agent} brief must carry the worker answer rule`);
     assert.match(rendered, /待决定的事和选项只放进 needsDecision/);
     assert.doesNotMatch(rendered, /@主人|@Owner/);
   }

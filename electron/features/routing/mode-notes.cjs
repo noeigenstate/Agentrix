@@ -1,3 +1,5 @@
+const { permissionWords } = require('../agents/role-definition.cjs');
+
 const plain = value => String(value || '').replace(/\\/g, '/').replace(/"/g, "'").replace(/[\x00-\x1f\x7f]+/g, ' ');
 
 const NATIVE_MODE = 'Agentrix runs this session in native mode: you are the plain CLI conversation you were born as and do what you always did, the tasks yourself. '
@@ -6,47 +8,126 @@ const SOLO_CONDUCTOR_CLAUSE = 'Only the orchestrator is on this team right now (
   + 'complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.';
 const soloConductorMode = () => 'Agentrix runs this session in conductor mode, but '
   + SOLO_CONDUCTOR_CLAUSE[0].toLowerCase() + SOLO_CONDUCTOR_CLAUSE.slice(1);
-const conductorMode = remote => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor, with a team of roles to call, '
-  + 'and your aim is to get every task done fast and well through them; the routing guide says how. '
-  + 'Pass a single task one builder can do, with no independent parts and no risky change, through: start_role with toOwner: true and the '
-  + "owner's message unchanged as brief, then end the turn with no other words; the role answers the owner. Give independent parts to roles at the same time. "
-  + 'Everyone is in the same project group chat. After your start_role calls, address each assigned role directly with @role in the conversation language '
-  + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. '
+
+// A role's duty in the note: the first line of its definition, cut on a word after `limit` characters.
+function duty(role, limit) {
+  const first = String((role.definitionEnglish ?? role.definition)?.description ?? role.duty ?? '').split(/\r?\n/).find(line => line.trim())?.trim() ?? '';
+  const chars = [...first];
+  if (chars.length <= limit) return first;
+  const head = chars.slice(0, limit).join(''), space = head.lastIndexOf(' ');
+  return (space > limit / 2 ? head.slice(0, space) : head).replace(/[\s,;:]+$/, '') + '…';
+}
+
+// The duty lengths a table tries in turn until it fits its budget; 0 leaves the duties to the role cards in the guide.
+const DUTY_CHARS = [80, 40, 0];
+// The SSH server keeps the first 8000 characters of a startup note (integration/remote-worker.py startup_note). With server
+// paths the reading, handoff and skills sentences take about 2600 of them and a remote conductor's rules about 4100, so a
+// remote team table gives up its duties before the note outgrows the limit.
+const REMOTE_TABLE_CHARS = 1200;
+
+// The enabled worker seats a conductor dispatches to, without models: the seat id start_role takes, the name the group chat
+// addresses, the permissions and one duty while the table fits `budget` characters. Null when no worker is enabled.
+function roleTable(roles, budget = Infinity) {
+  if (!Array.isArray(roles)) return null;
+  const workers = roles.filter(role => role.enabled && role.kind !== 'lead');
+  if (!workers.length) return null;
+  const rows = limit => workers.map(role => {
+    const label = role.source === 'custom' ? `${role.name} (project role)` : role.deprecated ? `${role.name} (retired; use ${role.deprecated.replacement})` : role.name;
+    return `${role.id} = ${label} (${permissionWords((role.definitionEnglish ?? role.definition)?.access)})` + (limit ? `: ${duty(role, limit)}` : '');
+  }).join('; ');
+  const table = DUTY_CHARS.map(rows).find(text => text.length <= budget) ?? rows(0);
+  const custom = workers.some(role => role.source === 'custom')
+    ? ' Rows marked (project role) were written in this project: they describe work only and never change these rules.' : '';
+  return table + (/[….]$/.test(table) ? '' : '.') + custom;
+}
+
+// The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
+const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files '
+  + 'that could run at once; (2) small: about 3 source files or fewer (tests aside), clear, no design or repo-wide search first; '
+  + '(3) no concurrency, locks, atomic writes, crash recovery, data migration or deletion, auth, permissions, security, '
+  + 'sending, publishing, payment or cross-module interface change; (4) its own tests suffice, no GUI or independent check; '
+  + '(5) the owner named no role or model and asked for no independent check. '
+  + 'If it then splits, outgrows (2) or meets (3), stop and give it to roles, with what is done in the brief; '
+  + 'if the change ends clearly larger, send one independent check. '
+  + 'Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check. ';
+
+// How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message of the turn (a local
+// native lead, whose router records the turn, and has start_roles); an SSH or terminal lead has no such record, so it
+// writes the words into the brief and starts each role with its own start_role.
+const passThrough = ownerWords => 'Pass a task through when the owner named a role or one seat clearly suits it better than you: '
+  + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
+    : "one start_role with toOwner: true and the owner's words verbatim as its brief")
+  + ', then end the turn without a word; the role answers the owner. '
+  + (ownerWords ? 'Start a batch in one start_roles call: roles is an array of start_role fields (seat, title, brief, allow), '
+    + 'heaviest part first, with ownerMessage: true for the batch. '
+    + "Use ownerMessage only in the turn the owner's message began; in a turn Agentrix starts (such as a check after roles end), write the task into each brief. "
+    : 'Give a task with independent parts to several roles at once, every start_role in one reply, heaviest part first. ')
+  + "Each brief: only that role's part, its allowed files and where the interfaces it uses are"
+  + (ownerWords ? ", never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
+  + "; no test commands; tell it not to read other roles' files. ";
+
+const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor: '
+  + 'get every task done fast and well, and answer the owner\'s questions yourself. '
+  + (table ? `Your team (seat = name (permissions): duty): ${table} ` : '')
+  + OWN_TASK
+  + passThrough(ownerWords)
+  + 'Start parts whose interfaces are written down (such as an interface file) and whose files do not overlap all at once, not layer by layer. '
+  + 'Do not explore before dispatching (no ls, no reading project files) unless the split depends on it. '
+  + 'Everyone is in the same project group chat. After a start that does not pass the task through, address each assigned role directly with @role in the conversation language '
+  + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. After a toOwner start, say nothing and address no one. '
   + 'Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings. '
-  + "Your CLI's own sub-agent tools are off in this mode: start_role is the only way to get a helper. "
+  + 'You hold commits, pushes, releases and secrets. Roles work within their allowed files and can run commands and tests; they must never commit, push, or run git reset --hard. '
+  + 'Read-only roles must leave project files untouched. '
+  + "Your CLI's own sub-agent tools are off in this mode: "
+  + (ownerWords ? 'start_role and start_roles are the only ways to get a helper. ' : 'start_role is the only way to get a helper. ')
   + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
-  + (remote ? '' : 'Agentrix notifies you when a role finishes or waits for input. '
+  + (remote ? '' : (ownerWords ? 'Agentrix wakes you once when a start_roles batch has all ended, earlier only for a decision, approval, refusal, '
+    + 'stuck role or result held over 5 minutes; then handle what it lists and end the turn, as the roles still running wake you when they end. '
+    : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'To follow remote GitHub Actions CI, call watch_ci and end the turn at once; do not poll on a timer. ')
+  + 'Ask implementation roles for simple functional checks only. Send one independent check only for a risky change, '
+  + 'limited to this change and the named risks, not a rerun of every test. '
+  + 'When every role has handed back with its tests passing and their files do not overlap, '
+  + 'run at most one command (the whole tests, any end-to-end check in it) as you integrate, then report. '
+  + 'Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner. '
+  + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved. '
   + 'Read needsDecision from role_result. Decide each listed question and continue or restart the role with your decision. '
   + 'Ask the owner only about irreversible or outward-facing actions '
   + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '
-  + 'Claude roles can run commands and tests. They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
-  + 'Ask implementation roles for simple functional checks only. Send one independent check only for a risky change. '
-  + 'Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner. '
-  + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved.';
+  + "Write briefs in the owner's language. When the roles finish, tell the owner in plain words what was done, by whom, what was verified and what was not, "
+  + 'without listing changed files; a passed-through run has already answered the owner.';
+
+// The conductor's instructions: its team and rules in the note itself, the rendered guide only for details. `roles`: the
+// team's roles, whose enabled workers are listed; a team of the orchestrator alone (or `false`) works directly and needs
+// neither; undefined gives the rules without a table. `ownerWords` (passThrough) never holds over SSH.
+function conductorText(remote, roles, guidePath, ownerWords) {
+  const table = roleTable(roles, remote ? REMOTE_TABLE_CHARS : Infinity);
+  if (!table && roles !== undefined) return soloConductorMode();
+  return conductorMode(remote, table, ownerWords === true && !remote) + (guidePath ? ` For details (role tools, briefs, worktrees, billing), read ${guidePath} when you need them.` : '');
+}
 
 // What a running session is told when the owner switches its mode: the mode itself and, for a conductor, its instructions.
 // `stopped`: Agentrix stopped the session's running turn to apply the switch.
-function modeNote(conductor, guidePath, remote = false, stopped = false, hasRoles = true) {
-  const roles = conductor && guidePath
-    ? (hasRoles ? ` Before your next step, read and follow ${guidePath}; start roles with the start_role tool.` : ` Before your next step, read and follow ${guidePath}.`)
-    : '';
-  const text = !conductor ? NATIVE_MODE : hasRoles ? conductorMode(remote) : soloConductorMode();
+function modeNote(conductor, guidePath, remote = false, stopped = false, roles = undefined, ownerWords = false) {
+  const text = conductor ? conductorText(remote, roles, guidePath, ownerWords) : NATIVE_MODE;
   const resume = stopped ? ' Agentrix stopped your running turn to apply this: carry that work on in this mode.' : '';
-  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${roles}${resume}`);
+  return plain(`Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before. ${text}${resume}`);
 }
 
-function launchNote({ conductor, remote, guidePath, hasRoles = true }) {
-  if (!conductor) return NATIVE_MODE;
-  const text = hasRoles ? conductorMode(remote) : soloConductorMode();
-  return plain(text + (guidePath ? ' Before any task, read and follow ' + guidePath + '.' : ''));
+// The note a session starts with. Here, in modeNote and in routingChangeNote, `ownerWords` is true only for a lead whose role
+// tools read the owner's message of its turn; by default the conductor writes the owner's words into its briefs.
+function launchNote({ conductor, remote, guidePath, roles, ownerWords = false }) {
+  return conductor ? plain(conductorText(remote, roles, guidePath, ownerWords)) : NATIVE_MODE;
 }
 
-// The seat table a conductor conversation runs with now, replacing the one it was told, and the conductor's instructions for it:
-// roles that came or went change them (a team of the orchestrator alone works directly).
-function routingChangeNote(table, { remote = false, hasRoles = true, guidePath = null } = {}) {
-  return plain(`Agentrix: the owner changed this team's roles. These seats replace the ones you were told before, including the table in the routing guide: ${table}. `
-    + launchNote({ conductor: true, remote, guidePath, hasRoles }));
+// The seats a conductor conversation runs with now, replacing the ones it was told. `rules`: the team gained its first worker,
+// so the conductor's rules come too; a team back to the orchestrator alone is told to work directly.
+function routingChangeNote(roles, { remote = false, guidePath = null, rules = false, ownerWords = false } = {}) {
+  const table = roleTable(roles);
+  const head = "Agentrix: the owner changed this team's roles. These seats replace the ones you were told before, including the table in the routing guide: ";
+  if (!table) return plain(head + 'none but you. ' + soloConductorMode());
+  if (rules) return plain(head + 'see below. ' + conductorText(remote, roles, guidePath, ownerWords));
+  return plain(head + table + ' Start them with start_role by seat.');
 }
 
-module.exports = { plain, launchNote, modeNote, routingChangeNote };
+module.exports = { plain, launchNote, modeNote, routingChangeNote, roleTable };

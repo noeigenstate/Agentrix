@@ -6,6 +6,7 @@ const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { validModel, EFFORT, allowsUltracode } = require('../routing/seat-rules.mjs');
 const { SEAT_BYTES, writeSeatMap } = require('../agents/call-seat.cjs');
 const { readEnvelope, writeKeyValue } = require('../agents/dispatch-events.cjs');
+const { leadTurnFile } = require('../agents/lead-runs.cjs');
 
 const BOOTSTRAP_FORMAT = 'agentrix.bootstrap';
 const BACKGROUND_FORMAT = 'agentrix.background-policy';
@@ -49,7 +50,8 @@ const updateDispatchLaunchSeats = (file, seats) => writeSeatSnapshot(file + '.la
 
 function writeBootstrap({ file, eventServer, projectId, projectPath, sessionKey, controlAddress, controlCapability, lead, dispatchSeats, conductor = false, ...fields }) {
   updateBootstrapMode(file, conductor);
-  fs.rmSync(file + '.background.json', { force: true });
+  // A new session of the file has no turn yet: the owner's words of an earlier session's turn are not its.
+  for (const stale of [file + '.background.json', leadTurnFile(file)]) fs.rmSync(stale, { force: true });
   const pipeName = process.platform === 'win32' ? eventServer.name : eventServer.address;
   const packaged = process.resourcesPath && path.join(process.resourcesPath, 'integration');
   const integration = packaged && fs.existsSync(path.join(packaged, 'shims', '.agentrix-shims')) ? packaged : path.resolve(__dirname, '../../../integration');
@@ -90,7 +92,7 @@ function readOptionalText(file) {
 function removeBootstrap(file) {
   const suffixes = ['', '.background.json', '.lead', '.lead.env', '.seats', '.launch-seats', '.mode', '.mode.env'];
   for (const suffix of suffixes) fs.rmSync(file + suffix, { force: true });
-  fs.rmSync(claudeEnvFile(file), { force: true });
+  for (const beside of [claudeEnvFile(file), leadTurnFile(file)]) fs.rmSync(beside, { force: true });
 }
 
 const readBootstrap = file => readEnvelope(fs.readFileSync(file, 'utf8').replace(/^\uFEFF/, ''), { format: BOOTSTRAP_FORMAT }).value;

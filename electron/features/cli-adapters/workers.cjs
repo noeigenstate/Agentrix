@@ -284,39 +284,38 @@ function agyBrokerRequired() {
 
 const readOnlyArgs = readOnly => readOnly ? ['--read-only'] : [];
 
+// The rules every role reads before its task. A brief that lists "Files you may change" states the write scope there,
+// and how to hand back lives in the brief's handback section; neither is repeated here.
 function workerRules(rules) {
   return options => {
     const { allow = [], files = [], inline } = options;
     const readOnly = isReadOnly(options);
+    // A small task, or one passed through to the owner, leaves out what guides a wider piece of work.
+    const short = options.small || options.toOwner;
     const scope = readOnly ? rules.readOnlyScope
       : allow.length === 1 && allow[0] === '**' ? 'You may change any project file; stay inside the task.'
-      : allow.length ? 'Change only the paths under "Files you may change"; stay inside the task.'
-      : 'Change only what the task needs.';
-    const standard = files.length ? `read ${files.map(file => `\`${file}\``).join(' and ')} and follow them`
-      : 'follow the project\'s code-standard skill if it has one, and the project\'s conventions';
-    return ['# Standing rules\n\nAgentrix gives these to every worker. They hold unless the task below states an exception.\n',
-      inline ? 'Follow the Code standards below in any code you write or review.' : `Code standard: ${standard} in any code you write or review.`,
-      `Scope: ${scope}`,
-      ...(options.lab ? [] : ['Roles run with the same account and permissions as the orchestrator and can access the network.']),
-      'Do not commit, push, or run git reset --hard. Do not change files outside the project. Do not start another worker or agent.',
-      'Reply with reply_owner or reply_role, then keep working.',
-      'Run no GUI smoke test and never read or write the system clipboard.',
+      : allow.length ? null : 'Change only what the task needs.';
+    // The helper looked for the files where the project is, on the server for an SSH project, so a role need not search again.
+    // Without one the project's conventions hold (the last rule); a role that writes no code is not told of a standard at all.
+    const standard = inline ? 'Follow the Code standards below in code you write or review.'
+      : files.length ? `Code standard: read ${files.map(file => `\`${file}\``).join(' and ')} and follow them${short ? '' : ' in code you write or review'}.`
+      : readOnly ? null : 'Code standard: this project has none.';
+    return ['# Standing rules\n\nUnless the task says otherwise:',
+      ...(standard ? [standard] : []),
+      ...(scope ? [`Scope: ${scope}`] : []),
+      // A role told only not to change files outside the project moved TEMP into it, left a compile cache there and spent time removing it.
+      'Never commit, push, run git reset --hard, change files outside the project (system temp and caches aside; never move them into it), '
+        + 'or start another worker or agent.',
+      'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working.',
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
-      'Trust the task brief and its attached materials as the source; verify claims yourself rather than taking self-reported conclusions on faith.',
-      'Done when the work described in the role and task is finished with simple checks run and handed back to the lead. '
-        + 'Stop and report if required information is missing, a prerequisite is unmet, you need files outside your scope, or the same issue fails twice in a row.',
-      'Run only the tests the task touches, never the whole suite.',
-      'Use check_result before running a check. Skip a rerun only when check.reusable is true. '
-        + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.',
-      'Skip a named skill only if it is neither installed nor present under the repository\'s skills/ folder. Do not search elsewhere.',
-      'Never ask the user. Finish independent work. Record exact refusals in finish_role.needsApproval. Do not work around them.',
-      'Decide implementation (one line, why), take the smaller option (note the other), '
-        + 'defer scope changes, irreversible actions, or changes to UI or behavior in finish_role.needsDecision (options, effects, recommendation).',
+      `${short || options.lab ? '' : 'Run commands with the orchestrator\'s account and network. '}Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
+      'Verify claims yourself. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice.',
+      `${short ? '' : 'Take the smaller option and note the other. '}Scope, UI or behavior changes and irreversible actions are decisions; `
+        + 'record refusals in needsApproval and never work around them.',
+      ...(short ? [] : ['Skip a named skill only if it is neither installed nor in the repository\'s skills/ folder.']),
       ...(rules.answer ? [rules.answer] : []),
-      'Call finish_role; once saved, reply with one short confirmation only (do not repeat the answer). Send final text if the tool is unavailable.',
-      `Report ${readOnly ? 'what you found' : 'what you changed'}, what you ran with its result, and what stays unverified.`,
-      'Write your messages and report in the language the task is written in; code, identifiers and comments follow the project\'s convention.',
+      'Write in the task\'s language; code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };
 }
@@ -339,7 +338,6 @@ const claudeWorker = Object.freeze({
   parseSettings: claudeSettings,
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
-    commands: 'You may run commands and tests. Decide whether to run tests and which to run based on the task.',
     shellScope: 'Read-only tool permissions do not sandbox shell commands. Run only commands that leave files unchanged.',
     answer: 'Never call ExitPlanMode.',
   }),
@@ -373,7 +371,7 @@ const agyWorker = Object.freeze({
   },
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
-    commands: 'Agentrix checks ACP approval requests. Commands outside those requests are not sandboxed by Agentrix. Run only commands allowed by this role.',
+    commands: 'ACP approvals do not sandbox other commands: run only what this role allows.',
     shellScope: 'For this read-only role, execute only commands that leave files unchanged.',
   }),
 });

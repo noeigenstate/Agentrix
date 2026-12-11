@@ -69,6 +69,9 @@ const nativePolicy = {
   },
   observationCommands: ['/status', '/usage'],
   canContinueInterrupted: true,
+  // A message sent while a turn runs is steered into that turn (turn/steer with its id), so its `delivered` receipt says that
+  // turn took it (lead-runs.cjs trackLeadTurn). Claude's `delivered` only says it was written: the CLI may keep it for its next turn.
+  steersTurn: true,
   trackShellInput: true,
   launchOptions: true,
   shellHome: true,

@@ -61,6 +61,13 @@ export function support(manifest, key, version) {
   return { ok: true, via: capability.via, ...(verified === 'newer' ? { unverified: true } : {}) };
 }
 
+// A plain release (x.y.z, no prerelease or build suffix) at `minimum` or later: what a behaviour proved from a release on
+// takes. belowMinimum compares a prerelease as its release, which this must not.
+export function releasedFrom(version, minimum) {
+  const actual = /^\d+\.\d+\.\d+$/.test(typeof version === 'string' ? version : '') && versionParts(version), lower = versionParts(minimum);
+  return !!(actual && lower) && compareVersion(actual, lower) >= 0;
+}
+
 // A version as npm publishes it; anything else is no version.
 export const releaseVersion = value => typeof value === 'string' && /^\d+\.\d+\.\d+(?:-[\w.]+)?$/.test(value) ? value : null;
 

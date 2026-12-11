@@ -83,7 +83,7 @@ test('a CLI starting in a folder gets the latest rounds of both CLIs there, newe
 });
 
 test('the startup note names the handoff and skills with forward slashes and no quotes, for the TOML string Codex gets', () => {
-  const note = startupNote('Reading view note.', 'C:\\Users\\me\\AppData\\Roaming\\Agentrix\\handoff\\t1.md', 'D:\\work\\app\\skills');
+  const note = startupNote('Reading view note.', 'C:\\Users\\me\\AppData\\Roaming\\Agentrix\\handoff\\t1.md', 'D:\\work\\app\\skills', null, '{AGENTRIX_DISPATCH}');
   assert.ok(note.startsWith('Reading view note. '));
   assert.ok(note.includes('D:/work/app/skills') && note.includes('never write personal or private data'));
   assert.ok(startupNote('Reading view note.', null, '/srv/app/skills').length < 2000, 'an SSH worker takes a note of up to 2000 characters');
@@ -197,4 +197,14 @@ test('startupNote puts repository rules and Owner rules first whenever a handoff
     assert.ok(!/["\\\n]/.test(note));
     assert.ok(note.length < 2000);
   }
+});
+
+test('the skills sentence asks to follow fitting skills and to write one only when asked, when one went stale, or for a tested repeated procedure', () => {
+  const note = startupNote('Reading view note.', null, '/srv/app/skills', null, '{AGENTRIX_DISPATCH}');
+  assert.match(note, /look there and follow the skills whose description fits\./);
+  assert.match(note, /Create or change a skill only when the owner asks, when this work makes one outdated or wrong, or when it yields a tested multi-step procedure later tasks will repeat/);
+  assert.match(note, /Never write one for an ordinary task, a bug fix, a test summary or common knowledge\./);
+  assert.doesNotMatch(note, /will come up again|create or update a skill/);
+  assert.match(note, /never write personal or private data into them/);
+  assert.ok(!/["\\\n]/.test(note) && note.length < 2000);
 });

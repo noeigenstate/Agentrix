@@ -214,12 +214,37 @@ class RemoteFilesTest(unittest.TestCase):
             self.assertEqual(failure.exception.code, "claude_cli_outdated")
             process.communicate.return_value = (b"2.1.317 (Claude Code)\n", None)
             self.assertEqual(remote.resolve_claude({"HOME": "/home/u"}, "2.1.317"),
-                             (str(installed / "claude"), {"HOME": "/home/u", "PATH": tools["AGENTRIX_PATH"]}, "2.1.317"))
+                             (str(installed / "claude"), {"HOME": "/home/u", "PATH": tools["AGENTRIX_PATH"]}, "2.1.317", True))
             self.assertEqual(launch.call_args[0][0], [str(installed / "claude"), "--version"])
         with mock.patch.object(remote, "login_tools", return_value={"AGENTRIX_PATH": str(root / "none")}), \
                 mock.patch.object(remote.os.path, "expanduser", return_value=str(root / "nobody")):
             with self.assertRaises(ValueError) as failure: remote.resolve_claude({}, "2.1.317")
             self.assertEqual(failure.exception.code, "claude_cli_required")
+
+    def test_claude_check_says_whether_the_version_printed_is_a_plain_release_and_keeps_its_x_y_z(self):
+        # A prerelease or build of a version is not the release Agentrix proved: the desktop adds no server-level alwaysLoad for it.
+        root = Path(self.temp.name) / "release"
+        root.mkdir()
+        binary = root / "claude"
+        binary.write_text("test only", encoding="utf-8")
+        binary.chmod(0o700)
+        tools = {"AGENTRIX_CLAUDE": str(binary), "AGENTRIX_PATH": str(root)}
+        process = mock.Mock(returncode=0)
+        printed = {b"2.1.341 (Claude Code)\n": ("2.1.341", True), b"2.1.342\n": ("2.1.342", True), b"2.1.341": ("2.1.341", True),
+                   b"2.1.341-beta.1 (Claude Code)\n": ("2.1.341", False), b"2.1.341-rc.1\n": ("2.1.341", False),
+                   b"2.1.342-beta.1 (Claude Code)\n": ("2.1.342", False), b"2.1.341+abc\n": ("2.1.341", False)}
+        worker = self.worker
+        worker.agent_env = {"HOME": "/home/u"}
+        with mock.patch.object(remote, "login_tools", return_value=tools), mock.patch.object(remote.subprocess, "Popen", return_value=process), \
+                mock.patch.object(remote.os, "geteuid", create=True, return_value=1000):
+            for stdout, (version, release) in printed.items():
+                process.communicate.return_value = (stdout, None)
+                self.assertEqual(remote.resolve_claude({"HOME": "/home/u"}, "2.1.317")[2:], (version, release), stdout)
+                self.assertEqual(worker.claude_check("2.1.317"), {"version": version, "release": release, "root": False}, stdout)
+            # The minimum version check still reads the x.y.z alone: a prerelease of a version past it runs.
+            process.communicate.return_value = (b"2.1.316-beta.1\n", None)
+            with self.assertRaises(ValueError) as failure: remote.resolve_claude({"HOME": "/home/u"}, "2.1.317")
+            self.assertEqual(failure.exception.code, "claude_cli_outdated")
 
     def test_claude_runs_only_once_checked_in_the_project_folder_with_the_sdk_arguments_and_its_own_switches(self):
         worker = self.worker
@@ -229,10 +254,10 @@ class RemoteFilesTest(unittest.TestCase):
             launched.append((argv, options))
             return original([sys.executable, "-c", "pass"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
         with self.assertRaisesRegex(ValueError, "not checked"): worker.claude_open("first", ["-p"], {})
-        with mock.patch.object(remote, "resolve_claude", return_value=("/srv/bin/claude", dict(worker.agent_env, PATH="/login/bin"), "2.1.317")) as resolve:
+        with mock.patch.object(remote, "resolve_claude", return_value=("/srv/bin/claude", dict(worker.agent_env, PATH="/login/bin"), "2.1.317", True)) as resolve:
             for uid in (1000, 0):
                 with mock.patch.object(remote.os, "geteuid", create=True, return_value=uid):
-                    self.assertEqual(worker.claude_check("2.1.317"), {"version": "2.1.317", "root": uid == 0})
+                    self.assertEqual(worker.claude_check("2.1.317"), {"version": "2.1.317", "release": True, "root": uid == 0})
             resolve.assert_called_with(worker.agent_env, "2.1.317", worker.dispatch_login)
         for refused in ({"ANTHROPIC_API_KEY": "sk-ant-desktop"}, {"CLAUDE_CODE_OAUTH_TOKEN": "t"}, {"CLAUDE_CODE_USE_BEDROCK": "1"}, {"PATH": "/x"}):
             with self.assertRaisesRegex(ValueError, "environment"): worker.claude_open("refused", ["--verbose"], refused)

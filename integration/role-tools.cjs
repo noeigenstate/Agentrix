@@ -130,26 +130,43 @@ const SUGGEST_SCOPE_TOOL = definition(
   ['title'],
   true,
 );
+// Claude Code lists these with their schemas from the first turn instead of behind ToolSearch (the Agent SDK's per-tool alwaysLoad).
+// The lead's server is always loaded (claude-sdk/query.cjs), so every other tool says it stays behind ToolSearch.
+const ALWAYS_LOAD = { _meta: { 'anthropic/alwaysLoad': true } };
+const START_FIELDS = {
+  seat: text('Seat id from the team table, for example developer, developer/frontend or reviewer'),
+  title: text('One line: what the role does'),
+  brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules. '
+    + 'Required unless toOwner or ownerMessage; never copy the owner\'s message into it'),
+  ownerMessage: { type: 'boolean', description: 'Agentrix adds the owner\'s message of this turn, verbatim with its images, below brief, '
+    + 'which then only says this role\'s part. Defaults to true for toOwner without brief.' },
+  readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
+  small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
+  toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message.' },
+  allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
+  autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
+  cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
+  worktree: text('New work/<suffix> worktree for a writable role. Without from or cwd, uses the last role’s valid same-repository HEAD, then the project HEAD.'),
+  from: text('Base branch or commit in this repository. HEAD uses a supplied same-repository cwd or the project checkout. Requires worktree.'),
+  task_id: text('Existing task UUID. A fresh task is created when omitted.'),
+  parent_task_id: text('Parent task UUID for a fresh task.'),
+  depends_on: strings,
+};
+// start_roles: one batch, its items start at once, and Agentrix wakes the lead once when all have ended.
+const BATCH_LIMIT = 16, SINGLE = ['toOwner', 'worktree', 'from', 'ownerMessage'];
 const TOOLS = [
-  { name: 'start_role',
+  { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched.',
-    inputSchema: { type: 'object', required: ['seat', 'title', 'brief'], properties: {
-      seat: text('Seat id from the team table, for example developer, developer/frontend or reviewer'),
-      title: text('One line: what the role does'),
-      brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules'),
-      readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
-      small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
-      toOwner: { type: 'boolean', description: 'The role answers the owner directly.' },
-      allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
-      autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
-      cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
-      worktree: text('New work/<suffix> worktree for a writable role. Without from or cwd, uses the last role’s valid same-repository HEAD, then the project HEAD.'),
-      from: text('Base branch or commit in this repository. HEAD uses a supplied same-repository cwd or the project checkout. Requires worktree.'),
-      task_id: text('Existing task UUID. A fresh task is created when omitted.'),
-      parent_task_id: text('Parent task UUID for a fresh task.'),
-      depends_on: strings,
+    inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
+  { name: 'start_roles', ...ALWAYS_LOAD,
+    description: 'Start several roles at once, each as start_role would. Returns each one\'s result or error, in order. '
+      + 'Agentrix wakes you once when all have ended, or at once for a decision, approval or refusal.',
+    inputSchema: { type: 'object', required: ['roles'], properties: {
+      roles: { type: 'array', minItems: 1, maxItems: BATCH_LIMIT, items: { type: 'object', required: ['seat', 'title'],
+        properties: Object.fromEntries(Object.entries(START_FIELDS).filter(([key]) => !SINGLE.includes(key))) } },
+      ownerMessage: { type: 'boolean', description: 'As in start_role, for every role of the batch.' },
     } } },
   SUGGEST_SCOPE_TOOL,
   { name: 'roles_status',
@@ -163,14 +180,14 @@ const TOOLS = [
       ids: { type: 'array', items: { type: 'string' }, description: 'Run ids; defaults to all running roles in this conversation' },
       seconds: { type: 'integer', minimum: 0, maximum: 540, description: 'Local: defaults to 0 and waits at most 15 seconds. SSH: defaults to 240.' },
     } } },
-  { name: 'role_result', description: 'Read a role’s full status, refusal details and final answer when available.',
+  { name: 'role_result', ...ALWAYS_LOAD, description: 'Read a role’s full status, refusal details and final answer when available.',
     annotations: { readOnlyHint: true },
     inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
   { name: 'stop_role', description: 'Stop a running role.',
     inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
-];
+].map(tool => tool._meta ? tool : { ...tool, _meta: { 'anthropic/alwaysLoad': false } });
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
 const readOps = { memory_search: 'search', memory_get: 'getEntry', task_board: 'taskBoard', file_history: 'fileHistory' };
@@ -601,6 +618,46 @@ function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, al
   if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
 }
 
+const OWNER_HEADING = '## The owner\'s message';
+const TASK_LIMIT = 262144;
+const WRITE_BRIEF = ' Write the task in brief instead.';
+
+// An ownerMessage task: brief, then the owner's words of this turn as the lead's session router wrote them (lead-runs.cjs).
+function ownerTask(turn, brief) {
+  if (turn?.state === 'automatic') throw new Error('ownerMessage: Agentrix, not the owner, started this turn (a role, CI or mode notice).' + WRITE_BRIEF);
+  if (turn?.state !== 'owner' || !turn.inputs.length) throw new Error('ownerMessage: the owner\'s message of this turn is not available here.' + WRITE_BRIEF);
+  // A code span, which briefLanguage skips: the role reports in its brief's or card's language, not this note's.
+  const words = turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n') || '`(Only images, attached.)`';
+  const task = brief?.trim() ? `${brief}\n\n${OWNER_HEADING}\n\n${words}` : words;
+  if (task.length > TASK_LIMIT) throw new Error(`ownerMessage: the task has ${task.length} characters, over the ${TASK_LIMIT} a role starts with.` + WRITE_BRIEF);
+  return { task, images: turn.inputs.flatMap(input => input.images) };
+}
+
+// A seat's CLI takes pictures from start_role when its own option check accepts --image.
+function takesImages(worker, model) {
+  try { worker.validate({ model, images: ['image'], allow: [], readOnly: false, fast: false }); return true; } catch { return false; }
+}
+
+function writeOwnerImages(folder, images) {
+  return images.flatMap((image, index) => {
+    const [, type, data] = /^data:image\/(png|jpeg|webp);base64,([A-Za-z0-9+/=]+)$/.exec(image) ?? [];
+    if (!data) throw new Error('ownerMessage: an image of the owner\'s message is not a PNG, JPEG or WebP picture.');
+    const file = path.join(folder, `owner-image-${index + 1}.${type}`);
+    fs.writeFileSync(file, Buffer.from(data, 'base64'), { mode: 0o600 });
+    return ['--image', file];
+  });
+}
+
+function teamSeat(liveSeats, seat) {
+  if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
+    throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
+      + 'complete the task directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.');
+  }
+  const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
+  if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
+  return seats[id];
+}
+
 function runSuggestScope(args = {}, { cwd, env, ssh, openMemory }) {
   const defined = Object.fromEntries(Object.entries(args ?? {}).filter(([, value]) => value !== undefined));
   if (!validInput(defined, SUGGEST_SCOPE_TOOL.inputSchema) || !defined.title.trim() || defined.cwd !== undefined && !defined.cwd.trim()) {
@@ -728,6 +785,29 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         : { activity: run.activity ?? null }) };
   };
 
+  // The owner's words a role starts with (ownerMessage), and the turn a toOwner role answers, one per turn. Over SSH and in a
+  // terminal lead no router writes the turn, so ownerMessage asks for a brief there.
+  const ownerTurns = new Set();
+  function ownerStart({ toOwner, ownerMessage, brief, worker, model }) {
+    if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
+    if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
+    const turn = (ownerMessage || toOwner === true) && !ssh ? localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null : null;
+    if (!ownerMessage) return { brief, images: [], turn };
+    const { task, images } = ownerTask(turn, brief);
+    if (images.length && !takesImages(worker, model)) {
+      throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
+    }
+    return { brief: task, images, turn };
+  }
+  function claimOwnerTurn(turn) {
+    if (!turn) return () => {};
+    if (ownerTurns.has(turn.id) || [...runs.values()].some(run => run.ownerTurn === turn.id)) {
+      throw new Error('toOwner: a role already answers the owner in this turn. Start this one without toOwner.');
+    }
+    ownerTurns.add(turn.id);
+    return () => ownerTurns.delete(turn.id);
+  }
+
   async function refreshGroup(folder, open, seconds, untilAny, signal) {
     const observedRegistry = registry;
     const args = ['wait', ...open.map(run => run.id), '--cwd', folder, '--timeout', String(seconds)];
@@ -797,45 +877,43 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
     async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
-      task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
+      ownerMessage = toOwner === true && brief === undefined, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }, signal, batch) {
       bindConversation();
       const launchRuns = runs, launchRegistry = registry;
       const calledAt = Date.now();
       if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
-      const liveSeats = liveSeatMap(env.AGENTRIX_BOOTSTRAP);
-      if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
-        throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
-          + 'complete the task directly yourself, do not call start_role, and suggest that the owner add roles from the role library when needed.');
-      }
-      const seats = liveSeats ?? {}, id = launchSeat(seat, Object.keys(seats));
-      if (!id || id === 'orchestrator') throw new Error(`Seat ${seat} is not an enabled role on this team.`);
-      const choice = seats[id], agent = agentOfModel(choice.model), worker = workerOf(agent);
+      const choice = teamSeat(liveSeatMap(env.AGENTRIX_BOOTSTRAP), seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
       const permissionNotice = readOnlyNotice(choice.access);
       if (permissionNotice) {
         readOnly = true;
         allow = [];
       }
-      validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title });
+      const owner = ownerStart({ toOwner, ownerMessage, brief, worker, model: choice.model });
+      validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
-      const checkout = worktree === undefined ? undefined : await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
+      const release = toOwner === true ? claimOwnerTurn(owner.turn) : () => {};
+      const checkout = worktree === undefined ? undefined
+        : await createWorktree(cwd, worktree, folder, from, lastRoleCwd).catch(error => { release(); throw error; });
       let trackedId;
       try {
         const work = checkout?.cwd ?? (folder || cwd);
-        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner }) };
+        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
         const artifacts = await createRoleArtifacts(tempRoot);
         const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
-        fs.writeFileSync(briefFile, brief, { mode: 0o600 });
+        fs.writeFileSync(briefFile, owner.brief, { mode: 0o600 });
+        const images = writeOwnerImages(artifacts.folder, owner.images);
         const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
         const register = (runId, extra) => {
           trackedId = runId;
-          const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, calledAt, observedStartAt: Date.now() }, extra);
+          const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, ...(batch && { batch }),
+            calledAt, observedStartAt: Date.now() }, extra);
           launchRuns.set(runId, run);
           return run;
         };
         const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
           ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
           ...worker.roleArgs(readOnly),
-          '--cwd', work, '--brief', briefFile, '--out', out, ...allow.flatMap(glob => ['--allow', glob])], {
+          '--cwd', work, '--brief', briefFile, '--out', out, ...images, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,
           beforeLaunch: async runId => { await launchRegistry?.save([register(runId)]); },
           onTiming: status => {
@@ -865,6 +943,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           ...(permissionNotice && { readOnly, permissionNotice }),
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
+        release();
         if (trackedId) {
           launchRuns.delete(trackedId);
           await launchRegistry?.save([], trackedId);
@@ -872,6 +951,26 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await checkout?.rollback().catch(() => {});
         throw error;
       }
+    },
+    // Each item takes start_role's own path at once. The batch's members, listed once every start settled, tell the desktop
+    // when all have ended (lead-runs.cjs leadBatch); until then its ends wait there for the list.
+    async start_roles({ roles: items, ownerMessage = false } = {}) {
+      if (!Array.isArray(items) || !items.length || items.length > BATCH_LIMIT) throw new Error(`roles must hold 1 to ${BATCH_LIMIT} roles.`);
+      bindConversation();
+      const batch = { id: randomUUID() }, batchRuns = runs, batchRegistry = registry;
+      const results = await Promise.all(items.map(async item => {
+        try {
+          if (item === null || typeof item !== 'object' || SINGLE.some(key => item[key] !== undefined)) throw new Error('A batch role takes start_role fields '
+            + 'without toOwner, worktree, from or ownerMessage.');
+          return await tools.start_role({ ...item, ownerMessage }, undefined, batch);
+        } catch (error) { return { error: String(error?.message || error) }; }
+      }));
+      // A reload during the starts may have replaced each run's batch object, and a member may have ended meanwhile: the list is
+      // written by the batch's id, here and on disk.
+      const sealed = { id: batch.id, members: results.flatMap(result => result.id ?? []) };
+      for (const run of batchRuns.values()) if (run.batch?.id === sealed.id) run.batch = sealed;
+      await batchRegistry?.seal(sealed);
+      return results;
     },
     async roles_status() {
       if (localLead) await loadRuns();

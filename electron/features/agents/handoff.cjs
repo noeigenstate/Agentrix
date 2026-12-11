@@ -3,7 +3,8 @@
 // the folder's permanent memory (project-memory.cjs) is brought up to date and its latest rounds are written down for
 // it, with where the whole history is; the startup note (startupNote) tells it to read this before its first reply, so
 // the person does nothing to carry the work over. Kept in Agentrix's own data, never in the project.
-const { existsSync } = require('node:fs');
+const { existsSync, readdirSync, readFileSync } = require('node:fs');
+const path = require('node:path');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
 const { gather, writeMemoryBook, renderRound, forAgents } = require('./project-memory.cjs');
 const { scrubText } = require('./skill-privacy.cjs');
@@ -237,29 +238,60 @@ function buildHandoffText(base, details, { limit = SWITCH_LIMIT } = {}) {
   return writeParts(parts, limit);
 }
 
+const REMOTE_DISPATCH = '{AGENTRIX_DISPATCH}';
+const RULES_FIRST = ' Follow repository rules and Owner rules first.';
+const handoffSentence = file => ` Before your first reply in this session, read the file ${file.replace(/\\/g, '/')} for any recent development work in this folder. `
+  + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked.';
+
+// Whether a local skills folder holds a usable skill: a folder whose SKILL.md opens with front matter naming and describing it.
+function hasSkills(folder) {
+  let entries;
+  try { entries = readdirSync(folder, { withFileTypes: true }); } catch { return false; }
+  return entries.some(entry => {
+    if (!entry.isDirectory()) return false;
+    let text;
+    try { text = readFileSync(path.join(folder, entry.name, 'SKILL.md'), 'utf8'); } catch { return false; }
+    const head = /^﻿?---\r?\n([\s\S]*?)\r?\n---(?:\r?\n|$)/.exec(text)?.[1] ?? '';
+    return /^name:[ \t]*\S/m.test(head) && /^description:[ \t]*\S/m.test(head);
+  });
+}
+
 // The note both CLIs get at start: what the reading view shows; for a local folder, where its handoff is; and the
 // project's skills, how they grow and that they carry nothing personal. Paths are written with forward slashes: the
 // note travels inside a TOML string to Codex, where a backslash escapes. It holds no double quote or line break.
 // takeover: { fromAgent, fromModel } when the session takes over from a lead on another CLI; its handoff is the switch's.
+// A local folder without a usable skill gets no skills sentence, so a small project is not led to write one; an SSH note
+// (dispatchHelper REMOTE_DISPATCH) cannot see the server's folder and keeps it.
 function startupNote(readingNote, file, skills, launch = null, dispatchHelper = null, takeover = null) {
   // The homework card shows these three parts first (src/features/home/delivery.ts); the labels are what it reads.
   let note = `${readingNote} When you finish a task, end your reply with a delivery summary for the user to grade: a line 【交付】, then for a fix three lines 问题：(the problem solved) 原因：(its specific cause) 结果：(the outcome and how it was verified), `
     + 'or for an optimization three lines 优化：(what was optimized) 解决：(the problem it solves) 对比：(before and after, with numbers when measured). One or two plain sentences each, with these labels exactly.';
-  if (dispatchHelper === '{AGENTRIX_DISPATCH}') note += ' {AGENTRIX_DISPATCH_NOTE}';
+  const remote = dispatchHelper === REMOTE_DISPATCH;
+  if (remote) note += ' {AGENTRIX_DISPATCH_NOTE}';
   else if (dispatchHelper) note += ` Dispatch helper: node ${dispatchHelper.replace(/\\/g, '/')} — start every command-line Codex or Claude worker through it; a call made from a terminal is rerouted through it automatically, and a Claude worker follows your run mode (see the agent-dispatch rules).`;
   if (takeover) note += ` You are taking over work in progress from ${cliName(takeover.fromAgent, takeover.fromModel)}, the previous lead of this conversation. `
     + `Before your first reply, read ${file ? `the whole file ${file.replace(/\\/g, '/')}` : 'the lead switch handoff Agentrix gave you'}: `
     + 'the recent conversation, the roles you inherit and the project state. Take over those roles with roles_status, wait_roles, role_result and stop_role; '
     + 'do not dispatch a running role again and do not redo finished work. Use memory_search, memory_get, task_board or file_history for details.';
-  else if (file) note += ` Before your first reply in this session, read the file ${file.replace(/\\/g, '/')} for any recent development work in this folder. `
-    + 'Use memory_search, task_board or file_history for more detail. Do not mention reading it unless asked.';
-  if (takeover || file) note += ' Follow repository rules and Owner rules first.';
-  if (skills) note += ` This project keeps its skills in ${skills.replace(/\\/g, '/')} (a folder per skill holding a SKILL.md that starts with name and description front matter). `
-    + 'When you take on a task, look there and follow the skills whose description fits. When the work shows a procedure, convention or lesson that will come up again in this project, '
-    + 'create or update a skill there: short, specific, and tested. Skills are committed to the repository and shared, so never write personal or private data into them: '
+  else if (file) note += handoffSentence(file);
+  if (takeover || file) note += RULES_FIRST;
+  if (skills && (remote || hasSkills(skills))) note += ` This project keeps its skills in ${skills.replace(/\\/g, '/')} (a folder per skill holding a SKILL.md that starts with name and description front matter). `
+    + 'When you take on a task, look there and follow the skills whose description fits. Create or change a skill only when the owner asks, when this work makes one outdated or wrong, '
+    + 'or when it yields a tested multi-step procedure later tasks will repeat; keep it short and specific. '
+    + 'Never write one for an ordinary task, a bug fix, a test summary or common knowledge. Skills are committed to the repository and shared, so never write personal or private data into them: '
     + 'no names of people, email addresses, phone numbers, user names, home folder paths, host names or IP addresses, passwords, tokens or keys; write placeholders such as <home>, <user>, <host> or <secret> instead.';
 
   return plain(launch?.note ? note + ' ' + launch.note : note);
 }
 
-module.exports = { ensureHandoff, writeHandoff, handoffText, startupNote, boundedContext, CONTEXT_LIMIT, buildHandoffText, SWITCH_LIMIT };
+// A local startup note without its handoff reading when the refreshed handoff holds only the placeholder, so a session in a
+// folder with no earlier work does not open it. The note is made before the handoff is refreshed: apply this after the
+// refresh. A takeover note and an unreadable or filled handoff keep the note as it is.
+function withoutEmptyHandoff(context, file) {
+  if (typeof context !== 'string' || !file) return context;
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return context; }
+  return text === EMPTY_HANDOFF ? context.replace(plain(handoffSentence(file) + RULES_FIRST), '') : context;
+}
+
+module.exports = { ensureHandoff, writeHandoff, handoffText, startupNote, withoutEmptyHandoff, boundedContext, CONTEXT_LIMIT, buildHandoffText, SWITCH_LIMIT };

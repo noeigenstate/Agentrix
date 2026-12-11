@@ -4,6 +4,8 @@ const { routeSettings } = require('./routing.cjs');
 const { workerTools, roleMcpNames } = require('./policy.cjs');
 const { READ_ONLY_MODE, READ_ONLY_DENIED, WORKER_DENIED } = require('../claude-runtime/decide.cjs');
 const { OWN_AGENTS_OFF, ownAgentsOff } = require('../agent-projection/own-agents.cjs');
+const { adapterOf } = require('../cli-adapters/registry.mjs');
+const { releasedFrom } = require('../cli-adapters/capabilities.mjs');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
@@ -75,6 +77,51 @@ function ownerAsks(permissions, context, defaultMode) {
 }
 // Whether a Claude Code this computer starts runs as root (Linux and macOS; never on Windows).
 const localRoot = () => process.getuid?.() === 0;
+// Whether this Claude Code takes a server-level `alwaysLoad` in its --mcp-config: a plain release from the manifest's proved
+// version on. An older one may refuse the whole config and fail to start, and a prerelease or build of a proved version is not
+// the release that was proved, so one whose version, or whether it printed a plain release (`release`), is not known gets none.
+const ALWAYS_LOAD_FROM = adapterOf('claude').manifest.roleServer.alwaysLoadFrom;
+const takesAlwaysLoad = (version, release) => release === true && releasedFrom(version, ALWAYS_LOAD_FROM);
+
+// The calls after which the session has nothing left to say: a role's saved handback, and a lead's pass-through of the owner's
+// message to a role (toOwner), after which its rules leave it silent. Another model reply would only repeat the handback, or be
+// empty, which Claude Code answers by asking the model once more for visible output. A pass-through ends the turn only as the
+// step's one call in a turn that started no role before it (`alone`): another call's result or error, or a role started earlier
+// in the turn, is still the lead's to answer.
+const LEAD_STARTS = new Set(['mcp__agentrix__start_role', 'mcp__agentrix__start_roles']);
+const ENDS_TURN = {
+  role: { ends: name => name === 'mcp__agentrix_role__finish_role', alone: false },
+  lead: { ends: (name, input) => name === 'mcp__agentrix__start_role' && input?.toOwner === true, alone: true },
+};
+// What the turn-ending hooks saw of the current turn: the ending calls that succeeded, and whether a step started a role.
+// The session clears it as each turn ends (its result), so a CLI that runs no PostToolBatch never lets it grow past one turn.
+function turnState() {
+  const state = { succeeded: new Set(), started: false, clear() { state.succeeded.clear(); state.started = false; } };
+  return state;
+}
+// Claude Code runs PostToolUse only for a call that succeeded (a refused handback goes to PostToolUseFailure and its error
+// reaches the model, which may try again), and PostToolBatch once every call of the step has finished, before the next model
+// request, naming every call of the step, failed ones too. Its `continue: false` ends the turn there: the result is a success
+// whose terminal_reason is hook_stopped, which `onTurnEnd` lets the session report as a completed turn. A sub-agent's calls
+// (agent_id) never end the session's turn.
+function turnEndHooks({ ends, alone }, onTurnEnd, turn) {
+  return {
+    PostToolUse: [{ hooks: [async input => {
+      if (!input.agent_id && ends(input.tool_name, input.tool_input)) turn.succeeded.add(input.tool_use_id);
+      return {};
+    }] }],
+    PostToolBatch: [{ hooks: [async input => {
+      if (input.agent_id) return {};
+      const calls = input.tool_calls || [];
+      const ended = calls.some(call => turn.succeeded.has(call.tool_use_id)) && (!alone || calls.length === 1 && !turn.started);
+      for (const call of calls) turn.succeeded.delete(call.tool_use_id);
+      if (calls.some(call => LEAD_STARTS.has(call.tool_name))) turn.started = true;
+      if (!ended) return {};
+      turn.clear(); onTurnEnd();
+      return { continue: false };
+    }] }],
+  };
+}
 
 // `spawn`: an SSH project's spawn seam (session.cjs). Everything the CLI is given then goes inline or names the server's own files:
 // the settings as JSON, and the role tools with the server's helper and environment. `root`: the CLI runs as root, where
@@ -88,12 +135,18 @@ function sessionEnvironment(spec, key, remote) {
 }
 
 // Claude Code refuses bypassPermissions as root; the default mode then asks `canUseTool`, which answers as the chosen value would (ownerAsks).
-function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool, onSubagent = () => {}, onRefusal = () => {},
-  onEffort = () => {}, permissions = spec.permissions }) {
+// `version`: the version of the Claude Code it runs, as its check read it (null when it is not known); `release`: that check saw
+// a plain release, with no prerelease or build suffix after it. `turn`: the turn-ending hooks' record, which the session clears
+// as each turn ends (turnState).
+function queryOptions(spec, { key, executable, version = null, release = false, abort, spawn, root = localRoot(), providerSessionId, policy, canUseTool,
+  onSubagent = () => {}, onRefusal = () => {}, onEffort = () => {}, onTurnEnd = () => {}, turn = turnState(), permissions = spec.permissions }) {
   const worker = spec.owner === 'dispatch', readOnly = worker && spec.readOnly, remote = spec.kind === 'ssh';
   const resultServer = worker && spec.roleServer;
-  // The SDK serializes this descriptor into --mcp-config in the child's argv.
-  const roleServer = spec.roleServer && { type: 'stdio', ...spec.roleServer };
+  // The SDK serializes this descriptor into --mcp-config in the child's argv. A lead's server is always loaded on a Claude Code
+  // that takes it (takesAlwaysLoad): the CLI then waits for it (at most its 5 s connect limit) before building the first turn's
+  // prompt, so start_role is there from the first turn. MCP startup otherwise does not wait; the per-tool alwaysLoad then holds
+  // once the server has connected, and before that the lead finds start_role with ToolSearch.
+  const roleServer = spec.roleServer && { type: 'stdio', ...spec.roleServer, ...!worker && takesAlwaysLoad(version, release) && { alwaysLoad: true } };
   if (resultServer) delete roleServer.toolNames;
   if (!worker && !remote && roleServer?.env) roleServer.env = Object.fromEntries(Object.entries(roleServer.env).filter(([name]) => ROLE_ENV.has(name.toUpperCase())));
   const workerDenied = readOnly ? READ_ONLY_DENIED : [...WORKER_DENIED, 'mcp__*'];
@@ -138,6 +191,7 @@ function queryOptions(spec, { key, executable, abort, spawn, root = localRoot(),
       if (decision.behavior === 'deny' && decision.action) onRefusal({ action: decision.action, reason: decision.reasonCode });
       return { hookSpecificOutput: { hookEventName: 'PreToolUse', permissionDecision: decision.behavior, permissionDecisionReason: decision.reason } };
     }] }],
+    ...(roleServer && turnEndHooks(worker ? ENDS_TURN.role : ENDS_TURN.lead, onTurnEnd, turn)),
     SubagentStart: [{ hooks: [reportSubagent('start')] }],
     SubagentStop: [{ hooks: [reportSubagent('stop')] }],
     Stop: [{ hooks: [async input => { reportEffort(input); return {}; }] }] },
@@ -176,4 +230,4 @@ async function readBillingIdentity(query, { signal, timeoutMs = 30000, key = nul
   return source;
 }
 
-module.exports = { inputQueue, queryOptions, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };
+module.exports = { inputQueue, queryOptions, turnState, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity, NATIVE_CONTEXT, IDENTITY_CONTEXT };

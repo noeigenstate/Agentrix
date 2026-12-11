@@ -66,7 +66,7 @@ const { writeFileAtomic } = require('./atomic-write.cjs');
 const { retryFileOperation } = require('./file-retry.cjs');
 const { folderHistory } = require('./features/agents/launch.cjs');
 const { READING_NOTE } = require('./features/agents/reading-note.cjs');
-const { startupNote } = require('./features/agents/handoff.cjs');
+const { startupNote, withoutEmptyHandoff } = require('./features/agents/handoff.cjs');
 const { writeSeatMap } = require('./features/agents/call-seat.cjs');
 const { createDispatchIntake, reportDispatchRefusal } = require('./features/agents/dispatch-intake.cjs');
 const { readClaudeAccountCache } = require('./features/agents/agent-usage.cjs');
@@ -254,7 +254,7 @@ const host = {
   summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage, forgetModeNote,
   // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH.
   createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,
-  handoffFile, integrationDir,
+  handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
   get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
   get controlAddress() { return controlAddress; }, set controlAddress(value) { controlAddress = value; },

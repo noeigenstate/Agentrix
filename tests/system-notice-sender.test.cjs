@@ -117,6 +117,16 @@ test('replayed history of each CLI keeps single and merged notices as the system
   }
 });
 
+test('a replayed team change reads as the system’s in its current words and those of earlier releases; owner prose stays the owner’s', async t => {
+  const tail = ' These seats replace the ones you were told before, including the table in the routing guide: frontend = 前端 (scoped writes): Build the UI.';
+  const texts = ["Agentrix: the owner changed this team's roles." + tail, 'Agentrix: the owner changed model routing.' + tail,
+    '我改了这个团队的角色，你看看这些座位还对吗？'];
+  const router = replayRouter(t, 'claude', texts);
+  await router.start('t', { agent: 'claude', resume: true });
+  const users = router.snapshot('t').events.filter(event => event.type === 'item.upsert' && event.payload.kind === 'user-message');
+  assert.deepEqual(users.map(event => event.payload.content.internal === true), [true, true, false]);
+});
+
 test('old stored notices, single or merged inside Claude Code’s paste block, read back as the system’s', () => {
   using db = openMemoryDb(':memory:');
   const insert = db.prepare(`INSERT INTO timeline (id,kind,speaker_kind,speaker_agent,provider_session_id,body,provenance,occurred_at,recorded_at,

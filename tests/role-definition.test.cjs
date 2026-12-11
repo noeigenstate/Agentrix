@@ -9,7 +9,7 @@ const path = require('node:path');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
 const { briefOf, argumentsOf, commandOf } = require('../integration/dispatch.cjs');
 const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
-const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, ROLE_ANSWER_RULE, REPORT_RULES_SECTION } = require('../electron/features/agents/role-definition.cjs');
+const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, ROLE_ANSWER_RULE, reportRules, briefLanguage } = require('../electron/features/agents/role-definition.cjs');
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs, readOnlyNotice } = require('../electron/features/cli-adapters/workers.cjs');
 const {
@@ -102,8 +102,7 @@ test('dispatch pins restrictions from the accepted seat and hands description pl
   const brief = briefOf(options, Buffer.from('The original brief'), null, { memoryContext: 'background '.repeat(600) }).toString();
   assert.match(brief, /^# Role: Code Audit\n\n  Verify the component\nRead the component and report evidence\.  \n\n## Permissions\nread-only\./);
   assert.doesNotMatch(brief, /## 1\. Mission & Position|## 2\. Strict Boundaries|## 3\. Workflow|## 4\. Output Contract|## Completion and Escalation/);
-  assert.match(brief, /Trust the task brief and its attached materials as the source/);
-  assert.match(brief, /Done when the work described in the role and task is finished with simple checks run/);
+  assert.match(brief, /^- Verify claims yourself\. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice\.$/m);
   assert.ok(brief.endsWith('# Task\n\nThe original brief' + require('../integration/dispatch.cjs').TASK_HANDBACK));
 });
 
@@ -198,12 +197,15 @@ test('orchestrator uses the single report rule and default roles omit file lists
 
 test('every role kind, CLI, and brief size carries the single unified reporting rule and shared rules', t => {
   assert.match(ROLE_ANSWER_RULE.zh, /首句.*做成了没有或通过没有.*最多 4 条.*每条一句.*300 个汉字/);
-  assert.match(ROLE_ANSWER_RULE.en, /Start with success or failure.*at most 4 one-sentence points.*300 Chinese characters/);
+  assert.match(ROLE_ANSWER_RULE.en, /success or failure first.*at most 4 one-sentence points.*300 Chinese characters/);
   assert.match(ROLE_ANSWER_RULE.zh, /不用圆点、嵌套列表、缩进或标题.*粗体.*多行数据.*最多一张/);
   assert.match(ROLE_ANSWER_RULE.en, /no bullets, nested lists, indents or headings.*bold.*at most one table.*multi-row comparisons/i);
   assert.match(ROLE_ANSWER_RULE.zh, /省略过程和尝试.*文件路径、命令、代码名.*findings 或 verification.*通过、失败数量只放进 verification.*选项只放进 needsDecision/);
   assert.match(ROLE_ANSWER_RULE.en, /Omit process and attempts.*paths, commands and code names.*findings or verification/i);
-  assert.match(ROLE_ANSWER_RULE.en, /Check details and pass\/fail counts go only in verification.*options go only in needsDecision/);
+  assert.match(ROLE_ANSWER_RULE.en, /check details and pass\/fail counts only in verification,\s+decisions and options only in needsDecision/);
+  // The plain-reply skill's wording joined the rule, so a brief says it once.
+  assert.match(ROLE_ANSWER_RULE.zh, /大白话.*不用自造标签、内部名称、任务编号或模块名.*生僻术语在首次出现的句子里解释/);
+  assert.match(ROLE_ANSWER_RULE.en, /Everyday words, no internal labels, task numbers or module names; explain an unfamiliar term where it first appears/);
   assert.match(ROLE_ANSWER_RULE.zh, /截图或页面.*最多附 2 个完整路径.*末尾.*各占一行/);
   assert.match(ROLE_ANSWER_RULE.en, /end with up to 2 full screenshot or page paths, one per line/);
   const cwd = temporary(t);
@@ -218,10 +220,10 @@ test('every role kind, CLI, and brief size carries the single unified reporting 
     for (const agent of ['claude', 'codex', 'agy']) {
       for (const small of [false, true]) {
         const rendered = briefOf({ cwd, agent, readOnly: true, allow: [], small, ...(roleCard && { roleCard }) }, Buffer.from('检查功能。')).toString('utf8');
-        assert.ok(rendered.includes(REPORT_RULES_SECTION), `${label}/${agent}/small=${small} must include the unified reporting rules`);
-        assert.equal(rendered.split(REPORT_RULES_SECTION).length, 2, `${label}/${agent}/small=${small} must include the rule exactly once`);
-        assert.match(rendered, /Trust the task brief and its attached materials as the source/);
-        assert.match(rendered, /Done when the work described in the role and task is finished/);
+        assert.equal(rendered.split(reportRules('zh')).length, 2, `${label}/${agent}/small=${small} must include the Chinese rule exactly once`);
+        assert.ok(!rendered.includes(ROLE_ANSWER_RULE.en), `${label}/${agent}/small=${small} must not repeat the rule in English`);
+        assert.equal(rendered.split('# Plain replies').length, 2);
+        assert.match(rendered, /^- Verify claims yourself\./m);
       }
     }
   }
@@ -381,7 +383,32 @@ test('three access tiers enforce read-only, scoped allow globs, and full-project
     '--cwd', cwd, '--allow', 'docs/a.md', '--out', 'out', '--brief', 'task'], {}, seats);
   assert.deepEqual(narrowed.allow, ['docs/a.md']);
   assert.equal(workerRefusal(narrowed, { operation: 'edit', paths: ['src/b.ts'] }), 'outside_scope');
-  assert.match(briefOf(narrowed, Buffer.from('Do it')).toString(), /Change only the paths under "Files you may change"/);
+  assert.match(briefOf(narrowed, Buffer.from('Do it')).toString(), /# Files you may change\n\n- `docs\/a\.md`\n\nChange nothing else; other changes are rejected\./);
+});
+
+test('a brief gives the answer rule once, in the language of the task, and falls back to the role card and then English', t => {
+  // CJK at a fifth of the letters, code, paths and links left out, decides; no letter left decides nothing.
+  for (const [text, language] of [['修复登录按钮', 'zh'], ['Fix the login button', 'en'], ['把 dispatch 的 brief 改短，保留 finish_role 规则', 'zh'],
+    ['Rename the "保存" label to "Save" in the settings dialog', 'en'], ['修改src/a.js里的按钮并运行测试。', 'zh'],
+    ['```js\nconst x = 1;\n```', null], ['src/a.js https://example.test/x', null], ['', null], ['ログインを直す', 'zh'], ['로그인 수정', 'zh']]) {
+    assert.equal(briefLanguage(text), language, text);
+  }
+  assert.equal(briefLanguage(Buffer.from('修复问题')), 'zh');
+  const cwd = temporary(t);
+  const zhCard = roleDefinitionText({ name: '后端', definition: { description: '实现服务端接口。', access: 'read' } });
+  const enCard = roleDefinitionText({ name: 'Backend', definition: { description: 'Implement server endpoints.', access: 'read' } });
+  for (const agent of ['claude', 'codex', 'agy']) for (const small of [false, true]) {
+    const render = (task, roleCard) => briefOf({ cwd, agent, readOnly: true, allow: [], small, ...(roleCard && { roleCard }) }, Buffer.from(task)).toString();
+    for (const [task, roleCard, language] of [['检查功能。', enCard, 'zh'], ['Check the feature.', zhCard, 'en'],
+      ['`npm test`', zhCard, 'zh'], ['`npm test`', enCard, 'en'], ['`npm test`', '', 'en']]) {
+      const brief = render(task, roleCard), other = language === 'zh' ? 'en' : 'zh';
+      assert.equal(brief.split(reportRules(language)).length, 2, `${agent} small=${small} ${task}`);
+      assert.ok(!brief.includes(ROLE_ANSWER_RULE[other]), `${agent} small=${small} ${task} carries one language only`);
+    }
+  }
+  // A resumed run keeps the language its task set, whatever the owner's added words are written in.
+  const resumed = briefOf({ cwd, agent: 'codex', allow: [], language: 'en' }, Buffer.from('业主插话：继续。\n\n继续执行当前任务。')).toString();
+  assert.ok(resumed.includes(reportRules('en')) && !resumed.includes(ROLE_ANSWER_RULE.zh));
 });
 
 test('Claude SDK worker query keeps Bash enabled for read-only roles and removes the old commands switch', t => {

@@ -10,7 +10,7 @@ const { adapters, adapterOf, bindNativeAdapters, defaultNativeAgent, support, su
 const { retainLimits } = require('../agents/agent-usage.cjs');
 const { routingOwned, routingPatch, routingText } = require('../agents/agent-command.cjs');
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
-const { isNoticeText } = require('../agents/lead-runs.cjs');
+const { isNoticeText, rememberOwnerInput, trackLeadTurn, writeLeadTurn } = require('../agents/lead-runs.cjs');
 const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
 const DEFAULT_SSH_RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000];
 const DEFAULT_SSH_RECONNECT_STABLE_MS = 60_000;
@@ -38,8 +38,9 @@ const settleTurnEnds = record => { for (const settle of record.turnEnds?.splice(
 // by their text, matched strictly so owner prose is never hidden; role and CI notices have one reader in lead-runs.cjs.
 const INTERNAL_ENVELOPES = [
   new RegExp("^Agentrix: the owner has just switched this conversation's mode, which replaces the mode you were told before\\. "
-    + 'Agentrix runs this session in (?:native|conductor) mode: [^\\r\\n]+$'),
-  new RegExp('^Agentrix: the owner changed model routing\\. These seats replace the ones you were told before, '
+    + 'Agentrix runs this session in (?:native|conductor) mode[:,] [^\\r\\n]+$'),
+  // A team change, in its current words and in those of earlier releases, whose conversations can still be replayed.
+  new RegExp("^Agentrix: the owner changed (?:this team's roles|model routing)\\. These seats replace the ones you were told before, "
     + 'including the table in the routing guide: [^\\r\\n]+$'),
 ];
 const isInternalEnvelope = text => isNoticeText(text) || typeof text === 'string' && INTERNAL_ENVELOPES.some(pattern => pattern.test(text.trim()));
@@ -501,6 +502,10 @@ function createRouter({
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
     if (!active || record.reconnecting) return;
+    // The local lead's turn, as its role tools read it: the owner's words that started it (lead-runs.cjs).
+    if (!event.replay && spec.owner === 'gui' && spec.bootstrapFile && trackLeadTurn(record, event, { steered: nativePolicy.steersTurn === true })) {
+      writeLeadTurn(spec.bootstrapFile, record);
+    }
     if (event.provider === agent) roomEvent(record, event);
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
     // SSH has no local rollout check. A thread/start reply alone does not establish history: a live turn does, from its first event
@@ -557,8 +562,15 @@ function createRouter({
     if (record.lock) occupied.delete(record.lock);
     record.lock = null;
   }
+  // A closed session's turn is over: its stop, failure or replacement sends no turn end the lead's role tools would see.
+  function endLeadTurn(record) {
+    if (!record.leadTurn) return;
+    record.leadTurn = null;
+    writeLeadTurn(record.spec.bootstrapFile, record);
+  }
   async function closeRecord(record) {
     record.releasing = true;
+    endLeadTurn(record);
     record.closing ||= Promise.resolve().then(() => record.runtime.close()).finally(() => {
       releaseLock(record); record.closeSettled = true;
     });
@@ -670,6 +682,8 @@ function createRouter({
       if (!requestedResume && !previous && rooms?.context) { try { priorRoom = rooms.context(spec.projectId, id); } catch {} }
       const keptSegment = retainedSegment(id, agent, previous, requestedResume, sessionId, spec.providerSessionId);
       const record = makeRecord(spec); record.lock = lock;
+      // No turn has begun: a file an earlier session or app run left is no turn of this one.
+      if (spec.owner === 'gui' && spec.bootstrapFile) writeLeadTurn(spec.bootstrapFile, record);
       if (keptSegment) { record.roomSegmentId = keptSegment.segmentId; record.roomStartedAt = keptSegment.startedAt; }
       if (lock) occupied.add(lock);
       const runtime = record.runtime; sessions.set(id, record);
@@ -1178,6 +1192,8 @@ function createRouter({
       let note;
       try {
         if (rooms && ownerMessage) rememberRoomInput(record, message);
+        // Kept before the send: a provider can start the turn before its send returns.
+        if (ownerMessage && record.spec.bootstrapFile) rememberOwnerInput(record, message);
         if (!observation) rememberRuntimeInput(record.spec, message, source);
         note = ownerMessage && !/^\s*[!/]/.test(message.text) ? claimRoomNote(record.spec.projectId, id) : undefined;
         const sent = automatic ? { ...message, internal: true } : note ? { ...message, roomNote: note.text } : message;

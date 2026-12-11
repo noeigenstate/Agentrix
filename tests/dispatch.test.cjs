@@ -18,20 +18,15 @@ const { createRoleArtifacts, createRoleResultTools, sweepRoleArtifacts, RETENTIO
 const { TokenRates } = require('../electron/features/agents/token-rate.cjs');
 const { dispatchDirectory, validDispatch, readEnvelope, WIRE_FIELDS } = require('../electron/features/agents/dispatch-events.cjs');
 const { createEventServer } = require('../electron/events.cjs');
-const { PLAIN_REPLIES, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK } = require('../integration/dispatch.cjs');
+const { HANDING_BACK_SECTION, TASK_HANDBACK } = require('../integration/dispatch.cjs');
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
 const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
   'reply_owner', 'ask_role', 'reply_role'];
-const checkReuseRule = '- Use check_result before running a check. Skip a rerun only when check.reusable is true. '
-  + 'If it is false, rerun the check and use the saved result for reference. Consult failed results as usual.\n';
-const roomReplyRule = '- Reply with reply_owner or reply_role, then keep working.\n';
-const sourceRule = '- Trust the task brief and its attached materials as the source; '
-  + 'verify claims yourself rather than taking self-reported conclusions on faith.\n';
-const doneEscalateRule = '- Done when the work described in the role and task is finished with simple checks run and handed back to the lead. '
-  + 'Stop and report if required information is missing, a prerequisite is unmet, you need files outside your scope, or the same issue fails twice in a row.\n';
+const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working\.$/m;
+const verifyRule = /^- Verify claims yourself\. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice\.$/m;
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -1375,16 +1370,22 @@ test('the worker reads the ledger, the boundaries of the modules it may change, 
   assert.match(text, /# Shared context for this task[\s\S]*amounts are in cents/);
   assert.match(text, /# Module boundary: src\/BOUNDARY\.md/);
   assert.doesNotMatch(text, /Boundary: Other/, 'only the boundaries of modules the worker may change');
-  assert.match(text, /# Files you may change\n\n- `src\/\*\*`[\s\S]*out of scope/);
+  assert.match(text, /# Files you may change\n\n- `src\/\*\*`\n\nChange nothing else; other changes are rejected\./);
   assert.ok(text.includes(HANDING_BACK_SECTION));
-  assert.match(text, /# Handing back\n\nReport to the lead only what affects project progress, follow-up delegation, interface\/data changes, or decisions\./);
-  assert.match(text, /Skip background recaps, step-by-step logs, unchanged-item notes, and anything irrelevant to progress\./);
-  assert.match(text, /finish_role\.findings/);
+  assert.match(text, /# Handing back\n\nCall finish_role with answer and deadEnds \(required, \[\] if none; repo-relative paths, e\.g\. src\/api\/\*\*/);
+  // Findings name files; a role need not look up a line for each change, only for a defect or blocker it points at.
+  assert.match(text, new RegExp('^finish_role\\.findings: only facts that affect progress, follow-up work, interfaces, data or decisions '
+    + '\\(file paths; line numbers only for a defect or blocker\\); they join the shared context\\.$', 'm'));
+  assert.doesNotMatch(text, /file:line/);
   const finishRoleTool = createRoleResultTools({ folder: directory, runId: randomUUID() }).list()[0];
   assert.equal(finishRoleTool.name, 'finish_role');
   assert.match(finishRoleTool.description, /progress, delegation, interface\/data changes, or decisions; omit filler, process logs, and irrelevant details/);
-  assert.equal(finishRoleTool.inputSchema.properties.answer.description, ROLE_ANSWER_RULE.en);
+  assert.match(finishRoleTool.description, /Once saved, send nothing more, not even a short confirmation/);
+  // The brief carries the answer rule once, in the task's language; the tool points at it instead of repeating it in English.
+  assert.equal(finishRoleTool.inputSchema.properties.answer.description, 'Results for a person, written by the "Plain replies" rules of your brief.');
   assert.match(finishRoleTool.inputSchema.properties.findings.description, /Essential handoff details only.*omit trivial or unchanged notes/);
+  assert.match(finishRoleTool.inputSchema.properties.findings.description, /file paths, commands; line numbers only for a defect or blocker\)/);
+  assert.doesNotMatch(JSON.stringify(finishRoleTool), /file:line|for the lead \(answer/);
   assert.match(text, /# Task\n\nDo the task\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
   assert.match(briefOf({ cwd: directory, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
   assert.equal(recordFindings(options, 'Done.\n\n## Findings for the ledger\n\n- `src/a.js:1` parses cents.\n', 'now · T'), true);
@@ -1401,22 +1402,9 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
-  const legacyHandingBack = '# Handing back\n\nRecord the facts, decisions and pitfalls the next worker must know in finish_role.findings '
-    + '(file:line where it helps). They are added to the shared context.';
-  // Pin the rest of the default brief without the shared rules.
-  const withoutSharedRules = options => render(options).toString()
-    .replace(HANDING_BACK_SECTION, legacyHandingBack)
-    .replace(TASK_HANDBACK, '')
-    .replace(`\n\n${REPORT_RULES_SECTION}\n\n${PLAIN_REPLIES}\n\n# Task`, '\n\n# Task')
-    .replace(checkReuseRule, '')
-    .replace(roomReplyRule, '')
-    .replace(sourceRule, '')
-    .replace(doneEscalateRule, '')
-    .replace(/^- Report what you found, what you ran with its result, and what stays unverified\.$/m,
-      '- Report what you found, with the evidence (file:line), what you ran with its result, and what stays unverified.')
-    .replace(/^- Skip a named skill.*\n/m, '').replace(/^- Never ask the user\.[\s\S]*?(?=^- Report )/m, '');
-  assert.deepEqual([read, write].map(options => createHash('sha256').update(withoutSharedRules(options)).digest('hex')),
-    ['55aa1c885d0fde96810e9daf725c6dab144adaa7eba55b65c0b0a5b230226e4f', '8546a2961f014ffbf6b5a85ae682829468a582e9dbfca19810cc3943ae92dd36']);
+  // Pin the default briefs, so a change made for small briefs does not reach them.
+  assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
+    ['70bd8f4d3863345b90e409560df0669a77adce660a06ba91b6ce077d58552b32', '2910bd5e9fd9564e5e1af73957c42271055f491e4913cf4ae67dfbfd92588fa4']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1424,61 +1412,63 @@ test('small role briefs trim context by permission and preserve the default byte
   assert.match(lookup, /# Files you may change\n\nNone\./);
   assert.match(lookup, /read-only: change, create and delete no file/);
   assert.equal(render({ permission: 'plan', allow: [], small: true }, readOnlyTeam).toString(), lookup);
-  assert.match(render({ ...read, small: true }, null).toString(), /finish_role\.findings/);
+  // A small brief keeps the handback rule and leaves the lead's findings note to finish_role's schema.
+  assert.match(render({ ...read, small: true }, null).toString(), /^Call finish_role with answer and deadEnds \(required, \[\] if none\)\./m);
+  assert.doesNotMatch(lookup, /finish_role\.findings|Skip a named skill|Take the smaller option/);
 
   const edit = render({ ...write, small: true }).toString();
   assert.doesNotMatch(edit, /# Project memory|Private module context/);
   assert.match(edit, /# Working now\n\nPeers\.\n\n# Repository\n\n\(clean\)/);
   assert.match(edit, /# Module boundary: src\/BOUNDARY\.md\n\nRead this file from the repository root before editing\./);
-  assert.match(edit, /# Files you may change\n\n- `src\/a\.js`[\s\S]*out of scope/);
-  for (const text of [lookup, edit]) assert.match(text, /# Standing rules[\s\S]*finish_role\.findings[\s\S]*# Task\n\nInspect src\/a\.js\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
+  assert.match(edit, /# Files you may change\n\n- `src\/a\.js`\n\nChange nothing else; other changes are rejected\./);
+  for (const text of [lookup, edit]) assert.match(text, /# Standing rules[\s\S]*# Handing back\n\nCall finish_role[\s\S]*# Task\n\nInspect src\/a\.js\.\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/);
+  assert.match(edit, /^- Code standard: this project has none\.$/m, 'a small edit keeps the code standard');
 });
 
 test('standing rules inline bounded standards for normal briefs and keep references for small or oversized briefs', async t => {
   const directory = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-standing-')));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
-  const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Reporting rules|Plain replies))/
+  const section = options => /# Standing rules\n[\s\S]*?(?=\n\n# (?:Handing back|Plain replies))/
     .exec(briefOf({ cwd: directory, allow: [], ...options }, Buffer.from('任务。')).toString())[0];
   const scoped = section({ allow: ['src/**'] });
   for (const small of [false, true]) {
     const codex = section({ agent: 'codex', readOnly: true, small });
     const claude = section({ agent: 'claude', permission: 'plan', small });
     for (const text of [codex, claude]) {
-      assert.match(text, /same account and permissions as the orchestrator and can access the network/);
-      assert.match(text, /Do not commit, push, or run git reset --hard. Do not change files outside the project/);
-      assert.ok(text.includes(checkReuseRule));
-      assert.ok(text.includes(roomReplyRule));
-      assert.ok(text.includes(sourceRule));
-      assert.ok(text.includes(doneEscalateRule));
-      assert.match(text, /^- Never ask the user\. Finish independent work\. Record exact refusals in finish_role\.needsApproval\./m);
-      assert.match(text, /Decide implementation.+one line.+smaller.+other/);
-      assert.match(text, /(?:options.+effects.+recommendation.+finish_role\.needsDecision|finish_role\.needsDecision.+options.+effects.+recommendation)/);
-      assert.match(text, /scope changes, irreversible actions, or changes to UI or behavior/);
-      assert.match(text, /^- Skip a named skill only if it is neither installed nor present under the repository's skills\/ folder\. Do not search elsewhere\.$/m);
-      if (small) assert.match(text, /^- Decide implementation.+finish_role\.needsDecision.+$/m);
+      assert.match(text, /^Unless the task says otherwise:$/m);
+      assert.match(text, new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
+        + '\\(system temp and caches aside; never move them into it\\), or start another worker or agent\\.$', 'm'));
+      assert.match(text, roomReplyRule);
+      assert.match(text, verifyRule);
+      assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);
+      assert.match(text, /^- Write in the task's language; code and comments follow the project\.$/m);
+      // A small brief drops what guides a wider task; the account line goes with it.
+      assert.equal(/^- Take the smaller option and note the other\. /m.test(text), !small);
+      assert.equal(/^- Skip a named skill only if it is neither installed nor in the repository's skills\/ folder\.$/m.test(text), !small);
+      assert.equal(/^- Run commands with the orchestrator's account and network\. Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
+      if (small) assert.match(text, /^- Run only the tests the task touches\.$/m);
+      // How to hand back and which tools hold memory are said elsewhere, and only where they apply.
+      assert.doesNotMatch(text, /finish_role;|check_result|short confirmation/);
+      // A role that writes no code is not sent after a standard this project does not have.
+      assert.doesNotMatch(text, /Code standard|code-standard/);
     }
     assert.match(claude, /^- Never call ExitPlanMode\.$/m);
-    assert.match(claude, /^- Call finish_role.+final text if the tool is unavailable\.$/m);
     assert.match(claude, /do not change, create, or delete project files/);
-    assert.match(claude, /may run commands and tests\. Decide whether to run tests and which to run based on the task/);
-    assert.match(claude, /Do not commit, push, or run git reset --hard/);
-    assert.match(claude, /Run only the tests the task touches, never the whole suite/);
-    assert.match(claude, /what you ran with its result/);
+    assert.match(claude, /Read-only tool permissions do not sandbox shell commands/);
     assert.doesNotMatch(codex, /ExitPlanMode/);
   }
-  for (const rule of [/project's code-standard skill if it has one, and the project's conventions/, /Change only the paths under "Files you may change"/,
-    /Do not start another worker/, /no GUI smoke test/, /system clipboard/, /only the tests the task touches/, /Report what you changed/,
-    /language the task is written in/]) assert.match(scoped, rule);
+  // The helper looked where the project is, so a role without a code-standard file is told so and does not search for one.
+  assert.match(scoped, /^- Code standard: this project has none\.$/m);
+  assert.doesNotMatch(scoped, /^- Scope:/m, 'the brief lists the paths under "Files you may change" instead');
   for (const readOnly of [section({ readOnly: true }), section({ permission: 'plan' })]) {
     assert.match(readOnly, /read-only: change, create and delete no file/);
-    assert.match(readOnly, /Report what you found/);
-    assert.doesNotMatch(readOnly, /Files you may change|what you changed/);
+    assert.doesNotMatch(readOnly, /Files you may change/);
   }
-  assert.doesNotMatch(section({ lab: true }), /same account and permissions/);
+  assert.doesNotMatch(section({ lab: true }), /orchestrator's account/);
+  assert.match(section({ lab: true }), /^- Run only the tests the task touches, never the whole suite\.$/m);
   const writableClaude = section({ agent: 'claude', permission: 'acceptEdits' });
   assert.match(writableClaude, /Scope: Change only what the task needs\./);
-  assert.match(writableClaude, /may run commands and tests\. Decide whether to run tests and which to run based on the task/);
-  assert.match(writableClaude, /Do not commit, push, or run git reset --hard/);
+  assert.match(writableClaude, /^- Never commit, push, run git reset --hard/m);
   const base = '.claude/skills/code-standard/SKILL.md', extension = 'skills/code-standard-team/SKILL.md';
   const files = [base, extension, 'skills/other/SKILL.md'];
   for (const file of files) {
@@ -1490,15 +1480,14 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   assert.match(named, /# Code standards\n\n# code-standard rules\n\n# code-standard-team rules/);
   assert.doesNotMatch(named, /other rules|code-standard-empty|session was given|name: fixture/);
   assert.ok(Buffer.byteLength(named) < 8 * 1024 + 1400);
-  const references = /read `\.claude\/skills\/code-standard\/SKILL\.md` and `skills\/code-standard-team\/SKILL\.md` and follow them in any code/;
+  const references = /read `\.claude\/skills\/code-standard\/SKILL\.md` and `skills\/code-standard-team\/SKILL\.md` and follow them/;
   assert.match(section({ small: true }), references);
   await fs.appendFile(path.join(directory, 'skills/code-standard-team/SKILL.md'), '汉'.repeat(3000));
   const oversized = section({ allow: ['src/**'] });
   assert.match(oversized, references);
   assert.doesNotMatch(oversized, /# Code standards|汉/);
-  assert.ok(oversized.includes(checkReuseRule));
-  const referenceBytes = Buffer.byteLength(oversized.replace(checkReuseRule, '').replace(sourceRule, '').replace(doneEscalateRule, ''));
-  assert.ok(referenceBytes < 1600, `the reference section stays short apart from the shared rules (${referenceBytes})`);
+  const referenceBytes = Buffer.byteLength(oversized);
+  assert.ok(referenceBytes < 1600, `the reference section stays short (${referenceBytes})`);
   await fs.unlink(path.join(directory, extension));
   const codex = '.codex/skills/code-standard/SKILL.md';
   await fs.mkdir(path.dirname(path.join(directory, codex)), { recursive: true });

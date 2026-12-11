@@ -36,8 +36,11 @@ function hasModelReply(message) {
   const event = message.event;
   return event?.content_block?.type === 'tool_use' || [event?.delta?.text, event?.delta?.thinking, event?.delta?.partial_json].some(nonempty);
 }
-function turnResult(result, { interrupted = false, costUsdMicros = null, compacted = false } = {}) {
-  let reason = Object.hasOwn(reasons, result.terminal_reason) ? result.terminal_reason
+// `turnEnded`: the session's own hook ended the turn after its handback or pass-through (query.cjs turnEndHooks), so the
+// hook_stopped it caused is the turn's normal end.
+function turnResult(result, { interrupted = false, costUsdMicros = null, compacted = false, turnEnded = false } = {}) {
+  let reason = turnEnded && result.terminal_reason === 'hook_stopped' ? 'completed'
+    : Object.hasOwn(reasons, result.terminal_reason) ? result.terminal_reason
     : result.terminal_reason ? 'unknown' : result.deferred_tool_use ? 'tool_deferred'
       : ({ error_max_turns: 'max_turns', error_max_structured_output_retries: 'structured_output_retry_exhausted' }[result.subtype]
         || (result.subtype === 'success' && result.is_error === false && typeof result.local_command === 'string' && result.local_command ? 'completed' : null));

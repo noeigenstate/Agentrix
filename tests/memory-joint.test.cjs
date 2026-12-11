@@ -96,8 +96,9 @@ test('a role brief, the lead switch handoff and the role tools read the evidence
   assert.match(brief, /node --test tests\/ledger\.test\.cjs/);
   assert.match(brief, /The banner reads its text from src\/billing\/messages\.cjs/);
   assert.doesNotMatch(brief, KNOWLEDGE);
-  assert.equal(brief.split('\n').at(-1), 'Use my_task, task_board, memory_search, file_history or check_result for details. '
-    + 'Propose what the team should keep with propose_memory; it stays an UNVERIFIED draft until Agentrix verifies it.');
+  // The board holds another live task, so my_task and task_board stay; no check was saved at this code state.
+  assert.equal(brief.split('\n').at(-1), 'That is every record related to this task; use memory_search, memory_get, file_history, my_task or task_board '
+    + 'only for more detail. Use propose_memory only for a non-obvious fact others would otherwise hit again.');
 
   // The lead switch handoff: the owner's messages, rules, tasks and open evidence.
   const handoff = renderHandoff(db, reader);

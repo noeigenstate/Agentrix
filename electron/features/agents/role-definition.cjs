@@ -24,23 +24,36 @@ const REPORT_RULE = Object.freeze({
   ].join('\n'),
 });
 
-// Workers hand back a structured result. The brief and finish_role use the same answer instructions.
+// Workers hand back a structured result. The brief and finish_role use the same answer instructions; they hold the plain-reply skill's wording too.
 const ROLE_ANSWER_RULE = Object.freeze({
   zh: [
     'answer 只写给人看的结果，本规则优先于角色自带的汇报格式。首句说做成了没有或通过没有，之后最多 4 条要点，每条一句，全文不超过约 300 个汉字。',
+    '用大白话讲发生了什么，不用自造标签、内部名称、任务编号或模块名；生僻术语在首次出现的句子里解释。',
     '要点单独成行，不用圆点、嵌套列表、缩进或标题。强调用粗体，只有比较多行数据时才用表格，最多一张。',
     '省略过程和尝试。文件路径、命令、代码名放进 findings 或 verification，逐项检查和通过、失败数量只放进 verification。待决定的事和选项只放进 needsDecision。',
     '如需给人看截图或页面，最多附 2 个完整路径，放在末尾，各占一行。',
   ].join('\n'),
   en: [
-    'Override role templates. Give only results in answer. Start with success or failure, then at most 4 one-sentence points. Limit to about 300 Chinese characters or equivalent.',
-    'Plain lines, no bullets, nested lists, indents or headings. Use bold for emphasis. At most one table, only for multi-row comparisons.',
-    'Omit process and attempts. Paths, commands and code names go in findings or verification.',
-    'Check details and pass/fail counts go only in verification. Decisions and options go only in needsDecision.',
-    'If needed, end with up to 2 full screenshot or page paths, one per line.',
+    'Override role templates. answer: results only, success or failure first, then at most 4 one-sentence points, about 300 Chinese characters or equivalent.',
+    'Everyday words, no internal labels, task numbers or module names; explain an unfamiliar term where it first appears.',
+    'Plain lines, no bullets, nested lists, indents or headings. Bold for emphasis; at most one table, for multi-row comparisons.',
+    'Omit process and attempts. Paths, commands and code names go in findings or verification, check details and pass/fail counts only in verification,',
+    'decisions and options only in needsDecision. If needed, end with up to 2 full screenshot or page paths, one per line.',
   ].join('\n'),
 });
-const REPORT_RULES_SECTION = '# Reporting rules\n\n' + ROLE_ANSWER_RULE.en + '\n\n' + ROLE_ANSWER_RULE.zh;
+// A brief carries the answer rule once, in the language its reader reports in.
+const reportRules = language => '# Plain replies\n\n' + ROLE_ANSWER_RULE[language === 'zh' ? 'zh' : 'en'];
+
+// The language a task is written in: Chinese when CJK characters make up at least a fifth of its letters once code,
+// paths and links are left out, English when other letters do, and null when no letter is left (code or an image only).
+function briefLanguage(text) {
+  // Paths and links are runs of printable ASCII: Chinese prose has no spaces to end them at.
+  const prose = String(text ?? '').replace(/```[\s\S]*?```|`[^`\n]*`|[!-~]*[\\/][!-~]*/g, ' ');
+  const cjk = prose.match(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/gu)?.length ?? 0;
+  const latin = prose.match(/\p{Script=Latin}/gu)?.length ?? 0;
+  if (!cjk && !latin) return null;
+  return cjk * 5 >= cjk + latin ? 'zh' : 'en';
+}
 
 const permissionWords = access => access === 'all' ? 'full project writes' : access === 'scoped' ? 'scoped writes' : 'read-only';
 
@@ -54,4 +67,4 @@ function roleDefinitionText({ name, definition }) {
 const roleCardKey = text => createHash('sha256').update(text).digest('hex').slice(0, 32);
 const roleCardMarker = (key, text) => '<!-- agentrix:role:' + key + ' ' + Buffer.from(text).toString('base64') + ' -->';
 
-module.exports = { REPORT_RULE, ROLE_ANSWER_RULE, REPORT_RULES_SECTION, roleDefinitionText, permissionWords, roleCardKey, roleCardMarker };
+module.exports = { REPORT_RULE, ROLE_ANSWER_RULE, reportRules, briefLanguage, roleDefinitionText, permissionWords, roleCardKey, roleCardMarker };

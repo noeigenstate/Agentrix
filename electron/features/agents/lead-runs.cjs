@@ -214,6 +214,15 @@ function latestLeadRun(old, next) {
   return next.updatedAt >= (old.updatedAt ?? 0) ? next : old;
 }
 
+// A start_roles batch's member list, once written, stays: a copy of the run made before the list (its start, a reload, another
+// tool process) may be saved after it, and may win as the later or the ended copy.
+function keepBatchMembers(chosen, ...copies) {
+  const id = chosen.batch?.id;
+  if (!id || Array.isArray(chosen.batch.members)) return chosen;
+  const sealed = copies.find(run => run?.batch?.id === id && Array.isArray(run.batch.members));
+  return sealed ? { ...chosen, batch: sealed.batch } : chosen;
+}
+
 function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   const session = leadRunSession(bootstrap);
   if (!session) return;
@@ -226,24 +235,38 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   };
   const read = () => readLeadRuns(file, projectId, sign);
   let queued = Promise.resolve();
-  function save(changed, removed) {
-    const edits = changed.filter(run => runId(run.id)).map(run => {
-      run.updatedAt = Math.max(now(), (run.updatedAt ?? 0) + 1);
-      return { ...run, cwd: path.resolve(run.cwd), ...(leadScope && { leadScope }) };
-    });
+  // Applies `edit` to the list on disk under its lock.
+  function update(edit) {
     queued = queued.then(() => withLeadLock(file, async () => {
       if (!stillCurrent()) return;
       const known = new Map((await retryLeadFile(read)).map(run => [run.id, run]));
-      for (const run of edits) {
-        const prior = known.get(run.id);
-        if (!prior || belongs(prior)) known.set(run.id, { ...latestLeadRun(prior, run), ...(prior?.answerRead || run.answerRead ? { answerRead: true } : {}) });
-      }
-      if (removed && known.has(removed) && belongs(known.get(removed))) known.delete(removed);
+      edit(known);
       const retained = [...known.values()].filter(run => !expired(run, now()));
       const body = { format: LEAD_RUN_FORMAT, version: 1, projectId, runs: retained };
       await writeLeadRuns(file, { ...body, mac: sign(body).toString('hex') }, stillCurrent);
     })).catch(() => {});
     return queued;
+  }
+  function save(changed, removed) {
+    const edits = changed.filter(run => runId(run.id)).map(run => {
+      run.updatedAt = Math.max(now(), (run.updatedAt ?? 0) + 1);
+      return { ...run, cwd: path.resolve(run.cwd), ...(leadScope && { leadScope }) };
+    });
+    return update(known => {
+      for (const run of edits) {
+        const prior = known.get(run.id);
+        if (!prior || belongs(prior)) {
+          known.set(run.id, { ...keepBatchMembers(latestLeadRun(prior, run), prior, run), ...(prior?.answerRead || run.answerRead ? { answerRead: true } : {}) });
+        }
+      }
+      if (removed && known.has(removed) && belongs(known.get(removed))) known.delete(removed);
+    });
+  }
+  // Writes a start_roles batch's member list into every run of the batch the list holds, whatever copy of each run is current.
+  function seal(batch) {
+    return update(known => {
+      for (const [id, run] of known) if (belongs(run) && run.batch?.id === batch.id) known.set(id, { ...run, batch });
+    });
   }
   async function load() {
     if (!stillCurrent()) return;
@@ -255,13 +278,13 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       const current = runs.get(entry.id);
       if (!current) runs.set(entry.id, entry);
       else if (current.out === entry.out && current.artifacts.token === entry.artifacts?.token && latestLeadRun(current, entry) === entry) {
-        Object.assign(current, entry, { lost: entry.lost });
+        Object.assign(current, keepBatchMembers(entry, current), { lost: entry.lost });
       }
     }
     if (saved.some(run => expired(run, now()))) await save([]);
   }
   const ready = load();
-  return { save, load: () => ready.then(load), validate };
+  return { save, seal, load: () => ready.then(load), validate };
 }
 
 function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
@@ -324,6 +347,23 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
 
+// The start_roles batch of a lead's run (role-tools.cjs start_roles): its id, and once every start of that call has settled its
+// members in the lead's order, each with its folder, whether the lead read it, whether the list still holds it (`gone`) and whether
+// the lead's tools found its receipt lost (`lost`). Null when the run has no batch or the list cannot be read: its end then wakes
+// the lead on its own.
+async function leadBatch(bootstrap, id) {
+  const session = manifestSession(bootstrap);
+  if (!session) return null;
+  const { file, projectId, sign, leadScope } = session;
+  const runs = (await retryLeadFile(() => readLeadRuns(file, projectId, sign)).catch(() => [])).filter(run => (run.leadScope ?? null) === leadScope);
+  const batch = runs.find(run => run.id === id)?.batch;
+  if (!runId(batch?.id)) return null;
+  const listed = Array.isArray(batch.members) && batch.members.length <= 64 && batch.members.every(runId) ? batch.members : null;
+  const entry = member => runs.find(run => run.id === member && run.batch?.id === batch.id);
+  return { id: batch.id, members: listed?.map(member => ({ id: member, cwd: entry(member)?.cwd ?? null, gone: !entry(member),
+    read: !!entry(member) && answerRead(entry(member)), lost: entry(member)?.lost === true })) ?? null };
+}
+
 // The outcome follows the instruction, so the notice still starts as terminal leads already match it.
 const roleEndNotice = ({ id, reason, exitCode, stoppedBy }) => reason === 'lost'
   ? `[Agentrix] Role run ${id} has lost its receipt. Check it with role_result and report to the owner.`
@@ -380,6 +420,72 @@ const PASTED = /^\s*<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>\s
 const noticeBody = text => typeof text === 'string' ? (PASTED.exec(text)?.[1] ?? text).trim() : '';
 const isNoticeText = text => NOTICE_BATCH.test(noticeBody(text));
 
+// The owner's words of a local lead's current turn, beside its bootstrap: the session router writes them when the turn starts and
+// as more owner input joins it, and removes them when it ends however it ends; start_role reads them (role-tools.cjs ownerMessage).
+// `state` is owner, automatic (Agentrix's own input or a notice started the turn) or unknown (a resumed turn, or input this app
+// did not send). `session` names the bootstrap's session, so a file another session left behind is read as no turn.
+const LEAD_TURN_FORMAT = 'agentrix.lead-turn';
+const LEAD_TURN_LIMIT = 64 * 1024 * 1024;
+const OWNER_INPUT_LIMIT = 16;
+const SESSION_ENDS = ['stopped', 'failed', 'disconnected'];
+const leadTurnFile = bootstrap => bootstrap + '.turn.json';
+const turnSession = sessionKey => createHash('sha256').update(`agentrix.lead-turn:${sessionKey}`).digest('hex');
+
+// The owner's input of a lead session, kept until a turn takes it: `message` is what the owner sent, text and images.
+function rememberOwnerInput(record, { clientMessageId, text, images }) {
+  const inputs = record.ownerInputs ||= new Map();
+  inputs.set(clientMessageId, { text, images: Array.isArray(images) ? images : [] });
+  while (inputs.size > OWNER_INPUT_LIMIT) inputs.delete(inputs.keys().next().value);
+}
+
+// Follows the session's events into record.leadTurn and says whether it changed. Owner input joins the running turn only once the
+// provider says that turn took it: `consumed`, or `delivered` where a send is steered into the running turn (`steered`, Codex).
+// Input only written while a turn runs may wait for the next one, which it then joins. A turn keeps its inputs in the order sent.
+// The turn ends with its completion or with the session (stopped, failed or disconnected, which send no completion).
+function trackLeadTurn(record, event, { steered = false } = {}) {
+  const owner = record.ownerInputs, id = event.payload?.clientMessageId, turn = record.leadTurn;
+  if (event.type === 'turn.started') {
+    const state = owner?.has(id) ? 'owner' : event.payload.origin === 'automatic' ? 'automatic' : 'unknown';
+    record.leadTurn = { id: randomUUID(), state, inputs: state === 'owner' ? [id] : [] };
+    return true;
+  }
+  if (event.type === 'turn.completed' || event.type === 'session.state' && SESSION_ENDS.includes(event.payload.state)) {
+    if (!turn) return false;
+    for (const input of turn.inputs) owner.delete(input);
+    record.leadTurn = null;
+    return true;
+  }
+  const taken = event.payload?.status === 'consumed' || steered && event.payload?.status === 'delivered';
+  if (event.type !== 'input.receipt' || !taken || !turn || turn.state === 'unknown' || !owner?.has(id) || turn.inputs.includes(id)) return false;
+  const sent = [...owner.keys()];
+  record.leadTurn = { ...turn, state: 'owner', inputs: [...turn.inputs, id].sort((a, b) => sent.indexOf(a) - sent.indexOf(b)) };
+  return true;
+}
+
+// `record.spec.sessionKey` is the session's key in its bootstrap; without one no turn is written.
+function writeLeadTurn(bootstrap, record) {
+  const turn = record.leadTurn, file = leadTurnFile(bootstrap), sessionKey = record.spec?.sessionKey;
+  try {
+    if (!turn || typeof sessionKey !== 'string' || !sessionKey) fs.rmSync(file, { force: true });
+    else writePrivateJson(file, { format: LEAD_TURN_FORMAT, version: 1, session: turnSession(sessionKey), turn: turn.id, state: turn.state,
+      inputs: turn.inputs.map(id => record.ownerInputs.get(id)) });
+  } catch { try { fs.rmSync(file, { force: true }); } catch { /* A reader then finds no turn and asks for a brief. */ } }
+}
+
+// The current turn as the router last wrote it, or null when there is none, it cannot be read or another session wrote it
+// (the bootstrap now holds another key: a terminal lead, or the app started again).
+function readLeadTurn(bootstrap) {
+  try {
+    const { sessionKey } = readEnvelope(readPrivateText(bootstrap, 256 * 1024)?.replace(/^﻿/, ''), { format: 'agentrix.bootstrap' }).value;
+    const value = JSON.parse(readPrivateText(leadTurnFile(bootstrap), LEAD_TURN_LIMIT));
+    const valid = typeof sessionKey === 'string' && !!sessionKey && value?.session === turnSession(sessionKey)
+      && value.format === LEAD_TURN_FORMAT && runId(value.turn) && ['owner', 'automatic', 'unknown'].includes(value.state)
+      && Array.isArray(value.inputs) && value.inputs.every(input => typeof input?.text === 'string' && Array.isArray(input.images)
+        && input.images.every(image => typeof image === 'string'));
+    return valid ? { id: value.turn, state: value.state, inputs: value.inputs } : null;
+  } catch { return null; }
+}
+
 const CI_NOTICE_LIMIT = 999;
 const oneLine = value => String(value ?? '').replace(/\s+/g, ' ').trim();
 
@@ -396,6 +502,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  isLeadRun, isLeadRunRead, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
-  ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead };
+  isLeadRun, isLeadRunRead, leadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
+  rememberOwnerInput, trackLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
 

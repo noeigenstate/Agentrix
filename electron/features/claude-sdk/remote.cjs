@@ -9,11 +9,16 @@ const FAILURES = {
 // An SSH project's session runs the server's own Claude Code over the project's channel: found on the server's login PATH and
 // checked against the version Agentrix needs, in the server's folder, with the server's startup note and role tools. Its
 // sign-in stays on the server. The answer's `spawn(options)` starts one CLI process there (the Agent SDK's spawn seam), and
-// `root` says whether it runs as root there.
+// `root` says whether it runs as root there, `version` is the version the check read (null when it named none) and `release` that
+// the check saw it printed as a plain release, with no prerelease or build suffix (false when the check does not say).
 async function openRemote(spec, launchRemote, signal) {
   const launched = await launchRemote(spec, { signal });
-  try { launched.root = (await check(launched.connection, signal))?.root === true; }
-  catch (error) { launched.connection.close(); throw error; }
+  try {
+    const answer = await check(launched.connection, signal);
+    launched.root = answer?.root === true;
+    launched.version = typeof answer?.version === 'string' ? answer.version : null;
+    launched.release = answer?.release === true;
+  } catch (error) { launched.connection.close(); throw error; }
   // The lead's mode is the pane's as its channel last applied it (ssh/routing.cjs), as a local lead's is its bootstrap sidecar's.
   Object.assign(spec, { cwd: launched.cwd, context: launched.context || '', roleServer: launched.roleServer,
     sessionMode: () => launched.connection.appliedRouting?.conductor === true ? 'conductor' : 'native' });

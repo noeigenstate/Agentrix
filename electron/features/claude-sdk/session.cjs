@@ -8,7 +8,7 @@ const { createRequests } = require('./requests.cjs');
 const { createPolicy } = require('./policy.cjs');
 const { billingIdentityError, startupFailure, LIMIT_MESSAGES } = require('./identity.cjs');
 const { stderrCollector } = require('../agents/start-failure.cjs');
-const { inputQueue, queryOptions, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
+const { inputQueue, queryOptions, turnState, bypassAsks, ownerAsks, ownerMode, ownerPermissions, localRoot, openQuery, readBillingIdentity } = require('./query.cjs');
 const { turnResult, tokensOf, hasModelReply } = require('./result.cjs');
 const { rateLimits, refusalReason } = require('./limits.cjs');
 const { snapshotOf } = require('./usage.cjs');
@@ -18,6 +18,7 @@ const { sessionHistory } = require('./history.cjs');
 const { panelCommand, answer: panelAnswer, createTally, initFacts } = require('./panel.cjs');
 const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
+const { checkedVersion } = require('./executable.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
 const PLAN_USAGE_TIMEOUT = 10000;
 
@@ -34,7 +35,8 @@ async function waitWithin(task, milliseconds) {
   finally { clearTimeout(timer); }
 }
 function createClaudeSession(spec, emit, dependencies) {
-  const { loadSdk, resolveExecutable, credentials, usage, now = Date.now, audit, runCommand = runShell,
+  // `executableVersion(file)`: what the check that resolved this computer's CLI read of its version (executable.cjs checkedVersion).
+  const { loadSdk, resolveExecutable, executableVersion = checkedVersion, credentials, usage, now = Date.now, audit, runCommand = runShell,
     onCost = () => {}, observe = () => {}, onSession = () => {} } = dependencies;
   // What this session saw of its route, told to the resolver with the generation its query began in.
   const billingOf = run => run.key ? 'api' : 'subscription';
@@ -51,7 +53,7 @@ function createClaudeSession(spec, emit, dependencies) {
   const outdated = run => run.keyVersion !== dependencies.credentialVersion?.() || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
-  let active, opening, preparing, closing, sdk, executable, started = false, closed = false, stopping = false;
+  let active, opening, preparing, closing, sdk, executable, version = null, release = false, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
@@ -112,11 +114,22 @@ function createClaudeSession(spec, emit, dependencies) {
     if (!sent.has(id) || sent.get(id) === status) return;
     sent.set(id, status); publish('input.receipt', { clientMessageId: id, status });
   }
+  // The inputs a frame says its turn took, in the order it took them: the whole batch (`user_message_uuid` is its last), then
+  // any folded in. A turn this session has not begun yet (its first frames come before the reply that begins it) holds them
+  // until it begins, so each input is told as taken inside the turn that took it, never the one before.
+  let untold = [];
+  function consumed(message) {
+    const ids = [...message.user_message_uuids || [], ...message.user_message_uuid ? [message.user_message_uuid] : []];
+    if (!turnId && message.type !== 'result') untold.push(...ids);
+    else { tellConsumed(); for (const id of ids) receipt(id, 'consumed'); }
+  }
+  function tellConsumed() { for (const id of untold.splice(0)) receipt(id, 'consumed'); }
   function begin(origin, clientMessageId) {
     turnId = randomUUID(); stream.turn(turnId);
     rates.nativeBegin(now());
     rateUsage = { ...rateUsage, round: null };
     publish('turn.started', { origin, clientMessageId }); setState('running');
+    tellConsumed();
   }
   const canContinue = () => dependencies.canContinue?.() !== false;
   function stopSubagents(run, { keep = null, keepTools = null, at = now() } = {}) {
@@ -142,6 +155,7 @@ function createClaudeSession(spec, emit, dependencies) {
     cancelQuery(run, 'credentials_changed'); await run.task;
   }
   function unknownInput() {
+    tellConsumed();
     for (const [id, status] of sent) if (!['consumed', 'rejected'].includes(status)) receipt(id, 'unknown');
   }
   function unavailable(message, run) {
@@ -245,8 +259,7 @@ function createClaudeSession(spec, emit, dependencies) {
               .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n').slice(0, 2000);
           }
         }
-        if (message.user_message_uuid) receipt(message.user_message_uuid, 'consumed');
-        for (const id of message.user_message_uuids || []) receipt(id, 'consumed');
+        consumed(message);
         if (message.type !== 'result') unavailable(message, run);
         if (message.type === 'assistant' && message.message?.model !== '<synthetic>'
           || message.type === 'stream_event' || message.type === 'user' && Array.isArray(message.message?.content) && message.message.content.some(block => block.type === 'tool_result')) run.executed = true;
@@ -294,7 +307,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (entry.deltaUsdMicros > 0) onCost({ ...entry, spec: { ...spec, model: run.model || spec.model }, providerSessionId: providerId });
         requests.cancel();
         const interrupted = run.interrupted;
-        const outcome = turnResult(message, { interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted });
+        const outcome = turnResult(message, { interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded });
         if (run.compactionStarted && !run.limitMessage && !context?.compacted && outcome.status === 'failed' && message.local_command !== 'compact') {
           outcome.error = outcome.message = run.compactFailure || '上下文压缩失败。' + outcome.message;
           publish('error', { code: 'context_compaction_failed', message: outcome.message, retryable: false, willRetry: false, stage: 'turn' });
@@ -311,7 +324,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         publish('turn.completed', outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
-        run.interrupted = false; run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
+        run.interrupted = false; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         rates.nativeEnd(); turnId = null; stream.turn(null);
         if (interrupted) unknownInput();
@@ -380,6 +393,7 @@ function createClaudeSession(spec, emit, dependencies) {
         executable = 'claude';
       } else executable = await resolveExecutable({ env: spec.env || process.env });
       root = remote ? remote.root : localRoot();
+      ({ version, release } = remote || (executable && executableVersion(executable)) || { version: null, release: false });
       if (!executable) throw Object.assign(new Error('未找到原生 Claude Code，无法通过 API 运行'), { code: 'native_cli_required' });
       sdk = await loadSdk(); assertOpen(); started = true; setState('idle');
       return { runtimeSessionId: spec.runtimeSessionId };
@@ -398,18 +412,19 @@ function createClaudeSession(spec, emit, dependencies) {
     const key = dependencies.takesKey?.() === false ? null : credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
       generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(),
-      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector() };
+      busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector(), turn: turnState() };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
       run.mode = spec.owner === 'dispatch' ? null : ownerMode(permissionsOf(), root);
-      const options = queryOptions(spec, { key, executable, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
+      const options = queryOptions(spec, { key, executable, version, release, turn: run.turn, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
         root, providerSessionId: providerId, policy, permissions: permissionsOf(),
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
         onSubagent: (kind, input, toolUseId) => reportSubagent(run, kind, input, toolUseId),
         onEffort: level => observeEffort(run, level),
+        onTurnEnd: () => { run.turnEnded = true; },
         canUseTool: async (name, input, context) => {
           if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
@@ -538,13 +553,16 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     // Settings invalidate failures while owner queries stay open at idle. An explicit
     // new turn observes the new generation without letting an old in-flight failure rearm it.
+    // Between two turns of a busy owner query its CLI still holds earlier messages (queued_turn_count): this one waits behind
+    // them, and the turn that takes it begins with that turn's first reply (pump), not here.
+    const waits = active.busy && spec.owner !== 'dispatch';
     if (!active.busy) active.generation = dependencies.generation?.();
     active.busy = true;
     (active.turnInputs ||= []).push({ clientMessageId, text, images });
     if (shellContent) { active.executed = true; (active.shellInputs ||= new Set()).add(clientMessageId); }
     sent.set(clientMessageId, 'queued');
     if (internal === true) internalIds.add(clientMessageId);
-    if (!turnId) begin(internal === true ? 'automatic' : 'user', clientMessageId);
+    if (!turnId && !waits) begin(internal === true ? 'automatic' : 'user', clientMessageId);
     publish('input.receipt', { clientMessageId, status: 'queued' });
     if (!shellContent) publish('item.upsert', { kind: 'user-message', status: 'completed',
       content: { text, clientMessageId, ...(images.length ? { images } : {}), ...(internal === true ? { internal: true } : {}) } },
@@ -583,6 +601,7 @@ function createClaudeSession(spec, emit, dependencies) {
       try { await stopBackground(); } catch { }
       closed = true;
       if (run) cancelQuery(run, 'stop');
+      tellConsumed();
       for (const [id, status] of sent) if (status !== 'consumed') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
       setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);

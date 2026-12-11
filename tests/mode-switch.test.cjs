@@ -34,8 +34,10 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   const conductor = modeNote(true, 'C:\\routing\\model-routing.md'), native = modeNote(false, 'C:/routing/model-routing.md');
   assert.match(conductor, /owner has just switched this conversation's mode/);
   assert.match(conductor, /in conductor mode/);
-  assert.match(conductor, /read and follow C:\/routing\/model-routing\.md; start roles with the start_role tool\./);
-  assert.match(conductor, /Everyone is in the same project group chat\. After your start_role calls, address each assigned role directly with @role/);
+  assert.match(conductor, /read C:\/routing\/model-routing\.md when you need them\.$/);
+  assert.doesNotMatch(conductor, /read and follow/);
+  assert.match(conductor, /Everyone is in the same project group chat\. After a start that does not pass the task through, address each assigned role directly with @role/);
+  assert.match(conductor, /After a toOwner start, say nothing and address no one\./);
   assert.match(conductor, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
   assert.match(conductor, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
   assert.doesNotMatch(conductor, /tell the owner what you launched/);
@@ -43,7 +45,7 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.doesNotMatch(modeNote(true, '/remote/guide.md', true), /local Claude Code terminal/);
   assert.match(native, /in native mode/);
   assert.doesNotMatch(native, /model-routing|start_role/);
-  assert.doesNotMatch(modeNote(true, undefined), /read and follow/);
+  assert.doesNotMatch(modeNote(true, undefined), /read and follow|when you need them/);
 });
 
 test('conductor startup and mode switching both give the lead the role escalation rules', () => {
@@ -52,8 +54,8 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /Read needsDecision from role_result\. Decide each listed question and continue or restart the role with your decision/);
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions.+or product decisions they have not delegated/);
     assert.match(text, /Ask once with options and a recommendation/);
-    assert.match(text, /Claude roles can run commands and tests.*never commit, push, or run git reset --hard.*Read-only roles must leave project files untouched/);
-    assert.match(text, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change\. /);
+    assert.match(text, /You hold commits, pushes, releases and secrets\. Roles work within their allowed files and can run commands and tests; they must never commit, push, or run git reset --hard\. Read-only roles must leave project files untouched/);
+    assert.match(text, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change, /);
     assert.match(text, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\. For each needsApproval/);
     assert.match(text, /For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved/);
   }
@@ -64,7 +66,7 @@ test('SSH conductor notes name no interactive role menus and never ask to reopen
   const context = launchNote({ conductor: true, remote: true, guidePath: '{AGENTRIX_ROUTING}' });
   assert.doesNotMatch(context, /answer_role/);
   const change = modeNote(true, null, true);
-  assert.doesNotMatch(change, /read and follow/);
+  assert.doesNotMatch(change, /read and follow|when you need them|\{AGENTRIX_/);
   for (const text of [change, context, modeNote(false, null, true), modeNote(true, null, true, true, false)]) assert.doesNotMatch(text, /reopen/i);
 });
 
@@ -83,8 +85,9 @@ test('a running conductor is told changed roles once; native mode, an unchanged 
   assert.deepEqual(solo, { team: '', note: null }, 'a conversation with no start of its own knows the team it has');
   assert.deepEqual(save(orchestrator, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
   const first = store.teamChange(project, 'session', solo.team);
-  assert.match(first.note, /^Agentrix: the owner changed this team's roles\. .*\(orchestrator\): claude-fable-5-2 · medium; .*\(reviewer\): claude-haiku-5-5 · low\. /);
-  assert.match(first.note, /in conductor mode: forget how you used to work/);
+  assert.match(first.note, /^Agentrix: the owner changed this team's roles\. These seats replace the ones you were told before, including the table in the routing guide: see below\. /);
+  assert.match(first.note, /in conductor mode: forget how you used to work.*Your team \(seat = name \(permissions\): duty\): reviewer = 审查 \(read-only\): /);
+  assert.doesNotMatch(first.note, /orchestrator =|claude-haiku|claude-fable/, 'the table lists workers without models');
   assert.doesNotMatch(first.note, /only the orchestrator is on this team/i);
   assert.equal(store.teamChange(project, 'session', first.team).note, null, 'an unchanged team is not told again');
   assert.deepEqual(save({ ...orchestrator, effort: 'high' }, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
@@ -93,16 +96,18 @@ test('a running conductor is told changed roles once; native mode, an unchanged 
 
 test('solo conductor mode notes, dynamic role removal, and start_role refusal tell the lead to work directly', async t => {
   for (const text of [
-    launchNote({ conductor: true, hasRoles: false, guidePath: '/guide.md' }),
-    launchNote({ conductor: true, remote: true, hasRoles: false, guidePath: '{AGENTRIX_ROUTING}' }),
+    launchNote({ conductor: true, roles: false, guidePath: '/guide.md' }),
+    launchNote({ conductor: true, remote: true, roles: [], guidePath: '{AGENTRIX_ROUTING}' }),
     modeNote(true, '/guide.md', false, false, false),
     modeNote(true, null, true, true, false),
-    routingChangeNote('总指挥 (orchestrator): opus · high', { hasRoles: false }),
+    routingChangeNote([{ id: 'orchestrator', name: '总指挥', kind: 'lead', enabled: true }]),
   ]) {
     assert.match(text, /only the orchestrator is on this team right now/i);
     assert.match(text, /complete tasks directly yourself, do not call start_role, and suggest that the owner add roles from the role library/i);
   }
-  assert.doesNotMatch(modeNote(true, '/guide.md', false, false, false), /start roles with the start_role tool/);
+  for (const text of [modeNote(true, '/guide.md', false, false, false), launchNote({ conductor: true, roles: [], guidePath: '/guide.md' })]) {
+    assert.doesNotMatch(text, /toOwner|ownerMessage|\/guide\.md/, 'a solo conductor gets no dispatch rules and no guide');
+  }
 
   const { RoutingStore } = require('../electron/features/routing/store.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-solo-mode-'));
@@ -377,7 +382,8 @@ for (const kind of ['local', 'ssh']) {
       assert.equal(f.runtime().sent.length, sent);
       await f.sendOwner('请让审查角色只回复 ok');
       const note = f.runtime().sent.at(-1).roomNote;
-      assert.match(note, /the owner changed this team's roles\. .*\(reviewer\): claude-haiku-5-5 · low/);
+      assert.match(note, /the owner changed this team's roles\. .*reviewer = 审查 \(read-only\): /);
+      assert.match(note, /toOwner: true/, 'the first role brings the conductor rules');
       assert.match(note, /start_role/);
       assert.doesNotMatch(note, /do not call start_role/);
       await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
@@ -395,7 +401,7 @@ test('a conductor started with its roles hears a role added later', async t => {
   assert.equal(f.runtime().sent.at(-1).roomNote, undefined);
   await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });
   await f.sendOwner('next');
-  assert.match(f.runtime().sent.at(-1).roomNote, /the owner changed this team's roles\. .*\(reviewer\)/);
+  assert.match(f.runtime().sent.at(-1).roomNote, /the owner changed this team's roles\. .*reviewer = /);
 });
 
 test('toggling conductor mode on then off before the first message delivers only the final native mode note once', async t => {

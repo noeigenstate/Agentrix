@@ -304,6 +304,10 @@ test('start_role toOwner records the pass-through in the lead’s signed run rec
   assert.equal(passThroughBinding(session, passed.id)?.toOwner, true, 'main finds the pass-through by the lead’s own record');
   assert.equal(passThroughBinding(session, kept.id), null);
   const prompt = dispatch.briefOf({ agent: 'claude', cwd: projectPath, allow: [], toOwner: true }, Buffer.from('把按钮改成蓝色。')).toString();
-  assert.match(prompt, /# Your answer goes to the owner[\s\S]*# Task\n\n把按钮改成蓝色。$/, 'the role is told its answer reaches the owner directly');
+  // Without a team or ledger the run still hands back: its answer reaches the owner through finish_role, with no notes for the lead.
+  assert.match(prompt, /# Your answer goes to the owner[\s\S]*# Task\n\n把按钮改成蓝色。\n\n---\nHand this back with finish_role: the reply the task asks for is its answer\.$/,
+    'the role is told its answer reaches the owner directly and is reminded to hand back after its task');
+  assert.match(prompt, /^Call finish_role with answer and deadEnds \(required, \[\] if none\)\./m);
+  assert.doesNotMatch(prompt, /finish_role\.findings|repo-relative paths/);
   assert.doesNotMatch(dispatch.briefOf({ agent: 'claude', cwd: projectPath, allow: [] }, Buffer.from('x')).toString(), /goes to the owner/);
 });
