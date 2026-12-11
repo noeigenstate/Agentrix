@@ -772,8 +772,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             }
             if (newTurn) started(result.turn);
             else if (result?.turnId !== events.binding.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
-            inputReceipt(clientId, 'delivered');
-            return { clientMessageId: clientId, status: 'delivered' };
+            // An Agentrix notice the running turn accepted is taken: Codex gives the message it adds no client ID, so no later receipt
+            // would say so. The owner's message keeps its receipt on that message, which the view matches by its text.
+            const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
+            inputReceipt(clientId, status);
+            return { clientMessageId: clientId, status };
           } catch (error) {
             const entry = receipts.get(clientId); turnEntries.delete(entry); delete entry.input;
             const status = error.uncertain ? 'unknown' : 'rejected';

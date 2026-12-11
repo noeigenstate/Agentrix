@@ -3562,5 +3562,21 @@
   "压缩不再列为成员": "Compaction is not a member",
   "修复：对话压缩上下文时，左侧团队里多出一个“临时 Developer”成员。": "Fixed: when a conversation compacted its context, an extra \"temporary Developer\" member appeared in the team list on the left.",
   "项目标题随语言": "Project title follows the language",
-  "工作台左上角的项目标题现在跟随界面语言，中文界面显示“项目：”。": "The project title at the top left of the workbench now follows the interface language."
+  "工作台左上角的项目标题现在跟随界面语言，中文界面显示“项目：”。": "The project title at the top left of the workbench now follows the interface language.",
+  "简单任务自己做": "The lead does simple tasks itself",
+  "指挥家模式下，一件小而没有风险、拆不开的事由总指挥直接做完并回答你，不再转交给角色，用时和不开指挥家模式时相同。": "In conductor mode the lead does a single small task with no risk itself and answers you, instead of handing it to a role; it takes as long as it does with conductor mode off.",
+  "并行分工更快": "Faster parallel work",
+  "总指挥在同一轮里启动的几个角色同时开工，全部结束后只汇总一次；实测拆成五部分的任务用时是总指挥一个人做的 37% 到 71%，每部分越大省得越多。": "Roles the lead starts in the same turn begin at once, and the lead sums up once when all have ended; in our measurements a task split into five parts took 37% to 71% of the time the lead needs alone, and larger parts save more.",
+  "转交不抄原话": "Hand-overs without copying",
+  "总指挥把任务交给角色时不再重抄你的消息，角色直接收到你的原话；角色收到的固定规则也缩短到原来的三分之一左右。": "The lead no longer copies your message when it hands a task to a role: the role receives your own words. The standing rules each role receives are about a third of their former length.",
+  "独立检查更少": "Fewer independent checks",
+  "只有改动涉及权限与安全、不可恢复的删除或数据迁移、对外发送或发布、没有测试覆盖的并发问题，或你要求时，总指挥才安排独立检查，并让它和整体测试同时进行。": "The lead asks for an independent check only when a change touches permissions or security, an irreversible deletion or data migration, sending or publishing, a concurrency problem no test covers, or when you ask; the check then runs at the same time as the whole-project test.",
+  "不按程序名结束进程": "No kills by program name",
+  "总指挥、角色和不开指挥家模式的对话里，按程序名结束进程的命令（如 taskkill /IM node.exe、pkill）会被拒绝，只能按进程号结束自己启动的进程；SSH 项目里 Codex 的总指挥暂时只有提示、没有拦截。": "In lead, role and plain conversations, a command that ends processes by program name (such as taskkill /IM node.exe or pkill) is refused; a session can only end the processes it started, by process number. In SSH projects a Codex lead has the instruction only, not the refusal, for now.",
+  "长命令不再被拒": "Long commands no longer refused",
+  "修复：Windows 上 Claude 对话里超过约 8 KB 的命令被拒绝执行，每次多花一到两分钟。": "Fixed: on Windows a Claude conversation refused commands longer than about 8 KB, losing one to two minutes each time.",
+  "CLI 更新被占用": "CLI update blocked by a file in use",
+  "修复：更新 Codex CLI 时提示程序文件正被占用；现在会先结束占用它的无窗口后台进程，仍被占用时写明是哪个进程。": "Fixed: updating the Codex CLI failed because its program file was in use; the update now first ends the windowless background processes holding it, and names the process when the file is still held.",
+  "交回后不再重复": "No repeat after handing back",
+  "Claude 角色交回结果后这一轮立即结束，不再把结果重说一遍。": "A Claude role's turn ends as soon as it has handed back, without saying the result again."
 }

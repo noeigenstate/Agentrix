@@ -26,7 +26,8 @@ const { temporary } = require('./helpers/agy-runtime.cjs');
 
 const BY_NAME = {
   taskkill: ['taskkill /F /IM node.exe', 'taskkill //F //IM node.exe', 'taskkill.exe -im node.exe', 'taskkill /FI "IMAGENAME eq node.exe" /F'],
-  'Stop-Process -Name': ['Stop-Process -Name node -Force', 'spps -n node', 'kill -Name node', 'kill -n node', 'kill -N node -Force'],
+  'Stop-Process -Name': ['Stop-Process -Name node -Force', 'spps -n node', 'kill -Name node', 'kill -n node', 'kill -N node -Force',
+    'kill -n:node', 'kill -na node', 'kill -nam node', 'spps -n:node'],
   'Get-Process | Stop-Process': ['Get-Process node | Stop-Process', 'Get-Process | Where-Object Name -eq node | Stop-Process -Force',
     '(Get-Process node).Kill()', 'Stop-Process -Id (Get-Process node).Id', 'foreach ($p in Get-Process node) { Stop-Process $p }'],
   wmic: ['wmic process where name="node.exe" delete', 'wmic process where "name=\'node.exe\'" call terminate',
@@ -53,6 +54,10 @@ const BY_NAME = {
   'a here-document given to a shell': ['bash <<EOF\npkill node\nEOF', 'cat <<EOF | sh\nkillall node\nEOF', 'sudo bash <<EOF\npkill node\nEOF',
     'bash > run.log <<EOF\npkill node\nEOF'],
   'a command line in double quotes or a shell\'s script': ['echo "$(pkill node)"', "bash -c 'kill $(pgrep node)'", 'echo "`pkill node`"'],
+  // A shell's script in single quotes inside a substitution is still the substitution's command line, and a shell run in a statement
+  // continues it: a lookup it runs reaches the stop around it.
+  'a shell inside a substitution': ["echo `bash -c 'pkill node'`", "echo `sh -c 'killall node'`", "kill `bash -c 'pgrep node'`",
+    "kill $(bash -c 'pgrep node')", "pgrep node | bash -c 'xargs kill'", 'echo "$(kill $(pgrep node))"'],
   'evaluated': ['eval "pkill node"', 'Invoke-Expression "Stop-Process -Name node"', 'iex "taskkill /IM node.exe"', 'cmd /c "echo ok # & taskkill /IM node.exe"'],
 };
 const ALLOWED = {
@@ -83,6 +88,19 @@ test('a stop by program name or pattern is refused in every spelling; a stop by 
     assert.equal(killsByName(command), false, `${kind}: ${command}`);
     assert.equal(workerRefusal({}, { operation: 'command', command }), null, `${kind}: ${command}`);
   }
+});
+
+test('a substitution in double quotes, bare or nested, is read with its own quotes; one inside single quotes is text', () => {
+  const read = {
+    "echo 'Never run $(pkill node)'": false, "echo 'Never run `pkill node`'": false, "echo '\"$(pkill node)\"'": false,
+    "echo \"$(echo '$(pkill node)')\"": false, "echo \"$(echo '`pkill node`')\"": false,
+    'echo "$(pkill node)"': true, 'echo "`pkill node`"': true, "echo \"'$(pkill node)'\"": true, "echo \"it's `pkill node`\"": true,
+    "echo $(bash -c 'pkill node')": true, "echo \"$(bash -c 'pkill node')\"": true, "kill $(pgrep 'node')": true,
+    "kill \"$(pgrep 'node')\"": true, "kill `pgrep 'node'`": true, 'kill "$(echo "$(pgrep node)")"': true,
+    "kill $(sh -c 'pgrep node')": true, "pids=$(bash -c 'pgrep node'); kill $pids": true, "kill $(cmd /c tasklist)": true,
+    "echo `echo 'safe'`": false, "kill $(bash -c 'echo 1234')": false,
+  };
+  for (const [command, refused] of Object.entries(read)) assert.equal(killsByName(command), refused, command);
 });
 
 test('the shell reading shared with the Git guard: a wider shell wrapper is followed, and a here-document still counts for Git', () => {

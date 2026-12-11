@@ -12,6 +12,7 @@ const { PassThrough } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { readLeadTurn, leadTurnFile } = require('../electron/features/agents/lead-runs.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
@@ -72,18 +73,19 @@ function codexPeer(root) {
 function codexLead(t) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-codex-turn-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
-  const bootstrap = path.join(root, 'pane.json'), sessionKey = randomUUID(), ended = [];
+  const bootstrap = path.join(root, 'pane.json'), sessionKey = randomUUID(), ended = [], listeners = [];
   fs.writeFileSync(bootstrap, JSON.stringify({ sessionKey }), { mode: 0o600 });
   const peer = codexPeer(root);
   const factory = createCodexRuntime({ optionsHome: root, resolveExecutable: async () => 'fake-only', spawnProcess: peer.spawn });
-  const router = createRouter({ codex: factory, claude: { facts: () => [] }, settings: { get: () => ({}) }, emit() {},
+  const router = createRouter({ codex: factory, claude: { facts: () => [] }, settings: { get: () => ({}) },
+    emit: event => { for (const listen of listeners) listen(event); },
     terminal() { assert.fail('no terminal'); }, leadTurnEnded: (_spec, turn) => { ended.push(turn); },
     resolveSpec: id => ({ owner: 'gui', projectId: 'p', terminalId: id, agent: 'codex', cwd: root, env: { CODEX_HOME: root },
       bootstrapFile: bootstrap, sessionKey }) });
   t.after(() => router.close());
   let session;
   const send = (id, text) => router.send('pane', session, { clientMessageId: id, text }, 'owner');
-  return { peer, bootstrap, ended, router, send,
+  return { peer, root, bootstrap, ended, router, send, listeners, session: () => session,
     async start() { session = (await router.start('pane', { agent: 'codex' })).runtimeSessionId; },
     interrupt: () => router.interrupt('pane', session),
     turn: () => readLeadTurn(bootstrap),
@@ -138,4 +140,31 @@ test('Codex: a review\'s completion that names its child turn, with the current 
   lead.peer.notify('turn/completed', { turn: { id: 'review-child', rootTurnId: lead.peer.current(), status: 'completed', items: [] } });
   await waitFor(() => lead.ended.length === 1, 'the review turn ends', SOON);
   assert.deepEqual(lead.ended, [review]);
+});
+
+// A role's end told while the lead's turn runs is steered into it (host.cjs → router.cjs → Codex turn/steer). Codex adds the message to
+// the turn with no client ID, so no receipt names it later: the accepted steer itself says the lead took it.
+test('Codex: a role\'s end steered into the running turn is told once, and stopping the session does not give it back to tell again', async t => {
+  const lead = codexLead(t);
+  await lead.start();
+  await lead.begun('Start the roles');
+  const s = { agent: 'codex', terminalId: 'pane', nativeStructured: true, nativeRuntimeSessionId: lead.session() }, told = [], released = [];
+  const deps = { sessions: new Map([[s.terminalId, s]]), randomUUID, report: assert.ifError, routing: { seatsInfo: () => ({ conductor: true }) },
+    hasRoleNotice: (_id, notice) => told.includes(notice.id), markRoleNotice: (_id, notice) => told.push(notice.id),
+    everyRoleBatch: () => () => {}, nativeSessions: lead.router };
+  Object.assign(deps, createNativeHost(deps));
+  lead.listeners.push(event => deps.roleInputEvent(s, event));
+  const run = randomUUID();
+  await deps.roleEnded(s, { id: 'p', kind: 'local', path: lead.root }, { type: 'dispatch-end', id: run, reason: 'exit', exitCode: 0 },
+    replay => released.push(replay));
+  const steer = lead.peer.wire.at(-1);
+  assert.equal(steer.method, 'turn/steer');
+  lead.peer.notify('item/completed', { turnId: lead.peer.current(), item: { id: 'steered', type: 'userMessage', content: steer.params.input } });
+  await waitFor(() => released.length === 1, 'the end is taken', SOON);
+  assert.deepEqual([released, told], [[false], [run]], 'the end is recorded as told and its hold freed');
+  await lead.router.stop('pane', lead.session());
+  assert.deepEqual(released, [false], 'the stopped session gives no end back to be told again');
+  const calls = lead.peer.wire.length;
+  await deps.roleEnded(s, { id: 'p', kind: 'local', path: lead.root }, { type: 'dispatch-end', id: run, reason: 'exit', exitCode: 0 });
+  assert.equal(lead.peer.wire.length, calls, 'the outbox\'s replay of the end wakes no one');
 });

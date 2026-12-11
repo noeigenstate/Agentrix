@@ -500,7 +500,7 @@ test('a Claude role that cannot start on the server leaves its pane a card with 
 test('a role still running when its pane’s SSH channel goes away is recorded ended in the pane, and the lead is told once', { skip, timeout: 120000 }, async t => {
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' } });
   const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
-  t.after(() => watcher.close());
+  f.scope.defer(async () => watcher.close()); // closed before the fixture removes the folder: libuv on Windows aborts when a watched folder is removed under it
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
   }), 'the role’s own command', 30000);
@@ -522,7 +522,7 @@ test('the owner’s stop for a running role of an SSH project ends it on the ser
   // The server's project is a git repository, as a team's is: a role's inbox is in its team folder.
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' }, git: true });
   const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
-  t.after(() => watcher.close());
+  f.scope.defer(async () => watcher.close());
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
   }), 'the role’s own command', 30000);
@@ -542,7 +542,7 @@ test('the owner’s stop for a running role of an SSH project ends it on the ser
 test('a lead whose SSH pane is restarting when its channel goes away is told of the ended run once its session is back', { skip, timeout: 120000 }, async t => {
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' } });
   const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
-  t.after(() => watcher.close());
+  f.scope.defer(async () => watcher.close());
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
   }), 'the role’s own command', 30000);

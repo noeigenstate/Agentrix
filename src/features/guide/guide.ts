@@ -3,6 +3,14 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "简单任务自己做", text: "指挥家模式下，一件小而没有风险、拆不开的事由总指挥直接做完并回答你，不再转交给角色，用时和不开指挥家模式时相同。", highlight: true },
+  { title: "并行分工更快", text: "总指挥在同一轮里启动的几个角色同时开工，全部结束后只汇总一次；实测拆成五部分的任务用时是总指挥一个人做的 37% 到 71%，每部分越大省得越多。", highlight: true },
+  { title: "转交不抄原话", text: "总指挥把任务交给角色时不再重抄你的消息，角色直接收到你的原话；角色收到的固定规则也缩短到原来的三分之一左右。", highlight: true },
+  { title: "独立检查更少", text: "只有改动涉及权限与安全、不可恢复的删除或数据迁移、对外发送或发布、没有测试覆盖的并发问题，或你要求时，总指挥才安排独立检查，并让它和整体测试同时进行。", highlight: true },
+  { title: "不按程序名结束进程", text: "总指挥、角色和不开指挥家模式的对话里，按程序名结束进程的命令（如 taskkill /IM node.exe、pkill）会被拒绝，只能按进程号结束自己启动的进程；SSH 项目里 Codex 的总指挥暂时只有提示、没有拦截。", highlight: true },
+  { title: "长命令不再被拒", text: "修复：Windows 上 Claude 对话里超过约 8 KB 的命令被拒绝执行，每次多花一到两分钟。", highlight: true },
+  { title: "CLI 更新被占用", text: "修复：更新 Codex CLI 时提示程序文件正被占用；现在会先结束占用它的无窗口后台进程，仍被占用时写明是哪个进程。", highlight: true },
+  { title: "交回后不再重复", text: "Claude 角色交回结果后这一轮立即结束，不再把结果重说一遍。", highlight: true },
   { title: "SSH 直接 @ 角色", text: "SSH 项目里现在可以在群聊直接 @ 角色发文字和图片（最多 4 张、合计 4 MB）：角色空闲时启动，运行中时收到插话，并直接回答你，和本地项目一样。", highlight: true },
   { title: "SSH 断线自动重连", text: "SSH 连接断开后，总指挥和角色如实显示连不上远程电脑；空闲时自动重连并接回原来的对话，断线期间没发出去的消息会放回输入框并提示。", highlight: true },
   { title: "SSH 离线留言", text: "给连不上的 SSH 角色的留言会等它上线，重连或重启应用后自动送达，回答显示在留言之后；截止时间不在今天时会写明日期。", highlight: true },

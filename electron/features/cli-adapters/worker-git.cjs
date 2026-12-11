@@ -56,7 +56,8 @@ function scriptAt(program, args) {
 }
 
 // One simple command: `visit(program, args, { words, line, fresh })` judges it (`line` is its text, `fresh` whether it starts a
-// statement), and a shell wrapper's script is walked as its own command line.
+// statement), and a shell wrapper's script is walked as its own command line, whose first statement continues the statement
+// that runs the shell (`kill $(bash -c 'pgrep node')`, `pgrep node | sh -c 'xargs kill'`).
 function simpleCommand(command, words, visit, depth, { text, fresh }) {
   let index = 0;
   while (/^[\w]+=.*/.test(words[index]?.value) || ['command', 'exec'].includes(words[index]?.value)) index++;
@@ -65,7 +66,7 @@ function simpleCommand(command, words, visit, depth, { text, fresh }) {
   if (visit(program, args.map(word => word.value), { words: words.map(word => word.value), line, fresh })) return true;
   const scriptIndex = depth < 8 && SHELLS.has(program) ? scriptAt(program, args.map(word => word.value)) : -1;
   // cmd has neither comments nor here-documents: its script is read as commands throughout.
-  const script = args[scriptIndex], nested = value => someCommand(value, visit, depth + 1, { text: text && program !== 'cmd' });
+  const script = args[scriptIndex], nested = value => someCommand(value, visit, depth + 1, { text: text && program !== 'cmd', fresh: false });
   if (!script) return false;
   const quoted = script.raw.startsWith('"') || script.raw.startsWith("'");
   if (quoted && program !== 'cmd') return nested(script.value);
@@ -84,11 +85,12 @@ const redirected = (word, before) => /^\d*[<>]/.test(word.raw) || /^(?:\d*[<>]+|
 // Whether `visit` holds for a simple command of the line, in its own words: text that only mentions a program never counts.
 // A statement starts at the line's start and after `;`, `&&`, `||`, `&` or a line break outside parentheses and `{ }` blocks;
 // `|` and parentheses continue it (`kill $(pgrep node)`). With `text`, a comment and the body of a here-document that no
-// shell on its line reads (`cat <<'EOF' > README.md`, `cat <<'EOF' > scripts/sh`) are text too.
-function someCommand(input, visit, depth = 0, { text = false } = {}) {
+// shell on its line reads (`cat <<'EOF' > README.md`, `cat <<'EOF' > scripts/sh`) are text too. `fresh: false` continues the
+// caller's statement with the line's first one.
+function someCommand(input, visit, depth = 0, { text = false, fresh: first = true } = {}) {
   const command = input.replace(continuedLine, '');
   const pattern = new RegExp(text ? textToken : token);
-  let words = [], fresh = true, nesting = 0, heredoc = null, lineShell = false;
+  let words = [], fresh = first, nesting = 0, heredoc = null, lineShell = false;
   const flush = () => {
     if (!words.length) return false;
     lineShell ||= words.some((word, at) => SHELLS.has(commandName(word.value)) && !redirected(word, words[at - 1]));

@@ -10,7 +10,7 @@ const { alive, lockOwner, releaseDeadLock, driverEnv, watchDriver, NOTE_FILE } =
 
 const folder = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-bench-driver-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 };
 
@@ -84,7 +84,7 @@ const TEMPLATE = { conductor: false, order: ['developer', 'backend', 'qa'], role
 
 function realProfile(t, template) {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-bench-profile-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const source = path.join(dir, 'real'), file = path.join(source, 'routing-settings.json');
   fs.mkdirSync(source, { mode: 0o700 });
   fs.writeFileSync(file, JSON.stringify({ routing: { template, local: { x: 1 } }, seatDefaultModels: { developer: 'gpt-6.2-sol' } }), { mode: 0o600 });

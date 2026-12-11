@@ -15,7 +15,7 @@ before(async () => {
 
 const folder = t => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-mode-speed-'));
-  t.after(() => fs.rmSync(dir, { recursive: true, force: true, maxRetries: 5 }));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   return dir;
 };
 

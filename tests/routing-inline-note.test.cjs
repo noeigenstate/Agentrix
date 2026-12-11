@@ -24,7 +24,7 @@ function fixture(t) {
   fs.mkdirSync(project.path);
   const store = new RoutingStore({ dataDir: path.join(root, 'profile'), guideFile: path.join(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project, ssh], getAgents: () => ({ claude: { installed: true }, codex: { installed: true } }), report: assert.fail });
-  t.after(() => { store.close(); fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  t.after(() => { store.close(); return fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   const save = roles => assert.deepEqual(store.setRouting('template', null, { conductor: true, roles }, null), { ok: true });
   return { root, project, ssh, store, save };
 }

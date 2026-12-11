@@ -18,6 +18,8 @@ const WRAPPERS = new Set(['sudo', 'doas', 'nohup', 'env', 'time', 'nice', 'do', 
 const EVALS = new Set(['eval', 'invoke-expression', 'iex']);
 const XARGS_VALUE = /^-[IinPLdEsa]$/;
 const ID_OPTION = /^-(?:i|id)(?::|$)/i;
+// PowerShell's -Name in any prefix, joined to its value or not (`-n:node`, `-nam node`), and -ProcessName.
+const NAME_OPTION = /^-(?:n[a-z]*|processname)(?::|$)/i;
 
 // The value an option names (`-Id 5`, `-Id:5`): undefined when the option is absent, null when nothing follows it.
 function optionValue(args, option) {
@@ -41,18 +43,18 @@ function taskkill(args) {
 // Stop-Process: -Name picks by name; -Id with a written ID is one process; any other target (an -Id looked up,
 // -InputObject, the pipeline) stops what an earlier lookup found.
 function stopProcess(args) {
-  if (args.some(arg => /^-(?:n[a-z]*|processname)(?::|$)/i.test(arg))) return 'name';
+  if (args.some(arg => NAME_OPTION.test(arg))) return 'name';
   const id = optionValue(args, ID_OPTION);
   if (id !== undefined) return literalId(id) ? null : 'open';
   const targets = args.filter(arg => !arg.startsWith('-'));
   return targets.length && targets.every(literalId) ? null : 'open';
 }
 
-// kill, POSIX or PowerShell's alias: `-1` as a target is every process the user may signal, `-Name` is PowerShell's by name, as
-// is a `-n` that names no signal number (`kill -n node`). A written ID or a shell job (`%1`) is one process; no target at all
-// stops what the pipeline hands it (`ps node | kill`).
+// kill, POSIX or PowerShell's alias: `-1` as a target is every process the user may signal, -Name is PowerShell's by name as
+// Stop-Process reads it, except a bare `-n` before a number, POSIX's signal number (`kill -n 9 1234`). A written ID or a shell job
+// (`%1`) is one process; no target at all stops what the pipeline hands it (`ps node | kill`).
 function kill(args) {
-  if (args.some((arg, at) => /^-(?:name|processname)(?::|$)/i.test(arg) || /^-n$/i.test(arg) && !/^\d+$/.test(args[at + 1] ?? '0'))) return 'name';
+  if (args.some((arg, at) => NAME_OPTION.test(arg) && !(/^-n$/i.test(arg) && /^\d+$/.test(args[at + 1] ?? '0')))) return 'name';
   const targets = [];
   for (let at = 0, options = true; at < args.length; at++) {
     const arg = args[at];
@@ -110,10 +112,41 @@ function assignedNames(words) {
   return names.filter(Boolean);
 }
 
-// Command lines a simple command holds in its words: `$(…)` and `…` in backquotes, bare or inside double quotes. Inside single
-// quotes they are text no shell runs (`echo 'Never run $(pkill node)'`).
-const substitutions = line => [...line.replace(/("(?:[^"\\]|\\.)*")|'[^']*'/g, (_text, double) => double ?? ' ')
-  .matchAll(/\$\(([^()]*)\)|`([^`]+)`/g)].map(match => match[1] ?? match[2]);
+// Reads `text` from `from` as a shell does, handing `found` each command substitution in it, `$(…)` and `…` in backquotes, bare or
+// inside double quotes, and every one nested in those. Inside single quotes they are text no shell runs (`echo 'Never run
+// $(pkill node)'`), while a substitution's own quotes are its own (`$(bash -c 'pkill node')`). Returns where a `)` it did not
+// open ends it, or the text's end.
+function substitutionsFrom(text, from, found) {
+  let depth = 0, double = false;
+  for (let at = from; at < text.length; at++) {
+    const char = text[at];
+    if (char === '\\') at++;
+    else if (char === '"') double = !double;
+    // An unclosed single quote is not text no shell runs: what follows is still read.
+    else if (char === "'" && !double) at = Math.max(at, text.indexOf("'", at + 1));
+    else if (char === '`') {
+      let end = at + 1;
+      while (end < text.length && text[end] !== '`') end += text[end] === '\\' ? 2 : 1;
+      const body = text.slice(at + 1, end);
+      found(body);
+      for (let inner = 0; inner < body.length; inner = substitutionsFrom(body, inner, found) + 1);
+      at = end;
+    } else if (char === '$' && text[at + 1] === '(') {
+      const end = substitutionsFrom(text, at + 2, found);
+      found(text.slice(at + 2, end));
+      at = end;
+    } else if (!double && char === '(') depth++;
+    else if (!double && char === ')' && depth-- === 0) return at;
+  }
+  return text.length;
+}
+
+// Command lines a simple command holds in its words (substitutionsFrom).
+function substitutions(line) {
+  const held = [];
+  for (let at = 0; at < line.length; at = substitutionsFrom(line, at, body => held.push(body)) + 1);
+  return held;
+}
 
 // Whether a command line stops processes by program name or pattern, whose reach is the whole computer: taskkill /IM or /FI,
 // Stop-Process -Name, pkill, killall, wmic … delete, or a stop of what a lookup by name (pgrep, Get-Process, tasklist, ps) found.
