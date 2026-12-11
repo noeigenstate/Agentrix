@@ -12,6 +12,7 @@ Manifest `models.ultrafastTier` names the catalog tier that enables the seat's u
 Manifest `catalogAge` gives cache ages in milliseconds for `startup`, `dialog` and `manual`. A null age skips that refresh.
 Manifest `fallback` is null when the provider's model list comes entirely from its runtime.
 Manifest `install.commands` gives display-only official commands when installation is done outside Agentrix.
+Manifest `install.update.background` lists the windowless services an update may stop on Windows: the leading `args` each runs with in order, an optional whole-argument `flag`, the CLI's own `stop` arguments, and `orphaned` when only one whose launcher exited may be stopped. `install.update.script` is the npm package's bin file, so Node and npm's shell shim running it count as the CLI's own wrappers.
 Installer version floors describe the native runtime. Each capability's `via` describes its primary path.
 After the migration, adding a CLI requires only its manifest, adapter and screen files, with the entries wired into their registries.
 Keep CLI names out of generic control flow, including regex tests, string tricks and lookup tables that evade the branch guard.

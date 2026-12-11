@@ -13,7 +13,8 @@ type Manifest = Readonly<{
   install: Readonly<{
     npm?: string; page: string; versionPattern: RegExp; minVersion: string; label: string; diagnostics?: 'split-install' | 'drive-scan';
     commands?: Readonly<{ windows: string; unix: string }>;
-    update?: Readonly<{ npm?: readonly string[]; self?: readonly string[]; selfArgs?: readonly string[] }>;
+    update?: Readonly<{ npm?: readonly string[]; self?: readonly string[]; selfArgs?: readonly string[]; script?: string;
+      background?: readonly Readonly<{ args: readonly string[]; flag?: string; stop?: readonly string[]; orphaned?: boolean }>[] }>;
   }>;
   models: Readonly<{
     match: RegExp;

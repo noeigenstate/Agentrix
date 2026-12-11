@@ -9,7 +9,13 @@ export default Object.freeze({
   install: {
     npm: '@openai/codex', page: 'https://learn.chatgpt.com/docs/codex/cli', diagnostics: 'drive-scan',
     versionPattern: /\b\d+\.\d+\.\d+(?:-[\w.]+)?/, minVersion: '0.166.0', label: 'Codex CLI',
-    update: { npm: ['npm-shim', 'npm-vendor', 'npm-hoisted', 'npm-prefix'] },
+    // The windowless services that keep running the program file and so block its replacement on Windows, by their leading
+    // arguments: the resident daemon, which the CLI stops itself, and an exec-server whose launcher has exited. `script` is the
+    // package's bin file, which npm's shim and Node run above the program. Any other holder is left running.
+    update: { npm: ['npm-shim', 'npm-vendor', 'npm-hoisted', 'npm-prefix'], script: 'bin/codex.js', background: [
+      { args: ['app-server'], flag: '--managed-daemon', stop: ['app-server', 'daemon', 'stop'] },
+      { args: ['app-server', 'daemon'], stop: ['app-server', 'daemon', 'stop'] },
+      { args: ['exec-server'], orphaned: true }] },
   },
   // Keep this catch-all after the specific model rules.
   models: {

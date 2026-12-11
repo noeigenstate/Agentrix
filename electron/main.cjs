@@ -368,7 +368,7 @@ const agents = new AgentsManager({
   agy: agyInstall?.peek, refreshAgy: agyInstall?.refresh });
 // Published CLI releases, checked in the background after startup; an update runs only on the owner's click, never while a local session or role of that CLI runs.
 const cliUpdates = createCliUpdates({ agents, translate: t, onChange: state => send('cli-updates:changed', state),
-  fetch: (url, options) => electronNet.fetch(url, options), programs: { claude: () => claudeLocator.peek()?.native?.path },
+  fetch: (url, options) => electronNet.fetch(url, options), programs: { claude: () => claudeLocator.peek()?.native?.path, codex: () => codexLocator.peek()?.file },
   busy: agent => [...sessions.values()].some(s => s.agent === agent && s.cliActive && s.status !== 'exited' && store.findTerminal(s.terminalId)?.project.kind !== 'ssh'),
   roles: agent => AgentCalls.runningRole(sessions, agent) });
 function broadcast() {
