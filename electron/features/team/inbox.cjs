@@ -154,7 +154,10 @@ async function recordControl(id, control, notify, record, inbox) {
 }
 
 class RunInbox {
-  constructor(team, id) { this.team = team; this.id = id; this.offset = 0; this.seen = new Set(); this.receipts = new Map(); }
+  constructor(team, id) {
+    this.team = team; this.id = id; this.offset = 0; this.seen = new Set(); this.receipts = new Map();
+    this.closed = false; this.noResume = false; this.closingByTake = false;
+  }
   receipt(messageId) { return this.receipts.get(messageId) || null; }
   async recordReceipt(messageId, status) {
     if (!runId(messageId) || !['queued', 'delivered', 'rejected', 'unknown'].includes(status)) throw new Error('invalid_receipt');
@@ -197,18 +200,31 @@ class RunInbox {
         this.offset += end + 1;
       }
       const accepted = messages.filter(control => !withdrawn.has(control.id));
+      if (accepted.some(control => control.type === 'stop' && control.noResume)) this.noResume = true;
       if (finishIfEmpty && !accepted.length) {
         // A partial external write is not an accepted API message; do not silently close over it.
         if (data.length !== end + 1) throw new Error('工作者收件箱含有未完成的消息。');
         updateWorker(this.team, this.id, { closing: true });
+        if (!this.closed && !this.noResume) this.closingByTake = true;
       }
       return accepted;
+    });
+  }
+  async reopen() {
+    if (!this.closingByTake || this.closed || this.noResume) return false;
+    return this.team.locked(() => {
+      if (!this.closingByTake || this.closed || this.noResume) return false;
+      updateWorker(this.team, this.id, { closing: false });
+      this.closingByTake = false;
+      return true;
     });
   }
   async readyRoom(room, seat) {
     await this.team.locked(() => updateWorker(this.team, this.id, { room, seat }));
   }
   async close() {
+    this.closed = true;
+    this.closingByTake = false;
     await this.team.locked(() => updateWorker(this.team, this.id, { closing: true }));
   }
 }

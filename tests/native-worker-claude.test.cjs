@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { execFileSync } = require('node:child_process');
+const { execFileSync, spawn } = require('node:child_process');
+const { once } = require('node:events');
 const { randomUUID } = require('node:crypto');
 const { run } = require('../integration/dispatch.cjs');
 const { roleResultServer } = require('../integration/role-artifacts.cjs');
@@ -19,7 +20,19 @@ const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.c
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
 
-// The synthetic role hands back as a real one does, through its result server's finish_role.
+// The synthetic role calls its result/room MCP server asynchronously so the in-process room server stays responsive.
+async function callRoleTool(f, name, args) {
+  const { command, args: serverArgs, env } = f.sdk.calls[0].options.mcpServers.agentrix_role;
+  const child = spawn(command, serverArgs, { env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+  let stdout = '', stderr = '';
+  child.stdout.setEncoding('utf8').on('data', chunk => { stdout += chunk; });
+  child.stderr.setEncoding('utf8').on('data', chunk => { stderr += chunk; });
+  child.stdin.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args } }) + '\n');
+  const [code] = await once(child, 'close');
+  assert.equal(code, 0, stderr);
+  const reply = JSON.parse(stdout);
+  return { isError: reply.result?.isError === true, text: reply.result?.content?.[0]?.text ?? '' };
+}
 function handBack(f, answer = 'Synthetic answer') {
   const { command, args, env } = f.sdk.calls[0].options.mcpServers.agentrix_role;
   const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer, deadEnds: [] } } };
@@ -55,7 +68,7 @@ function sdkFixture() {
       }
     }, async initializationResult() { return { account: { apiKeySource: 'ANTHROPIC_API_KEY' } }; }, close() { done = true; wake?.(); } };
   } };
-  return { sdk, calls, inputs, sessionId, end() { done = true; wake?.(); }, abortErrors: () => abortErrors, fail() { error = new Error('Synthetic mid-run failure'); wake?.(); },
+  return { sdk, calls, inputs, sessionId, emit: put, end() { done = true; wake?.(); }, abortErrors: () => abortErrors, fail() { error = new Error('Synthetic mid-run failure'); wake?.(); },
     finish(text = 'Synthetic answer', queuedTurns = 0, selected) {
       const input = selected || inputs.at(-1);
       put({ type: 'assistant', uuid: randomUUID(), user_message_uuid: input.uuid, message: { id: randomUUID(), content: [{ type: 'text', text }] } });
@@ -99,7 +112,7 @@ for (const consumed of [true, false]) test(`an unread delivered correction resum
   assert.doesNotMatch(JSON.stringify(snapshot), /Do not lose|planner/);
 });
 
-async function fixture(t, { late = false, lateStop = false, reopenFailure = false, disconnectAtFinish = false } = {}) {
+async function fixture(t, { late = false, lateStop = false, reopenFailure = false, disconnectAtFinish = false, seat, ownerMessageId } = {}) {
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-worker-'))), main = path.join(root, 'main'), repo = path.join(root, 'worker');
   fs.mkdirSync(main); fs.mkdirSync(path.join(main, 'src'));
@@ -154,9 +167,10 @@ async function fixture(t, { late = false, lateStop = false, reopenFailure = fals
   let stdout = '', finished = false;
   const started = Promise.withResolvers();
   const result = run(['claude', '--role', 'exec', '--title', 'Synthetic Claude worker', '--model', 'synthetic-model', '--effort', 'high',
-    '--permission', 'acceptEdits', '--cwd', repo, '--brief', brief, '--out', out, '--allow', 'src/**'], {
+    '--permission', 'acceptEdits', '--cwd', repo, '--brief', brief, '--out', out, '--allow', 'src/**', ...(seat ? ['--seat', seat] : [])], {
     env: { PATH: '', HOME: path.join(root, 'home'), USERPROFILE: path.join(root, 'home'), CODEX_HOME: path.join(root, 'codex'), AGENTRIX_BOOTSTRAP: bootstrap,
-      ANTHROPIC_API_KEY: 'synthetic-parent-key', CLAUDE_CODE_OAUTH_TOKEN: 'synthetic-oauth' },
+      ANTHROPIC_API_KEY: 'synthetic-parent-key', CLAUDE_CODE_OAUTH_TOKEN: 'synthetic-oauth',
+      ...(ownerMessageId && { AGENTRIX_ROOM_OWNER_MESSAGE_ID: ownerMessageId }) },
     stdout: { write: text => { stdout += text; if (text.startsWith('[dispatch] started ')) started.resolve(); } },
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server-env.cjs'), ...args] }),
     launch: () => assert.fail('API-only worker must not spawn a CLI'),
@@ -302,4 +316,44 @@ for (const ending of ['scope', 'failure', 'stop', 'reopen']) test(`N6: a deferre
   assert.equal(receipts.findLast(entry => entry.messageId === queued.messageId).status, 'rejected');
   assert.equal(receipts.at(-1).reason, 'worker_ended_without_resume');
   assert.match(f.stdout(), /rejected: worker_ended_without_resume/); assert.equal(f.sdk.inputs.length, 1);
+});
+
+test('a queued Claude follow-up turn whose input is consumed keeps the inbox open and allows reply_owner for both turns', { timeout: 15000 }, async t => {
+  const m1 = randomUUID(), m2 = randomUUID(), m3 = randomUUID();
+  const f = await fixture(t, { seat: 'backend', ownerMessageId: m1 });
+  await f.started;
+  await until(() => Boolean(f.team.live().find(entry => entry.id === f.id)?.room));
+  const initial = f.sdk.inputs[0];
+  await f.api.interveneRoom('terminal', f.target.callId, 'Second owner question', m2);
+  await until(() => f.sdk.inputs.length === 2);
+  const second = f.sdk.inputs[1];
+
+  // Turn 1 ends with Turn 2 queued; Turn 2 immediately emits an assistant message with M2's uuid (marking M2 consumed
+  // and starting Turn 2) while Turn 2 is still running its tool calls.
+  f.sdk.finish('Turn 1 text', 1, initial);
+  f.sdk.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: second.uuid,
+    message: { id: randomUUID(), content: [{ type: 'text', text: 'Working on M2' }] } });
+  await new Promise(resolve => setTimeout(resolve, 120));
+
+  assert.equal(f.finished(), false);
+  assert.equal(f.team.live().find(entry => entry.id === f.id)?.closing ?? false, false, 'active Turn 2 must not mark the board closing');
+
+  const r2 = await callRoleTool(f, 'reply_owner', { message_id: m2, text: 'Answer to M2' });
+  assert.equal(r2.isError, false, r2.text);
+  assert.deepEqual(JSON.parse(r2.text), { ok: true });
+  const r1 = await callRoleTool(f, 'reply_owner', { message_id: m1, text: 'Answer to M1' });
+  assert.equal(r1.isError, false, r1.text);
+  assert.deepEqual(JSON.parse(r1.text), { ok: true });
+
+  // A third owner @ message during Turn 2 must still be accepted, not rejected with inbox_closed.
+  const r3 = await f.api.interveneRoom('terminal', f.target.callId, 'Third owner question', m3);
+  assert.ok(['queued', 'delivered'].includes(r3.status), JSON.stringify(r3));
+  await until(() => f.sdk.inputs.length === 3);
+
+  handBack(f, 'All done');
+  f.sdk.finish('Final answer', 0);
+  assert.equal(await f.result, 0);
+  await f.endEvent;
+  const replies = f.events.filter(event => event.type === 'room-message' && event.kind === 'owner-reply');
+  assert.deepEqual(replies.map(event => event.replyTo), [m2, m1]);
 });

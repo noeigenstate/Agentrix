@@ -2001,11 +2001,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!inbox) return Promise.resolve();
     const task = inboxRead.then(async () => {
       let controls;
-      const unread = unreadControls.size > 0;
-      try { controls = await inbox.take(finish && !messages.length && !unread); }
+      const canClose = finish && !messages.length && unreadControls.size === 0 && !nativeRunning;
+      try { controls = await inbox.take(canClose); }
       catch (error) {
         // Polling failures must not interrupt the worker. Only an unreadable final empty check prevents closure.
-        if (finish && !messages.length) throw error;
+        if (canClose) throw error;
         return;
       }
       for (const control of controls) {
@@ -2052,6 +2052,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
       }
     });
+    inboxRead = task.catch(() => {});
+    return task;
+  };
+  const reopenInbox = () => {
+    if (!inbox || noResume || killed || segmentStopped) return Promise.resolve();
+    const task = inboxRead.then(() => inbox.reopen());
     inboxRead = task.catch(() => {});
     return task;
   };
@@ -2369,6 +2375,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       } else if (event.type === 'turn.started') {
         roleDenial = null; nativeTerminalReason = undefined;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
+        if (inbox) void reopenInbox().catch(() => {});
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
       } else if (event.type === 'item.upsert' && event.payload.kind === 'user-message' && !event.replay) {
@@ -2511,6 +2518,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const nextOutput = workerOutput();
         const nextRollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), nextOutput);
         if (usesAppServer) await nextRollout.prepare(resumeSession);
+        await reopenInbox().catch(() => {});
         await readInbox();
         if (noResume || killed || spawnError) break;
         completedUsage = usage(); output = nextOutput; rollout = nextRollout;
@@ -2639,10 +2647,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           activeRuntime.finished = remote;
         }
         for (;;) {
-          await readInbox(true); await inboxRead;
-          if (!nativeRunning) {
-            const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
-            if (sshRuntime && roleDenial && roleFolder && !segmentStopped && !killed && allowContinuation) {
+          const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
+          if (sshRuntime && roleDenial && roleFolder && !nativeRunning && !segmentStopped && !killed && allowContinuation) {
+            await readInbox(false); await inboxRead;
+            if (!nativeRunning && !segmentStopped && !killed) {
               const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => true);
               if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
                 continuedDeniedTurn = true;
@@ -2651,13 +2659,18 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
                 const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
                 if (receipt.status !== 'rejected') { result = await next; continue; }
               }
-            } else if (controlClient && worker.brokerMethod && !segmentStopped && !killed) {
+            }
+          }
+          await readInbox(true); await inboxRead;
+          if (!nativeRunning) {
+            if (controlClient && worker.brokerMethod && !segmentStopped && !killed) {
               const next = new Promise(resolve => { settleNative = resolve; });
               const receipt = await controlClient.request('control.finish', allowContinuation ? {} : { allowContinuation: false })
                 .catch(() => ({ status: 'unknown' }));
               continuedDeniedTurn ||= receipt?.continued === true;
               // A queued finish may settle at idle or leave another turn to acknowledge.
               if (receipt?.status === 'queued' || nativeRunning) {
+                if ((receipt?.continued === true || nativeRunning) && !brokerDone) await reopenInbox().catch(() => {});
                 const following = await Promise.race([next, activeRuntime.finished]);
                 if (!brokerDone) { result = following; continue; }
               }

@@ -222,7 +222,8 @@ function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit,
   const questions = new Map();
   if (runId(ownerMessageId)) questions.set(ownerMessageId, owner);
   if (runId(peerAsk?.id) && runId(peerAsk.runId)) questions.set(peerAsk.id, { runId: peerAsk.runId, seat: peerAsk.seat });
-  const liveInRoom = worker => worker?.room === group && worker.controls && !worker.closing;
+  const inRoom = worker => worker?.room === group && worker.controls;
+  const liveInRoom = worker => inRoom(worker) && !worker.closing;
   function observe(control) {
     const room = control.room;
     if (runId(room?.ownerMessageId)) questions.set(room.ownerMessageId, owner);
@@ -256,7 +257,9 @@ function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit,
   async function invoke(name, args) {
     validate(name, args);
     const live = team?.live() ?? [];
-    if (team ? !live.some(worker => worker.id === id && worker.seat === seat && liveInRoom(worker))
+    // Closing the inbox only rejects new inputs; a live role may still send its own replies until it exits.
+    const selfAllowed = name === 'ask_role' ? liveInRoom : inRoom;
+    if (team ? !live.some(worker => worker.id === id && worker.seat === seat && selfAllowed(worker))
       : name !== 'reply_owner' || !ownerMessageId) throw new Error('room_unavailable');
     const replyTo = args.message_id ?? null;
     let to, kind, askId;

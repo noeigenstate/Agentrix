@@ -319,3 +319,58 @@ test('local peer questions enforce origin, read-only, one level, three exchanges
   room.project.kind = 'ssh';
   assert.equal((await ask('security')).reason, 'remote_wake_unsupported');
 });
+
+test('closing the inbox blocks new incoming messages while a live role can still send reply_owner and reply_role until exit', async t => {
+  const { team, role } = await fixture(t);
+  const dev = await role('dev'), reviewer = await role('reviewer');
+  const ownerMessageId = randomUUID();
+  await team.queueControl(dev.runId, { id: randomUUID(), at: Date.now(), text: 'Owner question', room: { ownerMessageId } });
+  for (const control of await dev.inbox.take()) dev.handler.observe(control);
+  const asked = await reviewer.handler.invoke('ask_role', { to: 'dev', question: 'Peer question' });
+  assert.equal(asked.ok, true);
+  for (const control of await dev.inbox.take()) dev.handler.observe(control);
+
+  await dev.inbox.close();
+  await assert.rejects(
+    team.queueControl(dev.runId, { id: randomUUID(), at: Date.now(), text: 'Too late', room: { ownerMessageId: randomUUID() } }),
+    error => error.code === 'worker_unavailable' && error.closing === true,
+  );
+  assert.deepEqual(await reviewer.handler.invoke('ask_role', { to: 'dev', question: 'After close' }), { ok: false, reason: 'not_running' });
+  await assert.rejects(dev.handler.invoke('ask_role', { to: 'reviewer', question: 'Cannot open new ask while closing' }), /^Error: room_unavailable$/);
+
+  assert.deepEqual(await dev.handler.invoke('reply_owner', { message_id: ownerMessageId, text: 'Final owner answer' }), { ok: true });
+  assert.deepEqual(dev.events.at(-1).replyTo, ownerMessageId);
+  assert.deepEqual(await dev.handler.invoke('reply_role', { message_id: asked.message_id, text: 'Final peer answer' }), { ok: true });
+  const [peerReply] = await reviewer.inbox.take();
+  assert.match(peerReply.text, /Final peer answer/);
+  await assert.rejects(dev.handler.invoke('reply_owner', { message_id: randomUUID(), text: 'forged' }), /room_message_not_received/);
+
+  team.release(dev.runId);
+  await assert.rejects(dev.handler.invoke('reply_owner', { message_id: ownerMessageId, text: 'After exit' }), /^Error: room_unavailable$/);
+  await assert.rejects(dev.handler.invoke('reply_role', { message_id: asked.message_id, text: 'After exit' }), /^Error: room_unavailable$/);
+});
+
+test('RunInbox.reopen only clears a take(true) closure and never undoes close() or stop --no-resume', async t => {
+  const { team, role } = await fixture(t);
+  const first = await role('dev');
+  assert.deepEqual(await first.inbox.take(true), []);
+  assert.equal(team.live().find(entry => entry.id === first.runId)?.closing, true);
+  assert.equal(await first.inbox.reopen(), true);
+  assert.equal(team.live().find(entry => entry.id === first.runId)?.closing, false);
+  await team.queueControl(first.runId, { id: randomUUID(), at: Date.now(), text: 'Accepted after reopen' });
+  assert.equal((await first.inbox.take()).length, 1);
+
+  await first.inbox.close();
+  assert.equal(await first.inbox.reopen(), false);
+  assert.equal(team.live().find(entry => entry.id === first.runId)?.closing, true);
+
+  const stopped = await role('reviewer');
+  await team.queueControl(stopped.runId, { id: randomUUID(), type: 'stop', noResume: true, at: Date.now() });
+  assert.equal(team.live().find(entry => entry.id === stopped.runId)?.closing, true);
+  assert.equal(await stopped.inbox.reopen(), false);
+  assert.equal((await stopped.inbox.take(true)).length, 1);
+  assert.equal(await stopped.inbox.reopen(), false);
+  assert.deepEqual(await stopped.inbox.take(true), []);
+  assert.equal(await stopped.inbox.reopen(), false);
+  assert.equal(team.live().find(entry => entry.id === stopped.runId)?.closing, true);
+});
