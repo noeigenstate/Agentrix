@@ -5,6 +5,8 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const TASK_ID = /^[\w.-]{1,80}$/;
+// How long a run waits for the solver when grade.json gives no runTimeoutSec.
+const RUN_TIMEOUT_SEC = 3600;
 
 function isDirectory(dir) {
   try { return fs.statSync(dir).isDirectory(); } catch { return false; }
@@ -16,7 +18,9 @@ function readGrade(file) {
   catch (error) { throw new Error('读不了 ' + file + '：' + error.message); }
   if (typeof grade?.command !== 'string' || !grade.command.trim()) throw new Error(file + ' 缺少 command');
   if (!Number.isFinite(grade.timeoutSec) || grade.timeoutSec <= 0) throw new Error(file + ' 的 timeoutSec 必须是正数');
-  return { command: grade.command, timeoutSec: grade.timeoutSec };
+  const runTimeoutSec = grade.runTimeoutSec ?? RUN_TIMEOUT_SEC;
+  if (!Number.isFinite(runTimeoutSec) || runTimeoutSec <= 0) throw new Error(file + ' 的 runTimeoutSec 必须是正数');
+  return { command: grade.command, timeoutSec: grade.timeoutSec, runTimeoutSec };
 }
 
 // The task's files, checked before anything starts so a run never stops half way on a missing part.
@@ -32,4 +36,4 @@ function loadTask(tasksRoot, id) {
   return task;
 }
 
-module.exports = { loadTask, isDirectory };
+module.exports = { loadTask, isDirectory, RUN_TIMEOUT_SEC };

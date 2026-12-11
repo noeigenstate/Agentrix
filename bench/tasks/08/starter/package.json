@@ -1,0 +1,12 @@
+{
+  "name": "shelfkeep",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "shelfkeep": "bin/shelfkeep.js"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

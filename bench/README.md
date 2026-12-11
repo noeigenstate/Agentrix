@@ -41,7 +41,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 2. 在做题目录下建隔离配置 `profile/`，作为 `AGENTRIX_DATA_DIR`；`npx vite build` 后用 Playwright 的 `_electron` 从本仓库启动 Agentrix。
 3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是 Claude Opus 5.5。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
 4. 在总指挥的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后不再发任何消息。
-5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起 60 分钟仍未完成记为 `timeout`，这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
+5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起超过时限仍未完成记为 `timeout`（时限为题目 `grade.json` 的 `runTimeoutSec`，没写时 60 分钟），这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
 6. 退出应用后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。
 7. 把 `project/` 移进结果目录（`<结果目录>/project/`，见下文“目录与答案隔离”），`profile/` 留在做题目录。出错或超时也照样移。
 8. 检查 `agentrix-bench/` 下各次运行里是否还有 `project/` 或旧版留下的 `solution-check/`（记入 `workLeftovers` 并在终端警告），写出 `results.json`，打印一行摘要。

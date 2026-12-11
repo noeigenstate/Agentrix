@@ -123,3 +123,26 @@ test('the app\'s resolved builder seats are checked against the lead; other seat
   const slow = { ...same, seat: 'backend', model: 'gpt-6.2-sol', fast: true };
   assert.deepEqual(seatsOffLead(lead, [same, slow, qa, { ...same, seat: 'frontend', effort: 'high' }]).map(role => role.seat), ['backend', 'frontend']);
 });
+
+// bench/lib/task.cjs: grade.json may give a long task a longer wait for the solver (runTimeoutSec); without it a run waits
+// the usual 60 minutes, and a wait that is not a positive number stops the run before anything starts.
+const { loadTask, RUN_TIMEOUT_SEC } = require('../bench/lib/task.cjs');
+
+test('a task\'s runTimeoutSec sets how long a run waits; without it the run waits 3600 seconds', t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-bench-task-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  const task = (id, grade) => {
+    for (const part of ['starter', 'hidden']) fs.mkdirSync(path.join(root, id, part), { recursive: true });
+    fs.writeFileSync(path.join(root, id, 'prompt.md'), '题目\n');
+    fs.writeFileSync(path.join(root, id, 'grade.json'), JSON.stringify({ command: 'node --test hidden/acceptance.test.js', timeoutSec: 120, ...grade }));
+    return id;
+  };
+  assert.equal(RUN_TIMEOUT_SEC, 3600);
+  assert.equal(loadTask(root, task('plain', {})).grade.runTimeoutSec, 3600);
+  assert.deepEqual(loadTask(root, task('long', { runTimeoutSec: 5400 })).grade,
+    { command: 'node --test hidden/acceptance.test.js', timeoutSec: 120, runTimeoutSec: 5400 });
+  for (const [id, runTimeoutSec] of [['zero', 0], ['negative', -5], ['text', '5400']]) {
+    assert.throws(() => loadTask(root, task(id, { runTimeoutSec })), /runTimeoutSec 必须是正数/);
+  }
+  assert.equal(loadTask(path.resolve(__dirname, '..', 'bench', 'tasks'), '07').grade.runTimeoutSec, 3600);
+});

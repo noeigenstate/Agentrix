@@ -15,7 +15,7 @@ const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib
 const { grade, selfTest } = require('./lib/grade.cjs');
 const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
 
-const QUIET_MS = 60 * 1000, LIMIT_MS = 60 * 60 * 1000;
+const QUIET_MS = 60 * 1000;
 const MODES = { team: true, solo: false };
 // What the builder seats run on, as results.json's seatModels says: the template's own seats, or the orchestrator's model,
 // effort and speed (--same-model), a run named team-same so its numbers never mix with the template team's.
@@ -109,8 +109,10 @@ async function windowRun(ctx, results) {
   }
   results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.task.prompt);
   ctx.stage('等待完成');
-  console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 60 分钟）…');
-  const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs: LIMIT_MS });
+  // The task's grade.json may give a longer wait (runTimeoutSec) for a long task; otherwise 60 minutes.
+  const limitMs = ctx.task.grade.runTimeoutSec * 1000;
+  console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 ' + Math.round(limitMs / 60000) + ' 分钟）…');
+  const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs });
   Object.assign(results, { status: end.status, finishedAt: end.finishedAt, waitingForOwner: end.last?.waitingForOwner ?? null });
   results.elapsedMs = end.finishedAt ? end.finishedAt - results.sentAt : null;
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
