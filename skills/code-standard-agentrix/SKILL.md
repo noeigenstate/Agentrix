@@ -50,3 +50,13 @@ read and follow it first. This extension adds only what is particular to this re
     (`tests/boundary-dispatch.test.cjs`): keep new text in them short. A file whose dynamic loads are pinned by its
     whole text (`dynamicLoads` in `scripts/affected-tests-map.json`) needs `node scripts/affected-tests.mjs --repin <file>`
     after any edit that adds no load.
+14. **Run the repo guards before handing back.** Eight guard files read the whole repository, so a change to any file
+    can fail them, and a task's own tests never run them. Every builder runs them with item 12's env before handing a
+    stage back (88 tests, about 22 seconds):
+    `node --test --test-timeout=60000 tests/test-hygiene.test.cjs tests/main-carve-out.test.cjs
+    tests/fake-cli-contract.test.cjs tests/memory-fixture-isolation.test.cjs tests/cli-branch-guard.test.cjs
+    tests/module-boundaries.test.cjs tests/affected-tests.test.cjs tests/i18n-coverage.test.cjs`
+    - A guard that fails is fixed in the code. Its allowlist or baseline is never widened.
+    - Example: in 1.6.12-beta.21 no role ran them during the SSH work; the release run found 10 CLI name
+      comparisons, 5 same-name wrappers in `main.cjs`, an unregistered fake CLI, 3 tests with fixtures inside the
+      repository and 7 tests with fixed waits, and fixing them at the end took four more role runs.
