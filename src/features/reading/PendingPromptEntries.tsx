@@ -8,6 +8,7 @@ import './reading-quote.css';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { showPopup } from '../files/file-popup';
 import { t } from '../../shared/i18n';
+import { dayClock } from '../../shared/time';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
@@ -117,14 +118,13 @@ const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送�
   waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达' };
 // Why main lets a role called directly only read this time, by main's code.
 const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
-const clock = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });
-// The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits; a queued
-// role behind another role's file changes names that role; why the run is read-only follows.
+// The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits (with
+// its day when that is not today); a queued role behind another role's file changes names that role; why the run is read-only follows.
 const deliveryWords = ({ name, status, reason, expiresAt, blockedBy, accessNote }: DeliveryNote, named: boolean) => {
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : status === 'failed' && reason ? t('未送达：{reason}', { reason })
       : status === 'queued' && blockedBy ? t('排队中：{who}正在改文件', { who: blockedBy }) : t(DELIVERY_WORDS[status]);
-  const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: clock(expiresAt) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
+  const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: dayClock(expiresAt, Date.now()) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
   const said = facts.filter(Boolean).join(' · ');
   return named && status !== 'waiting' ? `${name} ${said}` : said;
 };

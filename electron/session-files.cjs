@@ -233,10 +233,10 @@ function isOwnedDirectory(stat, uid, forbiddenMode) {
 // folder that only they can open. A level this user owns whose mode was widened (a folder made by hand or by another tool, with
 // the umask's group bits) is narrowed back to 0700, since only its owner could have widened it; a level of another user, or a
 // link, is refused.
-function standaloneReceiptDirectory(cwd, { create = false, files = fs, temporary = tmpdir(), platform = process.platform, uid = process.getuid?.() } = {}) {
+function standaloneDirectory(cwd, levels, { create = false, files = fs, temporary = tmpdir(), platform = process.platform, uid = process.getuid?.(), label = 'receipt' } = {}) {
   const key = createHmac('sha256', 'agentrix-detached-directory').update(files.realpathSync(cwd)).digest('hex');
   const root = files.realpathSync(temporary), owner = uid ?? files.statSync(root).uid, forbidden = platform === 'win32' ? 0 : 0o077;
-  const names = [platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, 'detached'];
+  const names = [platform === 'win32' ? 'agentrix-dispatch' : `agentrix-dispatch-${owner}`, key, ...levels];
   let folder = root;
   for (const name of names) {
     folder = path.join(folder, name);
@@ -246,10 +246,18 @@ function standaloneReceiptDirectory(cwd, { create = false, files = fs, temporary
     if (isOwnedDirectory(stat, owner, 0) && !isOwnedDirectory(stat, owner, forbidden)) {
       try { files.chmodSync(folder, 0o700); stat = files.lstatSync(folder); } catch { /* Refused below. */ }
     }
-    if (!isOwnedDirectory(stat, owner, forbidden)) throw new Error(`Unsafe standalone receipt directory: ${folder}`);
+    if (!isOwnedDirectory(stat, owner, forbidden)) throw new Error(`Unsafe standalone ${label} directory: ${folder}`);
   }
   return path.join(root, ...names);
 }
 
-module.exports = { standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
+function standaloneTeamDirectory(scopeRoot, options = {}) {
+  return standaloneDirectory(scopeRoot, [], { ...options, label: 'team' });
+}
+
+function standaloneReceiptDirectory(cwd, options = {}) {
+  return standaloneDirectory(cwd, ['detached'], { ...options, label: 'receipt' });
+}
+
+module.exports = { standaloneTeamDirectory, standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
   physicalDirectory, sameDirectory, expandShortPath, isOwnedDirectory };

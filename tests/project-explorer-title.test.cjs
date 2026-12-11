@@ -16,9 +16,9 @@ test('the title is one "Project: name" line with a folder button, and a local pr
   window.agentrix.revealProject = async id => { revealed.push(id); return { ok: true, value: { kind: 'external' } }; };
   const header = render({}).find(node => node.props.className === 'explorer-title');
   const title = elements(header.props.children).find(node => node.type === 'h2');
-  assert.equal(text(title), 'Project: Fixture');
+  assert.equal(text(title), '项目： Fixture');
   const parts = elements(title.props.children);
-  assert.deepEqual(parts.map(node => [node.props.className, text(node)]), [['explorer-title-label', 'Project:'], ['explorer-title-name', 'Fixture']],
+  assert.deepEqual(parts.map(node => [node.props.className, text(node)]), [['explorer-title-label', '项目：'], ['explorer-title-name', 'Fixture']],
     'the label and the name are two pieces: the label grey and regular, the name strong');
   assert.equal(header.props.title, 'Fixture\n/project');
   const inside = elements(header.props.children);
@@ -27,6 +27,22 @@ test('the title is one "Project: name" line with a folder button, and a local pr
   assert.equal(button.props['aria-label'], '在文件管理器中打开项目目录');
   await button.props.onClick();
   assert.deepEqual(revealed, ['p']);
+});
+
+test('in English the title reads "Project: name"', t => {
+  const english = require('../electron/locales/en.json');
+  const view = hookHarness('src/features/files/ProjectExplorer.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }),
+    './file-icons': {}, './entry-noise': {}, './ExplorerFileActions': { useExplorerFileActions: () => ({}) },
+    './tree-reveal.ts': { useTreeReveal: noop }, './GitPanel': { GitBadge: noop, GitPanel: noop },
+    './git-status': { gitDecorations: () => new Map() }, './useGitStatus': { useGitStatus: () => ({}) },
+    './shortcuts': { shortcut: noop }, './i18n': { t: (value, values = {}) => (english[value] ?? value).replace(/\{(\w+)\}/g, (_, key) => values[key]) },
+  });
+  stubGlobals(t, { window: { addEventListener: noop, removeEventListener: noop, agentrix: { fileTreeFocus: noop } } }, () => view.dispose());
+  const project = { id: 'p', name: 'Fixture', path: '/project', kind: 'local' };
+  const header = elements(view.render('ProjectExplorer', { project, expandedPaths: [], onCollapse: noop }).result)
+    .find(node => node.props.className === 'explorer-title');
+  assert.equal(text(elements(header.props.children).find(node => node.type === 'h2')), 'Project: Fixture');
 });
 
 test('an SSH project\'s folder button opens the remote files dialog instead of the file manager', async t => {

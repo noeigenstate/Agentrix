@@ -3,11 +3,11 @@ const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
 const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
-const { workerOf } = require('../features/cli-adapters/workers.cjs');
+const { workerOf, workerManifest } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 
 const RESUME_SESSION = /^[A-Za-z0-9][\w-]{0,159}$/;
-const REMOTE_AGENTS = new Set(['claude', 'codex', 'agy']);
+const UUID_RE = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 
 async function writerBoard(cwd) {
   const location = await locateTeam(cwd, { details: true });
@@ -52,15 +52,73 @@ const REMOTE_LAUNCH_REASONS = Object.freeze({
   'helper-exit': '远程角色启动中断，请重试。',
   unconfirmed: '远程角色未能确认启动，请重试。',
   invalid_request: '这次远程启动请求无效，请重新发送。',
+  invalid_peer_ask: '这次角色间唤醒请求无效，请重试。',
+});
+const REMOTE_IMAGE_REASONS = Object.freeze({
+  too_many_images: '远程项目的角色每次最多发送 4 张图片。',
+  images_too_large: '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。',
+  image_too_large: '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。',
+  unsupported_image_type: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image_type: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image_format: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_images: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  image_not_found: '图片附件已过期或不可用，请重新发送。',
+  image_expired: '图片附件已过期或不可用，请重新发送。',
+  image_unavailable: '图片附件已过期或不可用，请重新发送。',
+  invalid_image_ids: '图片附件已过期或不可用，请重新发送。',
+  invalid_broker_image_ref: '图片附件已过期或不可用，请重新发送。',
+  broker_image_expired: '图片附件已过期或不可用，请重新发送。',
+  upload_interrupted: '图片上传中断，消息未发出，请重连后再试。',
+  image_upload_interrupted: '图片上传中断，消息未发出，请重连后再试。',
+  image_rejected: '这个角色收不了图片：当前会话拒绝了附件。',
+  attachments_rejected: '这个角色收不了图片：当前会话拒绝了附件。',
+  broker_quota_exceeded: '图片暂存已达上限，请稍后再试。',
+  remote_image_quota_exceeded: '远程图片暂存空间已满，请稍后再试。',
 });
 const REMOTE_LAUNCH_FALLBACK = '远程角色未能启动，请重试。';
 
-function remoteLaunchFailure(code, reason) {
+function remoteLaunchFailure(code, reason, agent) {
+  const key = typeof code === 'string' ? code.trim() : '';
+  if (key === 'image_unsupported') {
+    return workerOf(agent)?.imageInputBySession
+      ? `这个角色收不了图片：当前 ${workerManifest(agent).label} 会话没有提供图片输入。`
+      : '这个角色收不了图片：当前使用的工具没有图片输入。';
+  }
+  if (key && Object.hasOwn(REMOTE_IMAGE_REASONS, key)) return REMOTE_IMAGE_REASONS[key];
   if (/executable|enoent|not (installed|found)|command not found/i.test(`${code ?? ''} ${reason ?? ''}`)) {
     return '找不到这个角色需要的 CLI，请先在远程服务器上安装。';
   }
-  const key = typeof code === 'string' ? code.trim() : '';
   return key && Object.hasOwn(REMOTE_LAUNCH_REASONS, key) ? REMOTE_LAUNCH_REASONS[key] : REMOTE_LAUNCH_FALLBACK;
+}
+
+function validPeerAsk(peerAsk, roleId) {
+  return !!peerAsk && typeof peerAsk === 'object' && UUID_RE.test(peerAsk.id) && UUID_RE.test(peerAsk.runId)
+    && typeof peerAsk.seat === 'string' && !!peerAsk.seat && peerAsk.seat !== roleId
+    && typeof peerAsk.taskId === 'string' && peerAsk.taskId.length >= 1 && peerAsk.taskId.length <= 160;
+}
+
+async function prepareRemoteImages(room, role, runId, { images, imageIds }, { uploadRemoteImages, stashBrokerImages }) {
+  if (!images.length && !imageIds?.length) return { ok: true, fields: {} };
+  if (workerOf(role.agent)?.sshImages === 'broker') {
+    if (!stashBrokerImages) return { ok: false, reason: '这个角色收不了图片：当前使用的工具没有图片输入。' };
+    try {
+      stashBrokerImages(room, runId, runId, images, { kind: 'launch' });
+      return { ok: true, fields: { brokerImageRef: runId }, stashed: true };
+    } catch (error) {
+      return { ok: false, reason: /[一-鿿]/.test(error?.message ?? '') ? error.message : remoteLaunchFailure(error?.code, error?.message, role.agent) };
+    }
+  }
+  if (Array.isArray(imageIds) && imageIds.length) return { ok: true, fields: { imageIds } };
+  if (!uploadRemoteImages) return { ok: false, reason: '图片上传中断，消息未发出，请重连后再试。' };
+  try {
+    const uploaded = await uploadRemoteImages(room, images);
+    if (uploaded?.status === 'offline') return { ok: false, offline: uploaded.reason || 'ssh' };
+    if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return { ok: false, reason: '图片上传中断，消息未发出，请重连后再试。' };
+    return { ok: true, fields: { imageIds: uploaded.imageIds } };
+  } catch (error) {
+    return { ok: false, reason: /[一-鿿]/.test(error?.message ?? '') ? error.message : remoteLaunchFailure(error?.code, error?.message, role.agent) };
+  }
 }
 
 function startFailure(event) {
@@ -69,54 +127,71 @@ function startFailure(event) {
   return `角色未能启动。${event.message || ''}`;
 }
 
-async function launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, now }) {
-  const { previous, messageId, text, images = [], includeBackground, peerAsk } = request;
-  if (peerAsk) return { reason: '远程项目暂不支持角色间唤醒。' };
-  if (images.length) return { reason: '远程项目的角色暂时收不了图片。' };
+async function launchRemoteRole(room, role, request, deps) {
+  const { current, admit, unadmit, remoteLaunch, clearBrokerImages, now } = deps;
+  const { previous, messageId, text, images = [], imageIds, includeBackground, peerAsk } = request;
+  if (peerAsk && (images.length || imageIds?.length)) return { reason: '角色间提问不支持附带图片。' };
+  if (peerAsk && !validPeerAsk(peerAsk, role.id)) return { reason: '这次角色间唤醒请求无效，请重试。' };
   if (!remoteLaunch || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
-  if (!REMOTE_AGENTS.has(role.agent)) return { reason: '这个角色使用的工具暂不支持远程启动。' };
-  const readOnly = request.readOnly === true || role.access !== 'all';
-  if (previous && (previous.agent !== role.agent || typeof previous.session !== 'string' || !RESUME_SESSION.test(previous.session))) {
+  if (!workerOf(role.agent)?.sshImages) return { reason: '这个角色使用的工具暂不支持远程启动。' };
+  const readOnly = request.readOnly === true || !!peerAsk || role.access !== 'all';
+  const prev = peerAsk ? null : previous;
+  if (prev && (prev.agent !== role.agent || typeof prev.session !== 'string' || !RESUME_SESSION.test(prev.session))) {
     return { resumeUnavailable: true };
   }
-  const rawCwd = previous?.cwd ?? room.cwd;
+  const rawCwd = prev?.cwd ?? room.cwd;
   const cwd = typeof rawCwd === 'string' && rawCwd.startsWith('/') && !rawCwd.includes('\0') ? rawCwd : undefined;
-  const title = `${role.name} · 回答主人`.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024) || '回答主人';
-  const instructions = `这是主人直接发起的${readOnly ? '只读对话' : '可改项目文件的任务'}。若 reply_owner 尚未接受该消息编号，直接在最终答复里回答主人。`;
+  const label = peerAsk ? '回答同事' : '回答主人';
+  const title = `${role.name} · ${label}`.replace(/[\x00-\x1f\x7f]+/g, ' ').trim().slice(0, 1024) || label;
+  const instructions = peerAsk
+    ? '这是同事的一次只读提问。用 reply_role 回答，随后结束本次运行。'
+    : `这是主人直接发起的${readOnly ? '只读对话' : '可改项目文件的任务'}。若 reply_owner 尚未接受该消息编号，直接在最终答复里回答主人。`;
   const prompt = `${String(text ?? '').replace(/\0/g, '')}\n\n${instructions}`
     + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : '');
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
-  const runId = randomUUID(), started = now();
+  const runId = randomUUID(), started = now(), launchMessageId = peerAsk ? peerAsk.id : messageId;
+  const prepared = await prepareRemoteImages(room, role, runId, { images, imageIds }, deps);
+  if (!prepared.ok) return prepared.offline ? { offline: prepared.offline } : { reason: prepared.reason };
   const binding = {
     id: runId, seat: role.id, title, cwd: cwd ?? room.cwd, agent: role.agent,
     allow: readOnly ? [] : ['**'], readOnly, calledAt: started, observedStartAt: started,
-    origin: 'owner', ownerMessageId: messageId,
+    ...(peerAsk ? { origin: 'peer', peerAsk } : { origin: 'owner', ownerMessageId: launchMessageId }),
   };
-  if (!await admit(room, binding)) return { reason: '项目记录暂时无法保存投递凭据。' };
+  if (!await admit(room, binding)) {
+    if (prepared.stashed) clearBrokerImages?.(room, runId);
+    return { reason: '项目记录暂时无法保存投递凭据。' };
+  }
   const payload = {
-    runId, messageId, seat: role.id, agent: role.agent, title, text: prompt, readOnly,
-    ...(cwd ? { cwd } : {}), resume: previous?.session ?? null, includeBackground: includeBackground === true,
+    runId, messageId: launchMessageId, seat: role.id, agent: role.agent, title, text: prompt, readOnly,
+    ...(cwd ? { cwd } : {}), resume: prev?.session ?? null, includeBackground: includeBackground === true,
+    ...(peerAsk ? { peerAsk: { id: peerAsk.id, runId: peerAsk.runId, seat: peerAsk.seat, taskId: peerAsk.taskId } } : {}),
+    ...prepared.fields,
   };
   let response;
   try {
     response = await remoteLaunch(room, payload);
   } catch (error) {
-    unadmit?.(room, binding);
+    await unadmit?.(room, binding);
+    if (prepared.stashed) clearBrokerImages?.(room, runId);
     const message = typeof error?.message === 'string' ? error.message.trim() : '';
-    return { reason: /[一-鿿]/.test(message) ? message : remoteLaunchFailure(error?.code, message) };
+    return { reason: /[一-鿿]/.test(message) ? message : remoteLaunchFailure(error?.code, message, role.agent) };
   }
   if (response?.status === 'started' && response.runId === runId) return { runId };
-  unadmit?.(room, binding);
+  await unadmit?.(room, binding);
+  if (prepared.stashed) clearBrokerImages?.(room, runId);
   if (response?.status === 'offline') return { offline: response.reason || 'ssh' };
   if (response?.status === 'blocked') return { blockedBy: blockedByOf(response.blockedBy, room) ?? { seat: 'unknown', name: '其他角色' } };
   if (response?.status === 'resume_unavailable') return { resumeUnavailable: true, reason: '上一段对话已无法继续，请重新 @ 该角色。' };
-  return { reason: remoteLaunchFailure(response?.code, response?.reason) };
+  return { reason: remoteLaunchFailure(response?.code, response?.reason, role.agent) };
 }
 
-function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunch, report, tempRoot = os.tmpdir(), now = Date.now }) {
+function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+  report, tempRoot = os.tmpdir(), now = Date.now }) {
   return async function launch(room, role, request) {
     const { session, project } = room;
-    if (project.kind === 'ssh') return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, now });
+    if (project.kind === 'ssh') {
+      return launchRemoteRole(room, role, request, { current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages, now });
+    }
     if (!session?.bootstrapFile || !current(room)) return { reason: '请在这个窗格启动总指挥后再发送给角色。' };
     const { previous, messageId, text, images = [], includeBackground, peerAsk } = request;
     const readOnly = request.readOnly === true || !!peerAsk || role.access !== 'all';

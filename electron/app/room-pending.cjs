@@ -8,7 +8,8 @@ const sameTarget = (a, b) => a?.seat === b?.seat && a?.runId === b?.runId;
 const messageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // Keep full-sized attachments private until the last waiting recipient has been resolved.
-function createRoomPending({ directory, scope, retry, publish, validate, report = () => {}, now = Date.now, scheduleTimer = setTimeout }) {
+function createRoomPending({ directory, scope, retry, publish, validate, report = () => {}, now = Date.now, scheduleTimer = setTimeout,
+  translate = text => text }) {
   const records = new Map(), operations = new Map();
   let timer;
   async function persist(record) {
@@ -74,16 +75,18 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
       let dirty = false;
       if (Number.isInteger(record.inFlight)) {
         const i = record.inFlight, item = record.entry.deliveries[i];
-        record = await change(record, i, { target: item.target, runId: null, status: 'failed', reason: '上次投递中断，无法确认是否送达。' });
+        record = await change(record, i, { target: item.target, runId: null, status: 'failed', reason: translate('上次投递中断，无法确认是否送达。') });
         dirty = true;
       }
       for (let i = 0; i < record.entry.deliveries.length; i++) {
         const item = record.entry.deliveries[i];
         if (!pendingDelivery(item)) continue;
         let delivery;
-        if (item.status === 'waiting' && item.expiresAt <= now()) delivery = { status: 'failed', reason: '等了 24 小时仍未上线' };
+        if (item.status === 'waiting' && item.expiresAt <= now()) delivery = { status: 'failed', reason: translate('等了 24 小时仍未上线') };
         else if (!room.segmentId) continue;
-        else if (!(room.segmentIds ?? [room.segmentId]).includes(record.entry.segmentId)) delivery = { status: 'failed', reason: '窗格已切换到新的对话。' };
+        else if (!(room.segmentIds ?? [room.segmentId]).includes(record.entry.segmentId)) {
+          delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
+        }
         else delivery = await retry(room, item, record, async () => { record = { ...record, inFlight: i }; await persist(record); });
         if (!delivery) continue;
         record = await change(record, i, { target: item.target, runId: null, ...delivery });

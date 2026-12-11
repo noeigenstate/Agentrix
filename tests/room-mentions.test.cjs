@@ -2,7 +2,7 @@ const { test, beforeEach, afterEach } = require('node:test');
 const assert = require('node:assert/strict');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
 const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets,
@@ -14,6 +14,7 @@ const { findFiles } = require('../electron/project-files.cjs');
 // a dot on a member that runs. A member picked, the lead included, becomes a mark beside the words (any number); the marked roles get the
 // message through main's room at once, and a marked lead gets it the box's own way. A stand-in room answers for main: no Electron and no CLI.
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match);
+const time = rendererLoader({ './i18n': { t: fill, currentLanguage: () => 'zh' } })('src/shared/time.ts');
 const member = (seat, name, extra = {}) => ({ seat, name, model: 'claude-opus-5-5', agent: 'claude', running: [], lastRunId: null, billing: 'subscription', ...extra });
 const TEAM = [member('lead', '总指挥'), member('backend', '后端', { running: [{ runId: 'r-b', title: 'API' }] }), member('frontend', '前端', { agent: 'codex', model: 'gpt-6.1-sol' }),
   member('review', '审查'), member('test', '测试')];
@@ -328,7 +329,7 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
     './Timeline': { TimelineStep: ({ children, who }) => React.createElement('section', { 'data-who': who }, children) },
     './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
     './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
-    './message-quote': require('../src/features/reading/message-quote.ts'),
+    './message-quote': require('../src/features/reading/message-quote.ts'), './time': time,
   });
   const { RoomSentEntries, withRoomSent, missedWords, UserMessage } = harness.load('src/features/reading/PendingPromptEntries.tsx');
   const html = messages => renderToStaticMarkup(React.createElement(React.Fragment, null, RoomSentEntries({ messages })));
@@ -407,6 +408,7 @@ test('the receipts say waiting for an offline member and queued behind a role in
     './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
     './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
     './message-quote': require('../src/features/reading/message-quote.ts'),
+    './time': time,
   });
   const { DeliveryNotes } = harness.load('src/features/reading/PendingPromptEntries.tsx');
   const html = props => renderToStaticMarkup(React.createElement(DeliveryNotes, props));
@@ -427,7 +429,12 @@ test('the receipts say waiting for an offline member and queued behind a role in
   assert.equal(html({ deliveries: [{ name: '后端', status: 'queued' }] }), '<small role="status">已排队</small>', 'queued with nobody named is plain queued');
   assert.equal(html({ deliveries: [{ name: '后端', status: 'started', accessNote: 'scope_required' }] }), '<small role="status">已启动 · 这次只读：没有给它指定可改的文件范围</small>');
   assert.equal(html({ deliveries: [{ name: '后端', status: 'withdrawn' }] }), '<small role="status">已撤回</small>');
-  assert.match(html({ deliveries: [{ ...waiting, expiresAt: Date.UTC(2026, 0, 1, 10, 30) }] }), /^<small role="status">等后端上线：还没给它配模型 · 最晚等到 \d\d:\d\d<\/small>$/);
+  const today = new Date(); today.setHours(0, 5, 0, 0);
+  assert.equal(html({ deliveries: [{ ...waiting, expiresAt: today.getTime() }] }), '<small role="status">等后端上线：还没给它配模型 · 最晚等到 00:05</small>',
+    'a time today is the time alone');
+  const tomorrow = new Date(today); tomorrow.setDate(today.getDate() + 1); tomorrow.setHours(18, 51);
+  assert.equal(html({ deliveries: [{ ...waiting, expiresAt: tomorrow.getTime() }] }), '<small role="status">等后端上线：还没给它配模型 · 最晚等到 明天 18:51</small>',
+    'a time a day away says its day, never only a time that reads as minutes away');
   const resent = [], expired = { name: '后端', seat: 'backend', status: 'failed', reason: '等了一小时还没上线' };
   const lost = DeliveryNotes({ deliveries: [expired], onResend: failed => resent.push(failed) });
   assert.equal(renderToStaticMarkup(React.createElement(React.Fragment, null, lost)),

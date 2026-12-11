@@ -107,7 +107,7 @@ test('running and newly launched roles receive the validated room attachments', 
   await assert.rejects(api.send('project', 'pane', { text: '', images: ['C:/outside.png'], targets: [{ seat: 'docs' }] }));
 });
 
-test('image refusal keeps the owner text and picture, and SSH explains why role images cannot be sent', async () => {
+test('image refusal keeps the owner text and picture, and SSH validates image format and tool support', async () => {
   const payload = { text: '保留原文', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'docs' }] };
   const room = { project: { id: 'p' }, roles, conductor: true, runs: [{ id: runId, seat: 'docs', state: 'running', agent: 'unregistered' }] };
   const api = setup([], { scope: () => room });
@@ -117,7 +117,10 @@ test('image refusal keeps the owner text and picture, and SSH explains why role 
   assert.equal(api.stored[0].blocks[1].items[0].src, payload.images[0]);
   assert.equal(api.sent.length, 0);
   room.project.kind = 'ssh';
-  await assert.rejects(api.send('p', 'pane', payload), /远程项目的角色暂时收不了图片/);
+  await assert.rejects(api.send('p', 'pane', payload), /只支持发送 PNG、JPEG 或 WebP 格式的图片/);
+  const validPng = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00]).toString('base64');
+  const sshRefusal = await api.send('p', 'pane', { ...payload, images: [validPng] });
+  assert.match(sshRefusal.deliveries[0].reason, /这个角色收不了图片.*工具/);
 });
 
 test('resumes a finished role and falls back to a new read-only run only on explicit resume failure', async () => {

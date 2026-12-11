@@ -21,7 +21,7 @@ class RemoteLink {
     this.key = key; this.auth = auth; this.channels = new Map(); this.nextChannel = 0; this.buffer = ''; this.closed = false; this.holds = 0;
     this.decoder = new StringDecoder('utf8'); this.errorDecoder = new StringDecoder('utf8');
     this.authId = randomUUID();
-    const authEnv = auth.register(this.authId, ssh.host, () => this.fail(new Error('已取消 SSH 连接。')));
+    const authEnv = auth.register(this.authId, ssh.host, () => this.fail(Object.assign(new Error('已取消 SSH 连接。'), { code: 'ssh_auth_cancelled' })));
     const env = { ...process.env, ...authEnv, SSH_ASKPASS_REQUIRE: 'force', DISPLAY: process.env.DISPLAY || 'agentrix:0' };
     const askpass = askpassPath || path.join(integrationDir, process.platform === 'win32' ? 'ssh-askpass.exe' : 'ssh-askpass.sh');
     env.SSH_ASKPASS = process.platform === 'win32' ? '"' + askpass.replace(/\\/g, '/') + '"' : askpass;
@@ -78,6 +78,7 @@ class RemoteLink {
   }
   fail(error) {
     if (this.closed) return;
+    if (links.get(this.key) === this) links.delete(this.key);
     for (const channel of [...this.channels.values()]) channel.fail(error);
     this.close();
   }

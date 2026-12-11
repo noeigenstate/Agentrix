@@ -321,8 +321,10 @@ function workerRules(rules) {
   };
 }
 
+// `sshImages` names how an SSH project's room pictures reach the role: 'broker' keeps them in main for its broker run,
+// 'upload' sends them to the server as image IDs. `imageInputBySession` marks a CLI whose session decides image input.
 const claudeWorker = Object.freeze({
-  roomImages: true,
+  roomImages: true, sshImages: 'broker',
   // Every Claude role runs through main's SDK broker; only the Lab's sandbox, which has no broker, runs Claude Code itself.
   command: () => 'broker', labCommand: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
   resultServer: roleResultConfig,
@@ -343,7 +345,7 @@ const claudeWorker = Object.freeze({
   }),
 });
 const codexWorker = Object.freeze({
-  roomImages: true,
+  roomImages: true, sshImages: 'upload',
   command: () => 'native', leadMode: () => 'codex', allowFastDowngrade: true,
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
   ...workerOutput(codexRecord), roleArgs: readOnlyArgs,
@@ -355,7 +357,7 @@ const codexWorker = Object.freeze({
 });
 
 const agyWorker = Object.freeze({
-  roomImages: true,
+  roomImages: true, sshImages: 'upload', imageInputBySession: true,
   command: () => 'broker', leadMode: structured => structured ? 'native-independent' : null, brokerMethod: 'agy-acp.run', observedRouting: true, recoversDeniedTurn: true,
   sshRuntime: true,
   resultServer: agyBrokerRequired, cliEnvironment: agyBrokerRequired,

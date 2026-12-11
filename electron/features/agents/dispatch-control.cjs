@@ -65,10 +65,13 @@ function frames(socket, receive, disconnected) {
 
 // A failed request's code, and for run_failed one redacted line of why: without it a role that never started cannot be told apart.
 const REASON_LIMIT = 300;
+const IMAGE_ERROR_CODES = new Set(['image_unsupported', 'image_rejected', 'image_expired',
+  'too_many_images', 'images_too_large', 'invalid_image_type', 'invalid_images']);
 function failedResult(error) {
   if (error?.message === 'control_unavailable') return { error: 'control_unavailable' };
+  const code = IMAGE_ERROR_CODES.has(error?.code) ? error.code : 'run_failed';
   const reason = diagnosticLine(error?.message, { limit: REASON_LIMIT });
-  return { error: 'run_failed', ...(reason && { reason }) };
+  return { error: code, ...(reason && { reason }) };
 }
 // The helper's error for a failed result: the code stays the message's start, so a result without a reason reads as before.
 function resultError({ error, reason }) {
@@ -98,7 +101,7 @@ async function leadRequest(service, lead, { method, payload = {} }) {
 // accept(socket, registration, via): `via`, an SSH pane's channel (ssh/control-tunnel.cjs) the run binds to in place of the pane's
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
-  const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
+  const clients = new Map(), roomClients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
   let server, address, socketDirectory;
   function closeListener(listener) {
     if (!listener) return;
@@ -122,25 +125,31 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         registering = true;
         // Credentials are consumed by main's resolver, never retained or sent to the provider.
         const result = await resolveRun({ runId: value.runId, projectId: value.projectId, sessionKey: value.sessionKey, capability: value.capability,
-          cwd: value.cwd, agent: value.agent, allow: value.allow, readOnly: value.readOnly, ...(via && { via }) });
+          cwd: value.cwd, agent: value.agent, allow: value.allow, readOnly: value.readOnly,
+          ...(value.purpose !== undefined && { purpose: value.purpose }), ...(via && { via }) });
         if (socket.destroyed) return;
         if (result?.refused) return refuse(value.runId, result.refused, result.leadMode);
+        if (value.purpose !== undefined && value.purpose !== 'room') return refuse(value.runId, 'dispatch.control_unbound', result?.run?.leadMode ?? result?.leadMode);
         const verified = result?.run || result;
         if (!verified || verified.runId !== value.runId || verified.projectId !== value.projectId || !path.isAbsolute(verified.cwd || '') || !Array.isArray(verified.allow)) return refuse(value.runId, 'dispatch.control_unbound', verified?.leadMode);
-        // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
-        const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
-        if (clients.has(run.runId) || via && admitted.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
+        // A worker may tighten its admitted mode (for example --permission plan or purpose:'room'), never loosen main's binding.
+        const roomOnly = verified.roomOnly === true || value.purpose === 'room';
+        const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true, ...(roomOnly && { roomOnly: true }) };
+        if (clients.has(run.runId) || roomClients.has(run.runId) || via && admitted.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
+        const pool = roomOnly ? roomClients : clients;
         if (via) {
           const pane = result.limit?.pane;
-          if (!pane || [...clients.values()].filter(other => other.pane === pane).length >= result.limit.size) {
+          if (!pane || typeof result.limit?.size !== 'number' || [...pool.values()].filter(other => other.pane === pane).length >= result.limit.size) {
             return refuse(run.runId, 'dispatch.role_limit', run.leadMode);
           }
-          admitted.add(run.runId);
-          if (admitted.size > REMOTE_ADMITTED) admitted.delete(admitted.values().next().value);
+          if (!roomOnly) {
+            admitted.add(run.runId);
+            if (admitted.size > REMOTE_ADMITTED) admitted.delete(admitted.values().next().value);
+          }
         }
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1,
           ...(via && { pane: result.limit.pane }) };
-        clients.set(run.runId, client); socket.setTimeout(0);
+        pool.set(run.runId, client); socket.setTimeout(0);
         send({ type: 'registered', runId: run.runId, ...(accountKey && verified.local === true ? { accountKey } : {}) });
         return;
       }
@@ -166,6 +175,10 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         if (client.requests.has(value.requestId) || !makeReceiptRoom(client.requests, 4000)) return socket.destroy();
         const request = { settled: false };
         client.requests.set(value.requestId, request);
+        if (client.run.roomOnly && value.method !== 'room.ask') {
+          request.settled = true;
+          return send({ type: 'result', requestId: value.requestId, ok: false, error: 'run_binding_rejected' });
+        }
         const broker = brokerMethods.has(value.method);
         if (broker) {
           if (workerOf(client.run.agent)?.brokerMethod !== value.method || client.brokerRequested) {
@@ -213,7 +226,8 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
     send = frames(socket, value => { void handle(value).catch(() => socket.destroy()); }, () => {
       sockets.delete(socket);
       if (!client || client.lead) return;
-      if (clients.get(client.run.runId) === client) clients.delete(client.run.runId);
+      const pool = client.run.roomOnly ? roomClients : clients;
+      if (pool.get(client.run.runId) === client) pool.delete(client.run.runId);
       for (const [messageId, task] of client.pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
       // A's provider owns disconnect cleanup; application exit keeps today's worker policy.
       try { void Promise.resolve(client.control?.({ type: 'disconnect' })).catch(() => {}); } catch {}
@@ -265,7 +279,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
   };
 }
 
-function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, leadControl,
+function connectDispatchControl({ address, runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly = false, leadControl, purpose,
   onControl = async () => 'queued', onEvent = () => {}, timeout = 2000 }) {
   return new Promise((resolve, reject) => {
     const socket = net.connect(address), pending = new Map();
@@ -317,7 +331,10 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
     };
     socket.once('connect', () => {
       connected = true;
-      try { send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, leadControl, finishProtocol: 1 }); } catch { socket.destroy(); }
+      try {
+        send({ type: 'register', runId, projectId, sessionKey, capability, cwd, agent, allow, readOnly, leadControl,
+          ...(purpose !== undefined && { purpose }), finishProtocol: 1 });
+      } catch { socket.destroy(); }
     });
   });
 }

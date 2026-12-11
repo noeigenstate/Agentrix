@@ -27,11 +27,20 @@ const mode = process.env.FAKE_MODE || 'start';
 const record = process.env.FAKE_RECORD;
 const stdin = args[0] === 'intervene' ? fs.readFileSync(0, 'utf8') : '';
 if (record) {
+  const imagesFile = process.env.AGENTRIX_ROOM_IMAGES_FILE || null;
+  let imagesManifest = null;
+  if (imagesFile) {
+    try { imagesManifest = JSON.parse(fs.readFileSync(imagesFile, 'utf8')); } catch {}
+  }
   fs.writeFileSync(record, JSON.stringify({
     args,
     stdin,
     cwd: process.cwd(),
     ownerMessageId: process.env.AGENTRIX_ROOM_OWNER_MESSAGE_ID || null,
+    peerAsk: process.env.AGENTRIX_ROOM_PEER_ASK || null,
+    imagesFile,
+    imagesManifest,
+    standaloneRoot: process.env.AGENTRIX_STANDALONE_TEAM_ROOT || null,
     handoffFile: process.env.AGENTRIX_SSH_HANDOFF_FILE || null,
   }));
 }
@@ -269,7 +278,7 @@ print('launch OK')
   if (out !== null) assert.match(out, /launch OK/);
 });
 
-test('dispatch-intervene queues text via stdin and rejects non-git, closed, full, oversized, and invalid inputs', t => {
+test('dispatch-intervene queues text via stdin (Git and non-Git) and rejects closed, full, oversized, and invalid inputs', t => {
   const out = runPython(t, String.raw`
 import json, os, pathlib, runpy, subprocess, sys, tempfile, uuid
 from unittest.mock import patch
@@ -332,11 +341,13 @@ with tempfile.TemporaryDirectory(prefix='ssh-room-intervene-') as base:
             mod['Worker'].dispatch_intervene.__globals__['DISPATCH_INTERVENE_TIMEOUT'] = saved_timeout
     assert res_to == {'status': 'unknown', 'reason': 'timeout'}, res_to
 
-    # 5. Non-Git directory rejected without running helper
+    # 5. Non-Git directory now succeeds and injects AGENTRIX_STANDALONE_TEAM_ROOT
     set_fake('queued')
     worker.initialize({'path': str(nongit), 'token': 'tok', 'projectId': 'proj'})
     res_ng = worker.dispatch_intervene(req(cwd=str(nongit)))
-    assert res_ng == {'status': 'rejected', 'reason': 'git_required'}, res_ng
+    assert res_ng == {'status': 'queued'}, res_ng
+    seen_ng = json.loads(record.read_text(encoding='utf-8'))
+    assert seen_ng['standaloneRoot'] == os.path.realpath(nongit), seen_ng
 
     # 6. Invalid parameters, cwd outside root, frame > 32 KiB, worker unavailable
     worker.initialize({'path': str(root), 'token': 'tok', 'projectId': 'proj'})
@@ -432,17 +443,20 @@ with tempfile.TemporaryDirectory(prefix='ssh-room-writers-') as base:
     assert worker.dispatch_writers(str(nongit)) == {'git': False, 'writers': []}
 
     # Channel serve() test: invalid/oversized new ops never disconnect the channel
-    lines, written, channels = queue.Queue(), [], {}
+    lines, written, channels, arrived = queue.Queue(), [], {}, threading.Condition()
     def send(msg): lines.put((json.dumps({'channel': 1, **msg}) + '\n').encode('utf-8'))
+    def write(message):
+        with arrived:
+            written.append(message)
+            arrived.notify_all()
     def wait_for(pred):
-        for _ in range(250):
-            hit = [m for m in list(written) if pred(m)]
-            if hit: return hit[0]
-            time.sleep(0.02)
-        raise AssertionError(f'missing message in {written!r}')
+        with arrived:
+            if not arrived.wait_for(lambda: any(pred(m) for m in written), timeout=5):
+                raise AssertionError(f'missing message in {written!r}')
+            return next(m for m in written if pred(m))
 
     with patch.object(mod['Worker'], 'spawn_terminal', lambda self, c, r, n: None):
-        t = threading.Thread(target=mod['serve'], args=(lambda _n: lines.get(), written.append, channels), daemon=True)
+        t = threading.Thread(target=mod['serve'], args=(lambda _n: lines.get(), write, channels), daemon=True)
         t.start()
         send({'op': 'open', 'path': str(root), 'token': 'tok', 'projectId': 'proj'})
         wait_for(lambda m: m['type'] == 'ready')
@@ -605,10 +619,9 @@ with tempfile.TemporaryDirectory(prefix='ssh-room-timeout-') as base:
     assert run_id not in worker.launched_runs and not (temp / 'room-runs' / run_id).exists()
     pids = json.loads(pids_file.read_text(encoding='utf-8'))
     try:
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline:
-            if not any(mod['process_alive'](pid) is True for pid in pids.values()): break
-            time.sleep(0.05)
+        # A detached process is no child of this one, so nothing signals its end: poll until none is alive, within a bound.
+        deadline, alive = time.monotonic() + 3.0, lambda: any(mod['process_alive'](pid) is True for pid in pids.values())
+        while (time.monotonic() < deadline and alive()): time.sleep(0.05)
         assert not any(mod['process_alive'](pid) is True for pid in pids.values()), ('orphaned detached process left alive', pids)
     finally:
         for pid in pids.values():
@@ -622,4 +635,337 @@ print('posix timeout OK')
   if (result.error?.code === 'ENOENT') { t.skip('Python missing'); return; }
   assert.equal(result.status, 0, result.stderr || result.stdout || result.error?.message);
   assert.match(result.stdout, /posix timeout OK/);
+});
+
+test('room-image upload enforces magic, quota, TTL, cleanup, and stages images for launch and intervene', t => {
+  const out = runPython(t, String.raw`
+import base64, errno, json, os, pathlib, runpy, shutil, subprocess, sys, tempfile, time, uuid
+from unittest.mock import patch
+
+mod = runpy.run_path(sys.argv[1])
+node = sys.argv[2]
+fake_src = sys.argv[3]
+PNG = b'\x89PNG\r\n\x1a\n' + b'\x00' * 32
+JPG = b'\xff\xd8\xff\xe0' + b'\x00' * 32
+WEBP = b'RIFF\x24\x00\x00\x00WEBP' + b'\x00' * 32
+
+with tempfile.TemporaryDirectory(prefix='ssh-room-img-') as base:
+    root = pathlib.Path(base) / 'repo'
+    nongit = pathlib.Path(base) / 'nongit'
+    temp = pathlib.Path(tempfile.mkdtemp(prefix='agentrix-'))
+    try:
+        root.mkdir(); nongit.mkdir()
+        subprocess.run(['git', 'init', '-q', str(root)], check=True)
+        fake_script = pathlib.Path(base) / 'fake-dispatch.cjs'
+        fake_script.write_text(fake_src, encoding='utf-8')
+        record = pathlib.Path(base) / 'recorded.json'
+
+        worker = mod['Worker'](lambda _: None)
+        worker.initialize({'path': str(root), 'token': 'tok', 'projectId': 'proj'})
+        worker.temp = str(temp)
+        worker.agent_env = dict(os.environ)
+        seats = {
+            'backend': {'model': 'claude-opus-5-5', 'effort': 'high', 'access': 'all'},
+            'architect': {'model': 'gpt-6.2', 'effort': 'high', 'access': 'read'},
+            'frontend': {'model': 'agy:gemini-3-pro', 'effort': 'medium', 'access': 'scoped'},
+        }
+        worker.write_claude_lead({'conductor': True, 'seatsMap': seats})
+        def set_fake(mode):
+            worker.dispatch_server = {'command': node, 'args': [str(fake_script), 'mcp'],
+                'env': {'PATH': os.environ.get('PATH', ''), 'FAKE_MODE': mode, 'FAKE_RECORD': str(record)}}
+        set_fake('start')
+
+        def upload_img(ext, data):
+            started = worker.start_room_image(ext, len(data))
+            tid = started['id']
+            for off in range(0, len(data), 256 * 1024):
+                chunk = base64.b64encode(data[off:off + 256 * 1024]).decode('ascii')
+                worker.upload_chunk(tid, off, chunk)
+            return worker.finish_upload(tid)
+
+        # 1. Legal PNG / JPEG / WebP uploads return opaque {imageId, mimeType, size} with no path
+        u_png = upload_img('png', PNG)
+        u_jpg = upload_img('jpg', JPG)
+        u_webp = upload_img('webp', WEBP)
+        assert set(u_png) == {'imageId', 'mimeType', 'size'} and 'path' not in u_png, u_png
+        assert u_png['mimeType'] == 'image/png' and u_jpg['mimeType'] == 'image/jpeg' and u_webp['mimeType'] == 'image/webp'
+
+        # 2. Invalid extension, size, magic mismatch (temp cleaned), cancel
+        for bad_ext in ('gif', 'svg', 'bmp', '../png', None):
+            try: worker.start_room_image(bad_ext, 10); assert False
+            except ValueError as e: assert 'PNG' in str(e)
+        for bad_size in (0, -1, '10', 4 * 1024 * 1024 + 1):
+            try: worker.start_room_image('png', bad_size); assert False
+            except ValueError: pass
+        bad_tid = worker.start_room_image('png', len(JPG))['id']
+        worker.upload_chunk(bad_tid, 0, base64.b64encode(JPG).decode('ascii'))
+        try: worker.finish_upload(bad_tid); assert False
+        except ValueError as e: assert 'PNG' in str(e)
+        assert bad_tid not in worker.uploads
+        img_dir = temp / 'room-images'
+        assert not [p for p in img_dir.iterdir() if p.name.startswith('.agentrix-upload-')]
+        cancel_tid = worker.start_room_image('png', len(PNG))['id']
+        worker.cancel_upload(cancel_tid)
+        assert cancel_tid not in worker.uploads
+
+        # 3. Launch Codex & agy reusing same imageIds (multi-target) + EXDEV fallback copy + resume_unavailable reuse
+        def lreq(**over):
+            d = {'runId': str(uuid.uuid4()), 'messageId': str(uuid.uuid4()), 'seat': 'architect', 'agent': 'codex',
+                 'title': '架构师', 'text': '看图', 'readOnly': True, 'cwd': str(root)}
+            d.update(over); return d
+        r_codex = lreq(imageIds=[u_png['imageId'], u_jpg['imageId']])
+        assert worker.dispatch_launch(r_codex)['status'] == 'started'
+        seen = json.loads(record.read_text(encoding='utf-8'))
+        assert seen['imagesFile'].endswith('room-images.json')
+        assert len(seen['imagesManifest']['imageFiles']) == 2
+        assert seen['imagesManifest']['imageFiles'][0].endswith(os.path.join('images', '0.png'))
+        assert pathlib.Path(seen['imagesManifest']['imageFiles'][1]).read_bytes() == JPG
+
+        # Fallback copy when os.link raises EXDEV
+        real_link = os.link
+        def fail_exdev(src, dst, *a, **kw):
+            if os.path.basename(os.path.dirname(dst)) == 'images': raise OSError(errno.EXDEV, 'cross-device')
+            return real_link(src, dst, *a, **kw)
+        with patch.object(mod['os'], 'link', side_effect=fail_exdev):
+            r_agy = lreq(seat='frontend', agent='agy', imageIds=[u_png['imageId'], u_webp['imageId']])
+            assert worker.dispatch_launch(r_agy)['status'] == 'started'
+            seen_agy = json.loads(record.read_text(encoding='utf-8'))
+            assert pathlib.Path(seen_agy['imagesManifest']['imageFiles'][1]).read_bytes() == WEBP
+
+        # resume_unavailable cleans run_dir but keeps source room-images for fallback relaunch
+        set_fake('resume_missing')
+        r_fail = lreq(resume='sess-old', imageIds=[u_png['imageId']])
+        assert worker.dispatch_launch(r_fail)['status'] == 'resume_unavailable'
+        assert not (temp / 'room-runs' / r_fail['runId']).exists()
+        set_fake('start')
+        assert worker.dispatch_launch(lreq(imageIds=[u_png['imageId']]))['status'] == 'started'
+
+        # 4. Launch Claude with brokerImageRef === runId
+        r_claude = lreq(seat='backend', agent='claude', readOnly=False)
+        r_claude['brokerImageRef'] = r_claude['runId']
+        assert worker.dispatch_launch(r_claude)['status'] == 'started'
+        seen_c = json.loads(record.read_text(encoding='utf-8'))
+        assert seen_c['imagesManifest'] == {'brokerImageRef': r_claude['runId']}, seen_c
+        assert not (temp / 'room-runs' / r_claude['runId'] / 'images').exists()
+
+        # 5. Launch hard rejections: >4 images, empty, total >4MiB, agent mismatch, mutual exclusion, missing/expired
+        assert worker.dispatch_launch(lreq(imageIds=[u_png['imageId']] * 5))['code'] == 'too_many_images'
+        assert worker.dispatch_launch(lreq(imageIds=[]))['code'] == 'invalid_request'
+        assert worker.dispatch_launch(lreq(seat='backend', agent='claude', imageIds=[u_png['imageId']]))['code'] == 'invalid_request'
+        r_bad_ref = lreq(brokerImageRef=str(uuid.uuid4()))
+        assert worker.dispatch_launch(r_bad_ref)['code'] == 'invalid_request'
+        r_mismatch_ref = lreq(seat='backend', agent='claude', brokerImageRef=str(uuid.uuid4()))
+        assert worker.dispatch_launch(r_mismatch_ref)['code'] == 'invalid_request'
+        r_both = lreq(seat='backend', agent='claude', imageIds=[u_png['imageId']])
+        r_both['brokerImageRef'] = r_both['runId']
+        assert worker.dispatch_launch(r_both)['code'] == 'invalid_request'
+        assert worker.dispatch_launch(lreq(imageIds=[str(uuid.uuid4())]))['code'] == 'image_unavailable'
+        big_png = b'\x89PNG\r\n\x1a\n' + b'\x00' * (2 * 1024 * 1024 + 100)
+        u_big1 = upload_img('png', big_png)
+        u_big2 = upload_img('png', big_png)
+        assert worker.dispatch_launch(lreq(imageIds=[u_big1['imageId'], u_big2['imageId']]))['code'] == 'image_too_large'
+
+        # TTL expiry (5 min) rejects expired image and prunes it on next upload
+        exp_file = img_dir / (u_webp['imageId'] + '.webp')
+        old_time = time.time() - 400
+        os.utime(exp_file, (old_time, old_time))
+        assert worker.dispatch_launch(lreq(imageIds=[u_webp['imageId']]))['code'] == 'image_unavailable'
+        assert not exp_file.exists()
+
+        # Post-upload tampered magic header returns invalid_image_type (not invalid_image)
+        u_tamper = upload_img('png', PNG)
+        tamper_file = img_dir / (u_tamper['imageId'] + '.png')
+        tamper_file.write_bytes(b'NOT_A_PNG_AT_ALL')
+        assert worker.dispatch_launch(lreq(imageIds=[u_tamper['imageId']]))['code'] == 'invalid_image_type'
+        tamper_file.unlink()
+
+        # 6. dispatch-intervene with imageIds (Git, idempotent duplicate controlId, rejected cleanup, 24h orphan sweep) & brokerImageRef
+        set_fake('queued')
+        def ireq(**over):
+            d = {'runId': str(uuid.uuid4()), 'controlId': str(uuid.uuid4()), 'messageId': str(uuid.uuid4()),
+                 'cwd': str(root), 'text': '看这张图'}
+            d.update(over); return d
+        orphan = root / '.git' / 'agentrix' / 'room-images' / str(uuid.uuid4())
+        orphan.mkdir(parents=True)
+        (orphan / '0.png').write_bytes(PNG)
+        os.utime(orphan, (time.time() - 90000, time.time() - 90000))
+        i1 = ireq(imageIds=[u_png['imageId']])
+        assert worker.dispatch_intervene(i1) == {'status': 'queued'}
+        assert not orphan.exists(), '24h orphan swept'
+        seen_i1 = json.loads(record.read_text(encoding='utf-8'))
+        assert '--json-stdin' in seen_i1['args']
+        payload_i1 = json.loads(seen_i1['stdin'])
+        assert payload_i1['text'] == i1['text'] and len(payload_i1['imageFiles']) == 1
+        assert pathlib.Path(payload_i1['imageFiles'][0]).read_bytes() == PNG
+        # Duplicate controlId retry reuses existing staged directory
+        assert worker.dispatch_intervene(i1) == {'status': 'queued'}
+        # Rejected intervene removes newly staged directory
+        set_fake('closed')
+        i_rej = ireq(imageIds=[u_png['imageId']])
+        assert worker.dispatch_intervene(i_rej)['status'] == 'rejected'
+        assert not (root / '.git' / 'agentrix' / 'room-images' / i_rej['controlId']).exists()
+        # brokerImageRef === controlId
+        set_fake('queued')
+        i_ref = ireq()
+        i_ref['brokerImageRef'] = i_ref['controlId']
+        assert worker.dispatch_intervene(i_ref) == {'status': 'queued'}
+        seen_ref = json.loads(record.read_text(encoding='utf-8'))
+        assert '--json-stdin' in seen_ref['args']
+        assert json.loads(seen_ref['stdin']) == {'text': i_ref['text'], 'brokerImageRef': i_ref['controlId']}
+        # Intervene image rejections
+        assert worker.dispatch_intervene(ireq(imageIds=[u_png['imageId']] * 5)) == {'status': 'rejected', 'reason': 'too_many_images'}
+        assert worker.dispatch_intervene(ireq(imageIds=[u_big1['imageId'], u_big2['imageId']])) == {'status': 'rejected', 'reason': 'image_too_large'}
+        assert worker.dispatch_intervene(ireq(brokerImageRef=str(uuid.uuid4()))) == {'status': 'rejected', 'reason': 'invalid_broker_image_ref'}
+        i_both = ireq(imageIds=[u_png['imageId']])
+        i_both['brokerImageRef'] = i_both['controlId']
+        assert worker.dispatch_intervene(i_both) == {'status': 'rejected', 'reason': 'invalid_images'}
+
+        # 7. Quota limit (64 files) and Worker.stop() cleanup
+        with patch.dict(worker.start_room_image.__func__.__globals__, ROOM_IMAGE_QUOTA_FILES=5):
+            # Already 4 files stored (u_png, u_jpg, u_big1, u_big2); 1 more fits, 2nd fails quota
+            u_fifth = upload_img('png', PNG)
+            try: worker.start_room_image('png', len(PNG)); assert False
+            except ValueError as e: assert '满' in str(e)
+        worker.stop()
+        assert not temp.exists(), 'Worker.stop() removes temp/room-images'
+    finally:
+        shutil.rmtree(temp, ignore_errors=True)
+print('room images OK')
+`, [FAKE_DISPATCH]);
+  if (out !== null) assert.match(out, /room images OK/);
+});
+
+test('non-Git standalone team supports writers, dispatch-run, mid-run git init merge, peerAsk launch, and split thread pools', t => {
+  const out = runPython(t, String.raw`
+import json, os, pathlib, queue, runpy, shutil, subprocess, sys, tempfile, threading, time, uuid
+from unittest.mock import patch
+
+mod = runpy.run_path(sys.argv[1])
+node = sys.argv[2]
+fake_src = sys.argv[3]
+
+with tempfile.TemporaryDirectory(prefix='ssh-room-p2-') as base:
+    nongit = pathlib.Path(base) / 'nongit'
+    sub = nongit / 'sub'
+    temp = pathlib.Path(base) / 'temp'
+    for d in (sub, temp): d.mkdir(parents=True)
+    fake_script = pathlib.Path(base) / 'fake-dispatch.cjs'
+    fake_script.write_text(fake_src, encoding='utf-8')
+    record = pathlib.Path(base) / 'recorded.json'
+
+    worker = mod['Worker'](lambda _: None)
+    worker.initialize({'path': str(nongit), 'token': 'tok', 'projectId': 'proj'})
+    worker.temp = str(temp)
+    worker.agent_env = dict(os.environ)
+    seats = {
+        'backend': {'model': 'claude-opus-5-5', 'effort': 'high', 'access': 'all'},
+        'architect': {'model': 'gpt-6.2', 'effort': 'high', 'access': 'read'},
+    }
+    worker.write_claude_lead({'conductor': True, 'seatsMap': seats})
+    worker.dispatch_server = {'command': node, 'args': [str(fake_script), 'mcp'],
+        'env': {'PATH': os.environ.get('PATH', ''), 'FAKE_MODE': 'start', 'FAKE_RECORD': str(record)}}
+
+    # 1. Standalone team directory: writers + dispatch-run from subdir + mid-run git init merge & dedup
+    standalone = pathlib.Path(worker.standalone_team_dir(create=True))
+    try:
+        s_board = standalone / 'board'
+        s_detached = standalone / 'detached'
+        s_board.mkdir(parents=True, exist_ok=True)
+        s_detached.mkdir(parents=True, exist_ok=True)
+        w1 = str(uuid.uuid4())
+        (s_board / (w1 + '.json')).write_text(json.dumps({
+            'format': 'agentrix.board', 'version': 1, 'id': w1, 'pid': 201, 'title': '非Git写者', 'role': '执行',
+            'agent': 'claude', 'model': 'opus', 'cwd': str(sub), 'allow': ['**'], 'readOnly': False, 'startedAt': 1, 'seat': 'backend',
+        }), encoding='utf-8')
+        (s_detached / (w1 + '.json')).write_text(json.dumps({
+            'version': 2, 'format': 'agentrix.detached-run', 'id': w1, 'argv': [], 'source': 'dispatch',
+            'cwd': str(sub), 'out': 'x', 'createdAt': 1, 'helperPid': 999, 'activity': {},
+        }), encoding='utf-8')
+        with patch.dict(worker.dispatch_writers.__func__.__globals__, process_alive=lambda pid: pid in (201, 202)):
+            wr = worker.dispatch_writers(str(sub))
+            assert wr == {'git': False, 'writers': [{'id': w1, 'seat': 'backend', 'title': '非Git写者'}]}, wr
+            run_info = worker.dispatch_run(w1, str(sub))
+            assert run_info['alive'] is True, run_info
+
+            # Mid-run git init: Git board has w2 + duplicate w1; dispatch_writers merges & deduplicates; dispatch_run falls back to standalone
+            subprocess.run(['git', 'init', '-q', str(nongit)], check=True)
+            g_board = nongit / '.git' / 'agentrix' / 'board'
+            g_board.mkdir(parents=True)
+            w2 = str(uuid.uuid4())
+            for wid, pid, title in ((w1, 201, 'Git侧同ID'), (w2, 202, '新Git写者')):
+                (g_board / (wid + '.json')).write_text(json.dumps({
+                    'format': 'agentrix.board', 'version': 1, 'id': wid, 'pid': pid, 'title': title, 'role': '执行',
+                    'agent': 'claude', 'model': 'opus', 'cwd': str(nongit), 'allow': ['**'], 'readOnly': False, 'startedAt': 2, 'seat': 'backend',
+                }), encoding='utf-8')
+            merged = worker.dispatch_writers(str(nongit))
+            assert merged['git'] is True and len(merged['writers']) == 2, merged
+            by_id = {w['id']: w for w in merged['writers']}
+            assert set(by_id) == {w1, w2} and by_id[w1]['title'] == 'Git侧同ID'
+            assert worker.dispatch_run(w1, str(sub))['alive'] is True
+    finally:
+        shutil.rmtree(standalone, ignore_errors=True)
+
+    # 2. peerAsk launch: valid sets AGENTRIX_ROOM_PEER_ASK & clears AGENTRIX_ROOM_OWNER_MESSAGE_ID
+    ask_id, asker_run = str(uuid.uuid4()), str(uuid.uuid4())
+    peer_ask = {'id': ask_id, 'runId': asker_run, 'seat': 'backend', 'taskId': 'task-123'}
+    def preq(**over):
+        d = {'runId': str(uuid.uuid4()), 'messageId': ask_id, 'seat': 'architect', 'agent': 'codex',
+             'title': '架构师 · 回答同事', 'text': '同事提问', 'readOnly': True, 'cwd': str(nongit), 'resume': None, 'peerAsk': peer_ask}
+        d.update(over); return d
+    worker.agent_env['AGENTRIX_ROOM_OWNER_MESSAGE_ID'] = 'stale-owner-id'
+    p1 = preq()
+    assert worker.dispatch_launch(p1) == {'status': 'started', 'runId': p1['runId']}
+    seen_p = json.loads(record.read_text(encoding='utf-8'))
+    assert seen_p['ownerMessageId'] is None, seen_p
+    assert json.loads(seen_p['peerAsk']) == peer_ask, seen_p
+    assert seen_p['standaloneRoot'] == os.path.realpath(nongit)
+    # Duplicate runId rejected
+    assert worker.dispatch_launch(preq(runId=p1['runId']))['code'] == 'duplicate_run'
+    # Hard rejections: readOnly=False, resume, images, id!=messageId, self seat, bad taskId/fields
+    assert worker.dispatch_launch(preq(seat='backend', agent='claude', readOnly=False, peerAsk={**peer_ask, 'seat': 'architect'}))['code'] == 'read_only_required'
+    for bad in (
+        preq(resume='sess-1'),
+        preq(imageIds=[str(uuid.uuid4())]),
+        preq(seat='backend', agent='claude', brokerImageRef=str(uuid.uuid4())),
+        preq(messageId=str(uuid.uuid4())),
+        preq(peerAsk={**peer_ask, 'seat': 'architect'}),
+        preq(peerAsk={**peer_ask, 'taskId': ''}),
+        preq(peerAsk={**peer_ask, 'taskId': 'x' * 161}),
+        preq(peerAsk={**peer_ask, 'taskId': 'bad\nline'}),
+        preq(peerAsk={**peer_ask, 'extra': 1}),
+    ):
+        res_bad = worker.dispatch_launch(bad)
+        assert res_bad['status'] == 'failed' and res_bad['code'] == 'invalid_request', (bad, res_bad)
+
+    # 3. Split thread pools: 4 blocked dispatch-launch calls do NOT starve requests pool (real-paths / directory)
+    written, arrived = [], threading.Condition()
+    def write(message):
+        with arrived:
+            written.append(message)
+            arrived.notify_all()
+    channel = mod['Channel'](1, write)
+    try:
+        assert channel.dispatch_pool._max_workers == 4
+        assert channel.requests._max_workers == 8
+        channel.worker.initialize({'path': str(nongit), 'token': 'tok', 'projectId': 'proj'})
+        entered = threading.Barrier(4, timeout=5)
+        release = threading.Event()
+        def slow_launch(req, wire_bytes=None):
+            entered.wait()
+            release.wait(timeout=5)
+            return {'status': 'failed', 'code': 'timeout', 'reason': 'blocked'}
+        channel.worker.dispatch_launch = slow_launch
+        for i in range(4):
+            channel.receive({'op': 'dispatch-launch', 'id': 100 + i})
+        # With all 4 dispatch_pool workers held, the requests pool still answers both.
+        channel.receive({'op': 'real-paths', 'id': 200, 'paths': [str(nongit)]})
+        channel.receive({'op': 'directory', 'id': 201, 'path': ''})
+        with arrived: arrived.wait_for(lambda: {200, 201} <= {m.get('id') for m in written}, timeout=3)
+        assert {200, 201} <= {m.get('id') for m in written}, f'requests pool starved: {written!r}'
+        release.set()
+    finally:
+        channel.close()
+print('phase2 OK')
+`, [FAKE_DISPATCH]);
+  if (out !== null) assert.match(out, /phase2 OK/);
 });

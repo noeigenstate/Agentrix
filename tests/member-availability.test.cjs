@@ -58,7 +58,7 @@ test('presence decorates the roles of a project, and an install, usage or Claude
     calls: { calls: new Map([['run', { dispatch: true, seat: 'worker' }]]) } }]]);
   const decorated = withMemberPresence(info, { id: 'p', kind: 'ssh' }, 'pane', sessions, availability.presence);
   for (const list of [decorated.roles, decorated.currentRoles]) {
-    assert.deepEqual(list.map(role => role.presence), [{ state: 'online' }, { state: 'online' }, { state: 'offline', reason: 'ssh' }]);
+    assert.deepEqual(list.map(role => role.presence), [{ state: 'offline', reason: 'ssh' }, { state: 'online' }, { state: 'offline', reason: 'ssh' }]);
   }
   assert.equal(withMemberPresence(null, { id: 'p' }, 'pane', sessions, availability.presence), null);
 
@@ -89,5 +89,7 @@ test('an SSH lead that is running, with its channel open, leaves its idle roles 
   const lead = { projectId: 'p', terminalId: 'lead', cliActive: true, status: 'codex', remoteConnection: channel, calls: { calls: new Map() } };
   const presence = sessions => withMemberPresence(info, { id: 'p', kind: 'ssh' }, 'lead', sessions, availability.presence).roles.map(role => role.presence);
   assert.deepEqual(presence(new Map([['lead', lead]])), [{ state: 'online' }, { state: 'online' }]);
+  assert.deepEqual(presence(new Map([['lead', { ...lead, remoteConnection: { connected: false, closed: true } }]])),
+    [{ state: 'offline', reason: 'ssh' }, { state: 'offline', reason: 'ssh' }], 'a disconnected SSH channel marks both lead and idle roles offline');
   assert.deepEqual(presence(new Map([['lead', { ...lead, cliActive: false }]]))[1], { state: 'offline', reason: 'no_lead' }, 'the lead pane not running: the role waits on it');
 });

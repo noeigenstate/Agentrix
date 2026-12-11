@@ -17,7 +17,7 @@ const { rolloutFiles, sessionMeta, standaloneReceiptDirectory } = require(path.j
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
 const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
 const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { projectTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
+const { projectTeam, standaloneTeam, coordinationTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
 const { createCodexRuntime } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
@@ -182,7 +182,7 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   Claude: --permission <dontAsk|acceptEdits> (dontAsk is read-only)
 
   node dispatch.cjs stop <run id> [--reason <text>] [--no-resume] [--cwd <dir>]
-  node dispatch.cjs intervene <run id> --cwd <dir> --control-id <uuid> --message-id <uuid>
+  node dispatch.cjs intervene <run id> --cwd <dir> --control-id <uuid> --message-id <uuid> [--json-stdin]
   node dispatch.cjs wait <run id> [<run id> ...] [--timeout <seconds>] [--cwd <dir>]
 `;
 
@@ -291,9 +291,15 @@ function stopOptions([id, ...flags]) {
 
 function interveneOptions([id, ...flags]) {
   if (!runId(id)) throw new Error('Expected a run id for intervene');
-  const options = { agent: 'intervene', id }, seen = new Set(), names = { '--cwd': 'cwd', '--control-id': 'controlId', '--message-id': 'messageId' };
+  const options = { agent: 'intervene', id, jsonStdin: false }, seen = new Set();
+  const names = { '--cwd': 'cwd', '--control-id': 'controlId', '--message-id': 'messageId' };
   for (let i = 0; i < flags.length; i++) {
-    const flag = flags[i], key = names[flag], value = flags[++i];
+    const flag = flags[i];
+    if (flag === '--json-stdin') {
+      if (seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
+      seen.add(flag); options.jsonStdin = true; continue;
+    }
+    const key = names[flag], value = flags[++i];
     if (!key || seen.has(flag)) throw new Error(`Unknown or repeated option ${flag}`);
     if (!value || value.startsWith('--') || /[\0\r\n]/.test(value) || !validText(value)) throw new Error(`Expected a value for ${flag}`);
     seen.add(flag); options[key] = value;
@@ -396,6 +402,89 @@ function commandOf(options, lab = false) {
   // The Lab's private home holds no Codex account, and the file store keeps its Codex off the owner's keyring.
   return [...(lab ? ['-c', 'cli_auth_credentials_store="file"'] : []),
     ...(options.roleCard ? ['-c', 'features.multi_agent=false'] : []), 'app-server', '--listen', 'stdio://'];
+}
+
+const ROOM_IMAGE_LIMIT = 4, ROOM_IMAGE_BYTES = 4 * 1024 * 1024;
+const ROOM_IMAGE_EXT = /\.(png|jpe?g|webp)$/i;
+const IMAGE_MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const ROOM_IMAGE_CODES = new Set(['image_unsupported', 'image_rejected', 'image_expired', 'too_many_images', 'images_too_large', 'invalid_image_type', 'invalid_images']);
+
+function imageMagicMime(buf) {
+  if (buf.length >= 8 && buf[0] === 0x89 && buf[1] === 0x50 && buf[2] === 0x4e && buf[3] === 0x47
+    && buf[4] === 0x0d && buf[5] === 0x0a && buf[6] === 0x1a && buf[7] === 0x0a) return 'image/png';
+  if (buf.length >= 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return 'image/jpeg';
+  if (buf.length >= 12 && buf.toString('ascii', 0, 4) === 'RIFF' && buf.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
+  return null;
+}
+
+function validRoomImagePath(file) {
+  return typeof file === 'string' && file.length > 0 && file.length <= 4096 && path.isAbsolute(file)
+    && !/[\x00-\x1f\x7f]/.test(file) && !file.split(/[\\/]/).includes('..') && ROOM_IMAGE_EXT.test(file);
+}
+
+function readPrivateFile(file, maxBytes, { readBytes = null, platform = process.platform, uid = process.getuid?.(), files = fs } = {}) {
+  const fail = code => Object.assign(new Error(code), { code });
+  let info;
+  try { info = files.lstatSync(file); } catch { throw fail('image_expired'); }
+  if (!info.isFile() || info.isSymbolicLink()) throw fail('image_expired');
+  const flags = files.constants.O_RDONLY | (files.constants.O_NOFOLLOW || 0);
+  let fd;
+  try { fd = files.openSync(file, flags); } catch { throw fail('image_expired'); }
+  try {
+    const stat = files.fstatSync(fd);
+    if (!stat.isFile() || stat.size <= 0) throw fail('image_expired');
+    if (stat.size > maxBytes) throw fail('images_too_large');
+    if (platform !== 'win32' && (uid !== undefined && stat.uid !== uid || (stat.mode & 0o077))) throw fail('image_expired');
+    const length = readBytes === null ? stat.size : Math.min(stat.size, readBytes);
+    const buf = Buffer.alloc(length);
+    let offset = 0;
+    while (offset < length) {
+      const read = files.readSync(fd, buf, offset, length - offset, offset);
+      if (read <= 0) break;
+      offset += read;
+    }
+    return { stat, buf: buf.subarray(0, offset) };
+  } finally { files.closeSync(fd); }
+}
+
+function readSshRoomImages(filename, options = {}) {
+  if (!filename) return null;
+  if (typeof filename !== 'string' || filename.length > 4096 || !path.isAbsolute(filename) || /[\x00-\x1f\x7f]/.test(filename)) {
+    throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  }
+  const { buf } = readPrivateFile(filename, 64 * 1024, options);
+  let parsed;
+  try { parsed = JSON.parse(buf.toString('utf8')); }
+  catch { throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' }); }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  const { imageFiles, brokerImageRef } = parsed;
+  const hasFiles = imageFiles !== undefined, hasRef = brokerImageRef !== undefined;
+  if (hasFiles === hasRef) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  if (hasFiles) {
+    if (!Array.isArray(imageFiles) || !imageFiles.length || imageFiles.length > ROOM_IMAGE_LIMIT || !imageFiles.every(validRoomImagePath)) {
+      throw Object.assign(new Error('Invalid room attachments'), { code: Array.isArray(imageFiles) && imageFiles.length > ROOM_IMAGE_LIMIT ? 'too_many_images' : 'invalid_images' });
+    }
+    return { imageFiles, brokerImageRef: null, manifestFile: filename };
+  }
+  if (!runId(brokerImageRef)) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+  return { imageFiles: null, brokerImageRef, manifestFile: filename };
+}
+
+function loadRoomImageFiles(files, { asDataUrl = false, platform = process.platform, uid = process.getuid?.(), files: fsApi = fs } = {}) {
+  if (!Array.isArray(files) || !files.length || files.length > ROOM_IMAGE_LIMIT || !files.every(validRoomImagePath)) {
+    throw Object.assign(new Error('Invalid room attachments'), { code: Array.isArray(files) && files.length > ROOM_IMAGE_LIMIT ? 'too_many_images' : 'invalid_images' });
+  }
+  let totalBytes = 0;
+  const loaded = [];
+  for (const file of files) {
+    const { stat, buf } = readPrivateFile(file, ROOM_IMAGE_BYTES - totalBytes, { readBytes: asDataUrl ? null : 12, platform, uid, files: fsApi });
+    totalBytes += stat.size;
+    if (totalBytes > ROOM_IMAGE_BYTES) throw Object.assign(new Error('远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。'), { code: 'images_too_large' });
+    const expected = IMAGE_MIME[ROOM_IMAGE_EXT.exec(file)[1].toLowerCase()];
+    if (imageMagicMime(buf) !== expected) throw Object.assign(new Error('只支持发送 PNG、JPEG 或 WebP 格式的图片。'), { code: 'invalid_image_type' });
+    loaded.push(asDataUrl ? `data:${expected};base64,${buf.toString('base64')}` : file);
+  }
+  return loaded;
 }
 
 function claudeStreamInput(brief, images) {
@@ -507,7 +596,7 @@ const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the t
 
 // What the worker reads before the brief: the task's shared ledger, the boundaries of the modules it may change, the
 // paths it may change, the standing rules, and how to hand its findings back.
-function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env } = {}) {
+function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
   const parts = options.roleCard ? [options.roleCard] : [];
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
@@ -524,7 +613,7 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
   else {
     const handoff = !options.small && isSshDispatch(env) && readSshHandoff(env.AGENTRIX_SSH_HANDOFF_FILE);
     if (handoff && (!options.roleCard || Buffer.byteLength(handoff) <= contextBudget)) parts.push(`# Project background (from desktop handoff)\n\n${handoff}`);
-    if (team && !smallReadOnly) parts.push(...team.context(id, before));
+    if (team && git && !smallReadOnly) parts.push(...team.context(id, before));
   }
   if (smallReadOnly) parts.push('# Files you may change\n\nNone.');
   else if (options.allow.length) {
@@ -751,17 +840,29 @@ function dispatchArguments(argv) {
   return { args, jsonl };
 }
 
-function scopeReport(checking, changed, outOfScope, attributable, team) {
+function scopeReport(checking, changed, outOfScope, attributable, inGit) {
   if (!checking) return { state: 'off', count: 0, files: [] };
-  if (changed === null) return { state: 'unchecked', count: 0, files: [], unavailable: team ? 'working-tree' : 'git' };
+  if (changed === null) return { state: 'unchecked', count: 0, files: [], unavailable: inGit ? 'working-tree' : 'git' };
   const files = attributable ? outOfScope : changed;
   const state = !files.length ? 'ok' : attributable ? 'out-of-scope' : 'changed';
   return { state, count: files.length, files: files.slice(0, 10) };
 }
 
+function findTeamForRun(cwd, id, env, { includeDetached = false } = {}) {
+  const { team, git } = coordinationTeam(cwd, { create: false, env });
+  const has = candidate => Boolean(candidate && (candidate.live().some(entry => entry.id === id)
+    || includeDetached && fs.existsSync(path.join(candidate.directory, 'detached', id + '.json'))));
+  if (has(team)) return { team, git };
+  if (git && env?.AGENTRIX_STANDALONE_TEAM_ROOT) {
+    const fallback = standaloneTeam(env.AGENTRIX_STANDALONE_TEAM_ROOT, cwd, false);
+    if (has(fallback)) return { team: fallback, git: false };
+  }
+  return { team, git };
+}
+
 async function stopWorker(argv, emit, { env, labMeter }) {
   try {
-    const options = argumentsOf(argv), team = projectTeam(options.cwd);
+    const options = argumentsOf(argv), { team } = findTeamForRun(options.cwd, options.id, env, { includeDetached: true });
     if (!team) throw new Error('Team commands require a git repository');
     const store = detachedRuns(options.cwd, false, team);
     const read = receiptReader(store, emit);
@@ -802,26 +903,47 @@ async function readStdinText(stream = process.stdin, limit = 32768) {
   return Buffer.concat(chunks).toString('utf8');
 }
 
-async function interveneWorker(argv, emit, { stdin = process.stdin } = {}) {
+function parseIntervenePayload(raw, jsonStdin) {
+  if (!jsonStdin) return raw !== null && validText(raw) ? { text: raw } : { error: 'invalid_text' };
+  if (raw === null) return { error: 'invalid_text' };
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return { error: 'invalid_json' }; }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return { error: 'invalid_json' };
+  if (Object.keys(parsed).some(key => !['text', 'imageFiles', 'brokerImageRef'].includes(key))) return { error: 'invalid_request' };
+  if (!validText(parsed.text)) return { error: 'invalid_text' };
+  const imageFiles = parsed.imageFiles === null ? undefined : parsed.imageFiles;
+  const brokerImageRef = parsed.brokerImageRef === null ? undefined : parsed.brokerImageRef;
+  return { text: parsed.text, imageFiles, brokerImageRef };
+}
+
+function insideStandaloneRoot(root, cwd) {
+  if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')) return false;
+  try {
+    const relative = path.relative(fs.realpathSync(root), fs.realpathSync(cwd));
+    return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+  } catch { return false; }
+}
+
+async function interveneWorker(argv, emit, { env = process.env, stdin = process.stdin } = {}) {
   const send = (id, messageId, status, reason) => {
     emit(dispatchEvent('intervention', id, { messageId, status, ...(reason && { reason: oneLine(reason).slice(0, 160) }) }));
     return status === 'queued' ? 0 : 1;
   };
-  let options, text;
+  let options, raw;
   try { options = argumentsOf(argv); } catch (error) {
     const i = argv.indexOf('--control-id');
     return send(runId(argv[1]) ? argv[1] : null, i > 0 && runId(argv[i + 1]) ? argv[i + 1] : null, 'rejected', error.message);
   }
-  const { id, controlId, messageId, cwd } = options;
+  const { id, controlId, messageId, cwd, jsonStdin } = options;
   const reject = reason => send(id, controlId, 'rejected', reason), queued = () => send(id, controlId, 'queued');
-  try { text = await readStdinText(stdin); } catch (error) { return reject(error.message); }
-  if (text === null || !validText(text)) return reject('invalid_text');
+  try { raw = await readStdinText(stdin); } catch (error) { return reject(error.message); }
+  const payload = parseIntervenePayload(raw, jsonStdin);
+  if (payload.error) return reject(payload.error);
   if (!fs.statSync(cwd, { throwIfNoEntry: false })?.isDirectory()) return reject('invalid_cwd');
-  const team = projectTeam(cwd);
-  if (!team) {
-    try { execFileSync('git', ['rev-parse', '--git-common-dir'], { cwd, stdio: 'ignore', windowsHide: true }); return reject('worker_unavailable'); }
-    catch { return reject('not_a_git_repository'); }
-  }
+  let found;
+  try { found = findTeamForRun(cwd, id, env); } catch (error) { return reject(error.message); }
+  const { team, git } = found;
+  if (!team) return reject(git || insideStandaloneRoot(env?.AGENTRIX_STANDALONE_TEAM_ROOT, cwd) ? 'worker_unavailable' : 'not_a_git_repository');
   const dup = Symbol('dup');
   const has = () => {
     let active = false;
@@ -830,8 +952,13 @@ async function interveneWorker(argv, emit, { stdin = process.stdin } = {}) {
     }
     return active;
   };
+  const room = {
+    ownerMessageId: messageId,
+    ...(payload.imageFiles !== undefined && { imageFiles: payload.imageFiles }),
+    ...(payload.brokerImageRef !== undefined && { brokerImageRef: payload.brokerImageRef }),
+  };
   try {
-    await team.queueControl(id, { id: controlId, at: Date.now(), text, room: { ownerMessageId: messageId } }, () => { if (has()) throw dup; });
+    await team.queueControl(id, { id: controlId, at: Date.now(), text: payload.text, room }, () => { if (has()) throw dup; });
     return queued();
   } catch (error) {
     if (error === dup) return queued();
@@ -1083,7 +1210,7 @@ function workerInput(event, controls, resumeIds, resumeInputId, roomControls) {
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
-function detachedRuns(cwd, create = false, team = projectTeam(cwd, create)) {
+function detachedRuns(cwd, create = false, team = coordinationTeam(cwd, { create }).team) {
   if (team) return new DetachedRuns(path.join(team.directory, 'detached'), { board: team.board });
   // Standalone, non-Git helpers still need receipts that a later invocation can locate.
   return new DetachedRuns(standaloneReceiptDirectory(cwd, { create, temporary: tmpdir(), files: fs, platform: process.platform, uid: process.getuid?.() }));
@@ -1227,8 +1354,9 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     options = argumentsOf(argv, env, seatSnapshot);
     id = options.runId || randomUUID();
     timeout ??= 60000;
-    if (options.reserveWriter && !(isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = projectTeam(options.cwd, true);
-    store ||= team ? detachedRuns(options.cwd, true, team) : detachedRuns(options.cwd, true);
+    const coord = coordinationTeam(options.cwd, { create: true, env });
+    if (options.reserveWriter && !(isReadOnly(options) || ['审查', '调查'].includes(options.role))) team = coord.team;
+    store ||= detachedRuns(options.cwd, true, coord.team);
     file = store.file(id);
     const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
@@ -1416,7 +1544,7 @@ function helperAlive(pid, entry) {
   });
 }
 
-async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd), observe, onTiming,
+async function waitDetached(options, { env = process.env, store = detachedRuns(options.cwd, false, coordinationTeam(options.cwd, { env }).team), observe, onTiming,
   alive = helperAlive, untilAny = false, signal, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const pending = new Set(options.ids); let unknown = false;
   let completed = false, observing = true;
@@ -1502,7 +1630,7 @@ async function run(argv, deps = {}) {
     return 0;
   }
   if (argv[0] === 'stop') return stopWorker(argv, emit, { env, labMeter: deps.labMeter });
-  if (argv[0] === 'intervene') return interveneWorker(argv, emit, { stdin: deps.stdin });
+  if (argv[0] === 'intervene') return interveneWorker(argv, emit, { env, stdin: deps.stdin });
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
@@ -1688,7 +1816,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     catch (error) { spawnError ||= error; }
     return process;
   }
-  let controlClient = null, activeRuntime = null, nativeTurn = null, settleNative, nativeRunning = false, nativeStartupFailure;
+  let controlClient = null, roomControlClient = null, roomControlOpening = null, activeRuntime = null, nativeTurn = null, settleNative, nativeRunning = false, nativeStartupFailure;
+  let brokerDone = false, nativeState = null, wakeNative = null, nativeStartupCode = null;
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
   let controlFailure = 'bootstrap/missing_environment', lastControlFailure, lastControlNotice;
@@ -1706,10 +1835,26 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.refusals?.(refused);
   }
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
-  const roomControls = new Set(), controlImages = new Map(), earlyRoomInputs = [];
+  const roomControls = new Set(), controlImages = new Map(), controlImageRefs = new Map(), earlyRoomInputs = [];
+  const stagedImageFiles = new Set(), stagedImageDirs = new Set();
   const deferredControlIds = [];
-  let resumeControlIds = [], resumeInputId, resumeImages;
-  const queuedImages = () => deferredControlIds.reduce((sum, id) => sum + (controlImages.get(id)?.length || 0), 0);
+  let resumeControlIds = [], resumeInputId, resumeImages, resumeImageRefs;
+  const imageLimit = () => isSshDispatch(env) ? ROOM_IMAGE_LIMIT : 8;
+  const queuedImages = () => deferredControlIds.reduce((sum, cid) => sum + (controlImages.get(cid)?.length || 0), 0);
+  const queuedImageRefs = () => deferredControlIds.reduce((sum, cid) => sum + (controlImageRefs.has(cid) ? 1 : 0), 0);
+  const canQueueAttachments = cid => !(controlImages.get(cid)?.length && queuedImages() + controlImages.get(cid).length > imageLimit())
+    && !(controlImageRefs.has(cid) && queuedImageRefs() + 1 > ROOM_IMAGE_LIMIT);
+  const trackStagedImages = (files, parent) => {
+    for (const file of files || []) {
+      stagedImageFiles.add(file);
+      const dir = path.dirname(file);
+      if (parent === 'images' ? path.basename(dir) === 'images' : path.basename(path.dirname(dir)) === parent) stagedImageDirs.add(dir);
+    }
+  };
+  const cleanupStagedImages = () => {
+    for (const file of stagedImageFiles) try { fs.unlinkSync(file); } catch {}
+    for (const dir of stagedImageDirs) try { fs.rmdirSync(dir); } catch {}
+  };
   const inputFacts = new Map();
   function recordInput(entryId, inputId, origin, ownerMessageIds = []) {
     if (!output.sessionId || typeof entryId !== 'string' || entryId.length > 200 || inputFacts.size >= 2000) return;
@@ -1729,7 +1874,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     controlReceipts.set(messageId, { status, ...(status === 'rejected' && detail && { reason: detail }) });
     if (['queued', 'delivered'].includes(status)) unreadControls.add(messageId);
     if (['consumed', 'rejected'].includes(status)) unreadControls.delete(messageId);
-    if (roomControls.has(messageId)) return;
+    if (roomControls.has(messageId) && status !== 'rejected') return;
     const receipt = { id, messageId, status, at: Date.now(), ...(detail && { reason: detail }) };
     emit(dispatchEvent('intervention', id, receipt));
     send({ type: 'dispatch-receipt', ...receipt });
@@ -1743,8 +1888,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   function queueUnreadControls() {
     for (const [messageId, text] of controlInputs) {
       if (!unreadControls.has(messageId) || deferredControlIds.includes(messageId)) continue;
-      const images = controlImages.get(messageId);
-      if (images?.length && (sshRuntime || queuedImages() + images.length > 8)) {
+      if (!canQueueAttachments(messageId)) {
         recordReceipt(messageId, 'rejected', 'worker_attachments_unavailable'); continue;
       }
       if (retriedControls.has(messageId)) { recordReceipt(messageId, 'rejected', 'worker_ended_before_read'); continue; }
@@ -1943,6 +2087,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let output, rollout;
   const stop = (kind, requested = true) => {
     if (requested) killed = true;
+    wakeNative?.();
     if (activeRuntime) {
       const runtime = activeRuntime;
       if (stoppingRuntime === runtime) return;
@@ -1997,18 +2142,37 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
     }
   };
+  const canReply = () => !ending && !killed && !noResume && !segmentStopped && !exited && !brokerExited
+    && (activeRuntime ? !brokerDone && stoppingRuntime !== activeRuntime
+      && !['stopped', 'stopping', 'failed', 'disconnected'].includes(nativeState)
+      && !(workerProcess && (workerProcess.exitCode !== null || workerProcess.signalCode !== null))
+      : Boolean(child?.pid && child.exitCode === null && child.signalCode === null && stoppingChild !== child));
+  const brokerActive = () => Boolean(controlClient && worker.brokerMethod && !brokerDone && !segmentStopped && !killed);
+  const canCloseInbox = () => {
+    if (ending || killed || noResume) return true;
+    if (messages.length > 0 || unreadControls.size > 0 || nativeRunning) return false;
+    return !(brokerActive() && ['running', 'waiting'].includes(nativeState));
+  };
   const readInbox = (finish = false) => {
     if (!inbox) return Promise.resolve();
     const task = inboxRead.then(async () => {
       let controls;
-      const canClose = finish && !messages.length && unreadControls.size === 0 && !nativeRunning;
-      try { controls = await inbox.take(canClose); }
+      const shouldClose = finish && canCloseInbox() ? canCloseInbox : false;
+      try { controls = await inbox.take(shouldClose); }
       catch (error) {
         // Polling failures must not interrupt the worker. Only an unreadable final empty check prevents closure.
-        if (canClose) throw error;
+        if (shouldClose) throw error;
         return;
       }
       for (const control of controls) {
+        if (ending) {
+          if (control.type !== 'stop') {
+            if (control.room?.imageFiles?.length) trackStagedImages(control.room.imageFiles, 'room-images');
+            if (control.room) roomControls.add(control.id);
+            recordReceipt(control.id, 'rejected', 'worker_ended_without_resume');
+          }
+          continue;
+        }
         if (control.type === 'stop') {
           stops++; segmentStopped = true; noResume ||= !!control.noResume;
           if (control.reason === 'lead' || control.reason === 'owner') stoppedBy ??= control.reason;
@@ -2029,13 +2193,26 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           else interventions++;
           roomRole?.observe(control);
           controlInputs.set(control.id, control.text);
-          const images = control.room?.images;
+          let images = control.room?.images, imageRef;
+          if (control.room?.imageFiles?.length) {
+            trackStagedImages(control.room.imageFiles, 'room-images');
+            if (!usesAppServer && !sshRuntime) { recordReceipt(control.id, 'rejected', 'invalid_images'); continue; }
+            try { images = loadRoomImageFiles(control.room.imageFiles, { asDataUrl: Boolean(sshRuntime) }); }
+            catch (error) { recordReceipt(control.id, 'rejected', error.code || 'image_expired'); continue; }
+          } else if (control.room?.brokerImageRef) {
+            if (worker.brokerMethod !== 'claude-sdk.run') { recordReceipt(control.id, 'rejected', 'invalid_images'); continue; }
+            imageRef = control.room.brokerImageRef;
+          }
           if (images?.length) controlImages.set(control.id, images);
-          const canQueueImages = !images?.length || !sshRuntime && queuedImages() + images.length <= 8;
+          if (imageRef) controlImageRefs.set(control.id, imageRef);
+          const canQueueImages = canQueueAttachments(control.id);
           if (activeRuntime && activeRuntime !== finishingCodex) {
             controlReceipts.set(control.id, null);
             let receipt;
-            try { receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text, images }); }
+            try {
+              receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text,
+                ...(images?.length && { images }), ...(imageRef && { imageRef }) });
+            }
             catch (error) { receipt = { status: error.message === 'control_unavailable' ? 'rejected' : 'unknown', reason: error.message }; }
             if (canQueueImages && receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
               messages.push(control.text); deferredControlIds.push(control.id); receipt.status = 'queued';
@@ -2052,12 +2229,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
       }
     });
-    inboxRead = task.catch(() => {});
-    return task;
-  };
-  const reopenInbox = () => {
-    if (!inbox || noResume || killed || segmentStopped) return Promise.resolve();
-    const task = inboxRead.then(() => inbox.reopen());
     inboxRead = task.catch(() => {});
     return task;
   };
@@ -2082,10 +2253,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (needsBroker && isSshDispatch(env) && !worker.sshBroker) throw new Error('This role cannot run in an SSH project: its model runs only through Agentrix on this computer.');
     if (!['dispatch', 'intercepted'].includes(source)) throw new Error('Unknown dispatch source');
     process.on('SIGINT', onInterrupt); process.on('SIGTERM', onTerminate); process.on('SIGHUP', onHangup);
-    team = projectTeam(options.cwd, true);
+    const coord = coordinationTeam(options.cwd, { create: true, env });
+    team = coord.team;
+    const teamIsGit = coord.git;
     // Watch before registration so a short-lived peer still disables restoration.
     let scopeRoot;
-    if (team) try {
+    if (team && teamIsGit) try {
       const root = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd: options.cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] }).trim();
       scopeRoot = fs.realpathSync.native(root);
     } catch { scopeRestoreBlocked = true; }
@@ -2101,11 +2274,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       } catch { scopeRestoreBlocked = true; }
     };
     const checkBoard = () => {
-      if (!team) { scopeRestoreBlocked = true; return; }
+      if (!team || !teamIsGit) { scopeRestoreBlocked = true; return; }
       try { for (const name of fs.readdirSync(team.board)) checkPeer(name); }
       catch { scopeRestoreBlocked = true; }
     };
-    if (team) {
+    if (team && teamIsGit) {
       try {
         const board = fs.realpathSync.native(team.board), identity = fs.statSync(board, { bigint: true });
         boardWatch = fs.watch(board, (_event, name) => {
@@ -2124,7 +2297,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         checkBoard();
       } catch { scopeRestoreBlocked = true; }
     }
-    const repo = options.allow.length > 0 || options.readOnly ? repoFiles(options.cwd) : undefined;
+    const repo = teamIsGit && (options.allow.length > 0 || options.readOnly) ? repoFiles(options.cwd) : undefined;
     ({ autoAllowedTests, autoTestsSkipped } = expandAutoTests(options, team, id, repo, roleReadOnly()));
     if (team) {
       await team.locked(() => team.register(options, id));
@@ -2149,12 +2322,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     if (killed) throw new Error('Dispatch interrupted before launch');
     const scoped = options.allow.length > 0;
-    beforeGit = gitState(options.cwd);
+    beforeGit = teamIsGit ? gitState(options.cwd) : null;
     const taskBrief = fs.readFileSync(options.brief);
     let memoryContext;
     if (!labMeter && !isSshDispatch(env)) {
       const at = performance.now();
-      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit.head, env, id, openMemory, notice, leadId: send.conversation });
+      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, notice, leadId: send.conversation });
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
       // The helper watches the checks the role runs; what it saw is recorded at handback apart from what the role reports.
@@ -2165,9 +2338,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
     }
     // What the working tree held before the worker, so its own changes can be checked against --allow afterwards.
-    if (scoped || options.readOnly) before = snapshot(options.cwd, repo);
+    if (teamIsGit && (scoped || options.readOnly)) before = snapshot(options.cwd, repo);
     const checking = scoped || Boolean(before);
-    const restoreRoot = scoped && !options.readOnly ? isolatedRoot(options.cwd) : null;
+    const restoreRoot = teamIsGit && scoped && !options.readOnly ? isolatedRoot(options.cwd) : null;
     const exclusiveScope = () => Boolean(restoreRoot && !scopeRestoreBlocked);
     const dirtyBytes = new Map();
     let capturedBytes = 0;
@@ -2225,7 +2398,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
     }
     const inspectScope = () => {
-      const after = checking ? snapshot(options.cwd, before) : null;
+      const after = teamIsGit && checking ? snapshot(options.cwd, before) : null;
       const own = after ? new Set([options.out, `${options.out}.log`, ...(options.readOnly ? [] : [options.ledger])].filter(Boolean)
         .map(file => path.relative(after.root, file).split(path.sep).join('/'))) : null;
       const outbox = after && send.directory && path.relative(after.root, send.directory).split(path.sep).join('/');
@@ -2233,7 +2406,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       return { after, changed, outOfScope: changed && changed.filter(file => !options.readOnly && !matches(options.allow, file)) };
     };
     if (labMeter) options.lab = true;
-    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env });
+    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
@@ -2277,6 +2450,34 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         } else if (controlClient) lastControlFailure = null;
       }
     }
+    async function ensureRoomControl() {
+      if (ending) return null;
+      if (controlClient?.connected) return controlClient;
+      if (roomControlClient?.connected) return roomControlClient;
+      if (roomControlOpening) return roomControlOpening;
+      roomControlOpening = (async () => {
+        try {
+          if (!env.AGENTRIX_BOOTSTRAP) return null;
+          send.refreshEndpoint?.();
+          if (!bootstrap) {
+            if (!send.conversation && fs.statSync(env.AGENTRIX_BOOTSTRAP).size > BOOTSTRAP_LIMIT) return null;
+            bootstrap = send.bootstrap || JSON.parse(fs.readFileSync(env.AGENTRIX_BOOTSTRAP, 'utf8').replace(/^\uFEFF/, ''));
+          }
+          if (!bootstrap?.controlAddress || !bootstrap.controlCapability || !bootstrap.sessionKey) return null;
+          const client = await connectDispatchControl({
+            address: bootstrap.controlAddress, runId: id, projectId: bootstrap.projectId,
+            sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
+            cwd: options.cwd, agent: options.agent, allow: options.allow, readOnly: options.readOnly,
+            purpose: 'room', timeout: 10000,
+          });
+          if (ending) { client.close(); return null; }
+          roomControlClient = client;
+          return client;
+        } catch { return null; }
+        finally { roomControlOpening = null; }
+      })();
+      return roomControlOpening;
+    }
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
     if (!controlClient && needsBroker) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
@@ -2293,16 +2494,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const seat = options.seat ?? memorySeat;
       const ownerMessageId = env.AGENTRIX_ROOM_OWNER_MESSAGE_ID;
-      if ((inbox || runId(ownerMessageId)) && send.directory && validSeat(seat)) {
+      if ((inbox || runId(ownerMessageId) || env.AGENTRIX_ROOM_PEER_ASK) && send.directory && validSeat(seat)) {
         const { createRoomRoleHandler } = require('./role-tools.cjs');
         const seats = Object.keys(liveSeatMap(env.AGENTRIX_BOOTSTRAP) ?? {});
         const remote = isSshDispatch(env);
         const record = remote ? null : event => loadDispatchMemory().recordRoomMessage(memory, event,
           { agent: options.agent, model: output.model }, notice);
         try {
-          roomRole = await openDispatchRoom({ env, bootstrap, team, runId: id, seat, seats, emit: send, record, ownerMessageId, remote,
-            createHandler: createRoomRoleHandler, client: () => controlClient, earlyInputs: earlyRoomInputs,
-            saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
+          roomRole = await openDispatchRoom({ env, bootstrap, team, runId: id, seat, seats, emit: send, record, ownerMessageId, remote, canReply,
+            createHandler: createRoomRoleHandler, client: () => remote && !needsBroker ? ensureRoomControl() : controlClient,
+            earlyInputs: earlyRoomInputs, saveBinding: binding => artifacts.writeRoleRoomBinding(roleFolder, binding) });
         } catch { notice('room_unavailable'); }
       }
     }
@@ -2345,7 +2546,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     function observePermission(event) {
       if (event.replay) return;
       const { type, payload, itemId } = event;
-      if (type === 'worker.refused' && worker.brokerMethod) recordRefusal(payload);
+      if (type === 'worker.refused' && worker.brokerMethod) {
+        recordRefusal(payload);
+        if (worker.recoversDeniedTurn) roleDenial ??= payload;
+      }
       else if (sshRuntime && type === 'request.resolved' && payload.resolution === 'denied' && payload.reason) {
         const refusal = { action: payload.action || 'Tool request', reason: payload.reason };
         recordRefusal(refusal, itemId);
@@ -2375,7 +2579,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       } else if (event.type === 'turn.started') {
         roleDenial = null; nativeTerminalReason = undefined;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
-        if (inbox) void reopenInbox().catch(() => {});
+        wakeNative?.();
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
       } else if (event.type === 'item.upsert' && event.payload.kind === 'user-message' && !event.replay) {
@@ -2407,11 +2611,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         output.failed ||= event.payload.status === 'failed' && !worker.recoversDeniedTurn;
         output.capacity ||= ['serverOverloaded', 'policyCapacityUnavailable', 'flexUnavailable'].includes(event.payload.terminalReason);
         nativeRunning = false;
+        wakeNative?.();
         const { status } = event.payload;
         settleNative?.({ code: status === 'completed' ? 0 : 1, outcome: status, killedBy: status === 'interrupted' ? 'SIGTERM' : null });
-      } else if (event.type === 'session.state' && ['disconnected', 'failed'].includes(event.payload.state)) {
-        nativeRunning = false;
-        settleNative?.({ code: 1, killedBy: null });
+      } else if (event.type === 'session.state') {
+        nativeState = event.payload.state;
+        wakeNative?.();
+        if (['disconnected', 'failed'].includes(event.payload.state)) {
+          nativeRunning = false;
+          settleNative?.({ code: 1, killedBy: null });
+        }
       } else if (event.type === 'path.changed' && ['api', 'subscription'].includes(event.payload.selected)) {
         // Main's broker says how this role is billed: the saved API key, or the CLI's own sign-in.
         nativeBilling = event.payload.selected;
@@ -2434,7 +2643,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       };
       // Drain board notifications before taking the lock for the final exclusive check.
       await new Promise(resolve => setImmediate(resolve));
-      try { if (team) await team.locked(restore); else restore(); }
+      try { if (team && teamIsGit) await team.locked(restore); else restore(); }
       catch (error) { notice('scope_restore_failed', oneLine(error.message)); }
       const outOfScope = attributable ? observedOutOfScope : null;
       rejectDeferredControls();
@@ -2476,7 +2685,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const header = `${new Date().toISOString().slice(0, 16).replace('T', ' ')} · ${options.title} · ${options.agent} ${route.model} · session ${resumeSession || output.sessionId || 'unreported'}`;
       const bookkeeping = await recordTeam({ answer: finalAnswer, findings, header });
       if (!team) { try { recordFindings(options, findings ?? finalAnswer, header); } catch {} }
-      const scope = scopeReport(checking, changed, outOfScope, attributable, team);
+      const scope = scopeReport(checking, changed, outOfScope, attributable, teamIsGit);
       const exitCode = Number.isInteger(result.code) ? (result.code === 0 && unconfirmed ? 1 : result.code) : result.killedBy ? 128 + (signals[result.killedBy] || 1) : 1;
       finishMemory({ result: roleResult, answer: finalAnswer, reason, needsDecision, detail, stoppedBy, changed }, codeState, attributable ? change : null, exitCode);
       const measured = usage(), { outputTokens, activeMs } = measured;
@@ -2507,24 +2716,38 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       });
       return exitCode;
     };
+    const sshRoomImages = isSshDispatch(env) && env.AGENTRIX_ROOM_IMAGES_FILE ? readSshRoomImages(env.AGENTRIX_ROOM_IMAGES_FILE) : null;
+    if (sshRoomImages) {
+      stagedImageFiles.add(sshRoomImages.manifestFile);
+      trackStagedImages(sshRoomImages.imageFiles, 'images');
+    }
     const roomImages = roleFolder && runId(env.AGENTRIX_ROOM_OWNER_MESSAGE_ID) && !isSshDispatch(env)
       ? await loadDispatchMemory().roomImages(roleFolder) : undefined;
+    let initialRoomImages = roomImages, initialImageRefs;
+    if (sshRoomImages?.imageFiles) {
+      if (!usesAppServer && !sshRuntime) throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+      initialRoomImages = loadRoomImageFiles(sshRoomImages.imageFiles, { asDataUrl: Boolean(sshRuntime) });
+    } else if (sshRoomImages?.brokerImageRef) {
+      if (worker.brokerMethod !== 'claude-sdk.run') throw Object.assign(new Error('Invalid room attachments'), { code: 'invalid_images' });
+      initialImageRefs = [sshRoomImages.brokerImageRef];
+    }
     let result;
     for (;;) {
       detached?.activity?.({}, true);
-      workerProcess = null; brokerExited = false; nativeTurn = null; nativeTerminalReason = undefined;
+      workerProcess = null; brokerExited = false; brokerDone = false; nativeTurn = null; nativeState = null; wakeNative = null; nativeTerminalReason = undefined; nativeStartupCode = null;
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();
         const nextRollout = new CodexRollout(env.CODEX_HOME || path.join(homedir(), '.codex'), nextOutput);
         if (usesAppServer) await nextRollout.prepare(resumeSession);
-        await reopenInbox().catch(() => {});
         await readInbox();
         if (noResume || killed || spawnError) break;
         completedUsage = usage(); output = nextOutput; rollout = nextRollout;
         resumeControlIds = deferredControlIds.splice(0); resumeInputId = null;
-        const pendingImages = resumeControlIds.flatMap(id => controlImages.get(id) || []);
+        const pendingImages = resumeControlIds.flatMap(cid => controlImages.get(cid) || []);
+        const pendingRefs = resumeControlIds.map(cid => controlImageRefs.get(cid)).filter(Boolean);
         resumeImages = pendingImages.length ? pendingImages : undefined;
+        resumeImageRefs = pendingRefs.length ? pendingRefs : undefined;
         for (const id of resumeControlIds) retriedControls.add(id);
         segmentConfirmed = false; segmentStopped = false; stoppedBy = null; exited = false;
         drained = new Promise(resolve => { drain = resolve; });
@@ -2534,7 +2757,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
         brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
-          { id, repo, before: checking ? before : undefined, memoryContext, env });
+          { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
       }
       if (controlClient || usesAppServer || sshRuntime) {
         if (killed) throw new Error('Dispatch interrupted before launch');
@@ -2544,7 +2767,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           readOnly, allow: options.allow, env: workerEnv, roleServer,
           providerSessionId: effective.resume || null };
         const completion = new Promise(resolve => { settleNative = resolve; });
-        let brokerDone = false;
         if (usesAppServer) {
           spec.observeProtocol = codexActivity(evidence => detached?.activity?.(evidence), () => nativeTurn);
           codexAccountKey = controlClient?.accountKey || null;
@@ -2585,7 +2807,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           pendingLimits = read;
           pollTimer = setInterval(() => { void rollout.read(); }, POLL_INTERVAL);
           const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
-            images: resumeSession ? (resumeImages ?? options.images) : roomImages ?? options.images });
+            images: resumeSession ? (resumeImages ?? options.images) : initialRoomImages ?? options.images });
           if (receipt.status !== 'delivered') throw new Error('native_input_' + receipt.status);
           result = await completion;
         } else if (sshRuntime) {
@@ -2611,26 +2833,38 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             throw Object.assign(new Error(agyStartupMessage(error, { kind: 'ssh', providerSessionId: effective.resume || null })), { code: error.code });
           }
           child = { pid: activeRuntime.pid, exitCode: null };
-          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8') });
-          if (receipt.status === 'rejected') throw new Error('native_input_rejected');
+          const segmentImages = resumeSession ? resumeImages : initialRoomImages;
+          const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text: brief.toString('utf8'),
+            ...(segmentImages?.length && { images: segmentImages }) });
+          if (receipt.status === 'rejected') {
+            if (segmentImages?.length) {
+              const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
+              throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
+            }
+            throw new Error('native_input_rejected');
+          }
           result = await completion;
         } else {
           nativeBilling = 'api';
           activeRuntime = { send: async input => {
-            const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text, images: input.images });
+            const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text,
+              ...(input.images?.length && { images: input.images }), ...(input.imageRef && { imageRef: input.imageRef }) });
             return typeof receipt === 'string' ? { status: receipt } : receipt;
           },
             interrupt: () => controlClient.request('control.deliver', { messageId: randomUUID(), type: 'stop' }), close() {} };
           // Main's broker owns this process. It supplies execution evidence in the streamed events.
           child = { pid: 'broker', exitCode: null };
           if (!started) workerStartedAt = Date.now();
-          const segmentImages = resumeSession ? resumeImages : roomImages;
+          const segmentImages = resumeSession ? resumeImages : initialRoomImages;
+          const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
           const remote = controlClient.request(worker.brokerMethod, { prompt: brief.toString('utf8'), model: options.model, effort: options.effort,
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
             ...(segmentImages?.length && { images: segmentImages }),
+            ...(segmentImageRefs?.length && { imageRefs: segmentImageRefs }),
             ...(roleFolder && { roleResultFolder: roleFolder }) }).then(value => {
             brokerDone = true;
             nativeRunning = false;
+            wakeNative?.();
             // The broker settles every run with a status; a reply without one ends the role as failed.
             const result = { code: value?.status === 'completed' ? 0 : 1, outcome: value?.status || 'failed',
               killedBy: value?.status === 'interrupted' ? 'SIGTERM' : null };
@@ -2639,16 +2873,45 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           }).catch(error => {
             brokerDone = true;
             nativeRunning = false;
-            if (!started && !nativeStartupFailure && error?.message) nativeStartupFailure = diagnosticLine(error.message);
+            wakeNative?.();
+            if (!started) {
+              if (!nativeStartupCode && ROOM_IMAGE_CODES.has(error?.code)) nativeStartupCode = error.code;
+              const message = ROOM_IMAGE_CODES.has(error?.code) ? error.reason || error.message : error?.message;
+              if (!nativeStartupFailure && message) nativeStartupFailure = diagnosticLine(message);
+            }
             const failed = { code: 1, killedBy: segmentStopped || killed ? 'SIGTERM' : null };
             settleNative?.(failed); return failed;
           });
           result = await Promise.race([completion, remote]);
           activeRuntime.finished = remote;
         }
+        const waitForNativeIdle = () => new Promise(resolve => {
+          if (nativeRunning || !brokerActive() || !['running', 'waiting'].includes(nativeState)) { resolve(); return; }
+          let done = false;
+          const wake = () => { if (!done) { done = true; wakeNative = null; resolve(); } };
+          wakeNative = wake;
+          settleNative = value => { result = value; wake(); };
+          void activeRuntime.finished.then(wake, wake);
+        });
+        const finishBroker = async allow => {
+          const next = new Promise(resolve => { settleNative = resolve; });
+          const receipt = await controlClient.request('control.finish', allow ? {} : { allowContinuation: false })
+            .catch(() => ({ status: 'unknown' }));
+          continuedDeniedTurn ||= receipt?.continued === true;
+          // A queued finish may settle at idle or leave another turn to acknowledge.
+          if (receipt?.status !== 'queued' && !nativeRunning) return false;
+          const following = await Promise.race([next, activeRuntime.finished]);
+          if (brokerDone) return false;
+          result = following;
+          return true;
+        };
         for (;;) {
+          if (nativeRunning) {
+            result = await new Promise(resolve => { settleNative = resolve; });
+            continue;
+          }
           const allowContinuation = !continuedDeniedTurn && (result.code === 0 || worker.recoversDeniedTurn && nativeTurn && !result.killedBy);
-          if (sshRuntime && roleDenial && roleFolder && !nativeRunning && !segmentStopped && !killed && allowContinuation) {
+          if (sshRuntime && roleDenial && roleFolder && !segmentStopped && !killed && allowContinuation) {
             await readInbox(false); await inboxRead;
             if (!nativeRunning && !segmentStopped && !killed) {
               const saved = await artifacts.readRoleResultFile(roleFolder, id).catch(() => true);
@@ -2661,23 +2924,24 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               }
             }
           }
-          await readInbox(true); await inboxRead;
-          if (!nativeRunning) {
-            if (controlClient && worker.brokerMethod && !segmentStopped && !killed) {
-              const next = new Promise(resolve => { settleNative = resolve; });
-              const receipt = await controlClient.request('control.finish', allowContinuation ? {} : { allowContinuation: false })
-                .catch(() => ({ status: 'unknown' }));
-              continuedDeniedTurn ||= receipt?.continued === true;
-              // A queued finish may settle at idle or leave another turn to acknowledge.
-              if (receipt?.status === 'queued' || nativeRunning) {
-                if ((receipt?.continued === true || nativeRunning) && !brokerDone) await reopenInbox().catch(() => {});
-                const following = await Promise.race([next, activeRuntime.finished]);
-                if (!brokerDone) { result = following; continue; }
-              }
-            }
-            break;
+          if (brokerActive() && ['running', 'waiting'].includes(nativeState)) {
+            await readInbox(false);
+            if (nativeRunning) continue;
+            if (brokerActive() && ['running', 'waiting'].includes(nativeState)) { await waitForNativeIdle(); continue; }
           }
-          result = await new Promise(resolve => { settleNative = resolve; });
+          let finishSent = false;
+          if (brokerActive() && worker.recoversDeniedTurn && roleDenial && roleFolder && allowContinuation) {
+            await readInbox(false);
+            if (nativeRunning) continue;
+            if (brokerActive() && roleDenial && allowContinuation) {
+              if (await finishBroker(true)) continue;
+              finishSent = true;
+            }
+          }
+          await readInbox(true); await inboxRead;
+          if (nativeRunning || brokerActive() && ['running', 'waiting'].includes(nativeState)) continue;
+          if (!finishSent && brokerActive() && await finishBroker(allowContinuation)) continue;
+          break;
         }
         if (usesAppServer) { await rollout.pending; await rollout.read(); }
         confirm(true);
@@ -2693,10 +2957,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
         await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; clearInterval(pollTimer);
         finishingCodex = null;
-        if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1);
+        if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
         if (messages.length && (result.code === 0 || segmentStopped) && !killed && !noResume && !spawnError && output.sessionId) {
           const { changed, outOfScope } = inspectScope();
-          if (checking && (changed === null || outOfScope.length && exclusiveScope())) break;
+          if (teamIsGit && checking && (changed === null || outOfScope.length && exclusiveScope())) break;
           resumeSession = output.sessionId; controlClient?.close(); controlClient = null;
           // The rejected correction is known not to have executed; resume only that input, on the same billing path.
           if (!sshRuntime) {
@@ -2769,12 +3033,14 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       await readInbox(!messages.length);
       if (!messages.length || killed || noResume || unconfirmed || spawnError) break;
-      if (checking) {
+      if (teamIsGit && checking) {
         const { changed, outOfScope } = inspectScope();
         if (changed === null || outOfScope.length && exclusiveScope()) break;
       }
       resumeSession = output.sessionId;
     }
+    ending = true;
+    roomRole?.close();
     if (inbox) { await inbox.close(); await readInbox(); }
     clearInterval(inboxTimer); clearInterval(rateTimer);
     return await finalize(result);
@@ -2784,15 +3050,19 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       failed(refusal, 1, error.code);
       return 1;
     }
+    const failCode = ROOM_IMAGE_CODES.has(error?.code) ? error.code : null;
     if (finalize && child) {
+      ending = true;
+      roomRole?.close();
       spawnError ||= error;
       notice('runtime_failed', oneLine(error.message));
       try { stop('SIGTERM', false); await treeStop; await activeRuntime?.finished; } catch {}
-      if (!started) failed(error.message, 1, 'runtime');
+      if (inbox) try { await inbox.close(); await readInbox(); } catch {}
+      if (!started) failed(error.message, 1, failCode || 'runtime');
       try { return await finalize({ code: 1, killedBy: killed || segmentStopped ? 'SIGTERM' : null }); }
       catch (failure) { notice('finalization_failed', oneLine(failure.message)); }
     }
-    failed(error.message, 1, options ? 'runtime' : 'admission');
+    failed(error.message, 1, failCode || (options ? 'runtime' : 'admission'));
     if (child?.pid) stop('SIGTERM', false);
     if (options) {
       const reason = unconfirmed ? 'unconfirmed' : stoppedOnRequest() ? 'killed' : 'error';
@@ -2830,6 +3100,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       if (exitUnconfirmed) detached?.deferArtifactSettlement?.();
       else if (localArtifacts) await fs.promises.rm(localArtifacts.folder, { recursive: true, force: true }).catch(() => {});
       controlClient?.close();
+      roomControlClient?.close();
+      cleanupStagedImages();
       if (!treeStopError && !nativeStopUnconfirmed && !exitUnconfirmed && (workerProcess?.pid || brokerExited || !child)) detached?.executionExited?.();
       try { memory?.close?.(); } catch { notice('memory_write_unavailable', 'close'); }
     }
@@ -2839,8 +3111,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, recordFindings, WorkerOutput, CodexRollout, workerInput,
-  ROLE_ANSWER_RULE, runtimeFiles, dispatchCompanions,
+module.exports = { PLAIN_REPLIES, REPORT_RULES_SECTION, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf,
+  recordFindings, WorkerOutput, CodexRollout, workerInput,
+  ROLE_ANSWER_RULE, runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,
   run, startDetached, runDetached, waitDetached, detachedRuns, readDetachedRun, locateCodex, locateClaude, executable, validateSmallScope, RATE_INTERVAL,
   openDispatchMemory, readCodeFingerprint, startMemoryRun, createStepTracker };

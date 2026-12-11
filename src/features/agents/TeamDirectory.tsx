@@ -11,7 +11,7 @@ import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
-import { offlineWords, stuckWords } from '../../shared/member-state.ts';
+import { type MemberPresence, memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
 import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -26,7 +26,7 @@ import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, directoryMembers, isUnread, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
+  type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
   teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { openMemberWindow } from './member-window.ts';
@@ -138,21 +138,24 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
 
 // The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone. Once the team's
 // lead seat is known it has the menu, like any member, and the hover @ while there is a member to address beside it (alone: main lists nobody).
-function LeadCard({ terminal, now, onOpen, seat, alone, act }: {
-  terminal: ProjectTerminal | undefined; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null; alone: boolean; act: Actions;
+// Its mark follows the members' one rule: a round in progress first, then main's presence of the lead (offline: the clock and why).
+function LeadCard({ terminal, presence, now, onOpen, seat, alone, act }: {
+  terminal: ProjectTerminal | undefined; presence: MemberPresence | null; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null;
+  alone: boolean; act: Actions;
 }) {
   const turn = useMainTurn(terminal);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
   const name = model ? modelName(model) : null;
-  const status: Status = turn?.cli.waiting ? 'awaiting' : turn?.activity === 'working' ? 'working' : 'idle';
+  const mark = memberMark({ awaiting: !!turn?.cli.waiting, working: turn?.activity === 'working', presence });
+  const status: Status = mark === 'online' ? 'idle' : mark;
   const queued = turn?.prompts.filter(prompt => prompt.state !== 'working').length ?? 0;
   const doing = turn?.working ? t('处理中：{summary}', { summary: turn.working.summary }) : turn?.background ? turn.summary
     : terminal?.action && !terminal.action.done ? actionText(terminal.action) : t('正在处理');
-  const preview = !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t('等待你确认')
+  const preview = status === 'offline' && presence ? offlineWords(presence, t) : !turn ? t('未启动') : status === 'awaiting' ? turn.cli.message || t('等待你确认')
     : status === 'working' ? doing + (queued ? t('（另有 {count} 条排队）', { count: queued }) : '') : name ? t('待命 · {model}', { model: name }) : t('待命');
   const since = knownTime(turn?.working?.at), ended = leadEndedAt(terminal);
   const indicator = status === 'awaiting' ? { kind: 'awaiting' as const } : status === 'working' && since ? { kind: 'elapsed' as const, at: now - since }
-    : status === 'idle' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
+    : status !== 'working' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
   const rate = rateValue(usage?.rate);
   const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
@@ -239,7 +242,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
-        <LeadCard terminal={lead} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
+        <LeadCard terminal={lead} presence={leadPresence(info)} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
         {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} labels={labels} projectId={projectId} act={act} />)}
       </ul>
       {alone && <p className="team-config-hint" data-team-hint>{t('现在只有总指挥。点「团队与模型」添加成员。')}</p>}

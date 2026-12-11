@@ -216,3 +216,12 @@ export function liveItems(entries: Iterable<LiveEntry>): LiveItem[] {
   const sorted = [...entries].sort(byTime);
   return [...onePerRole(runItems(sorted)), ...sayItems(sorted), ...wakeItems(sorted)].sort(byTime);
 }
+
+// The room's items of an earlier segment, which its history draws in their place above the switch line: all but a run still in progress, which
+// stays live with its line at work and clock until it ends. ids: the entries they come from, which the live items then leave to the history.
+export function settledItems(entries: readonly LiveEntry[]): { items: LiveItem[]; ids: string[] } {
+  const said = entries.filter(entry => liveBlock(entry));
+  const going = new Set(runItems(said).filter(inProgress).map(run => run.runId));
+  const settled = said.filter(entry => { const block = liveBlock(entry)!; return block.kind === 'role-talk' || !going.has(block.runId); });
+  return { items: liveItems(settled), ids: settled.map(entry => entry.id) };
+}

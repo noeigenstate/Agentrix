@@ -6,6 +6,7 @@ import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker, RoomBlock, RoomDelivery, RoomDeliveryStatus, RoomEntry, RoomHistoryPage, RoomTarget } from '../../shared/room-types';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelName } from '../../shared/model-name.ts';
+import { roomKey, settledItems, type LiveEntry, type LiveItem } from './room-live';
 
 export type RoomGroup = RoomHistoryPage['segments'][number];
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
@@ -23,6 +24,8 @@ const deliveryNotes = (deliveries: readonly RoomDelivery[], names: TargetNames) 
 export type RoomPart =
   | { kind: 'feed'; key: string; agent: AgentProvider; role: 'lead' | 'role' | 'subagent'; seatId: string | null; seatName: string | null; model: string | null; entries: HistoryEntry[] }
   | { kind: 'unconfirmed'; key: string; entry: HistoryEntry }
+  // A role's run that ended, or its words calling the owner, drawn as the live conversation draws them (RoomLiveItem).
+  | { kind: 'room'; key: string; item: LiveItem }
   | { kind: 'seam'; key: string; at: number | null; seam: Seam };
 type Feed = Extract<RoomPart, { kind: 'feed' }>;
 
@@ -47,9 +50,18 @@ export function historyEntry(entry: RoomEntry, names?: TargetNames): HistoryEntr
 }
 
 // A segment's records as parts: a feed runs while the same agent speaks, the owner's words join the feed they answer or open, and an input of
-// unconfirmed origin stands alone. The segment ends with the switch line to the next one, when main gave it.
+// unconfirmed origin stands alone. The room's items of the segment (settledItems) stand between them by time, after the records of their own time.
+// The segment ends with the switch line to the next one, when main gave it.
 export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names?: TargetNames): RoomPart[] {
-  const parts: RoomPart[] = [];
+  const parts: RoomPart[] = [], { items } = settledItems(entries);
+  let feed: Feed | null = null, next = 0;
+  // The items said before a time (main puts a record with none first); with no time, all that are left.
+  const said = (until: number | null) => {
+    for (; next < items.length && (until === null || (items[next].at ?? Infinity) < until); next++) {
+      parts.push({ kind: 'room', key: `${segment.id}:${items[next].key}`, item: items[next] });
+      feed = null;
+    }
+  };
   // The lead's model, when its records name none, is the segment's verified one; a role's is only its own.
   const voice = (speaker: RoomAgentSpeaker) => ({ agent: speaker.agent ?? segment.agent, role: speaker.role, seatId: speaker.seatId, seatName: speaker.seatName,
     model: verifiedModel(speaker) ?? (speaker.role === 'lead' ? verifiedModel(segment.speaker) : null) });
@@ -58,8 +70,8 @@ export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names
     parts.push(made);
     return made;
   };
-  let feed: Feed | null = null;
   for (const record of entries) {
+    said(record.at ?? -Infinity);
     const entry = historyEntry(record, names), speaker = record.speaker;
     if (!entry) continue;
     // Agentrix's notice to the agent is never drawn, but it stays in the feed as main's own message, where the answer to it may begin a round (opensRound).
@@ -72,6 +84,7 @@ export function segmentParts({ segment, entries, switchAfter }: RoomGroup, names
     if (!feed || spoke && speakerKey(speaker, segment.agent) !== `${feed.role}|${feed.seatId ?? ''}|${feed.agent}`) feed = open(speaker, entry.id);
     feed.entries.push(entry);
   }
+  said(null);
   const seam = switchAfter?.blocks.find((block): block is Seam => block.kind === 'seam');
   if (switchAfter && seam) parts.push({ kind: 'seam', key: switchAfter.id, at: switchAfter.at, seam });
   return parts;
@@ -86,6 +99,38 @@ export function roomParts(groups: readonly RoomGroup[], names?: TargetNames): Ro
     drawn = part.kind !== 'seam';
     return !empty;
   });
+}
+
+// What the history draws of its groups, by main's entry id: the records it draws as words and the room's items it draws in their segment.
+export const historyIds = (groups: readonly RoomGroup[]) => groups.flatMap(group =>
+  [...group.entries.filter(entry => historyEntry(entry)).map(entry => entry.id), ...settledItems(group.entries).ids]);
+
+// Main's newest word on the history's records, from what it pushed since a page was read (room:entries): a changed receipt, a run that ended or an
+// answer that came replaces the record it names or joins its segment by time, so a receipt drawn above the switch line is never stale and what a
+// segment said is drawn in it, never under the switch line. A group nothing changed is the same group.
+export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string, LiveEntry>): readonly RoomGroup[] {
+  if (!live.size) return groups;
+  const pushed = new Map<string, Map<string, RoomEntry>>();
+  // The record main pushed is the one it stored (electron/app/room-entries.cjs), only typed with the room's own blocks.
+  for (const entry of live.values()) {
+    const segment = pushed.get(entry.segmentId) ?? new Map<string, RoomEntry>();
+    pushed.set(entry.segmentId, segment.set(roomKey(entry.id), entry as RoomEntry));
+  }
+  let changed = false;
+  const next = groups.map(group => {
+    const newer = new Map(pushed.get(group.segment.id));
+    if (!newer.size) return group;
+    const entries = group.entries.map(entry => { const key = roomKey(entry.id), update = newer.get(key); newer.delete(key); return update ?? entry; });
+    // Main's order: by time, a record with none first; records of one time keep theirs.
+    if (newer.size) {
+      entries.push(...newer.values());
+      entries.sort((a, b) => (a.at ?? -1) - (b.at ?? -1));
+    }
+    if (entries.length === group.entries.length && entries.every((entry, index) => entry === group.entries[index])) return group;
+    changed = true;
+    return { ...group, entries };
+  });
+  return changed ? next : groups;
 }
 
 // An older page goes before the groups already shown; a segment cut between two pages is one group again, keeping the newer page's switch line.

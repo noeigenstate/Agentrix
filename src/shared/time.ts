@@ -18,6 +18,19 @@ export function relativeTime(timestamp: number | null | undefined, now: number) 
   return new Date(at).toLocaleDateString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN');
 }
 
+const dayStart = (at: number) => new Date(at).setHours(0, 0, 0, 0);
+
+// A moment as a clock on the wall reads it: the time alone today, 明天 before it tomorrow, and the date in the interface language before it on any
+// other day, so a time a day away never reads as minutes away.
+export function dayClock(at: number, now: number) {
+  const locale = currentLanguage() === 'en' ? 'en-US' : 'zh-CN', date = new Date(at);
+  const time = date.toLocaleTimeString(locale, { hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+  const days = Math.round((dayStart(at) - dayStart(now)) / DAY);
+  if (days === 0) return time;
+  if (days === 1) return t('明天 {time}', { time });
+  return `${date.toLocaleDateString(locale, { month: 'short', day: 'numeric' })} ${time}`;
+}
+
 // How long until relativeTime's words for this timestamp next change (the seconds go in fives); null for no time and once it is a date.
 export function relativeTimeChange(timestamp: number | null | undefined, now: number) {
   const at = knownTime(timestamp);

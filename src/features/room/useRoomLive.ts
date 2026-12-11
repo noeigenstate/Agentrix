@@ -37,11 +37,16 @@ function follow(projectId: string, terminalId: string) {
 
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
 
-// A pane's items in time order, without those its history above the switch line draws.
-export function useRoomLive(projectId: string, terminalId: string): LiveItem[] {
+// A pane's entries as main last pushed them, those its history draws included: the history takes main's newest word on its own segments from them.
+export function usePaneEntries(projectId: string, terminalId: string): ReadonlyMap<string, LiveEntry> {
   useEffect(() => follow(projectId, terminalId), [projectId, terminalId]);
   const key = paneKey(projectId, terminalId);
-  const pane = useSyncExternalStore(subscribe, () => panes.get(key) ?? EMPTY, () => EMPTY);
+  return useSyncExternalStore(subscribe, () => panes.get(key) ?? EMPTY, () => EMPTY);
+}
+
+// A pane's items in time order, without those its history above the switch line draws.
+export function useRoomLive(projectId: string, terminalId: string): LiveItem[] {
+  const pane = usePaneEntries(projectId, terminalId);
   const drawn = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
   return useMemo(() => liveItems([...pane.values()].filter(entry => !drawn.has(roomKey(entry.id)))), [pane, drawn]);
 }

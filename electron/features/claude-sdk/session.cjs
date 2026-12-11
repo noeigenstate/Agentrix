@@ -371,14 +371,17 @@ function createClaudeSession(spec, emit, dependencies) {
   async function start() {
     if (closed || started) throw new Error('会话已停止。');
     setState('starting');
+    // A close during an await ran its cleanup before this start held the channel: the start ends it and goes no further.
+    const assertOpen = () => { if (closed || stopping) { remote?.connection.close(); throw new Error('会话已停止。'); } };
     try {
       if (spec.kind === 'ssh') {
         remote = await openRemote(spec, dependencies.launchRemote, remoteAbort.signal);
+        assertOpen();
         executable = 'claude';
       } else executable = await resolveExecutable({ env: spec.env || process.env });
       root = remote ? remote.root : localRoot();
       if (!executable) throw Object.assign(new Error('未找到原生 Claude Code，无法通过 API 运行'), { code: 'native_cli_required' });
-      sdk = await loadSdk(); started = true; setState('idle');
+      sdk = await loadSdk(); assertOpen(); started = true; setState('idle');
       return { runtimeSessionId: spec.runtimeSessionId };
     } catch (error) {
       if (stopping || closed) throw new Error('会话已停止。');

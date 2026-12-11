@@ -1,0 +1,105 @@
+// Bridges unexpected SSH channel loss on an owner Claude session to provider-neutral disconnect events.
+// Without an active query, claude-sdk holds no child process and never observes channel exit; with one,
+// SDK exit errors surface as `failed` (`sdk_failed`) instead of `disconnected`. Wrapping the SSH owner
+// runtime here lets the router and UI treat SSH Claude disconnects identically to Codex and Antigravity.
+const { randomUUID: defaultRandomUUID } = require('node:crypto');
+
+const ENDED_STATES = new Set(['stopped', 'failed', 'disconnected']);
+const DEFAULT_DISCONNECT_REASON = 'SSH 连接已断开，请重新连接。';
+const TURN_INTERRUPTED_MESSAGE = 'SSH 连接已断开，本轮已中断，不确定远端是否已完成。';
+const SEND_DISCONNECTED_ERROR = 'SSH 连接已断开，消息尚未发送。请先重新连接后再发。';
+
+function syntheticEvent(spec, tracker, randomUUID, now, type, payload, turnId = null) {
+  return {
+    schemaVersion: 1, eventId: randomUUID(), connectionEpoch: tracker.epoch || randomUUID(),
+    projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId,
+    providerSessionId: tracker.providerId, runId: null, turnId, itemId: null,
+    provider: 'claude', transport: 'claude-sdk',
+    sequence: ++tracker.seq, receivedAtMs: now(), occurredAtMs: null, replay: false,
+    type, payload,
+  };
+}
+
+function observeEvent(tracker, event) {
+  if (!event) return;
+  if (event.connectionEpoch) tracker.epoch = event.connectionEpoch;
+  if (Number.isSafeInteger(event.sequence)) tracker.seq = Math.max(tracker.seq, event.sequence);
+  if (event.providerSessionId) tracker.providerId = event.providerSessionId;
+  if (event.type === 'turn.started') tracker.turnId = event.turnId ?? tracker.turnId;
+  else if (event.type === 'turn.completed') tracker.turnId = null;
+  else if (event.type === 'session.state') tracker.state = event.payload?.state ?? tracker.state;
+}
+
+function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
+  if (spec?.kind !== 'ssh' || spec?.owner === 'dispatch') return createInner(spec, emit);
+  const randomUUID = deps.randomUUID || defaultRandomUUID, now = deps.now || Date.now;
+  const tracker = { epoch: null, seq: 0, providerId: spec.providerSessionId || null, turnId: null, state: 'starting' };
+  const syntheticEvents = [];
+  let channel = null, detachExit = null, started = false, closing = false, disconnected = false, disconnectReason = null;
+
+  const publishSynthetic = (type, payload, turnId = null) => {
+    const event = syntheticEvent(spec, tracker, randomUUID, now, type, payload, turnId);
+    syntheticEvents.push(event);
+    emit(event);
+  };
+
+  function handleChannelExit() {
+    if (disconnected || closing || !started || ENDED_STATES.has(tracker.state)) return;
+    disconnected = true;
+    detachExit?.(); detachExit = null;
+    disconnectReason = channel?.error || DEFAULT_DISCONNECT_REASON;
+    if (tracker.turnId) {
+      const turnId = tracker.turnId;
+      tracker.turnId = null;
+      publishSynthetic('turn.completed', { status: 'unknown', terminalReason: 'disconnected', message: TURN_INTERRUPTED_MESSAGE }, turnId);
+    }
+    tracker.state = 'disconnected';
+    publishSynthetic('session.state', { state: 'disconnected', reason: disconnectReason });
+    void Promise.resolve().then(() => inner.close()).catch(() => {});
+  }
+
+  const interceptEmit = (event, memoryOnly) => {
+    if (disconnected) return;
+    if (!memoryOnly) observeEvent(tracker, event);
+    emit(event, memoryOnly);
+  };
+  if (emit.captureReply) interceptEmit.captureReply = emit.captureReply;
+
+  const innerSpec = {
+    ...spec,
+    onRemoteChannel(remote) {
+      detachExit?.(); channel = remote;
+      const listener = remote?.onExit?.(() => handleChannelExit());
+      detachExit = () => listener?.dispose?.();
+      if (started && remote?.closed) handleChannelExit();
+    },
+  };
+  const inner = createInner(innerSpec, interceptEmit);
+  const wrapOpen = open => async (...args) => {
+    const result = await open(...args);
+    started = true;
+    if (channel?.closed && !closing) handleChannelExit();
+    return result;
+  };
+
+  return {
+    ...inner,
+    start: wrapOpen((...args) => inner.start(...args)),
+    resume: wrapOpen((...args) => inner.resume(...args)),
+    send(input) {
+      if (disconnected || channel?.closed) { handleChannelExit(); throw new Error(SEND_DISCONNECTED_ERROR); }
+      return inner.send(input);
+    },
+    snapshot() {
+      const snap = inner.snapshot();
+      return !disconnected ? snap : {
+        ...snap, state: 'disconnected', reason: disconnectReason,
+        lastSequence: Math.max(snap.lastSequence ?? 0, tracker.seq),
+        events: [...(snap.events || []), ...syntheticEvents],
+      };
+    },
+    close() { closing = true; detachExit?.(); detachExit = null; return inner.close(); },
+  };
+}
+
+module.exports = { wrapRemoteClaudeRuntime };

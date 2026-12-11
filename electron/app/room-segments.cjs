@@ -92,10 +92,12 @@ function createRoomSegments(userData, report) {
     room, flush: () => Promise.all([...rooms.values()].map(persist)), forgetTerminal,
     observe(projectId, terminalId, to, at) {
       const state = room(projectId, terminalId), active = state.segments.at(-1);
-      if (sameSegment(active, to) && (!to.providerSessionId || active.providerSessionId === to.providerSessionId)
-        && (!to.model || to.model === active.model) && (!to.seatId || active.seatId === to.seatId)) return;
-      append(state, { to, at, reason: 'new-conversation' });
-      if (!sameSegment(active, to)) state.latest = state.previousLatest = null;
+      const reusingEmpty = !sameSegment(active, to) && !!active && !active.providerSessionId && !to.providerSessionId && active.agent === to.agent;
+      const target = reusingEmpty ? { ...to, id: active.id } : to;
+      if (sameSegment(active, target) && (!target.providerSessionId || active.providerSessionId === target.providerSessionId)
+        && (!target.model || target.model === active.model) && (!target.seatId || active.seatId === target.seatId)) return;
+      append(state, { to: target, at, reason: 'new-conversation' });
+      if (!sameSegment(active, target)) state.latest = state.previousLatest = null;
     },
     switched(projectId, terminalId, record, snapshot) {
       const state = room(projectId, terminalId);

@@ -220,7 +220,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   return <aside className="focus-sidebar" aria-label={t('项目侧边栏')}>
     <div className="explorer-content">
       <header className="explorer-title" title={`${project.name}\n${location}`}>
-        <h2><span className="explorer-title-label">Project:</span> <span className="explorer-title-name">{project.name}</span></h2>
+        <h2><span className="explorer-title-label">{t('项目：')}</span> <span className="explorer-title-name">{project.name}</span></h2>
         <button className="icon-button explorer-folder" aria-label={folderLabel} title={folderLabel} onClick={openFolder}><FolderOpen size={16} /></button>
       </header>
       {folderError && <div className="tree-error" role="alert">{folderError}</div>}

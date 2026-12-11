@@ -33,12 +33,18 @@ function callRun(room, call, binding = {}) {
   const seat = call.seat ?? call.declaredSpelling ?? binding.seat ?? null;
   const model = modelObserved(call.model) ? call.model : null;
   const taskId = typeof call.taskId === 'string' && call.taskId ? call.taskId : (binding.taskId ?? null);
+  const origin = ['lead', 'owner', 'peer'].includes(binding.origin)
+    ? binding.origin
+    : binding.peerAsk ? 'peer' : binding.ownerMessageId ? 'owner' : null;
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
     ...(taskId ? { taskId } : {}),
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
       : call.starting || call.unconfirmed ? 'starting' : 'running',
     ...(call.stuck && !call.done && { stuck: call.stuck }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
+    ...(binding.ownerMessageId ? { ownerMessageId: binding.ownerMessageId } : {}),
+    ...(origin ? { origin } : {}),
+    ...(binding.peerAsk ? { peerAsk: binding.peerAsk } : {}),
     ...(binding.toOwner === true && { toOwner: true }),
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
     speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
@@ -66,14 +72,16 @@ function passThroughBinding(session, id) {
 function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
   const trusted = new Map(registered.map(run => [run.id, run]));
   for (const run of ownerRuns.values()) {
-    if (run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
+    if (!run.restored && run.terminalId === room.terminalId && run.segmentId === room.segmentId && !trusted.has(run.id)) trusted.set(run.id, run);
   }
   const savedById = new Map(savedRuns.map(run => [run.id, run]));
   const runs = new Map(records.map(run => [run.id, run]));
   const since = room.session?.roomStartedAt ?? room.session?.activitySince ?? 0;
   for (const call of room.session?.calls?.calls?.values() ?? []) {
-    if (!call.dispatch || !trusted.has(call.key) && !runs.has(call.key) && !ownerRuns.has(call.key) && call.startedAt < since) continue;
-    runs.set(call.key, callRun(room, call, trusted.get(call.key) ?? ownerRuns.get(call.key) ?? runs.get(call.key)));
+    const owned = ownerRuns.get(call.key);
+    const paneOwned = owned?.terminalId === room.terminalId ? owned : null;
+    if (!call.dispatch || !trusted.has(call.key) && !runs.has(call.key) && !paneOwned && call.startedAt < since) continue;
+    runs.set(call.key, callRun(room, call, trusted.get(call.key) ?? paneOwned ?? runs.get(call.key)));
   }
   for (const run of trusted.values()) {
     const projection = runs.get(run.id), saved = savedById.get(run.id);

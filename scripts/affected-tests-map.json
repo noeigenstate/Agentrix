@@ -522,7 +522,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "116d5e62da8b03da88ab29e686d2736fa036cb9ad01d4ffc3b59167c09506fed",
+      "digest": "1885c85a1ac8c00e5c28a6f67f59ac642f837e722c2e7bd168df9806c5ecac4f",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -536,7 +536,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "8bfee5ee20626d0ed1e1c37f30155cfbcbcac3f3c3ceb0ccd277ed7ada2bcbe1",
+      "digest": "48479ea5fa78768f80868a753014fa407cac93c2bd1997649af5dd83e10eeed5",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -603,7 +603,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "a9dde8dbe1e063e5f85babb3aec0d353c5049c03bac2e410d6bed496a16fa725",
+      "digest": "3eced70f04ccd4b17c339364ea0230a63f54b73acf840e55972e73b1104f2910",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -622,7 +622,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "7afc89f7a7f4a1ec241b6ad47527e72d3e87b052a3c2e5c587363051e3a9f98e",
+      "digest": "4d888959b70359f564ffc132e6eb4f16c7c3cb349e88111fe370a16bd9f43f46",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -678,7 +678,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "270f00e34943379f7feaa28c02269d9495e24f6c225c7c5df1448460d04c9251",
+      "digest": "0bcc898db67cb788537ed782d8b8dcdc9c0fef8e499252c4ebab722d9c2d4ae4",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

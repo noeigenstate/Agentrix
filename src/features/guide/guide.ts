@@ -3,6 +3,15 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
+  { title: "SSH 直接 @ 角色", text: "SSH 项目里现在可以在群聊直接 @ 角色发文字和图片（最多 4 张、合计 4 MB）：角色空闲时启动，运行中时收到插话，并直接回答你，和本地项目一样。", highlight: true },
+  { title: "SSH 断线自动重连", text: "SSH 连接断开后，总指挥和角色如实显示连不上远程电脑；空闲时自动重连并接回原来的对话，断线期间没发出去的消息会放回输入框并提示。", highlight: true },
+  { title: "SSH 离线留言", text: "给连不上的 SSH 角色的留言会等它上线，重连或重启应用后自动送达，回答显示在留言之后；截止时间不在今天时会写明日期。", highlight: true },
+  { title: "非 Git 远程文件夹", text: "远程文件夹不是 Git 仓库时，现在也可以给运行中的角色插话，会改文件的角色也会排队等前一个结束。", highlight: true },
+  { title: "SSH 角色互问", text: "SSH 项目里，角色向同项目的空闲角色提问时可以把它唤醒来回答，和本地项目一样。", highlight: true },
+  { title: "角色回答不再被拒", text: "修复：角色还在处理时收件箱被提前关闭，角色自己的回答和你的下一条插话被拒绝；本地和 SSH 项目都受影响。", highlight: true },
+  { title: "SSH 角色定义同步", text: "修复：会话开着时新增或改过定义的角色在 SSH 项目里启动失败，提示“角色定义不可用”；SSH 角色交回的卡片现在显示它的回答。", highlight: true },
+  { title: "压缩不再列为成员", text: "修复：对话压缩上下文时，左侧团队里多出一个“临时 Developer”成员。", highlight: true },
+  { title: "项目标题随语言", text: "工作台左上角的项目标题现在跟随界面语言，中文界面显示“项目：”。", highlight: true },
   { title: "SSH 换总指挥", text: "SSH 项目在“团队与模型”里把总指挥换到另一款 CLI 后，正在进行的对话会在这一轮结束后带着交接搬过去，和本地项目一样。", highlight: true },
   { title: "角色变动通知", text: "修复：指挥家模式下启用或移除角色后，正在运行的总指挥不知道，仍说角色没有启用；现在会随你的下一条消息告诉它。", highlight: true },
   { title: "卡片不再卡住", text: "修复：角色在限定时间内没确认启动、被结束后，卡片一直停在“启动中 · 未确认”；现在显示“未能启动”，本地和 SSH 项目都一样。", highlight: true },

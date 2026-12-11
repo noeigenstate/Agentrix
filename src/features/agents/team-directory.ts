@@ -31,7 +31,11 @@ export function teamRoles(info: SeatsInfo | null | undefined): TeamRole[] {
   return roles.filter(role => role.enabled !== false && role.id !== info?.lead);
 }
 
-export const roleTitle = (role: Pick<TeamRole, 'name' | 'source'>, t: Translate) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
+// The Orchestrator's presence: main's word on the team's lead role, in the same team teamRoles reads (none: online).
+export const leadPresence = (info: SeatsInfo | null | undefined): MemberPresence | null =>
+  (info?.currentRoles ?? info?.roles)?.find(role => role.id === info?.lead)?.presence ?? null;
+
+export const roleTitle =(role: Pick<TeamRole, 'name' | 'source'>, t: Translate) => role.source === 'custom' ? role.name : routingRoleName(role.name, t);
 
 // The seat a call belongs to: its declared role when the team has it; a call outside the enabled team is a temporary member under its recorded
 // role name, and a call that names no role (an in-session helper) under its model's name.

@@ -501,3 +501,33 @@ test('an offline member fades and wears a clock where its dot was, says why on i
   assertRule(css, '.team-member-clock', { color: 'var(--text-2)', background: 'var(--bg-sidebar)' }, 'a grey clock on the bar’s colour');
   assertRule(css, '.team-member.is-stuck .team-member-preview', { 'white-space': 'normal' }, 'a stuck reason wraps instead of being cut');
 });
+
+test('the Orchestrator’s card wears the members’ clock and why while main says it is offline, and a round or its return shows as before', async t => {
+  const withLead = presence => team({ roles: [...roster.map(entry => ['lead', 'qa'].includes(entry.id) ? { ...entry, presence } : entry), role('off', '停用', false)] });
+  seats = withLead({ state: 'offline', reason: 'ssh' });
+  const view = await directory(t, 'lead-offline', []);
+  const idle = { ...workTerminal([]), cliActive: true, agent: 'claude', agentSettings: { model: 'claude-opus-5-5' }, mainTurn: { state: 'complete' } };
+  const card = () => view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('总指挥'));
+  const marks = node => deep(node).filter(child => /team-member-(dot|clock)/.test(child.props?.className ?? '')).map(child => child.props.className);
+  const line = name => view.html().match(new RegExp(`${name}</b>[^]*?<span class="team-member-preview">([^<]*)<`))[1];
+  for (const terminal of [idle, workTerminal([])]) {
+    view.state.terminals = [terminal];
+    assert.equal(card().props.className, 'team-member is-offline', 'offline, not the green dot of an idle lead');
+    assert.deepEqual(marks(card()), ['team-member-clock'], 'the clock alone, where the dot was');
+    assert.equal(line('总指挥'), '离线 · 远程电脑连不上', 'why, in the words a member’s card uses');
+    assert.equal(line('总指挥'), line('测试'), 'the same line as an offline member');
+    assert.ok(deep(card()).find(node => node.type === 'button').props['aria-label'].startsWith('总指挥，离线，离线 · 远程电脑连不上'));
+  }
+  view.state.terminals = [{ ...idle, mainTurn: { state: 'working' } }];
+  assert.equal(card().props.className, 'team-member is-working', 'a round in progress shows as before');
+  view.state.terminals = [{ ...idle, needsInput: '允许写文件？' }];
+  assert.equal(card().props.className, 'team-member is-awaiting', 'waiting for the owner shows as before');
+  assert.equal(line('总指挥'), '允许写文件？');
+  seats = withLead({ state: 'online' });
+  view.nodes(); await settled();
+  view.state.terminals = [idle];
+  assert.equal(card().props.className, 'team-member is-idle', 'back online: the green dot again');
+  assert.deepEqual(marks(card()), ['team-member-dot']);
+  assert.equal(line('总指挥'), '待命 · Opus 5.5');
+  seats = team();
+});

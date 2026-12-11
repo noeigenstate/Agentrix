@@ -12,6 +12,8 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 
 ## Interface
 - `projectTeam` (`electron/features/team/team.cjs`) — opens repository coordination state. `register` publishes a live entry, `context` supplies live peers and repository status, and `finish` appends findings to an explicitly supplied ledger. The module also hosts authenticated room tools for a single run.
+- `standaloneTeam` (`electron/features/team/team.cjs`) — opens a private per-user coordination directory scoped to an absolute root outside Git.
+- `coordinationTeam` (`electron/features/team/team.cjs`) — prefers Git's `projectTeam` and falls back to `standaloneTeam` when `AGENTRIX_STANDALONE_TEAM_ROOT` scopes `cwd`, returning `{ team, git }`.
 - `roleChanges` (`electron/features/team/team.cjs`) — Git inspection instructions for read-only roles with commands, or bounded status and tracked diff excerpts for roles with command restrictions.
 - `RunInbox` (`electron/features/team/inbox.cjs`) — handles incremental reads and atomic final closure. `queueControl` and `recordControl` await the recording callback before delivery and use it again for withdrawals after a refused admission.
 - `readRows` (`electron/features/team/inbox.cjs`) — reads historical entries and counts skipped rows.
@@ -22,6 +24,7 @@ Inbox records add v1 in 1.6.4. The intervention type starts in 1.6.5 to keep old
 
 - `electron/boundaries.cjs` (the allowed-path glob matcher)
 - `electron/features/agents/dispatch-events.cjs` (ledger, board, journal and inbox formats)
+- `electron/session-files.cjs` (standalone team directory and private directory ownership checks)
 
 ## Invariants
 - Historical envelope reads and the 1.6.4 inbox shape are pinned — test: `tests/wire-format.test.cjs` › "wire fixtures preserve fields and reject unsupported versions with their channel"

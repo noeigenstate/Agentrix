@@ -19,6 +19,7 @@ const { writeSeatMap } = require('../electron/features/agents/call-seat.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { callRun } = require('../electron/app/room-runs.cjs');
+const { createRoomLaunch } = require('../electron/app/room-launch.cjs');
 const { registerClaudeWorker } = require('../electron/features/native-session/worker.cjs');
 const { roleResultServer } = require('../integration/role-artifacts.cjs');
 const dispatch = require('../integration/dispatch.cjs');
@@ -37,7 +38,8 @@ const flag = (args, name) => args.find(arg => arg.startsWith(`${name}=`))?.slice
 const MODEL = 'claude-opus-5-5';
 // The variables a lead's process on the server holds and a role's never does (agent-projection ROLE_HIDDEN).
 const LEAD_ONLY = ['AGENTRIX_BOOTSTRAP', 'AGENTRIX_REMOTE_ROLE_TOOLS', 'AGENTRIX_SEATS', 'AGENTRIX_SSH_HANDOFF_FILE', 'AGENTRIX_EVENT_TOKEN_FILE',
-  'AGENTRIX_SOCKET', 'AGENTRIX_NOTIFY_FILE', 'AGENTRIX_READING_NOTE_FILE', 'AGENTRIX_ROOT', 'AGENTRIX_PYTHON'];
+  'AGENTRIX_SOCKET', 'AGENTRIX_NOTIFY_FILE', 'AGENTRIX_READING_NOTE_FILE', 'AGENTRIX_ROOT', 'AGENTRIX_PYTHON',
+  'AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_ROOM_PEER_ASK', 'AGENTRIX_STANDALONE_TEAM_ROOT'];
 // The pane's team as this computer saved it: the lead, a developer and a reviewer, each seat enabled when `members` names it.
 const teamOf = members => ({ conductor: true,
   roles: [{ id: 'orchestrator', name: 'Orchestrator', kind: 'lead', enabled: true },
@@ -558,4 +560,402 @@ test('a lead whose SSH pane is restarting when its channel goes away is told of 
   await f.until(() => f.roleEnds.length === 1, 'the notice to the lead that is back');
   assert.equal(f.roleEnds[0].reason, 'killed');
   assert.equal(f.roomLines.get(f.records()[0]?.key ?? [...back.calls.calls.keys()][0]), 'stopped', 'the room line of the session that is back is drawn ended');
+});
+
+test('SSH purpose=room control connections allow only room.ask, enforce per-run and per-pane limits, and do not consume Claude broker slots', async () => {
+  const pane = {};
+  const calls = new Map();
+  const team = {
+    conductor: true,
+    roles: [
+      { id: 'orchestrator', kind: 'lead', enabled: true },
+      { id: 'developer', kind: 'author', enabled: true, definition: { access: 'scoped' } },
+      { id: 'backend', kind: 'author', enabled: true, definition: { access: 'scoped' } },
+    ],
+    effective: {
+      orchestrator: { model: MODEL, effort: 'high' },
+      developer: { model: MODEL, effort: 'low' },
+      backend: { model: 'gpt-5.4', effort: 'high' },
+    },
+  };
+  const project = { id: 'p', kind: 'ssh', path: '/srv/project' };
+  const session = { agent: 'claude', nativeStructured: true, remoteConnection: pane };
+  pane.appliedRouting = team;
+  const regDeps = {
+    sessions: new Map([['t', session]]),
+    store: { findTerminal: id => id === 't' ? { project } : null },
+    routing: { seatsInfo: () => team },
+    callsOf: () => ({ byId: id => calls.get(id) ?? null }),
+  };
+  const asked = [];
+  let forbiddenCalled = 0;
+  const control = createDispatchControl({ resolveRun: registration => resolveRegistration(regDeps, registration) });
+  control.onRequest('room.ask', (run, payload) => { asked.push({ runId: run.runId, roomOnly: run.roomOnly, payload }); return { ok: true, id: payload.id }; });
+  control.onRequest('claude-sdk.run', () => { forbiddenCalled++; return { status: 'completed' }; });
+  control.onRequest('agy-acp.run', () => { forbiddenCalled++; return { status: 'completed' }; });
+  control.onRequest('custom.op', () => { forbiddenCalled++; return { ok: true }; });
+  // Each stream the tunnels hand to the control server, by its connection, so a test can wait for the server to see it close.
+  const streams = new Map();
+  let accepted = null;
+  const accept = (stream, ...rest) => { accepted = stream; return control.accept(stream, ...rest); };
+  const tunnels = createControlTunnels({ accept, createProcess: createRemoteClaudeProcess });
+  const events = new (require('node:events').EventEmitter)();
+  const inbox = new Map();
+  const connection = Object.assign(pane, {
+    events, closed: false,
+    send(message) {
+      if (message.op !== 'control-data') return;
+      for (const line of Buffer.from(message.data, 'base64').toString('utf8').split('\n').filter(Boolean)) {
+        const parsed = JSON.parse(line);
+        const queue = inbox.get(message.connection);
+        if (queue?.waiters.length) queue.waiters.shift().resolve(parsed);
+        else if (queue) queue.items.push(parsed);
+      }
+    },
+  });
+  const nextFrame = id => {
+    const queue = inbox.get(id);
+    if (queue.items.length) return Promise.resolve(queue.items.shift());
+    const d = Promise.withResolvers();
+    queue.waiters.push(d);
+    return d.promise;
+  };
+  const roleTools = { command: '/usr/bin/node', script: '/srv/dispatch.cjs', path: '/usr/bin' };
+  const openConn = (connId, register) => {
+    inbox.set(connId, { items: [], waiters: [] });
+    const frame = { v: 1, type: 'register', projectId: 't', cwd: '/srv/project', allow: [], readOnly: true, ...register };
+    tunnels.receive({ type: 'control-open', connection: connId, register: frame, roleTools }, connection);
+    streams.set(connId, accepted);
+    return nextFrame(connId);
+  };
+  const sendRequest = (connId, requestId, method, payload = {}) => {
+    const data = Buffer.from(JSON.stringify({ v: 1, type: 'request', requestId, method, payload }) + '\n').toString('base64');
+    tunnels.receive({ type: 'control-data', connection: connId, data }, connection);
+    return nextFrame(connId);
+  };
+  // The control server frees the stream's slots on its 'close', which it listened for first.
+  const closeConn = async connId => {
+    const closed = require('node:events').once(streams.get(connId), 'close');
+    tunnels.receive({ type: 'control-close', connection: connId }, connection);
+    await closed;
+  };
+
+  const declareCodex = runId => calls.set(`dispatch:${runId}`, {
+    dispatch: true, done: false, sourceAgent: 'codex', cwd: '/srv/project', role: '执行', readOnly: true,
+    allowDigest: scopeDigest([]), seat: 'backend', seatSource: 'declared', requested: { model: 'gpt-5.4' },
+  });
+  const declareClaude = runId => calls.set(`dispatch:${runId}`, {
+    dispatch: true, done: false, sourceAgent: 'claude', cwd: '/srv/project', role: '执行', readOnly: true,
+    allowDigest: scopeDigest([]), seat: 'developer', seatSource: 'declared', requested: { model: MODEL },
+  });
+
+  try {
+    declareCodex('codex-run-1');
+    assert.equal((await openConn(1, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' })).type, 'registered');
+    // Allowed: room.ask
+    const askRes = await sendRequest(1, 'r1', 'room.ask', { id: 'q1', target: 'developer' });
+    assert.deepEqual(askRes, { v: 1, type: 'result', requestId: 'r1', ok: true, value: { ok: true, id: 'q1' } });
+    assert.equal(asked.length, 1);
+    assert.equal(asked[0].roomOnly, true);
+
+    // Denied: every non-room.ask method is rejected with run_binding_rejected.
+    for (const [reqId, method, payload] of [
+      ['r2', 'claude-sdk.run', { prompt: 'x' }],
+      ['r3', 'agy-acp.run', { prompt: 'x' }],
+      ['r4', 'control.deliver', { messageId: 'm1', type: 'intervene', text: 'hi' }],
+      ['r5', 'control.finish', {}],
+      ['r6', 'custom.op', {}],
+    ]) {
+      const denied = await sendRequest(1, reqId, method, payload);
+      assert.deepEqual(denied, { v: 1, type: 'result', requestId: reqId, ok: false, error: 'run_binding_rejected' });
+    }
+    assert.equal(forbiddenCalled, 0);
+
+    // pushControl must not wake a roomOnly connection.
+    assert.deepEqual(await control.pushControl('codex-run-1', { messageId: 'push-1', type: 'stop' }), { messageId: 'push-1', status: 'queued' });
+
+    // Per-runId limit: a second concurrent room connection for the same runId is refused.
+    const dup = await openConn(2, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' });
+    assert.deepEqual([dup.type, dup.code], ['refused', 'dispatch.duplicate_run']);
+
+    // Closing frees the runId for a subsequent lazy room.ask connection while the run is still active.
+    await closeConn(1);
+    assert.equal((await openConn(3, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' })).type, 'registered');
+
+    // Per-pane limit: 32 concurrent room connections allowed; 33rd refused with dispatch.role_limit.
+    for (let i = 2; i <= 32; i++) {
+      declareCodex(`codex-run-${i}`);
+      assert.equal((await openConn(10 + i, { runId: `codex-run-${i}`, agent: 'codex', purpose: 'room' })).type, 'registered');
+    }
+    declareCodex('codex-run-33');
+    const overLimit = await openConn(100, { runId: 'codex-run-33', agent: 'codex', purpose: 'room' });
+    assert.deepEqual([overLimit.type, overLimit.code], ['refused', 'dispatch.role_limit']);
+
+    // Independent quota: with 32 roomOnly connections open, a Claude broker connection still succeeds.
+    declareClaude('claude-run-1');
+    assert.equal((await openConn(200, { runId: 'claude-run-1', agent: 'claude' })).type, 'registered');
+
+    // Closing one roomOnly connection frees a slot.
+    await closeConn(12);
+    assert.equal((await openConn(101, { runId: 'codex-run-33', agent: 'codex', purpose: 'room' })).type, 'registered');
+  } finally {
+    control.close();
+  }
+});
+
+test('Claude worker resolves stashed SSH broker images on start and intervention and keeps unconsumed stashes for resume', async t => {
+  const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-broker-img-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const png = 'data:image/png;base64,' + Buffer.from('synthetic-png-bytes').toString('base64');
+  const fake = fakeSdk({ auto: false });
+  const claude = createClaudeRuntime({
+    directory: dir, safeStorage, loadSdk: async () => fake.sdk,
+    resolveExecutable: async () => process.execPath,
+  });
+  claude.credentials.save(key);
+  t.after(() => claude.close());
+
+  const stash = new Map();
+  let consumedCount = 0;
+  let handler, onControl;
+  const run = { runId: randomUUID(), projectId: 'pane-1', cwd: dir, worktree: dir, allow: ['src/**'], readOnly: false };
+  const stream = { emit() {}, onControl(fn) { onControl = fn; return () => { onControl = null; }; } };
+  registerClaudeWorker({
+    control: { onRequest(name, fn) { if (name === 'claude-sdk.run') handler = fn; } },
+    claude, env: () => ({ PATH: '' }),
+    resolveBrokerImages: (boundRun, refs) => {
+      assert.equal(boundRun.projectId, run.projectId);
+      assert.equal(boundRun.runId, run.runId);
+      const list = refs.flatMap(ref => stash.get(ref) ?? []);
+      if (!list.length) return null;
+      return { images: list, consume: () => { consumedCount++; for (const ref of refs) stash.delete(ref); } };
+    },
+  });
+  const until = async fn => { for (let i = 0; i < 500; i++) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 2)); } assert.fail('timed out'); };
+
+  // 1. Missing/expired ref fails start before creating a query, with the contract Chinese sentence.
+  const expiredRef = randomUUID();
+  await assert.rejects(handler(run, { prompt: 'hello', model: MODEL, effort: 'high', imageRefs: [expiredRef] }, stream), /图片附件已过期或不可用，请重新发送。/);
+  assert.equal(fake.calls.length, 0);
+
+  // 2. Invalid imageRefs (over 4 or combined with inline images) or oversized resolved payload (> 4 MiB) are rejected.
+  const fiveRefs = [randomUUID(), randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await assert.rejects(handler(run, { prompt: 'hello', model: MODEL, effort: 'high', imageRefs: fiveRefs }, stream), /invalid field imageRefs/);
+  await assert.rejects(handler(run, { prompt: 'hello', model: MODEL, effort: 'high', images: [png], imageRefs: [randomUUID()] }, stream), /invalid field imageRefs/);
+  const bigRef = randomUUID();
+  stash.set(bigRef, ['data:image/png;base64,' + Buffer.alloc(4 * 1024 * 1024 + 1, 1).toString('base64')]);
+  await assert.rejects(handler(run, { prompt: 'hello', model: MODEL, effort: 'high', imageRefs: [bigRef] }, stream), /图片附件已过期或不可用，请重新发送。/);
+  stash.delete(bigRef);
+
+  // 3. Valid launch ref + intervention ref: stashes stay alive until consumed.
+  const startRef = run.runId, interveneRef = randomUUID(), unconsumedRef = randomUUID();
+  stash.set(startRef, [png]);
+  stash.set(interveneRef, [png]);
+  stash.set(unconsumedRef, [png]);
+
+  const task = handler(run, { prompt: 'inspect', model: MODEL, effort: 'high', imageRefs: [startRef] }, stream);
+  await until(() => fake.inputs.length === 1);
+  assert.ok(Array.isArray(fake.inputs[0].message.content) && fake.inputs[0].message.content.some(block => block.type === 'image'));
+  assert.equal(stash.has(startRef), true, 'stash stays until consumed');
+
+  // Invalid or expired intervention imageRef returns coded rejection without harming the turn.
+  assert.deepEqual(await onControl({ messageId: randomUUID(), type: 'intervene', text: 'bad', imageRef: 'not-a-uuid' }), { status: 'rejected', reason: 'invalid_images' });
+  assert.deepEqual(await onControl({ messageId: randomUUID(), type: 'intervene', text: 'both', images: [png], imageRef: interveneRef }), { status: 'rejected', reason: 'invalid_images' });
+  assert.deepEqual(await onControl({ messageId: randomUUID(), type: 'intervene', text: 'gone', imageRef: expiredRef }), { status: 'rejected', reason: 'image_expired' });
+
+  // Valid intervention imageRef resolves and injects images.
+  assert.equal(await onControl({ messageId: interveneRef, type: 'intervene', text: 'follow-up', imageRef: interveneRef }), 'queued');
+  await until(() => fake.inputs.length === 2);
+  assert.ok(Array.isArray(fake.inputs[1].message.content) && fake.inputs[1].message.content.some(block => block.type === 'image'));
+  assert.equal(stash.has(interveneRef), true, 'intervene stash stays until consumed');
+
+  // Consume start input and intervene input via SDK results.
+  fake.emit({ type: 'result', uuid: 'r1', user_message_uuid: fake.inputs[0].uuid, total_cost_usd: 0.1, modelUsage: {}, queued_turn_count: 1 });
+  await until(() => !stash.has(startRef));
+  // Queue another intervention whose image will NOT be consumed before the turn ends (simulating auto-resume handoff).
+  assert.equal(await onControl({ messageId: unconsumedRef, type: 'intervene', text: 'late', imageRef: unconsumedRef }), 'queued');
+  await until(() => fake.inputs.length === 3);
+  fake.emit({ type: 'result', uuid: 'r2', user_message_uuid: fake.inputs[1].uuid, total_cost_usd: 0.1, modelUsage: {}, queued_turn_count: 0 });
+  await until(() => !stash.has(interveneRef));
+  // End the query before unconsumedRef is consumed, simulating an automatic --resume handoff.
+  fake.end();
+  await task;
+
+  // Unconsumed stash survives worker end so an automatic --resume can resolve it.
+  assert.equal(stash.has(unconsumedRef), true, 'unconsumed stash retained for auto-resume');
+  assert.equal(consumedCount, 2);
+  const resumed = handler(run, { prompt: 'late', model: MODEL, effort: 'high', resume: randomUUID(), imageRefs: [unconsumedRef] }, stream);
+  await until(() => fake.inputs.length === 4);
+  assert.ok(Array.isArray(fake.inputs[3].message.content) && fake.inputs[3].message.content.some(block => block.type === 'image'));
+  fake.emit({ type: 'result', uuid: 'r3', user_message_uuid: fake.inputs[3].uuid, total_cost_usd: 0.1, modelUsage: {}, queued_turn_count: 0 });
+  await resumed;
+  assert.equal(stash.has(unconsumedRef), false, 'resumed stash consumed');
+});
+
+test('native-session host forwards SSH room.ask to roomHost and injects resolveBrokerImages into registerClaudeWorker', async () => {
+  const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+  const handlers = new Map(), asked = [], resolved = [];
+  let workerOptions;
+  const project = { id: 'proj-ssh', kind: 'ssh', path: '/srv/project' };
+  const fakeControl = {
+    onRequest(method, fn) { handlers.set(method, fn); },
+    listen: async () => ({ address: 'fake' }),
+  };
+  const deps = {
+    adapterOf: () => ({ native: { load: () => () => ({ create: () => ({}), usage: { summary: () => ({}) } }) } }),
+    loadDispatchControl: async () => ({ createDispatchControl: () => fakeControl }),
+    loadTeamLocator: () => ({ locateTeam: async () => null }),
+    loadDispatchRegistration: () => ({ resolveRegistration: async () => ({ refused: 'dispatch.control_unbound' }) }),
+    createControlTunnels: () => ({}),
+    store: { findTerminal: id => id === 'pane-ssh' ? { project } : null, settings: {} },
+    roomHost: { askPeer: (...args) => { asked.push(args); return { ok: true, forwarded: true }; } },
+    resolveBrokerImages: (run, refs) => { resolved.push({ run, refs }); return { images: ['data:image/png;base64,AA=='], consume() {} }; },
+    app: { getPath: () => os.tmpdir(), isPackaged: false, getVersion: () => '0.0.0' },
+    path, safeStorage, createSdkLoader: () => async () => ({}), netRequest: () => () => {}, electronNet: null,
+    inspectClaude: async () => ({}), resolveClaudeExecutable: async () => null, checkClaude: async () => {},
+    generatedImages: { render: () => {}, settle: () => {} }, t: text => text, codexExecutable: async () => null,
+    codexAccounts: { watch: () => ({ dispose() {} }), resetAtLimit: async () => {} },
+    createNativeSessions: () => ({}),
+    registerClaudeWorker: options => { workerOptions = options; },
+    claudeBackgroundEnvironment: env => env, withoutAppImage: env => env,
+    roleResultServer: () => null, sessions: new Map(), nativeSpecs: new Map(), seatModelRuntimes: { codex: new Set(), claude: new Set() },
+    report: error => { throw error; },
+  };
+  const nativeHost = createNativeHost(deps);
+  await nativeHost.initializeNativeSessions();
+
+  const roomAsk = handlers.get('room.ask');
+  assert.equal(typeof roomAsk, 'function');
+  const sshResult = roomAsk({ local: false, roomOnly: true, projectId: 'pane-ssh', runId: 'run-ssh' }, { seat: 'reviewer', text: 'check' });
+  assert.deepEqual(sshResult, { ok: true, forwarded: true });
+  assert.deepEqual(asked, [['proj-ssh', 'pane-ssh', 'run-ssh', { seat: 'reviewer', text: 'check' }]]);
+
+  assert.equal(typeof workerOptions?.resolveBrokerImages, 'function');
+  const out = workerOptions.resolveBrokerImages({ projectId: 'pane-ssh', runId: 'run-ssh' }, ['ref-1']);
+  assert.deepEqual(out.images, ['data:image/png;base64,AA==']);
+  assert.equal(typeof out.consume, 'function');
+  assert.equal(resolved.length, 1);
+});
+
+test('real dispatch-intake wired into real registerClaudeWorker releases consumed stashes past 32 images and preserves unconsumed auto-resume', async t => {
+  const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-real-broker-img-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const png = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1]).toString('base64');
+  const fake = fakeSdk({ auto: false });
+  const claude = createClaudeRuntime({
+    directory: dir, safeStorage, loadSdk: async () => fake.sdk,
+    resolveExecutable: async () => process.execPath,
+  });
+  claude.credentials.save(key);
+  t.after(() => claude.close());
+
+  const sessions = new Map([['pane-real', { terminalId: 'pane-real' }]]);
+  const intake = createDispatchIntake({ sessions, store: { findTerminal: () => null }, send() {}, broadcast() {}, report: assert.fail });
+  let handler, onControl;
+  registerClaudeWorker({
+    control: { onRequest(name, fn) { if (name === 'claude-sdk.run') handler = fn; } },
+    claude, env: () => ({ PATH: '' }),
+    resolveBrokerImages: (boundRun, refs) => intake.resolveBrokerImages(boundRun, refs),
+  });
+  const until = async fn => { for (let i = 0; i < 500; i++) { if (fn()) return; await new Promise(resolve => setTimeout(resolve, 2)); } assert.fail('timed out'); };
+  const run = { runId: randomUUID(), projectId: 'pane-real', cwd: dir, worktree: dir, allow: ['src/**'], readOnly: false };
+  const stream = { emit() {}, onControl(fn) { onControl = fn; return () => { onControl = null; }; } };
+
+  // Start image is retained until SDK consumes it, then released.
+  intake.stashBrokerImages('pane-real', run.runId, run.runId, [png], { kind: 'launch' });
+  const task = handler(run, { prompt: 'start', model: MODEL, effort: 'high', imageRefs: [run.runId] }, stream);
+  await until(() => fake.inputs.length === 1);
+  assert.ok(intake.resolveBrokerImages(run, [run.runId]), 'start image stays stashed before consumption');
+  fake.emit({ type: 'result', uuid: 'r0', user_message_uuid: fake.inputs[0].uuid, total_cost_usd: 0.01, modelUsage: {}, queued_turn_count: 1 });
+  await until(() => intake.resolveBrokerImages(run, [run.runId]) === null);
+
+  // Send 35 consecutive image interventions (> 32 quota): each consumed intervention frees its slot immediately.
+  for (let i = 0; i < 35; i++) {
+    const ref = randomUUID();
+    intake.stashBrokerImages('pane-real', run.runId, ref, [png], { kind: 'intervene' });
+    assert.equal(await onControl({ messageId: ref, type: 'intervene', text: `img-${i}`, imageRef: ref }), 'queued');
+    await until(() => fake.inputs.length === i + 2);
+    fake.emit({ type: 'result', uuid: `ri-${i}`, user_message_uuid: fake.inputs[i + 1].uuid, total_cost_usd: 0.01, modelUsage: {}, queued_turn_count: 1 });
+    await until(() => intake.resolveBrokerImages(run, [ref]) === null);
+  }
+
+  // Unconsumed intervention survives worker end for auto-resume, then clears once consumed on resume.
+  const resumeRef = randomUUID();
+  intake.stashBrokerImages('pane-real', run.runId, resumeRef, [png], { kind: 'intervene' });
+  assert.equal(await onControl({ messageId: resumeRef, type: 'intervene', text: 'late', imageRef: resumeRef }), 'queued');
+  await until(() => fake.inputs.length === 37);
+  fake.end();
+  await task;
+  assert.deepEqual(intake.resolveBrokerImages(run, [resumeRef])?.images, [png], 'unconsumed stash survives for auto-resume');
+
+  const resumed = handler(run, { prompt: 'late', model: MODEL, effort: 'high', resume: randomUUID(), imageRefs: [resumeRef] }, stream);
+  await until(() => fake.inputs.length === 38);
+  fake.emit({ type: 'result', uuid: 'rr', user_message_uuid: fake.inputs[37].uuid, total_cost_usd: 0.01, modelUsage: {}, queued_turn_count: 0 });
+  await resumed;
+  assert.equal(intake.resolveBrokerImages(run, [resumeRef]), null, 'resumed stash freed on consumption');
+});
+
+test('SSH Claude startup image_expired and image_rejected propagate across worker, dispatch-control, dispatch and room-launch', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-img-err-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const cwd = path.join(dir, 'project');
+  fs.mkdirSync(cwd, { mode: 0o700 });
+  const png = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 1]).toString('base64');
+  const sessions = new Map([['pane-err', { terminalId: 'pane-err' }]]);
+  const intake = createDispatchIntake({ sessions, store: { findTerminal: () => null }, send() {}, broadcast() {}, report: assert.fail });
+  const control = createDispatchControl({
+    resolveRun: req => ({ run: { runId: req.runId, projectId: req.projectId, cwd: req.cwd, agent: 'claude', allow: req.allow, readOnly: false, remote: { roleServer: () => ({}) } } }),
+  });
+  t.after(() => control.close());
+  const rejectClaude = {
+    create: () => ({ async start() {}, async send() { return { status: 'rejected' }; }, async close() {} }),
+  };
+  registerClaudeWorker({
+    control, claude: rejectClaude, env: () => ({ PATH: '' }),
+    resolveBrokerImages: (boundRun, refs) => intake.resolveBrokerImages(boundRun, refs),
+  });
+  const { address } = await control.listen();
+  const bootstrap = path.join(dir, 'bootstrap.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, controlCapability: 'cap', sessionKey: 'key', projectId: 'pane-err' }), { mode: 0o600 });
+
+  async function runScenario(expireBeforeStart) {
+    let startFailed = null;
+    const launch = createRoomLaunch({
+      integrationDir, current: () => true, admit: async () => true, unadmit() {},
+      stashBrokerImages: (room, runId, refId, imgs, opts) => intake.stashBrokerImages(room.terminalId, runId, refId, imgs, opts),
+      clearBrokerImages: (room, runId) => intake.clearBrokerImages(room.terminalId, runId),
+      remoteLaunch: async (_room, payload) => {
+        if (expireBeforeStart) intake.clearBrokerImages('pane-err', payload.runId);
+        const manifest = path.join(dir, `img-${payload.runId}.json`);
+        const brief = path.join(dir, `brief-${payload.runId}.md`), out = path.join(dir, `out-${payload.runId}.md`);
+        fs.writeFileSync(manifest, JSON.stringify({ brokerImageRef: payload.brokerImageRef }), { mode: 0o600 });
+        fs.writeFileSync(brief, payload.text, { mode: 0o600 });
+        const env = { PATH: process.env.PATH, AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_BOOTSTRAP: bootstrap,
+          AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: payload.messageId,
+          ...(process.platform === 'win32' && { SystemRoot: process.env.SystemRoot }) };
+        await dispatch.run(['claude', '--role', 'exec', '--title', payload.title, '--model', MODEL, '--effort', 'high',
+          '--permission', 'acceptEdits', '--cwd', cwd, '--brief', brief, '--out', out, '--allow', '**'], {
+          env, stdout: null, resolveExecutable: () => assert.fail('claude uses broker'),
+          detached: { id: payload.runId, admitted() {}, activity() {}, refusals() {}, executionExited() {}, deferArtifactSettlement() {} },
+          onEvent: event => { if (event.type === 'dispatch.start-failed') startFailed = event; },
+        });
+        return { status: 'failed', code: startFailed?.code, reason: startFailed?.message };
+      },
+    });
+    const room = { project: { id: 'p', kind: 'ssh' }, terminalId: 'pane-err', cwd: '/srv/project', roles: [{ id: 'dev', name: '开发' }] };
+    const result = await launch(room, { id: 'dev', name: '开发', agent: 'claude', access: 'all' }, {
+      messageId: randomUUID(), text: '看这张图', images: [png],
+    });
+    return { startFailed, result };
+  }
+
+  const expired = await runScenario(true);
+  assert.equal(expired.startFailed?.code, 'image_expired');
+  assert.equal(expired.result.reason, '图片附件已过期或不可用，请重新发送。');
+
+  const rejected = await runScenario(false);
+  assert.equal(rejected.startFailed?.code, 'image_rejected');
+  assert.equal(rejected.result.reason, '这个角色收不了图片：当前会话拒绝了附件。');
 });

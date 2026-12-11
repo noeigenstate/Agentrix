@@ -327,7 +327,8 @@ host.ciWatch = createCiWatch({ report,
   syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
   wakeLead: (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice) });
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting } = host;
-const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt } = host;
+const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
+  uploadRemoteImages, stashBrokerImages, clearBrokerImages } = host;
 const { firstLooksSettled, remoteFor, localShell, restoreTerminal, startTerminal, disposeTerminal } = host;
 const { clearDispatchAccount, disposeDispatchInbox } = host;
 const { readNativeSubscriptionLimits } = host;
@@ -423,7 +424,10 @@ const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routin
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t,
   remoteLaunch: (room, payload) => launchRemoteRun(room.terminalId, payload),
   remoteWriters: (room, cwd) => readRemoteWriters(room.terminalId, cwd),
-  readRemoteReceipt: (room, cwd, runId) => readRemoteReceipt(room.terminalId, cwd, runId) });
+  remoteReceipt: (room, cwd, runId) => readRemoteReceipt(room.terminalId, cwd, runId),
+  remoteImages: (room, images) => uploadRemoteImages(room.terminalId, images),
+  stashImages: (room, runId, refId, images, options) => stashBrokerImages(room.terminalId, runId, refId, images, options),
+  clearImages: (room, runId, refId) => clearBrokerImages(room?.terminalId, runId, refId) });
 host.roomHost = roomHost;
 // `agentrix [folder]` in a terminal: the folder (the terminal's own by default) opens as a project, added if new. The first
 // launch keeps its project for the window to ask for once it has loaded; a later one is shown at once.

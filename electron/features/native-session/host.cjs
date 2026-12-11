@@ -6,6 +6,7 @@ const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
 const { isLeadRun, isLeadRunRead, roleEndText } = require('../agents/lead-runs.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
+const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 
 function rememberRoleInput(inputs, s, clientMessageId, release) {
   if (!inputs.has(s)) inputs.set(s, new Map());
@@ -188,7 +189,6 @@ async function initializeNativeSessions(deps) {
   // A role helper on an SSH server reaches this control over its pane's channel.
   deps.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => deps.dispatchControl.accept(...args), createProcess: deps.createRemoteClaudeProcess });
   deps.dispatchControl.onRequest('room.ask', (run, input) => {
-    if (!run.local) return { ok: false, reason: 'remote_wake_unsupported' };
     const project = deps.store.findTerminal(run.projectId)?.project;
     return project && deps.roomHost ? deps.roomHost.askPeer(project.id, run.projectId, run.runId, input) : { ok: false, reason: 'room_unavailable' };
   });
@@ -239,7 +239,7 @@ async function initializeNativeSessions(deps) {
 }
 
 function createClaudeProvider(deps, directory, createClaudeRuntime) {
-  return createClaudeRuntime({ directory, safeStorage: deps.safeStorage,
+  const runtime = createClaudeRuntime({ directory, safeStorage: deps.safeStorage,
     loadSdk: deps.createSdkLoader({ packaged: deps.app.isPackaged }), request: deps.netRequest(deps.electronNet),
     inspectCli: () => deps.inspectClaude('refresh'), resolveExecutable: () => deps.resolveClaudeExecutable({ locator: deps.claudeLocator }),
     // A role of an SSH project runs on the channel its request came over (features/ssh/control-tunnel.cjs), never a new one.
@@ -255,6 +255,10 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
           billingPath: 'api', usageRecordId: entry.usageRecordId, costCompleteness: 'estimated', reason: 'exit', exitCode: 0 });
     },
   });
+  if (typeof runtime?.create !== 'function') return runtime;
+  const baseCreate = runtime.create.bind(runtime);
+  runtime.create = (spec, emit) => wrapRemoteClaudeRuntime(spec, emit, baseCreate, deps);
+  return runtime;
 }
 
 function createCodexProvider(deps, createCodexRuntime) {
@@ -270,6 +274,7 @@ function wireNativeSessions(deps, directory, codex, codexFactory, providers) {
   deps.memberAvailability?.observeClaudeRuntime(deps.claudeRuntime);
   deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime,
     roleResultServer: deps.roleResultServer,
+    resolveBrokerImages: (run, refs) => deps.resolveBrokerImages?.(run, refs),
     env: () => deps.claudeBackgroundEnvironment(deps.withoutAppImage((deps.process ?? process).env), deps.store.settings?.claudeBackgroundTasks) });
 }
 
@@ -332,7 +337,11 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
   const bindHost = () => {
     const host = deps.sessions.get(spec.terminalId);
     if (remote.closed || !host) return;
-    if (host.nativeRuntimeSessionId === spec.runtimeSessionId || !named && !host.nativeRuntimeSessionId) host.remoteConnection = remote;
+    if (host.nativeRuntimeSessionId === spec.runtimeSessionId || !named && !host.nativeRuntimeSessionId) {
+      host.remoteConnection = remote;
+      host.nativeSpec = spec;
+      deps.nativeSpecs?.set(spec.terminalId, spec);
+    }
   };
   if (!readOnly) bindHost();
   try {
@@ -340,6 +349,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
     if (!readOnly && !signal?.aborted) await refreshNativeHandoff(deps, spec, remote, info.cwd || spec.cwd);
     if (signal?.aborted) throw new Error('session_closed');
     if (named && info.nativeAgent !== agent) throw Object.assign(new Error('Remote SSH worker does not support this CLI.'), { code: 'ssh_worker_outdated' });
+    if (!readOnly && spawner) spec.onRemoteChannel?.(remote);
     // The host's alias and address are redacted from a failed start's reason.
     return { cwd: info.cwd || info.root, context: info.context, roleServer: info.roleServer, hosts: [project.ssh.host, project.ssh.host.split('@').at(-1)],
       ...(spawner ? { connection: remote, spawn: options => deps.createRemoteClaudeProcess(remote, options) }
@@ -369,6 +379,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       chooseSwitchTarget: deps.leadSwitchTarget, checkSwitchTarget: deps.checkLeadSwitch, switchOptions: deps.switchOptions, sendSwitchHandoff }),
     rememberNativeInput: deps.rememberNativeInput, observeNativeMemory: deps.observeNativeMemory,
     rooms: deps.rooms, roomError: deps.report, claimRoomNote: (...args) => deps.roomHost?.claimNote(...args),
+    observeSubagents: (spec, nativePolicy) => nativePolicy.observeSubagents?.(spec, nativeSubagent.bind(null, deps)),
     onOwnerReply: (id, info) => ownerDecisionsOf(deps.sessions)?.clear(id, { forget: info?.forget === true }),
     roomRoles: (spec, host) => deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId ?? host?.skillSessionId ?? spec.sessionId)?.roles ?? [],
     // A lead's notice journal is keyed by its provider session; typed notice batches read as Agentrix's own words.
@@ -510,7 +521,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     activateNative: deps.activateNative,
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
-      if (!event) { deps.scheduleState(); return; }
+      if (!event) { (id ? deps.broadcast || deps.scheduleState : deps.scheduleState)?.(); return; }
       const observeDecision = () => {
         if (event.replay) return;
         const decisions = ownerDecisionsOf(deps.sessions);
@@ -538,6 +549,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       observeDecision();
       // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
       if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
+      if (event.type === 'session.state' && event.payload.state === 'disconnected') (deps.broadcast || deps.scheduleState)?.();
     },
     saveSession(id, saved) {
       deps.store.setRestore(id, { terminal: true, codex: true, agent: saved.agent, threadId: saved.providerSessionId,

@@ -417,4 +417,16 @@ test('a failed role run tells the helper why in one redacted line, and a result 
   assert.equal(unavailable.message, 'control_unavailable'); assert.equal(unavailable.reason, undefined);
   const bare = await failed();
   assert.equal(bare.message, 'run_failed'); assert.equal(bare.reason, undefined);
+
+  // Image error codes are preserved across the control channel instead of collapsed into run_failed.
+  for (const [code, message] of [
+    ['image_expired', '图片附件已过期或不可用，请重新发送。'],
+    ['image_rejected', '这个角色收不了图片：当前会话拒绝了附件。'],
+    ['image_unsupported', '这个角色收不了图片：当前使用的工具没有图片输入。'],
+  ]) {
+    failures.push(Object.assign(new Error(message), { code }));
+    const err = await failed();
+    assert.equal(err.code, code);
+    assert.equal(err.reason, message);
+  }
 });

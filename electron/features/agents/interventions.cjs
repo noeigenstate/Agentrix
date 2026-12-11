@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
 const { projectTeam } = require('../team/team.cjs');
 const { controlOf, recordControl, validText, runId } = require('../team/inbox.cjs');
+const { workerOf, workerManifest } = require('../cli-adapters/workers.cjs');
 
 const RECEIPT_STATUSES = ['queued', 'delivered', 'consumed', 'rejected', 'unknown'];
 const RECEIPT_REASONS = ['worker_ended_without_resume', 'worker_ended_before_read'];
@@ -21,32 +22,62 @@ const REMOTE_INTERVENE_REASONS = Object.freeze({
   invalid_control_id: '这次远程插话请求无效，请重新 @ 该角色。',
   invalid_message_id: '这次远程插话请求无效，请重新 @ 该角色。',
   invalid_request: '这次远程插话请求无效，请重新 @ 该角色。',
+  too_many_images: '远程项目的角色每次最多发送 4 张图片。',
+  images_too_large: '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。',
+  image_too_large: '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。',
+  unsupported_image_type: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image_type: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image_format: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_images: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  invalid_image: '只支持发送 PNG、JPEG 或 WebP 格式的图片。',
+  image_not_found: '图片附件已过期或不可用，请重新发送。',
+  image_expired: '图片附件已过期或不可用，请重新发送。',
+  image_unavailable: '图片附件已过期或不可用，请重新发送。',
+  invalid_image_ids: '图片附件已过期或不可用，请重新发送。',
+  invalid_broker_image_ref: '图片附件已过期或不可用，请重新发送。',
+  broker_image_expired: '图片附件已过期或不可用，请重新发送。',
+  upload_interrupted: '图片上传中断，消息未发出，请重连后再试。',
+  image_upload_interrupted: '图片上传中断，消息未发出，请重连后再试。',
+  image_rejected: '这个角色收不了图片：当前会话拒绝了附件。',
+  attachments_rejected: '这个角色收不了图片：当前会话拒绝了附件。',
+  broker_quota_exceeded: '图片暂存已达上限，请稍后再试。',
+  remote_image_quota_exceeded: '远程图片暂存空间已满，请稍后再试。',
+  worker_ended: '角色结束前未收到消息，请等它结束后再 @。',
 });
 const REMOTE_INTERVENE_FALLBACK = '远程角色暂时收不到这条插话，请等它结束后再 @。';
 
-function remoteInterventionReason(code) {
+function remoteInterventionReason(code, agent) {
   const key = typeof code === 'string' ? code.trim() : '';
-  return key && Object.hasOwn(REMOTE_INTERVENE_REASONS, key) ? REMOTE_INTERVENE_REASONS[key] : REMOTE_INTERVENE_FALLBACK;
+  if (key === 'image_unsupported') {
+    return workerOf(agent)?.imageInputBySession
+      ? `这个角色收不了图片：当前 ${workerManifest(agent).label} 会话没有提供图片输入。`
+      : '这个角色收不了图片：当前使用的工具没有图片输入。';
+  }
+  if (key && Object.hasOwn(REMOTE_INTERVENE_REASONS, key)) return REMOTE_INTERVENE_REASONS[key];
+  if (/[\u4e00-\u9fff]/.test(key)) return key.slice(0, 300);
+  return REMOTE_INTERVENE_FALLBACK;
 }
 
 // `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
 // `stopRemote(target)` / `interveneRemote(target, control)` deliver controls for an SSH project's role on its server.
 async function submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput }) {
-  if (images?.length) throw new Error('远程项目的角色暂时收不了图片。');
   await notify();
   const result = await interveneRemote(target, control).catch(() => ({ status: 'unknown' }));
   receipt.status = RECEIPT_STATUSES.includes(result?.status) ? result.status : 'unknown';
   if (receipt.status === 'rejected') {
-    receipt.reason = remoteInterventionReason(result?.reason);
+    receipt.reason = remoteInterventionReason(result?.reason, target.agent);
     return receipt;
   }
   try { noteInput(target, control.id, { text, at: control.at }); } catch {}
-  if (receipt.status === 'queued' && target.agent === 'claude' && pushControl) {
+  if (receipt.status === 'queued' && workerOf(target.agent)?.sshBroker && pushControl) {
     try {
-      const pushed = await pushControl(target.runId, { messageId: control.id, type: 'intervene', text });
+      const pushed = await pushControl(target.runId, {
+        messageId: control.id, type: 'intervene', text,
+        ...(images?.length ? { imageRef: control.id } : {}),
+      });
       if (['delivered', 'consumed', 'rejected'].includes(pushed?.status)) {
         receipt.status = pushed.status;
-        if (receipt.status === 'rejected') receipt.reason = remoteInterventionReason(pushed?.reason);
+        if (receipt.status === 'rejected') receipt.reason = remoteInterventionReason(pushed?.reason, target.agent);
       }
     } catch { /* Server inbox already persisted the control; 250ms polling will deliver it. */ }
   }
@@ -61,7 +92,7 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
     try { if (await facts.recordControl?.(target.terminalId, target.cwd, audit) === true) return; } catch {}
     receipt.recordingFailed = true;
   };
-  function submit(terminalId, callId, text, stopping, ownerMessageId, images) {
+  function submit(terminalId, callId, text, stopping, ownerMessageId, images, options) {
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
     const previous = pending.get(terminalId) || Promise.resolve();
@@ -72,7 +103,8 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       const target = await resolve(terminalId, callId);
       if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target) || target.done) throw new Error('子代理已结束或尚未就绪。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
-      const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }) } : null;
+      const imageIds = Array.isArray(options?.imageIds) && options.imageIds.length ? options.imageIds : null;
+      const room = runId(ownerMessageId) ? { ownerMessageId, ...(images?.length && { images }), ...(imageIds && { imageIds }) } : null;
       const control = { id: randomUUID(), at: now(), ...(stopping ? { type: 'stop', reason: 'owner' } : { text, ...(room && { room }) }) };
       const receipt = { id: control.id, callId, text: stopping ? '停下' : text, at: control.at, route: target.route, status: 'queued' };
       const record = recorder(target, receipt);
@@ -124,7 +156,7 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
   }
   return {
     interveneAgent: (terminalId, callId, text) => submit(terminalId, callId, text, false),
-    interveneRoom: (terminalId, callId, text, ownerMessageId, images) => submit(terminalId, callId, text, false, ownerMessageId, images),
+    interveneRoom: (terminalId, callId, text, ownerMessageId, images, options) => submit(terminalId, callId, text, false, ownerMessageId, images, options),
     stopAgent: (terminalId, callId) => submit(terminalId, callId, '', true),
     async receipts(terminalId, callId) {
       const target = await resolve(terminalId, callId);

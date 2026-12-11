@@ -39,6 +39,8 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
     },
     final(done) { void opened.then(() => request('eof')).then(() => done(), done); },
   });
+  // A write or end can fail before its reader is attached (a pane closed right after the start): the channel's end ends the process.
+  child.stdin.on('error', () => {});
   void opened.catch(error => { child.emit('error', error); finish(1); });
   child.stop = () => opened.then(() => request('close'));
   child.kill = () => { child.killed = true; void child.stop().catch(() => finish(255)); return true; };

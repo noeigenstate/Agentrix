@@ -19,6 +19,7 @@ import sys
 import tempfile
 import threading
 import time
+import uuid
 from contextlib import contextmanager
 
 PAGE_BYTES = 256 * 1024
@@ -53,6 +54,21 @@ DISPATCH_INTERVENE_TEXT_CHARS = 4000
 DISPATCH_LAUNCH_TIMEOUT = 68
 DISPATCH_INTERVENE_TIMEOUT = 12
 DISPATCH_AGENTS = frozenset(("claude", "codex", "agy"))
+# The launch field that carries room pictures to each CLI: Claude runs through main's broker, which holds them.
+ROOM_IMAGE_FIELD = {"claude": "brokerImageRef", "codex": "imageIds", "agy": "imageIds"}
+# Launch arguments for a role's access, mirroring each worker's `roleArgs` in electron/features/cli-adapters/workers.cjs.
+ROLE_ACCESS_ARGS = {"claude": lambda read_only: ["--permission", "dontAsk" if read_only else "acceptEdits"]}
+READ_ONLY_ARGS = lambda read_only: ["--read-only"] if read_only else []
+DISPATCH_POOL_OPS = frozenset(("dispatch-launch", "dispatch-intervene", "dispatch-stop"))
+ROOM_IMAGE_LIMIT = 4
+ROOM_IMAGE_TOTAL_BYTES = 4 * 1024 * 1024
+ROOM_IMAGE_QUOTA_FILES = 64
+ROOM_IMAGE_QUOTA_BYTES = 32 * 1024 * 1024
+ROOM_IMAGE_TTL_SECONDS = 5 * 60
+ROOM_IMAGE_ORPHAN_SECONDS = 24 * 60 * 60
+ROOM_IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
+ROOM_IMAGE_NAME = re.compile(r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(png|jpg|webp)", re.I)
+PEER_ASK_FIELDS = frozenset(("id", "runId", "seat", "taskId"))
 VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?")
 RESUME_SESSION_ID = re.compile(r"[A-Za-z0-9][\w-]{0,159}")
 CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
@@ -247,7 +263,7 @@ if [ "$__pg_bashrc" = 1 ] && [ -r "$HOME/.bashrc" ]; then . "$HOME/.bashrc"; fi
 unset __pg_profile __pg_bashrc
 unset -f exec
 cd -- "$AGENTRIX_ROOT" || exit 1
-unset AGENTRIX_READING_NOTE AGENTRIX_READING_NOTE_FILE AGENTRIX_BOOTSTRAP AGENTRIX_REMOTE_ROLE_TOOLS AGENTRIX_SSH_HANDOFF_FILE AGENTRIX_SEATS
+unset AGENTRIX_READING_NOTE AGENTRIX_READING_NOTE_FILE AGENTRIX_BOOTSTRAP AGENTRIX_REMOTE_ROLE_TOOLS AGENTRIX_SSH_HANDOFF_FILE AGENTRIX_SEATS AGENTRIX_STANDALONE_TEAM_ROOT
 __pg_prompt() {
     local result=$? available=0
     if type -P codex >/dev/null; then available=1; fi
@@ -278,7 +294,7 @@ class NotRegularFile(ValueError): pass
 def open_regular(name, folder=None):
     """A regular file opened for reading without following a final link or waiting on a pipe (name is within folder, a
     descriptor, when given)."""
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(name, flags) if folder is None else os.open(name, flags, dir_fd=folder)
     if not stat.S_ISREG(os.fstat(descriptor).st_mode):
         os.close(descriptor)
@@ -663,6 +679,27 @@ def private_directory(folder):
     if not stat.S_ISDIR(info.st_mode) or (hasattr(os, "getuid") and info.st_uid != os.getuid()):
         raise ValueError("Unsafe remote state directory.")
     os.chmod(folder, 0o700)
+
+
+def verify_private_dir(folder, exact_mode=True):
+    """Verify folder is an owned, non-symlink private directory (0700 on POSIX); False when absent."""
+    try: info = os.lstat(folder)
+    except FileNotFoundError: return False
+    except OSError: raise ValueError("Unsafe remote state directory.") from None
+    if not stat.S_ISDIR(info.st_mode): raise ValueError("Unsafe remote state directory.")
+    if os.name == "posix":
+        uid = os.getuid() if hasattr(os, "getuid") else info.st_uid
+        bad = lambda m: (m != 0o700) if exact_mode else bool(m & 0o077)
+        if info.st_uid != uid or bad(stat.S_IMODE(info.st_mode)):
+            raise ValueError("Unsafe remote state directory.")
+        try: descriptor = os.open(folder, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        except OSError: raise ValueError("Unsafe remote state directory.") from None
+        try:
+            finfo = os.fstat(descriptor)
+            if finfo.st_uid != uid or bad(stat.S_IMODE(finfo.st_mode)):
+                raise ValueError("Unsafe remote state directory.")
+        finally: os.close(descriptor)
+    return True
 
 def install_dispatch_files(state, files):
     digest = hashlib.sha256(json.dumps(files, sort_keys=True).encode("utf-8")).hexdigest()
@@ -1144,7 +1181,8 @@ class Worker:
         name = self.unique_name(parent, self.name(name))
         descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=parent)
         identity = os.urandom(16).hex()
-        self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": os.path.join(parent, name), "size": size, "written": 0}
+        with self.lock:
+            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": os.path.join(parent, name), "size": size, "written": 0}
         return {"id": identity}
 
     # A picture pasted for the agent here: the CLI on this machine cannot read the other computer's clipboard (no
@@ -1165,29 +1203,105 @@ class Worker:
         target = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(4).hex() + "." + extension)
         descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=folder)
         identity = os.urandom(16).hex()
-        self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size, "written": 0, "absolute": True}
+        with self.lock:
+            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size, "written": 0, "absolute": True}
+        return {"id": identity}
+
+    def _prune_room_images(self, folder, now):
+        with self.lock:
+            active = {item.get("temporary") for item in self.uploads.values() if item.get("room_image")}
+        cutoff = now - ROOM_IMAGE_TTL_SECONDS
+        try:
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if info.st_mtime >= cutoff: continue
+                        if entry.name.startswith(".agentrix-upload-"):
+                            if entry.path not in active: os.unlink(entry.path)
+                        elif ROOM_IMAGE_NAME.fullmatch(entry.name) and stat.S_ISREG(info.st_mode):
+                            os.unlink(entry.path)
+                    except OSError: pass
+        except OSError: pass
+
+    def start_room_image(self, extension, size):
+        """Start an opaque room-image upload into self.temp/room-images with quota and TTL enforcement."""
+        if not isinstance(extension, str) or extension not in ROOM_IMAGE_MIMES:
+            raise ValueError("只支持发送 PNG、JPEG 或 WebP 格式的图片。")
+        if type(size) is not int or size <= 0:
+            raise ValueError("无效的图片大小。")
+        if size > ROOM_IMAGE_TOTAL_BYTES:
+            raise ValueError("远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。")
+        with self.lock:
+            if self.stopping or not self.temp: raise ValueError("Remote terminal is closed.")
+            folder = os.path.join(self.temp, "room-images")
+            private_directory(folder)
+            verify_private_dir(folder, exact_mode=True)
+            self._prune_room_images(folder, time.time())
+            files, total_bytes = 0, 0
+            with os.scandir(folder) as entries:
+                for entry in entries:
+                    if not ROOM_IMAGE_NAME.fullmatch(entry.name): continue
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if stat.S_ISREG(info.st_mode):
+                            files += 1
+                            total_bytes += info.st_size
+                    except OSError: pass
+            for item in self.uploads.values():
+                if item.get("room_image"):
+                    files += 1
+                    total_bytes += item["size"]
+            if files + 1 > ROOM_IMAGE_QUOTA_FILES or total_bytes + size > ROOM_IMAGE_QUOTA_BYTES:
+                raise ValueError("远程图片暂存空间已满，请稍后再试。")
+            image_id = str(uuid.uuid4())
+            target = os.path.join(folder, "%s.%s" % (image_id, extension))
+            descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=folder)
+            if os.name == "posix": os.chmod(temporary, 0o600)
+            identity = os.urandom(16).hex()
+            self.uploads[identity] = {
+                "file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size,
+                "written": 0, "room_image": True, "image_id": image_id, "extension": extension, "mime": ROOM_IMAGE_MIMES[extension],
+            }
         return {"id": identity}
 
     def upload_chunk(self, identity, offset, data):
-        upload = self.uploads[identity]
+        with self.lock: upload = self.uploads[identity]
         chunk = base64.b64decode(data, validate=True)
         if offset != upload["written"] or len(chunk) > MAX_READ or upload["written"] + len(chunk) > upload["size"]: raise ValueError("上传数据位置不正确。")
         upload["file"].write(chunk); upload["written"] += len(chunk)
         return True
 
+    def _finish_room_image(self, identity, upload):
+        try:
+            with open_regular(upload["temporary"]) as source:
+                info = os.fstat(source.fileno())
+                header = source.read(64)
+            if info.st_size != upload["size"]: raise ValueError("文件尚未完整上传。")
+            if image_type(header) != upload["mime"]: raise ValueError("只支持发送 PNG、JPEG 或 WebP 格式的图片。")
+            if os.name == "posix": os.chmod(upload["temporary"], 0o600)
+            os.link(upload["temporary"], upload["target"])
+            return {"imageId": upload["image_id"], "mimeType": upload["mime"], "size": upload["size"]}
+        finally:
+            try: os.unlink(upload["temporary"])
+            except OSError: pass
+            with self.lock: self.uploads.pop(identity, None)
+
     def finish_upload(self, identity):
-        upload = self.uploads[identity]
+        with self.lock: upload = self.uploads[identity]
         if upload["written"] != upload["size"]: raise ValueError("文件尚未完整上传。")
         upload["file"].flush(); os.fsync(upload["file"].fileno()); upload["file"].close()
+        if upload.get("room_image"): return self._finish_room_image(identity, upload)
         # A hard link installs a completed file atomically without overwriting
         # anything created by another process during the transfer.
         os.link(upload["temporary"], upload["target"])
-        os.unlink(upload["temporary"]); del self.uploads[identity]
+        os.unlink(upload["temporary"])
+        with self.lock: self.uploads.pop(identity, None)
         if upload.get("absolute"): return {"path": upload["target"]}
         return {"path": os.path.relpath(upload["target"], self.root).replace(os.sep, "/")}
 
     def cancel_upload(self, identity):
-        upload = self.uploads.pop(identity, None)
+        with self.lock: upload = self.uploads.pop(identity, None)
         if upload:
             upload["file"].close()
             try: os.unlink(upload["temporary"])
@@ -1468,6 +1582,7 @@ class Worker:
             self.write_routing_file("dispatch.json", json.dumps(binding))
             env = {"PATH": login_path, "AGENTRIX_BOOTSTRAP": bootstrap, "AGENTRIX_SEATS": self.launch_seats,
                    "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1", "AGENTRIX_SSH_HANDOFF_FILE": self.handoff_path()}
+            if self.root: env["AGENTRIX_STANDALONE_TEAM_ROOT"] = self.root
             self.dispatch_server = {"command": node, "args": [filename, "mcp"], "env": env}
             command = " ".join(shlex.quote(word) for word in (node, filename))
             self.dispatch_note = "Dispatch helper: %s — start command-line workers through it (see the agent-dispatch rules)." % command
@@ -1600,7 +1715,7 @@ class Worker:
         if not self.dispatch_server: return
         if hasattr(self, "agent_env") and isinstance(self.agent_env, dict):
             server_env = self.dispatch_server["env"]
-            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE"):
+            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE", "AGENTRIX_STANDALONE_TEAM_ROOT"):
                 if key in server_env: self.agent_env[key] = server_env[key]
         self.start_dispatch_replay()
 
@@ -1616,25 +1731,57 @@ class Worker:
         if not self.inside_root(folder) or not os.path.isdir(folder): raise ValueError("Invalid role run.")
         return folder
 
-    def dispatch_receipt_paths(self, folder):
-        common = self.git_common(folder)
-        if common:
-            return os.path.join(common, "agentrix", "detached"), os.path.join(common, "agentrix", "board")
+    def standalone_team_dir(self, scope=None, create=False):
+        """Private standalone team directory for non-Git remote folders, checked at each level (uid, 0700, O_NOFOLLOW)."""
+        target_scope = scope or self.root
+        if not target_scope: return None
+        root_scope = os.path.realpath(target_scope)
         uid = os.getuid() if hasattr(os, "getuid") else 0
-        key = hmac.new(b"agentrix-detached-directory", folder.encode("utf-8"), hashlib.sha256).hexdigest()
-        return os.path.join(os.path.realpath(tempfile.gettempdir()), "agentrix-dispatch-%d" % uid, key, "detached"), None
+        key = hmac.new(b"agentrix-detached-directory", root_scope.encode("utf-8"), hashlib.sha256).hexdigest()
+        current = os.path.realpath(tempfile.gettempdir())
+        for name in ("agentrix-dispatch-%d" % uid, key):
+            current = os.path.join(current, name)
+            if create:
+                try: os.mkdir(current, 0o700)
+                except FileExistsError: pass
+            if not verify_private_dir(current, exact_mode=True):
+                if create: raise ValueError("Unsafe standalone team directory.")
+                return None
+        return current
 
-    def read_dispatch_run_files(self, run_id, folder):
-        receipts, board = self.dispatch_receipt_paths(folder)
-        def read(name, format=None):
+    def _read_run_pair(self, run_id, receipts, board):
+        def read(directory, format=None):
+            if not directory or os.path.islink(directory): return None
             try:
-                with open_regular(name) as file: text = file.read(256 * 1024 + 1)
+                with open_regular(os.path.join(directory, run_id + ".json")) as file: text = file.read(256 * 1024 + 1)
                 if len(text) > 256 * 1024: return False
                 value = read_wire_envelope(text.decode("utf-8"), format, versions=(1, 2))["value"] if format else json.loads(text.decode("utf-8"))
                 return value if isinstance(value, dict) and value.get("id") == run_id else False
             except FileNotFoundError: return None
             except (OSError, ValueError, UnicodeDecodeError, WireError): return False
-        return read(os.path.join(receipts, run_id + ".json"), "agentrix.detached-run"), (read(os.path.join(board, run_id + ".json")) if board else None)
+        return read(receipts, "agentrix.detached-run"), read(board)
+
+    def read_dispatch_run_files(self, run_id, folder):
+        common = self.git_common(folder)
+        if common:
+            receipt, entry = self._read_run_pair(run_id, os.path.join(common, "agentrix", "detached"), os.path.join(common, "agentrix", "board"))
+            if receipt is None and entry is None:
+                try: standalone = self.standalone_team_dir(create=False)
+                except ValueError: standalone = None
+                if standalone:
+                    return self._read_run_pair(run_id, os.path.join(standalone, "detached"), os.path.join(standalone, "board"))
+            return receipt, entry
+        try: standalone = self.standalone_team_dir(create=False)
+        except ValueError: return False, False
+        if standalone:
+            receipt, entry = self._read_run_pair(run_id, os.path.join(standalone, "detached"), os.path.join(standalone, "board"))
+            if receipt is not None or entry is not None: return receipt, entry
+        if self.root and os.path.realpath(folder) != self.root:
+            try: legacy = self.standalone_team_dir(scope=folder, create=False)
+            except ValueError: return False, False
+            if legacy:
+                return self._read_run_pair(run_id, os.path.join(legacy, "detached"), os.path.join(legacy, "board"))
+        return None, None
 
     def dispatch_stop(self, run_id, cwd):
         """The owner's stop for one role run, as the lead's stop_role asks it: the server's helper queues the stop in the run's
@@ -1644,8 +1791,10 @@ class Worker:
         if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): raise ValueError("Invalid role run.")
         folder = self.resolve_project_cwd(cwd)
         if not server or self.stopping: return {"status": "rejected", "reason": "worker_unavailable"}
+        env = dict(getattr(self, "agent_env", {}), **server["env"])
+        if self.root: env.setdefault("AGENTRIX_STANDALONE_TEAM_ROOT", self.root)
         child = subprocess.Popen([server["command"], server["args"][0], "stop", run_id, "--events", "jsonl", "--reason", "owner", "--cwd", folder],
-            env=dict(getattr(self, "agent_env", {}), **server["env"]), cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
         try: stdout, _ = child.communicate(timeout=12)
         except subprocess.TimeoutExpired:
             child.kill(); child.communicate()
@@ -1701,40 +1850,183 @@ class Worker:
             return seats if isinstance(seats, dict) else None
         except (OSError, ValueError, UnicodeDecodeError, WireError): return None
 
+    def _collect_board_writers(self, boards, is_git):
+        writers, seen = [], set()
+        for board in boards:
+            try:
+                if os.path.islink(board) or not os.path.isdir(board): continue
+                if os.name == "posix":
+                    with dispatch_directory(board) as folder_fd:
+                        if hasattr(os, "getuid") and os.fstat(folder_fd).st_uid != os.getuid(): continue
+                        names = sorted(name for name in os.listdir(folder_fd) if name.endswith(".json"))
+                else:
+                    names = sorted(name for name in os.listdir(board) if name.endswith(".json"))
+            except OSError: continue
+            for name in names:
+                if len(writers) >= DISPATCH_WRITERS_LIMIT: return writers
+                stem = name[:-5]
+                if stem in seen or not DISPATCH_ID.fullmatch(stem): continue
+                try:
+                    with open_regular(os.path.join(board, name)) as source: raw = source.read(256 * 1024 + 1)
+                    if len(raw) > 256 * 1024: continue
+                    entry = json.loads(raw.decode("utf-8"))
+                    if not isinstance(entry, dict): continue
+                    if "format" in entry: entry = read_wire_envelope(entry, "agentrix.board", versions=(1,), legacy=False)["value"]
+                except (OSError, ValueError, UnicodeDecodeError, WireError): continue
+                pid = entry.get("pid")
+                if entry.get("id") != stem or type(pid) is not int or pid <= 0 or process_alive(pid) is False: continue
+                read_only = entry.get("readOnly")
+                if read_only is True or (read_only is None and entry.get("role") in ("调查", "审查")): continue
+                if read_only is not None and type(read_only) is not bool: continue
+                item = writer_summary(stem, entry.get("seat"), entry.get("title"))
+                if len(json.dumps({"git": is_git, "writers": writers + [item]}, ensure_ascii=True)) > DISPATCH_WRITERS_REPLY_BYTES:
+                    return writers
+                seen.add(stem)
+                writers.append(item)
+        return writers
+
     def dispatch_writers(self, cwd, frame_bytes=None):
-        """Live writable roles currently registered on the Git team board for `cwd`."""
+        """Live writable roles registered on the Git and/or standalone team board for `cwd`."""
         size = frame_bytes if frame_bytes is not None else (len(json.dumps({"cwd": cwd}, ensure_ascii=False).encode("utf-8")) if isinstance(cwd, str) else 0)
         if size > DISPATCH_WRITERS_BYTES: raise ValueError("Dispatch writers request exceeds 8 KiB limit.")
         if self.stopping: raise ValueError("Remote terminal is closed.")
         folder = self.resolve_project_cwd(cwd)
         common = self.git_common(folder)
-        if not common: return {"git": False, "writers": []}
-        board = os.path.join(common, "agentrix", "board")
+        is_git, boards = bool(common), []
+        if is_git:
+            boards.append(os.path.join(common, "agentrix", "board"))
+            try: standalone = self.standalone_team_dir(create=False)
+            except ValueError: standalone = None
+            if standalone: boards.append(os.path.join(standalone, "board"))
+        else:
+            standalone = self.standalone_team_dir(create=False)
+            if standalone: boards.append(os.path.join(standalone, "board"))
+        return {"git": is_git, "writers": self._collect_board_writers(boards, is_git)}
+
+    def _resolve_room_images(self, image_ids):
+        unavailable = ("image_unavailable", "图片附件已过期或不可用，请重新发送。")
+        if not self.temp: return None, unavailable
+        folder = os.path.join(self.temp, "room-images")
         try:
-            if os.path.islink(board) or not os.path.isdir(board): return {"git": True, "writers": []}
-            names = sorted(name for name in os.listdir(board) if name.endswith(".json"))
-        except OSError: return {"git": True, "writers": []}
-        writers = []
-        for name in names:
-            if len(writers) >= DISPATCH_WRITERS_LIMIT: break
-            stem = name[:-5]
-            if not DISPATCH_ID.fullmatch(stem): continue
+            if not verify_private_dir(folder, exact_mode=True): return None, unavailable
+        except ValueError: return None, unavailable
+        now = time.time()
+        self._prune_room_images(folder, now)
+        resolved, total_bytes = [], 0
+        for image_id in image_ids:
+            matches = [(os.path.join(folder, "%s.%s" % (image_id, ext)), ext) for ext in ROOM_IMAGE_MIMES
+                       if os.path.lexists(os.path.join(folder, "%s.%s" % (image_id, ext)))]
+            if len(matches) != 1: return None, unavailable
+            path, ext = matches[0]
             try:
-                with open_regular(os.path.join(board, name)) as source: raw = source.read(256 * 1024 + 1)
-                if len(raw) > 256 * 1024: continue
-                entry = json.loads(raw.decode("utf-8"))
-                if not isinstance(entry, dict): continue
-                if "format" in entry: entry = read_wire_envelope(entry, "agentrix.board", versions=(1,), legacy=False)["value"]
-            except (OSError, ValueError, UnicodeDecodeError, WireError): continue
-            pid = entry.get("pid")
-            if entry.get("id") != stem or type(pid) is not int or pid <= 0 or process_alive(pid) is False: continue
-            read_only = entry.get("readOnly")
-            if read_only is True or (read_only is None and entry.get("role") in ("调查", "审查")): continue
-            if read_only is not None and type(read_only) is not bool: continue
-            item = writer_summary(stem, entry.get("seat"), entry.get("title"))
-            if len(json.dumps({"git": True, "writers": writers + [item]}, ensure_ascii=True)) > DISPATCH_WRITERS_REPLY_BYTES: break
-            writers.append(item)
-        return {"git": True, "writers": writers}
+                with open_regular(path) as source:
+                    info = os.fstat(source.fileno())
+                    header = source.read(64)
+            except (OSError, ValueError): return None, unavailable
+            if os.name == "posix":
+                uid = os.getuid() if hasattr(os, "getuid") else info.st_uid
+                if info.st_uid != uid or stat.S_IMODE(info.st_mode) != 0o600: return None, unavailable
+            if info.st_mtime < now - ROOM_IMAGE_TTL_SECONDS: return None, unavailable
+            if info.st_size <= 0 or info.st_size > ROOM_IMAGE_TOTAL_BYTES:
+                return None, ("image_too_large", "远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。")
+            if image_type(header) != ROOM_IMAGE_MIMES[ext]:
+                return None, ("invalid_image_type", "只支持发送 PNG、JPEG 或 WebP 格式的图片。")
+            total_bytes += info.st_size
+            if total_bytes > ROOM_IMAGE_TOTAL_BYTES:
+                return None, ("image_too_large", "远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。")
+            resolved.append((path, ext, ROOM_IMAGE_MIMES[ext], info.st_size))
+        return resolved, None
+
+    def _stage_room_images(self, resolved, dest_dir):
+        if not os.path.exists(dest_dir): os.mkdir(dest_dir, 0o700)
+        if os.name == "posix": os.chmod(dest_dir, 0o700)
+        staged = []
+        for index, (src_path, ext, mime, size) in enumerate(resolved):
+            dst_path = os.path.join(dest_dir, "%d.%s" % (index, ext))
+            try:
+                os.link(src_path, dst_path)
+            except OSError as error:
+                if error.errno not in (errno.EXDEV, errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EMLINK): raise
+                with open_regular(src_path) as reader: data = reader.read(ROOM_IMAGE_TOTAL_BYTES + 1)
+                if len(data) != size or image_type(data[:64]) != mime: raise ValueError("image_unavailable")
+                flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+                fd = os.open(dst_path, flags, 0o600)
+                try:
+                    with os.fdopen(fd, "wb") as target: target.write(data); target.flush()
+                except BaseException:
+                    try: os.unlink(dst_path)
+                    except OSError: pass
+                    raise
+            staged.append(dst_path)
+        return staged
+
+    def _prune_orphan_image_dirs(self, images_root, now):
+        cutoff = now - ROOM_IMAGE_ORPHAN_SECONDS
+        uid = os.getuid() if hasattr(os, "getuid") else None
+        try:
+            with os.scandir(images_root) as entries:
+                for entry in entries:
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                        if not stat.S_ISDIR(info.st_mode) or info.st_mtime >= cutoff: continue
+                        if uid is not None and info.st_uid != uid: continue
+                        shutil.rmtree(entry.path, ignore_errors=True)
+                    except OSError: pass
+        except OSError: pass
+
+    def _intervene_team_dir(self, folder, run_id):
+        common = self.git_common(folder)
+        if common:
+            git_team = os.path.join(common, "agentrix")
+            if os.path.isfile(os.path.join(git_team, "board", run_id + ".json")): return git_team
+            try: standalone = self.standalone_team_dir(create=False)
+            except ValueError: standalone = None
+            if standalone and os.path.isfile(os.path.join(standalone, "board", run_id + ".json")): return standalone
+            return git_team
+        return self.standalone_team_dir(create=True)
+
+    def _stage_intervene_images(self, folder, run_id, control_id, resolved):
+        team_dir = self._intervene_team_dir(folder, run_id)
+        images_root = os.path.join(team_dir, "room-images")
+        private_directory(images_root)
+        verify_private_dir(images_root, exact_mode=True)
+        self._prune_orphan_image_dirs(images_root, time.time())
+        control_dir = os.path.join(images_root, control_id)
+        stage_dir = tempfile.mkdtemp(prefix=".stage-", dir=images_root)
+        if os.name == "posix": os.chmod(stage_dir, 0o700)
+        try:
+            self._stage_room_images(resolved, stage_dir)
+            try:
+                os.rename(stage_dir, control_dir)
+                expected = [os.path.join(control_dir, "%d.%s" % (i, ext)) for i, (_, ext, _, _) in enumerate(resolved)]
+                return expected, control_dir, True
+            except OSError:
+                shutil.rmtree(stage_dir, ignore_errors=True)
+                if not verify_private_dir(control_dir, exact_mode=True): raise ValueError("io_error")
+                expected = [os.path.join(control_dir, "%d.%s" % (i, ext)) for i, (_, ext, _, _) in enumerate(resolved)]
+                for filename in expected:
+                    with open_regular(filename): pass
+                return expected, control_dir, False
+        except BaseException:
+            shutil.rmtree(stage_dir, ignore_errors=True)
+            raise
+
+    def _validate_intervene_images(self, request, control_id):
+        image_ids, broker_ref = request.get("imageIds"), request.get("brokerImageRef")
+        if image_ids is not None and broker_ref is not None: return None, None, "invalid_images"
+        if image_ids is not None:
+            if not isinstance(image_ids, list) or not image_ids: return None, None, "invalid_images"
+            if len(image_ids) > ROOM_IMAGE_LIMIT: return None, None, "too_many_images"
+            if not all(isinstance(item, str) and DISPATCH_ID.fullmatch(item) for item in image_ids):
+                return None, None, "invalid_images"
+            resolved, err = self._resolve_room_images(image_ids)
+            if err: return None, None, err[0]
+            return resolved, None, None
+        if broker_ref is not None:
+            if not isinstance(broker_ref, str) or not DISPATCH_ID.fullmatch(broker_ref) or broker_ref != control_id:
+                return None, None, "invalid_broker_image_ref"
+            return None, broker_ref, None
+        return None, None, None
 
     def _parse_intervene_output(self, stdout, returncode, run_id):
         status, reason, failed = None, "", ""
@@ -1753,7 +2045,7 @@ class Worker:
         return {"status": "rejected", "reason": failed or reason or "intervene_failed"}
 
     def dispatch_intervene(self, request, frame_bytes=None):
-        """Queue an owner room intervention into a running SSH role's Git inbox via `dispatch.cjs intervene`."""
+        """Queue an owner room intervention into a running SSH role's inbox via `dispatch.cjs intervene`."""
         if not isinstance(request, dict): return {"status": "rejected", "reason": "invalid_request"}
         size = frame_bytes if frame_bytes is not None else len(json.dumps(request, ensure_ascii=False, default=str).encode("utf-8"))
         if size > DISPATCH_INTERVENE_BYTES: return {"status": "rejected", "reason": "request_too_large"}
@@ -1767,20 +2059,37 @@ class Worker:
         except ValueError: return {"status": "rejected", "reason": "invalid_cwd"}
         with self.lock: server, stopping = self.dispatch_server, self.stopping
         if stopping or not server: return {"status": "rejected", "reason": "worker_unavailable"}
-        if not self.git_common(folder): return {"status": "rejected", "reason": "git_required"}
+        resolved, broker_ref, img_err = self._validate_intervene_images(request, control_id)
+        if img_err: return {"status": "rejected", "reason": img_err}
         argv = [server["command"], server["args"][0], "intervene", run_id, "--events", "jsonl",
                 "--cwd", folder, "--control-id", control_id, "--message-id", message_id]
+        stdin_bytes, staged_dir, created_dir = text.encode("utf-8"), None, False
+        if resolved:
+            try: staged_files, staged_dir, created_dir = self._stage_intervene_images(folder, run_id, control_id, resolved)
+            except (OSError, ValueError): return {"status": "rejected", "reason": "io_error"}
+            argv.append("--json-stdin")
+            stdin_bytes = json.dumps({"text": text, "imageFiles": staged_files}, ensure_ascii=False).encode("utf-8")
+        elif broker_ref:
+            argv.append("--json-stdin")
+            stdin_bytes = json.dumps({"text": text, "brokerImageRef": broker_ref}, ensure_ascii=False).encode("utf-8")
+        env = dict(getattr(self, "agent_env", {}), **server["env"])
+        if self.root: env.setdefault("AGENTRIX_STANDALONE_TEAM_ROOT", self.root)
         try:
-            child = subprocess.Popen(argv, env=dict(getattr(self, "agent_env", {}), **server["env"]), cwd=folder,
-                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
-        except OSError: return {"status": "rejected", "reason": "worker_unavailable"}
-        try: stdout, _ = child.communicate(input=text.encode("utf-8"), timeout=DISPATCH_INTERVENE_TIMEOUT)
+            child = subprocess.Popen(argv, env=env, cwd=folder, stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
+        except OSError:
+            if created_dir and staged_dir: shutil.rmtree(staged_dir, ignore_errors=True)
+            return {"status": "rejected", "reason": "worker_unavailable"}
+        try: stdout, _ = child.communicate(input=stdin_bytes, timeout=DISPATCH_INTERVENE_TIMEOUT)
         except subprocess.TimeoutExpired:
             if os.name == "posix": end_tree(child.pid)
             else: child.kill()
             child.communicate()
             return {"status": "unknown", "reason": "timeout"}
-        return self._parse_intervene_output(stdout, child.returncode, run_id)
+        result = self._parse_intervene_output(stdout, child.returncode, run_id)
+        if result["status"] == "rejected" and created_dir and staged_dir:
+            shutil.rmtree(staged_dir, ignore_errors=True)
+        return result
 
     def _resolve_launch_cwd(self, cwd, resume):
         target = self.coding_root if cwd is None else cwd
@@ -1793,6 +2102,43 @@ class Worker:
             if resume: return None, {"status": "resume_unavailable", "reason": "Previous working directory no longer exists."}
             return None, {"status": "failed", "code": "invalid_cwd", "reason": "Working directory does not exist."}
         return resolved, None
+
+    def _validate_launch_images(self, request, agent, run_id):
+        fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
+        image_ids, broker_ref = request.get("imageIds"), request.get("brokerImageRef")
+        if image_ids is not None and broker_ref is not None:
+            return fail("invalid_request", "imageIds and brokerImageRef are mutually exclusive.")
+        if image_ids is not None:
+            if ROOM_IMAGE_FIELD.get(agent) != "imageIds": return fail("invalid_request", "imageIds is only allowed for codex or agy.")
+            if not isinstance(image_ids, list) or not image_ids: return fail("invalid_request", "Invalid imageIds.")
+            if len(image_ids) > ROOM_IMAGE_LIMIT: return fail("too_many_images", "远程项目的角色每次最多发送 4 张图片。")
+            if not all(isinstance(item, str) and DISPATCH_ID.fullmatch(item) for item in image_ids):
+                return fail("invalid_request", "Invalid imageIds.")
+            return {"image_ids": list(image_ids), "broker_image_ref": None}, None
+        if broker_ref is not None:
+            if ROOM_IMAGE_FIELD.get(agent) != "brokerImageRef": return fail("invalid_request", "brokerImageRef is only allowed for claude.")
+            if not isinstance(broker_ref, str) or not DISPATCH_ID.fullmatch(broker_ref) or broker_ref != run_id:
+                return fail("invalid_request", "brokerImageRef must match runId.")
+            return {"image_ids": None, "broker_image_ref": broker_ref}, None
+        return {"image_ids": None, "broker_image_ref": None}, None
+
+    def _validate_peer_ask(self, peer_ask, message_id, seat, read_only, resume, has_images):
+        fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
+        if peer_ask is None: return None, None
+        if not isinstance(peer_ask, dict) or set(peer_ask) != PEER_ASK_FIELDS:
+            return fail("invalid_request", "Invalid peerAsk.")
+        ask_id, ask_run, ask_seat, task_id = peer_ask["id"], peer_ask["runId"], peer_ask["seat"], peer_ask["taskId"]
+        if not isinstance(ask_id, str) or not DISPATCH_ID.fullmatch(ask_id): return fail("invalid_request", "Invalid peerAsk.id.")
+        if not isinstance(ask_run, str) or not DISPATCH_ID.fullmatch(ask_run): return fail("invalid_request", "Invalid peerAsk.runId.")
+        if not isinstance(ask_seat, str) or not VALID_SEAT.fullmatch(ask_seat): return fail("invalid_request", "Invalid peerAsk.seat.")
+        if not isinstance(task_id, str) or not 1 <= len(task_id) <= 160 or CONTROL_CHAR.search(task_id):
+            return fail("invalid_request", "Invalid peerAsk.taskId.")
+        if not read_only: return fail("read_only_required", "Peer-ask launches must be read-only.")
+        if resume is not None: return fail("invalid_request", "Peer-ask launches cannot resume a session.")
+        if has_images: return fail("invalid_request", "Peer-ask launches cannot include images.")
+        if ask_id != message_id: return fail("invalid_request", "peerAsk.id must match messageId.")
+        if ask_seat == seat: return fail("invalid_request", "Peer-ask cannot target the asking seat.")
+        return {"id": ask_id, "runId": ask_run, "seat": ask_seat, "taskId": task_id}, None
 
     def _validate_launch(self, request):
         fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
@@ -1814,6 +2160,11 @@ class Worker:
         if resume is not None and (not isinstance(resume, str) or not RESUME_SESSION_ID.fullmatch(resume)):
             return fail("invalid_request", "Invalid resume session.")
         if include_bg is not None and type(include_bg) is not bool: return fail("invalid_request", "Invalid includeBackground flag.")
+        images, img_error = self._validate_launch_images(request, agent, run_id)
+        if img_error: return None, img_error
+        has_images = bool(images["image_ids"] or images["broker_image_ref"])
+        peer_ask, peer_error = self._validate_peer_ask(request.get("peerAsk"), message_id, seat, read_only, resume, has_images)
+        if peer_error: return None, peer_error
         chosen, choice = launch_seat_choice(seat, self.read_seats_map())
         if not choice: return fail("unknown_seat", "Seat is not enabled in the team.")
         if agent_of_model(choice.get("model")) != agent: return fail("agent_mismatch", "Agent does not match the seat model.")
@@ -1822,11 +2173,21 @@ class Worker:
         folder, cwd_error = self._resolve_launch_cwd(request.get("cwd"), resume)
         if cwd_error: return None, cwd_error
         return {"run_id": run_id, "message_id": message_id, "seat": seat, "agent": agent, "title": title, "text": text,
-                "read_only": read_only, "folder": folder, "resume": resume, "include_background": include_bg is True}, None
+                "read_only": read_only, "folder": folder, "resume": resume, "include_background": include_bg is True,
+                "image_ids": images["image_ids"], "broker_image_ref": images["broker_image_ref"], "peer_ask": peer_ask}, None
 
-    def _launch_env(self, server, message_id, include_background):
-        env = dict(getattr(self, "agent_env", {}), **server["env"], AGENTRIX_ROOM_OWNER_MESSAGE_ID=message_id)
-        if not include_background:
+    def _launch_env(self, server, parsed, images_file=None):
+        env = dict(getattr(self, "agent_env", {}), **server["env"])
+        if self.root: env.setdefault("AGENTRIX_STANDALONE_TEAM_ROOT", self.root)
+        if parsed["peer_ask"]:
+            env["AGENTRIX_ROOM_PEER_ASK"] = json.dumps(parsed["peer_ask"], separators=(",", ":"), ensure_ascii=False)
+            env.pop("AGENTRIX_ROOM_OWNER_MESSAGE_ID", None)
+        else:
+            env["AGENTRIX_ROOM_OWNER_MESSAGE_ID"] = parsed["message_id"]
+            env.pop("AGENTRIX_ROOM_PEER_ASK", None)
+        if images_file: env["AGENTRIX_ROOM_IMAGES_FILE"] = images_file
+        else: env.pop("AGENTRIX_ROOM_IMAGES_FILE", None)
+        if not parsed["include_background"]:
             env.pop("AGENTRIX_SSH_HANDOFF_FILE", None)
             return env
         try:
@@ -1840,8 +2201,7 @@ class Worker:
         agent, read_only = parsed["agent"], parsed["read_only"]
         argv = [server["command"], server["args"][0], agent, "--events", "jsonl", "--run-id", parsed["run_id"], "--detach",
                 "--seat", parsed["seat"], "--role", "investigate" if read_only else "exec", "--title", parsed["title"]]
-        if agent == "claude": argv.extend(["--permission", "dontAsk" if read_only else "acceptEdits"])
-        elif read_only: argv.append("--read-only")
+        argv.extend(ROLE_ACCESS_ARGS.get(agent, READ_ONLY_ARGS)(read_only))
         if not read_only: argv.extend(["--allow", "**", "--reserve-writer"])
         argv.extend(["--cwd", parsed["folder"], "--brief", brief_path, "--out", out_path])
         if parsed["resume"]: argv.extend(["--resume", parsed["resume"]])
@@ -1899,6 +2259,24 @@ class Worker:
         if after_pid and after_pid not in reaped and process_alive(after_pid) is True:
             end_tree(after_pid)
 
+    def _prepare_launch_dir(self, run_dir, brief_path, parsed, resolved_images):
+        os.makedirs(os.path.join(self.temp, "room-runs"), mode=0o700, exist_ok=True)
+        os.mkdir(run_dir, mode=0o700)
+        descriptor = os.open(brief_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as target: target.write(parsed["text"])
+        manifest = None
+        if resolved_images:
+            staged = self._stage_room_images(resolved_images, os.path.join(run_dir, "images"))
+            manifest = {"imageFiles": staged}
+        elif parsed["broker_image_ref"]:
+            manifest = {"brokerImageRef": parsed["broker_image_ref"]}
+        if manifest is None: return None
+        images_file = os.path.join(run_dir, "room-images.json")
+        mfd = os.open(images_file, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(mfd, "w", encoding="utf-8", newline="\n") as target:
+            json.dump(manifest, target, ensure_ascii=False)
+        return images_file
+
     def dispatch_launch(self, request, frame_bytes=None):
         """Start an idle SSH room role directly via `dispatch.cjs --run-id <uuid> --detach` and track its helper for cleanup."""
         if not isinstance(request, dict): return {"status": "failed", "code": "invalid_request", "reason": "Invalid request."}
@@ -1908,6 +2286,10 @@ class Worker:
         if stopping or not server: return {"status": "failed", "code": "worker_unavailable", "reason": "Dispatch helper is unavailable on this server."}
         parsed, error = self._validate_launch(request)
         if error: return error
+        resolved_images = None
+        if parsed["image_ids"]:
+            resolved_images, img_error = self._resolve_room_images(parsed["image_ids"])
+            if img_error: return {"status": "failed", "code": img_error[0], "reason": img_error[1]}
         run_id, folder = parsed["run_id"], parsed["folder"]
         run_dir = os.path.join(self.temp, "room-runs", run_id)
         brief_path, out_path = os.path.join(run_dir, "brief.md"), os.path.join(run_dir, "answer.md")
@@ -1916,22 +2298,17 @@ class Worker:
             if run_id in self.launched_runs or run_id in self.dispatch_launchers:
                 return {"status": "failed", "code": "duplicate_run", "reason": "Run ID already exists."}
             self.launched_runs[run_id] = {"cwd": folder, "pid": None}
-        created_dir = False
         try:
-            os.makedirs(os.path.join(self.temp, "room-runs"), mode=0o700, exist_ok=True)
-            os.mkdir(run_dir, mode=0o700)
-            created_dir = True
-            descriptor = os.open(brief_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-            with os.fdopen(descriptor, "w", encoding="utf-8", newline="\n") as target: target.write(parsed["text"])
+            images_file = self._prepare_launch_dir(run_dir, brief_path, parsed, resolved_images)
         except FileExistsError:
             with self.lock: self.launched_runs.pop(run_id, None)
             return {"status": "failed", "code": "duplicate_run", "reason": "Run ID already exists."}
-        except OSError:
+        except (OSError, ValueError):
             with self.lock: self.launched_runs.pop(run_id, None)
-            if created_dir: shutil.rmtree(run_dir, ignore_errors=True)
+            shutil.rmtree(run_dir, ignore_errors=True)
             return {"status": "failed", "code": "io_error", "reason": "Could not prepare remote role brief."}
         argv = self._launch_argv(server, parsed, brief_path, out_path)
-        env = self._launch_env(server, parsed["message_id"], parsed["include_background"])
+        env = self._launch_env(server, parsed, images_file)
         try:
             child = subprocess.Popen(argv, env=env, cwd=folder, stdin=subprocess.DEVNULL,
                 stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
@@ -2085,7 +2462,7 @@ class Worker:
         env["AGENTRIX_SEATS"] = encoded if native else "null"
         if self.dispatch_server:
             server_env = self.dispatch_server["env"]
-            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE"):
+            for key in ("AGENTRIX_BOOTSTRAP", "AGENTRIX_REMOTE_ROLE_TOOLS", "AGENTRIX_SSH_HANDOFF_FILE", "AGENTRIX_STANDALONE_TEAM_ROOT"):
                 if key in server_env: env[key] = server_env[key]
         # The note names where this terminal's handoff of earlier work is written on this computer (write_handoff).
         if reading_note: env["AGENTRIX_READING_NOTE"] = reading_note
@@ -2320,7 +2697,8 @@ class Channel:
     (electron/remote-connection.cjs)."""
     def __init__(self, name, write):
         self.worker = Worker(lambda message: write(dict(message, channel=name)))
-        self.requests = concurrent.futures.ThreadPoolExecutor(max_workers=4)
+        self.requests = concurrent.futures.ThreadPoolExecutor(max_workers=8)
+        self.dispatch_pool = concurrent.futures.ThreadPoolExecutor(max_workers=4)
         self.typing = concurrent.futures.ThreadPoolExecutor(max_workers=1)
 
     def open(self, config):
@@ -2367,6 +2745,7 @@ class Channel:
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
         # Each carried connection keeps its own order and writer (CarriedControl): queuing never waits for a helper.
         elif op in ("control-data", "control-close"): worker.carry_desktop(message)
+        elif op in DISPATCH_POOL_OPS: self.dispatch_pool.submit(self.dispatch, message, wire_bytes)
         else: self.requests.submit(self.dispatch, message, wire_bytes)
 
     def dispatch(self, message, wire_bytes=None):
@@ -2414,6 +2793,7 @@ class Channel:
             elif op == "remove": value = worker.remove(message["path"])
             elif op == "upload-start": value = worker.start_upload(message.get("path", ""), message["name"], message["size"])
             elif op == "image-start": value = worker.start_image(message.get("extension"), message.get("size"))
+            elif op == "room-image-start": value = worker.start_room_image(message.get("extension"), message.get("size"))
             elif op == "upload-chunk": value = worker.upload_chunk(message["transfer"], message["offset"], message["data"])
             elif op == "upload-finish": value = worker.finish_upload(message["transfer"])
             elif op == "upload-cancel": value = worker.cancel_upload(message["transfer"])
@@ -2427,6 +2807,7 @@ class Channel:
 
     def close(self):
         self.worker.stop()
+        self.dispatch_pool.shutdown(wait=False)
         self.requests.shutdown(wait=False)
         self.typing.shutdown(wait=False)
 

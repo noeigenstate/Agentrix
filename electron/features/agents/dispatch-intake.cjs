@@ -2,6 +2,7 @@ const { acceptDispatch, dispatchDirectory, dispatchKeyId, roomMessageOf } = requ
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { runLiveness } = require('../team/run-liveness.cjs');
+const { workerOf } = require('../cli-adapters/workers.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
 
@@ -10,6 +11,171 @@ const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start
 const ROLE_NOTICE_TIMEOUT = 30000;
 // What a run's end says when its SSH channel went away: the words the server's helper records for the same end (integration/dispatch.cjs onHangup).
 const CONNECTION_GONE = 'SSH 连接已断开，角色已在远端结束。';
+const UUID_RE = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const SSH_MAX_IMAGES = 4;
+const SSH_MAX_RAW_BYTES = 4 * 1024 * 1024;
+const SSH_MAX_DATA_URL_BYTES = 5_600_000;
+const SSH_IMAGE_CHUNK_BYTES = 256 * 1024;
+const SSH_IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
+const SSH_IMAGE_EXT = Object.freeze({ png: 'png', jpeg: 'jpg', webp: 'webp' });
+const BROKER_MAX_ENTRIES = 32;
+const BROKER_MAX_BYTES = 32 * 1024 * 1024;
+const BROKER_LAUNCH_TTL_MS = 120_000;
+const BROKER_INTERVENE_TTL_MS = 10 * 60_000;
+
+const codedError = (code, message) => Object.assign(new Error(message), { code });
+
+function imageMagicMatches(subtype, data) {
+  if (subtype === 'png') {
+    return data.length >= 8 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+      && data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a;
+  }
+  if (subtype === 'jpeg') return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  if (subtype === 'webp') return data.length >= 12 && data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
+
+function parseSshImages(images) {
+  if (!Array.isArray(images) || !images.length) return [];
+  if (images.length > SSH_MAX_IMAGES) throw codedError('too_many_images', '远程项目的角色每次最多发送 4 张图片。');
+  let totalUrlBytes = 0, totalRawBytes = 0;
+  const parsed = [];
+  for (const image of images) {
+    if (typeof image !== 'string') throw codedError('unsupported_image_type', '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    const head = SSH_IMAGE_PREFIX.exec(image);
+    if (!head) throw codedError('unsupported_image_type', '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    totalUrlBytes += image.length;
+    if (totalUrlBytes > SSH_MAX_DATA_URL_BYTES) throw codedError('images_too_large', '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。');
+    const body = image.slice(head[0].length);
+    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) throw codedError('unsupported_image_type', '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    const data = Buffer.from(body, 'base64');
+    if (!data.length || !imageMagicMatches(head[1], data)) throw codedError('unsupported_image_type', '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    totalRawBytes += data.length;
+    if (totalRawBytes > SSH_MAX_RAW_BYTES) throw codedError('images_too_large', '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。');
+    parsed.push({ dataUrl: image, extension: SSH_IMAGE_EXT[head[1]], data });
+  }
+  return parsed;
+}
+
+// Bounded local stash for SSH Claude role images: keyed strictly by (terminalId, runId, refId) so the local SDK broker
+// reads them directly and sends them once over claude-input without round-tripping through the SSH worker's temp folder.
+function createBrokerImageStash(now = Date.now) {
+  const panes = new Map();
+  const keyOf = (runId, refId) => `${runId}:${refId}`;
+  function sweep(terminalId) {
+    const pane = panes.get(terminalId);
+    if (!pane) return null;
+    const current = now();
+    for (const [key, item] of pane) if (item.expiresAt <= current) pane.delete(key);
+    if (!pane.size) { panes.delete(terminalId); return null; }
+    return pane;
+  }
+  function stash(terminalId, runId, refId, images, { kind = 'launch' } = {}) {
+    if (typeof terminalId !== 'string' || !terminalId || !UUID_RE.test(runId) || !UUID_RE.test(refId)) {
+      throw codedError('invalid_broker_image_ref', '图片附件已过期或不可用，请重新发送。');
+    }
+    const parsed = parseSshImages(images);
+    if (!parsed.length) return false;
+    const pane = sweep(terminalId) ?? new Map();
+    const key = keyOf(runId, refId), bytes = parsed.reduce((sum, item) => sum + item.dataUrl.length, 0);
+    let count = 0, used = 0;
+    for (const [existingKey, item] of pane) {
+      if (existingKey === key) continue;
+      count++; used += item.bytes;
+    }
+    if (count + 1 > BROKER_MAX_ENTRIES || used + bytes > BROKER_MAX_BYTES) {
+      throw codedError('broker_quota_exceeded', '图片暂存已达上限，请稍后再试。');
+    }
+    const ttl = kind === 'intervene' ? BROKER_INTERVENE_TTL_MS : BROKER_LAUNCH_TTL_MS;
+    pane.set(key, { runId, refId, images: parsed.map(item => item.dataUrl), bytes, expiresAt: now() + ttl });
+    panes.set(terminalId, pane);
+    return true;
+  }
+  function resolve(run, refs) {
+    const terminalId = typeof run?.projectId === 'string' && run.projectId ? run.projectId : run?.terminalId;
+    const runId = run?.runId;
+    const list = Array.isArray(refs) ? refs : typeof refs === 'string' ? [refs] : null;
+    if (typeof terminalId !== 'string' || !terminalId || !UUID_RE.test(runId) || !list?.length || list.length > SSH_MAX_IMAGES) return null;
+    const pane = sweep(terminalId);
+    if (!pane) return null;
+    const images = [], entries = [];
+    for (const refId of list) {
+      if (typeof refId !== 'string' || !UUID_RE.test(refId)) return null;
+      const key = keyOf(runId, refId), item = pane.get(key);
+      if (!item || item.runId !== runId || item.refId !== refId) return null;
+      entries.push([key, item]);
+      images.push(...item.images);
+    }
+    try { parseSshImages(images); } catch { return null; }
+    let consumed = false;
+    const consume = () => {
+      if (consumed) return;
+      consumed = true;
+      const current = panes.get(terminalId);
+      if (!current) return;
+      for (const [key, item] of entries) if (current.get(key) === item) current.delete(key);
+      if (!current.size) panes.delete(terminalId);
+    };
+    return { images, consume };
+  }
+  function clear(terminalId, runId, refId) {
+    if (terminalId === undefined) { panes.clear(); return; }
+    const pane = panes.get(terminalId);
+    if (!pane) return;
+    if (runId && refId) pane.delete(keyOf(runId, refId));
+    else if (runId) { for (const [key, item] of pane) if (item.runId === runId) pane.delete(key); }
+    else { panes.delete(terminalId); return; }
+    if (!pane.size) panes.delete(terminalId);
+  }
+  return { stash, resolve, clear };
+}
+
+function classifyUploadError(error) {
+  const code = typeof error?.code === 'string' ? error.code : '';
+  const message = typeof error?.message === 'string' ? error.message : '';
+  if (code === 'remote_image_quota_exceeded' || code === 'broker_quota_exceeded' || /暂存空间已满|暂存已达上限|quota/i.test(message)) {
+    return Object.assign(codedError('remote_image_quota_exceeded', '远程图片暂存空间已满，请稍后再试。'), { cause: error });
+  }
+  if (['unsupported_image_type', 'invalid_image_type', 'invalid_image_format'].includes(code)
+    || /PNG、JPEG 或 WebP|格式的图片|unsupported_image_type|invalid_image_type/i.test(message)) {
+    return Object.assign(codedError('unsupported_image_type', '只支持发送 PNG、JPEG 或 WebP 格式的图片。'), { cause: error });
+  }
+  if (['images_too_large', 'image_too_large'].includes(code) || /不得超过 4 MB|image_too_large|images_too_large/i.test(message)) {
+    return Object.assign(codedError('images_too_large', '远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。'), { cause: error });
+  }
+  return Object.assign(codedError('upload_interrupted', '图片上传中断，消息未发出，请重连后再试。'), { cause: error });
+}
+
+async function uploadSshImages(remote, images) {
+  const parsed = parseSshImages(images);
+  if (!parsed.length) return { status: 'ok', imageIds: [] };
+  if (!remote || remote.closed || !remote.connected) return { status: 'offline', reason: 'ssh' };
+  const imageIds = [];
+  for (const { extension, data } of parsed) {
+    let transfer;
+    try {
+      transfer = await remote.request('room-image-start', { extension, size: data.length }, { timeout: 15000 });
+    } catch (error) {
+      throw classifyUploadError(error);
+    }
+    if (!transfer?.id) throw codedError('upload_interrupted', '图片上传中断，消息未发出，请重连后再试。');
+    try {
+      for (let offset = 0; offset < data.length; offset += SSH_IMAGE_CHUNK_BYTES) {
+        const chunk = data.subarray(offset, offset + SSH_IMAGE_CHUNK_BYTES).toString('base64');
+        await remote.request('upload-chunk', { transfer: transfer.id, offset, data: chunk }, { timeout: 15000 });
+      }
+      const finished = await remote.request('upload-finish', { transfer: transfer.id }, { timeout: 15000 });
+      if (typeof finished?.imageId !== 'string' || !UUID_RE.test(finished.imageId)) {
+        throw codedError('upload_interrupted', '图片上传中断，消息未发出，请重连后再试。');
+      }
+      imageIds.push(finished.imageId);
+    } catch (error) {
+      await remote.request('upload-cancel', { transfer: transfer.id }, { timeout: 5000 }).catch(() => {});
+      throw classifyUploadError(error);
+    }
+  }
+  return { status: 'ok', imageIds };
+}
 
 // Main's intake for the dispatch-* events a session's event pipe carries, and the Codex account reports dispatched
 // workers send. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
@@ -20,6 +186,17 @@ function createDispatchIntake(deps) {
   const dispatchAccounts = new Map();
   const inboxes = new Map();
   const completionHolds = new WeakMap();
+  const brokerImages = createBrokerImageStash(deps.now);
+  const watchedBrokerChannels = new WeakSet();
+  function watchBrokerChannel(terminalId) {
+    const channel = deps.sessions.get(terminalId)?.remoteConnection;
+    if (!channel?.onExit) return;
+    if (!watchedBrokerChannels.has(channel)) {
+      watchedBrokerChannels.add(channel);
+      channel.onExit(() => brokerImages.clear(terminalId));
+    }
+    if (channel.exited) brokerImages.clear(terminalId);
+  }
 
   function recordRunSteps(project, call, steps) {
     if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length) return false;
@@ -105,6 +282,7 @@ function createDispatchIntake(deps) {
       } catch (error) { if (error.code !== 'ENOENT') inbox.refuse(null, 'dispatch.outbox_unreadable'); }
     }
     if (terminalId === undefined) inboxes.clear(); else inboxes.delete(terminalId);
+    brokerImages.clear(terminalId);
   }
 
   function bindRoleDelivery(s, project, thread) {
@@ -178,6 +356,7 @@ function createDispatchIntake(deps) {
     if (!accepted) release?.(false);
     if (accepted) {
       if (event.type === 'dispatch-declared') followChannel(s, project, calls, event.id);
+      if (ending) brokerImages.clear(s.terminalId, event.id);
       if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
         deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
       }
@@ -213,12 +392,19 @@ function createDispatchIntake(deps) {
     let runs = carried.get(channel);
     if (!runs) {
       carried.set(channel, runs = new Set());
-      channel.onExit(() => { for (const run of runs) void endCarried(terminalId, project, calls, run).catch(deps.report); });
+      channel.onExit(() => {
+        brokerImages.clear(terminalId);
+        for (const run of runs) void endCarried(terminalId, project, calls, run).catch(deps.report);
+      });
     }
     runs.add(key);
-    if (channel.exited) void endCarried(terminalId, project, calls, key).catch(deps.report);
+    if (channel.exited) {
+      brokerImages.clear(terminalId);
+      void endCarried(terminalId, project, calls, key).catch(deps.report);
+    }
   }
   async function endCarried(terminalId, project, calls, key) {
+    brokerImages.clear(terminalId, key);
     const call = calls.byId(`dispatch:${key}`);
     if (!call || call.done || call.reviewed) return;
     const event = { type: 'dispatch-end', id: key, reason: 'killed', stoppedBy: 'connection', detail: CONNECTION_GONE, exitCode: null,
@@ -325,15 +511,54 @@ function createDispatchIntake(deps) {
     if (!remote || remote.closed) return Promise.resolve({ status: 'rejected', reason: 'connection_closed' });
     return remote.request('dispatch-stop', { runId: target.runId, cwd: target.cwd }, { timeout: 16000 });
   }
-  function interveneRemoteRun(target, control) {
+  function uploadRemoteImages(terminalId, images) {
+    return uploadSshImages(deps.sessions.get(terminalId)?.remoteConnection, images);
+  }
+  function stashBrokerImages(terminalId, runId, refId, images, options) {
+    watchBrokerChannel(terminalId);
+    return brokerImages.stash(terminalId, runId, refId, images, options);
+  }
+  function resolveBrokerImages(run, refs) {
+    return brokerImages.resolve(run, refs);
+  }
+  function clearBrokerImages(terminalId, runId, refId) {
+    brokerImages.clear(terminalId, runId, refId);
+  }
+  async function interveneRemoteRun(target, control) {
     const remote = deps.sessions.get(target.terminalId)?.remoteConnection;
-    if (!remote || remote.closed) return Promise.resolve({ status: 'unknown' });
-    if (!control?.room?.ownerMessageId) return Promise.resolve({ status: 'rejected', reason: 'invalid_message_id' });
+    const images = control?.room?.images, providedIds = control?.room?.imageIds;
+    const hasImages = !!(images?.length || providedIds?.length);
+    if (!remote || remote.closed) return hasImages ? { status: 'rejected', reason: 'upload_interrupted' } : { status: 'unknown' };
+    if (!control?.room?.ownerMessageId) return { status: 'rejected', reason: 'invalid_message_id' };
     const payload = {
       runId: target.runId, cwd: target.cwd, controlId: control.id, text: control.text,
       messageId: control.room.ownerMessageId,
     };
-    return remote.request('dispatch-intervene', payload, { timeout: 16000 });
+    let stashedClaudeRef = false;
+    if (hasImages) {
+      if (workerOf(target.agent)?.sshImages === 'broker') {
+        try {
+          stashBrokerImages(target.terminalId, target.runId, control.id, images, { kind: 'intervene' });
+          stashedClaudeRef = true;
+          payload.brokerImageRef = control.id;
+        } catch (error) {
+          return { status: 'rejected', reason: error.code || 'invalid_broker_image_ref' };
+        }
+      } else if (Array.isArray(providedIds) && providedIds.length) {
+        payload.imageIds = providedIds;
+      } else {
+        try {
+          const uploaded = await uploadSshImages(remote, images);
+          if (uploaded.status !== 'ok') return { status: 'rejected', reason: 'upload_interrupted' };
+          payload.imageIds = uploaded.imageIds;
+        } catch (error) {
+          return { status: 'rejected', reason: error.code || 'upload_interrupted' };
+        }
+      }
+    }
+    const result = await remote.request('dispatch-intervene', payload, { timeout: 16000 });
+    if (stashedClaudeRef && result?.status === 'rejected') brokerImages.clear(target.terminalId, target.runId, control.id);
+    return result;
   }
   function launchRemoteRun(terminalId, payload) {
     const remote = deps.sessions.get(terminalId)?.remoteConnection;
@@ -376,7 +601,8 @@ function createDispatchIntake(deps) {
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
   return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, bindRoleDelivery, disposeDispatchInbox, settleRoleDelivery,
-    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt, waitStuckRole };
+    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
+    uploadRemoteImages, stashBrokerImages, resolveBrokerImages, clearBrokerImages, waitStuckRole };
 
 }
 

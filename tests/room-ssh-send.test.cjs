@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
@@ -10,10 +11,24 @@ const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'claude-opus-5-5', modelVerified: true, runId: null };
 
-function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true } = {}) {
-  const base = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, 'room-ssh-'));
+function makePng(extraBytes = 4) {
+  const header = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+  const data = Buffer.concat([header, Buffer.alloc(Math.max(0, extraBytes), 0x41)]);
+  return `data:image/png;base64,${data.toString('base64')}`;
+}
+function makeJpeg(extraBytes = 4) {
+  const header = Buffer.from([0xff, 0xd8, 0xff, 0xe0]);
+  const data = Buffer.concat([header, Buffer.alloc(Math.max(0, extraBytes), 0x42)]);
+  return `data:image/jpeg;base64,${data.toString('base64')}`;
+}
+function makeWebp(extraBytes = 4) {
+  const header = Buffer.from([0x52, 0x49, 0x46, 0x46, 0x24, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50]);
+  const data = Buffer.concat([header, Buffer.alloc(Math.max(0, extraBytes), 0x43)]);
+  return `data:image/webp;base64,${data.toString('base64')}`;
+}
+
+function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true, now } = {}) {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-'));
   const userData = path.join(root, 'profile');
   const pendingDirectory = path.join(userData, 'room-pending');
   const project = { id: 'ssh-proj', kind: 'ssh', path: '/remote/repo', ssh: { host: 'dev-host' } };
@@ -25,10 +40,22 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
   });
 
   const requests = [];
+  const exitListeners = new Set();
   const remote = {
     connected: true,
     closed: false,
+    exited: false,
     info: { root: '/remote/repo', cwd: '/remote/repo' },
+    onExit(callback) {
+      exitListeners.add(callback);
+      return { dispose: () => exitListeners.delete(callback) };
+    },
+    emitExit() {
+      this.exited = true;
+      this.connected = false;
+      this.closed = true;
+      for (const callback of [...exitListeners]) callback({ exitCode: 255 });
+    },
     async request(op, data, options) {
       requests.push({ op, data, options });
       if (handlers[op]) return handlers[op](data, options, remote);
@@ -41,11 +68,12 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     terminalId, projectId: project.id, sessionId: 'lead-session-1', agent: 'claude',
     nativeRuntimeSessionId: 'seg-1', cliProviderId: 'thread-1',
     remoteConnection: remote,
+    activitySnapshot: { turnId: 'turn-1' },
     calls: { calls: callsMap, byId: id => callsMap.get(id.replace(/^dispatch:/, '')), ownerInput() {} },
   };
   const sessions = new Map([[terminalId, session]]);
   const store = { findTerminal: id => id === terminalId ? { project, record: { id } } : null };
-  const intake = createDispatchIntake({ sessions, store, report: assert.fail });
+  const intake = createDispatchIntake({ sessions, store, report: assert.fail, ...(now && { now }) });
   const interventions = createInterventions({
     resolve: intake.resolveIntervention,
     stopRemote: intake.stopRemoteRun,
@@ -57,8 +85,19 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     { id: 'lead', name: '总指挥', enabled: true },
     { id: 'review', name: '审查', enabled: true, definition: { access: access.review ?? 'read' }, presence: presence.review },
     { id: 'backend', name: '后端', enabled: true, definition: { access: access.backend ?? 'all' }, presence: presence.backend },
+    { id: 'design', name: '设计', enabled: true, definition: { access: access.design ?? 'read' }, presence: presence.design },
+    { id: 'docs', name: '文档', enabled: true, definition: { access: access.docs ?? 'read' }, presence: presence.docs },
+    { id: 'qa', name: '测试', enabled: true, definition: { access: access.qa ?? 'read' }, presence: presence.qa },
+    { id: 'security', name: '安全', enabled: true, definition: { access: access.security ?? 'read' }, presence: presence.security },
   ];
-  const effective = { review: { model: 'sonnet' }, backend: { model: 'gpt-5.4' } };
+  const effective = {
+    review: { model: 'sonnet' },
+    backend: { model: 'gpt-5.4' },
+    design: { model: 'agy-pro' },
+    docs: { model: 'gpt-5.4' },
+    qa: { model: 'sonnet' },
+    security: { model: 'sonnet' },
+  };
   const pushed = [];
   const host = createRoomHost({
     history: {
@@ -73,10 +112,13 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     readReceipt: async () => null,
     remoteLaunch: (room, payload) => intake.launchRemoteRun(room.terminalId, payload),
     remoteWriters: (room, cwd) => intake.readRemoteWriters(room.terminalId, cwd),
-    readRemoteReceipt: (room, cwd, runId) => intake.readRemoteReceipt(room.terminalId, cwd, runId),
+    remoteReceipt: (room, cwd, runId) => intake.readRemoteReceipt(room.terminalId, cwd, runId),
+    remoteImages: (room, images) => intake.uploadRemoteImages(room.terminalId, images),
+    stashImages: (room, runId, refId, images, options) => intake.stashBrokerImages(room.terminalId, runId, refId, images, options),
+    clearImages: (room, runId, refId) => intake.clearBrokerImages(room?.terminalId, runId, refId),
     report: assert.fail,
   });
-  return { root, pendingDirectory, project, terminalId, session, callsMap, remote, requests, roleDefs, pushed, host, memory, interventions };
+  return { root, pendingDirectory, project, terminalId, session, callsMap, remote, requests, roleDefs, pushed, host, memory, interventions, intake };
 }
 
 test('SSH idle launch pre-books owner binding before dispatch-launch and rolls back on failure', async t => {
@@ -324,17 +366,17 @@ test('SSH resume_unavailable rolls back first attempt and falls back to a fresh 
   assert.equal(result.deliveries[0].runId, launches[1].runId);
 });
 
-test('SSH offline waiting supports withdraw, delivers on reconnect, refuses images, and never duplicates inFlight writable launches', async t => {
+test('SSH offline waiting supports withdraw, delivers on reconnect, and never duplicates inFlight writable launches', async t => {
   const launches = [];
   const f = sshFixture(t, {
     presence: { review: { state: 'offline', reason: 'ssh' }, backend: { state: 'offline', reason: 'ssh' } },
     handlers: { 'dispatch-launch': async data => { launches.push(data); return { status: 'started', runId: data.runId }; } },
   });
 
-  // Image refusal on SSH before recording or sending anything.
+  // Invalid image format on SSH is rejected before recording or sending anything.
   await assert.rejects(
-    f.host.send(f.project.id, f.terminalId, { text: '看图', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'review' }] }),
-    /远程项目的角色暂时收不了图片/,
+    f.host.send(f.project.id, f.terminalId, { text: '看图', images: ['data:image/gif;base64,R0lGODlh'], targets: [{ seat: 'review' }] }),
+    /只支持发送 PNG、JPEG 或 WebP 格式的图片/,
   );
   assert.equal(launches.length, 0);
 
@@ -493,4 +535,416 @@ test('SSH stopAndResume requires settled ended executionExited receipt and resum
     assert.doesNotMatch(err.message, /Previous working directory/);
     return true;
   });
+});
+
+test('SSH images validate count, raw 4 MiB total, and MIME/magic bytes with contract Chinese messages', async t => {
+  const f = sshFixture(t, {
+    handlers: { 'dispatch-launch': async data => ({ status: 'started', runId: data.runId }) },
+  });
+  const png = makePng();
+
+  // Over 4 images -> rejected before recording or uploading.
+  await assert.rejects(
+    f.host.send(f.project.id, f.terminalId, { text: '五张图', images: [png, png, png, png, png], targets: [{ seat: 'backend' }] }),
+    /远程项目的角色每次最多发送 4 张图片。/,
+  );
+
+  // Over 4 MiB raw total -> rejected before recording or uploading.
+  const halfPlusOne = makePng(2 * 1024 * 1024);
+  await assert.rejects(
+    f.host.send(f.project.id, f.terminalId, { text: '超四兆', images: [halfPlusOne, halfPlusOne], targets: [{ seat: 'backend' }] }),
+    /远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。/,
+  );
+
+  // Unsupported MIME (GIF) and spoofed MIME (PNG header with JPEG bytes).
+  await assert.rejects(
+    f.host.send(f.project.id, f.terminalId, { text: '动图', images: ['data:image/gif;base64,R0lGODlh'], targets: [{ seat: 'backend' }] }),
+    /只支持发送 PNG、JPEG 或 WebP 格式的图片。/,
+  );
+  const spoofed = makeJpeg().replace('data:image/jpeg;base64,', 'data:image/png;base64,');
+  await assert.rejects(
+    f.host.send(f.project.id, f.terminalId, { text: '伪装格式', images: [spoofed], targets: [{ seat: 'backend' }] }),
+    /只支持发送 PNG、JPEG 或 WebP 格式的图片。/,
+  );
+  assert.equal(f.requests.length, 0);
+});
+
+test('SSH multi-target send uploads once for Codex/agy with 256 KiB chunks and stashes locally for Claude without server upload', async t => {
+  const transfers = new Map(), launches = [];
+  const f = sshFixture(t, {
+    handlers: {
+      'room-image-start': async data => {
+        const id = `tx-${transfers.size + 1}`;
+        transfers.set(id, { ...data, chunks: [] });
+        return { id };
+      },
+      'upload-chunk': async data => {
+        transfers.get(data.transfer).chunks.push({ offset: data.offset, bytes: Buffer.from(data.data, 'base64').length });
+        return { ok: true };
+      },
+      'upload-finish': async data => {
+        const tx = transfers.get(data.transfer);
+        const total = tx.chunks.reduce((sum, c) => sum + c.bytes, 0);
+        assert.equal(total, tx.size);
+        return { imageId: randomUUID(), mimeType: `image/${tx.extension === 'jpg' ? 'jpeg' : tx.extension}`, size: tx.size };
+      },
+      'dispatch-writers': async () => ({ git: true, writers: [] }),
+      'dispatch-launch': async data => { launches.push(data); return { status: 'started', runId: data.runId }; },
+    },
+  });
+
+  // Big PNG (> 256 KiB) + JPEG + WebP sent to Codex (backend), agy (design), and Claude (review) in one message.
+  const images = [makePng(300 * 1024), makeJpeg(16), makeWebp(16)];
+  const sent = await f.host.send(f.project.id, f.terminalId, {
+    text: '一起看这三张图',
+    images,
+    targets: [{ seat: 'backend' }, { seat: 'design' }, { seat: 'review' }],
+  });
+  assert.deepEqual(sent.deliveries.map(d => d.status), ['started', 'started', 'started']);
+
+  // Only 3 room-image-start calls (one per image, shared across backend + design; zero for Claude).
+  assert.equal(transfers.size, 3);
+  const firstTx = transfers.get('tx-1');
+  assert.equal(firstTx.extension, 'png');
+  assert.equal(firstTx.chunks.length, 2, '300 KiB image splits across two 256 KiB chunks');
+  assert.equal(firstTx.chunks[0].offset, 0);
+  assert.equal(firstTx.chunks[1].offset, 256 * 1024);
+  assert.equal(transfers.get('tx-2').extension, 'jpg');
+  assert.equal(transfers.get('tx-3').extension, 'webp');
+
+  const backendLaunch = launches.find(item => item.seat === 'backend');
+  const designLaunch = launches.find(item => item.seat === 'design');
+  const claudeLaunch = launches.find(item => item.seat === 'review');
+  assert.equal(backendLaunch.imageIds.length, 3);
+  assert.deepEqual(designLaunch.imageIds, backendLaunch.imageIds, 'Codex and agy share the same uploaded imageIds');
+  assert.equal(backendLaunch.brokerImageRef, undefined);
+  assert.equal(designLaunch.brokerImageRef, undefined);
+  assert.equal(claudeLaunch.imageIds, undefined);
+  assert.equal(claudeLaunch.brokerImageRef, claudeLaunch.runId);
+
+  // Local broker stash resolves strictly by (terminalId, runId, refId) and returns { images, consume }.
+  const resolvedStart = f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeLaunch.runId }, [claudeLaunch.runId]);
+  assert.deepEqual(resolvedStart?.images, images);
+  assert.equal(typeof resolvedStart?.consume, 'function');
+  assert.equal(f.intake.resolveBrokerImages({ projectId: 'other-pane', runId: claudeLaunch.runId }, [claudeLaunch.runId]), null);
+  assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: randomUUID() }, [claudeLaunch.runId]), null);
+});
+
+test('SSH upload interruption cancels active transfer and reports contract Chinese error without launching', async t => {
+  const cancelled = [];
+  let launchCalls = 0;
+  const f = sshFixture(t, {
+    handlers: {
+      'room-image-start': async () => ({ id: 'tx-drop' }),
+      'upload-chunk': async () => { throw new Error('SSH 连接已断开，请重新连接。'); },
+      'upload-cancel': async data => { cancelled.push(data.transfer); return { ok: true }; },
+      'dispatch-launch': async () => { launchCalls++; return { status: 'started', runId: randomUUID() }; },
+    },
+  });
+
+  const result = await f.host.send(f.project.id, f.terminalId, {
+    text: '看这张图', images: [makePng()], targets: [{ seat: 'backend' }],
+  });
+  assert.equal(result.deliveries[0].status, 'failed');
+  assert.equal(result.deliveries[0].reason, '图片上传中断，消息未发出，请重连后再试。');
+  assert.deepEqual(cancelled, ['tx-drop']);
+  assert.equal(launchCalls, 0);
+});
+
+test('SSH resume_unavailable preserves Codex/agy imageIds and rebinds Claude brokerImageRef to the new runId', async t => {
+  let uploadCount = 0;
+  const launches = [];
+  const f = sshFixture(t, {
+    handlers: {
+      'room-image-start': async () => ({ id: `tx-${++uploadCount}` }),
+      'upload-chunk': async () => ({ ok: true }),
+      'upload-finish': async () => ({ imageId: randomUUID(), mimeType: 'image/png', size: 12 }),
+      'dispatch-launch': async data => {
+        launches.push(data);
+        if (data.resume) return { status: 'resume_unavailable', reason: 'cwd_missing' };
+        return { status: 'started', runId: data.runId };
+      },
+    },
+  });
+
+  const priorCodex = randomUUID(), priorClaude = randomUUID();
+  f.callsMap.set(priorCodex, { dispatch: true, key: priorCodex, seat: 'backend', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/old', sessionId: 'codex-s1', startedAt: 10, finishedAt: 20, done: true });
+  f.callsMap.set(priorClaude, { dispatch: true, key: priorClaude, seat: 'review', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/old', sessionId: 'claude-s1', startedAt: 10, finishedAt: 20, done: true });
+
+  const img = makePng();
+  const codexRes = await f.host.send(f.project.id, f.terminalId, { text: '续聊看图', images: [img], targets: [{ seat: 'backend' }] });
+  assert.equal(codexRes.deliveries[0].status, 'started');
+  assert.equal(uploadCount, 1, 'fallback launch reuses channel imageIds without re-uploading');
+  const codexLaunches = launches.filter(item => item.seat === 'backend');
+  assert.equal(codexLaunches.length, 2);
+  assert.deepEqual(codexLaunches[1].imageIds, codexLaunches[0].imageIds);
+
+  const claudeRes = await f.host.send(f.project.id, f.terminalId, { text: 'Claude 续聊看图', images: [img], targets: [{ seat: 'review' }] });
+  assert.equal(claudeRes.deliveries[0].status, 'started');
+  assert.equal(uploadCount, 1, 'Claude fallback still performs zero server uploads');
+  const claudeLaunches = launches.filter(item => item.seat === 'review');
+  assert.equal(claudeLaunches.length, 2);
+  assert.notEqual(claudeLaunches[1].runId, claudeLaunches[0].runId);
+  assert.equal(claudeLaunches[0].brokerImageRef, claudeLaunches[0].runId);
+  assert.equal(claudeLaunches[1].brokerImageRef, claudeLaunches[1].runId);
+  assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeLaunches[0].runId }, [claudeLaunches[0].runId]), null, 'old failed runId ref cleaned up');
+  assert.deepEqual(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeLaunches[1].runId }, [claudeLaunches[1].runId])?.images, [img]);
+});
+
+test('SSH running interventions support >2 MiB raw images (<=4 MiB), Claude imageRef wake, rejection codes, and cleanup on disconnect/end/TTL', async t => {
+  let clock = 1_000_000;
+  const pushedControls = [], intervenePayloads = [];
+  let interveneReply = async () => ({ status: 'queued' });
+  let pushReply = async () => ({ status: 'delivered' });
+  const f = sshFixture(t, {
+    now: () => clock,
+    pushControl: async (runId, control) => { pushedControls.push({ runId, control }); return pushReply(runId, control); },
+    handlers: {
+      'room-image-start': async () => ({ id: `tx-${randomUUID()}` }),
+      'upload-chunk': async () => ({ ok: true }),
+      'upload-finish': async () => ({ imageId: randomUUID(), mimeType: 'image/png', size: 12 }),
+      'dispatch-intervene': async data => { intervenePayloads.push(data); return interveneReply(data); },
+    },
+  });
+
+  const claudeRun = randomUUID(), codexRun = randomUUID(), agyRun = randomUUID();
+  f.callsMap.set(claudeRun, { dispatch: true, key: claudeRun, seat: 'review', title: '审查', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/repo', startedAt: 100, done: false });
+  f.callsMap.set(codexRun, { dispatch: true, key: codexRun, seat: 'backend', title: '后端', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', startedAt: 100, done: false });
+  f.callsMap.set(agyRun, { dispatch: true, key: agyRun, seat: 'design', title: '设计', sourceAgent: 'agy', model: 'agy-pro', cwd: '/remote/repo', startedAt: 100, done: false });
+
+  // 2.5 MiB raw (> 2 MiB local cap, <= 4 MiB SSH cap) succeeds for running SSH Codex role.
+  const largePng = makePng(2.5 * 1024 * 1024);
+  const codexRes = await f.host.send(f.project.id, f.terminalId, { text: '看大图', images: [largePng], targets: [{ seat: 'backend' }] });
+  assert.equal(codexRes.deliveries[0].status, 'queued');
+  assert.equal(intervenePayloads[0].imageIds.length, 1);
+  assert.equal(intervenePayloads[0].brokerImageRef, undefined);
+
+  // Running Claude role stashes locally, sends brokerImageRef in dispatch-intervene and imageRef in pushControl.
+  const smallPng = makePng();
+  const claudeRes = await f.host.send(f.project.id, f.terminalId, { text: '看截图', images: [smallPng], targets: [{ seat: 'review' }] });
+  assert.equal(claudeRes.deliveries[0].status, 'delivered');
+  const claudePayload = intervenePayloads[1];
+  assert.equal(claudePayload.brokerImageRef, claudePayload.controlId);
+  assert.equal(claudePayload.imageIds, undefined);
+  assert.equal(pushedControls[0].control.imageRef, claudePayload.controlId);
+  assert.deepEqual(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [claudePayload.controlId])?.images, [smallPng]);
+
+  // Intervention TTL is 10 minutes: still valid at 9m, expired at 10m.
+  clock += 9 * 60_000;
+  assert.deepEqual(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [claudePayload.controlId])?.images, [smallPng]);
+  clock += 60_000;
+  assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [claudePayload.controlId]), null);
+
+  // Rejection codes map to contract Chinese sentences (including agy vs non-agy image_unsupported), and rejected Claude clears stash.
+  for (const [seat, code, expected] of [
+    ['design', 'image_unsupported', /当前 Antigravity 会话没有提供图片输入/],
+    ['backend', 'image_unsupported', /当前使用的工具没有图片输入/],
+    ['review', 'image_expired', /图片附件已过期或不可用，请重新发送/],
+    ['review', 'image_rejected', /当前会话拒绝了附件/],
+    ['backend', 'invalid_image_type', /只支持发送 PNG、JPEG 或 WebP 格式的图片/],
+    ['backend', 'invalid_image', /只支持发送 PNG、JPEG 或 WebP 格式的图片/],
+  ]) {
+    interveneReply = async () => ({ status: 'rejected', reason: code });
+    const res = await f.host.send(f.project.id, f.terminalId, { text: '再看图', images: [smallPng], targets: [{ seat }] });
+    assert.equal(res.deliveries[0].status, 'failed', `${seat}:${code}`);
+    assert.match(res.deliveries[0].reason, expected, `${seat}:${code}`);
+    if (seat === 'review') {
+      const last = intervenePayloads.at(-1);
+      assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [last.controlId]), null, 'rejected Claude intervention clears stash');
+    }
+  }
+
+  // Disconnect (channel.onExit) immediately clears stashed Claude images; pane close also clears stash.
+  interveneReply = async () => ({ status: 'queued' });
+  pushReply = async () => ({ status: 'unknown' });
+  await f.host.send(f.project.id, f.terminalId, { text: '断连清理测试', images: [smallPng], targets: [{ seat: 'review' }] });
+  const liveRef = intervenePayloads.at(-1).controlId;
+  assert.deepEqual(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [liveRef])?.images, [smallPng]);
+  f.remote.emitExit();
+  assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [liveRef]), null, 'disconnect clears broker stash');
+
+  f.intake.stashBrokerImages(f.terminalId, claudeRun, randomUUID(), [smallPng], { kind: 'launch' });
+  f.intake.disposeDispatchInbox(f.terminalId);
+  assert.equal(f.intake.resolveBrokerImages({ projectId: f.terminalId, runId: claudeRun }, [liveRef]), null);
+});
+
+test('SSH offline image message waits without uploading and uploads fresh imageIds after reconnect', async t => {
+  let channelEpoch = 1;
+  const uploadsByEpoch = [];
+  const launches = [];
+  const f = sshFixture(t, {
+    presence: { backend: { state: 'offline', reason: 'ssh' } },
+    handlers: {
+      'room-image-start': async () => ({ id: `tx-${channelEpoch}-${uploadsByEpoch.length + 1}` }),
+      'upload-chunk': async () => ({ ok: true }),
+      'upload-finish': async () => {
+        const imageId = randomUUID();
+        uploadsByEpoch.push({ epoch: channelEpoch, imageId });
+        return { imageId, mimeType: 'image/png', size: 12 };
+      },
+      'dispatch-writers': async () => ({ git: true, writers: [] }),
+      'dispatch-launch': async data => { launches.push(data); return { status: 'started', runId: data.runId }; },
+    },
+  });
+
+  const img = makePng();
+  f.remote.connected = false;
+  const queued = await f.host.send(f.project.id, f.terminalId, { text: '上线后看图', images: [img], targets: [{ seat: 'backend' }] });
+  assert.equal(queued.deliveries[0].status, 'waiting');
+  assert.equal(uploadsByEpoch.length, 0, 'no upload while offline');
+
+  // Reconnect on new channel epoch -> refreshRoom uploads fresh imageId and launches.
+  channelEpoch = 2;
+  f.remote.connected = true;
+  f.roleDefs.find(r => r.id === 'backend').presence = { state: 'online' };
+  await f.host.refreshRoom(f.project.id, f.terminalId);
+  assert.equal(uploadsByEpoch.length, 1);
+  assert.equal(uploadsByEpoch[0].epoch, 2);
+  assert.equal(launches.length, 1);
+  assert.deepEqual(launches[0].imageIds, [uploadsByEpoch[0].imageId]);
+});
+
+test('SSH askPeer proves origin from ownerRuns, SQLite roomRunRecord, and lead calls, and enforces depth-1 and budgets', async t => {
+  const launches = [];
+  let launchShouldFail = false;
+  const f = sshFixture(t, {
+    handlers: {
+      'dispatch-launch': async data => {
+        launches.push(data);
+        if (launchShouldFail) return { status: 'failed', code: 'spawn_failed', reason: 'boom' };
+        return { status: 'started', runId: data.runId };
+      },
+    },
+  });
+
+  // 1. Owner starts review on SSH (recorded in ownerRuns) -> review asks idle backend (wakes with peerAsk).
+  const ownerSend = await f.host.send(f.project.id, f.terminalId, { text: '检查后端接口', targets: [{ seat: 'review' }] });
+  const reviewRunId = ownerSend.deliveries[0].runId;
+  const reviewCall = { dispatch: true, key: reviewRunId, seat: 'review', title: '审查 · 回答主人', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/repo', roomOwner: true, startedAt: 100, done: false };
+  f.callsMap.set(reviewRunId, reviewCall);
+  await f.host.observe(f.project, f.session, reviewCall, { type: 'dispatch-start', id: reviewRunId });
+
+  const wake1 = await f.host.askPeer(f.project.id, f.terminalId, reviewRunId, { to: 'backend', question: '这个字段可空吗？' });
+  assert.equal(wake1.ok, true);
+  assert.equal(wake1.woke, true);
+  const wakeLaunch = launches.at(-1);
+  assert.equal(wakeLaunch.seat, 'backend');
+  assert.equal(wakeLaunch.readOnly, true, 'peer wake is always read-only even for all-access seat');
+  assert.equal(wakeLaunch.resume, null);
+  assert.equal(wakeLaunch.messageId, wake1.message_id);
+  assert.deepEqual(wakeLaunch.peerAsk, { id: wake1.message_id, runId: reviewRunId, seat: 'review', taskId: reviewRunId });
+  assert.equal(wakeLaunch.imageIds, undefined);
+  assert.equal(wakeLaunch.brokerImageRef, undefined);
+
+  // 2. Peer-woken backend (origin:'peer') cannot wake another idle role (depth 1 hard limit).
+  const peerRunId = wake1.runId;
+  const peerCall = { dispatch: true, key: peerRunId, seat: 'backend', title: '后端 · 回答同事', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', roomOwner: true, startedAt: 120, done: false };
+  f.callsMap.set(peerRunId, peerCall);
+  await f.host.observe(f.project, f.session, peerCall, { type: 'dispatch-start', id: peerRunId });
+
+  const depth2 = await f.host.askPeer(f.project.id, f.terminalId, peerRunId, { to: 'docs', question: '能再问文档吗？' });
+  assert.deepEqual(depth2, { ok: false, reason: 'wake_origin_contact_lead' });
+
+  // 3. Even after host restart clears in-memory ownerRuns, SQLite roomRunRecord still proves origin:'peer' (blocks depth 2) and origin:'owner' (allows wake).
+  const restartedHost = createRoomHost({
+    history: {
+      pendingDirectory: f.pendingDirectory,
+      context: () => ({ project: f.project, cwd: '/remote/repo', terminalId: f.terminalId, segmentId: 'seg-1', segmentIds: ['seg-1'], session: f.session, lead }),
+    },
+    memory: f.memory,
+    routing: () => ({ seatsInfo: () => ({ roles: f.roleDefs, lead: 'lead', conductor: true, effective: { review: { model: 'sonnet' }, backend: { model: 'gpt-5.4' }, design: { model: 'agy-pro' }, docs: { model: 'gpt-5.4' }, qa: { model: 'sonnet' }, security: { model: 'sonnet' } } }) }),
+    send: () => {},
+    remoteLaunch: (room, payload) => f.intake.launchRemoteRun(room.terminalId, payload),
+    report: assert.fail,
+  });
+  const depth2AfterRestart = await restartedHost.askPeer(f.project.id, f.terminalId, peerRunId, { to: 'docs', question: '重启后再试' });
+  assert.deepEqual(depth2AfterRestart, { ok: false, reason: 'wake_origin_contact_lead' });
+
+  // 4. Lead-dispatched active call (in session.calls, roomOwner !== true) is proved as origin:'lead' and can wake idle roles.
+  const leadRunId = randomUUID();
+  f.callsMap.set(leadRunId, { dispatch: true, key: leadRunId, seat: 'qa', title: '测试任务', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/repo', startedAt: 200, done: false });
+  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'qa', question: '问自己' }), { ok: false, reason: 'self' });
+  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'lead', question: '问总指挥' }), { ok: false, reason: 'unknown_role' });
+
+  // Failed wake rolls back charge and ownerRuns booking cleanly.
+  launchShouldFail = true;
+  const failedWake = await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: '这次会失败' });
+  assert.equal(failedWake.ok, false);
+  assert.equal(failedWake.reason, 'wake_failed');
+  assert.equal(restartedHost.isOwnerRun(launches.at(-1).runId, f.session), false);
+
+  // Successful lead-origin wakes obey PAIR_ASK_LIMIT = 3 and ROUND_WAKE_LIMIT = 5.
+  launchShouldFail = false;
+  for (let i = 0; i < 3; i++) {
+    const res = await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: `第 ${i + 1} 次问文档` });
+    assert.equal(res.ok, true, `ask ${i + 1}`);
+    assert.equal(res.woke, true);
+    // Mark woken run finished so the next ask exercises waking an idle role again.
+    f.callsMap.set(res.runId, { dispatch: true, key: res.runId, seat: 'docs', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', roomOwner: true, startedAt: 210 + i, finishedAt: 215 + i, done: true });
+  }
+  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: '第 4 次问文档' }), { ok: false, reason: 'pair_limit_contact_lead' });
+  // Total wakes this turn so far: 1 (review->backend) + 3 (qa->docs) = 4; one more reaches 5, then 6th hits round limit.
+  assert.equal((await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'security', question: '第 5 次唤醒' })).ok, true);
+  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'design', question: '第 6 次唤醒' }), { ok: false, reason: 'round_limit_contact_lead' });
+});
+
+test('SSH upload preserves server quota-full and format-mismatch errors, and invalid_image maps to format mismatch', async t => {
+  const cancelled = [];
+  let startError = null, finishError = null, launchReply = null;
+  const f = sshFixture(t, {
+    handlers: {
+      'room-image-start': async () => {
+        if (startError) throw new Error(startError);
+        return { id: 'tx-check' };
+      },
+      'upload-chunk': async () => ({ ok: true }),
+      'upload-finish': async () => {
+        if (finishError) throw new Error(finishError);
+        return { imageId: randomUUID(), mimeType: 'image/png', size: 12 };
+      },
+      'upload-cancel': async data => { cancelled.push(data.transfer); return { ok: true }; },
+      'dispatch-launch': async () => launchReply ?? { status: 'failed', code: 'invalid_image', reason: 'bad header' },
+    },
+  });
+
+  // 1. Server quota-full error during room-image-start is preserved instead of overwritten as upload_interrupted.
+  startError = '远程图片暂存空间已满，请稍后再试。';
+  const quotaLaunch = await f.host.send(f.project.id, f.terminalId, {
+    text: '看图', images: [makePng()], targets: [{ seat: 'backend' }],
+  });
+  assert.equal(quotaLaunch.deliveries[0].status, 'failed');
+  assert.equal(quotaLaunch.deliveries[0].reason, '远程图片暂存空间已满，请稍后再试。');
+
+  // 2. Server format-mismatch error during upload-finish cancels upload and preserves the format error.
+  startError = null;
+  finishError = '只支持发送 PNG、JPEG 或 WebP 格式的图片。';
+  const formatLaunch = await f.host.send(f.project.id, f.terminalId, {
+    text: '看图', images: [makePng()], targets: [{ seat: 'backend' }],
+  });
+  assert.equal(formatLaunch.deliveries[0].status, 'failed');
+  assert.equal(formatLaunch.deliveries[0].reason, '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+  assert.deepEqual(cancelled, ['tx-check']);
+
+  // 3. Running intervention through interveneRemoteRun also preserves quota-full reason when uploading directly.
+  const runId = randomUUID();
+  f.callsMap.set(runId, { dispatch: true, key: runId, seat: 'backend', title: '后端', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', startedAt: 10, done: false });
+  startError = '远程图片暂存空间已满，请稍后再试。';
+  finishError = null;
+  const directIntervene = await f.intake.interveneRemoteRun(
+    { terminalId: f.terminalId, runId, cwd: '/remote/repo', agent: 'codex' },
+    { id: randomUUID(), text: '插话看图', room: { ownerMessageId: randomUUID(), images: [makePng()] } },
+  );
+  assert.deepEqual(directIntervene, { status: 'rejected', reason: 'remote_image_quota_exceeded' });
+
+  // 4. Launch failure with invalid_image or invalid_image_type maps to format mismatch (not expired).
+  startError = null;
+  f.callsMap.delete(runId);
+  for (const code of ['invalid_image', 'invalid_image_type']) {
+    launchReply = { status: 'failed', code, reason: 'magic mismatch' };
+    const res = await f.host.send(f.project.id, f.terminalId, {
+      text: '看图', images: [makePng()], targets: [{ seat: 'backend' }],
+    });
+    assert.equal(res.deliveries[0].status, 'failed');
+    assert.equal(res.deliveries[0].reason, '只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+  }
 });

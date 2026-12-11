@@ -10,6 +10,7 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { queueControl, recordControl, controlOf, readBoard, writeBoard, readRows, runId, validText } = require('./inbox.cjs');
 const { processAlive } = require('./run-liveness.cjs');
 const { roomMessageOf, dispatchKeyId } = require('../agents/dispatch-events.cjs');
+const { standaloneTeamDirectory, isOwnedDirectory } = require('../../session-files.cjs');
 
 const FINDINGS = '## Findings for the ledger';
 const git = (cwd, args, options) => execFileSync('git', args, {
@@ -60,10 +61,48 @@ function clearDeadLock(file) {
   } catch (error) { if (error.code === 'EACCES' || !LOCK_RETRY.has(error.code)) throw error; }
 }
 
+function gitCommonDir(cwd) {
+  try { return path.resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir']).trim()); } catch { return null; }
+}
+
 function projectTeam(cwd, create = false) {
-  let common;
-  try { common = path.resolve(cwd, git(cwd, ['rev-parse', '--git-common-dir']).trim()); } catch { return null; }
-  return teamAt(common, cwd, create);
+  const common = gitCommonDir(cwd);
+  return common ? teamAt(common, cwd, create) : null;
+}
+
+function standaloneTeam(root, cwd, create = false, options = {}) {
+  const { files = fs, platform = process.platform, uid = process.getuid?.() } = options;
+  if (typeof root !== 'string' || !path.isAbsolute(root) || root.includes('\0')
+    || typeof cwd !== 'string' || !cwd || cwd.includes('\0')) return null;
+  let realRoot, realCwd;
+  try {
+    realRoot = files.realpathSync(root);
+    realCwd = files.realpathSync(cwd);
+    if (!files.statSync(realRoot).isDirectory() || !files.statSync(realCwd).isDirectory()) return null;
+  } catch { return null; }
+  const relative = path.relative(realRoot, realCwd);
+  if (relative && (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative))) return null;
+  const directory = standaloneTeamDirectory(realRoot, { ...options, create });
+  const board = path.join(directory, 'board');
+  if (create) {
+    try { files.mkdirSync(board, { mode: 0o700 }); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
+  let stat = files.lstatSync(board, { throwIfNoEntry: false });
+  if (!stat) return null;
+  const owner = uid ?? files.statSync(directory).uid, forbidden = platform === 'win32' ? 0 : 0o077;
+  if (isOwnedDirectory(stat, owner, 0) && !isOwnedDirectory(stat, owner, forbidden)) {
+    try { files.chmodSync(board, 0o700); stat = files.lstatSync(board); } catch { /* Refused below. */ }
+  }
+  if (!isOwnedDirectory(stat, owner, forbidden)) throw new Error(`Unsafe standalone team directory: ${board}`);
+  return new Team(directory, realCwd);
+}
+
+function coordinationTeam(cwd, { create = false, env = process.env, ...options } = {}) {
+  const common = gitCommonDir(cwd);
+  if (common) return { team: teamAt(common, cwd, create), git: true };
+  const root = env?.AGENTRIX_STANDALONE_TEAM_ROOT;
+  const team = root ? standaloneTeam(root, cwd, create, options) : null;
+  return { team, git: false };
 }
 
 // The team in Git's common directory `common` (absolute), as found from `cwd`. team-locate.cjs asks Git without blocking.
@@ -115,7 +154,7 @@ class Team {
   async locked(action) {
     const file = path.join(this.directory, 'lock'), owner = `${process.pid}-${randomUUID()}`;
     const temporary = file + '.' + owner, deadline = Date.now() + 15_000;
-    fs.mkdirSync(temporary);
+    fs.mkdirSync(temporary, { mode: 0o700 });
     try {
       fs.closeSync(fs.openSync(path.join(temporary, owner), 'wx'));
       for (;;) {
@@ -217,13 +256,12 @@ function roomToolCatalog(definition, validInput) {
   };
 }
 
-function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit, record, ownerMessageId, peerAsk, admitAsk, remote }, validate) {
+function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit, record, ownerMessageId, peerAsk, admitAsk, remote, canReply }, validate) {
   const from = { runId: id, seat }, owner = { kind: 'owner' };
   const questions = new Map();
   if (runId(ownerMessageId)) questions.set(ownerMessageId, owner);
   if (runId(peerAsk?.id) && runId(peerAsk.runId)) questions.set(peerAsk.id, { runId: peerAsk.runId, seat: peerAsk.seat });
-  const inRoom = worker => worker?.room === group && worker.controls;
-  const liveInRoom = worker => inRoom(worker) && !worker.closing;
+  const liveInRoom = worker => worker?.room === group && worker.controls && !worker.closing;
   function observe(control) {
     const room = control.room;
     if (runId(room?.ownerMessageId)) questions.set(room.ownerMessageId, owner);
@@ -256,10 +294,9 @@ function createRoomRoleHandler({ team, runId: id, group, seat, seats = [], emit,
   }
   async function invoke(name, args) {
     validate(name, args);
+    if (canReply && !canReply()) throw new Error('room_unavailable');
     const live = team?.live() ?? [];
-    // Closing the inbox only rejects new inputs; a live role may still send its own replies until it exits.
-    const selfAllowed = name === 'ask_role' ? liveInRoom : inRoom;
-    if (team ? !live.some(worker => worker.id === id && worker.seat === seat && selfAllowed(worker))
+    if (team ? !live.some(worker => worker.id === id && worker.seat === seat && liveInRoom(worker))
       : name !== 'reply_owner' || !ownerMessageId) throw new Error('room_unavailable');
     const replyTo = args.message_id ?? null;
     let to, kind, askId;
@@ -331,9 +368,9 @@ function readRoomFrame(socket) {
 async function openDispatchRoom({ env, bootstrap, createHandler, client, earlyInputs, saveBinding, ...options }) {
   const profile = path.dirname(path.dirname(env.AGENTRIX_BOOTSTRAP));
   const group = dispatchKeyId([profile, bootstrap.projectId, bootstrap.leadScope].join('\0'));
-  const peerAsk = !options.remote && env.AGENTRIX_ROOM_PEER_ASK ? JSON.parse(env.AGENTRIX_ROOM_PEER_ASK) : null;
-  const admitAsk = options.remote ? null : args => {
-    const connection = client();
+  const peerAsk = env.AGENTRIX_ROOM_PEER_ASK ? JSON.parse(env.AGENTRIX_ROOM_PEER_ASK) : null;
+  const admitAsk = async args => {
+    const connection = await client();
     return connection?.connected ? connection.request('room.ask', args) : { ok: false, reason: 'room_unavailable' };
   };
   const room = createHandler({ ...options, group, peerAsk, admitAsk });
@@ -365,7 +402,8 @@ async function openRoomRoleServer(invoke) {
   server.listen(0, host);
   await once(server, 'listening');
   server.unref();
-  return { binding: { port: server.address().port, token }, close: () => server.close() };
+  let closed = false;
+  return { binding: { port: server.address().port, token }, close: () => { if (!closed) { closed = true; server.close(); } } };
 }
 
 async function callRoomRole(binding, name, args) {
@@ -379,4 +417,7 @@ async function callRoomRole(binding, name, args) {
   return reply.result;
 }
 
-module.exports = { projectTeam, teamAt, recordFindings, FINDINGS, roleChanges, createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole };
+module.exports = {
+  projectTeam, standaloneTeam, coordinationTeam, teamAt, recordFindings, FINDINGS, roleChanges,
+  createRoomRoleHandler, roomToolCatalog, openRoomRoleServer, openDispatchRoom, callRoomRole,
+};

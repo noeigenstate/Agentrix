@@ -25,7 +25,6 @@ function createRoomPeers({ scope, bindings, launch, recordAsk, readBudget, charg
     if (typeof input?.to !== 'string' || typeof input.question !== 'string' || !input.question.trim() || input.question.length > 3800
       || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(input.question)) return refused('invalid_question');
     const room = await scope(projectId, terminalId);
-    if (room.project.kind === 'ssh') return refused('remote_wake_unsupported');
     const asker = room.runs.find(run => run.id === fromId && busy(run));
     if (!asker || !current(room)) return refused('room_unavailable');
     const bound = (await bindings(room)).find(run => run.id === fromId);
@@ -40,7 +39,8 @@ function createRoomPeers({ scope, bindings, launch, recordAsk, readBudget, charg
     if (wake && role.presence?.state === 'offline') return { ok: false, reason: 'offline', offlineReason: role.presence.reason };
     const pane = JSON.stringify([projectId, terminalId]), seatKey = JSON.stringify([pane, role.id]);
     if (wake && waking.has(seatKey)) return refused('wake_in_progress');
-    const task = bound?.peerAsk?.taskId ?? asker.taskId ?? fromId;
+    const rawTask = bound?.peerAsk?.taskId ?? asker.taskId ?? fromId;
+    const task = typeof rawTask === 'string' && rawTask ? rawTask.slice(0, 160) : fromId;
     const turn = room.session?.activitySnapshot?.turnId ?? room.session?.cliStateMeta?.turnId ?? room.session?.activityInputAt ?? room.segmentId;
     const keys = { pair: JSON.stringify([pane, task, ...[asker.seat, role.id].sort()]), round: JSON.stringify([pane, room.segmentIds?.[0] ?? room.segmentId, turn]) };
     if (wake) waking.add(seatKey);
@@ -56,6 +56,7 @@ function createRoomPeers({ scope, bindings, launch, recordAsk, readBudget, charg
         const peerAsk = { id: reserved.id, runId: fromId, seat: asker.seat, taskId: task };
         const text = `[Agentrix] ${asker.seat} 问你（message_id=${peerAsk.id}）：\n${input.question}`;
         const result = await launch(room, role, { peerAsk, text, readOnly: true, previous: null });
+        if (result.offline) return { ok: false, reason: 'offline', offlineReason: result.offline };
         if (!result.runId) return { ok: false, reason: 'wake_failed', detail: result.reason };
         targetId = result.runId;
         started = true;

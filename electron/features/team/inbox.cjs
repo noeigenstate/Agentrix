@@ -3,10 +3,14 @@ const path = require('node:path');
 const { readEnvelope, validSeat, WIRE_FIELDS } = require('../agents/dispatch-events.cjs');
 
 const MAX_INBOX = 4 * 1024 * 1024;
+const MAX_ROOM_IMAGE_FILES = 4;
+const ROOM_IMAGE_FILE = /\.(?:png|jpe?g|webp)$/i;
 const BOARD_FORMAT = 'agentrix.board';
 const boardFields = WIRE_FIELDS.files[BOARD_FORMAT];
 const runId = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
 const validText = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 4000 && !/[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(value);
+const validRoomImageFile = file => typeof file === 'string' && file.length > 0 && file.length <= 4096
+  && path.isAbsolute(file) && !/[\x00-\x1f\x7f]/.test(file) && !file.split(/[\\/]/).includes('..') && ROOM_IMAGE_FILE.test(file);
 const withdrawalOf = control => ({ id: control.id, type: 'withdrawn', at: control.at });
 const inboxLine = control => JSON.stringify({ v: 1, ...control }) + '\n';
 const inside = (root, file) => { const relative = path.relative(root, file); return relative && relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); };
@@ -39,11 +43,21 @@ function controlOf(input, { withdrawal = false } = {}) {
   if (value.type !== undefined && !(value.type === 'intervention' && !legacy) || !validText(value.text)) throw new Error('插话须为 1 至 4000 个字符。');
   const { room } = value;
   if (runId(room?.ownerMessageId)) {
-    const { ownerMessageId, images } = room;
+    const { ownerMessageId, images, imageFiles, brokerImageRef } = room;
     if (images !== undefined && (!Array.isArray(images) || images.length > 8
       || images.some(image => typeof image !== 'string' || !/^data:image\/(png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(image))
       || images.reduce((sum, image) => sum + image.length, 0) > MAX_INBOX / 2)) throw new Error('invalid_room_images');
-    return { id: value.id, text: value.text, at: value.at, room: { ownerMessageId, ...(images?.length && { images }) } };
+    if (imageFiles !== undefined && (!Array.isArray(imageFiles) || imageFiles.length > MAX_ROOM_IMAGE_FILES
+      || imageFiles.some(file => !validRoomImageFile(file)))) throw new Error('invalid_room_images');
+    if (brokerImageRef !== undefined && !runId(brokerImageRef)) throw new Error('invalid_room_images');
+    const attachmentKinds = [Boolean(images?.length), Boolean(imageFiles?.length), Boolean(brokerImageRef)].filter(Boolean).length;
+    if (attachmentKinds > 1) throw new Error('invalid_room_images');
+    return { id: value.id, text: value.text, at: value.at, room: {
+      ownerMessageId,
+      ...(images?.length && { images }),
+      ...(imageFiles?.length && { imageFiles }),
+      ...(brokerImageRef && { brokerImageRef }),
+    } };
   }
   if (room !== undefined && !(runId(room?.runId) && validSeat(room.seat) && typeof room.question === 'boolean')) throw new Error('invalid_room_control');
   return { id: value.id, text: value.text, at: value.at, ...(room && { room: { runId: room.runId, seat: room.seat, question: room.question } }) };
@@ -132,7 +146,7 @@ async function queueControl(team, id, input, notify, record) {
 
 async function recordControl(id, control, notify, record, inbox) {
   const { id: messageId, at, type: kind = 'intervention', ...details } = control;
-  if (details.room?.images) delete details.room;
+  if (details.room?.images || details.room?.imageFiles || details.room?.brokerImageRef) delete details.room;
   const save = async fact => {
     try { await record?.(fact); } catch { /* The sender reports a failed audit write and can proceed. */ }
   };
@@ -154,10 +168,7 @@ async function recordControl(id, control, notify, record, inbox) {
 }
 
 class RunInbox {
-  constructor(team, id) {
-    this.team = team; this.id = id; this.offset = 0; this.seen = new Set(); this.receipts = new Map();
-    this.closed = false; this.noResume = false; this.closingByTake = false;
-  }
+  constructor(team, id) { this.team = team; this.id = id; this.offset = 0; this.seen = new Set(); this.receipts = new Map(); }
   receipt(messageId) { return this.receipts.get(messageId) || null; }
   async recordReceipt(messageId, status) {
     if (!runId(messageId) || !['queued', 'delivered', 'rejected', 'unknown'].includes(status)) throw new Error('invalid_receipt');
@@ -200,31 +211,19 @@ class RunInbox {
         this.offset += end + 1;
       }
       const accepted = messages.filter(control => !withdrawn.has(control.id));
-      if (accepted.some(control => control.type === 'stop' && control.noResume)) this.noResume = true;
-      if (finishIfEmpty && !accepted.length) {
+      const close = typeof finishIfEmpty === 'function' ? Boolean(finishIfEmpty()) : Boolean(finishIfEmpty);
+      if (close && !accepted.length) {
         // A partial external write is not an accepted API message; do not silently close over it.
         if (data.length !== end + 1) throw new Error('工作者收件箱含有未完成的消息。');
         updateWorker(this.team, this.id, { closing: true });
-        if (!this.closed && !this.noResume) this.closingByTake = true;
       }
       return accepted;
-    });
-  }
-  async reopen() {
-    if (!this.closingByTake || this.closed || this.noResume) return false;
-    return this.team.locked(() => {
-      if (!this.closingByTake || this.closed || this.noResume) return false;
-      updateWorker(this.team, this.id, { closing: false });
-      this.closingByTake = false;
-      return true;
     });
   }
   async readyRoom(room, seat) {
     await this.team.locked(() => updateWorker(this.team, this.id, { room, seat }));
   }
   async close() {
-    this.closed = true;
-    this.closingByTake = false;
     await this.team.locked(() => updateWorker(this.team, this.id, { closing: true }));
   }
 }

@@ -66,7 +66,7 @@ test('a long message measures its fold only when the browser reports it, and not
   const browser = observers(t), log = { reads: 0 }, box = measuredBox(log), ref = { current: box };
   const view = hookHarness('src/features/reading/PendingPromptEntries.tsx', {
     '@phosphor-icons/react': icons, './i18n': { t: text => text }, './Timeline': {}, './Markdown': { Markdown: noop },
-    './file-popup': { showPopup: noop }, './UserAvatar': {}, './message-quote': {}, './pasted-pictures': {}, './room-mentions.ts': {},
+    './file-popup': { showPopup: noop }, './UserAvatar': {}, './message-quote': {}, './pasted-pictures': {}, './room-mentions.ts': {}, './time': {},
   }, { useRef: () => ref });
   t.after(() => view.dispose());
   for (let index = 0; index < 4; index++) view.render('UserText', { text: '第一行\n第二行\n第三行\n第四行' });

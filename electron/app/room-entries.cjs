@@ -75,7 +75,7 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
     // A run stopped midway hands nothing back: its end is the task's change, never the role's report.
     if (state === 'stopped' && stop) await put(room, entryFor(room, `stop:${id}`, endedAt, speaker,
       { kind: 'run-stop', runId: id, seat, title, startedAt, endedAt: endedAt ?? null, ...stop }), source);
-    if (HANDED_BACK.has(state) && handback) {
+    if (HANDED_BACK.has(state) && handback && !(await load(room, { key: `handback:${id}` })).length) {
       const { mentionsOwner: flagged, ownerMentionExcerpt, ...handbackBody } = handback;
       const summary = handbackSummary(handbackBody.summary);
       const mention = detectOwnerMention(summary);
@@ -122,7 +122,8 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
       const [previous] = await load(room, { key: replyTo });
       if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
       const mention = detectOwnerMention(text);
-      const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, at, from, { kind: 'text', text }),
+      const replyAt = Number.isSafeInteger(previous.at) && (!Number.isSafeInteger(at) || at <= previous.at) ? previous.at + 1 : at;
+      const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, replyAt, from, { kind: 'text', text }),
         ...(mention && { mentionsOwner: true }),
         replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
       if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');

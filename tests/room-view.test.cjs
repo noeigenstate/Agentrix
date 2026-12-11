@@ -12,6 +12,8 @@ globalThis.document ??= { documentElement: { dataset: {}, lang: '' }, getElement
 const icons = new Proxy({}, { get: (_, icon) => () => React.createElement('svg', { 'data-icon': icon }) });
 let team = { names: new Map(), conductor: false, lead: null };
 let room = null;
+// main's pushes of the pane's room entries since a page was read (room:entries), as the history reads them.
+let live = new Map();
 const load = rendererLoader({
   '@phosphor-icons/react': icons, './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   './useSeatNames.ts': { useSeatNames: () => team.names, useTeam: () => team },
@@ -219,13 +221,66 @@ test('an owner’s message to members, reopened in the history, still says each 
   assert.equal(groups({ groups: [group([record('u1', 1, owner, [text('to the lead')])])] }).includes('reading-undelivered'), false, 'no receipt, no line');
 });
 
+// A message to an offline role, sent before a restart and delivered after it while the lead opened a new conversation: the old conversation holds both
+// of the owner's messages, the role's words, its first report and its answer to the second message; the new one holds only the second report.
+const fromRole = runId => agentSpeaker('claude', 'claude-sonnet-5-5', { role: 'role', seatId: 'frontend', seatName: 'frontend', runId });
+const inOld = (entry, patch = {}) => ({ ...entry, segmentId: 'old', ...patch });
+const toRole = (id, minute, words, status, reason) => inOld(record(id, minute, owner, [text(words)]), { targets: [{ seat: 'frontend' }],
+  deliveries: [{ target: { seat: 'frontend' }, runId: 'r1', status, ...(reason ? { reason } : {}) }] });
+const report = (id, minute, runId, summary) => record(id, minute, fromRole(runId),
+  [{ kind: 'handback', runId, summary, changedFiles: 0, checks: { passed: 1, failed: 0 }, needsDecision: 0 }]);
+const restarted = () => {
+  const page = [group([toRole('old:room:m1', 1, 'SECOND 断线后的留言', 'started'), inOld(record('old:room:reply:m1:r1', 2, fromRole('r1'), [text('第一条的回答')])),
+    inOld(report('old:room:handback:r1', 2, 'r1', '第一份报告')), toRole('old:room:m2', 3, 'SECOND 重启前的留言', 'waiting', '远程电脑连不上')],
+  seam(fable, fable, 'new-conversation'), segment('old', 'claude', 'claude-fable-5-2'))];
+  // What main pushed since the page was read: the second message's receipt (by its message id), the role's answer to it, and the new conversation's report.
+  const resumed = { ...page[0].entries[3], id: 'm2', deliveries: [{ target: { seat: 'frontend' }, runId: 'r2', status: 'resumed' }] };
+  const answer = inOld(record('old:room:reply:m2:r2', 4, fromRole('r2'), [text('第二条的回答')]), { replyTo: { entryId: 'm2', excerpt: 'SECOND 重启前的留言' } });
+  const later = { ...report('new:room:handback:r2', 4, 'r2', '第二份报告'), segmentId: 'new' };
+  return { page, pushed: new Map([resumed, answer, later].map(entry => [entry.id, entry])) };
+};
+
+test('a message delivered after its conversation ended says main’s newest receipt above the switch line, and what came for it since joins it', () => {
+  team = lead;
+  const { page, pushed } = restarted(), merged = entries.withLive(page, pushed);
+  assert.deepEqual(merged[0].entries.map(entry => entry.id), ['old:room:m1', 'old:room:reply:m1:r1', 'old:room:handback:r1', 'm2', 'old:room:reply:m2:r2'],
+    'the receipt replaces the record it names, the answer joins its conversation by time, the new conversation’s report stays out');
+  assert.equal(entries.withLive(page, new Map()), page, 'nothing pushed: the same pages');
+  assert.equal(entries.withLive(page, new Map([...pushed].slice(2))), page, 'an entry of another conversation changes no page');
+  assert.deepEqual(entries.historyIds(merged), ['old:room:m1', 'old:room:reply:m1:r1', 'm2', 'old:room:reply:m2:r2', 'old:room:handback:r1'],
+    'the live items leave what the history now draws to it');
+  const html = groups({ groups: merged });
+  assert.match(html, /<small role="status">已接着上次的会话<\/small>/);
+  assert.doesNotMatch(html, /等前端上线|远程电脑连不上/, 'no stale wait');
+});
+
+test('a conversation’s own report and answers stay in it above the switch line, in main’s order; the new conversation’s report is not drawn there', () => {
+  team = lead;
+  const { page, pushed } = restarted(), merged = entries.withLive(page, pushed);
+  assert.deepEqual(entries.roomParts(merged).map(part => part.kind === 'feed' ? part.entries.map(entry => entry.id) : part.key), [
+    ['old:room:m1', 'old:room:reply:m1:r1'], 'old:run:r1', ['m2', 'old:room:reply:m2:r2'], 'switch:claude-fable-5-2']);
+  const html = groups({ groups: merged }), said = ['SECOND 断线后的留言', '第一条的回答', '第一份报告', 'SECOND 重启前的留言', '第二条的回答', '开始了新的对话']
+    .map(words => html.indexOf(words));
+  assert.ok(said.every((at, index) => at >= 0 && (!index || at > said[index - 1])), `drawn in main’s order: ${said}`);
+  assert.doesNotMatch(html, /第二份报告/);
+  // A run of the old conversation still at work stays with the live items (its line at work and clock), and the history draws it once it ends.
+  const working = inOld(record('old:room:dispatch:r3', 5, fable, [{ kind: 'dispatch', runId: 'r3', seat: 'frontend', title: '再看看', state: 'running',
+    readOnly: false, startedAt: at(5), endedAt: null }]));
+  const going = [{ ...merged[0], entries: [...merged[0].entries, working] }];
+  assert.equal(entries.historyIds(going).includes(working.id), false);
+  assert.equal(entries.roomParts(going).some(part => part.key === 'old:run:r3'), false);
+  const ended = entries.withLive(going, new Map([[working.id, { ...working, blocks: [{ ...working.blocks[0], state: 'done', endedAt: at(6) }] }]]));
+  assert.ok(entries.historyIds(ended).includes(working.id));
+  assert.equal(entries.roomParts(ended).at(-2).key, 'old:run:r3', 'the ended run in its place, before the switch line');
+});
+
 test('the room asks for a page only when the view lets it: not while the conversation below has earlier pages, nor while one is on its way', () => {
   const asked = [], told = [], harness = hookHarness('src/features/room/RoomHistory.tsx', {
     '@phosphor-icons/react': icons, './useRoomHistory': { useRoomHistory: () => room, ROOM_PAGE: 20 }, './room.css': {},
     './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
     './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
     './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'),
-    './room-shown': { showInHistory: (...args) => told.push(args) },
+    './room-shown': { showInHistory: (...args) => told.push(args) }, './RoomLive': { RoomLiveItem: () => null }, './useRoomLive': { usePaneEntries: () => live },
   });
   const show = (state, props = {}) => { room = { groups: [], loading: false, done: false, pages: 0, more: () => asked.push(state), ...state };
     harness.render('RoomHistory', { projectId: 'p', terminalId: 't', session: 's', scroller: { current: null }, onError() {}, ...props }); };
@@ -237,10 +292,15 @@ test('the room asks for a page only when the view lets it: not while the convers
     show({ pages: 0 });
     assert.equal(asked.length, 1);
     show({ pages: 1, done: true, groups: [group([record('u1', 1, owner, [text('ask')]), record('d1', 2, fable, [{ kind: 'dispatch', runId: 'r', seat: 'frontend', title: 'x',
-      state: 'done', readOnly: false, startedAt: 1, endedAt: 2 }])])] });
+      state: 'done', readOnly: false, startedAt: 1, endedAt: 2 }]), record('d2', 3, fable, [{ kind: 'dispatch', runId: 'w', seat: 'frontend', title: 'y',
+      state: 'running', readOnly: false, startedAt: 3, endedAt: null }])])] });
     assert.equal(asked.length, 1);
-    assert.deepEqual(told.at(-1), ['p', 't', ['u1']], 'the history tells the live items what it draws, and only that: a dispatch line stays theirs');
-  } finally { harness.dispose(); room = null; }
+    assert.deepEqual(told.at(-1), ['p', 't', ['u1', 'd1']], 'the history tells the live items what it draws, and only that: a run still at work stays theirs');
+    const { page, pushed } = restarted();
+    live = pushed;
+    show({ pages: 1, done: true, groups: page });
+    assert.deepEqual(told.at(-1)[2], entries.historyIds(entries.withLive(page, pushed)), 'what main pushed since for its conversations is the history’s');
+  } finally { harness.dispose(); room = null; live = new Map(); }
 });
 
 // A resumed session's view stays at its end (or is empty, its top always in view) while it restores: the room asks its first page once, never one
@@ -252,6 +312,7 @@ test('at the end of the view the room asks its first page once and then waits fo
     './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: () => null },
     './feed-parts': { TimelineStep: () => null, UserImages: () => null }, './room-entries': entries,
     './useSeatNames.ts': { useTeam: () => team }, './i18n': i18n, './role-steps.ts': load('src/shared/role-steps.ts'), './room-shown': { showInHistory() {} },
+    './RoomLive': { RoomLiveItem: () => null }, './useRoomLive': { usePaneEntries: () => live },
   });
   const show = (state, props = {}) => { room = { groups: [], loading: false, done: false, pages: 0, more: () => asked.push(state.pages), ...state };
     return elements(harness.render('RoomHistory', { projectId: 'p', terminalId: 't', session: 's', scroller: { current: null }, onError() {}, ...props }).result)

@@ -143,6 +143,7 @@ function createHostInputs(deps) {
       const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
         sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
         providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
+      nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
       nativeSpecs.set(id, spec); return spec;
     }
     // The outbox is beside this file and outlives a host process restart.

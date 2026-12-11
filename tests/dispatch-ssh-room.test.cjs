@@ -8,10 +8,19 @@ const { EventEmitter } = require('node:events');
 const { Readable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { execFileSync, spawnSync } = require('node:child_process');
-const { argumentsOf, startDetached, run, detachedRuns, renderDispatchLine } = require('../integration/dispatch.cjs');
-const { projectTeam } = require('../electron/features/team/team.cjs');
-const { RunInbox, MAX_INBOX } = require('../electron/features/team/inbox.cjs');
+const { argumentsOf, startDetached, run, detachedRuns, renderDispatchLine, briefOf, readSshRoomImages, loadRoomImageFiles, runtimeFiles, dispatchCompanions } = require('../integration/dispatch.cjs');
+const { projectTeam, standaloneTeam, coordinationTeam } = require('../electron/features/team/team.cjs');
+const { RunInbox, MAX_INBOX, controlOf } = require('../electron/features/team/inbox.cjs');
+const { standaloneTeamDirectory } = require('../electron/session-files.cjs');
+const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+const { callRoomRole } = require('../integration/role-tools.cjs');
+const { readRoleRoomBinding } = require('../integration/role-artifacts.cjs');
 const { started: startEvent } = require('./helpers/dispatch-events.cjs');
+
+const codexStandIn = path.resolve(__dirname, 'fixtures/codex-app-server.cjs');
+const PNG_BYTES = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d]);
+const JPG_BYTES = Buffer.from([0xff, 0xd8, 0xff, 0xe0, 0x00, 0x10]);
+const WEBP_BYTES = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.from('VP8 ')]);
 
 const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const git = (cwd, ...args) => execFileSync('git', args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true });
@@ -359,4 +368,395 @@ test('intervene rejects non-git dir, missing/closed/full inbox, invalid args, an
   assert.equal(closedRes.code, 1);
   assert.equal(closedRes.event.status, 'rejected');
   assert.equal(closedRes.event.reason, 'inbox_closed');
+});
+
+function writeImageFile(file, bytes = PNG_BYTES) {
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  fs.writeFileSync(file, bytes, { mode: 0o600 });
+  return file;
+}
+
+test('standaloneTeamDirectory, standaloneTeam and coordinationTeam scope non-Git dirs and enforce private ownership', t => {
+  const f = tempRepo(t, false), sub = path.join(f.repo, 'nested'), outside = path.join(f.dir, 'outside');
+  fs.mkdirSync(sub, { mode: 0o700 });
+  fs.mkdirSync(outside, { mode: 0o700 });
+  const tempRoot = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-standalone-team-')));
+  t.after(() => fs.rmSync(tempRoot, { recursive: true, force: true }));
+
+  assert.equal(projectTeam(f.repo, true), null);
+  const rootTeam = standaloneTeam(f.repo, f.repo, true, { temporary: tempRoot });
+  const subTeam = standaloneTeam(f.repo, sub, false, { temporary: tempRoot });
+  assert.ok(rootTeam && subTeam);
+  assert.equal(rootTeam.directory, subTeam.directory);
+  assert.equal(standaloneTeam(f.repo, outside, true, { temporary: tempRoot }), null);
+
+  const env = { ...dispatchEnvironment(), AGENTRIX_STANDALONE_TEAM_ROOT: f.repo };
+  const resolved = coordinationTeam(sub, { create: true, env, temporary: tempRoot });
+  assert.equal(resolved.git, false);
+  assert.equal(resolved.team.directory, rootTeam.directory);
+  assert.deepEqual(coordinationTeam(sub, { create: true, env: dispatchEnvironment(), temporary: tempRoot }), { team: null, git: false });
+  assert.deepEqual(coordinationTeam(outside, { create: true, env, temporary: tempRoot }), { team: null, git: false });
+
+  // POSIX ownership, mode narrowing, symlink and bad-permission rejection.
+  const makeFakeFs = ({ owner, mode, symlink = false, chmodFails = false }) => {
+    const modes = new Map();
+    return {
+      ...fs,
+      mkdirSync: () => { throw Object.assign(new Error('exists'), { code: 'EEXIST' }); },
+      lstatSync: folder => ({ uid: owner, mode: modes.get(folder) ?? mode, isDirectory: () => !symlink, isSymbolicLink: () => symlink }),
+      chmodSync: (folder, value) => { if (chmodFails) throw Object.assign(new Error('denied'), { code: 'EPERM' }); modes.set(folder, 0o40000 | value); },
+    };
+  };
+  const checkDir = opts => standaloneTeamDirectory(f.repo, { create: true, files: makeFakeFs(opts), temporary: tempRoot, platform: 'linux', uid: 1000 });
+  assert.ok(checkDir({ owner: 1000, mode: 0o40775 }));
+  assert.throws(() => checkDir({ owner: 1001, mode: 0o40700 }), /Unsafe standalone team directory/);
+  assert.throws(() => checkDir({ owner: 1000, mode: 0o40775, chmodFails: true }), /Unsafe standalone team directory/);
+  assert.throws(() => checkDir({ owner: 1000, mode: 0o120777, symlink: true }), /Unsafe standalone team directory/);
+  assert.throws(() => standaloneTeam(f.repo, f.repo, true, {
+    files: makeFakeFs({ owner: 1000, mode: 0o40755, chmodFails: true }), temporary: tempRoot, platform: 'linux', uid: 1000,
+  }), /Unsafe standalone team directory/);
+});
+
+test('non-Git standalone team supports --reserve-writer, intervene, stop, Git-only guards, and mid-run git init fallback', async t => {
+  const f = tempRepo(t, false), sub = path.join(f.repo, 'sub');
+  fs.mkdirSync(sub, { mode: 0o700 });
+  const env = { ...dispatchEnvironment(), AGENTRIX_STANDALONE_TEAM_ROOT: f.repo };
+  const team = standaloneTeam(f.repo, sub, true);
+  t.after(() => fs.rmSync(team.directory, { recursive: true, force: true }));
+
+  // Git-only context is suppressed when git === false.
+  const idA = randomUUID(), idB = randomUUID();
+  team.register({ title: 'Writer A', role: '执行', agent: 'codex', model: 'gpt-6.1-sol', cwd: sub, allow: ['**'], readOnly: false, seat: 'backend' }, idA);
+  const nonGitBrief = briefOf({ cwd: sub, allow: ['**'] }, Buffer.from('Task.'), team, { id: idB, git: false }).toString();
+  assert.doesNotMatch(nonGitBrief, /# Working now|# Repository/);
+
+  // --reserve-writer blocks a second writer in non-Git standalone team.
+  let blockedOut = '';
+  const blockedCode = await run([...launchArgs({ ...f, repo: sub }, ['--run-id', idB, '--reserve-writer']), '--events', 'jsonl'], {
+    env, stdout: { write: c => { blockedOut += c; } }, launch: () => assert.fail('blocked standalone writer launched'),
+  });
+  assert.equal(blockedCode, 1);
+  assert.equal(parseJsonl(blockedOut)[0].type, 'dispatch.blocked');
+  assert.equal(parseJsonl(blockedOut)[0].blockedBy.id, idA);
+
+  // Open inbox, then initialize Git mid-run: intervene and stop must fall back to the standalone team.
+  const inbox = new RunInbox(team, idA);
+  await inbox.open();
+  git(f.repo, 'init', '-q');
+
+  let intOut = '';
+  const cid = randomUUID(), mid = randomUUID();
+  const intCode = await run(['intervene', idA, '--cwd', sub, '--control-id', cid, '--message-id', mid], {
+    env, stdin: 'mid-run after git init', stdout: { write: c => { intOut += c; } }, launch: () => assert.fail('no launch'),
+  });
+  assert.equal(intCode, 0, intOut);
+  assert.equal(parseJsonl(intOut)[0].status, 'queued');
+
+  let stopOut = '';
+  const stopCode = await run(['stop', idA, '--cwd', sub, '--reason', 'owner', '--events', 'jsonl'], {
+    env, stdout: { write: c => { stopOut += c; } }, launch: () => assert.fail('no launch'),
+  });
+  assert.equal(stopCode, 0, stopOut);
+  assert.ok(parseJsonl(stopOut).some(e => e.code === 'stop_queued'));
+
+  const controls = await inbox.take();
+  assert.equal(controls.length, 2);
+  assert.equal(controls[0].text, 'mid-run after git init');
+  assert.equal(controls[1].type, 'stop');
+  team.release(idA);
+});
+
+test('inbox controlOf and intervene --json-stdin validate imageFiles, brokerImageRef, limits and mutual exclusion', async t => {
+  const f = tempRepo(t);
+  const { team, id } = openLiveWorker(f.repo, { seat: 'backend', title: 'Image Role' });
+  const inbox = new RunInbox(team, id);
+  await inbox.open();
+  const mid = randomUUID(), imgs = [0, 1, 2, 3].map(i => path.join(f.dir, `img-${i}.png`));
+
+  // Valid imageFiles (4) and brokerImageRef via --json-stdin.
+  const invoke = async (args, payload) => {
+    let stdout = '';
+    const code = await run(args, { env: dispatchEnvironment(), stdin: payload, stdout: { write: c => { stdout += c; } }, launch: () => assert.fail('no launch') });
+    return { code, event: parseJsonl(stdout)[0] };
+  };
+  const cid1 = randomUUID(), cid2 = randomUUID();
+  const r1 = await invoke(['intervene', id, '--cwd', f.repo, '--control-id', cid1, '--message-id', mid, '--json-stdin'], JSON.stringify({ text: '看图', imageFiles: imgs }));
+  assert.equal(r1.code, 0, JSON.stringify(r1));
+  const r2 = await invoke(['intervene', id, '--cwd', f.repo, '--control-id', cid2, '--message-id', mid, '--json-stdin'], JSON.stringify({ text: '再看', brokerImageRef: cid2 }));
+  assert.equal(r2.code, 0, JSON.stringify(r2));
+  const items = await inbox.take();
+  assert.deepEqual(items[0].room, { ownerMessageId: mid, imageFiles: imgs });
+  assert.deepEqual(items[1].room, { ownerMessageId: mid, brokerImageRef: cid2 });
+
+  // Constraint rejections: >4 images, relative/traversal/bad ext, invalid ref, mutual exclusion, bad JSON.
+  for (const bad of [
+    JSON.stringify({ text: 'too many', imageFiles: [...imgs, path.join(f.dir, 'img-4.png')] }),
+    JSON.stringify({ text: 'rel', imageFiles: ['relative/a.png'] }),
+    JSON.stringify({ text: 'trav', imageFiles: [f.dir + path.sep + '..' + path.sep + 'escape.png'] }),
+    JSON.stringify({ text: 'ext', imageFiles: [path.join(f.dir, 'doc.txt')] }),
+    JSON.stringify({ text: 'badref', brokerImageRef: 'not-a-uuid' }),
+    JSON.stringify({ text: 'both', imageFiles: [imgs[0]], brokerImageRef: randomUUID() }),
+    '{broken-json',
+    JSON.stringify({ text: 'extra', unknownField: 1 }),
+  ]) {
+    const res = await invoke(['intervene', id, '--cwd', f.repo, '--control-id', randomUUID(), '--message-id', mid, '--json-stdin'], bad);
+    assert.equal(res.code, 1, bad);
+    assert.equal(res.event.status, 'rejected');
+  }
+  assert.throws(() => controlOf({
+    id: randomUUID(), at: Date.now(), text: 'mix',
+    room: { ownerMessageId: mid, images: ['data:image/png;base64,AA=='], imageFiles: [imgs[0]] },
+  }), /invalid_room_images/);
+});
+
+test('SSH room image helpers enforce count, 4 MiB limit, magic match, non-symlink and POSIX permissions', t => {
+  const f = tempRepo(t, false);
+  const png = writeImageFile(path.join(f.dir, 'a.png'), PNG_BYTES);
+  const jpg = writeImageFile(path.join(f.dir, 'b.jpg'), JPG_BYTES);
+  const webp = writeImageFile(path.join(f.dir, 'c.webp'), WEBP_BYTES);
+  const badMagic = writeImageFile(path.join(f.dir, 'fake.png'), JPG_BYTES);
+  const big = writeImageFile(path.join(f.dir, 'big.png'), Buffer.concat([PNG_BYTES, Buffer.alloc(4 * 1024 * 1024)]));
+  const manifest = path.join(f.dir, 'room-images.json');
+  fs.writeFileSync(manifest, JSON.stringify({ imageFiles: [png, jpg, webp] }), { mode: 0o600 });
+
+  assert.deepEqual(readSshRoomImages(manifest).imageFiles, [png, jpg, webp]);
+  assert.deepEqual(loadRoomImageFiles([png, jpg, webp]), [png, jpg, webp]);
+  const urls = loadRoomImageFiles([png, jpg, webp], { asDataUrl: true });
+  assert.ok(urls[0].startsWith('data:image/png;base64,') && urls[1].startsWith('data:image/jpeg;base64,') && urls[2].startsWith('data:image/webp;base64,'));
+
+  assert.throws(() => loadRoomImageFiles([png, jpg, webp, png, jpg]), err => err.code === 'too_many_images');
+  assert.throws(() => loadRoomImageFiles([big]), err => err.code === 'images_too_large');
+  assert.throws(() => loadRoomImageFiles([badMagic]), err => err.code === 'invalid_image_type');
+
+  const fakeBadMode = { ...fs, lstatSync: () => ({ isFile: () => true, isSymbolicLink: () => false }), openSync: () => 99, closeSync: () => {},
+    fstatSync: () => ({ isFile: () => true, size: PNG_BYTES.length, uid: 1000, mode: 0o100644 }), readSync: () => 0 };
+  const fakeSymlink = { ...fs, lstatSync: () => ({ isFile: () => false, isSymbolicLink: () => true }) };
+  assert.throws(() => loadRoomImageFiles([png], { platform: 'linux', uid: 1000, files: fakeBadMode }), err => err.code === 'image_expired');
+  assert.throws(() => loadRoomImageFiles([png], { platform: 'linux', uid: 1000, files: fakeSymlink }), err => err.code === 'image_expired');
+});
+
+test('SSH Codex delivers staged imageFiles on launch and steer and cleans them up on exit', async t => {
+  const f = tempRepo(t, false), codexLog = path.join(f.dir, 'codex.jsonl');
+  const imagesDir = path.join(f.dir, 'run-stage', 'images'), manifest = path.join(f.dir, 'run-stage', 'room-images.json');
+  const initImg = writeImageFile(path.join(imagesDir, '0.png'), PNG_BYTES);
+  fs.writeFileSync(manifest, JSON.stringify({ imageFiles: [initImg] }), { mode: 0o600 });
+  const env = { ...dispatchEnvironment(), AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_STANDALONE_TEAM_ROOT: f.repo,
+    AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID(),
+    SYNTHETIC_CODEX_MODE: 'worker', SYNTHETIC_CODEX_LOG: codexLog, CODEX_HOME: path.join(f.dir, 'codex-home') };
+  const team = standaloneTeam(f.repo, f.repo, true);
+  t.after(() => fs.rmSync(team.directory, { recursive: true, force: true }));
+
+  const steerCid = randomUUID(), steerDir = path.join(team.directory, 'room-images', steerCid);
+  const steerImg = writeImageFile(path.join(steerDir, '0.jpg'), JPG_BYTES);
+  let steered = false;
+  const events = [];
+  const code = await run(['codex', '--role', 'exec', '--title', 'SSH Codex Img', '--model', 'gpt-6.1-sol', '--effort', 'high',
+    '--cwd', f.repo, '--brief', f.brief, '--out', f.out, '--allow', '**'], {
+    env, stdout: null, onEvent: event => {
+      events.push(event);
+      if (event.type === 'dispatch.started' && !steered) {
+        steered = true;
+        void run(['intervene', event.id, '--cwd', f.repo, '--control-id', steerCid, '--message-id', randomUUID(), '--json-stdin'], {
+          env, stdin: JSON.stringify({ text: '补充图片', imageFiles: [steerImg] }), stdout: null, launch: () => assert.fail('no launch'),
+        });
+      }
+    },
+    resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [codexStandIn, ...args] }),
+  });
+  assert.equal(code, 0, JSON.stringify(events));
+  assert.match(renderDispatchLine(events.find(e => e.type === 'dispatch.ended')), /scope unchecked \(not a git working tree\)/);
+  const rpc = parseJsonl(fs.readFileSync(codexLog, 'utf8'));
+  const startCall = rpc.find(r => r.method === 'turn/start' && Array.isArray(r.params?.input));
+  const steerCall = rpc.find(r => r.method === 'turn/steer' && Array.isArray(r.params?.input));
+  assert.ok(startCall?.params?.input?.some(i => i.type === 'localImage' && i.path === initImg), JSON.stringify(startCall));
+  assert.ok(steerCall?.params?.input?.some(i => i.type === 'localImage' && i.path === steerImg), JSON.stringify(steerCall));
+  assert.equal(fs.existsSync(initImg), false, 'initial staged image cleaned up');
+  assert.equal(fs.existsSync(manifest), false, 'manifest cleaned up');
+  assert.equal(fs.existsSync(steerImg), false, 'intervene staged image cleaned up');
+  assert.equal(fs.existsSync(steerDir), false, 'intervene staging dir cleaned up');
+});
+
+test('SSH Claude passes imageRefs on launch and imageRef on control.deliver without sending base64 over inbox', async t => {
+  const f = tempRepo(t, false), runRef = randomUUID(), ctrlRef = randomUUID();
+  const manifest = path.join(f.dir, 'claude-images.json');
+  fs.writeFileSync(manifest, JSON.stringify({ brokerImageRef: runRef }), { mode: 0o600 });
+  const seen = { runs: [], delivers: [] };
+  const control = createDispatchControl({ resolveRun: req => ({ run: { runId: req.runId, projectId: req.projectId, cwd: req.cwd, agent: 'claude', allow: req.allow, readOnly: false } }) });
+  t.after(() => control.close());
+  control.onRequest('claude-sdk.run', async (_run, payload, stream) => {
+    seen.runs.push(payload);
+    if (payload.resume) {
+      stream.emit({ type: 'path.changed', payload: { previous: null, selected: 'subscription', reason: null } });
+      stream.emit({ providerSessionId: 'claude-sess', type: 'turn.started', turnId: 't2', payload: { origin: 'user', clientMessageId: 'resume-in' } });
+      stream.emit({ providerSessionId: 'claude-sess', type: 'input.receipt', turnId: 't2', payload: { clientMessageId: 'resume-in', status: 'consumed' } });
+      stream.emit({ providerSessionId: 'claude-sess', type: 'item.upsert', turnId: 't2', payload: { kind: 'agent-message', status: 'completed', content: { text: 'Resumed OK' } } });
+      stream.emit({ providerSessionId: 'claude-sess', type: 'turn.completed', turnId: 't2', payload: { status: 'completed' } });
+      return { status: 'completed' };
+    }
+    let release;
+    const done = new Promise(resolve => { release = resolve; });
+    stream.onControl(msg => {
+      if (msg.type === 'intervene') {
+        seen.delivers.push(msg);
+        stream.emit({ providerSessionId: 'claude-sess', type: 'item.upsert', turnId: 't1', payload: { kind: 'agent-message', status: 'completed', content: { text: 'OK' } } });
+        stream.emit({ providerSessionId: 'claude-sess', type: 'turn.completed', turnId: 't1', payload: { status: 'completed' } });
+        release({ status: 'completed' });
+        return 'delivered';
+      }
+      return 'delivered';
+    });
+    stream.emit({ type: 'path.changed', payload: { previous: null, selected: 'subscription', reason: null } });
+    stream.emit({ providerSessionId: 'claude-sess', type: 'turn.started', turnId: 't1', payload: { origin: 'user' } });
+    return done;
+  });
+  const { address } = await control.listen();
+  const bootstrap = path.join(f.dir, 'bootstrap.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({
+    pipeName: path.join(f.dir, 'events.sock'), controlAddress: address, controlCapability: 'cap', sessionKey: 'key', projectId: 'pane',
+  }), { mode: 0o600 });
+  const env = { ...dispatchEnvironment(), AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_STANDALONE_TEAM_ROOT: f.repo,
+    AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID() };
+  const team = standaloneTeam(f.repo, f.repo, true);
+  t.after(() => fs.rmSync(team.directory, { recursive: true, force: true }));
+
+  let sent = false;
+  const code = await run(['claude', '--role', 'exec', '--title', 'SSH Claude Ref', '--model', 'claude-sonnet-5-5', '--effort', 'high',
+    '--permission', 'acceptEdits', '--cwd', f.repo, '--brief', f.brief, '--out', f.out, '--allow', '**'], {
+    env, stdout: null, resolveExecutable: () => assert.fail('claude uses broker'),
+    onEvent: event => {
+      if (event.type === 'dispatch.started' && !sent) {
+        sent = true;
+        void run(['intervene', event.id, '--cwd', f.repo, '--control-id', ctrlRef, '--message-id', randomUUID(), '--json-stdin'], {
+          env, stdin: JSON.stringify({ text: '带引用插话', brokerImageRef: ctrlRef }), stdout: null, launch: () => assert.fail('no launch'),
+        });
+      }
+    },
+  });
+  assert.equal(code, 0);
+  assert.deepEqual(seen.runs[0].imageRefs, [runRef]);
+  assert.equal(seen.runs[0].images, undefined);
+  assert.equal(seen.delivers[0].imageRef, ctrlRef);
+  assert.equal(seen.delivers[0].images, undefined);
+  assert.deepEqual(seen.runs[1].imageRefs, [ctrlRef]);
+  assert.equal(fs.existsSync(manifest), false);
+});
+
+async function runCarriedAgyImages(t, imageSupported) {
+  const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-agy-img-')));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const cwd = path.join(root, 'project'), home = path.join(root, 'home'), trace = path.join(root, 'trace.jsonl');
+  const dataDir = path.join(home, '.local', 'state', 'agentrix', 'ssh-dispatch', 'b'.repeat(64));
+  fs.mkdirSync(cwd, { mode: 0o700 }); fs.mkdirSync(dataDir, { recursive: true, mode: 0o700 });
+  const integration = path.resolve(__dirname, '../integration');
+  for (const file of ['dispatch.cjs', ...dispatchCompanions]) fs.copyFileSync(path.join(integration, file), path.join(dataDir, file));
+  for (const [name, source] of Object.entries(runtimeFiles())) {
+    const target = path.join(dataDir, 'electron', name);
+    fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(target, source, { mode: 0o600 });
+  }
+  const fakeAcp = path.join(root, 'fake-acp.cjs'), envDump = path.join(root, 'child-env.json');
+  fs.writeFileSync(fakeAcp, `const fs = require('node:fs'), rl = require('node:readline').createInterface({ input: process.stdin });
+fs.writeFileSync(${JSON.stringify(envDump)}, JSON.stringify({
+  images: process.env.AGENTRIX_ROOM_IMAGES_FILE ?? null,
+  peerAsk: process.env.AGENTRIX_ROOM_PEER_ASK ?? null,
+  standalone: process.env.AGENTRIX_STANDALONE_TEAM_ROOT ?? null,
+}));
+const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
+const sid = '670f1895-da18-4940-b596-4e80e0c3c387';
+rl.on('line', line => {
+  const m = JSON.parse(line);
+  fs.appendFileSync(${JSON.stringify(trace)}, line + '\\n');
+  if (m.method === 'initialize') send({ id: m.id, result: { protocolVersion: 1, agentCapabilities: { promptCapabilities: { image: ${imageSupported} } } } });
+  else if (m.method === 'session/new') send({ id: m.id, result: { sessionId: sid, configOptions: [] } });
+  else if (m.method === 'session/set_config_option') send({ id: m.id, result: { configOptions: [{ id: m.params.configId, currentValue: m.params.value }] } });
+  else if (m.method === 'session/prompt') {
+    send({ method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Done.' } } } });
+    send({ id: m.id, result: { stopReason: 'end_turn', usage: { outputTokens: 10 } } });
+  }
+});\n`, { mode: 0o600 });
+  const brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
+  fs.writeFileSync(brief, 'Describe image.', { mode: 0o600 });
+  const img = writeImageFile(path.join(root, 'stage', 'images', '0.png'), PNG_BYTES);
+  const manifest = path.join(root, 'stage', 'room-images.json');
+  fs.writeFileSync(manifest, JSON.stringify({ imageFiles: [img] }), { mode: 0o600 });
+  const runner = `const { spawn } = require('node:child_process'); const { run } = require(process.argv[1]); const events = [];
+run(['agy', '--role', 'exec', '--title', 'SSH Agy Img', '--model', 'gemini-3.8-flash', '--effort', 'low',
+  '--cwd', process.argv[2], '--brief', process.argv[3], '--out', process.argv[4], '--allow', '**'], {
+  env: process.env, onEvent: e => events.push(e),
+  resolveExecutable: (_a, args) => ({ file: process.execPath, args: [process.argv[5], ...args] }),
+  launch: (file, args, opts) => spawn(file, args, opts),
+}).then(code => console.log(JSON.stringify({ code, events })));`;
+  const env = { ...dispatchEnvironment(), HOME: home, USERPROFILE: home, AGENTRIX_REMOTE_ROLE_TOOLS: '1',
+    AGENTRIX_STANDALONE_TEAM_ROOT: cwd, AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID(),
+    AGENTRIX_ROOM_PEER_ASK: JSON.stringify({ id: randomUUID(), runId: randomUUID(), seat: 'qa', taskId: 't1' }) };
+  const res = spawnSync(process.execPath, ['-e', runner, path.join(dataDir, 'dispatch.cjs'), cwd, brief, out, fakeAcp], {
+    cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10000,
+  });
+  const team = standaloneTeam(cwd, cwd, false);
+  if (team) fs.rmSync(team.directory, { recursive: true, force: true });
+  assert.equal(res.error, undefined, res.error?.message + '\n' + res.stderr);
+  assert.ok(res.stdout.trim(), 'empty stdout; stderr=' + res.stderr);
+  return { ...JSON.parse(res.stdout), img, manifest,
+    childEnv: fs.existsSync(envDump) ? JSON.parse(fs.readFileSync(envDump, 'utf8')) : null,
+    trace: fs.existsSync(trace) ? parseJsonl(fs.readFileSync(trace, 'utf8')) : [] };
+}
+
+test('SSH agy (sshRuntime) sends image data-URLs, hides internal env vars from CLI child, cleans up, and reports image_unsupported', async t => {
+  const ok = await runCarriedAgyImages(t, true);
+  assert.equal(ok.code, 0, JSON.stringify(ok.events));
+  assert.deepEqual(ok.childEnv, { images: null, peerAsk: null, standalone: null }, 'internal env vars must not reach role CLI');
+  const prompt = ok.trace.find(row => row.method === 'session/prompt');
+  assert.ok(prompt.params.prompt.some(block => block.type === 'image' && block.mimeType === 'image/png' && block.data === PNG_BYTES.toString('base64')));
+  assert.equal(fs.existsSync(ok.img), false, 'agy staged image cleaned up');
+  assert.equal(fs.existsSync(ok.manifest), false, 'agy manifest cleaned up');
+
+  const unsupported = await runCarriedAgyImages(t, false);
+  assert.equal(unsupported.code, 1);
+  const failed = unsupported.events.find(e => e.type === 'dispatch.start-failed');
+  assert.equal(failed.code, 'image_unsupported');
+  assert.match(failed.message, /当前 Antigravity 会话没有提供图片输入/);
+  assert.equal(fs.existsSync(unsupported.img), false, 'staged image cleaned up on failure');
+});
+
+test('broker role rejects reply_owner once session.state enters terminal stopped before run settlement finishes', async t => {
+  const f = tempRepo(t, false);
+  const ownerMessageId = randomUUID();
+  const control = createDispatchControl({
+    resolveRun: req => ({ run: { runId: req.runId, projectId: req.projectId, cwd: req.cwd, agent: 'claude', allow: req.allow, readOnly: false } }),
+  });
+  t.after(() => control.close());
+  let replyWhileLive, replyAfterStopped;
+  control.onRequest('claude-sdk.run', async (boundRun, payload, stream) => {
+    stream.emit({ type: 'path.changed', payload: { previous: null, selected: 'subscription', reason: null } });
+    stream.emit({ providerSessionId: 'claude-stop-sess', type: 'session.state', payload: { state: 'running' } });
+    stream.emit({ providerSessionId: 'claude-stop-sess', type: 'turn.started', turnId: 't1', payload: { origin: 'user' } });
+    let binding = null;
+    for (let i = 0; i < 100 && !(binding = await readRoleRoomBinding(payload.roleResultFolder, boundRun.runId)); i++) await new Promise(resolve => setTimeout(resolve, 10));
+    assert.ok(binding, 'room role server binding should exist');
+    replyWhileLive = await callRoomRole(binding, 'reply_owner', { message_id: ownerMessageId, text: 'live reply' });
+    // Enter terminal session.state 'stopped' while claude-sdk.run has not yet resolved (brokerDone/ending still false).
+    // The run reads the stop from its stream in its own time; it must refuse a reply before this handler lets the run settle.
+    stream.emit({ providerSessionId: 'claude-stop-sess', type: 'session.state', payload: { state: 'stopped' } });
+    const replyAfter = () => callRoomRole(binding, 'reply_owner', { message_id: ownerMessageId, text: 'after stopped' })
+      .then(() => ({ ok: true }), error => ({ error: error.message }));
+    for (let i = 0; i < 100 && !(replyAfterStopped = await replyAfter()).error; i++) await new Promise(resolve => setTimeout(resolve, 10));
+    stream.emit({ providerSessionId: 'claude-stop-sess', type: 'turn.completed', turnId: 't1', payload: { status: 'failed' } });
+    return { status: 'failed' };
+  });
+  const { address } = await control.listen();
+  const bootstrap = path.join(f.dir, 'bootstrap.json');
+  fs.writeFileSync(bootstrap, JSON.stringify({
+    pipeName: path.join(f.dir, 'events.sock'), controlAddress: address, controlCapability: 'cap', sessionKey: 'key', projectId: 'pane',
+  }), { mode: 0o600 });
+  const env = { ...dispatchEnvironment(), AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_STANDALONE_TEAM_ROOT: f.repo,
+    AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_ROOM_OWNER_MESSAGE_ID: ownerMessageId };
+  const team = standaloneTeam(f.repo, f.repo, true);
+  t.after(() => fs.rmSync(team.directory, { recursive: true, force: true }));
+
+  await run(['claude', '--seat', 'developer', '--role', 'exec', '--title', 'Broker Stopped Reply', '--model', 'claude-sonnet-5-5', '--effort', 'high',
+    '--permission', 'acceptEdits', '--cwd', f.repo, '--brief', f.brief, '--out', f.out, '--allow', '**'], {
+    env, stdout: null, resolveExecutable: () => assert.fail('claude uses broker'),
+  });
+  assert.deepEqual(replyWhileLive, { ok: true });
+  assert.equal(replyAfterStopped?.error, 'room_unavailable');
 });

@@ -144,7 +144,7 @@ test('the quote block is laid out by the Markdown renderer and the chip is one l
   const Markdown = () => null, { UserMessage } = rendererLoader({
     '@phosphor-icons/react': icons, './i18n': { t: text => text }, './UserAvatar': {}, './Timeline': {}, './Markdown': { Markdown },
     './file-popup': {}, './message-quote': require('../src/features/reading/message-quote.ts'),
-    './pasted-pictures': require('../src/features/reading/pasted-pictures.ts'),
+    './pasted-pictures': require('../src/features/reading/pasted-pictures.ts'), './time': {},
   })('src/features/reading/PendingPromptEntries.tsx');
   const block = elements(UserMessage({ text: '> quoted\n\nwords' })).find(node => node.type === 'blockquote');
   assert.equal(block.props.className, 'reading-user-quote');

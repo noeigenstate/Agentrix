@@ -78,6 +78,11 @@
       "launches": [{ "args": ["claude", "--version"], "product": "claude" }, { "args": ["codex", "--version"], "product": "codex" }],
       "appServer": ["codex", "app-server", "--listen", "stdio://"],
       "note": "The lead-switch smoke's Claude, Codex and Antigravity; without AGENTRIX_RUN_ID its Codex app-server is claude-sdk-cli.cjs."
+    },
+    "tests/fixtures/readme-demo-claude.cjs": {
+      "build": "node",
+      "launches": [{ "args": ["claude", "--version"], "product": "claude" }],
+      "note": "The README screenshots' Claude Code; a version probe, Codex or a terminal goes to its fallback, claude-sdk-cli.cjs when run alone."
     }
   },
   "notStandIns": {

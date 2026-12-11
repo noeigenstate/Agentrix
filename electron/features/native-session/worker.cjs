@@ -8,20 +8,47 @@ const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const ACP_WORKER = 'agy-acp.run';
 // The role brief is the helper's whole startup prompt; its limit is this request's own, not a renderer input default.
 const WORKER_PROMPT_LIMIT = 262144;
-const WORKER_FIELDS = ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'out', 'permission', 'roleResultFolder', 'commands'];
+const MAX_BROKER_IMAGES = 4;
+const MAX_BROKER_IMAGE_BYTES = 4 * 1024 * 1024;
+const BROKER_IMAGE_EXPIRED = '图片附件已过期或不可用，请重新发送。';
+const WORKER_FIELDS = ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'imageRefs', 'out', 'permission', 'roleResultFolder', 'commands'];
 const FIELD_NAME = /^[A-Za-z][\w-]{0,39}$/;
 const optional = test => value => value === undefined || test(value);
+const validImageRefs = value => value === undefined
+  || Array.isArray(value) && value.length <= MAX_BROKER_IMAGES && value.every(ref => typeof ref === 'string' && SESSION_ID.test(ref));
 // Each provider's field checks after the prompt, in the order a failure is told.
 const sharedChecks = model => ({
   model: optional(model),
   effort: optional(value => typeof value === 'string' && EFFORT.test(value)),
   commands: optional(value => value === false),
   images: validImages,
+  imageRefs: value => value === undefined,
   roleResultFolder: optional(value => text(value, 4096) && path.isAbsolute(value)),
   resume: value => value == null || typeof value === 'string' && SESSION_ID.test(value),
 });
-const CLAUDE_CHECKS = { ...sharedChecks(validModel), fast: optional(value => typeof value === 'boolean'),
+const CLAUDE_CHECKS = { ...sharedChecks(validModel), imageRefs: validImageRefs, fast: optional(value => typeof value === 'boolean'),
   permission: value => value == null || ['plan', READ_ONLY_MODE, 'acceptEdits'].includes(value) };
+
+function dataUrlBytes(url) {
+  const comma = url.indexOf(',');
+  if (comma < 0) return Infinity;
+  const body = url.slice(comma + 1);
+  const padding = body.endsWith('==') ? 2 : body.endsWith('=') ? 1 : 0;
+  return Math.floor(body.length * 3 / 4) - padding;
+}
+
+async function resolveBrokerImageSet(resolveBrokerImages, run, refs) {
+  if (!refs?.length) return { images: undefined, consume: null };
+  if (typeof resolveBrokerImages !== 'function') throw Object.assign(new Error(BROKER_IMAGE_EXPIRED), { code: 'image_expired' });
+  const resolved = await resolveBrokerImages(run, refs);
+  const images = Array.isArray(resolved?.images) ? resolved.images : null;
+  const consume = typeof resolved?.consume === 'function' ? resolved.consume : null;
+  if (!images?.length || images.length > MAX_BROKER_IMAGES || !validImages(images)
+    || images.reduce((sum, url) => sum + dataUrlBytes(url), 0) > MAX_BROKER_IMAGE_BYTES || !consume) {
+    throw Object.assign(new Error(BROKER_IMAGE_EXPIRED), { code: 'image_expired' });
+  }
+  return { images: [...images], consume };
+}
 
 function promptProblem(prompt) {
   if (typeof prompt !== 'string' || !prompt) return 'the task prompt is missing';
@@ -42,12 +69,16 @@ function checkWorkerRequest(payload, checks) {
 
 function workerEnvironment(env) {
   return Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY)|^CLAUDE_CODE_ENTRYPOINT$/i.test(name)));
+    !/^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY|ROOM_IMAGES_FILE$|ROOM_PEER_ASK$|STANDALONE_TEAM_ROOT$)|^CLAUDE_CODE_ENTRYPOINT$/i.test(name)));
 }
 
-function registerClaudeWorker({ control, claude, context = () => '', env = () => process.env, roleResultServer }) {
+function registerClaudeWorker({ control, claude, context = () => '', env = () => process.env, roleResultServer, resolveBrokerImages }) {
   return control.onRequest('claude-sdk.run', async (run, payload, stream) => {
     checkWorkerRequest(payload, CLAUDE_CHECKS);
+    if (payload.images?.length && payload.imageRefs?.length) {
+      throw Object.assign(new Error('Invalid role start request: invalid field imageRefs.'), { code: 'invalid_worker_request' });
+    }
+    const resolved = payload.imageRefs?.length ? await resolveBrokerImageSet(resolveBrokerImages, run, payload.imageRefs) : null;
     const runtimeEnv = workerEnvironment(env(run));
     // A role of an SSH project (`run.remote`, the channel its request came over, dispatch-registration.cjs): its session runs here
     // and its Claude Code on the server, in the role's folder there, on the server's own sign-in; its result server is the server's.
@@ -68,7 +99,9 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     // How this role is billed: the saved API key while it can be used, else Claude Code's own sign-in (always, on a server).
     const selected = remote ? 'subscription' : claude.route().billing;
     createEventStream(spec, event => stream.emit(event)).publish('path.changed', { previous: null, selected, reason: null });
-    return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent) });
+    return driveWorker({ spec, payload, stream, create: onEvent => claude.create(spec, onEvent),
+      initialImages: resolved?.images ?? payload.images, initialConsume: resolved?.consume ?? null,
+      resolveImageRef: ref => resolveBrokerImageSet(resolveBrokerImages, run, [ref]) });
   });
 }
 
@@ -110,21 +143,55 @@ function deniedTurnMessage({ action, reason }) {
   return `Agentrix denied this operation: ${action} (${reason}). Skip this operation, continue the task, and call finish_role with your result.`;
 }
 
-async function driveWorker({ spec, payload, stream, create, approval }) {
+async function deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, send, consumeFor, pendingConsume, markPending, restore }) {
+  const hasRef = controlMessage.imageRef !== undefined;
+  if (!validImages(controlMessage.images) || hasRef && (!resolveImageRef || typeof controlMessage.imageRef !== 'string'
+    || !SESSION_ID.test(controlMessage.imageRef) || controlMessage.images?.length)) {
+    return { status: 'rejected', reason: 'invalid_images' };
+  }
+  if (ended()) return { status: 'rejected', reason: 'worker_ended' };
+  let images = controlMessage.images, consume = null;
+  if (hasRef) {
+    try { ({ images, consume } = await resolveImageRef(controlMessage.imageRef)); }
+    catch { return { status: 'rejected', reason: 'image_expired' }; }
+    if (ended()) return { status: 'rejected', reason: 'worker_ended' };
+  }
+  const previous = markPending();
+  if (consume) pendingConsume.set(controlMessage.messageId, consume);
+  try {
+    const result = await send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images });
+    if (result?.status === 'consumed') consumeFor(controlMessage.messageId);
+    if (result.status === 'rejected') { pendingConsume.delete(controlMessage.messageId); restore(previous); }
+    return result.status === 'rejected' && result.reason ? result : result.status;
+  } catch (error) { pendingConsume.delete(controlMessage.messageId); restore(previous); throw error; }
+}
+
+async function continueDeniedTurn(approval, runtime, { denied, ready, mark }) {
+  const saved = await approval.hasResult().catch(() => true);
+  if (!ready() || saved) return false;
+  mark();
+  try {
+    const next = await runtime.send({ clientMessageId: randomUUID(), text: deniedTurnMessage(denied) });
+    return !!next && next.status !== 'rejected';
+  } catch { return false; /* The completed turn remains the result when the continuation cannot be sent. */ }
+}
+
+async function driveWorker({ spec, payload, stream, create, approval, initialImages = payload.images, initialConsume = null, resolveImageRef = null }) {
   let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed';
   let runtime, closing, cancelled, refusal, continued = false;
+  const pendingConsume = new Map();
+  const consumeFor = id => { const fn = pendingConsume.get(id); if (!fn) return; pendingConsume.delete(id); try { fn(); } catch {} };
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
+  const ended = () => !runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state);
   const cancelStatus = () => cancelled === 'stop' ? 'interrupted' : 'failed';
   const completed = new Promise(resolve => { finish = resolve; });
   const onEvent = event => {
+    if (event.type === 'input.receipt' && event.payload?.status === 'consumed') consumeFor(event.payload.clientMessageId);
     if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; }
     if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; }
     // Control can be delivered synchronously while emit handles turn.completed.
     stream.emit(event);
-    if (event.type === 'request.resolved' && !event.replay) {
-      const denied = approval?.publishRefusal(event);
-      refusal ??= denied;
-    }
+    if (event.type === 'request.resolved' && !event.replay) refusal ??= approval?.publishRefusal(event);
     if (event.type === 'session.state') {
       state = event.payload.state;
       if (state === 'idle' && done && (!stream.supportsFinish || finishRequested)) finish({ status: outcome });
@@ -142,34 +209,20 @@ async function driveWorker({ spec, payload, stream, create, approval }) {
       if (!done) return { status: 'queued' };
       if (state === 'idle' && refusal && !continued && !cancelled && approval?.hasResult && controlMessage.allowContinuation !== false) {
         const denied = refusal;
-        const saved = await approval.hasResult().catch(() => true);
+        const ok = await continueDeniedTurn(approval, runtime, {
+          denied, ready: () => done && state === 'idle' && !cancelled && !continued && refusal === denied, mark: () => { continued = true; },
+        });
+        if (ok) return { status: 'queued', continued: true };
         if (!done || state !== 'idle' || cancelled) return { status: 'queued' };
-        if (!saved && !continued && refusal === denied) {
-          continued = true;
-          try {
-            const next = await runtime.send({ clientMessageId: randomUUID(), text: deniedTurnMessage(denied) });
-            if (next && next.status !== 'rejected') return { status: 'queued', continued: true };
-          } catch { /* The completed turn remains the result when the continuation cannot be sent. */ }
-        }
       }
       finishRequested = true;
       if (state !== 'idle' || !done) return { status: 'queued' };
       finish({ status: outcome }); return { status: 'delivered' };
     }
     if (controlMessage.type === 'intervene') {
-      if (!validImages(controlMessage.images)) return { status: 'rejected', reason: 'invalid_images' };
-      if (!runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state)) return { status: 'rejected', reason: 'worker_ended' };
-      const previous = { done, finishRequested };
-      const restore = () => {
-        done = previous.done; finishRequested = previous.finishRequested;
-        if (state === 'idle' && done && finishRequested) finish({ status: outcome });
-      };
-      finishRequested = false; done = false;
-      try {
-        const result = await runtime.send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images: controlMessage.images });
-        if (result.status === 'rejected') restore();
-        return result.status === 'rejected' && result.reason ? result : result.status;
-      } catch (error) { restore(); throw error; }
+      return deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, send: input => runtime.send(input), consumeFor, pendingConsume,
+        markPending: () => { const previous = { done, finishRequested }; finishRequested = false; done = false; return previous; },
+        restore: previous => { done = previous.done; finishRequested = previous.finishRequested; if (state === 'idle' && done && finishRequested) finish({ status: outcome }); } });
     }
     return 'rejected';
   });
@@ -179,23 +232,27 @@ async function driveWorker({ spec, payload, stream, create, approval }) {
       if (cancelled) return await completed;
       await runtime[payload.resume ? 'resume' : 'start'](spec);
       if (cancelled) return await completed;
-      const receipt = await runtime.send({ clientMessageId: randomUUID(), text: payload.prompt, images: payload.images });
+      const startMessageId = randomUUID();
+      if (initialConsume) pendingConsume.set(startMessageId, initialConsume);
+      const receipt = await runtime.send({ clientMessageId: startMessageId, text: payload.prompt, images: initialImages });
+      if (receipt?.status === 'consumed') consumeFor(startMessageId);
       if (receipt?.status === 'rejected') {
-        if (payload.images?.length) throw new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。');
+        pendingConsume.delete(startMessageId);
+        if (initialImages?.length) {
+          const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
+          throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
+        }
         if (approval) finish({ status: 'failed' });
       }
-    }
-    catch (error) {
+    } catch (error) {
       if (cancelled) return await completed;
       throw error;
     }
     return await completed;
   } finally {
-    unsubscribe?.();
-    await close();
-    if (runtime?.executionExited === true) {
-      createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { executionExited: true });
-    }
+    // Unconsumed broker image refs stay stashed so an automatic --resume segment can still resolve them.
+    pendingConsume.clear(); unsubscribe?.(); await close();
+    if (runtime?.executionExited === true) createEventStream(spec, event => stream.emit(event)).publish('worker.activity', { executionExited: true });
   }
 }
 module.exports = { registerClaudeWorker, registerAgyWorker };

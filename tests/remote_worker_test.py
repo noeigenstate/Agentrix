@@ -637,6 +637,75 @@ class RemoteFilesTest(unittest.TestCase):
                     self.assertIn("Orchestrator", reply["reason"])
             launch.assert_not_called()
 
+    def test_channel_room_image_upload_returns_opaque_id_and_enforces_bytes_quota_and_posix_mode(self):
+        writes = []
+        channel = remote.Channel(1, writes.append)
+        self.addCleanup(channel.close)
+        channel.worker.temp = tempfile.mkdtemp(prefix="agentrix-")
+        self.addCleanup(shutil.rmtree, channel.worker.temp, True)
+        png = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+        channel.dispatch({"op": "room-image-start", "id": 1, "extension": "png", "size": len(png)})
+        self.assertTrue(writes[-1]["ok"], writes[-1])
+        transfer = writes[-1]["value"]["id"]
+        channel.dispatch({"op": "upload-chunk", "id": 2, "transfer": transfer, "offset": 0,
+                          "data": base64.b64encode(png).decode("ascii")})
+        self.assertTrue(writes[-1]["ok"], writes[-1])
+        channel.dispatch({"op": "upload-finish", "id": 3, "transfer": transfer})
+        self.assertTrue(writes[-1]["ok"], writes[-1])
+        val = writes[-1]["value"]
+        self.assertEqual(set(val), {"imageId", "mimeType", "size"})
+        self.assertEqual((val["mimeType"], val["size"]), ("image/png", len(png)))
+        stored = Path(channel.worker.temp, "room-images", val["imageId"] + ".png")
+        self.assertTrue(stored.is_file())
+        with mock.patch.object(remote, "ROOM_IMAGE_QUOTA_BYTES", len(png) + 10):
+            channel.dispatch({"op": "room-image-start", "id": 4, "extension": "png", "size": len(png)})
+            self.assertFalse(writes[-1]["ok"])
+        if os.name == "posix":
+            os.chmod(stored, 0o644)
+            resolved, err = channel.worker._resolve_room_images([val["imageId"]])
+            self.assertIsNone(resolved)
+            self.assertEqual(err[0], "image_unavailable")
+            os.chmod(stored, 0o600)
+            link_id = str(uuid.uuid4())
+            os.symlink(str(stored), str(Path(channel.worker.temp, "room-images", link_id + ".png")))
+            resolved2, err2 = channel.worker._resolve_room_images([link_id])
+            self.assertIsNone(resolved2)
+            self.assertEqual(err2[0], "image_unavailable")
+
+    def test_standalone_team_dir_enforces_posix_privacy_and_stop_reaps_nongit_runs(self):
+        standalone = Path(self.worker.standalone_team_dir(create=True))
+        self.addCleanup(shutil.rmtree, standalone, True)
+        (standalone / "board").mkdir(exist_ok=True)
+        (standalone / "detached").mkdir(exist_ok=True)
+        run_id = str(uuid.uuid4())
+        (standalone / "board" / (run_id + ".json")).write_text(json.dumps({"id": run_id, "pid": 7100}), encoding="utf-8")
+        (standalone / "detached" / (run_id + ".json")).write_text(json.dumps({
+            "version": 2, "format": "agentrix.detached-run", "id": run_id, "argv": [], "source": "dispatch",
+            "cwd": str(self.root), "out": "x", "createdAt": 1, "helperPid": 7100, "activity": {},
+        }), encoding="utf-8")
+        self.worker.launched_runs[run_id] = {"cwd": str(self.root), "pid": None}
+        with mock.patch.object(remote, "process_alive", side_effect=lambda pid: pid == 7100):
+            self.assertEqual(self.worker.dispatch_run(run_id, str(self.root))["alive"], True)
+        self.assertEqual(self.worker.live_launched_pids([(run_id, {"cwd": str(self.root), "pid": None})]), [7100])
+        if os.name == "posix":
+            os.chmod(standalone, 0o755)
+            with self.assertRaises(ValueError): self.worker.standalone_team_dir(create=False)
+            os.chmod(standalone, 0o700)
+            fake_stat = mock.Mock(st_mode=0o040700, st_uid=os.getuid() + 1)
+            with mock.patch.object(remote.os, "lstat", return_value=fake_stat):
+                with self.assertRaises(ValueError): self.worker.standalone_team_dir(create=False)
+        sent = []
+        verify_patch = mock.patch.object(remote, "verify_private_dir", return_value=True) if os.name != "posix" else contextlib.ExitStack()
+        with verify_patch, mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.signal, "SIGKILL", 9, create=True), \
+                mock.patch.object(remote.signal, "SIGHUP", 1, create=True), \
+                mock.patch.object(remote, "process_table", return_value=[(7100, 1, 7100)]), \
+                mock.patch.object(remote, "living", return_value=set()), \
+                mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: sent.append(("group", pid, sig))), \
+                mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: sent.append((pid, sig))):
+            self.worker.stop()
+        self.assertIn((7100, 1), sent)
+        self.assertIn(("group", 7100, 9), sent)
+
     def test_codex_process_uses_app_server_and_channel_scoped_bounded_bytes(self):
         events, commands = [], []
         self.worker.emit = events.append
@@ -834,7 +903,7 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(server["args"][1:], ["mcp", "claude"])
         self.assertEqual(server["env"], {"PATH": "/remote/bin", "AGENTRIX_BOOTSTRAP": os.path.join(self.worker.temp, "dispatch.json"),
                                           "AGENTRIX_SEATS": "null", "AGENTRIX_DISPATCH_DEPTH": "0", "AGENTRIX_REMOTE_ROLE_TOOLS": "1",
-                                          "AGENTRIX_SSH_HANDOFF_FILE": self.worker.handoff_path()})
+                                          "AGENTRIX_SSH_HANDOFF_FILE": self.worker.handoff_path(), "AGENTRIX_STANDALONE_TEAM_ROOT": self.worker.root})
         with mock.patch.object(remote.os, "getuid", return_value=os.stat(self.worker.temp).st_uid, create=True):
             handoff = self.worker.write_handoff("# Earlier work\n")
         self.assertEqual(self.worker.role_server("codex")["env"]["AGENTRIX_SSH_HANDOFF_FILE"], handoff)

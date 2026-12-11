@@ -59,6 +59,7 @@ test('after paging the room’s history far up and back to the end, it draws no 
     '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './useRoomHistory': { useRoomHistory: () => ({ ...room, more }), ROOM_PAGE: 20 },
     './room.css': {}, './ConversationFeed': { ConversationDecorations: React.createContext(null), ConversationFeed: noop },
     './feed-parts': { TimelineStep: noop, UserImages: noop }, './room-entries': entries, './room-shown': { showInHistory() {} },
+    './RoomLive': { RoomLiveItem: () => null }, './useRoomLive': { usePaneEntries: () => new Map() },
     './useSeatNames.ts': { useTeam: () => team }, './i18n': { t: text => text }, './role-steps.ts': { roleName: () => null },
   });
   try {

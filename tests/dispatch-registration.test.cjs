@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');
+const { resolveRegistration, resolveRemoteRegistration, scopeDigest, REMOTE_ROOM_LIMIT } = require('../electron/features/agents/dispatch-registration.cjs');
 const { createTeamLocator } = require('../electron/features/team/team-locate.cjs');
 
 function fixture(t) {
@@ -186,4 +186,86 @@ test('Dispatch names its agent imports and stays within the boundary caps', () =
   for (const file of ['token-rate.cjs', 'agent-settings.cjs', 'codex-account-usage.cjs']) assert.ok(imports.includes(`electron/features/agents/${file}`), file);
   assert.ok(!imports.some(file => file.startsWith('electron/features/agents/') && file.includes('*')));
   assert.ok(imports.length <= 12); assert.deepEqual(boundary.errors, []);
+});
+
+test('SSH purpose=room registration admits active codex and agy runs as roomOnly with an independent limit and refuses invalid bindings', async () => {
+  const allow = ['src/**'];
+  const team = {
+    conductor: true,
+    roles: [
+      { id: 'orchestrator', kind: 'lead', enabled: true },
+      { id: 'backend', kind: 'author', enabled: true, definition: { access: 'scoped' } },
+      { id: 'frontend', kind: 'author', enabled: true, definition: { access: 'scoped' } },
+      { id: 'reviewer', kind: 'reviewer', enabled: true, definition: { access: 'read' } },
+    ],
+    effective: {
+      orchestrator: { model: 'claude-opus-5-5', effort: 'high' },
+      backend: { model: 'gpt-5.4', effort: 'high' },
+      frontend: { model: 'agy:gemini-2.5-pro', effort: 'high' },
+      reviewer: { model: 'claude-sonnet-5-5', effort: 'low' },
+    },
+  };
+  const makeRemote = (overrides = {}, callOverrides = {}) => {
+    const project = { id: 'p', kind: 'ssh', path: '/srv/project' };
+    const connection = { appliedRouting: team }, channel = {};
+    const session = { agent: 'claude', nativeStructured: true, remoteConnection: connection };
+    const call = {
+      dispatch: true, done: false, sourceAgent: 'codex', cwd: '/srv/project', role: '执行', readOnly: false,
+      allowDigest: scopeDigest(allow), seat: 'backend', seatSource: 'declared', requested: { model: 'gpt-5.4' },
+      ...callOverrides,
+    };
+    const deps = {
+      sessions: new Map([['t', session]]),
+      store: { findTerminal: id => id === 't' ? { project } : null },
+      routing: { seatsInfo: () => team },
+      callsOf: () => ({ byId: id => id === 'dispatch:run-1' ? call : null }),
+      wait: async () => {}, now: () => 0,
+    };
+    const registration = {
+      runId: 'run-1', projectId: 't', agent: 'codex', cwd: '/srv/project', allow, readOnly: false,
+      purpose: 'room', via: { connection, channel }, ...overrides,
+    };
+    return { deps, registration, connection };
+  };
+
+  const codex = makeRemote();
+  const codexBound = await resolveRemoteRegistration(codex.deps, codex.registration);
+  assert.equal(codexBound.run.roomOnly, true);
+  assert.equal(codexBound.run.local, false);
+  assert.equal(codexBound.run.remote, undefined);
+  assert.equal(codexBound.run.agent, 'codex');
+  assert.deepEqual(codexBound.limit, { pane: codex.connection, size: REMOTE_ROOM_LIMIT });
+  assert.equal(REMOTE_ROOM_LIMIT, 32);
+
+  const agy = makeRemote({ agent: 'agy' }, { sourceAgent: 'agy', seat: 'frontend', requested: { model: 'agy:gemini-2.5-pro' } });
+  const agyBound = await resolveRemoteRegistration(agy.deps, agy.registration);
+  assert.equal(agyBound.run.roomOnly, true);
+  assert.equal(agyBound.run.agent, 'agy');
+  assert.deepEqual(agyBound.limit, { pane: agy.connection, size: 32 });
+
+  // Refusals: missing purpose for codex/agy, purpose=room for claude, unknown purpose, ended run, wrong channel, conductor off, off-team, bad scope/cwd.
+  assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, purpose: undefined })).refused, 'dispatch.remote_project');
+  assert.equal((await resolveRemoteRegistration(agy.deps, { ...agy.registration, purpose: undefined })).refused, 'dispatch.remote_project');
+  const claudeRoom = makeRemote({ agent: 'claude', purpose: 'room' }, { sourceAgent: 'claude', seat: 'reviewer', requested: { model: 'claude-sonnet-5-5' } });
+  assert.equal((await resolveRemoteRegistration(claudeRoom.deps, claudeRoom.registration)).refused, 'dispatch.remote_project');
+  assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, purpose: 'other' })).refused, 'dispatch.control_unbound');
+  const doneRun = makeRemote({}, { done: true });
+  assert.equal((await resolveRemoteRegistration(doneRun.deps, doneRun.registration)).refused, 'dispatch.unknown_run');
+  assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, via: { connection: {}, channel: {} } })).refused, 'dispatch.session_mismatch');
+  assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, allow: ['other/**'] })).refused, 'dispatch.control_unbound');
+  assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, cwd: '/srv/other' })).refused, 'dispatch.control_unbound');
+  const offTeam = makeRemote({}, { seat: 'unknown' });
+  assert.equal((await resolveRemoteRegistration(offTeam.deps, offTeam.registration)).refused, 'dispatch.off_team');
+  const wrongModel = makeRemote({}, { requested: { model: 'gpt-5.3' } });
+  assert.equal((await resolveRemoteRegistration(wrongModel.deps, wrongModel.registration)).refused, 'dispatch.off_team');
+  codex.connection.appliedRouting = { ...team, conductor: false };
+  assert.equal((await resolveRemoteRegistration(codex.deps, codex.registration)).refused, 'dispatch.conductor_off');
+});
+
+test('local registration accepts purpose=room as roomOnly and refuses unknown purpose values', async t => {
+  const f = fixture(t);
+  const room = await resolveRegistration(f.deps, { ...f.registration, purpose: 'room' });
+  assert.equal(room.run.roomOnly, true);
+  assert.equal(room.run.local, true);
+  assert.deepEqual(await resolveRegistration(f.deps, { ...f.registration, purpose: 'unknown' }), { refused: 'dispatch.control_unbound', leadMode: 'native' });
 });

@@ -1168,7 +1168,7 @@ test('unreadable bootstrap fields warn once while the worker still finishes', as
 });
 
 test('a failed final scope read after worker confirmation still publishes its routing and error end', async t => {
-  const f = await fixture(t, codex, { hold: 0 });
+  const f = await fixture(t, codex, { hold: 0, setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES }) });
   assert.equal((await f.finished).code, 0);
   let reads = 0;
   const { run } = loadWithStubs(helper, (name, load) => {

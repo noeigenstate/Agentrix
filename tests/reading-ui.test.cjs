@@ -33,6 +33,7 @@ function loadUI(name, overrides = {}) {
     // Every icon renders as a plain svg carrying its class name.
     if (name === '@phosphor-icons/react') return new Proxy({}, { get: () => props => React.createElement('svg', { className: props.className }) });
     if (key === './i18n') return { currentLanguage: () => 'en', t: (text, values = {}) => (en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match) };
+    if (key === './time') return loadUI('shared/time.ts', overrides);
     if (key === './platform') return { isMac: true, isLinux: false, isWindows: false };
     if (key === './routing-command.ts') return loadUI('shared/routing-command.ts', overrides);
     if (key === './reply-files') return require('../src/features/reading/reply-files.ts');

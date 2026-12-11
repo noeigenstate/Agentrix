@@ -328,12 +328,30 @@ test('a queued Claude follow-up turn whose input is consumed keeps the inbox ope
   await until(() => f.sdk.inputs.length === 2);
   const second = f.sdk.inputs[1];
 
-  // Turn 1 ends with Turn 2 queued; Turn 2 immediately emits an assistant message with M2's uuid (marking M2 consumed
-  // and starting Turn 2) while Turn 2 is still running its tool calls.
-  f.sdk.finish('Turn 1 text', 1, initial);
+  // Turn 1 ends with Turn 2 queued and M2 already marked consumed BEFORE Turn 2's first assistant frame arrives.
+  const take = RunInbox.prototype.take;
+  let drains = 0, armed = false;
+  t.mock.method(RunInbox.prototype, 'take', async function (finish) {
+    const controls = await take.call(this, finish);
+    if (armed && this.id === f.id) drains++;
+    return controls;
+  });
+  armed = true;
+  f.sdk.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: initial.uuid,
+    message: { id: randomUUID(), content: [{ type: 'text', text: 'Turn 1 text' }] } });
+  f.sdk.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: initial.uuid, user_message_uuids: [initial.uuid, second.uuid],
+    subtype: 'success', terminal_reason: 'completed', queued_turn_count: 1, total_cost_usd: 0.01,
+    modelUsage: { synthetic: { inputTokens: 1, cacheReadInputTokens: 0, cacheCreationInputTokens: 0, outputTokens: 1 } } });
+  await until(() => drains >= 1);
+
+  assert.equal(f.finished(), false);
+  assert.equal(f.team.live().find(entry => entry.id === f.id)?.closing ?? false, false,
+    'queued Turn 2 must not mark the board closing before its first assistant frame');
+
+  // Now Turn 2's first assistant frame arrives.
   f.sdk.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: second.uuid,
     message: { id: randomUUID(), content: [{ type: 'text', text: 'Working on M2' }] } });
-  await new Promise(resolve => setTimeout(resolve, 120));
+  await until(() => fs.readFileSync(f.out + '.log', 'utf8').split('"turn.started"').length >= 3);
 
   assert.equal(f.finished(), false);
   assert.equal(f.team.live().find(entry => entry.id === f.id)?.closing ?? false, false, 'active Turn 2 must not mark the board closing');

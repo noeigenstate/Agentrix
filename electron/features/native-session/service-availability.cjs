@@ -140,8 +140,10 @@ function withMemberPresence(info, project, terminalId, sessions, presence, takes
   const leadHost = terminalId ? localHosts.find(session => session.terminalId === terminalId) : localHosts.find(isLeadOnline);
   const remote = project?.kind === 'ssh';
   const open = session => { const channel = session?.remoteConnection || session?.terminal; return channel?.connected === true && !channel.closed; };
-  // A local lead starts roles through its bootstrap file; an SSH one (which has none) over its pane's open channel.
-  const leadOnline = isLeadOnline(leadHost), hasLead = leadOnline && (remote ? open(leadHost) : !!leadHost.bootstrapFile);
+  // A local lead starts roles through its bootstrap file; an SSH one (which has none) needs its pane's open channel.
+  const leadConnected = !remote || open(leadHost);
+  const leadOnline = isLeadOnline(leadHost) && leadConnected;
+  const hasLead = leadOnline && (remote ? true : !!leadHost.bootstrapFile);
   const connected = remote && localHosts.some(open);
   const running = new Set(localHosts.flatMap(session => [...session.calls?.calls?.values() ?? []]
     .filter(call => call.dispatch && !call.done && !call.reviewed && !call.starting && !call.unconfirmed)
@@ -150,7 +152,7 @@ function withMemberPresence(info, project, terminalId, sessions, presence, takes
     const lead = role.id === info.lead;
     const model = seats?.[role.id]?.model, agent = model && agentOfModel(model);
     const activity = presence({ projectId: project?.id, model, agent, running: running.has(role.id) || lead && leadOnline,
-      remote, ssh: remote && !connected, noLead: !!project && !lead && !hasLead,
+      remote, ssh: remote && (!connected || lead && !leadConnected), noLead: !!project && !lead && !hasLead,
       billingPath: usesClaudeApi(adapterOf, agent) ? (takesKey() ? 'api' : 'subscription') : 'unknown' });
     return { ...role, presence: activity };
   }) ?? null;

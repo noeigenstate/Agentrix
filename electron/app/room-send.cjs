@@ -7,21 +7,56 @@ const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
 const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
 const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 const roleRuns = (runs, seat) => runs.filter(run => run.seat === seat).sort((a, b) => (b.startedAt ?? 0) - (a.startedAt ?? 0));
+const SSH_MAX_IMAGES = 4;
+const SSH_MAX_RAW_BYTES = 4 * 1024 * 1024;
+const SSH_MAX_DATA_URL_BYTES = 5_600_000;
+const SSH_IMAGE_PREFIX = /^data:image\/(png|jpeg|webp);base64,/;
+
+function imageMagicMatches(subtype, data) {
+  if (subtype === 'png') {
+    return data.length >= 8 && data[0] === 0x89 && data[1] === 0x50 && data[2] === 0x4e && data[3] === 0x47
+      && data[4] === 0x0d && data[5] === 0x0a && data[6] === 0x1a && data[7] === 0x0a;
+  }
+  if (subtype === 'jpeg') return data.length >= 3 && data[0] === 0xff && data[1] === 0xd8 && data[2] === 0xff;
+  if (subtype === 'webp') return data.length >= 12 && data.subarray(0, 4).toString('ascii') === 'RIFF' && data.subarray(8, 12).toString('ascii') === 'WEBP';
+  return false;
+}
+
+function checkSshImages(images) {
+  if (!Array.isArray(images)) throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
+  if (images.length > SSH_MAX_IMAGES) throw new Error('远程项目的角色每次最多发送 4 张图片。');
+  let totalUrlBytes = 0, totalRawBytes = 0;
+  for (const image of images) {
+    if (typeof image !== 'string') throw new Error('只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    const head = SSH_IMAGE_PREFIX.exec(image);
+    if (!head) throw new Error('只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    totalUrlBytes += image.length;
+    if (totalUrlBytes > SSH_MAX_DATA_URL_BYTES) throw new Error('远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。');
+    const body = image.slice(head[0].length);
+    if (!body || !/^[A-Za-z0-9+/=]+$/.test(body)) throw new Error('只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    const data = Buffer.from(body, 'base64');
+    if (!data.length || !imageMagicMatches(head[1], data)) throw new Error('只支持发送 PNG、JPEG 或 WebP 格式的图片。');
+    totalRawBytes += data.length;
+    if (totalRawBytes > SSH_MAX_RAW_BYTES) throw new Error('远程项目的图片附件合计不得超过 4 MB，请压缩或减少后再发。');
+  }
+}
 function targetRun(runs, target) {
   if (target.runId) return runs.find(run => run.id === target.runId);
   const candidates = roleRuns(runs, target.seat);
   return candidates.find(active) ?? candidates[0];
 }
 const failed = (target, reason, runId = null) => ({ target, runId, status: 'failed', reason });
+const defaultTranslate = (text, values) => values
+  ? text.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match))
+  : text;
 
 function ownerText(messageId, text) {
   return `[Agentrix] 主人 @你（message_id=${messageId}）：\n${text}\n\n请用 reply_owner 回答后继续手上的工作。`;
 }
 
 // withLead: the owner marked the lead as well and the lead got the same words its own way, so the record is of one message to all of them.
-function checkSend({ text, images = [], targets, withLead } = {}) {
-  if (typeof text !== 'string' || text.length > 3800 || !validImages(images)
-    || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024 || !text.trim() && !images.length) {
+function checkSendBase({ text, images = [], targets, withLead } = {}) {
+  if (typeof text !== 'string' || text.length > 3800 || !Array.isArray(images) || !text.trim() && !images.length) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
   if (!Array.isArray(targets) || targets.length < 1 || targets.some(target => !target || typeof target !== 'object'
@@ -30,49 +65,83 @@ function checkSend({ text, images = [], targets, withLead } = {}) {
   return { text, images, targets, withLead: withLead === true };
 }
 
-function createRoomDelivery({ intervene, launch, authorize, awaitStart, now, translate }) {
-  return async function deliver(room, target, prior, text, messageId, images, strictResume = false) {
+function checkSendImages(images, ssh = false) {
+  if (ssh) {
+    checkSshImages(images);
+  } else if (!validImages(images) || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024) {
+    throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
+  }
+}
+
+function checkSend(payload, { ssh = false } = {}) {
+  const checked = checkSendBase(payload);
+  checkSendImages(checked.images, ssh);
+  return checked;
+}
+
+function createRoomDelivery({ intervene, launch, authorize, awaitStart, uploadRemoteImages, now, translate }) {
+  const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
+  return async function deliver(room, target, prior, text, messageId, images, strictResume = false, sharedImages = null) {
     const role = room.roles.find(role => role.id === (prior?.seat ?? target.seat));
-    if (!role || role.id === room.leadSeat) return failed(target, '这个席位或运行在本窗格中不可用。');
+    if (!role || role.id === room.leadSeat) return fail(target, '这个席位或运行在本窗格中不可用。');
     const marked = ownerText(messageId, text);
     try {
       const running = prior && active(prior);
       if (!running && role.presence?.state === 'offline') {
         const reason = OFFLINE_WORDS[role.presence.reason] ?? '角色离线';
-        return { target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason, {}), expiresAt: now() + OFFLINE_TTL };
+        return { target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL };
       }
       const agent = running ? prior.agent ?? role.agent : role.agent;
-      if (images.length && room.project.kind === 'ssh') {
-        return failed(target, '远程项目的角色暂时收不了图片。', prior?.id);
-      }
       if (images.length && !workerOf(agent)?.roomImages) {
-        return failed(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
+        return fail(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
       }
+      if (images.length && room.project.kind === 'ssh') checkSshImages(images);
+      const needsUpload = room.project.kind === 'ssh' && images.length && workerOf(agent)?.sshImages === 'upload' && (sharedImages || uploadRemoteImages);
       if (running) {
-        if (images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
-          return failed(target, '发给运行中角色的附件合计不得超过 2 MB。', prior.id);
+        if (room.project.kind !== 'ssh' && images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
+          return fail(target, '发给运行中角色的附件合计不得超过 2 MB。', prior.id);
         }
-        if (!await authorize(room, messageId, prior.id)) return failed(target, '项目记录暂时无法保存投递凭据。', prior.id);
-        if (prior.state === 'starting' && !await awaitStart(room, prior.id)) return failed(target, '角色未能确认启动。', prior.id);
-        const receipt = await intervene(room.terminalId, `dispatch:${prior.id}`, marked, messageId, images);
-        if (receipt.status === 'rejected') return failed(target, receipt.reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'), prior.id);
+        if (!await authorize(room, messageId, prior.id)) return fail(target, '项目记录暂时无法保存投递凭据。', prior.id);
+        if (prior.state === 'starting' && !await awaitStart(room, prior.id)) return fail(target, '角色未能确认启动。', prior.id);
+        let imageIds = null;
+        if (needsUpload) {
+          const uploaded = await (sharedImages ? sharedImages() : uploadRemoteImages(room, images));
+          if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', prior.id);
+          imageIds = uploaded.imageIds;
+        }
+        const receipt = imageIds
+          ? await intervene(room.terminalId, `dispatch:${prior.id}`, marked, messageId, images, { imageIds })
+          : await intervene(room.terminalId, `dispatch:${prior.id}`, marked, messageId, images);
+        if (receipt.status === 'rejected') return fail(target, receipt.reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'), prior.id);
         return { target, runId: prior.id, status: ['delivered', 'consumed'].includes(receipt.status) ? 'delivered' : 'queued' };
       }
+      let imageIds = null;
+      if (needsUpload) {
+        const uploaded = await (sharedImages ? sharedImages() : uploadRemoteImages(room, images));
+        if (uploaded?.status === 'offline') {
+          const reason = translate(OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线');
+          return strictResume ? failed(target, reason, prior?.id)
+            : { target, runId: prior?.id ?? null, status: 'waiting', reason, expiresAt: now() + OFFLINE_TTL };
+        }
+        if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', prior?.id);
+        imageIds = uploaded.imageIds;
+      }
       const previous = prior?.session ? prior : null;
-      const request = { text: marked, messageId, images, readOnly: strictResume || role.access !== 'all', previous, includeBackground: !!prior && !previous };
+      const request = { text: marked, messageId, images, ...(imageIds && { imageIds }),
+        readOnly: strictResume || role.access !== 'all', previous, includeBackground: !!prior && !previous };
       const first = await launch(room, role, request);
       const result = first.resumeUnavailable && previous && !strictResume ? await launch(room, role, { ...request, previous: null, includeBackground: true }) : first;
       if (result.offline) {
-        const reason = translate(OFFLINE_WORDS[result.offline] ?? '角色离线', {});
+        const reason = translate(OFFLINE_WORDS[result.offline] ?? '角色离线');
         return strictResume ? failed(target, reason, prior?.id)
           : { target, runId: prior?.id ?? null, status: 'waiting', reason, expiresAt: now() + OFFLINE_TTL };
       }
-      if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: `${result.blockedBy.name}正在改文件` };
-      if (!result.runId) return failed(target, result.reason || '角色启动失败。');
+      if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
+      if (!result.runId) return fail(target, result.reason || '角色启动失败。');
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
-      return failed(target, error.message || '角色未能收到消息。', prior?.id);
+      return fail(target, error.message || '角色未能收到消息。', prior?.id);
     }
   };
 }
@@ -89,12 +158,12 @@ function memberOf(room, role) {
 
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true,
   authorize = () => true, awaitStart = () => true, completeTargets = () => {}, previewImage = src => src, now = Date.now,
-  pendingDirectory, scheduleTimer, report, blockedWriter = () => null,
-  translate = (text, { title }) => text.replace('{title}', title) }) {
+  pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null,
+  translate = defaultTranslate }) {
   const resuming = new Set(), sending = new Map();
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
-  const deliver = createRoomDelivery({ intervene, launch, authorize, awaitStart, now, translate });
-  const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, now, scheduleTimer, publish: completeTargets, report,
+  const deliver = createRoomDelivery({ intervene, launch, authorize, awaitStart, uploadRemoteImages, now, translate });
+  const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, now, scheduleTimer, publish: completeTargets, report, translate,
     validate: ({ entry, images }) => checkSend({ text: entry.blocks[0].text, images, targets: entry.deliveries.map(item => item.target) }),
     async retry(room, item, { entry, images }, claim) {
       const prior = targetRun(room.runs, item.target);
@@ -112,7 +181,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
           }
           if (blocker?.uncertain) return null;
           if (blocker && blocker.seat === item.blockedBy?.seat) return null;
-          if (blocker) return { status: 'queued', blockedBy: blocker, reason: `${blocker.name}正在改文件` };
+          if (blocker) return { status: 'queued', blockedBy: blocker, reason: translate('{who}正在改文件', { who: blocker.name }) };
         }
       }
       await claim();
@@ -124,11 +193,11 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     return scope(projectId, terminalId);
   }
 
-  async function deliverToRoom(room, target, prior, text, messageId, images) {
+  async function deliverToRoom(room, target, prior, text, messageId, images, sharedImages = null) {
     const key = keyOf(room, prior?.seat ?? target.seat);
-    if (resuming.has(key)) return failed(target, '角色正在结束并继续，请稍后重试。', prior?.id);
+    if (resuming.has(key)) return failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
     sending.set(key, (sending.get(key) || 0) + 1);
-    try { return await deliver(room, target, prior, text, messageId, images); }
+    try { return await deliver(room, target, prior, text, messageId, images, false, sharedImages); }
     finally {
       const count = sending.get(key) - 1;
       if (count) sending.set(key, count); else sending.delete(key);
@@ -142,10 +211,14 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
       blocks: [{ kind: 'text', text }, ...(items.length ? [{ kind: 'images', items, count: items.length }] : [])] };
     if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
+    let sharedUpload = null;
+    const sharedImages = room.project.kind === 'ssh' && images.length && uploadRemoteImages
+      ? () => (sharedUpload ??= uploadRemoteImages(room, images))
+      : null;
     const seen = new Map();
     const deliveries = await Promise.all(targets.map(async target => {
       const prior = targetRun(room.runs, target), key = prior?.id ?? target.runId ?? `seat:${target.seat}`;
-      if (!seen.has(key)) seen.set(key, sendTo(room, target, prior, text, messageId, images));
+      if (!seen.has(key)) seen.set(key, sendTo(room, target, prior, text, messageId, images, sharedImages));
       return { ...await seen.get(key), target };
     }));
     if (deliveries.some(pendingDelivery)) {
@@ -193,11 +266,11 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       return room.roles.slice().sort((a, b) => Number(b.id === room.leadSeat) - Number(a.id === room.leadSeat)).map(role => memberOf(room, role));
     },
     async send(projectId, terminalId, payload) {
-      const { text, images, targets, withLead } = checkSend(payload);
+      const checked = checkSendBase(payload);
       const room = await getScope(projectId, terminalId);
       if (!room.conductor) throw new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。');
-      if (room.project.kind === 'ssh' && images.length) throw new Error('远程项目的角色暂时收不了图片。');
-      return send({ ...room, terminalId }, { text, images, targets, withLead });
+      checkSendImages(checked.images, room.project.kind === 'ssh');
+      return send({ ...room, terminalId }, checked);
     },
     stopAndResume, refreshRoom: pending.refreshRoom,
     async withdraw(projectId, terminalId, messageId, target) {

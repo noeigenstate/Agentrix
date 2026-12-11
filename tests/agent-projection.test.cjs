@@ -4,7 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawn } = require('node:child_process');
-const { agentEnvironment } = require('../electron/features/agent-projection/env.cjs');
+const { agentEnvironment, roleEnvironment, ROLE_HIDDEN } = require('../electron/features/agent-projection/env.cjs');
 const { codexThreadConfig, readHostSetup, hostRules, ISOLATION, OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
@@ -183,4 +183,21 @@ test('a Codex lead resumes its thread in a fresh app-server when its mode is swi
   const restored = threads().at(-1);
   assert.deepEqual([launches, restored.method, restored.params.threadId, limited(restored.params.config)], [3, 'thread/resume', providerSessionId, 0]);
   assert.equal(session.snapshot().state, 'idle');
+});
+
+test('roleEnvironment and ROLE_HIDDEN strip internal room image, peer ask and standalone team root variables in any case', () => {
+  const source = {
+    PATH: '/usr/bin',
+    KEEP_ME: 'ok',
+    AGENTRIX_ROOM_IMAGES_FILE: '/tmp/agentrix-1/room-runs/r/room-images.json',
+    agentrix_room_peer_ask: '{"id":"1"}',
+    Agentrix_Standalone_Team_Root: '/srv/project',
+    AGENTRIX_ROOM_OWNER_MESSAGE_ID: 'msg-1',
+    AGENTRIX_BOOTSTRAP: '/tmp/agentrix-1/dispatch.json',
+  };
+  const filtered = roleEnvironment(source);
+  assert.deepEqual(filtered, { PATH: '/usr/bin', KEEP_ME: 'ok' });
+  for (const name of ['AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_ROOM_PEER_ASK', 'AGENTRIX_STANDALONE_TEAM_ROOT']) {
+    assert.ok(ROLE_HIDDEN.some(rule => rule.test(name) && rule.test(name.toLowerCase())), `${name} must match ROLE_HIDDEN`);
+  }
 });

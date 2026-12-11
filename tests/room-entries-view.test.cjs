@@ -536,7 +536,7 @@ test('a message waiting for an offline role says so in the quiet line with 撤�
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix: { room: { withdraw: async () => ({ ok: true }) } } } });
   try {
     const card = html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} }));
-    assert.match(card, /<small role="status">等前端上线：还没给它配模型。 · 最晚等到 22:50<\/small><div class="reading-receipt-actions"><button type="button" class="text-button">撤回<\/button><\/div>/);
+    assert.match(card, /<small role="status">等前端上线：还没给它配模型。 · 最晚等到 11月30日 22:50<\/small><div class="reading-receipt-actions"><button type="button" class="text-button">撤回<\/button><\/div>/);
     assert.doesNotMatch(card, /reading-undelivered|is-undelivered/, 'waiting is no warning');
   } finally { if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; }
   assert.doesNotMatch(html(React.createElement(view.RoomLiveItem, { item: items[0], projectId: 'p', terminalId: 't', onError() {} })), /撤回/,
