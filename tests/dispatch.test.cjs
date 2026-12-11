@@ -1404,7 +1404,7 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them.
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['70bd8f4d3863345b90e409560df0669a77adce660a06ba91b6ce077d58552b32', '2910bd5e9fd9564e5e1af73957c42271055f491e4913cf4ae67dfbfd92588fa4']);
+    ['285261bfca203289667afc1c9125024c57fc93cf6cc31d8a9fb0103d4257a77f', '5509119bca4da2eda48c9a4bf38e2f64e6bac1e10c19dc9fe788d866c5625bcb']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1437,7 +1437,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
     for (const text of [codex, claude]) {
       assert.match(text, /^Unless the task says otherwise:$/m);
       assert.match(text, new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
-        + '\\(system temp and caches aside; never move them into it\\), or start another worker or agent\\.$', 'm'));
+        + '\\(system temp and caches aside; never move them into it\\), stop processes by name \\(only your own, by PID\\), or start another worker or agent\\.$', 'm'));
       assert.match(text, roomReplyRule);
       assert.match(text, verifyRule);
       assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);

@@ -5,7 +5,7 @@ const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
 const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
-const { prepareProfile, ownAgentsHook } = require('./profile.cjs');
+const { prepareProfile, profileHooks } = require('./profile.cjs');
 
 const SESSION_ID = /^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/i;
 const ROLE_SERVER = 'agentrix_role';
@@ -59,7 +59,7 @@ function createConnection({ spawnProcess = spawn, resolveExecutable = supportedE
     if (!profile && !serverDataFolder) throw errorWithCode('agy_profile_required');
     const file = await resolveExecutable(env);
     if (!file) throw errorWithCode('agy_cli_required');
-    if (profile) await prepareProfile(profile, ownAgentsHook());
+    if (profile) await prepareProfile(profile, profileHooks());
     checkOpen?.();
     return { cwd, child: spawnProcess(file, ['acp', ...(profile ? ['--gemini-dir', profile] : [])], {
       cwd, env: cliEnvironment(env, { AGENTRIX_LEAD_BOOTSTRAP: leadBootstrap }), stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true, detached: process.platform !== 'win32',

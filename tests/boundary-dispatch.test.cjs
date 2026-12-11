@@ -34,7 +34,8 @@ function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
   if (agent === 'agy') has(/^- ACP approvals do not sandbox other commands: run only what this role allows\.$/m, 'ACP commands');
   // Tools may write the system temp folder and caches, so a role does not point them into the project.
   has(new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
-    + '\\(system temp and caches aside; never move them into it\\), or start another worker or agent\\.$', 'm'), 'git, project, temp and agents');
+    + '\\(system temp and caches aside; never move them into it\\), stop processes by name \\(only your own, by PID\\), or start another worker or agent\\.$', 'm'),
+    'git, project, temp, processes and agents');
   has(/^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working\.$/m, 'user, GUI and clipboard');
   has(/^- Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$|^- Take the smaller option and note the other\. Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$/m, 'refusals');
   has(/^Call finish_role with answer and deadEnds \(required, \[\] if none[^)]*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\.$/m, 'finish_role');
@@ -223,7 +224,7 @@ test('the helper and its runtime modules fit the SSH worker limits with a quarte
   // A Windows checkout (CI's included) has CRLF endings, and the worker counts the bytes it is sent.
   const crlfBytes = Object.values(carried).reduce((sum, text) => sum + Buffer.byteLength(text.replace(/\r?\n/g, '\r\n')), 0);
   assert.ok(crlfBytes <= limit('DISPATCH_MODULE_BYTES') * 0.75, `${crlfBytes} CRLF bytes of runtime modules leave under 25% of DISPATCH_MODULE_BYTES`);
-  assert.ok(count === 65, `SSH carries ${count} runtime modules; expected 65`);
+  assert.ok(count === 67, `SSH carries ${count} runtime modules; expected 67`);
   assert.equal(carried['features/team/run-liveness.cjs'], read('electron/features/team/run-liveness.cjs'));
   assert.deepEqual(Object.keys(carried).filter(file => file.startsWith('features/memory/')), []);
   assert.ok(!('features/agents/dispatch-memory.cjs' in carried), 'SSH leaves the dispatch memory module on the desktop');

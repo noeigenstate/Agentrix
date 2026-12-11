@@ -136,3 +136,38 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + dir);`);
   has(fs.readFileSync(path.join(out, 'summary.md'), 'utf8'), ['标签：试 · 共 8 次运行', '| 01 | 单兵 | 中位数 | 2/2 完成 | 1 |',
     '| 02 | 团队 | 中位数 | 0/2 完成 | — |', '- 题 02 单兵：bench/run.cjs 没有给出结果目录，退出码 2']);
 });
+
+test('team-same runs (builder seats on the lead\'s model) are a third mode: summarized and compared apart from team', t => {
+  const dir = folder(t), sameTeam = { ...TEAM, roles: [TEAM.roles[0], { ...TEAM.lead, seat: 'developer', name: '开发' }] };
+  oldRuns(dir);
+  write(path.join(dir, 's1', 'results.json'), oldResult('01', 'team-same', 8, { elapsedMs: 60000, seatModels: 'same-as-lead', team: sameTeam }));
+  write(path.join(dir, 's2', 'results.json'), oldResult('01', 'team-same', 9, { elapsedMs: 80000, seatModels: 'same-as-lead', team: sameTeam }));
+  const group = report.readGroup(dir, { label: '同模型' });
+  const summary = report.summaryMarkdown(group);
+  has(summary, ['共 7 次运行', '| 01 | 团队 | 中位数 | 2/2 完成 | 169 |', '| 01 | 团队（开发席位同总指挥模型） | 1 | done | 60 |',
+    '| 01 | 团队（开发席位同总指挥模型） | 中位数 | 2/2 完成 | 70 |',
+    '- 团队（开发席位同总指挥模型）模式（题 01）：总指挥 orchestrator claude-opus-5-5（medium）；席位 developer claude-opus-5-5（medium）、qa sonnet（high）']);
+  assert.ok(summary.indexOf('| 01 | 团队 | 中位数') < summary.indexOf('| 01 | 团队（开发席位同总指挥模型） | 1'));
+  assert.ok(summary.indexOf('| 01 | 团队（开发席位同总指挥模型） | 中位数') < summary.indexOf('| 02 | 单兵'));
+  has(report.compareTable(group, group), ['| 01 | 团队 | 169 | 169 |', '| 01 | 团队（开发席位同总指挥模型） | 70 | 70 |']);
+});
+
+test('--mode team-same runs bench/run.cjs as team --same-model; both stays solo and team', async t => {
+  assert.deepEqual(cli.options(['--mode', 'team-same']).modes, ['team-same']);
+  assert.deepEqual(cli.options(['--mode', 'both']).modes, ['solo', 'team']);
+  assert.deepEqual(cli.schedule({ tasks: ['05'], modes: ['solo', 'team-same'], repeat: 2 }).map(item => item.mode + item.round),
+    ['solo1', 'team-same1', 'team-same2', 'solo2']);
+  const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch');
+  write(runner, `const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2), mode = args.includes('--same-model') ? 'team-same' : args[1], run = path.join(${JSON.stringify(dir)}, 'run-' + mode);
+fs.mkdirSync(run, { recursive: true });
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task: args[0], mode, status: 'done', startedAt: 1, elapsedMs: 1000, args }));
+console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
+  const done = await cli.runBatch({ tasks: ['05'], modes: ['team-same'], repeat: 1, label: '同', tasksDir: dir, sourceProfile: null, out, dryRun: false },
+    { runner });
+  const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  assert.deepEqual(batch.runs.map(run => run.mode), ['team-same']);
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(batch.runs[0].dir, 'results.json'), 'utf8')).args, ['05', 'team', '--same-model', '--tasks', dir]);
+  assert.equal(done.ok, true);
+  has(done.summary, ['| 05 | 团队（开发席位同总指挥模型） | 1 | done | 1 |']);
+});

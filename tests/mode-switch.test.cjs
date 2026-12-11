@@ -36,8 +36,8 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
   assert.match(conductor, /in conductor mode/);
   assert.match(conductor, /read C:\/routing\/model-routing\.md when you need them\.$/);
   assert.doesNotMatch(conductor, /read and follow/);
-  assert.match(conductor, /Everyone is in the same project group chat\. After a start that does not pass the task through, address each assigned role directly with @role/);
-  assert.match(conductor, /After a toOwner start, say nothing and address no one\./);
+  assert.match(conductor, /Everyone is in the same project group chat\. After any other start, address each assigned role directly with @role/);
+  assert.match(conductor, /toOwner: true .*, then end the turn without a word; the role answers the owner\./);
   assert.match(conductor, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
   assert.match(conductor, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
   assert.doesNotMatch(conductor, /tell the owner what you launched/);
@@ -51,13 +51,14 @@ test('the mode note names the new mode, and a conductor is sent to its instructi
 test('conductor startup and mode switching both give the lead the role escalation rules', () => {
   const startup = conductor => launchNote({ conductor });
   for (const text of [startup(true), modeNote(true)]) {
-    assert.match(text, /Read needsDecision from role_result\. Decide each listed question and continue or restart the role with your decision/);
+    assert.match(text, /In role_result, decide each needsDecision question and continue or restart the role;/);
     assert.match(text, /Ask the owner only about irreversible or outward-facing actions.+or product decisions they have not delegated/);
     assert.match(text, /Ask once with options and a recommendation/);
-    assert.match(text, /You hold commits, pushes, releases and secrets\. Roles work within their allowed files and can run commands and tests; they must never commit, push, or run git reset --hard\. Read-only roles must leave project files untouched/);
-    assert.match(text, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change, /);
-    assert.match(text, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\. For each needsApproval/);
-    assert.match(text, /For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved/);
+    assert.match(text, /You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files\./);
+    assert.match(text, /End only processes you started, by the process id you noted, never by program name/);
+    assert.match(text, /Ask implementation roles for simple functional checks only\. When every role has handed back /);
+    assert.match(text, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\. In role_result/);
+    assert.match(text, /do each needsApproval action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved/);
   }
   for (const text of [startup(false), modeNote(false)]) assert.doesNotMatch(text, /needsDecision|needsApproval/);
 });

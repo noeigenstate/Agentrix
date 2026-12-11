@@ -83,7 +83,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
   for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /not layer by layer/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
-    /start_role and start_roles are the only ways to get a helper/,/Send one independent check only for a risky change/, /run at most one command/, /needsDecision/, /needsApproval/,
+    /start_role is the only way to get a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
     /Ask the owner only about irreversible or outward-facing actions/, /without listing changed files/]) assert.match(launch.note, rule);
 });
 
@@ -117,11 +117,14 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     sshClaimingWords: launchNote({ conductor: true, remote: true, roles, ownerWords: true }) };
   for (const [name, note] of Object.entries(local)) {
     assert.match(note, /one start_role with toOwner: true and no brief \(Agentrix hands the role the owner's words\)/, name);
-    assert.match(note, /Start a batch in one start_roles call: .*heaviest part first, with ownerMessage: true for the batch\. Use ownerMessage only in the turn the owner's message began;/, name);
+    assert.match(note, /call start_role several times in one turn, heaviest part first, each with ownerMessage: true; each starts at once\. /, name);
+    assert.match(note, /each starts at once\. Use ownerMessage only in the turn the owner's message began;/, name);
+    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: .* Give wakeAlone: true to a start to handle its end alone/, name);
+    assert.doesNotMatch(note, /start_roles/, name);
     assert.match(note, /never a copy of the owner's words; no test commands; tell it not to read other roles' files\./, name);
   }
   for (const [name, note] of Object.entries(others)) {
-    assert.doesNotMatch(note, /start_roles|ownerMessage|no brief/, name);
+    assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone|no brief/, name);
     assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
     assert.match(note, /every start_role in one reply, heaviest part first\. Each brief: only that role's part, its allowed files and where the interfaces it uses are, with/, name);
     assert.match(note, /with the owner's words that part needs, quoted exactly; no test commands; tell it not to read other roles' files\./, name);
@@ -139,11 +142,18 @@ test('a conductor with roles does a small safe task itself first and gives parts
     assert.ok(rules?.startsWith('Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files'), name);
     const own = rules.slice(0, rules.indexOf('Pass a task through'));
     for (const condition of [/\(2\) small: about 3 source files or fewer \(tests aside\), clear, no design or repo-wide search first;/,
-      /\(3\) no concurrency, locks, atomic writes, crash recovery, data migration or deletion, auth, permissions, security, sending, publishing, payment or cross-module interface change;/,
+      /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment; /,
+      /payment; concurrency, locks, atomic writes or crash recovery no test covers;/,
       /\(4\) its own tests suffice, no GUI or independent check;/, /\(5\) the owner named no role or model and asked for no independent check\./,
-      /If it then splits, outgrows \(2\) or meets \(3\), stop and give it to roles, with what is done in the brief; if the change ends clearly larger, send one independent check\./,
+      /If it then splits, outgrows \(2\) or meets \(3\), stop and give it to roles, with what is done in the brief\. /,
       /Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check\. $/]) assert.match(own, condition, name);
     assert.match(rules, /^[^]*?Pass a task through when the owner named a role or one seat clearly suits it better than you: one start_role with toOwner: true/, name);
+    // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
+    assert.equal(note.match(/atomic writes/g).length, 1, name);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks: start it, then run that command in the same turn, both at once;/, name);
+    assert.match(note, /For parts built to a written interface that command is the check\./, name);
+    assert.doesNotMatch(note, /cross-module|clearly larger/, name);
+    assert.match(note, /End only processes you started, by the process id you noted, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }
   assert.match(notes.ssh, /frontend = 前端 \(scoped writes\): Implement scoped UI/, 'a small SSH team keeps its duties');
   const solo = launchNote({ conductor: true, roles: [] });
@@ -171,4 +181,5 @@ test('the SSH lead note of the largest team fits the server limit for every lead
     assert.ok(lengths[agent] <= SSH_NOTE_LIMIT, `${agent}: ${lengths[agent]} characters`);
     for (const id of Object.keys(custom)) assert.match(launch.guide.text, new RegExp('^<!-- agentrix:role:' + f.store.dispatchSeats(f.ssh.id)[id].card + ' ', 'm'));
   }
+  t.diagnostic(`SSH lead note characters on the server: ${JSON.stringify(lengths)}`);
 });

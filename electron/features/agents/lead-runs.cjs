@@ -214,39 +214,48 @@ function latestLeadRun(old, next) {
   return next.updatedAt >= (old.updatedAt ?? 0) ? next : old;
 }
 
-// A start_roles batch's member list, once written, stays: a copy of the run made before the list (its start, a reload, another
-// tool process) may be saved after it, and may win as the later or the ended copy.
-function keepBatchMembers(chosen, ...copies) {
+// A turn's batch member list, once written, stays: a copy of a run made before the list (its start, a reload, another tool
+// process) may be saved after it, and may win as the later or the ended copy. A start saved after its turn's list was written
+// without it joins no batch: its end wakes the lead on its own.
+function keepBatchMembers(chosen, copies) {
   const id = chosen.batch?.id;
   if (!id || Array.isArray(chosen.batch.members)) return chosen;
-  const sealed = copies.find(run => run?.batch?.id === id && Array.isArray(run.batch.members));
-  return sealed ? { ...chosen, batch: sealed.batch } : chosen;
+  const sealed = copies.find(run => run?.batch?.id === id && Array.isArray(run.batch.members))?.batch;
+  if (!sealed) return chosen;
+  if (sealed.members.includes(chosen.id)) return { ...chosen, batch: sealed };
+  const { batch, ...alone } = chosen;
+  return alone;
 }
 
-function leadRunRegistry(bootstrap, tempRoot, runs, now) {
-  const session = leadRunSession(bootstrap);
-  if (!session) return;
-  const { projectId, file, sessionKey, leadScope, sign } = manifestSession(bootstrap, session), root = physicalDirectory(tempRoot);
-  const belongs = run => (run.leadScope ?? null) === leadScope;
-  const validate = run => validLeadRun(run, root);
+// Edits a lead's run list on disk, one edit at a time, each under the list's lock. An edit that returns false writes nothing.
+function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign }, now) {
   const stillCurrent = () => {
     const current = manifestSession(bootstrap);
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
   };
   const read = () => readLeadRuns(file, projectId, sign);
   let queued = Promise.resolve();
-  // Applies `edit` to the list on disk under its lock.
-  function update(edit) {
+  const update = edit => {
     queued = queued.then(() => withLeadLock(file, async () => {
       if (!stillCurrent()) return;
       const known = new Map((await retryLeadFile(read)).map(run => [run.id, run]));
-      edit(known);
+      if (edit(known) === false) return;
       const retained = [...known.values()].filter(run => !expired(run, now()));
       const body = { format: LEAD_RUN_FORMAT, version: 1, projectId, runs: retained };
       await writeLeadRuns(file, { ...body, mac: sign(body).toString('hex') }, stillCurrent);
     })).catch(() => {});
     return queued;
-  }
+  };
+  return { stillCurrent, read, update };
+}
+
+function leadRunRegistry(bootstrap, tempRoot, runs, now) {
+  const session = leadRunSession(bootstrap);
+  if (!session) return;
+  const manifest = manifestSession(bootstrap, session), { leadScope } = manifest, root = physicalDirectory(tempRoot);
+  const { stillCurrent, read, update } = leadRunWriter(bootstrap, manifest, now);
+  const belongs = run => (run.leadScope ?? null) === leadScope;
+  const validate = run => validLeadRun(run, root);
   function save(changed, removed) {
     const edits = changed.filter(run => runId(run.id)).map(run => {
       run.updatedAt = Math.max(now(), (run.updatedAt ?? 0) + 1);
@@ -256,16 +265,11 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       for (const run of edits) {
         const prior = known.get(run.id);
         if (!prior || belongs(prior)) {
-          known.set(run.id, { ...keepBatchMembers(latestLeadRun(prior, run), prior, run), ...(prior?.answerRead || run.answerRead ? { answerRead: true } : {}) });
+          known.set(run.id, { ...keepBatchMembers(latestLeadRun(prior, run), [prior, run, ...known.values()]),
+            ...(prior?.answerRead || run.answerRead ? { answerRead: true } : {}) });
         }
       }
       if (removed && known.has(removed) && belongs(known.get(removed))) known.delete(removed);
-    });
-  }
-  // Writes a start_roles batch's member list into every run of the batch the list holds, whatever copy of each run is current.
-  function seal(batch) {
-    return update(known => {
-      for (const [id, run] of known) if (belongs(run) && run.batch?.id === batch.id) known.set(id, { ...run, batch });
     });
   }
   async function load() {
@@ -278,13 +282,27 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
       const current = runs.get(entry.id);
       if (!current) runs.set(entry.id, entry);
       else if (current.out === entry.out && current.artifacts.token === entry.artifacts?.token && latestLeadRun(current, entry) === entry) {
-        Object.assign(current, keepBatchMembers(entry, current), { lost: entry.lost });
+        Object.assign(current, keepBatchMembers(entry, [current]), { lost: entry.lost });
       }
     }
     if (saved.some(run => expired(run, now()))) await save([]);
   }
   const ready = load();
-  return { save, seal, load: () => ready.then(load), validate };
+  return { save, load: () => ready.then(load), validate };
+}
+
+// Seals the batch of a local lead's turn once the turn has ended (native-session/host.cjs leadTurnEnded): the runs the turn
+// started as its batch (role-tools.cjs start_role), in the order the lead called them, are listed by the turn's id in each of
+// them. A list already written stays.
+function sealLeadBatch(bootstrap, id, now = Date.now) {
+  const session = manifestSession(bootstrap);
+  if (!session || !runId(id)) return Promise.resolve();
+  return leadRunWriter(bootstrap, session, now).update(known => {
+    const runs = [...known.values()].filter(run => (run.leadScope ?? null) === session.leadScope && run.batch?.id === id);
+    if (!runs.length || runs.some(run => Array.isArray(run.batch.members))) return false;
+    const batch = { id, members: runs.sort((a, b) => a.calledAt - b.calledAt).map(run => run.id) };
+    for (const run of runs) known.set(run.id, { ...run, batch });
+  });
 }
 
 function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
@@ -347,7 +365,7 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
 
-// The start_roles batch of a lead's run (role-tools.cjs start_roles): its id, and once every start of that call has settled its
+// The batch of a lead's run, the turn that started it (role-tools.cjs start_role): its id, and once that turn has ended its
 // members in the lead's order, each with its folder, whether the lead read it, whether the list still holds it (`gone`) and whether
 // the lead's tools found its receipt lost (`lost`). Null when the run has no batch or the list cannot be read: its end then wakes
 // the lead on its own.
@@ -502,7 +520,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  isLeadRun, isLeadRunRead, leadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  isLeadRun, isLeadRunRead, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
   rememberOwnerInput, trackLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
 

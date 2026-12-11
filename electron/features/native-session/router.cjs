@@ -191,7 +191,7 @@ function createRouter({
   prepareConversation = () => {}, refreshHandoff, rememberNativeInput, observeNativeMemory,
   chooseSwitchTarget, checkSwitchTarget, prepareHandoff, reserveLeadHandoff, sendSwitchHandoff, reopenHistory, settleLeadSwitch, savePendingLeadSwitch = () => {},
   rooms, roomRoles = () => [], roomError = () => {}, claimRoomNote = () => null, onOwnerReply, observeSubagents = null,
-  settleStart = () => {}, diagnosticLog = null, switchOptions = {}, reconnectOptions = {}, ...providers
+  settleStart = () => {}, leadTurnEnded = () => {}, diagnosticLog = null, switchOptions = {}, reconnectOptions = {}, ...providers
 }) {
   const reconnectDelays = Array.isArray(reconnectOptions.delays) && reconnectOptions.delays.length ? reconnectOptions.delays : DEFAULT_SSH_RECONNECT_DELAYS;
   const reconnectStableMs = Number.isFinite(reconnectOptions.stableMs) ? reconnectOptions.stableMs : DEFAULT_SSH_RECONNECT_STABLE_MS;
@@ -502,9 +502,12 @@ function createRouter({
     if (event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
     if (!active || record.reconnecting) return;
-    // The local lead's turn, as its role tools read it: the owner's words that started it (lead-runs.cjs).
+    // The local lead's turn, as its role tools read it: the owner's words that started it and the batch of the roles it starts
+    // (lead-runs.cjs). A turn that ends, or that a new one replaces, lists that batch.
+    const turn = record.leadTurn?.id;
     if (!event.replay && spec.owner === 'gui' && spec.bootstrapFile && trackLeadTurn(record, event, { steered: nativePolicy.steersTurn === true })) {
       writeLeadTurn(spec.bootstrapFile, record);
+      if (turn && record.leadTurn?.id !== turn) void leadTurnEnded(spec, turn);
     }
     if (event.provider === agent) roomEvent(record, event);
     const deferHistory = remoteNative(spec) && !nativePolicy.rememberModelOptions;
@@ -564,9 +567,11 @@ function createRouter({
   }
   // A closed session's turn is over: its stop, failure or replacement sends no turn end the lead's role tools would see.
   function endLeadTurn(record) {
-    if (!record.leadTurn) return;
+    const turn = record.leadTurn?.id;
+    if (!turn) return;
     record.leadTurn = null;
     writeLeadTurn(record.spec.bootstrapFile, record);
+    void leadTurnEnded(record.spec, turn);
   }
   async function closeRecord(record) {
     record.releasing = true;

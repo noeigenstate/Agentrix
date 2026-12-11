@@ -20,6 +20,7 @@ const { fastDowngraded } = require('../dashboard/records-routing.cjs');
 const { startupDetail, stderrTail } = require('../agents/start-failure.cjs');
 const { routingCommand, routingPatch, routingOwned } = require('../agents/agent-command.cjs');
 const { ownerShell, ownerShellCommand } = require('../../shared/agentrix-shims.cjs');
+const { guardHookCommand, guardThreadConfig, runGuard } = require('./process-guard.cjs');
 // A resumed conversation reads back this many of its newest generated pictures at once; older ones wait for the reader.
 const RECENT_PICTURES = 6;
 
@@ -165,7 +166,8 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
 
 function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExecutable, launchRemote, now = Date.now, timers = globalThis,
   renderImage, settleImage, resetAtLimit, translate = value => value, platform = process.platform, shellOf = ownerShell, accountKey,
-  appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess } = {}) {
+  appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess, processGuard,
+  onGuardUnavailable = reason => console.warn(`Codex thread started without the process-name stop guard: ${reason}`) } = {}) {
   const scopes = new Map();
   async function readOnly(spec, { signal } = {}, read) {
     const abort = new AbortController(); let child, rpc;
@@ -500,7 +502,27 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         agentsOff = ownAgentsOff(spec);
         const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, context || '', agentsOff);
         assertOpen();
-        return { ...projected, ...(spec.effort && { model_reasoning_effort: spec.effort }) };
+        const guarded = processGuard && spec.kind !== 'ssh' && await guardConfig(projected);
+        assertOpen();
+        return { ...projected, ...guarded, ...(spec.effort && { model_reasoning_effort: spec.effort }) };
+      }
+
+      // Every thread on this computer, an owner's (lead or not) and a role's (a read-only one asks no approval), refuses stops by
+      // program name through Codex's own hook (process-guard.cjs); the thread keeps its own sandbox and approvals. A Codex without
+      // hooks starts the thread without it; so does one whose probe fails or times out, and onGuardUnavailable records why. Either
+      // way the role card's rule, and a writable role's command approval, still stand. A probe thread announced after its start
+      // timed out is let go when it is announced, as a permission probe's is.
+      async function guardConfig(config) {
+        const announced = new Set(); probing = announced;
+        try {
+          return await guardThreadConfig(rpc, { cwd: wireCwd, hook: guardHookCommand(processGuard, platform), config,
+            release: threadId => { announced.delete(threadId); releaseThread(threadId); } });
+        } catch (error) {
+          if (error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
+          for (const threadId of announced) releaseThread(threadId);
+          onGuardUnavailable(String(error.code ?? error.message));
+          return null;
+        } finally { probing = null; }
       }
 
       async function open(resuming, override) {
@@ -1067,4 +1089,4 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
 }
 
 module.exports = { createCodexRuntime, workerEnvironment, createRpc, stopProcess, replaceContextCwd, releaseTurnInputs,
-  tierOfFast, fastFromTier, requestWithServiceTier };
+  tierOfFast, fastFromTier, requestWithServiceTier, runGuard };

@@ -36,6 +36,19 @@ function ownAgentsHook({ platform = process.platform } = {}) {
   return { 'config/hooks.json': JSON.stringify({ 'agentrix-own-agents': { PreToolUse: [{ matcher: OWN_AGENT_TOOL, hooks: [{ command }] }] } }) };
 }
 
+// Every profile's hooks: the sub-agent refusal above and, before each run_command, the check that refuses a stop by program
+// name with the reason the model reads, to stop only its own processes by ID: Agentrix's own Node (`node`, Electron run as
+// Node, which reads the app archive) runs cli-adapters/process-kill.cjs. The command names this installation, so the profile
+// is rewritten when it moves. A hook that fails lets agy go on to its permission request, which refuses the same command
+// (requests.cjs) without the reason.
+function profileHooks({ platform = process.platform, node = process.execPath, script = require.resolve('../cli-adapters/process-kill.cjs') } = {}) {
+  const hooks = JSON.parse(ownAgentsHook({ platform })['config/hooks.json']);
+  const word = value => platform === 'win32' ? `"${value}"` : `'${value.replaceAll("'", "'\\''")}'`;
+  const command = `${platform === 'win32' ? 'set ELECTRON_RUN_AS_NODE=1&&' : 'ELECTRON_RUN_AS_NODE=1'} ${word(node)} ${word(script)}`;
+  hooks['agentrix-own-agents'].PreToolUse.push({ matcher: 'run_command', hooks: [{ command }] });
+  return { 'config/hooks.json': JSON.stringify(hooks) };
+}
+
 // The profile is a rebuildable projection of Agentrix's own settings. agy creates its own state inside it; `files` maps
 // a profile-relative name to the text projected there, written only when it differs, so sessions that share a profile do not
 // rewrite a file agy is reading. A sign-in file is never written here: agy keeps the sign-in in the system credential store.
@@ -49,4 +62,4 @@ async function prepareProfile(profile, files = {}) {
   }
 }
 
-module.exports = { OWN_AGENT_TOOL, agyProfileDir, prepareProfile, ownAgentsHook };
+module.exports = { OWN_AGENT_TOOL, agyProfileDir, prepareProfile, ownAgentsHook, profileHooks };

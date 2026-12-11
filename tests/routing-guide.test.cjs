@@ -45,8 +45,15 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.doesNotMatch(rendered, /tell the owner what you launched|state them when you launch it/i);
     assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
-    assert.match(rendered, /Ask implementation roles for simple functional checks only\. Send an independent check by risk/);
-    assert.match(rendered, /touches no data loss, security, permissions,\s+concurrency or cross-module interface, deliver it without a tester or reviewer\./);
+    assert.match(rendered, /Ask implementation roles for simple functional checks only\. When every role has handed back/);
+    assert.match(rendered, /The risks: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
+    assert.match(rendered, /payment;\s+concurrency, locks, atomic writes or crash recovery that no test covers\./);
+    assert.match(rendered, /Send an independent check by risk: only for a risk listed in step 1 or when the\s+owner asks\./);
+    assert.match(rendered, /owner asks\. Parts built to a written interface whose own and whole tests pass need none: that command is the\s+check\./);
+    assert.match(rendered, /When a check is due, start it, then run that command in the same turn, both at once;/);
+    assert.doesNotMatch(rendered, /cross-module|clearly larger|start_roles/);
+    assert.match(rendered, /End only processes you started, by the process id you noted, even a server for a final check; never by program\s+name/);
+    assert.match(rendered, /never by program\s+name \(`taskkill \/IM`, `pkill`, `killall`\), which Agentrix refuses\./);
     assert.match(rendered, /not to rerun tests `check_result` shows reusable/);
     assert.match(rendered, /Send work back to its builder only for a blocking problem/);
     assert.match(rendered, /List non-blocking suggestions from a check as open items for the owner instead of another round\./);
@@ -56,9 +63,12 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /give a task with independent parts or any risk to\s+roles/);
     assert.match(rendered, /^2\. Pass a task through when the owner named a role or one seat clearly suits it better than you\./m);
     assert.match(rendered, /`toOwner: true`, no `brief`/);
-    assert.match(rendered, /In a local native session, start a batch with one `start_roles` call/);
+    assert.match(rendered, /In a local native session, call `start_role` once per independent part in the same turn, the heaviest part first,/);
+    assert.match(rendered, /the heaviest part first,\s+each with `ownerMessage: true`; each role starts as you call it\./);
+    assert.match(rendered, /the roles you start in one turn, `toOwner` starts aside, are a batch: Agentrix wakes you\s+once when all have ended/);
+    assert.match(rendered, /Give a `start_role`\s+`wakeAlone: true` when you must handle its end alone/);
     assert.match(rendered, /Use `ownerMessage` only in the turn the owner's message began/);
-    assert.match(rendered, /Limit a check's brief to this change and the\s+named risks, not a rerun of every test\./);
+    assert.match(rendered, /Limit a check's brief to this change and the named risks, not a rerun of\s+every test\./);
     assert.match(rendered, /run at most one command as you integrate/);
     assert.doesNotMatch(rendered, /You do not carry out the tasks|run the tests at most once/);
     assert.doesNotMatch(rendered, /message unchanged as\s+`?brief/);
@@ -84,24 +94,32 @@ test('routing renderer matches the model and launch cells for template, project 
 test('conductor launch and mode changes enforce short turns and risk-based checks', () => {
   const local = [launchNote({ conductor: true, ownerWords: true }), modeNote(true, null, false, false, undefined, true)];
   for (const note of local) {
-    assert.match(note, /start_role with toOwner: true and no brief .*then end the turn without a word.*After a toOwner start, say nothing and address no one\./);
-    assert.match(note, /Start a batch in one start_roles call: roles is an array of start_role fields \(seat, title, brief, allow\), heaviest part first,/);
-    assert.match(note, /heaviest part first, with ownerMessage: true for the batch\./);
-    assert.match(note, /Use ownerMessage only in the turn the owner's message began; in a turn Agentrix starts \(such as a check after roles end\), write the task into each brief\./);
+    assert.match(note, /start_role with toOwner: true and no brief .*then end the turn without a word; the role answers the owner\./);
+    assert.match(note, /For independent parts call start_role several times in one turn, heaviest part first, each with ownerMessage: true; each starts at once\./);
+    assert.match(note, /Use ownerMessage only in the turn the owner's message began; in one Agentrix starts, write the task into each brief\./);
     assert.match(note, /Each brief: only that role's part, its allowed files and where the interfaces it uses are, never a copy of the owner's words;/);
     assert.match(note, /never a copy of the owner's words; no test commands; tell it not to read other roles' files\./);
-    assert.match(note, /start_role and start_roles are the only ways to get a helper\./);
-    assert.match(note, /Agentrix wakes you once when a start_roles batch has all ended, earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;/);
-    assert.match(note, /then handle what it lists and end the turn, as the roles still running wake you when they end\./);
+    assert.match(note, /start_role is the only way to get a helper\./);
+    assert.doesNotMatch(note, /start_roles/, 'Agentrix batches the start_role calls of one turn');
+    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for/);
+    assert.match(note, /earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;/);
+    assert.match(note, /then handle what it lists and end the turn, as the roles still running wake you when they end\. Give wakeAlone: true/);
+    assert.match(note, /Give wakeAlone: true to a start to handle its end alone \(its result feeds the next role\)\./);
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
-    assert.match(note, /Everyone is in the same project group chat\. After a start that does not pass the task through, address each assigned role directly with @role/);
-    assert.match(note, /start_role with toOwner: true.* then end the turn without a word.*After a toOwner start, say nothing and address no one\./);
-    assert.match(note, /all at once, not layer by layer\. Do not explore before dispatching \(no ls, no reading project files\)/);
-    assert.match(note, /Send one independent check only for a risky change, limited to this change and the named risks, not a rerun of every test\./);
+    assert.match(note, /Everyone is in the same project group chat\. After any other start, address each assigned role directly with @role/);
+    assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
+    assert.match(note, /Start parts with written interfaces and separate files all at once, not layer by layer\. Do not explore before dispatching \(no ls or reading files\)/);
     assert.match(note, /When every role has handed back with its tests passing and their files do not overlap, run at most one command /);
-    assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) as you integrate, then report\./);
+    assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) as you integrate, then report\. For parts built to a written interface that command is the check\. /);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks: start it, then run that command in the same turn,/);
+    assert.match(note, /run that command in the same turn, both at once; its brief: this change and the named risks only, no full test rerun\./);
+    assert.match(note, /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
+    assert.match(note, /payment; concurrency, locks, atomic writes or crash recovery no test covers;/);
+    assert.doesNotMatch(note, /cross-module|clearly larger/, 'a written interface alone calls for no independent check');
+    assert.match(note, /End only processes you started, by the process id you noted, never by program name /);
+    assert.match(note, /never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\), even for a server a final check starts\./);
     assert.doesNotMatch(note, /run the tests at most once/);
     assert.doesNotMatch(note, /message unchanged as brief/);
     assert.match(note, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
@@ -109,17 +127,17 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate all multistep investigations, verification and long commands to roles\./);
     assert.match(note, /Never wait or poll just to keep a turn open\./);
-    assert.match(note, /Ask implementation roles for simple functional checks only\. Send one independent check only for a risky change,/);
+    assert.match(note, /Ask implementation roles for simple functional checks only\. When every role has handed back/);
     assert.match(note, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {
     assert.match(note, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(note, /start_role is the only way to get a helper\./);
-    assert.doesNotMatch(note, /start_roles|ownerMessage/, 'a terminal lead starts each role with start_role');
+    assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone/, 'a terminal lead starts each role with start_role');
   }
   for (const note of [launchNote({ conductor: true, remote: true }), launchNote({ conductor: true, remote: true, ownerWords: true }), modeNote(true, null, true)]) {
-    assert.doesNotMatch(note, /start_roles|ownerMessage/, 'an SSH lead starts each role with start_role');
+    assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone/, 'an SSH lead starts each role with start_role');
     assert.match(note, /start_role is the only way to get a helper\./);
     assert.match(note, /every start_role in one reply, heaviest part first\./);
   }

@@ -20,7 +20,7 @@ const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, dir
 const { projectTeam, standaloneTeam, coordinationTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { DISPATCH_TASK_KINDS, taskKind, fastDowngraded } = require(path.join(runtime, 'features/dashboard/records-routing.cjs'));
-const { createCodexRuntime } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
+const { createCodexRuntime, runGuard } = require(path.join(runtime, 'features/codex-app-server/index.cjs'));
 const { roleEnvironment } = require(path.join(runtime, 'features/agent-projection/env.cjs'));
 const { fastFromTier } = require(path.join(runtime, 'features/codex-app-server/codex-rpc.cjs'));
 const { createAgyRuntime } = require(path.join(runtime, 'features/agy-acp/index.cjs'));
@@ -28,7 +28,7 @@ const { startupMessage: agyStartupMessage } = require(path.join(runtime, 'featur
 const { connectDispatchControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
 const { createCodexLocator } = require(path.join(runtime, 'features/codex-runtime/locator.cjs'));
 const { createLocator } = require(path.join(runtime, 'features/claude-runtime/locator.cjs'));
-const { workerOf, workerIds, agentOfModel, defaultWorkerRules, isReadOnly, word, count, workerRefusal } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
+const { workerOf, workerIds, agentOfModel, defaultWorkerRules, isReadOnly, word, count, workerRefusal, refusalHint } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { isolatedRoot } = require(path.join(runtime, 'features/cli-adapters/worker-git.cjs'));
 const { validSeat, REFUSAL_LIMIT, validRefusal } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { launchSeat, liveSeatMap, launchSeatMap, parseSeatMap } =
@@ -53,6 +53,7 @@ const RUNTIME_FILES = ['boundaries.cjs', 'command-phrase.cjs', 'generated-image-
   'features/codex-app-server/events.cjs', 'features/codex-app-server/requests.cjs', 'features/codex-app-server/account.cjs', 'features/codex-app-server/compatibility.cjs', 'features/codex-app-server/environment.cjs', 'features/codex-app-server/status.cjs',
   'features/agent-projection/env.cjs', 'features/agent-projection/codex.cjs', 'features/agents/start-failure.cjs', 'features/agents/skill-privacy.cjs', 'features/codex-runtime/locator.cjs', 'features/claude-runtime/locator.cjs', 'features/claude-runtime/path-env.cjs',
   'features/cli-adapters/workers.cjs', 'features/cli-adapters/worker-git.cjs', 'features/cli-adapters/manifests/worker.cjs',
+  'features/cli-adapters/process-kill.cjs', 'features/codex-app-server/process-guard.cjs',
   'shared/reason.cjs', 'shared/reasons/claude.cjs', 'shared/reasons/dispatch.cjs', 'shared/reasons/codex.cjs',
   'shared/agentrix-shims.cjs', 'shared/stdio-rpc.cjs', 'shared/native-events.cjs', 'shared/privacy-scrub.cjs',
   'features/agy-acp/index.cjs', 'features/agy-acp/session.cjs', 'features/agy-acp/events.cjs', 'features/agy-acp/requests.cjs',
@@ -752,6 +753,7 @@ function renderNotice({ id, code, detail }) {
     case 'receipt_unavailable': return `receipt unavailable ${id}: ${detail}`;
     case 'role_result_unavailable': return `role result unavailable ${id} (${detail}); using final-text`;
     case 'room_unavailable': return `room tools unavailable ${id}`;
+    case 'process_guard_off': return `no process-name stop hook ${id}: ${detail}`;
     case 'memory_write_spooled': return `memory_write_spooled ${id} (${detail})`;
     case 'memory_write_unavailable': return `memory_write_unavailable ${id} (${detail})`;
     case 'stop_queued': return `stop queued ${id}`;
@@ -1576,6 +1578,7 @@ async function waitDetached(options, { env = process.env, store = detachedRuns(o
 async function run(argv, deps = {}) {
   const { env = process.env, stdout = process.stdout, source = 'dispatch', launch = spawn, onTiming, untilAny, signal, roleArtifacts } = deps;
   if (argv[0] === 'intercept') return require(path.join(shimDirectory, 'intercept.cjs')).intercept(argv.slice(1), { env });
+  if (argv[0] === 'guard-command') return runGuard(deps);
   if (argv[0] === 'mcp') {
     const { serve, createRoleTools } = require('./role-tools.cjs');
     return serve({ roles: createRoleTools({ env, ssh: isSshDispatch(env), engine: run, cleanup: true }) }).then(() => 0);
@@ -2759,6 +2762,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           activeRuntime = createCodexRuntime({
             accountKey: codexAccountKey || undefined, resolveExecutable: found, appServerArgs: commandOf(effective, Boolean(labMeter)),
             onTreeStopFailure: error => { if (stoppedOnRequest()) recordTreeStopFailure(error); },
+            // The hook a role's thread runs before each command (process-guard.cjs); a read-only role asks no approval.
+            ...(!bundled && { processGuard: { command: process.execPath, args: [__filename, 'guard-command'] } }),
+            onGuardUnavailable: reason => notice('process_guard_off', reason),
             spawnProcess: (_file, args, spawnOptions) => {
               const command = resolveExecutable('codex', args, env, codex);
               if (!started) workerStartedAt = Date.now();
@@ -2900,7 +2906,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
               if (saved?.source !== 'finish-role' && saved !== true && !nativeRunning && !segmentStopped && !killed) {
                 continuedDeniedTurn = true;
                 const denied = roleDenial, next = new Promise(resolve => { settleNative = resolve; });
-                const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). Skip it and call finish_role with your result.`;
+                const text = `Agentrix denied this operation: ${denied.action} (${denied.reason}). ${refusalHint(denied.reason)}Skip it and call finish_role with your result.`;
                 const receipt = await activeRuntime.send({ clientMessageId: randomUUID(), text });
                 if (receipt.status !== 'rejected') { result = await next; continue; }
               }

@@ -5,10 +5,15 @@
 ## 用法
 
 ```sh
-node bench/run.cjs <题号> <team|solo> [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
+node bench/run.cjs <题号> <team|solo> [--same-model] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
 ```
 
 - `team`：模板里打开指挥家模式；`solo`：关闭。建项目之前定好，之后不再切换。
+- `--same-model`：只用于 `team`。把团队里写代码的开发席位改成和总指挥相同的模型、推理档位和快速档（现在是 `claude-opus-5-5`、中等推理、不开快速），CLI 由模型决定，所以也和总指挥相同；其它席位（产品、架构、审查、测试等）保持模板原样。用来把“框架本身的开销”和“开发席位选了哪个模型”分开量。
+  - 开发席位指 `developer`、`frontend`、`backend`、`performance`、`desktop`、`database`、`ai`、`gameplay`、`engine-tools`：模板里写了的全部改；`developer` 即使模板没写也加上（应用在团队里默认启用它），其余没写的不加。
+  - 只改这次运行的隔离配置 `profile/routing-settings.json`，真实配置照旧只读。启动后核对应用算出的每个开发席位的模型、档位、快速档和总指挥一致，不一致就报错退出。
+  - 这次运行叫 `team-same`：运行编号和两个目录名带 `team-same`（如 `20261211-101618-05-team-same-ab12`），`results.json` 的 `mode` 为 `team-same`、`seatModels` 为 `same-as-lead`（不带此选项为 `template`），终端摘要以 `[team-same]` 开头。
+  - 后台批量脚本 `.test-output/bench-base/run-list.sh` 按空格拆开每一项，所以直接写 `"05 team --same-model"`。
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
 - `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Agentrix 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
@@ -18,15 +23,16 @@ node bench/run.cjs <题号> <team|solo> [--dry-run] [--tasks <题目目录>] [--
 ### 批量运行、汇总和对比
 
 ```sh
-node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|both] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|both] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
   [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 ```
 
-- 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。
+- 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。`--mode team-same` 每次运行 `node bench/run.cjs <题号> team --same-model`；`both` 仍是单兵和普通团队。
+- 汇总和对比把 `team-same` 当成和单兵、团队并列的第三种模式（表里写“团队（开发席位同总指挥模型）”，排在团队之后），单独算中位数，不和普通团队的数字混在一起。
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
-- `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行和还没写出 `results.json` 的运行不计）。
+- `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行不计；正在跑或驱动被外部结束的运行列为 `running`，不进中位数）。
 - `--compare` 按题号和模式并排两组的用时中位数、变化、隐藏测试全过的次数、角色运行和输出 token 的中位数；两组各是上面任一种结果目录。
 
 一次运行的步骤：
@@ -40,7 +46,13 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 7. 把 `project/` 移进结果目录（`<结果目录>/project/`，见下文“目录与答案隔离”），`profile/` 留在做题目录。出错或超时也照样移。
 8. 检查 `agentrix-bench/` 下各次运行里是否还有 `project/` 或旧版留下的 `solution-check/`（记入 `workLeftovers` 并在终端警告），写出 `results.json`，打印一行摘要。
 
-图形界面的运行一次只跑一个：程序用仓库的 `scripts/gui-lock.mjs`（锁文件在 `.test-output/gui-probe.lock`），已有一个在跑时会等它结束。
+图形界面的运行一次只跑一个：程序用仓库的 `scripts/gui-lock.mjs`（锁文件在 `.test-output/gui-probe.lock`），已有一个在跑时会等它结束，并在终端说明在等谁。
+
+驱动进程（`node bench/run.cjs` 本身）可能被外部直接结束、来不及收尾，例如做题的模型执行了 `taskkill /F /IM node.exe`，这会结束本机所有 `node.exe`。为了不让这样一次运行拖住下一次（`bench/lib/driver.cjs`）：
+
+- 锁里写明运行编号和驱动的进程号（`bench <运行编号> pid <进程号> <时间>`）。等锁时每 5 秒看一次，持锁的对比驱动已不在就立刻清掉锁并在终端说明；其它持锁者、旧版不带进程号的锁、进程号被系统复用的情况仍按 `gui-lock.mjs` 的规则（20 分钟没刷新才算遗留）。
+- 应用每 5 秒检查一次驱动进程，驱动不在了就在结果目录写 `driver-lost.json`（进程号、发现时间、原因）并像正常收尾那样退出（连同总指挥和角色），30 秒没退完就强制退出。
+- `results.json` 从一开始就写出，`stage` 记着进行到哪一步（准备项目、等 GUI 锁、启动窗口、等待完成、评分、结束）。进程没打印摘要就退出时，终端打印退出码和停在哪一步；被强制结束时来不及打印，看结果目录里的 `results.json` 和 `driver-lost.json`。
 
 ## 隔离与真实配置
 
@@ -83,6 +95,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `changes.diff` | 相对初始提交的全部改动（含新文件、二进制；不含 Agentrix 写的 `.agentrix/`），在跑测试之前保存，供盲审 |
 | `npm-test-output.txt` | 做题方项目里 `npm test` 的完整输出 |
 | `grade-output.txt` | 评分命令的完整输出 |
+| `driver-lost.json` | 仅当驱动进程被外部结束：应用发现驱动不在的时间和驱动的进程号 |
 | `lead-turns.json` | 记录下来的总指挥每一轮（开始、结束、状态、用量）、写出文字的消息编号、向主人提的问题 |
 | `end.png` / `dry-run.png` / `error.png` | 结束时、试运行时、出错时的窗口截图 |
 | `solution-npm-test.txt`、`solution-grade.txt` | 试运行时参考答案的 `npm test` 和评分输出 |
@@ -97,8 +110,10 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `sentAt` | 点击发送前一刻的本机时间（毫秒） |
 | `finishedAt` | 第一次看到“总指挥空闲、没有角色在运行”的时刻，之后 60 秒内没有新的一轮开始才算数。每 3 秒看一次，所以最多晚 3 秒 |
 | `elapsedMs` / `elapsed` | `finishedAt - sentAt`；超时为未知 |
-| `status` | `done`、`timeout`、`error`、`dry-run-ok`、`dry-run-failed` |
+| `status` | `done`、`timeout`、`error`、`dry-run-ok`、`dry-run-failed`；驱动被外部结束时停在 `running` |
+| `stage` | 进行到的步骤，正常结束为 `结束` |
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
+| `seatModels` | 开发席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，和总指挥相同）；此字段加入之前的运行没有它，按 `mode` 区分 |
 | `team` | 应用对这个项目算出的团队：`refreshRouting` 返回的模式、总指挥和各角色的模型、强度、快速档。两种方式配置的角色相同，单兵时总指挥不能调用它们 |
 | `runSettings` | 从真实配置复制的四项运行权限设置 |
 | `usage.orchestrator` | 总指挥自己的对话，见下 |

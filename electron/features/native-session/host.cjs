@@ -4,7 +4,7 @@ const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, leadBatch, roleEndText } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, leadBatch, readLeadTurn, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
 const { createRoleBatches } = require('./role-batches.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -82,6 +82,7 @@ function createRoleDelivery(deps) {
     readResult: (id, project, runId) => project?.kind !== 'ssh' && deps.readLeadHandback ? deps.readLeadHandback(deps.sessions.get(id), project, runId) : null,
     stuck: (id, runId) => roleStuck(deps, id, runId),
     bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
+    turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
   (id, notice) => send(deps.sessions.get(id), notice));
   function holdSystem(id, notice) {
@@ -90,7 +91,7 @@ function createRoleDelivery(deps) {
     held.set(notice.system.key, notice);
     if (held.size > 32) held.delete(held.keys().next().value);
   }
-  // `notice`: a system notice, one role end, or a start_roles batch's ends (`members`, role-batches.cjs), told in one input.
+  // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
     const { project, event, release, system, members } = notice;
     if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
@@ -186,6 +187,12 @@ function createRoleDelivery(deps) {
     roleInputEvent(s, event) {
       settleRoleInput(inputs.get(s), event);
       if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId, { batches: false });
+    },
+    // A local lead's turn has ended (router.cjs): the roles it started are listed as its batch, and their held ends look again.
+    async leadTurnEnded(spec, turnId) {
+      if (spec.kind === 'ssh' || !spec.bootstrapFile) return;
+      await sealLeadBatch(spec.bootstrapFile, turnId, deps.now).catch(deps.report);
+      await batches.sealed(spec.terminalId, turnId);
     },
     pendingRoleEnds: id => ends.get(id),
     flushRoleEnds: id => flushRoleEnds(id),
@@ -323,6 +330,8 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
 function createCodexProvider(deps, createCodexRuntime) {
   return createCodexRuntime({ resolveExecutable: deps.codexExecutable, renderImage: deps.generatedImages.render,
     settleImage: deps.generatedImages.settle, translate: deps.t, launchRemote: launchRemote.bind(null, deps),
+    // The hook an owner's Codex thread runs before each command, to refuse a stop by program name (codex-app-server/process-guard.cjs).
+    ...(deps.integrationDir && { processGuard: { command: process.execPath, args: [path.join(deps.integrationDir, 'dispatch.cjs'), 'guard-command'] } }),
     resetAtLimit: (spec, evidence) => deps.codexAccounts.resetAtLimit({ ...spec, remote: spec.kind === 'ssh', accountLaunch: 'project-open-v1' },
       { ...evidence, enabled: deps.nativeSessions?.getSettings().codexAutoReset === true,
         current: () => evidence.current() && deps.nativeSessions?.getSettings().codexAutoReset === true }) });
@@ -451,6 +460,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       ? (spec, entry) => spec.providerSessionId ? deps.roleNoticeSender(spec.providerSessionId, entry) : entry
       : null,
     settleLeadSwitch: id => deps.flushRoleEnds?.(id),
+    leadTurnEnded: (spec, turnId) => deps.leadTurnEnded?.(spec, turnId),
     savePendingLeadSwitch: (id, pendingLeadSwitch) => {
       if (!deps.quitting && (pendingLeadSwitch || deps.store.findTerminal?.(id)?.record.restore?.pendingLeadSwitch)) {
         deps.store.setRestore(id, { pendingLeadSwitch });

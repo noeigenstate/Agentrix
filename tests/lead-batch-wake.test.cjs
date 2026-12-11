@@ -1,4 +1,4 @@
-// A start_roles batch wakes its native lead once: the ends of its members wait in main (native-session/role-batches.cjs) until
+// The roles a native lead starts in one turn wake it once: the ends of its members wait in main (native-session/role-batches.cjs) until
 // every member has ended, been told or been read, then go as one notice in the lead's order. Decisions, approvals, refusals and a
 // member waiting to start wake the lead at once; restarts, a replaced or switching lead and a lost batch never lose a wake.
 const { test } = require('node:test');
@@ -38,11 +38,13 @@ function nativeLead(t, agent, { kind = 'local' } = {}) {
   t.after(() => deps.discardRoleEnds(s.terminalId));
   const registry = leadRunRegistry(s.bootstrapFile, folder, new Map(), () => state.clock);
   return { s, project, deps, sent, state, receipts, folder,
-    // The lead's start_roles call as its signed run list holds it; `sealed: false` before every start of the call settled.
+    // The roles one turn of the lead started (role-tools.cjs start_role), listed as its batch once the turn ended
+    // (router.cjs → host.cjs leadTurnEnded); `sealed: false` for a turn whose end never came.
     batch: async (ids, { sealed = true } = {}) => {
-      const batch = { id: randomUUID(), ...(sealed && { members: ids }) };
-      await registry.save(ids.map(id => ({ id, cwd: projectPath, calledAt: 1, batch })));
-      return batch;
+      const turn = randomUUID();
+      await registry.save(ids.map(id => ({ id, cwd: projectPath, calledAt: 1, batch: { id: turn } })));
+      if (sealed) await deps.leadTurnEnded({ terminalId: s.terminalId, bootstrapFile: s.bootstrapFile, kind }, turn);
+      return { id: turn, ...(sealed && { members: ids }) };
     },
     read: id => registry.save([{ id, cwd: projectPath, calledAt: 1, answerRead: true }]),
     // The lead's tools found the run's receipt lost (role-tools.cjs refreshGroup).

@@ -1,10 +1,12 @@
 const { deniedAction } = require('../agents/start-failure.cjs');
 const { READ_TOOLS, EDIT_TOOLS, workerPolicy, serverFile } = require('../claude-runtime/decide.cjs');
+const { killsByName, KILL_BY_NAME_HINT } = require('../cli-adapters/workers.cjs');
 const roleMcpNames = server => (server.toolNames ?? ['finish_role']).map(name => `mcp__agentrix_role__${name}`);
 const DENIALS = {
   unsupported_tool: '此角色不允许使用该工具。',
   read_only: '此角色是只读的，不能使用编辑工具。',
   git_forbidden: '任务策略禁止此 Git 操作。',
+  kill_by_name: `按程序名或模式结束进程会结束本机所有同名进程，已拒绝。${KILL_BY_NAME_HINT}`,
   outside_worktree: '目标位于角色工作目录之外。',
   invalid_path: '任务策略无法验证目标路径。',
   invalid_command: '任务策略无法验证命令。',
@@ -34,9 +36,11 @@ function createPolicy(spec, audit = () => {}) {
       return decision;
     }
     const intent = toolIntent(name, input, cwd);
-    if (spec.owner !== 'dispatch') return { behavior: 'defer', reasonCode: 'owner', reason: '由 Claude Code 权限规则决定。' };
-    const refusal = check({ cwd, allow: spec.allow, ...(resolved && { real: file => resolved.get(file) }) }, intent);
-    const reasonCode = refusal === 'git_forbidden' ? refusal
+    // An owner's session, lead or not, keeps its own rules for everything but a stop by program name, which reaches the whole computer.
+    const owner = spec.owner !== 'dispatch';
+    if (owner && !(intent.operation === 'command' && killsByName(intent.command))) return { behavior: 'defer', reasonCode: 'owner', reason: '由 Claude Code 权限规则决定。' };
+    const refusal = owner ? 'kill_by_name' : check({ cwd, allow: spec.allow, ...(resolved && { real: file => resolved.get(file) }) }, intent);
+    const reasonCode = refusal === 'git_forbidden' || refusal === 'kill_by_name' ? refusal
       : intent.operation === 'network' || intent.operation === 'other' || name === 'PowerShell' ? 'unsupported_tool' : refusal || 'allowed';
     const decision = reasonCode === 'allowed' ? { behavior: 'allow', reasonCode, reason: '已按任务授权。' }
       : { behavior: 'deny', reasonCode, reason: DENIALS[reasonCode] + '请勿绕过此限制。',

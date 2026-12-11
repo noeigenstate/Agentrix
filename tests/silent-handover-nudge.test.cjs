@@ -14,7 +14,7 @@ const { turnResult } = require('../electron/features/claude-sdk/result.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { harness, opening, finish } = require('./fixtures/claude-real.cjs');
 
-const START = 'mcp__agentrix__start_role', STARTS = 'mcp__agentrix__start_roles';
+const START = 'mcp__agentrix__start_role';
 const NUDGE = 'Your previous response had no visible output';
 const key = 'sk-ant-api03-fake-test-value-never-real';
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from([...value].reverse().join('')),
@@ -62,8 +62,8 @@ test("a toOwner start_role beside any other call, or after a start earlier in th
     [call(START, 'b2', { seat: 'qa', brief: 'part' }), ['a2']],
     [call('Read', 'b3', { file_path: 'x' }), ['a3', 'b3']],
     [call('mcp__agentrix__memory_search', 'b4', { query: 'x' }), ['a4']],
-    [call(STARTS, 'b5', { roles: [] }), ['a5', 'b5']],
-    [call(STARTS, 'b6', { roles: [] }), ['a6']],
+    [call(START, 'b5', { seat: 'qa', brief: 'part', wakeAlone: true }), ['a5', 'b5']],
+    [call(START, 'b6', { seat: 'qa', brief: 'part', wakeAlone: true }), ['a6']],
   ];
   for (const [index, [other, succeeded]] of beside.entries()) {
     assert.deepEqual(await step(lead, [pass(`a${index + 1}`), other], succeeded), {}, other.tool_use_id);
@@ -72,7 +72,7 @@ test("a toOwner start_role beside any other call, or after a start earlier in th
   assert.equal(ended, 0);
   // A role started, or tried, by an earlier step of the turn: the later pass-through alone still goes back to the lead.
   for (const earlier of [[call(START, 'c1', { seat: 'qa', brief: 'part' }), ['c1']], [call(START, 'c2', { seat: 'qa' }), []],
-    [call(STARTS, 'c3', { roles: [] }), ['c3']], [call(STARTS, 'c4', { roles: [] }), []]]) {
+    [call(START, 'c3', { seat: 'qa', brief: 'part', wakeAlone: true }), ['c3']], [call(START, 'c4', { seat: 'qa', wakeAlone: true }), []]]) {
     assert.deepEqual(await step(lead, [earlier[0]], earlier[1]), {});
     assert.deepEqual(await step(lead, [call('Read', `${earlier[0].tool_use_id}r`)], [`${earlier[0].tool_use_id}r`]), {});
     assert.deepEqual(await step(lead, [pass(`${earlier[0].tool_use_id}p`)], [`${earlier[0].tool_use_id}p`]), {}, earlier[0].tool_use_id);

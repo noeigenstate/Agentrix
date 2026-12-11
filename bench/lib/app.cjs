@@ -4,7 +4,8 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
-const { LEAD_MODEL } = require('./profile.cjs');
+const { LEAD_MODEL, seatsOffLead } = require('./profile.cjs');
+const { driverEnv } = require('./driver.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
 const scripts = name => import(require('node:url').pathToFileURL(path.join(root, 'scripts', name)).href);
@@ -15,9 +16,10 @@ function buildRenderer() {
   if (result.status !== 0) throw new Error('npx vite build 失败（退出码 ' + result.status + '）');
 }
 
-async function launchApp(profile) {
+// The window watches this driver and quits when it is gone; the note about it goes into the run's results folder.
+async function launchApp(profile, resultsDir) {
   const { isolatedEnv } = await scripts('real-roles-check.mjs');
-  const env = isolatedEnv(process.env, profile, null);
+  const env = { ...isolatedEnv(process.env, profile, null), ...driverEnv(resultsDir) };
   const entry = path.join(__dirname, 'electron-entry.cjs');
   const app = await electron.launch({ executablePath: require('electron'), cwd: root, args: [entry], env, timeout: 60000 });
   const [userData, appPath] = await app.evaluate(({ app }) => [app.getPath('userData'), app.getAppPath()]);
@@ -57,7 +59,8 @@ async function addProject(app, page, dir) {
 
 // The project's team as the app resolved it: the mode, its trust and the seats. Mode and lead model must match the run's.
 // A new project has no team file of its own (state 'absent'): its team is the profile's template; a file in it must be trusted.
-async function checkTeam(page, ids, conductor, projectDir) {
+// With sameModel every builder seat must run on the lead's model, effort and speed.
+async function checkTeam(page, ids, conductor, projectDir, sameModel = false) {
   const { ipc, waitUntil } = await scripts('real-roles-check-room.mjs');
   const seats = await waitUntil(async () => {
     const value = await ipc(page, 'refreshRouting', ids.projectId, ids.terminalId, 'manual');
@@ -73,6 +76,8 @@ async function checkTeam(page, ids, conductor, projectDir) {
   if (lead?.model !== LEAD_MODEL) throw new Error('总指挥的模型是 ' + lead?.model + '，应为 ' + LEAD_MODEL);
   const roles = (seats.roles ?? []).filter(role => role.enabled !== false && role.id !== seats.lead && seats.effective?.[role.id])
     .map(role => ({ seat: role.id, name: role.name, ...seats.effective[role.id] }));
+  const off = sameModel ? seatsOffLead(lead, roles) : [];
+  if (off.length) throw new Error('开发席位没有用总指挥的模型：' + off.map(role => role.seat + ' ' + role.model + ' ' + role.effort + (role.fast ? ' 快速' : '')).join('；'));
   // The same seats are configured in both modes; with the mode off the orchestrator cannot call them.
   return { conductor: seats.conductor, lead: { seat: seats.lead, ...lead }, roles };
 }

@@ -13,19 +13,26 @@ const app = require('./lib/app.cjs');
 const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
 const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
 const { grade, selfTest } = require('./lib/grade.cjs');
+const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
 
 const QUIET_MS = 60 * 1000, LIMIT_MS = 60 * 60 * 1000;
 const MODES = { team: true, solo: false };
-const help = 'node bench/run.cjs <题号> <team|solo> [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
+// What the builder seats run on, as results.json's seatModels says: the template's own seats, or the orchestrator's model,
+// effort and speed (--same-model), a run named team-same so its numbers never mix with the template team's.
+const SEAT_MODELS = { template: 'template', sameModel: 'same-as-lead' };
+const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
 
 function options(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
-    'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, help: { type: 'boolean' } } });
+    'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
+    help: { type: 'boolean' } } });
   if (values.help) return { help: true };
-  const [task, mode] = positionals;
+  const [task, mode] = positionals, sameModel = !!values['same-model'];
   if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
-  return { task, mode, conductor: MODES[mode], dryRun: !!values['dry-run'], tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')),
-    sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
+  if (sameModel && !MODES[mode]) throw new Error('--same-model 只用于 team：单兵模式不调用席位\n用法：' + help);
+  return { task, mode: sameModel ? 'team-same' : mode, conductor: MODES[mode], sameModel,
+    seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, dryRun: !!values['dry-run'],
+    tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
 }
 
 const WORK_ROOT = path.join(os.tmpdir(), 'agentrix-bench');
@@ -88,9 +95,9 @@ async function roomCards(page, projectId) {
 
 // The window part of a run: up to the open conversation in a dry run; otherwise the prompt, the wait and the lead's record.
 async function windowRun(ctx, results) {
-  const { page } = ctx.session = await app.launchApp(ctx.profile);
+  const { page } = ctx.session = await app.launchApp(ctx.profile, ctx.resultsDir);
   const ids = await app.addProject(ctx.session.app, page, ctx.project.dir);
-  results.team = await app.checkTeam(page, ids, ctx.conductor, ctx.project.dir);
+  results.team = await app.checkTeam(page, ids, ctx.conductor, ctx.project.dir, ctx.sameModel);
   await app.openConversation(page, ids.projectId);
   await recordLead(page, ids.projectId);
   if (ctx.dryRun) {
@@ -101,6 +108,7 @@ async function windowRun(ctx, results) {
     return;
   }
   results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.task.prompt);
+  ctx.stage('等待完成');
   console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 60 分钟）…');
   const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs: LIMIT_MS });
   Object.assign(results, { status: end.status, finishedAt: end.finishedAt, waitingForOwner: end.last?.waitingForOwner ?? null });
@@ -153,27 +161,60 @@ function summary(results) {
     + families + ' · ' + results.resultsFile;
 }
 
+// Takes the GUI lock with this driver's process number in it. While it waits, a lock whose bench driver no longer runs
+// (ended from outside before its cleanup) is removed at once rather than after gui-lock.mjs's 20 minutes; a lock held by a
+// running holder is named once, so a waiting run says what it waits for.
+async function withBenchLock(runId, run) {
+  const { withGuiLock } = await app.scripts('gui-lock.mjs');
+  let named = null;
+  const sweep = () => {
+    const lock = releaseDeadLock();
+    if (lock?.held?.startsWith(lockOwner(runId) + ' ')) return;
+    if (lock?.released) console.error('上一次对比 ' + lock.runId + ' 的驱动进程 ' + lock.pid + ' 已不在（没走到收尾就被结束），已清掉它留下的 GUI 锁');
+    else if (lock?.held && lock.held !== named) console.error('GUI 锁被占用，等它放开：' + (named = lock.held));
+  };
+  sweep();
+  const timer = setInterval(sweep, 5000);
+  return withGuiLock(lockOwner(runId), async () => { clearInterval(timer); return run(); }).finally(() => clearInterval(timer));
+}
+
+// The stage the run is in, saved with results.json, so a driver ended from outside leaves a record of how far it got;
+// leaving the process without the summary prints why.
+function trackRun(results, save) {
+  const ended = { summary: false };
+  process.on('exit', code => {
+    if (ended.summary) return;
+    console.error('对比没有走完就退出了（退出码 ' + code + '），停在：' + results.stage);
+    try { save(); } catch {}
+  });
+  return { ended, stage: name => { results.stage = name; save(); } };
+}
+
 async function main() {
   const opts = options(process.argv.slice(2));
   if (opts.help) { console.log(help); return; }
   const task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
-  const results = { task: task.id, mode: opts.mode, conductor: opts.conductor, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
-    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running' };
-  const ctx = { ...opts, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile') };
+  const results = { task: task.id, mode: opts.mode, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
+    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null };
   const save = () => fs.writeFileSync(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
+  const tracked = trackRun(results, save);
+  const ctx = { ...opts, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
   console.log('[' + opts.mode + '] 做题目录 ' + run.dir + '，结果目录 ' + run.results);
   try {
+    ctx.stage('准备项目');
     ctx.project = createProject(task, path.join(run.dir, 'project'));
     results.base = ctx.project.base;
-    results.runSettings = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor).settings;
+    results.runSettings = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor, { sameModel: opts.sameModel }).settings;
     app.buildRenderer();
-    const { withGuiLock } = await app.scripts('gui-lock.mjs');
-    await withGuiLock('bench ' + run.id, async () => {
+    ctx.stage('等 GUI 锁');
+    await withBenchLock(run.id, async () => {
+      ctx.stage('启动窗口');
       try { await windowRun(ctx, results); } catch (error) {
         if (ctx.session) results.screenshot = await app.screenshot(ctx.session.page, path.join(run.results, 'error.png'));
         throw error;
       } finally { if (ctx.session) await app.closeApp(ctx.session.app).catch(error => console.error(error.message)); }
     });
+    ctx.stage('评分');
     if (opts.dryRun) {
       await checkSolution(ctx, results);
       results.status = results.solutionGrade.ok ? 'dry-run-ok' : 'dry-run-failed';
@@ -186,10 +227,14 @@ async function main() {
     results.endedAt = Date.now();
     results.workLeftovers = workLeftovers();
     if (results.workLeftovers.length) console.error('临时目录里还有题目的项目代码或参考答案：\n' + results.workLeftovers.join('\n'));
+    results.stage = '结束';
     save();
     console.log(summary(results));
+    tracked.ended.summary = true;
   }
   if (!['done', 'dry-run-ok'].includes(results.status)) process.exitCode = 1;
 }
 
-main().catch(error => { console.error(error.message); process.exitCode = 1; });
+if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
+
+module.exports = { options };

@@ -23,6 +23,7 @@
     "tests/agents.test.cjs",
     "tests/app-host-audit.test.cjs",
     "tests/app-shortcuts.test.cjs",
+    "tests/bench-run.test.cjs",
     "tests/boundaries.test.cjs",
     "tests/ci-preflight.test.cjs",
     "tests/ci-select-build.test.cjs",
@@ -623,7 +624,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "e41d499df5e2a3659255158ecb9e1c22772a5a601c906f22780cf67d840cc834",
+      "digest": "7eaad862e6c54fdbf4e43a59bdf6a9e45b92fabbf60e88d4653da7caf5fc9ee8",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

@@ -88,10 +88,10 @@ const takesAlwaysLoad = (version, release) => release === true && releasedFrom(v
 // empty, which Claude Code answers by asking the model once more for visible output. A pass-through ends the turn only as the
 // step's one call in a turn that started no role before it (`alone`): another call's result or error, or a role started earlier
 // in the turn, is still the lead's to answer.
-const LEAD_STARTS = new Set(['mcp__agentrix__start_role', 'mcp__agentrix__start_roles']);
+const LEAD_START = 'mcp__agentrix__start_role';
 const ENDS_TURN = {
   role: { ends: name => name === 'mcp__agentrix_role__finish_role', alone: false },
-  lead: { ends: (name, input) => name === 'mcp__agentrix__start_role' && input?.toOwner === true, alone: true },
+  lead: { ends: (name, input) => name === LEAD_START && input?.toOwner === true, alone: true },
 };
 // What the turn-ending hooks saw of the current turn: the ending calls that succeeded, and whether a step started a role.
 // The session clears it as each turn ends (its result), so a CLI that runs no PostToolBatch never lets it grow past one turn.
@@ -115,7 +115,7 @@ function turnEndHooks({ ends, alone }, onTurnEnd, turn) {
       const calls = input.tool_calls || [];
       const ended = calls.some(call => turn.succeeded.has(call.tool_use_id)) && (!alone || calls.length === 1 && !turn.started);
       for (const call of calls) turn.succeeded.delete(call.tool_use_id);
-      if (calls.some(call => LEAD_STARTS.has(call.tool_name))) turn.started = true;
+      if (calls.some(call => call.tool_name === LEAD_START)) turn.started = true;
       if (!ended) return {};
       turn.clear(); onTurnEnd();
       return { continue: false };

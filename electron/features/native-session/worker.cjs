@@ -4,6 +4,7 @@ const { text, validImages } = require('./validate.cjs');
 const { createEventStream } = require('./events.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
+const { refusalHint } = require('../cli-adapters/workers.cjs');
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACP_WORKER = 'agy-acp.run';
 // The role brief is the helper's whole startup prompt; its limit is this request's own, not a renderer input default.
@@ -140,7 +141,7 @@ function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, gemi
 }
 
 function deniedTurnMessage({ action, reason }) {
-  return `Agentrix denied this operation: ${action} (${reason}). Skip this operation, continue the task, and call finish_role with your result.`;
+  return `Agentrix denied this operation: ${action} (${reason}). ${refusalHint(reason)}Skip this operation, continue the task, and call finish_role with your result.`;
 }
 
 async function deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, send, consumeFor, pendingConsume, markPending, restore }) {

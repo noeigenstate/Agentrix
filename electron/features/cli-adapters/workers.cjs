@@ -5,6 +5,7 @@ const { imageMetadata } = require('../../oversized-record.cjs');
 const { routingVerdict: strictRoutingVerdict } = require('../dashboard/records-routing.cjs');
 const manifests = require('./manifests/worker.cjs');
 const { gitMutationInCommand } = require('./worker-git.cjs');
+const { killsByName, KILL_BY_NAME_HINT, KILL_BY_NAME_REFUSAL } = require('./process-kill.cjs');
 
 const word = value => typeof value === 'string' && value.trim() ? value.trim() : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
@@ -112,9 +113,13 @@ function pathRefusal(root, file, edit, allow, target = name => realTarget(path.i
 // Roles always may run commands. `commands: false` is only for a service call such as memory upkeep, which runs no command.
 // `real`: a role whose files are on an SSH server, where each absolute path was resolved (claude-sdk/policy.cjs, `serverFile`); it
 // answers the real target of one, or nothing when it could not be resolved.
+// What a denied-operation message adds before telling an agent to skip the operation: the way that stays allowed, if there is one.
+const refusalHint = reason => reason === 'kill_by_name' ? `${KILL_BY_NAME_HINT} ` : '';
+
 function workerRefusal({ cwd, readOnly, allow = [], commands, real }, { operation, command, paths = [] }) {
   if (commands === false && operation === 'command') return 'commands_disabled';
   if (typeof command === 'string' && gitMutationInCommand(command)) return 'git_forbidden';
+  if (killsByName(command)) return 'kill_by_name';
   if (operation === 'command' && (typeof command !== 'string' || !command.trim())) return 'invalid_command';
   const edit = operation === 'edit';
   if (edit && readOnly) return 'read_only';
@@ -305,7 +310,8 @@ function workerRules(rules) {
       ...(scope ? [`Scope: ${scope}`] : []),
       // A role told only not to change files outside the project moved TEMP into it, left a compile cache there and spent time removing it.
       'Never commit, push, run git reset --hard, change files outside the project (system temp and caches aside; never move them into it), '
-        + 'or start another worker or agent.',
+        // A lead stopping its test server with `taskkill /IM node.exe` ended every Node process on the computer.
+        + 'stop processes by name (only your own, by PID), or start another worker or agent.',
       'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working.',
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
@@ -404,4 +410,5 @@ function sameWorkerModel(left, right) {
 module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, agentOfModel, manifestOfModel,
   workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
-  READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal, serverFile };
+  READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal, serverFile,
+  killsByName, KILL_BY_NAME_HINT, KILL_BY_NAME_REFUSAL, refusalHint };

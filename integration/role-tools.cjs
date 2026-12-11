@@ -143,6 +143,7 @@ const START_FIELDS = {
   readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
   small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
   toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message.' },
+  wakeAlone: { type: 'boolean', description: 'Wake you for this role\'s end on its own, outside its turn\'s batch (its result feeds the next role).' },
   allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
   autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
   cwd: text('Folder to work in. With worktree, a same-repository cwd supplies HEAD when from is omitted or HEAD.'),
@@ -152,22 +153,14 @@ const START_FIELDS = {
   parent_task_id: text('Parent task UUID for a fresh task.'),
   depends_on: strings,
 };
-// start_roles: one batch, its items start at once, and Agentrix wakes the lead once when all have ended.
-const BATCH_LIMIT = 16, SINGLE = ['toOwner', 'worktree', 'from', 'ownerMessage'];
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
-      + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched.',
+      + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
+      + 'Locally, roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, '
+      + 'earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes.',
     inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
-  { name: 'start_roles', ...ALWAYS_LOAD,
-    description: 'Start several roles at once, each as start_role would. Returns each one\'s result or error, in order. '
-      + 'Agentrix wakes you once when all have ended, or at once for a decision, approval or refusal.',
-    inputSchema: { type: 'object', required: ['roles'], properties: {
-      roles: { type: 'array', minItems: 1, maxItems: BATCH_LIMIT, items: { type: 'object', required: ['seat', 'title'],
-        properties: Object.fromEntries(Object.entries(START_FIELDS).filter(([key]) => !SINGLE.includes(key))) } },
-      ownerMessage: { type: 'boolean', description: 'As in start_role, for every role of the batch.' },
-    } } },
   SUGGEST_SCOPE_TOOL,
   { name: 'roles_status',
     description: 'Show full running roles and the 10 newest endings first observed in the last 10 minutes, with counts for older and omitted recent endings. Use role_result for details.',
@@ -785,19 +778,22 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         : { activity: run.activity ?? null }) };
   };
 
-  // The owner's words a role starts with (ownerMessage), and the turn a toOwner role answers, one per turn. Over SSH and in a
-  // terminal lead no router writes the turn, so ownerMessage asks for a brief there.
+  // The lead's current turn: the owner's words a role starts with (ownerMessage), the turn a toOwner role answers, one per turn,
+  // and the batch every other start of the turn joins unless it wakes alone (native-session/role-batches.cjs). Over SSH and in a
+  // terminal lead no router writes the turn, so ownerMessage asks for a brief there and each role wakes the lead on its own.
   const ownerTurns = new Set();
-  function ownerStart({ toOwner, ownerMessage, brief, worker, model }) {
+  function ownerStart({ toOwner, ownerMessage, wakeAlone, brief, worker, model }) {
     if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
+    if (typeof wakeAlone !== 'boolean') throw new Error('wakeAlone must be a boolean.');
     if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
-    const turn = (ownerMessage || toOwner === true) && !ssh ? localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null : null;
-    if (!ownerMessage) return { brief, images: [], turn };
+    const turn = ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null;
+    const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
+    if (!ownerMessage) return { brief, images: [], turn, batch };
     const { task, images } = ownerTask(turn, brief);
     if (images.length && !takesImages(worker, model)) {
       throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
     }
-    return { brief: task, images, turn };
+    return { brief: task, images, turn, batch };
   }
   function claimOwnerTurn(turn) {
     if (!turn) return () => {};
@@ -877,7 +873,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
     async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
-      ownerMessage = toOwner === true && brief === undefined, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }, signal, batch) {
+      ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
       bindConversation();
       const launchRuns = runs, launchRegistry = registry;
       const calledAt = Date.now();
@@ -888,7 +884,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         readOnly = true;
         allow = [];
       }
-      const owner = ownerStart({ toOwner, ownerMessage, brief, worker, model: choice.model });
+      const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, brief, worker, model: choice.model }), { batch } = owner;
       validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
       const release = toOwner === true ? claimOwnerTurn(owner.turn) : () => {};
@@ -951,26 +947,6 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         await checkout?.rollback().catch(() => {});
         throw error;
       }
-    },
-    // Each item takes start_role's own path at once. The batch's members, listed once every start settled, tell the desktop
-    // when all have ended (lead-runs.cjs leadBatch); until then its ends wait there for the list.
-    async start_roles({ roles: items, ownerMessage = false } = {}) {
-      if (!Array.isArray(items) || !items.length || items.length > BATCH_LIMIT) throw new Error(`roles must hold 1 to ${BATCH_LIMIT} roles.`);
-      bindConversation();
-      const batch = { id: randomUUID() }, batchRuns = runs, batchRegistry = registry;
-      const results = await Promise.all(items.map(async item => {
-        try {
-          if (item === null || typeof item !== 'object' || SINGLE.some(key => item[key] !== undefined)) throw new Error('A batch role takes start_role fields '
-            + 'without toOwner, worktree, from or ownerMessage.');
-          return await tools.start_role({ ...item, ownerMessage }, undefined, batch);
-        } catch (error) { return { error: String(error?.message || error) }; }
-      }));
-      // A reload during the starts may have replaced each run's batch object, and a member may have ended meanwhile: the list is
-      // written by the batch's id, here and on disk.
-      const sealed = { id: batch.id, members: results.flatMap(result => result.id ?? []) };
-      for (const run of batchRuns.values()) if (run.batch?.id === sealed.id) run.batch = sealed;
-      await batchRegistry?.seal(sealed);
-      return results;
     },
     async roles_status() {
       if (localLead) await loadRuns();

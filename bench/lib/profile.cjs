@@ -5,6 +5,10 @@ const os = require('node:os');
 const path = require('node:path');
 
 const LEAD_MODEL = 'claude-opus-5-5';
+// The seats that write the task's code: the developer and its specialties, and the game builders. With the lead's model
+// option they take the orchestrator's model, effort and speed; the CLI follows from the model. Every other seat is kept.
+const BUILDER_SEATS = ['developer', 'frontend', 'backend', 'performance', 'desktop', 'database', 'ai', 'gameplay', 'engine-tools'];
+const SEAT_KEYS = ['model', 'effort', 'fast', 'ultracode'];
 // The workspace settings that decide how models run unattended; the rest of the owner's settings stay behind.
 const RUN_SETTINGS = ['claudePermissions', 'codexPermissions', 'agyPermissions', 'claudeBackgroundTasks'];
 // Quiet, fixed window settings so nothing in the window waits on the owner.
@@ -25,20 +29,38 @@ function readJson(file, fallback) {
   }
 }
 
-// The real team template with the mode set and the orchestrator on Claude Opus 5.5 (its effort and speed kept).
-function benchTemplate(template, conductor) {
+// A builder seat set to the orchestrator's seat: its model, effort, speed and ultracode, a key the lead leaves unset unset too.
+function leadSeat(seat, lead) {
+  const next = { ...seat };
+  for (const key of SEAT_KEYS) if (key in lead) next[key] = lead[key]; else delete next[key];
+  return next;
+}
+
+// The real team template with the mode set and the orchestrator on Claude Opus 5.5 (its effort and speed kept). With
+// sameModel the developer, whose seat the app enables even when the template leaves it out, and every builder seat the
+// template names run as the orchestrator does.
+function benchTemplate(template, conductor, sameModel = false) {
   const roles = { ...(template?.roles ?? {}) };
   roles.orchestrator = { ...(roles.orchestrator ?? {}), model: LEAD_MODEL };
+  if (sameModel) {
+    for (const id of BUILDER_SEATS) if (id === 'developer' || Object.hasOwn(roles, id)) roles[id] = leadSeat(roles[id], roles.orchestrator);
+  }
   const next = { ...template, roles };
   if (conductor) next.conductor = true; else delete next.conductor;
   return next;
 }
 
+// The builder seats of a team as the app resolved it (checkTeam's roles) whose model, effort or speed differ from the lead's.
+function seatsOffLead(lead, roles) {
+  const same = (seat, key) => (seat[key] ?? null) === (lead[key] ?? null);
+  return roles.filter(role => BUILDER_SEATS.includes(role.seat) && !['model', 'effort', 'fast'].every(key => same(role, key)));
+}
+
 // Writes the profile before the app starts: the template decides the mode of every project added afterwards.
-function prepareProfile(source, profile, conductor) {
+function prepareProfile(source, profile, conductor, { sameModel = false } = {}) {
   const routing = readJson(path.join(source, 'routing-settings.json'));
   if (!routing?.routing?.template) throw new Error('真实配置里没有团队模板：' + path.join(source, 'routing-settings.json'));
-  const template = benchTemplate(routing.routing.template, conductor);
+  const template = benchTemplate(routing.routing.template, conductor, sameModel);
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const options = { routing: { template, local: {}, trust: {} }, ...(routing.seatDefaultModels && { seatDefaultModels: routing.seatDefaultModels }) };
   fs.writeFileSync(path.join(profile, 'routing-settings.json'), JSON.stringify(options), { mode: 0o600 });
@@ -50,4 +72,4 @@ function prepareProfile(source, profile, conductor) {
   return { template, settings: Object.fromEntries(RUN_SETTINGS.map(key => [key, settings[key] ?? '默认'])) };
 }
 
-module.exports = { realProfileDir, prepareProfile, benchTemplate, LEAD_MODEL };
+module.exports = { realProfileDir, prepareProfile, benchTemplate, LEAD_MODEL, BUILDER_SEATS, seatsOffLead };

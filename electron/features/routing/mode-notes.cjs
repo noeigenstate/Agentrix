@@ -41,26 +41,28 @@ function roleTable(roles, budget = Infinity) {
   return table + (/[….]$/.test(table) ? '' : '.') + custom;
 }
 
+// The changes that call for an independent check, and that a conductor never makes itself: the one list the note names as (3).
+const RISKS = 'auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment; '
+  + 'concurrency, locks, atomic writes or crash recovery no test covers';
+
 // The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
 const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files '
   + 'that could run at once; (2) small: about 3 source files or fewer (tests aside), clear, no design or repo-wide search first; '
-  + '(3) no concurrency, locks, atomic writes, crash recovery, data migration or deletion, auth, permissions, security, '
-  + 'sending, publishing, payment or cross-module interface change; (4) its own tests suffice, no GUI or independent check; '
+  + `(3) no risk: ${RISKS}; (4) its own tests suffice, no GUI or independent check; `
   + '(5) the owner named no role or model and asked for no independent check. '
-  + 'If it then splits, outgrows (2) or meets (3), stop and give it to roles, with what is done in the brief; '
-  + 'if the change ends clearly larger, send one independent check. '
+  + 'If it then splits, outgrows (2) or meets (3), stop and give it to roles, with what is done in the brief. '
   + 'Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message of the turn (a local
-// native lead, whose router records the turn, and has start_roles); an SSH or terminal lead has no such record, so it
-// writes the words into the brief and starts each role with its own start_role.
+// native lead, whose router records the turn and wakes it once per turn's starts); an SSH or terminal lead has no such
+// record, so it writes the words into the brief.
 const passThrough = ownerWords => 'Pass a task through when the owner named a role or one seat clearly suits it better than you: '
   + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
     : "one start_role with toOwner: true and the owner's words verbatim as its brief")
   + ', then end the turn without a word; the role answers the owner. '
-  + (ownerWords ? 'Start a batch in one start_roles call: roles is an array of start_role fields (seat, title, brief, allow), '
-    + 'heaviest part first, with ownerMessage: true for the batch. '
-    + "Use ownerMessage only in the turn the owner's message began; in a turn Agentrix starts (such as a check after roles end), write the task into each brief. "
+  + (ownerWords ? 'For independent parts call start_role several times in one turn, heaviest part first, each with ownerMessage: true; '
+    + 'each starts at once. '
+    + "Use ownerMessage only in the turn the owner's message began; in one Agentrix starts, write the task into each brief. "
     : 'Give a task with independent parts to several roles at once, every start_role in one reply, heaviest part first. ')
   + "Each brief: only that role's part, its allowed files and where the interfaces it uses are"
   + (ownerWords ? ", never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
@@ -71,27 +73,29 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + (table ? `Your team (seat = name (permissions): duty): ${table} ` : '')
   + OWN_TASK
   + passThrough(ownerWords)
-  + 'Start parts whose interfaces are written down (such as an interface file) and whose files do not overlap all at once, not layer by layer. '
-  + 'Do not explore before dispatching (no ls, no reading project files) unless the split depends on it. '
-  + 'Everyone is in the same project group chat. After a start that does not pass the task through, address each assigned role directly with @role in the conversation language '
-  + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. After a toOwner start, say nothing and address no one. '
+  + 'Start parts with written interfaces and separate files all at once, not layer by layer. '
+  + 'Do not explore before dispatching (no ls or reading files) unless the split depends on it. '
+  + 'Everyone is in the same project group chat. After any other start, address each assigned role directly with @role in the conversation language '
+  + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. '
   + 'Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings. '
-  + 'You hold commits, pushes, releases and secrets. Roles work within their allowed files and can run commands and tests; they must never commit, push, or run git reset --hard. '
-  + 'Read-only roles must leave project files untouched. '
-  + "Your CLI's own sub-agent tools are off in this mode: "
-  + (ownerWords ? 'start_role and start_roles are the only ways to get a helper. ' : 'start_role is the only way to get a helper. ')
+  + 'You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files. '
+  + 'End only processes you started, by the process id you noted, never by program name (Agentrix refuses taskkill /IM, pkill, killall), '
+  + 'even for a server a final check starts. '
+  + "Your CLI's own sub-agent tools are off in this mode: start_role is the only way to get a helper. "
   + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
-  + (remote ? '' : (ownerWords ? 'Agentrix wakes you once when a start_roles batch has all ended, earlier only for a decision, approval, refusal, '
+  + (remote ? '' : (ownerWords ? 'Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for a decision, approval, refusal, '
     + 'stuck role or result held over 5 minutes; then handle what it lists and end the turn, as the roles still running wake you when they end. '
+    + 'Give wakeAlone: true to a start to handle its end alone (its result feeds the next role). '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
-    + 'To follow remote GitHub Actions CI, call watch_ci and end the turn at once; do not poll on a timer. ')
-  + 'Ask implementation roles for simple functional checks only. Send one independent check only for a risky change, '
-  + 'limited to this change and the named risks, not a rerun of every test. '
-  + 'When every role has handed back with its tests passing and their files do not overlap, '
+    + 'For remote GitHub Actions CI, call watch_ci and end the turn; do not poll. ')
+  + 'Ask implementation roles for simple functional checks only. When every role has handed back with its tests passing and their files do not overlap, '
   + 'run at most one command (the whole tests, any end-to-end check in it) as you integrate, then report. '
+  + 'For parts built to a written interface that command is the check. '
+  + 'Send one independent check only for a risk in (3) or when the owner asks: start it, then run that command in the same turn, both at once; '
+  + 'its brief: this change and the named risks only, no full test rerun. '
   + 'Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner. '
-  + 'For each needsApproval entry in role_result, do the refused action yourself if allowed, or ask the owner once and restart the role with a wider allowance if approved. '
-  + 'Read needsDecision from role_result. Decide each listed question and continue or restart the role with your decision. '
+  + 'In role_result, decide each needsDecision question and continue or restart the role; do each needsApproval action yourself if allowed, '
+  + 'or ask the owner once and restart the role with a wider allowance if approved. '
   + 'Ask the owner only about irreversible or outward-facing actions '
   + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '
   + "Write briefs in the owner's language. When the roles finish, tell the owner in plain words what was done, by whom, what was verified and what was not, "

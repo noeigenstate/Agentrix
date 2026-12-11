@@ -1,12 +1,13 @@
-// A start_roles batch wakes its lead once (integration/role-tools.cjs start_roles). The end of a batch member waits here until every
-// member has ended, been told or been read, and the ends then go to the lead as one notice, in the order the lead gave them. Only
-// the wait lives here; whether a member ended, was told or was read comes from durable records: the end notices, the notice journal
-// and the lead's signed run list (lead-runs.cjs leadBatch). After a restart each end not yet told comes back from its outbox and
-// waits again, so a lost wait loses no wake.
+// The roles a local native lead starts in one turn are a batch that wakes it once (integration/role-tools.cjs start_role); the
+// turn's end lists its members (lead-runs.cjs sealLeadBatch). The end of a batch member waits here until every member has ended,
+// been told or been read, and the ends then go to the lead as one notice, in the order the lead gave them. Only the wait lives
+// here; whether a member ended, was told or was read comes from durable records: the end notices, the notice journal and the
+// lead's signed run list (lead-runs.cjs leadBatch). After a restart each end not yet told comes back from its outbox and waits
+// again, so a lost wait loses no wake. An end that comes while its turn still runs waits for the turn's end, never interrupting it.
 // An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation. So
 // does a wait while a member waits before it can start, a member the pane's own check finds stuck (member-stuck.cjs), and a wait
 // held HOLD_MS: that notice names the members still running, and their ends wait anew under the same rules. A batch the run list
-// no longer describes, or one whose members are still unlisted after SEAL_MS, lets its ends go one by one. While the pane has no
+// no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended, lets its ends go one by one. While the pane has no
 // session (its lead restarting) nothing is let go: the ends wait for it.
 const CHECK_MS = 10_000;
 const SEAL_MS = 120_000;
@@ -44,7 +45,8 @@ function runningNote(running, stuck) {
 
 // deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId), readResult(terminalId, project, runId),
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
-// has no session), now() and every(check, ms), which returns a stop function. send(terminalId, notice) delivers one end alone, or
+// has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
+// stop function. send(terminalId, notice) delivers one end alone, or
 // `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
   const panes = new Map(), passed = new Map();
@@ -71,7 +73,8 @@ function createRoleBatches(deps, send) {
 
   function settle(entry, batch) {
     entry.batch = batch;
-    if (!batch || !batch.members && deps.now() - entry.since > SEAL_MS) return letGo(entry, batch, true);
+    if (!batch?.members && deps.turnOf?.(entry.terminalId) !== batch?.id) entry.over ??= deps.now();
+    if (!batch || !batch.members && deps.now() - entry.over > SEAL_MS) return letGo(entry, batch, true);
     if (batch.members) {
       const running = batch.members.filter(member => !finished(entry, member));
       if (!running.length) return letGo(entry, batch);
@@ -132,6 +135,11 @@ function createRoleBatches(deps, send) {
 
   return {
     hold,
+    // The turn of `batchId` has ended and its members are listed: a wait for them looks now.
+    sealed(terminalId, batchId) {
+      const entry = panes.get(terminalId)?.get(batchId);
+      return entry && check(entry).catch(deps.report);
+    },
     // Lets every wait of the pane go now, naming the members still running.
     flush(terminalId) {
       return Promise.all([...panes.get(terminalId)?.values() ?? []].map(entry => {

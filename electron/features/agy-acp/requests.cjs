@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-const { workerRefusal } = require('../cli-adapters/workers.cjs');
+const { workerRefusal, killsByName } = require('../cli-adapters/workers.cjs');
 const { commandPhrase } = require('../../command-phrase.cjs');
 const { ROLE_SERVER, ROLE_TOOLS, errorWithCode } = require('./session.cjs');
 
@@ -46,6 +46,13 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
     return rpc.respond(id, { outcome: typeof optionId === 'string' ? { outcome: 'selected', optionId } : { outcome: 'cancelled' } });
   }
 
+  function publishResolved(requestId, { intent, itemId }, resolution, reason) {
+    const { operation, command, tool } = intent;
+    const action = operation === 'command' && typeof command === 'string' ? commandPhrase(command).phrase
+      : operation === 'tool' ? `Unknown tool request${intent.fields ? ` (${intent.fields})` : ''}` : tool;
+    events.publish('request.resolved', { requestId, resolution, reason, ...(reason && { action }) }, { itemId });
+  }
+
   function settle(requestId, decision, resolution, reason = null) {
     const task = pending.get(requestId);
     if (!task || task.settling) throw errorWithCode('request_expired');
@@ -54,10 +61,7 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
       if (!rpc.closed) respond(task.id, task.options, decision);
     } finally {
       pending.delete(requestId);
-      const { operation, command, tool } = task.intent;
-      const action = operation === 'command' && typeof command === 'string' ? commandPhrase(command).phrase
-        : operation === 'tool' ? `Unknown tool request${task.intent.fields ? ` (${task.intent.fields})` : ''}` : tool;
-      events.publish('request.resolved', { requestId, resolution, reason, ...(reason && { action }) }, { itemId: task.itemId });
+      publishResolved(requestId, task, resolution, reason);
       if (!pending.size && active()) setState('running');
     }
   }
@@ -69,18 +73,26 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
       return rpc.respond(id, { outcome: { outcome: 'cancelled' } });
     const intent = toolIntent(params.toolCall), requestId = randomUUID(), itemId = params.toolCall.toolCallId || null;
     if (!owner && trustedRoleTool && ROLE_TOOLS.has(intent.tool)) return respond(id, params.options, 'allow');
-    if (owner && spec.permissions !== 'ask') return respond(id, params.options, 'allow');
-    const policyReason = owner ? null : refusal(spec, intent);
+    // An owner's session keeps its own permission choice for everything but a stop by program name, which reaches the whole computer.
+    const killing = owner && intent.operation === 'command' && killsByName(intent.command);
+    if (owner && spec.permissions !== 'ask' && !killing) return respond(id, params.options, 'allow');
+    const policyReason = owner ? killing ? 'kill_by_name' : null : refusal(spec, intent);
+    // A refusal known at once is answered at once: no approval card opens and the session does not wait.
+    if (policyReason) {
+      respond(id, params.options, 'deny');
+      return publishResolved(requestId, { intent, itemId }, 'denied', policyReason);
+    }
     const payload = { requestId, kind: kindOf(intent.operation), blocking: true, title: 'agy 工具审批',
       preview: String(intent.command || intent.paths.join('\n') || intent.tool || '').slice(0, 8000),
       actions: ['allow', 'deny'], providerData: { itemId } };
-    const task = { id, itemId, options: params.options, payload, intent, authorized: owner || !policyReason && !spec.decidePermission };
+    const decided = owner || !spec.decidePermission;
+    const task = { id, itemId, options: params.options, payload, intent, authorized: decided };
     pending.set(requestId, task);
     setState('waiting');
     if (!pending.has(requestId)) return;
     events.publish('request.opened', payload, { itemId });
-    if (owner || !policyReason && !spec.decidePermission) return;
-    void Promise.resolve().then(() => policyReason ?? spec.decidePermission(intent)).catch(() => 'approval_check_failed').then(decision => {
+    if (decided) return;
+    void Promise.resolve().then(() => spec.decidePermission(intent)).catch(() => 'approval_check_failed').then(decision => {
       if (!pending.has(requestId)) return;
       const reason = decision === null ? null : typeof decision === 'string' && decision ? decision : 'approval_required';
       task.authorized = !reason;
