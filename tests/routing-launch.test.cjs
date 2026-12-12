@@ -15,15 +15,6 @@ const { startupNote } = require('../electron/features/agents/handoff.cjs');
 const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs');
 const { updateBootstrapMode, updateBootstrapLead, updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
-// A terminal's hooks as main writes them (hook-channel.cjs), for a wrapper run outside Agentrix.
-const hooksFor = shell => terminalHooks({ port: 4242, terminalId: 'project', sessionKey: 'key', eventServer: { name: 'absent', address: '/absent.sock' }, env: {},
-  cwd: os.tmpdir(), shell, platform: process.platform, home: os.tmpdir(), read: () => '{}' });
-// The PowerShell session object a wrapper reads, with its command hooks only: these wrapper tests are about the note and arguments.
-const powershellSession = bootstrap => fs.writeFileSync(bootstrap, JSON.stringify({
-  nodePath: process.execPath,
-  hooks: { channel: 'command', settings: { fallback: hooksFor({ posix: false, powershellPath: 'powershell.exe', script: 'fixture.ps1' }).settings.fallback } },
-}));
-
 
 function fixture(t, routingNote = () => '') {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-routing-launch-')));
@@ -173,47 +164,31 @@ test('a Codex resume can read the old guide after a restart, and cleanup only re
   assert.equal(fs.readFileSync(legacy, 'utf8'), 'old data');
 });
 
-test('Unix Claude wrapper keeps the startup note on the command line, and reports SessionStart; the shell never runs Codex', { skip: process.platform === 'win32' }, async t => {
-  const terminalSession = '11111111-1111-4111-8111-111111111111';
-  const f = await fixture(t), bin = path.join(f.root, 'bin'), home = path.join(f.root, 'home'), noteFile = path.join(f.root, `${terminalSession}-skills.txt`);
-  const note = f.note('unix'), bootstrap = path.join(f.root, 'terminal.json');
-  fs.mkdirSync(bin); fs.mkdirSync(home); fs.writeFileSync(noteFile, note);
-  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: terminalSession, projectPath: f.root, sessionKey: 'fixture', pipeName: 'unused' }));
+// Since beta.8 a terminal is the owner's own shell: the startup note goes with a native launch only, and claude and codex
+// typed in a Unix terminal run as they are, with the typed words and no note, settings or bootstrap.
+test('a Unix terminal runs a typed claude and codex as they are, with no startup note, settings or bootstrap', { skip: process.platform === 'win32' }, async t => {
+  const f = fixture(t), bin = path.join(f.root, 'bin'), home = path.join(f.root, 'home'), bootstrap = path.join(f.root, 'terminal.json');
+  fs.mkdirSync(bin); fs.mkdirSync(home);
+  fs.writeFileSync(bootstrap, JSON.stringify({ projectId: 'terminal', projectPath: f.root, sessionKey: 'fixture', pipeName: 'unused' }));
   const script = path.join(f.root, 'fake.cjs');
   fs.writeFileSync(script, `const fs = require('node:fs'), path = require('node:path');
 const [agent, ...args] = process.argv.slice(2);
-const settings = agent === 'claude' ? JSON.parse(fs.readFileSync(args[1], 'utf8')) : null;
-const note = process.env.AGENTRIX_READING_NOTE_FILE;
-fs.writeFileSync(path.join(process.env.CAPTURE_ROOT, agent + '.json'), JSON.stringify({ note, args, settings }));`);
+fs.writeFileSync(path.join(process.env.CAPTURE_ROOT, agent + '.json'), JSON.stringify({ args, bootstrap: process.env.AGENTRIX_BOOTSTRAP ?? null }));`);
   const quote = value => `'${value.replace(/'/g, "'\\''")}'`;
   for (const agent of ['claude', 'codex']) fs.writeFileSync(path.join(bin, agent), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(script)} ${agent} "$@"\n`, { mode: 0o700 });
   const shell = process.platform === 'darwin' ? '/bin/zsh' : '/bin/bash';
   const source = path.join(__dirname, process.platform === 'darwin' ? '../integration/zsh-integration.zsh' : '../integration/bash-integration.bash');
   const env = { HOME: home, ZDOTDIR: home, AGENTRIX_USER_ZDOTDIR: home, PATH: `${bin}:/usr/bin:/bin`, CODEX_HOME: path.join(home, 'codex'), CLAUDE_CONFIG_DIR: path.join(home, 'claude'),
-    CAPTURE_ROOT: f.root, AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_NODE: process.execPath, AGENTRIX_READING_NOTE_FILE: noteFile,
+    CAPTURE_ROOT: f.root, AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_NODE: process.execPath,
     AGENTRIX_EVENT_HELPER: path.join(__dirname, '../integration/agent-event.cjs') };
-  const hooks = hooksFor({ posix: true, node: process.execPath, helper: env.AGENTRIX_EVENT_HELPER });
-  Object.assign(env, { AGENTRIX_HOOK_PORT: String(hooks.port), AGENTRIX_HOOK_CHANNEL: hooks.channel, AGENTRIX_HOOK_SETTINGS: hooks.settings.http, AGENTRIX_HOOK_FALLBACK: hooks.settings.fallback });
   await new Promise((resolve, reject) => {
     const child = spawn(shell, ['-c', 'source "$1" zshrc && claude hello && codex hello', '_', source], { env, stdio: ['ignore', 'ignore', 'pipe'] });
     let errors = ''; child.stderr.on('data', bytes => { errors += bytes; }); child.once('error', reject);
     child.once('close', code => code === 0 ? resolve() : reject(new Error(errors)));
   });
-  const claude = JSON.parse(fs.readFileSync(path.join(f.root, 'claude.json')));
-  // Typing codex asks for a native session, whose start carries the note: the executable on PATH is never run.
-  assert.equal(fs.existsSync(path.join(f.root, 'codex.json')), false);
-  assert.equal(claude.note, undefined, 'the startup note path stays private to the wrapper');
-  assert.equal(claude.args[2], '--append-system-prompt');
-  assert.equal(claude.args[3], note);
-  assert.match(claude.args[3], /^You run inside Agentrix/);
-  assert.deepEqual(claude.args.slice(4), ['hello']);
-  assert.ok(!JSON.stringify(claude.args).includes('中文说明'));
-  const hook = claude.settings.hooks.SessionStart[0].hooks[0].command;
-  assert.match(hook, / session$/);
-  assert.ok(claude.args[3].includes('/routing/rendered/'));
-  assert.equal(fs.realpathSync.native(path.dirname(claude.args[1])), f.root);
-  assert.ok(path.basename(claude.args[1]).startsWith(`${terminalSession}-claude-settings-`));
-  assert.equal(fs.existsSync(claude.args[1]), false, 'settings file is removed after exit');
+  for (const agent of ['claude', 'codex']) {
+    assert.deepEqual(JSON.parse(fs.readFileSync(path.join(f.root, `${agent}.json`), 'utf8')), { args: ['hello'], bootstrap: null }, agent);
+  }
 });
 
 test('solo conductor launch on local and SSH tells the lead to work directly and leaves no trailing blank lines on SSH', t => {

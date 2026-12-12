@@ -1,9 +1,9 @@
 import './clipboard-guard.mjs';
 import { openPlainTerminal, firstProjectId } from './plain-terminal.mjs';
 // macOS desktop check: the app starts a Bash (the default) or zsh terminal through the integration, runs a command,
-// keeps macOS window buttons, copies terminal text with ⌘C, and hands a typed codex to native mode: the host starts the
-// user's Codex as an app-server (a stand-in that answers that protocol), sends the typed prompt and follows the turn to
-// its end. Runs with an isolated profile and its own HOME, so the user's start-up files and agents are never touched.
+// keeps macOS window buttons, copies terminal text with ⌘C, and runs a typed codex in the terminal itself, as the CLI (a
+// stand-in), opening no conversation. Runs with an isolated profile and its own HOME, so the user's start-up files and
+// agents are never touched.
 // Usage: node scripts/mac-smoke.mjs [--packaged] [--shell zsh]
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
@@ -29,9 +29,9 @@ for (const folder of [dataDir, bin, project.path]) await fs.mkdir(folder, { recu
 await fs.writeFile(path.join(home, '.bash_profile'), 'export PATH="$HOME/bin:$PATH"\n');
 await fs.writeFile(path.join(home, '.bashrc'), 'export PG_BASHRC=read\n');
 await fs.writeFile(path.join(home, '.zprofile'), 'path=("$HOME/bin" $path)\n');
-// A stand-in for Codex that answers the app-server protocol and leaves a receipt of how it was started and what it was sent.
+// A stand-in for Codex; with AGENTRIX_STAND_IN_ECHO set it writes there the arguments it was started with.
 await fs.writeFile(path.join(bin, 'codex'), posixCodexStandIn(), { mode: 0o755 });
-const receipt = async () => { try { return JSON.parse(await fs.readFile(path.join(project.path, 'resume-receipt.json'), 'utf8')); } catch { return null; } };
+const echo = async () => { try { return JSON.parse(await fs.readFile(path.join(home, 'codex-echo.json'), 'utf8')); } catch { return null; } };
 await fs.writeFile(path.join(dataDir, 'workspace.json'), JSON.stringify({ version: 2, projects: [project], settings: { language: 'zh', ...(shellName === 'zsh' && { shell: 'zsh' }), terminalRenderer: 'dom', autoSave: false, notifications: false, sound: false, announce: false, closeToTray: false, restoreSessions: false } }));
 
 const env = { ...process.env, AGENTRIX_DATA_DIR: dataDir, CODEX_HOME: await fs.mkdtemp(path.join(path.dirname(dataDir), 'codex-home-')), HOME: home, SHELL: '/bin/zsh' }; // The login shell is zsh on purpose: the default terminal is Bash whatever $SHELL says.
@@ -87,27 +87,21 @@ try {
   await page.keyboard.press('Enter');
   await waitFor(async () => /\nAFTER_INTERRUPT/.test(await terminal.innerText()), 'Control+C interrupts the running command');
 
-  // Codex has no terminal run. Typing it gives this terminal's place to a native session: the host starts the user's
-  // Codex as an app-server, sends the typed prompt and follows the turn. The shell itself never runs the executable.
-  await page.keyboard.type("codex 'PG native prompt'");
+  // A terminal is the owner's own shell (since beta.8): codex typed here runs in it as the CLI itself, with the typed
+  // words, and opens no conversation. The stand-in writes how it was started; Ctrl+C ends it and the prompt comes back.
+  await page.keyboard.type(`AGENTRIX_STAND_IN_ECHO="$HOME/codex-echo.json" codex 'PG typed prompt'`);
   await page.keyboard.press('Enter');
-  await waitFor(async () => { const value = await state(); return value.cliActive === true && value.terminals[0].nativeMode === 'codex-app-server'; }, 'typing codex opens Codex in native mode');
-  assert.equal((await state()).agent, 'codex');
-  await waitFor(async () => (await receipt())?.input === 'PG native prompt', 'the typed prompt reaches Codex through the host');
-  assert.deepEqual((await receipt()).args, ['app-server', '--listen', 'stdio://'], 'the host starts Codex as an app-server; the shell never runs it with the typed words');
-  assert.match((await receipt()).developerInstructions, /^You run inside Agentrix/, 'the startup note goes with the native start');
-  const terminalId = (await state()).terminals[0].id;
-  const native = async () => (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), terminalId)).value;
-  await waitFor(async () => (await native())?.events.some(event => event.type === 'turn.completed' && event.payload.status === 'completed'), 'the turn is followed to its end');
-  assert.ok(JSON.stringify((await native()).events).includes('RESTORE_FIXTURE_REPLY'), 'the reply is in the native session');
-  await waitFor(async () => (await state()).codexActivity === 'complete', 'the project shows the finished turn');
-  assert.equal(await page.locator('.project-panel .xterm').count(), 0, "the native session takes the terminal's place");
-  await page.screenshot({ path: path.join(output, 'native-codex.png') });
-  await page.evaluate(({ id, runtime }) => window.agentrix.nativeSession.stop(id, runtime), { id: terminalId, runtime: (await native()).runtimeSessionId });
-  await waitFor(async () => (await state()).cliActive === false, 'stopping the native session ends Codex');
+  await waitFor(async () => JSON.stringify((await echo())?.argv) === JSON.stringify(['PG typed prompt']), 'typed codex runs in the terminal with its words');
+  assert.equal((await state()).terminals[0].nativeMode, null, 'a typed codex opens no conversation');
+  await page.keyboard.press('Control+c');
+  await page.keyboard.type('echo AFTER_CODEX');
+  await page.keyboard.press('Enter');
+  await waitFor(async () => /\nAFTER_CODEX/.test(await terminal.innerText()), 'Ctrl+C ends Codex and the prompt comes back');
+  assert.equal((await state()).terminals[0].nativeMode, null);
+  await page.screenshot({ path: path.join(output, 'terminal-codex.png') });
 
   assert.deepEqual(errors, []);
-  console.log(`PASS: macOS ${packaged ? 'packaged' : 'development'} app runs a ${shellName} terminal and hands a typed codex to native mode; screenshots: ${output}`);
+  console.log(`PASS: macOS ${packaged ? 'packaged' : 'development'} app runs a ${shellName} terminal and runs a typed codex in it; screenshots: ${output}`);
 } finally {
   if (application) {
     if (savedClipboard !== null) await application.evaluate(({ clipboard }, text) => clipboard.writeText(text), savedClipboard).catch(() => {});

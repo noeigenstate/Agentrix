@@ -284,8 +284,15 @@ test('a Claude role stopped while it staggers wakes at once and never sends its 
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
   // A Git folder gives the run its team, whose inbox carries the stop.
   execFileSync('git', ['init', '-q', root], { windowsHide: true });
-  const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
-    ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true } : null });
+  // The stagger starts only after the run's control connection registers, so a run that slept it out ends at least the
+  // stagger's length after this registration, however long the run took to get there on a slow machine.
+  let registeredAt, reference;
+  t.after(() => clearTimeout(reference));
+  const control = createDispatchControl({ resolveRun: auth => {
+    if (auth.sessionKey !== 'synthetic-session' || auth.capability !== 'synthetic-capability') return null;
+    if (registeredAt === undefined) { registeredAt = Date.now(); reference = setTimeout(() => { staggerOver = true; }, 2000); }
+    return { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true };
+  } });
   const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
   let requested = false, stdout = '', staggerOver = false;
   control.onRequest('claude-sdk.run', answeringBroker('Synthetic answer', { onRun: () => { requested = true; } }));
@@ -294,9 +301,6 @@ test('a Claude role stopped while it staggers wakes at once and never sends its 
   fs.writeFileSync(brief, 'Synthetic task');
   const env = apiEnvironment({ ...dispatchEnvironment(), HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'),
     AGENTRIX_BOOTSTRAP: bootstrap }, 'sk-ant-api03-gui-offline-only', 'gui');
-  // The stagger's own length, started first: a run that slept it out ends after this fires.
-  const reference = setTimeout(() => { staggerOver = true; }, 2000);
-  t.after(() => clearTimeout(reference));
   const finished = run(['claude', '--role', 'review', '--title', 'Staggered role', '--model', 'synthetic-model', '--effort', 'high',
     '--stagger-ms', '2000', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
     env, stdout: { write: value => { stdout += value; } }, launch: () => { throw new Error('a Claude role must not launch a CLI'); },
@@ -305,6 +309,9 @@ test('a Claude role stopped while it staggers wakes at once and never sends its 
   let worker;
   for (let n = 0; n < 400 && !(worker = team?.live().find(entry => entry.controls)); n++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.ok(worker, stdout);
+  // The stop is queued once the run is registered, so it lands while the run staggers rather than before.
+  for (let n = 0; n < 400 && registeredAt === undefined; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(registeredAt !== undefined, stdout);
   await team.queueControl(worker.id, { id: randomUUID(), type: 'stop', at: Date.now(), reason: 'lead', noResume: true });
   assert.equal(await finished, 1, stdout);
   assert.equal(staggerOver, false, 'the stop woke the stagger');

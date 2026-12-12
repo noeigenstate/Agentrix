@@ -107,7 +107,7 @@ function fakeDispatchModule(settingsFile, helperFormat) {
       tell({ kind: 'nested', output: result.stdout });
     }
     const code = process.env.LAB_FAKE_EARLY_EXIT === 'yes' ? 'process.exit(0);\n'
-      : 'module.exports = ' + (config.model === 'gpt-6.1-sol' || orchestrated ? 3 : 2) + ';\n';
+      : 'module.exports = ' + (config.model === 'claude-opus-5-5' || orchestrated ? 3 : 2) + ';\n';
     fs.writeFileSync('src/a/value.cjs', code);
     fs.mkdirSync('src/new', { recursive: true }); fs.writeFileSync('src/new/helper.cjs', 'module.exports = true;\n');
     fs.writeFileSync('plan.md', 'LEAD_NOTE_ONLY\n');
@@ -231,7 +231,8 @@ async function fixture(t, options = {}) {
   };
   t.after(async () => { engine.close(); await engine.active?.done; });
   const task = await profileTask(projectPath, commit);
-  const input = { ...historySelection([task]), arms: ['sol', 'sonnet'], repeats: 1, budgetUsd: 10 };
+  // The Lab refuses a Codex approach before it starts (dispatch.cjs CODEX_UNAVAILABLE), so runs use the Claude arms.
+  const input = { ...historySelection([task]), arms: ['opus', 'sonnet'], repeats: 1, budgetUsd: 10 };
   const logs = async () => {
     const values = [];
     for (const experiment of await engine.list()) for (const run of experiment.runs) for (const name of ['worker', 'review']) {
@@ -338,7 +339,9 @@ isolatedTest('a fake helper runs, grades and saves both arms without changing th
   assert.equal(await fs.readFile(path.join(f.projectPath, 'owner-notes.txt'), 'utf8'), 'The owner is still working here.\n');
   assert.equal(await fs.stat(path.join(f.projectPath, '.git/agentrix')).catch(() => null), null);
   const calls = await f.readCalls();
-  const sol = calls.find(args => args[0] === 'codex'); assert.ok(sol.includes('--fast')); assert.equal(sol[sol.indexOf('--effort') + 1], 'max');
+  assert.equal(calls.some(args => args[0] === 'codex'), false);
+  const opus = calls.find(args => args[args.indexOf('--model') + 1] === 'claude-opus-5-5' && args[args.indexOf('--role') + 1] === '执行');
+  assert.equal(opus[opus.indexOf('--effort') + 1], 'high');
   assert.equal(calls.filter(args => args[args.indexOf('--role') + 1] === '审查').length, 2);
   const reopened = new LabEngine({ userData: f.userData, getProjects: () => [f.project], helper: f.helper, prices });
   assert.deepEqual(await reopened.list(), [experiment]);
@@ -361,7 +364,8 @@ isolatedTest('all four arms include nested usage, phase evidence and cleanup of 
   const experiment = (await f.engine.list())[0], orchestrated = experiment.runs[0];
   const states = experiment.runs.map(run => run.state);
   if (states[0] !== 'passed') t.diagnostic(await f.logs());
-  assert.deepEqual(states, ['passed', 'failed', 'passed', 'failed']);
+  assert.deepEqual(states, ['passed', 'passed', 'error', 'failed']);
+  assert.match(experiment.runs[2].error, /Codex/);
   assert.ok(Math.abs(orchestrated.costUsd - 0.12) < 1e-8); assert.equal(orchestrated.outputTokens, 150);
   assert.equal(orchestrated.rework, null);
   assert.deepEqual(orchestrated.phases, [{ name: 'build', ms: 2000, count: 1 }], 'only the metered nested worker, not the lead or blind review');
@@ -398,9 +402,9 @@ test('budget stops new runs before the reserved estimate would exceed the budget
 isolatedTest('unknown real cost remains null while budget accounting reserves the estimate', async t => {
   const f = await fixture(t);
   f.engine.env.LAB_FAKE_UNKNOWN = 'yes';
-  await f.engine.start({ ...f.input, budgetUsd: 0.7 }); await f.engine.active.done;
+  await f.engine.start({ ...f.input, budgetUsd: 1 }); await f.engine.active.done;
   const experiment = (await f.engine.list())[0];
-  assert.equal(experiment.runs[0].costUsd, null); assert.equal(experiment.spentUsd, 0.62);
+  assert.equal(experiment.runs[0].costUsd, null); assert.equal(experiment.spentUsd, 0.92);
   assert.deepEqual(experiment.runs.map(run => run.state), ['passed', 'stopped'], JSON.stringify(experiment.runs));
 });
 
@@ -433,9 +437,9 @@ isolatedTest('an actually spawned fake model with lost usage still reserves the 
     child.stdout.pipe(process.stdout); child.stderr.pipe(process.stderr);
     return new Promise((resolve, reject) => { child.once('error', reject); child.once('close', resolve); });
   };`);
-  await f.engine.start({ ...f.input, budgetUsd: 0.7 }); await f.engine.active.done;
+  await f.engine.start({ ...f.input, budgetUsd: 1 }); await f.engine.active.done;
   const experiment = (await f.engine.list())[0];
-  assert.equal(experiment.spentUsd, 0.62);
+  assert.equal(experiment.spentUsd, 0.92);
   assert.deepEqual(experiment.runs.map(run => run.state), ['error', 'stopped']);
 });
 
@@ -464,7 +468,7 @@ isolatedTest('stop kills detached descendants before worktree cleanup and marks 
 isolatedTest('a run timeout produces an error and ends its child before cleanup', async t => {
   const f = await fixture(t, { timeoutMs: 5000 }), pidFile = path.join(f.directory, 'child.pid');
   f.engine.env.LAB_FAKE_HANG = 'yes'; f.engine.env.LAB_FAKE_CHILD = pidFile;
-  await f.engine.start({ ...f.input, budgetUsd: 0.7 }); await f.engine.active.done;
+  await f.engine.start({ ...f.input, budgetUsd: 1 }); await f.engine.active.done;
   const experiment = (await f.engine.list())[0]; assert.equal(experiment.runs[0].state, 'error');
   assert.match(experiment.runs[0].error, /超时/);
   const pid = await orphanPid(f); assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });

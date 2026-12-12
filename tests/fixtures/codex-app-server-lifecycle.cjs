@@ -10,9 +10,10 @@ function codexReadDelayEnv(env) {
   return delays ? { SYNTHETIC_CODEX_READ_DELAYS: delays, ...env } : env;
 }
 
+// A test's own timeout is written for a workstation and stretched like the default one.
 function test(name, options, body) {
   if (typeof options === 'function') { body = options; options = {}; }
-  return nodeTest(name, { timeout: TEST_TIMEOUT, ...options }, body);
+  return nodeTest(name, { ...options, timeout: options.timeout ? options.timeout * scale : TEST_TIMEOUT }, body);
 }
 function deadline(promise, label, timeout = CLEANUP_TIMEOUT) {
   let timer;

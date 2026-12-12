@@ -321,6 +321,17 @@ async function createSSHFixture({ password = false, unknownHost = false, nativeW
 function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: '2.1.317' }), open = () => null, roleTools, bootstrap, operations: extra = {} }) {
   const requests = [], children = new Map(), cli = path.join(__dirname, '..', 'fixtures', 'claude-sdk-cli.cjs');
   const carried = new Map(), servers = [];
+  // As the worker's claude_open and shell_open do, each child leads a process group of its own on POSIX, and its close ends
+  // the whole group (remote-worker.py end_tree): a role's commands left behind would outlive the process they belong to.
+  const start = (command, args, options) => spawn(command, args, { detached: process.platform !== 'win32', ...options });
+  const end = child => {
+    if (!child) return;
+    // The group outlives its leader while a member still runs, so it is signalled even after the leader exited.
+    if (process.platform !== 'win32' && child.pid) {
+      try { return void process.kill(-child.pid, 'SIGKILL'); } catch { }
+    }
+    child.kill();
+  };
   let link, carriedNext = 0;
   const realTarget = file => {
     let parent = file;
@@ -359,7 +370,7 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
       if (message.cwd && !message.hidden?.length) return new Error('Invalid remote Claude Code environment.');
       const hidden = (message.hidden ?? []).map(rule => new RegExp(rule, 'i'));
       const base = Object.fromEntries(Object.entries(serverEnv).filter(([name]) => !hidden.some(rule => rule.test(name))));
-      const child = spawn(process.execPath, [cli, 'claude', ...message.args], { cwd: message.cwd ?? folder, env: { ...base, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
+      const child = start(process.execPath, [cli, 'claude', ...message.args], { cwd: message.cwd ?? folder, env: { ...base, ...message.env }, stdio: ['pipe', 'pipe', 'pipe'] });
       children.set(message.processId, child);
       const data = stream => chunk => deliver({ type: 'claude-data', processId: message.processId, stream, data: chunk.toString('base64') });
       child.stdout.on('data', data('stdout')); child.stderr.on('data', data('stderr'));
@@ -368,7 +379,7 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
     },
     'shell-open': (message, deliver) => {
       const { shellExecutable } = require('../../electron/features/claude-sdk/shell.cjs');
-      const child = spawn(shellExecutable(process.env), ['-c', message.command], { cwd: folder, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = start(shellExecutable(process.env), ['-c', message.command], { cwd: folder, env: serverEnv, stdio: ['ignore', 'pipe', 'pipe'] });
       children.set(message.processId, child);
       const data = stream => chunk => deliver({ type: 'shell-data', processId: message.processId, stream, data: chunk.toString('base64') });
       child.stdout.on('data', data('stdout')); child.stderr.on('data', data('stderr'));
@@ -378,10 +389,10 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
       });
       return { started: true };
     },
-    'shell-close': message => { children.get(message.processId)?.kill(); return {}; },
+    'shell-close': message => { end(children.get(message.processId)); return {}; },
     'claude-input': message => { children.get(message.processId)?.stdin.write(Buffer.from(message.data, 'base64')); return {}; },
     'claude-eof': message => { children.get(message.processId)?.stdin.end(); return {}; },
-    'claude-close': message => { children.get(message.processId)?.kill(); return {}; },
+    'claude-close': message => { end(children.get(message.processId)); return {}; },
     // The worker's dispatch_stop: the server's helper queues the owner's stop in the run's inbox.
     'dispatch-stop': message => new Promise(resolve => {
       const child = spawn(roleTools.command, [roleTools.script, 'stop', message.runId, '--events', 'jsonl', '--reason', 'owner', '--cwd', message.cwd],
@@ -436,7 +447,7 @@ function claudeHost({ spawn, folder, serverEnv, info, check = () => ({ version: 
     return { pipeName, projectId, sessionKey, controlAddress, controlCapability: capability };
   }
   const stop = () => {
-    for (const child of children.values()) child.kill();
+    for (const child of children.values()) end(child);
     for (const [id, socket] of carried) { carried.delete(id); socket.destroy(); }
   };
   return { requests, serve, children, close: () => { stop(); for (const server of servers) server.close(); }, connect: () => ({

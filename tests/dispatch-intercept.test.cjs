@@ -240,37 +240,32 @@ test('a native owner receives shim depth zero while account reads remain without
   assert.equal(owner.PATH, 'tools'); assert.equal(owner.CODEX_HOME, 'test-codex-home');
 });
 
-// The terminal's own PATH stays clean; only the Claude Code its wrapper starts is a planner.
-const probe = `const p=require('path');process.stdout.write('PLANNER='+JSON.stringify({first:(process.env.PATH||process.env.Path).split(p.delimiter)[0],`
-  + `depth:process.env.AGENTRIX_DISPATCH_DEPTH,hook:process.env.CLAUDE_ENV_FILE})+'\\nARGV='+JSON.stringify(process.argv.slice(2))+'\\n')`;
-for (const kind of ['bash', 'zsh']) test(`the ${kind} terminal's PATH has no shims and the claude it starts has them first at depth zero`, {
+// A terminal is the owner's own shell (since beta.8): its PATH has no shims, and the claude typed there is the owner's
+// claude on PATH, run with the typed words only, outside any planner.
+const probe = `const p=require('path');process.stdout.write('OWNER='+JSON.stringify({first:(process.env.PATH||process.env.Path).split(p.delimiter)[0],`
+  + `depth:process.env.AGENTRIX_DISPATCH_DEPTH ?? null,bootstrap:process.env.AGENTRIX_BOOTSTRAP ?? null,hook:process.env.CLAUDE_ENV_FILE ?? null})+'\\nARGV='+JSON.stringify(process.argv.slice(2))+'\\n')`;
+for (const kind of ['bash', 'zsh']) test(`the ${kind} terminal's PATH has no shims and the claude it starts runs as the owner's, outside any planner`, {
   skip: process.platform === 'win32' ? `${kind}-integration runs in Linux and macOS terminals only` : !findShell(kind) && `${kind} is not installed here`, timeout: 60000,
 }, t => {
-  const folder = temporary(t), home = path.join(folder, 'home'), claude = path.join(folder, 'claude');
-  fs.mkdirSync(home);
+  const folder = temporary(t), home = path.join(folder, 'home'), bin = path.join(folder, 'bin');
+  fs.mkdirSync(home); fs.mkdirSync(bin);
   fs.writeFileSync(path.join(folder, 'probe.cjs'), probe);
-  fs.writeFileSync(claude, `#!/bin/sh\nexec "${process.execPath}" "${path.join(folder, 'probe.cjs')}" "$@"\n`, { mode: 0o755 });
+  fs.writeFileSync(path.join(bin, 'claude'), `#!/bin/sh\nexec "${process.execPath}" "${path.join(folder, 'probe.cjs')}" "$@"\n`, { mode: 0o755 });
   fs.writeFileSync(path.join(folder, 'event.cjs'), '');
-  const { claudeEnvFile } = sessionBootstrap(folder);
-  const env = { ...isolatedEnvironment(home), AGENTRIX_BOOTSTRAP: path.join(folder, 'bootstrap.json'), AGENTRIX_NODE: process.execPath,
-    AGENTRIX_EVENT_HELPER: path.join(folder, 'event.cjs'), AGENTRIX_CLAUDE_EXECUTABLE: claude, AGENTRIX_DISPATCH_DEPTH: '0' };
+  sessionBootstrap(folder);
+  const owner = isolatedEnvironment(home);
+  const env = { ...owner, PATH: `${bin}:${owner.PATH || '/usr/bin:/bin'}`, AGENTRIX_BOOTSTRAP: path.join(folder, 'bootstrap.json'), AGENTRIX_NODE: process.execPath,
+    AGENTRIX_EVENT_HELPER: path.join(folder, 'event.cjs'), AGENTRIX_DISPATCH_DEPTH: '0' };
   const script = `${kind === 'zsh' ? 'source "$1" zshrc' : 'source "$1"'}\nprintf 'SHELL=%s|%s\\n' "\${PATH%%:*}" "\${AGENTRIX_DISPATCH_DEPTH-unset}"\n`
-    + `claude 'fix the test'\nclaude -p 'say "hi" \\'\nclaude --version\n__pg_node=/missing/node\nclaude 'fix it'\n`;
+    + `claude 'fix the test'\nclaude -p 'say "hi" \\'\nclaude --version\n`;
   const result = spawnSync(findShell(kind), [...(kind === 'bash' ? ['--noprofile', '--norc'] : ['-f']), '-c', script, kind, path.join(root, `integration/${kind}-integration.${kind}`)],
     { cwd: folder, env, encoding: 'utf8', timeout: 30000 });
   assert.equal(result.status, 0, result.stderr);
   const [first, depth] = /SHELL=(.*)\|(.*)/.exec(result.stdout).slice(1);
   assert.notEqual(first, shims); assert.equal(depth, 'unset');
-  assert.deepEqual(JSON.parse(/PLANNER=(.*)/.exec(result.stdout)[1]), { first: shims, depth: '0', hook: claudeEnvFile });
-  // A conversation gets the role tools as one word, so with no settings, note or lead arguments between them the prompt is
-  // still the prompt; their server gets the planner's environment. A print or utility call gets none, and when the helper
-  // cannot run the CLI starts with the user's words alone.
-  const [[tools, ...words], ...others] = [...result.stdout.matchAll(/ARGV=(.*)/g)].map(match => JSON.parse(match[1]));
-  assert.deepEqual(words, ['fix the test']);
-  const server = toolServer(tools).env;
-  assert.deepEqual([server.AGENTRIX_BOOTSTRAP, server.AGENTRIX_DISPATCH_DEPTH, server.AGENTRIX_SHIMS, server.AGENTRIX_SHIM_NODE, server.AGENTRIX_SEATS],
-    [env.AGENTRIX_BOOTSTRAP, '0', shims, process.execPath, 'null']);
-  assert.deepEqual(others, [['-p', 'say "hi" \\'], ['--version'], ['fix it']]);
+  assert.deepEqual(JSON.parse(/OWNER=(.*)/.exec(result.stdout)[1]), { first: bin, depth: null, bootstrap: null, hook: null });
+  // No role tools, note or settings in front: each call has exactly the words typed.
+  assert.deepEqual([...result.stdout.matchAll(/ARGV=(.*)/g)].map(match => JSON.parse(match[1])), [['fix the test'], ['-p', 'say "hi" \\'], ['--version']]);
 });
 
 const shimCases = powershells.flatMap(([version, shell]) => ['cmd', 'ps1'].map(extension => ({ version, shell, extension })));

@@ -74,7 +74,8 @@ test("host MCP servers and owner skills are turned off by name and file while pr
 });
 
 test('every Codex start and resume carries the projection, runs without host routing variables and tells a global rules file', async t => {
-  const lifetime = resources(t), root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-projection-'));
+  // The real path: the stand-in names skills after its working folder, which macOS reports under /private/var.
+  const lifetime = resources(t), root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-projection-')));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const home = path.join(root, 'codex-home'), log = path.join(root, 'requests.jsonl');
   fs.mkdirSync(home);

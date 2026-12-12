@@ -25,7 +25,8 @@ const safeStorage = { isEncryptionAvailable: () => true, encryptString: value =>
 // server user is root, where the stand-in, as Claude Code does, refuses bypassPermissions.
 // `permissions`: Settings → Claude Code 权限 as main holds it ({ value }), read again by the session as it decides.
 function sshClaude(t, { root = false, check = () => ({ version: '2.1.317', root }), server: serverExtra = {}, permissions = null } = {}) {
-  const scope = fixtureProcesses(t, 'agx-ssh-claude-'), server = path.join(scope.directory, 'server');
+  // The real path: the stand-in names its records after its working folder, which macOS reports under /private/var.
+  const scope = fixtureProcesses(t, 'agx-ssh-claude-'), server = path.join(fs.realpathSync.native(scope.directory), 'server');
   const folder = path.join(server, 'project'), config = path.join(server, 'claude');
   fs.mkdirSync(folder, { recursive: true }); fs.mkdirSync(config);
   const serverEnv = { PATH: path.dirname(process.execPath), HOME: server, USERPROFILE: server, CLAUDE_CONFIG_DIR: config, AGENTRIX_FAKE_OUTPUT: server,

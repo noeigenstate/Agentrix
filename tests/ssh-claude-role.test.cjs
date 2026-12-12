@@ -25,6 +25,7 @@ const { roleResultServer } = require('../integration/role-artifacts.cjs');
 const dispatch = require('../integration/dispatch.cjs');
 const { fixtureProcesses } = require('./fixtures/claude-sdk-processes.cjs');
 const { claudeHost } = require('./helpers/ssh-fixture.cjs');
+const { waitFor } = require('../scripts/wait.mjs');
 
 let sdkModule;
 try { sdkModule = require.resolve('@anthropic-ai/claude-agent-sdk'); } catch { }
@@ -538,7 +539,10 @@ test('the owner’s stop for a running role of an SSH project ends it on the ser
   await f.until(() => f.records()[0]?.done === true && f.roleEnds.length === 1, 'the stopped run’s end');
   assert.equal(f.roleEnds[0].reason, 'killed');
   assert.equal(f.host.requests.filter(message => message.op === 'dispatch-stop').length, 1);
-  assert.throws(() => process.kill(Number(fs.readFileSync(held, 'utf8')), 0), { code: 'ESRCH' });
+  // The ended command is gone once the kernel has reaped it; an orphan waits briefly for init to collect it.
+  const pid = Number(fs.readFileSync(held, 'utf8'));
+  await waitFor(() => { try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; } }, 'the role’s own command is reaped', 5000);
+  assert.throws(() => process.kill(pid, 0), { code: 'ESRCH' });
 });
 
 test('a lead whose SSH pane is restarting when its channel goes away is told of the ended run once its session is back', { skip, timeout: 120000 }, async t => {

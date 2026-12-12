@@ -245,8 +245,9 @@ const host = {
   }),
   projectFacts: (cwd, options) => require(path.join(integrationDir, 'project-facts.cjs')).projectFacts(cwd, options),
   summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage, forgetModeNote,
-  // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH.
-  createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,
+  // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH. An AppImage's
+  // command folder lies in its mount, which vanishes when the app quits; like the rest of the mount it stays out (withoutAppImage).
+  createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged && !process.env.APPIMAGE ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,
   handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
   get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },

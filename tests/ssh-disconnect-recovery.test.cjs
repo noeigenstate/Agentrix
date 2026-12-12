@@ -31,7 +31,8 @@ const CONV_ID = '670f1895-da18-4940-b596-4e80e0c3c387';
 
 function createSshClaudeHarness(t, { reconnectOptions, allowConnect, now = Date.now } = {}) {
   const scope = fixtureProcesses(t, 'agx-ssh-reconn-');
-  const server = path.join(scope.directory, 'server');
+  // The real path: the stand-in names its records after its working folder, which macOS reports under /private/var.
+  const server = path.join(fs.realpathSync.native(scope.directory), 'server');
   const folder = path.join(server, 'project');
   const config = path.join(server, 'claude');
   fs.mkdirSync(folder, { recursive: true });
