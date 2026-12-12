@@ -18,9 +18,9 @@ const { fakeFiles, fakeProbe, NATIVE } = require('./helpers/claude-files.cjs');
 const { adapterOf } = require('../electron/features/cli-adapters/registry.mjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 
-const ALWAYS = ['start_role', 'role_result'];
+const ALWAYS = ['start_role', 'start_roles', 'role_result'];
 
-test('start_role and role_result are listed to load always, and the other lead tools stay deferred', async () => {
+test('start_role, start_roles and role_result are listed to load always, and the other lead tools stay deferred', async () => {
   const input = new PassThrough(), output = new PassThrough();
   const served = serve({ roles: { list: () => TOOLS, tools: {} }, input, output });
   input.end(JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list' }) + '\n');

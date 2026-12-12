@@ -34,7 +34,8 @@ test('rosterRuns classifies saved lost runs as failed and killed runs as stopped
   assert.deepEqual(runs.map(run => [run.id, run.state]), [['run-lost', 'failed'], ['run-killed', 'stopped']]);
 });
 
-// The report's 完成状态 and 改动摘要 come from the role's own handed-back fields, never from its words; an older record without them has none.
+// A handback's findings, checks and unchecked items come from the role's own handed-back fields, never from its words; an older record without them
+// has none. The room's report card no longer draws them (RoomReport.tsx): main still records them.
 test('handback carries the role’s findings, each check it ran and what it left unchecked, bounded; bad rows are left out', () => {
   const { handback } = require('../electron/app/room-runs.cjs');
   const run = { answer_text: '做完了。', needs_decision_json: null, findings_json: JSON.stringify(['改了按钮', { text: '对象里的一条' }, '', 'x'.repeat(900)]),

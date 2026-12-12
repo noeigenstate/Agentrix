@@ -155,6 +155,11 @@ const START_FIELDS = {
   parent_task_id: text('Parent task UUID for a fresh task.'),
   depends_on: strings,
 };
+const EFFORT = oneOf('low', 'medium', 'high');
+const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = START_FIELDS;
+const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: flag,
+  roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: { ...ROLE_FIELDS,
+    effort: EFFORT, ownerSections: { ...strings, description: 'Headings (or words in them) of the owner\'s message this role reads after its opening' } } } } } };
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
@@ -164,6 +169,8 @@ const TOOLS = [
       + 'Locally, roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, '
       + 'earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes.',
     inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
+  { name: 'start_roles', ...ALWAYS_LOAD, inputSchema: START_ROLES,
+    description: 'Start 1-20 roles at once, each as start_role; shared and ownerMessage apply to all. Returns started and failed.' },
   SUGGEST_SCOPE_TOOL,
   { name: 'roles_status',
     description: 'Show full running roles and the 10 newest endings first observed in the last 10 minutes, with counts for older and omitted recent endings. Use role_result for details.',
@@ -620,7 +627,8 @@ function startError(events) {
   return new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
 }
 
-function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title }) {
+function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title, effort }) {
+  if (effort !== undefined && !validInput(effort, EFFORT)) throw new Error('effort must be low, medium or high.');
   if (worktree !== undefined && readOnly) throw new Error('A read-only role cannot create a worktree.');
   if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
     throw new Error('from must be a non-empty branch or commit and requires worktree.');
@@ -637,15 +645,32 @@ const TASK_LIMIT = 262144;
 const WRITE_BRIEF = ' Write the task in brief instead.';
 
 // An ownerMessage task: the owner's words of this turn (lead-runs.cjs), or with a brief `ownerWords`.
-function ownerTask(turn, brief) {
+function ownerTask(turn, brief, sections) {
   if (turn?.state === 'automatic') throw new Error('ownerMessage: Agentrix, not the owner, started this turn (a role, CI or mode notice).' + WRITE_BRIEF);
   if (turn?.state !== 'owner' || !turn.inputs.length) throw new Error('ownerMessage: the owner\'s message of this turn is not available here.' + WRITE_BRIEF);
   // A code span, which briefLanguage skips: the role reports in its brief's or card's language, not this note's.
-  const words = turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n') || '`(Only images, attached.)`';
+  const words = ownerSection(turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n'), sections) || '`(Only images, attached.)`';
   const own = brief?.trim() ? brief : null;
   const length = own ? own.length + words.length : words.length;
   if (length > TASK_LIMIT) throw new Error(`ownerMessage: the task has ${length} characters, over the ${TASK_LIMIT} a role starts with.` + WRITE_BRIEF);
   return { task: own ?? words, ownerWords: own ? words : null, images: turn.inputs.flatMap(input => input.images) };
+}
+
+// The owner's words up to the first ##/### heading, then the sections whose heading holds a key; all of them when none does.
+function ownerSection(words, sections) {
+  const keys = sections?.map(key => key.trim().toLowerCase()).filter(Boolean);
+  if (!keys?.length) return words;
+  let fence = false, keep = null, level = 0, found = false;
+  const kept = words.split('\n').filter(line => {
+    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
+    const head = !fence && /^(#{2,3})\s+(.*)/.exec(line);
+    if (head && (!keep || head[1].length <= level)) {
+      [level, keep] = [head[1].length, keys.some(key => head[2].toLowerCase().includes(key))];
+      found ||= keep;
+    }
+    return keep !== false;
+  });
+  return found ? kept.join('\n') : words;
 }
 
 const readProjectFacts = cwd => require('./project-facts.cjs').projectFacts(cwd);
@@ -814,15 +839,16 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // and the batch every other start of the turn joins unless it wakes alone (native-session/role-batches.cjs). Over SSH and in a
   // terminal lead no router writes the turn, so ownerMessage asks for a brief there and each role wakes the lead on its own.
   const ownerTurns = new Set();
-  function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model }) {
+  function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
     if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
     if (typeof wakeAlone !== 'boolean') throw new Error('wakeAlone must be a boolean.');
     if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
     if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
+    if (ownerSections !== undefined && !validInput(ownerSections, strings)) throw new Error('ownerSections must list headings.');
     const turn = ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null;
     const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
     if (!ownerMessage) return { brief, ownerWords: null, images: [], turn, batch };
-    const { task, ownerWords, images } = ownerTask(turn, brief);
+    const { task, ownerWords, images } = ownerTask(turn, brief, ownerSections);
     if (images.length && !takesImages(worker, model)) {
       throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
     }
@@ -830,15 +856,17 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   }
   // What a turn's roles read first: facts (once a turn), shared text, owner's words. A call's shared text becomes the turn's only
   // once its run is listed and launched (commit(true)); a later call without one waits for that, so a call refused before it lends no text.
+  // start_roles takes one for all its roles.
   let round = null;
-  function roundPreface(turn, shared, ownerWords) {
+  function roundPreface(turn, shared) {
     const facts = () => { try { return String(projectFacts(cwd) ?? '').trim(); } catch { return ''; } };
     if (turn && round?.id !== turn.id) round = { id: turn.id, facts: facts(), shared: Promise.resolve('') };
     const current = turn ? round : null, own = shared?.trim(), prior = current?.shared ?? Promise.resolve(''), listed = Promise.withResolvers();
     if (current && own) current.shared = listed.promise.then(ok => ok ? own : prior);
-    const card = text => [[current ? current.facts : facts(), '# Project facts'], [text, '# Shared brief'], [ownerWords, '# The owner\'s message']]
+    const facts0 = current ? current.facts : facts();
+    const card = (text, words) => [[facts0, '# Project facts'], [text, '# Shared brief'], [words, '# The owner\'s message']]
       .flatMap(([part, heading]) => part ? [`${heading}\n\n${part}`] : []).join('\n\n');
-    return { commit: listed.resolve, text: shared !== undefined ? Promise.resolve(card(own)) : prior.then(card) };
+    return { commit: listed.resolve, text: words => shared !== undefined ? Promise.resolve(card(own, words)) : prior.then(text => card(text, words)) };
   }
   function claimOwnerTurn(turn) {
     if (!turn) return () => {};
@@ -923,87 +951,105 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     } finally { controller?.abort(); }
   }
 
+  // start_role, or a role of start_roles (`group`: the call's preface and launch wait).
+  async function startRole({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
+    ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
+    effort, ownerSections } = {}, group = null) {
+    bindConversation();
+    const launchRuns = runs, launchRegistry = registry;
+    const calledAt = Date.now();
+    if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
+    const choice = teamSeat(liveSeatMap(env.AGENTRIX_BOOTSTRAP), seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
+    const permissionNotice = readOnlyNotice(choice.access);
+    if (permissionNotice) [readOnly, allow] = [true, []];
+    const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections }), { batch } = owner;
+    validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title, effort });
+    const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
+    const preface = group?.preface ?? roundPreface(owner.turn, shared);
+    let release = () => {}, checkout, trackedId;
+    try {
+      if (toOwner === true) release = claimOwnerTurn(owner.turn);
+      if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
+      const work = checkout?.cwd ?? (folder || cwd);
+      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
+      const artifacts = await createRoleArtifacts(tempRoot), out = path.join(artifacts.folder, 'answer.md');
+      const files = writeStartFiles(artifacts.folder, owner, await preface.text(owner.ownerWords));
+      const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
+      const register = (runId, extra) => {
+        trackedId = runId;
+        const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, ...(batch && { batch }),
+          calledAt, observedStartAt: Date.now() }, extra);
+        launchRuns.set(runId, run);
+        return run;
+      };
+      const launched = batch && !checkout ? Promise.withResolvers() : null;
+      const starting = call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
+        ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
+        ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []), ...(effort ? ['--effort-cap', effort] : []),
+        '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
+        roleArtifacts: artifacts,
+        beforeLaunch: async runId => { const run = register(runId); await launchRegistry?.save([run]); },
+        ...(launched && { onLaunched: launched.resolve }),
+        onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
+      });
+      const launchedId = await startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice);
+      // The shared text is the turn's once the run is listed and launched: a call rolled back after that lends it to none.
+      if (launchedId) {
+        preface.commit(true);
+        lastRoleCwd = work;
+        return { id: launchedId, seat, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
+      }
+      const { events, timing } = await starting;
+      const started = events.find(event => event.type === 'dispatch.started');
+      const pending = events.find(event => event.type === 'dispatch.detached');
+      if (!started && !pending) throw startError(events);
+      const runId = (started ?? pending).id, status = timing.get(runId);
+      const routing = buildStartRouting(started, choice);
+      const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
+      const run = register(runId, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
+        startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
+      await launchRegistry?.save([run]);
+      preface.commit(true);
+      lastRoleCwd = work;
+      return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
+        ...(started?.taskId && { task_id: started.taskId }),
+        ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
+        ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
+        ...(permissionNotice && { readOnly, permissionNotice }),
+        ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
+    } catch (error) {
+      release();
+      if (!group) preface.commit(false);
+      if (trackedId) {
+        launchRuns.delete(trackedId);
+        await launchRegistry?.save([], trackedId);
+      }
+      await checkout?.rollback().catch(() => {});
+      throw error;
+    }
+  }
+
   const tools = {
     async suggest_scope(args = {}) {
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
-    async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
-      ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
+    start_role: args => startRole(args),
+    // Every role after the first of its CLI waits the same 1200 ms, about the time that one takes to write the prompt cache
+    // they read; adding the wait per role made the second and third start before it and the later ones wait for nothing.
+    async start_roles({ roles, shared, ownerMessage = false } = {}) {
+      const { items } = START_ROLES.properties.roles;
+      if (!Array.isArray(roles) || !roles.length || roles.length > 20) throw new Error('roles must list 1 to 20 roles.');
+      if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
       bindConversation();
-      const launchRuns = runs, launchRegistry = registry;
-      const calledAt = Date.now();
-      if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
-      const choice = teamSeat(liveSeatMap(env.AGENTRIX_BOOTSTRAP), seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
-      const permissionNotice = readOnlyNotice(choice.access);
-      if (permissionNotice) {
-        readOnly = true;
-        allow = [];
-      }
-      const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model }), { batch } = owner;
-      validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
-      const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
-      const preface = roundPreface(owner.turn, shared, owner.ownerWords);
-      let release = () => {}, checkout, trackedId;
-      try {
-        if (toOwner === true) release = claimOwnerTurn(owner.turn);
-        if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
-        const work = checkout?.cwd ?? (folder || cwd);
-        const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
-        const artifacts = await createRoleArtifacts(tempRoot), out = path.join(artifacts.folder, 'answer.md');
-        const files = writeStartFiles(artifacts.folder, owner, await preface.text);
-        const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
-        const register = (runId, extra) => {
-          trackedId = runId;
-          const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, ...(batch && { batch }),
-            calledAt, observedStartAt: Date.now() }, extra);
-          launchRuns.set(runId, run);
-          return run;
-        };
-        const launched = batch && !checkout ? Promise.withResolvers() : null;
-        const starting = call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
-          ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
-          ...worker.roleArgs(readOnly),
-          '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
-          roleArtifacts: artifacts,
-          beforeLaunch: async runId => { const run = register(runId); await launchRegistry?.save([run]); },
-          ...(launched && { onLaunched: launched.resolve }),
-          onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
-        });
-        const launchedId = await startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice);
-        // The shared text is the turn's once the run is listed and launched: a call rolled back after that lends it to none.
-        if (launchedId) {
-          preface.commit(true);
-          lastRoleCwd = work;
-          return { id: launchedId, seat, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
-        }
-        const { events, timing } = await starting;
-        const started = events.find(event => event.type === 'dispatch.started');
-        const pending = events.find(event => event.type === 'dispatch.detached');
-        if (!started && !pending) throw startError(events);
-        const runId = (started ?? pending).id, status = timing.get(runId);
-        const routing = buildStartRouting(started, choice);
-        const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
-        const run = register(runId, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
-          startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
-        await launchRegistry?.save([run]);
-        preface.commit(true);
-        lastRoleCwd = work;
-        return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
-          ...(started?.taskId && { task_id: started.taskId }),
-          ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
-          ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
-          ...(permissionNotice && { readOnly, permissionNotice }),
-          ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
-      } catch (error) {
-        release();
-        preface.commit(false);
-        if (trackedId) {
-          launchRuns.delete(trackedId);
-          await launchRegistry?.save([], trackedId);
-        }
-        await checkout?.rollback().catch(() => {});
-        throw error;
-      }
+      const preface = roundPreface(ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null, shared);
+      const seen = new Set(), stagger = agent => seen.has(agent) ? 1200 : (seen.add(agent), 0);
+      const results = await Promise.allSettled(roles.map(role => validInput(role, items)
+        ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }) : Promise.reject(new Error('Invalid role fields.'))));
+      preface.commit(results.some(result => result.status === 'fulfilled'));
+      const started = [], failed = [];
+      results.forEach((result, index) => result.status === 'fulfilled' ? started.push(result.value)
+        : failed.push({ index, seat: roles[index]?.seat, title: roles[index]?.title, error: String(result.reason?.message || result.reason) }));
+      return { started, failed };
     },
     async roles_status() {
       if (localLead) await loadRuns();

@@ -4,10 +4,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
+const { agentOfModel, workerOf } = require('../../electron/features/cli-adapters/workers.cjs');
 
 const UNKNOWN = '未知';
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const sum = values => values.length && values.every(value => value !== null) ? values.reduce((a, b) => a + b, 0) : null;
+// A total of the runs that reported a value, so one run stopped before it reported none leaves its group's total known;
+// unknown only when no run reported one.
+const reportedSum = values => values.some(value => value !== null) ? values.reduce((a, b) => a + (b ?? 0), 0) : null;
+const TOKENS = ['inputTokens', 'cachedTokens', 'outputTokens'];
 const shown = value => value === null || value === undefined ? UNKNOWN : value;
 
 // The provider family of a model; Claude, Gemini and the rest are totalled apart.
@@ -74,19 +79,23 @@ function subagentRuns(profile) {
   return rows;
 }
 
-// The orchestrator's totals from its recorded turns: each completed turn's tokens as the app reported them.
-function leadUsage(recorded, model) {
+// The orchestrator's totals from its recorded turns: each completed turn's tokens as the app reported them, turned into
+// uncached input, cached input and output by the rule the app uses for the same CLI's role runs (workers.cjs nativeUsage).
+// A CLI counts input its own way: one reports cached reads inside its input, another apart from it.
+function leadUsage(recorded, model, agent = null) {
   const turns = recorded?.turns ?? [];
-  const tokens = turns.map(turn => turn.tokens ?? null);
-  const part = read => tokens.map(value => value === null ? null : read(value));
-  return { seat: 'orchestrator', model, family: familyOf(model, 'claude'), turns: turns.length, messages: recorded ? recorded.messages.length : null,
-    inputTokens: sum(part(value => count(value.input) === null || count(value.cacheWrite) === null ? null : value.input + value.cacheWrite)),
-    cachedTokens: sum(part(value => count(value.cachedInput))), outputTokens: sum(part(value => count(value.output))) };
+  const cli = agent ?? (model ? agentOfModel(model) : null), worker = cli ? workerOf(cli) : null;
+  const tokens = turns.map(turn => turn.tokens && worker ? worker.nativeUsage(turn.tokens).usage : null);
+  const part = key => tokens.map(value => value === null ? null : count(value[key]));
+  return { seat: 'orchestrator', agent: cli, model, family: familyOf(model, cli), turns: turns.length, messages: recorded ? recorded.messages.length : null,
+    inputTokens: sum(part('inputTokens')), cachedTokens: sum(part('cachedTokens')), outputTokens: sum(part('outputTokens')) };
 }
 
+// The tokens of a group total the runs that reported them; unreportedRuns counts the runs missing any of them.
 function totals(rows) {
-  return { conversations: rows.length, messages: sum(rows.map(row => row.messages)), inputTokens: sum(rows.map(row => row.inputTokens)),
-    cachedTokens: sum(rows.map(row => row.cachedTokens)), outputTokens: sum(rows.map(row => row.outputTokens)) };
+  return { conversations: rows.length, messages: sum(rows.map(row => row.messages)),
+    ...Object.fromEntries(TOKENS.map(key => [key, reportedSum(rows.map(row => row[key]))])),
+    unreportedRuns: rows.filter(row => TOKENS.some(key => row[key] === null)).length };
 }
 
 // The record kept in results.json: the orchestrator, each seat and each family, unknown values as 未知.

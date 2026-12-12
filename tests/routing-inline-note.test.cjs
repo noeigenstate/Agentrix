@@ -117,14 +117,14 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     sshClaimingWords: launchNote({ conductor: true, remote: true, roles, ownerWords: true }) };
   for (const [name, note] of Object.entries(local)) {
     assert.match(note, /one start_role with toOwner: true and no brief \(Agentrix hands the role the owner's words\)/, name);
-    assert.match(note, /Call start_role once per part in one turn, heaviest first, each with ownerMessage: true; each starts at once\. /, name);
-    assert.match(note, /each starts at once\. Use ownerMessage only in the turn the owner's message began;/, name);
-    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: .* Give wakeAlone: true to a start to handle its end alone/, name);
-    assert.doesNotMatch(note, /start_roles/, name);
-    assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
+    assert.match(note, /Start 2\+ parts with one start_roles, heaviest first, one part with start_role; each starts at once\. /, name);
+    assert.match(note, /each starts at once\. ownerMessage: true only in the owner's turn, else write the task into each brief;/, name);
+    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: .* wakeAlone: true makes a start wake you alone\. /, name);
+    assert.match(note, /wake you alone\. A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report\. /, name);
+    assert.match(note, /2-3 lines, never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
   }
   for (const [name, note] of Object.entries(others)) {
-    assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone|no brief/, name);
+    assert.doesNotMatch(note, /start_roles|ownerMessage|ownerSections|wakeAlone|Auto-check|no brief/, name);
     assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
     assert.match(note, /Put every start_role in one reply, heaviest part first\. Each brief: only that role's part/, name);
     assert.doesNotMatch(note, /in shared|shared on/, name);
@@ -132,7 +132,7 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     assert.match(note, /quoted exactly; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
   }
   for (const [name, note] of Object.entries(local)) {
-    assert.match(note, /Put what a turn's roles share \(interfaces, rules\) once in shared on its first start_role; every role of the turn gets it\. Each brief: only that role's part/, name);
+    assert.match(note, /Put what roles share \(interfaces, rules\) once in shared; the whole turn gets it\. Each brief: only that role's part/, name);
   }
 });
 

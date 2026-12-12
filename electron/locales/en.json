@@ -3587,5 +3587,13 @@
   "异常兜底更稳": "Steadier failure handling",
   "角色启动失败或重启时被中断，会自动收尾并及时提醒总指挥，不再漏报或重复汇报。": "When a role fails to start or is interrupted by a restart, it is wrapped up automatically and the lead is told promptly, with no missed or repeated reports.",
   "角色只听总指挥": "Roles answer only to the lead",
-  "角色之间不再私下商量，统一由总指挥分派、按单执行，不做多余设计；遇到阻塞立刻交总指挥裁决。": "Roles no longer confer among themselves: the lead assigns every task, roles do exactly what it says without extra design, and anything blocking goes straight to the lead to decide."
+  "角色之间不再私下商量，统一由总指挥分派、按单执行，不做多余设计；遇到阻塞立刻交总指挥裁决。": "Roles no longer confer among themselves: the lead assigns every task, roles do exactly what it says without extra design, and anything blocking goes straight to the lead to decide.",
+  "并行再提速": "Even faster parallel work",
+  "总指挥可以一次派出多个角色，它们共用缓存并提前带上要改的文件，复杂的并行任务耗时更短、词元用量更少。": "The lead can send out several roles at once; they share a cache and start with the files they will change, so complex parallel tasks take less time and use fewer tokens.",
+  "交回自动跑测": "Tests run on hand-back",
+  "一批写代码的角色都正常交回后，会自动跑一次项目测试并附上结果，测试通过时总指挥直接向你汇报。": "Once every coding role in a batch has handed back normally, the project tests run once and their result comes along, so when they pass the lead reports to you straight away.",
+  "卡片更清爽": "Cleaner report cards",
+  "角色交回卡片去掉了“完成状态”“改动摘要”“详细说明”三个折叠区，只留关键结论、数据和待你决定的事。": "A role's hand-back card drops the \"Completion status\", \"Change summary\" and \"Details\" sections and keeps only the key conclusions, figures and what is waiting for your decision.",
+  "回放不再串号": "History replay keeps senders straight",
+  "重连或重启后，角色交回时发给总指挥的内部提醒不会再被误显示成你发出的消息。": "After a reconnect or restart, the internal notice a role sends the lead on hand-back is no longer shown as a message from you."
 }

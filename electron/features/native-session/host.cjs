@@ -5,9 +5,12 @@ const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
 const { isLeadRun, isLeadRunRead, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
-const { createRoleBatches } = require('./role-batches.cjs');
+const { createRoleBatches, runProjectCheck } = require('./role-batches.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
+
+// The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
+const SLOW_CHECK_LIMIT = 64;
 
 function rememberRoleInput(inputs, s, clientMessageId, release) {
   if (!inputs.has(s)) inputs.set(s, new Map());
@@ -72,7 +75,7 @@ function roleStuck(deps, id, runId) {
 }
 
 function createRoleDelivery(deps) {
-  const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap();
+  const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap(), slowCheckCwds = new Set();
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
@@ -82,6 +85,16 @@ function createRoleDelivery(deps) {
     readResult: (id, project, runId) => project?.kind !== 'ssh' && deps.readLeadHandback ? deps.readLeadHandback(deps.sessions.get(id), project, runId) : null,
     stuck: (id, runId) => roleStuck(deps, id, runId),
     bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
+    // A local batch's one check; role-batches.cjs never asks it for an SSH project. Once a repo's test script times out, skip it for this session.
+    runBatchCheck: deps.runBatchCheck === undefined ? async cwd => {
+      if (slowCheckCwds.has(cwd)) return null;
+      const result = await runProjectCheck(cwd);
+      if (result && result.exitCode === null) {
+        if (slowCheckCwds.size >= SLOW_CHECK_LIMIT) slowCheckCwds.delete(slowCheckCwds.values().next().value);
+        slowCheckCwds.add(cwd);
+      }
+      return result;
+    } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs,
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
   (id, notice) => send(deps.sessions.get(id), notice));
@@ -443,13 +456,41 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
 }
 
 // A local, non-takeover note was made before this refresh: once the handoff holds only the placeholder, the note no
-// longer asks to read it (handoff.cjs withoutEmptyHandoff).
+// longer asks to read it (handoff.cjs withoutEmptyHandoff). A local conductor lead's note then ends with the project's overview.
 async function refreshNativeHandoff(deps, spec, remote, cwd = spec.cwd) {
   if (!deps.refreshHandoff || spec.kind === 'ssh' && !remote) return;
   await deps.refreshHandoff(deps.findProject(spec.terminalId), spec.terminalId, cwd, remote).catch(() => {});
+  const prior = overviewBase.get(spec);
+  if (prior && spec.context === prior.last) spec.context = prior.base;
   if (spec.kind !== 'ssh' && !spec.takeover && deps.withoutEmptyHandoff) {
     spec.context = deps.withoutEmptyHandoff(spec.context, deps.handoffFile(spec.terminalId));
   }
+  if (spec.kind !== 'ssh' && typeof spec.context === 'string') {
+    const base = spec.context, next = withProjectOverview(base, leadFacts(deps, spec, cwd));
+    overviewBase.set(spec, { base, last: next });
+    spec.context = next;
+  }
+}
+
+// A local conductor lead starts knowing the project's files, small entry files and test command (deps.projectFacts, main's read of
+// integration/project-facts.cjs), so its first turn dispatches without looking around first. The text is the same for the same
+// files (no time in it) and bounded; each refresh replaces it, and a lead outside conductor mode, or without facts, has none.
+const overviewBase = new WeakMap();
+const OVERVIEW_HEADING = '\n\n# Project overview (written by Agentrix at this session\'s start)\n\n';
+const OVERVIEW_BYTES = 8 * 1024;
+function leadFacts(deps, spec, cwd) {
+  const project = deps.findProject?.(spec.terminalId);
+  if (!deps.projectFacts || !project || project.kind === 'ssh' || deps.routing?.seatsInfo?.(project.id)?.conductor !== true) return '';
+  try { return String(deps.projectFacts(cwd || project.path, { maxTotalInlineBytes: 4096 }) ?? '').trim(); } catch { return ''; }
+}
+
+function withProjectOverview(base, facts) {
+  if (!facts) return base;
+  const bytes = Buffer.from(facts);
+  if (bytes.length <= OVERVIEW_BYTES) return base + OVERVIEW_HEADING + facts;
+  // Whole lines only, so no path or file is cut in two.
+  const kept = bytes.subarray(0, OVERVIEW_BYTES).toString('utf8');
+  return base + OVERVIEW_HEADING + kept.slice(0, Math.max(0, kept.lastIndexOf('\n'))) + '\n…';
 }
 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {

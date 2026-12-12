@@ -46,14 +46,19 @@ the team, the seats come with the next message, and the core rules too when the 
    the whole batch. Split by code, not one role per section of the spec: a section that spans layers (such as a
    service and its commands) and adds more than about 300 lines still goes to several roles.
    Do not explore first (no `ls`, no reading project files) unless the split depends on it.
-4. In a local native session, call `start_role` once per independent part in the same turn, the heaviest part first,
-   each with `ownerMessage: true`; each role starts as you call it.
+4. In a local native session, start two or more independent parts with one `start_roles` call: list its `roles` the
+   heaviest part first, give `ownerMessage: true` and keep each brief to two or three lines of that role's part, never
+   a restatement of the task. For a long spec with many modules, give a role `ownerSections` (the section titles or
+   keywords its part needs) so it reads only those sections of the owner's message. Start a single part with
+   `start_role` and `ownerMessage: true`. Without `start_roles`, call `start_role` once per independent part in the
+   same turn, the heaviest part first, each with `ownerMessage: true`; each role starts as you call it.
    Use `ownerMessage` only in the turn the owner's message began; in a turn Agentrix starts (such as a check after roles
    end), write the task into each brief. Over SSH or in a terminal lead, put every `start_role` in one reply, heaviest
    part first, leave out `ownerMessage` and quote in each brief the owner's words its part needs.
    Write what all roles of a turn share (interface contracts, common rules) once, in `shared` on the turn's first
    `start_role`; later starts in that turn without `shared` reuse it, and every role started in the turn receives
-   it. Over SSH or in a terminal lead `shared` reaches only the call that carries it, so write shared text into each
+   it. `start_roles` takes `shared` once for all its roles.
+   Over SSH or in a terminal lead `shared` reaches only the call that carries it, so write shared text into each
    brief there. Each brief then holds only that role's part, the interfaces it uses and its allowed files, never a copy
    of the owner's words and no test commands; tell the role not to read other roles' files. Name each allowed file
    exactly in `allow` and use a glob only for files you cannot name yet, so a role cannot add files you did not plan.
@@ -77,6 +82,10 @@ the team, the seats come with the next message, and the core rules too when the 
    once when all have ended, earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;
    then handle what it lists and end the turn, as the roles still running wake you when they end. Give a `start_role`
    `wakeAlone: true` when you must handle its end alone, such as a result the next role needs.
+   When every role of a batch ended cleanly, Agentrix runs the project's tests once and ends the wake-up with
+   `[Agentrix] Auto-check (<command>, <ms>ms): exit <code>`. With `exit 0` and no problem, decision or open item from
+   any role, that run is your one command: report without running tests again. Any other exit, or no such line,
+   leaves the command to you.
    A passed-through run has already answered the owner: do not report it again.
 
 ### The team
@@ -193,6 +202,7 @@ These tools call the team; they are yours alone, and a role cannot call them.
 | --- | --- |
 | `suggest_scope` | Suggests editable file globs, direct tests, conflicts and warnings from a task's title and brief before dispatch; pass the confirmed scope explicitly in `start_role`'s `allow`. |
 | `start_role` | Records a role's start and returns its run id at once, without waiting for the launch; a start that fails shows in your wake-up and in `role_result`. Give `seat` (from the team table, or `developer/<specialty>`), a one-line `title` and the `brief` (none with `toOwner: true`; the part alone with `ownerMessage: true`; over SSH or in a terminal lead, always a brief with the owner's words). `shared` on the turn's first start sets text every role started in that turn receives (step 4). `depends_on` naming a role that is still running is refused at once, not queued: start a dependent part with what it uses (step 4). The seat forces read-only access when its definition requires it. Give a writable role its files in `allow`, named exactly where you can; for a role with full project writes, `**` allows every project file. Use `cwd` for an existing worktree. In a local native session, `wakeAlone: true` keeps the role out of its turn's batch (step 6). |
+| `start_roles` | In a local native session, starts 1 to 20 roles of one turn together, with one `shared` and `ownerMessage` for all, and returns `started` and `failed` (a rejected role does not stop the others). Each entry takes `start_role`'s fields plus an optional `effort` cap (`low`, `medium` or `high`) and `ownerSections`. List the heaviest part first (step 4). |
 | `roles_status` | Shows running roles and recent endings, with counts for older and omitted endings. Locally, repeated calls with the same status return `advice` to end the turn. |
 | `wait_roles` | Shows the selected roles on an ending, lost receipt, owner wait, or timeout. `ids` defaults to all running roles. Locally, `seconds` defaults to 0 and the wait is capped at 15 seconds. On SSH, it defaults to 240 and allows up to 540. |
 | `role_result` | Reads the final answer by run id, including for older runs. |

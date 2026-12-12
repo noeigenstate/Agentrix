@@ -243,6 +243,7 @@ const host = {
     readStored: (project, filter, cwd) => memory.openProjectMemory(project, 'lead-role-result', filter, cwd),
     readArtifact: (folder, runId) => require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleResultFile(folder, runId),
   }),
+  projectFacts: (cwd, options) => require(path.join(integrationDir, 'project-facts.cjs')).projectFacts(cwd, options),
   summarizeTask, rememberClaudeSource, claudeConfigDir, withoutAppImage, forgetModeNote,
   // Only an installed app's command can find the app beside it, so only that one goes on a pane's PATH.
   createTerminalEnvironment: (source, bootstrapFile) => createTerminalEnvironment(source, bootstrapFile, { commands: app.isPackaged ? path.join(integrationDir, 'bin') : null }), writeBootstrap, startupNote, READING_NOTE,

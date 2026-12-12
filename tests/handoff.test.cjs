@@ -208,3 +208,40 @@ test('the skills sentence asks to follow fitting skills and to write one only wh
   assert.match(note, /never write personal or private data into them/);
   assert.ok(!/["\\\n]/.test(note) && note.length < 2000);
 });
+
+test('a local conductor lead\'s note ends with the project overview, replaced on each refresh and absent outside conductor mode or over SSH', async t => {
+  const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-lead-overview-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = { id: 'p', kind: 'local', path: root }, seats = { conductor: true }, asked = [];
+  let facts = 'Project files (source and tests, relative to the project folder):\n- src/a.js\nTest command: npm test (node --test)';
+  const host = createNativeHost({ findProject: () => project, refreshHandoff: async () => {}, routing: { seatsInfo: () => seats },
+    projectFacts: (cwd, options) => { asked.push([cwd, options]); return facts; } });
+  const { refreshHandoff } = host.nativeRouterOptions(null, null, null);
+  const note = startupNote('Fixture.', null, null);
+  const spec = { kind: 'local', terminalId: 'pane', cwd: root, context: note };
+  await refreshHandoff(spec);
+  const heading = '\n\n# Project overview (written by Agentrix at this session\'s start)\n\n';
+  assert.equal(spec.context, note + heading + facts);
+  assert.deepEqual(asked, [[root, { maxTotalInlineBytes: 4096 }]]);
+  // The same files give the same text, so the note stays one cached prefix; a change replaces the overview, never adds a second.
+  await refreshHandoff(spec);
+  assert.equal(spec.context, note + heading + facts);
+  facts = Array.from({ length: 700 }, (_, index) => `- src/file-${index}.js`).join('\n');
+  await refreshHandoff(spec);
+  const overview = spec.context.slice(note.length + heading.length);
+  assert.equal(spec.context.split(heading).length, 2);
+  assert.ok(Buffer.byteLength(overview) <= 8 * 1024 + 4, 'bounded');
+  assert.match(overview, /^- src\/file-0\.js\n[\s\S]*\.js\n…$/, 'cut after a whole line');
+  // Native mode, no facts or an SSH lead: no overview.
+  seats.conductor = false;
+  await refreshHandoff(spec);
+  assert.equal(spec.context, note);
+  const ssh = { kind: 'ssh', terminalId: 'pane', cwd: '/srv/app', context: note };
+  seats.conductor = true;
+  await refreshHandoff(ssh);
+  assert.equal(ssh.context, note);
+  facts = '';
+  await refreshHandoff(spec);
+  assert.equal(spec.context, note);
+});

@@ -51,7 +51,13 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Send an independent check by risk: only for a risk listed in step 1 or when the\s+owner asks\./);
     assert.match(rendered, /owner asks\. Parts built to a written interface whose own and whole tests pass need none: that command is the\s+check\./);
     assert.match(rendered, /When a check is due, start it, then run that command in the same turn, both at once;/);
-    assert.doesNotMatch(rendered, /cross-module|clearly larger|start_roles/);
+    assert.doesNotMatch(rendered, /cross-module|clearly larger/);
+    assert.match(rendered, /In a local native session, start two or more independent parts with one `start_roles` call: list its `roles` the\s+heaviest part first/);
+    assert.match(rendered, /give a role `ownerSections` \(the section titles or\s+keywords its part needs\)/);
+    assert.match(rendered, /`start_roles` takes `shared` once for all its roles\./);
+    assert.match(rendered, /`\[Agentrix\] Auto-check \(<command>, <ms>ms\): exit <code>`\. With `exit 0` and no problem, decision or open item from\s+any role/);
+    assert.match(rendered, /any role, that run is your one command: report without running tests again\./);
+    assert.match(rendered, /^\| `start_roles` \| In a local native session, starts 1 to 20 roles of one turn together/m);
     assert.match(rendered, /End only processes you started, by the process id you noted, even a server for a final check; never by program\s+name/);
     assert.match(rendered, /never by program\s+name \(`taskkill \/IM`, `pkill`, `killall`\), which Agentrix refuses\./);
     assert.match(rendered, /not to rerun tests `check_result` shows reusable/);
@@ -63,7 +69,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /give a task with independent parts or any risk to\s+roles/);
     assert.match(rendered, /^2\. Pass a task through when the owner named a role or one seat clearly suits it better than you\./m);
     assert.match(rendered, /`toOwner: true`, no `brief`/);
-    assert.match(rendered, /In a local native session, call `start_role` once per independent part in the same turn, the heaviest part first,/);
+    assert.match(rendered, /Without `start_roles`, call `start_role` once per independent part in the\s+same turn, the heaviest part first,/);
     assert.match(rendered, /the heaviest part first,\s+each with `ownerMessage: true`; each role starts as you call it\./);
     assert.match(rendered, /the roles you start in one turn, `toOwner` starts aside, are a batch: Agentrix wakes you\s+once when all have ended/);
     assert.match(rendered, /Give a `start_role`\s+`wakeAlone: true` when you must handle its end alone/);
@@ -109,16 +115,16 @@ test('conductor launch and mode changes enforce short turns and risk-based check
   const local = [launchNote({ conductor: true, ownerWords: true }), modeNote(true, null, false, false, undefined, true)];
   for (const note of local) {
     assert.match(note, /start_role with toOwner: true and no brief .*then end the turn without a word; the role answers the owner\./);
-    assert.match(note, /Call start_role once per part in one turn, heaviest first, each with ownerMessage: true; each starts at once\./);
-    assert.match(note, /Use ownerMessage only in the turn the owner's message began; in one Agentrix starts, write the task into each brief\./);
-    assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, never a copy of the owner's words;/);
+    assert.match(note, /Start 2\+ parts with one start_roles, heaviest first, one part with start_role; each starts at once\./);
+    assert.match(note, /ownerMessage: true only in the owner's turn, else write the task into each brief; ownerSections: the spec sections a part needs\./);
+    assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, 2-3 lines, never a copy of the owner's words;/);
     assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./);
     assert.match(note, /start_role is the only way to get a helper\./);
-    assert.doesNotMatch(note, /start_roles/, 'Agentrix batches the start_role calls of one turn');
     assert.match(note, /Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for/);
     assert.match(note, /earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;/);
-    assert.match(note, /then handle what it lists and end the turn, as the roles still running wake you when they end\. Give wakeAlone: true/);
-    assert.match(note, /Give wakeAlone: true to a start to handle its end alone\./);
+    assert.match(note, /handle what it lists and end the turn; running roles wake you later\. wakeAlone: true makes a start wake you alone\./);
+    // A clean batch's automatic test run stands in for the lead's one command.
+    assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report\./);
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {

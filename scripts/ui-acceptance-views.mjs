@@ -152,50 +152,40 @@ async function workbenchFrame(page) {
       JSON.stringify([frame.label, frame.name]))];
 }
 
-// A role's report as plain type (layout B): its counts, its long words folded and opened, the decision it leaves, and its picture as a thumbnail.
+// A role's report as plain type (layout B): its opening, the rest of its words unfolded, the decision it leaves, and its picture as a thumbnail. None of
+// 完成状态, 改动摘要 or 详细说明 is drawn.
 async function results({ page, shot }) {
   // The member list arrives a moment after the reload; the whole-window shots show it.
   await page.locator('.team-member-main').first().waitFor();
   const opening = page.locator('[data-room-entry="run:report"] .room-report-lead');
   await opening.scrollIntoViewIfNeeded();
-  // The checks' results are in 完成状态: no count stands beside the opening.
   await shot('opening', opening, [label('结论', '.room-report-lead')], [
     check('结论旁没有通过和失败次数', await page.locator('[data-room-entry="run:report"] .room-checks').count() === 0),
   ]);
-  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
-  const points = body.locator('.room-report-points > .room-report-unit'), visible = () => points.evaluateAll(all => all.filter(el => !el.hidden).length);
+  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report');
+  const points = body.locator('.room-report-points > .room-report-unit');
   await body.scrollIntoViewIfNeeded();
   const lead = body.locator('.room-report-lead');
-  await shot('long-folded', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child'), button('展开全文', '.room-report-more')], [
+  await shot('long', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child')], [
     check('结论加大半粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight === 600 && parseFloat(getComputedStyle(el).fontSize) === 18)),
     check('汇报在浅底卡片里', await item.locator('.reading-step.is-report > .reading-step-body').evaluate(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)')),
     check('汇报每一行对齐名字', await item.evaluate(el => { const left = el.querySelector('.room-who').getBoundingClientRect().left;
-      return [...el.querySelectorAll('.room-report-lead, .room-report-points > .room-report-unit:not([hidden]), .room-report-more')]
+      return [...el.querySelectorAll('.room-report-lead, .room-report-points > .room-report-unit')]
         .every(node => Math.abs(node.getBoundingClientRect().left - left) < 1); })),
-    check('只显示结论和前三条', await visible() === 3, String(await visible())),
-    check('展开按钮写明还有几条', (await more.innerText()).trim() === `展开全文 · 还有 ${report.folded} 条` && await more.getAttribute('aria-expanded') === 'false'),
+    check('全部要点直接显示', await points.evaluateAll(all => all.filter(el => el.checkVisibility()).length) === report.points + 1),
+    check('没有完成状态、改动摘要、详细说明折叠区', !/完成状态|改动摘要|详细说明/.test(await item.innerText()) && await item.locator('[aria-expanded]').count() === 0),
     check('列表没有圆点和缩进', await points.first().evaluate(el => { const list = el.querySelector('ul'), li = el.querySelector('li');
       return !!list && getComputedStyle(li).listStyleType === 'none' && parseFloat(getComputedStyle(list).paddingLeft) === 0; })),
     check('名字旁的灰字', /^· 用时 \S+ · 2 个文件改动$/.test((await item.locator('.room-report-meta').innerText()).trim()), await item.locator('.room-report-meta').innerText()),
+    check('文件路径显示短名字', (await body.locator('.reading-path-short').allInnerTexts()).join(' ') === `${report.shot} ${report.page}`),
     ...await reportType(item), ...await workbenchFrame(page),
   ]);
-  await more.focus();
-  await page.keyboard.press('Enter');
-  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .room-report-more')?.getAttribute('aria-expanded') === 'true');
-  await more.scrollIntoViewIfNeeded();
-  await shot('long-open', body, [label('最后一条', '.room-report-points > .room-report-unit:last-child'), button('收起', '.room-report-more')], [
-    check('展开后全部显示', await visible() === report.points + 1, String(await visible())),
-    check('文件路径显示短名字', (await body.locator('.reading-path-short').allInnerTexts()).join(' ') === `${report.shot} ${report.page}`),
-    check('按钮变为收起且焦点留在按钮上', (await more.innerText()).trim() === '收起' && await more.evaluate(el => el === document.activeElement)),
-  ]);
-  await more.click();
   const decide = body.locator('.room-report-decide'), labelBox = decide.locator('.room-report-decide-label'), words = decide.locator('.room-report-decide-text');
   await decide.scrollIntoViewIfNeeded();
   await shot('decision', decide, [label('待决定标签', '.room-report-decide-label'), label('待决定的事', '.room-report-decide-text')], [
     check('待决定的事和其余件数', (await decide.innerText()).replace(/\s+/g, '') === `待总指挥决定另有${report.decisions - 1}件${report.decision}`, await decide.innerText()),
     await colorCheck(labelBox, '标签为警示色', '--warning', 'color'), await tinted(labelBox, '待决定是浅底小标签'),
     check('标签和内容在同一行开始', await labelBox.evaluate(el => el.getBoundingClientRect().bottom) > await words.evaluate(el => el.getBoundingClientRect().top)),
-    check('收起后又只显示前三条', await visible() === 3, String(await visible())),
   ]);
   const thumb = body.locator('.file-card.is-thumb'), picture = thumb.locator('img');
   await thumb.scrollIntoViewIfNeeded();
@@ -384,27 +374,24 @@ const sideways = locator => locator.evaluate(el => {
   return [...el.querySelectorAll('*')].filter(node => node.checkVisibility() && node.getBoundingClientRect().right > right).map(node => node.className || node.tagName);
 });
 
-// The role's report (layout B) in a column about 420 wide: nothing runs out of it sideways, folded or opened, and the picture stays a small thumbnail.
+// The role's report (layout B) in a column about 420 wide: nothing runs out of it sideways, and the picture stays a small thumbnail.
 async function narrowReport({ page, shot }) {
-  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report'), more = body.locator('.room-report-more');
+  const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report');
   await page.locator('.team-directory-list').waitFor();
   await item.evaluate((el, width) => { el.style.width = width + 'px'; }, narrow.width);
   await body.locator('.file-card.is-thumb img').waitFor({ timeout: 10000 });
   await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .file-card.is-thumb img')?.complete);
   await wheelIntoView(page, body.locator('.room-report-lead'));
-  const fields = [label('结论', '.room-report-lead'), label('待决定', '.room-report-decide'), button('展开全文', '.room-report-more')];
+  const fields = [label('结论', '.room-report-lead'), label('待决定', '.room-report-decide')];
   const fitted = async () => { const out = await sideways(item); return check('没有内容横向超出 ' + narrow.width + ' 宽', !out.length, out.join('、')); };
   const head = await item.evaluate(el => { const name = el.querySelector('.room-who').getBoundingClientRect(), meta = el.querySelector('.room-report-meta');
     return { line: !meta || Math.abs(meta.getBoundingClientRect().top - name.top) < name.height, width: el.getBoundingClientRect().width }; });
-  await shot('narrow-folded', item, fields, [await fitted(), check('列宽', Math.abs(head.width - narrow.width) <= 1, head.width.toFixed(1)),
+  await shot('narrow', item, fields, [await fitted(), check('列宽', Math.abs(head.width - narrow.width) <= 1, head.width.toFixed(1)),
     check('名字旁的灰字不换到下一行', head.line)]);
-  await more.click();
-  await page.waitForFunction(() => document.querySelector('[data-room-entry="run:report"] .room-report-more')?.getAttribute('aria-expanded') === 'true');
   const thumb = body.locator('.file-card.is-thumb'), size = await thumb.evaluate(el => { const b = el.getBoundingClientRect(); return [b.width, b.height]; });
   await wheelIntoView(page, thumb);
-  await shot('narrow-open', body.locator('.file-cards'), [field('截图缩略图', '.file-card.is-thumb'), button('报告页短名字', '.file-card.is-link .file-card-name')],
+  await shot('narrow-thumbnail', body.locator('.file-cards'), [field('截图缩略图', '.file-card.is-thumb'), button('报告页短名字', '.file-card.is-link .file-card-name')],
     [await fitted(), check('缩略图不撑高', size[0] <= 100 && size[1] <= narrow.thumbHeight, size.map(n => n.toFixed(0)).join(' × '))]);
-  await more.click();
 }
 
 // Where the app's message stands against a chat input: above it with a gap, inside the window.

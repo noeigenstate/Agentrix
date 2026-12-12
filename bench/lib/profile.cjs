@@ -4,10 +4,11 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 
+const { agentOfModel } = require('../../electron/features/cli-adapters/workers.cjs');
+
 const LEAD_MODEL = 'claude-opus-5-5';
-// The seats that write the task's code: the developer and its specialties, and the game builders. With the lead's model
-// option they take the orchestrator's model, effort and speed; the CLI follows from the model. Every other seat is kept.
-const BUILDER_SEATS = ['developer', 'frontend', 'backend', 'performance', 'desktop', 'database', 'ai', 'gameplay', 'engine-tools'];
+// The seat the app enables in a team even when the template leaves it out; with the lead's model option it is added.
+const WRITER_SEAT = 'developer';
 const SEAT_KEYS = ['model', 'effort', 'fast', 'ultracode'];
 // The workspace settings that decide how models run unattended; the rest of the owner's settings stay behind.
 const RUN_SETTINGS = ['claudePermissions', 'codexPermissions', 'agyPermissions', 'claudeBackgroundTasks'];
@@ -29,38 +30,57 @@ function readJson(file, fallback) {
   }
 }
 
-// A builder seat set to the orchestrator's seat: its model, effort, speed and ultracode, a key the lead leaves unset unset too.
+// A seat set to the orchestrator's seat: its model, effort, speed and ultracode, a key the lead leaves unset unset too.
 function leadSeat(seat, lead) {
   const next = { ...seat };
   for (const key of SEAT_KEYS) if (key in lead) next[key] = lead[key]; else delete next[key];
   return next;
 }
 
-// The real team template with the mode set and the orchestrator on Claude Opus 5.5 (its effort and speed kept). With
-// sameModel the developer, whose seat the app enables even when the template leaves it out, and every builder seat the
-// template names run as the orchestrator does.
-function benchTemplate(template, conductor, sameModel = false) {
+// The orchestrator's seat of a run: the template's, on the run's model (Claude Opus 5.5 unless a solo run names another),
+// with the effort and speed the run names, else the template's. Ultracode is kept only on the default lead's CLI.
+function orchestratorSeat(seat = {}, { model = LEAD_MODEL, effort, fast } = {}) {
+  const next = { ...seat, model, ...(effort !== undefined && { effort }), ...(fast !== undefined && { fast }) };
+  if (agentOfModel(model) !== agentOfModel(LEAD_MODEL)) delete next.ultracode;
+  return next;
+}
+
+// The real team template with the mode set and the orchestrator on the run's lead. With sameModel every other seat the
+// template names, and the developer the app enables even when the template leaves it out, run as the orchestrator does,
+// so no seat of the team differs from the lead in model, effort, speed or CLI.
+function benchTemplate(template, conductor, { sameModel = false, lead } = {}) {
   const roles = { ...(template?.roles ?? {}) };
-  roles.orchestrator = { ...(roles.orchestrator ?? {}), model: LEAD_MODEL };
+  roles.orchestrator = orchestratorSeat(roles.orchestrator, lead);
   if (sameModel) {
-    for (const id of BUILDER_SEATS) if (id === 'developer' || Object.hasOwn(roles, id)) roles[id] = leadSeat(roles[id], roles.orchestrator);
+    for (const id of new Set([...Object.keys(roles), WRITER_SEAT])) if (id !== 'orchestrator') roles[id] = leadSeat(roles[id], roles.orchestrator);
   }
   const next = { ...template, roles };
   if (conductor) next.conductor = true; else delete next.conductor;
   return next;
 }
 
-// The builder seats of a team as the app resolved it (checkTeam's roles) whose model, effort or speed differ from the lead's.
+// The seats of a team as the app resolved it (checkTeam's roles: every enabled seat but the lead) whose model, effort or
+// speed differ from the lead's.
 function seatsOffLead(lead, roles) {
   const same = (seat, key) => (seat[key] ?? null) === (lead[key] ?? null);
-  return roles.filter(role => BUILDER_SEATS.includes(role.seat) && !['model', 'effort', 'fast'].every(key => same(role, key)));
+  return roles.filter(role => !['model', 'effort', 'fast'].every(key => same(role, key)));
+}
+
+// What of the lead the app resolved differs from what the run asked for: the model, the CLI the app names for it, and
+// the effort and speed when the run names them.
+function leadMismatch(lead, wanted) {
+  const keys = ['model', 'effort', 'fast'].filter(key => wanted[key] !== undefined);
+  const agent = wanted.agent ?? agentOfModel(wanted.model);
+  const off = keys.filter(key => lead?.[key] !== wanted[key]).map(key => key + ' ' + lead?.[key] + '，应为 ' + wanted[key]);
+  return lead?.agent && lead.agent !== agent ? [...off, 'CLI ' + lead.agent + '，应为 ' + agent] : off;
 }
 
 // Writes the profile before the app starts: the template decides the mode of every project added afterwards.
-function prepareProfile(source, profile, conductor, { sameModel = false } = {}) {
+// lead is the orchestrator a solo run asks for ({ model, effort, fast }); without it the lead is Claude Opus 5.5.
+function prepareProfile(source, profile, conductor, { sameModel = false, lead } = {}) {
   const routing = readJson(path.join(source, 'routing-settings.json'));
   if (!routing?.routing?.template) throw new Error('真实配置里没有团队模板：' + path.join(source, 'routing-settings.json'));
-  const template = benchTemplate(routing.routing.template, conductor, sameModel);
+  const template = benchTemplate(routing.routing.template, conductor, { sameModel, lead });
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const options = { routing: { template, local: {}, trust: {} }, ...(routing.seatDefaultModels && { seatDefaultModels: routing.seatDefaultModels }) };
   fs.writeFileSync(path.join(profile, 'routing-settings.json'), JSON.stringify(options), { mode: 0o600 });
@@ -72,4 +92,4 @@ function prepareProfile(source, profile, conductor, { sameModel = false } = {}) 
   return { template, settings: Object.fromEntries(RUN_SETTINGS.map(key => [key, settings[key] ?? '默认'])) };
 }
 
-module.exports = { realProfileDir, prepareProfile, benchTemplate, LEAD_MODEL, BUILDER_SEATS, seatsOffLead };
+module.exports = { realProfileDir, prepareProfile, benchTemplate, LEAD_MODEL, seatsOffLead, leadMismatch };

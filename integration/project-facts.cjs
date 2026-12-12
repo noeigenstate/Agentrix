@@ -14,14 +14,62 @@ const SOURCE = new Set(['js', 'cjs', 'mjs', 'jsx', 'ts', 'cts', 'mts', 'tsx', 'v
 // Dependency and build output folders; a folder whose name starts with a dot is skipped as well.
 const SKIPPED = new Set(['node_modules', 'bower_components', 'vendor', 'dist', 'build', 'out', 'coverage', 'target', '__pycache__', 'venv']);
 const byCodeUnit = (a, b) => a < b ? -1 : a > b ? 1 : 0;
+const TEST_FILE = /(?:^|\/)(?:tests?|__tests__|spec)\/|\.(?:test|spec)\.[^/]+$/;
+const ENTRY_FILE = /^(?:[^/]+\/)?(?:index|main|app|server|cli|registry|routes|router)\.[^/.]+$/;
+const SAMPLE_LINES = 15;
 
-function projectFacts(cwd, { now = () => performance.now() } = {}) {
+// `includePackageMeta`: package.json's module type and the first lines of the first test file, how its tests import and assert.
+// `maxTotalInlineBytes` (0: none): the small entry and registry files, whole, in code unit order, up to that many bytes in all.
+// `maxInlineBytes` bounds each inlined file and the test sample.
+function projectFacts(cwd, { now = () => performance.now(), includePackageMeta = true, maxInlineBytes = 1536, maxTotalInlineBytes = 0 } = {}) {
   try {
     const start = now(), left = () => TIME_LIMIT_MS - (now() - start);
     if (typeof cwd !== 'string' || !fs.statSync(cwd).isDirectory()) return '';
     const command = testCommand(cwd), files = left() > 0 ? sourceFiles(cwd, left) : null;
-    return [files?.length && fileLines(files), command && `Test command: npm test (${command})`].filter(Boolean).join('\n');
+    const type = includePackageMeta && packageJson(cwd)?.type;
+    return [files?.length && fileLines(files), command && `Test command: npm test (${command})`, typeof type === 'string' && `Package type: ${type}`,
+      includePackageMeta && files && testSample(cwd, files, maxInlineBytes, left),
+      maxTotalInlineBytes > 0 && files && entryFiles(cwd, files, maxInlineBytes, maxTotalInlineBytes, left)].filter(Boolean).join('\n');
   } catch { return ''; }
+}
+
+const fenced = text => {
+  const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map(run => run.length + 1)));
+  return `${fence}\n${text}\n${fence}`;
+};
+// A file's text when it is a regular file of at most `bytes` that reads as text, else null.
+function smallText(cwd, file, bytes) {
+  try {
+    const filename = path.join(cwd, file), stat = fs.lstatSync(filename);
+    if (!stat.isFile() || stat.size > bytes) return null;
+    const text = fs.readFileSync(filename, 'utf8').replace(/\r\n/g, '\n').trimEnd();
+    return text && !/[\0\uFFFD]/.test(text) ? text : null;
+  } catch { return null; }
+}
+
+function testSample(cwd, files, bytes, left) {
+  for (const file of files.filter(name => TEST_FILE.test(name)).slice(0, 20)) {
+    if (left() <= 0) return null;
+    let text;
+    try { text = fs.readFileSync(path.join(cwd, file), 'utf8'); } catch { continue; }
+    let lines = text.replace(/\r\n/g, '\n').split('\n').slice(0, SAMPLE_LINES);
+    while (lines.length && Buffer.byteLength(lines.join('\n')) > bytes) lines.pop();
+    const sample = lines.join('\n').trimEnd();
+    if (sample && !/[\0\uFFFD]/.test(sample)) return `Test style (first lines of ${file}):\n${fenced(sample)}`;
+  }
+  return null;
+}
+
+function entryFiles(cwd, files, bytes, total, left) {
+  const shown = [];
+  for (const file of files.filter(name => ENTRY_FILE.test(name))) {
+    if (left() <= 0) break;
+    const text = smallText(cwd, file, Math.min(bytes, total));
+    if (!text) continue;
+    total -= Buffer.byteLength(text);
+    shown.push(`Entry file ${file}:\n${fenced(text)}`);
+  }
+  return shown.join('\n') || null;
 }
 
 const wanted = file => {
@@ -67,12 +115,14 @@ function fileLines(files) {
   return `This project has ${files.length} source and test files.${folders.length ? `\nTop-level folders: ${folders.map(name => `${name}/`).join(', ')}` : ''}`;
 }
 
+function packageJson(cwd) {
+  try { return JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8')); } catch { return null; }
+}
+
 // package.json's scripts.test, unless it is npm's placeholder that only fails.
 function testCommand(cwd) {
-  try {
-    const script = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test;
-    return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script.trim().replace(/\s+/g, ' ') : null;
-  } catch { return null; }
+  const script = packageJson(cwd)?.scripts?.test;
+  return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script.trim().replace(/\s+/g, ' ') : null;
 }
 
 module.exports = { projectFacts };

@@ -18,6 +18,13 @@ each keeps its heading and one line to read the file from the repository root, s
 — test: `tests/dispatch-brief-budget.test.cjs` › "a role allowed the whole repository gets a brief well inside the launch limit".
 A command-line worker that exits before its session reports its exit code or signal and its redacted last stderr lines
 in the failed-start line and end detail — test: `tests/dispatch.test.cjs` › "a command-line worker that exits before its session reports its exit code and redacted last stderr line".
+A brief's shared part (standing rules, handback, report rules, `--shared` and the role card) is its `prefix` (`briefSections`); a Claude role
+gets it as `claude-sdk.run`'s `systemPrefix`, its system prompt's addition, and only its own part as the prompt; `--stagger-ms` (0 to 2000)
+delays a Claude role's first request so a batch's first role writes that cache. Files the scope names without a wildcard are inlined at launch
+(`# Allowed file snapshots`, at most 2 KiB each and 8 KiB in all) — test: `tests/brief-shared-prefix.test.cjs` › "files the scope names one by one are inlined as at launch, each up to 2 KiB and 8 KiB in all; globs and other files are not".
+`--effort-cap` only lowers the effort; an unknown cap is ignored — test: `tests/dispatch-startup.test.cjs` › "--effort-cap only lowers the effort, an unknown cap is ignored, and --stagger-ms takes 0 to 2000".
+A Codex role's accepted finish_role (`role.handed_back`) settles the run once its result file says `finish-role`: the end goes out through
+the same finalize, the turn is interrupted, and Codex is closed before the helper returns — test: `tests/dispatch-codex-handback.test.cjs` › "a Codex role ends as soon as its finish_role is saved: the end comes first, then its turn is interrupted and Codex closed".
 Claude roles can run commands and tests. They decide whether to run tests and which ones the task needs.
 The CLI permission rules and SDK worker policy deny explicit Git commit, push and reset --hard operations. Every role of every CLI, here or on an SSH server, is refused a command that stops processes by program name or pattern (`kill_by_name`), and `node dispatch.cjs guard-command` is the hook that refuses one in every Codex thread on this computer, an owner's (lead or not) and a role's — test: `tests/process-kill-guard.test.cjs`.
 Both CLI paths allow the read tools and Bash, plus PowerShell on Windows. Writable roles use acceptEdits and follow their assigned file scope.

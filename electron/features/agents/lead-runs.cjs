@@ -434,15 +434,26 @@ const noticeTag = id => `[Agentrix notice ${id}]`;
 
 // Records saved before senders were kept and provider history replayed without Agentrix's flag carry no sender.
 // There, and only there, a text made wholly of complete notices (one or a batch, optionally tagged, optionally inside
-// Claude Code's paste block) is read as Agentrix's. Every reader of such old text uses this one rule.
+// Claude Code's paste block), or one whose notices end in a handback or the batch's closing lines, is read as Agentrix's.
+// Every reader of such old text uses this one rule.
 const UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
+const OUTCOMES = ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('|');
 const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.`,
   `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`
-    + `(?: Outcome: (?:${ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('|')})\\.)?`,
+    + `(?: Outcome: (?:${OUTCOMES})\\.)?`,
   // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
   `\\[Agentrix\\] Role run ${UUID} is waiting for an answer\\. Check roles_status and answer its menu with answer_role if available\\.`,
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');
-const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:${NOTICE})(?:\\s+(?:${NOTICE}))*$`, 'i');
+// A handback notice (roleEndText) is its head line, its seat (validSeat, or Role), run and outcome, then the role's own words:
+// everything after the head, later members of its batch included, is the batch's.
+const HANDBACK = `\\[Agentrix\\] (?:Role|[a-z][a-z\\d-]{0,31}(?:/[a-z][a-z\\d-]{0,23})?) \\(${UUID}\\) · (?:${OUTCOMES})(?:\\r?\\n[\\s\\S]*)?`;
+// The lines a batch notice ends with (role-batches.cjs runningNote, checkLine): the check's output tail is free text.
+const RUNNING = `${UUID}(?: \\(stuck: [^\\r\\n]*?\\))?`;
+const AUTO_CHECK = '\\[Agentrix\\] Auto-check \\([^\\r\\n]+?, \\d+ms\\): exit (?:-?\\d+|none \\(stopped\\))(?:\\r?\\n[\\s\\S]*)?';
+const NOTE = `\\[Agentrix\\] Still running in this batch: ${RUNNING}(?:, ${RUNNING})*\\. Their ends come in a later notice\\.(?:\\s+${AUTO_CHECK})?`
+  + `|${AUTO_CHECK}`;
+const NOTICE_BATCH = new RegExp(`^(?:\\[Agentrix notice ${UUID}\\] )?(?:(?:${NOTICE})\\s+)*`
+  + `(?:${HANDBACK}|(?:${NOTICE})(?:\\s+(?:${NOTE}))?)$`, 'i');
 const PASTED = /^\s*<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>\s*$/;
 // The text a terminal CLI's echo holds once its paste block is taken off.
 const noticeBody = text => typeof text === 'string' ? (PASTED.exec(text)?.[1] ?? text).trim() : '';

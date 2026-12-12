@@ -8,7 +8,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { briefOf } = require('../integration/dispatch.cjs');
+const { briefOf, briefSections } = require('../integration/dispatch.cjs');
 
 const SHARED = '# Project facts\n\nNode 24; tests run with node --test.\n\n# Shared brief\n\nGET /items returns { id, name }[].'
   + '\n\n# The owner\'s message\n\nBuild the list page and its API.';
@@ -52,4 +52,42 @@ test('a card without shared text keeps its fixed rules first and its task last',
   assert.match(text, /^# Standing rules\n/);
   assert.doesNotMatch(text, /# Shared brief/);
   assert.ok(text.endsWith('# Task\n\nFix a.'));
+});
+
+test('the shared part, up to the role card, is the prefix a Claude role takes as its system prompt; the rest is its first message', t => {
+  const cwd = folder(t), id = randomUUID();
+  const options = { agent: 'claude', cwd, allow: ['src/api/**'], role: '执行', shared: path.join(cwd, 'shared.md'), roleCard: '# Role: Backend\n\nDo it.' };
+  const context = { id, memoryContext: `## Your task\n- ${id} | Items API` };
+  const { prefix, body } = briefSections(options, Buffer.from('Write GET /items.'), null, context);
+  assert.equal(briefOf(options, Buffer.from('Write GET /items.'), null, context).toString(), `${prefix}\n\n${body}`);
+  assert.match(prefix, /^# Standing rules\n/);
+  assert.ok(prefix.includes(SHARED) && prefix.endsWith('# Role: Backend\n\nDo it.'));
+  for (const own of [id, 'src/api/**', 'Write GET /items.']) assert.ok(!prefix.includes(own) && body.includes(own), own);
+  // Another role of the same seat in the same turn has the same prefix byte for byte.
+  const other = briefSections({ ...options, allow: ['src/ui/**'] }, Buffer.from('Show the items.'), null, { id: randomUUID() });
+  assert.equal(other.prefix, prefix);
+});
+
+test('files the scope names one by one are inlined as at launch, each up to 2 KiB and 8 KiB in all; globs and other files are not', t => {
+  const cwd = folder(t);
+  const write = (file, text) => { fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true }); fs.writeFileSync(path.join(cwd, file), text); };
+  write('src/a.js', 'const fence = "```";\nmodule.exports = { fence };\n');
+  write('src/big.js', 'x'.repeat(2049));
+  write('src/glob.js', 'globbed');
+  for (const name of ['c', 'd', 'e', 'f', 'g']) write(`src/${name}.js`, name.repeat(1900));
+  fs.writeFileSync(path.join(path.dirname(cwd), `${path.basename(cwd)}-outside.txt`), 'outside');
+  t.after(() => fs.rmSync(path.join(path.dirname(cwd), `${path.basename(cwd)}-outside.txt`), { force: true }));
+  const allow = ['src/a.js', 'src/big.js', 'src/gl*.js', 'src/missing.js', `../${path.basename(cwd)}-outside.txt`,
+    'src/c.js', 'src/d.js', 'src/e.js', 'src/f.js', 'src/g.js'];
+  const { body, prefix } = briefSections({ agent: 'codex', cwd, allow, role: '执行' }, Buffer.from('Task.'), null);
+  const text = body.toString();
+  assert.ok(!prefix.includes('# Allowed file snapshots'));
+  assert.match(text, /# Allowed file snapshots\n/);
+  assert.ok(text.includes('## src/a.js\n\n````\nconst fence = "```";\nmodule.exports = { fence };\n````'), 'a longer fence keeps the file whole');
+  for (const absent of ['## src/big.js', 'globbed', '## src/missing.js', 'outside\n']) assert.ok(!text.includes(absent), absent);
+  const shown = ['c', 'd', 'e', 'f', 'g'].filter(name => text.includes(`## src/${name}.js`));
+  assert.deepEqual(shown, ['c', 'd', 'e', 'f'], 'the 8 KiB budget ends the list');
+  assert.ok(text.indexOf('# Allowed file snapshots') < text.indexOf('# Task\n\nTask.'));
+  const readOnly = briefSections({ agent: 'codex', cwd, allow: [], readOnly: true, role: '审查' }, Buffer.from('Look.'), null);
+  assert.doesNotMatch(readOnly.body.toString(), /Allowed file snapshots/);
 });

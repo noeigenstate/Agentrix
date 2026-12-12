@@ -154,6 +154,8 @@ const USAGE = `Usage: node dispatch.cjs <${workerIds().join('|')}> --role <执�
   [--small]              shorten the brief for a lookup or an edit to one or two named files
   [--ledger <file>]       the task's shared context: given to the worker, its findings appended after
   [--shared <file>]       read first by every role of the lead's turn
+  [--effort-cap <low|medium|high>] lower the effort to this level, never raise it
+  [--stagger-ms <0-2000>] a Claude role waits this long before its first request
   [--resume <session>]    continue that worker session (same context) instead of starting a new one
   [--task-id <uuid>]      dispatch an existing project task
   [--parent-task-id <uuid>] [--depends-on <uuid,uuid>] link tasks at admission
@@ -297,6 +299,10 @@ const roundtablesRemoved = 'Roundtables were removed. Run without --meeting, min
 const usesRoundtable = ([command, ...flags]) => command === 'minutes' || command === 'consolidate'
   || flags.some(flag => flag === '--meeting' || flag.startsWith('--meeting='));
 
+const EFFORT_RANK = ['minimal', 'low', 'medium', 'high', 'xhigh', 'max'];
+// --effort-cap only lowers the seat's effort, never raises it; an unknown cap or effort leaves it as it was.
+const cappedEffort = (effort, cap) => ['low', 'medium', 'high'].includes(cap) && EFFORT_RANK.indexOf(effort) > EFFORT_RANK.indexOf(cap) ? cap : effort;
+
 function validateSmallScope(readOnly, allow) {
   if (readOnly) return;
   if (!Array.isArray(allow) || !allow.length || allow.length > 2 || allow.some(file => typeof file !== 'string' || /[*?\[\]{}]/.test(file))) {
@@ -315,7 +321,8 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
   const options = { agent, images: [], allow: [], fast: false, readOnly: false };
   const keys = ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'shared', 'out', 'permission', 'ledger', 'resume', 'kind', 'seat'];
   const names = new Map(keys.map(key => [`--${key}`, key]));
-  names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn').set('--run-id', 'runId');
+  names.set('--task-id', 'taskId').set('--parent-task-id', 'parentTaskId').set('--depends-on', 'dependsOn').set('--run-id', 'runId')
+    .set('--stagger-ms', 'staggerMs').set('--effort-cap', 'effortCap');
   const switches = new Map([['--fast', 'fast'], ['--read-only', 'readOnly'], ['--detach', 'detach'], ['--small', 'small'],
     ['--to-owner', 'toOwner'], ['--no-auto-tests', 'noAutoTests'], ['--reserve-writer', 'reserveWriter']]);
   const seen = new Set();
@@ -341,6 +348,10 @@ function argumentsOf(argv, env = process.env, seatSnapshot = env[PINNED_SEATS]) 
     }
   }
   applySeatDefaults(options, env, seatSnapshot, seen.has('--fast'));
+  options.effort = cappedEffort(options.effort, options.effortCap);
+  delete options.effortCap;
+  if (options.staggerMs !== undefined && !/^\d{1,4}$/.test(options.staggerMs)) throw new Error('Expected --stagger-ms 0 to 2000');
+  if (options.staggerMs !== undefined) options.staggerMs = Math.min(2000, Number(options.staggerMs));
   for (const key of ['role', 'title', 'model', 'effort', 'cwd', 'brief', 'out']) if (!options[key]) throw new Error('Missing --' + key);
   if (!roles.has(options.role)) throw new Error('Expected --role 执行, 调查, 审查, exec, investigate or review');
   options.role = roles.get(options.role);
@@ -585,13 +596,37 @@ const TASK_HANDBACK = '\n\n---\nHand this back with finish_role: the reply the t
 // which the app writes in its interface language, and then to English, the interface's default.
 const reportLanguage = (brief, roleCard) => briefLanguage(brief) ?? briefLanguage(roleCard) ?? 'en';
 
-// What one turn's roles read alike comes first, byte for byte, for prompt caches (rules, --shared); the role's own part follows.
-function briefOf(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
+const SNAPSHOT_FILE_BYTES = 2048, SNAPSHOT_BYTES = 8192;
+// The files the scope names one by one, as they are at launch, so a role need not spend its first step reading them.
+function allowedSnapshots(cwd, allow) {
+  let left = SNAPSHOT_BYTES;
+  const sections = [];
+  for (const file of allow) {
+    if (/[*?[\]{}!]/.test(file)) continue;
+    try {
+      const filename = path.join(cwd, file), stat = fs.lstatSync(filename);
+      if (!stat.isFile() || stat.size > Math.min(SNAPSHOT_FILE_BYTES, left)) continue;
+      const relative = path.relative(fs.realpathSync(cwd), fs.realpathSync(filename));
+      if (!relative || path.isAbsolute(relative) || relative.split(path.sep)[0] === '..') continue;
+      const text = fs.readFileSync(filename, 'utf8');
+      if (!text.trim() || /[\0\uFFFD]/.test(text)) continue;
+      const fence = '`'.repeat(Math.max(3, ...(text.match(/`+/g) ?? []).map(run => run.length + 1)));
+      sections.push(`## ${file}\n\n${fence}\n${text.replace(/\r?\n$/, '')}\n${fence}`);
+      left -= stat.size;
+    } catch { /* A file that cannot be read is left for the role to open. */ }
+  }
+  return sections.length ? `# Allowed file snapshots\n\nAs at launch; read one again only after it changes.\n\n${sections.join('\n\n')}` : '';
+}
+
+// What one turn's roles read alike comes first, byte for byte, for prompt caches (rules, --shared, role card): `prefix`, which a
+// Claude role gets as its system prompt's addition. The role's own part (`body`) follows, ending with its task.
+function briefSections(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
   const handsBack = !!(options.ledger || team || options.small || options.toOwner);
-  const parts = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
+  const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     reportRules(options.language ?? reportLanguage(brief, options.roleCard))];
-  try { if (options.shared) parts.push(fs.readFileSync(options.shared, 'utf8').trim()); } catch { /* An unreadable shared part is none. */ }
-  if (options.roleCard) parts.push(options.roleCard);
+  try { if (options.shared) fixed.push(fs.readFileSync(options.shared, 'utf8').trim()); } catch { /* An unreadable shared part is none. */ }
+  if (options.roleCard) fixed.push(options.roleCard);
+  const parts = [];
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));
   const smallReadOnly = options.small && isReadOnly(options);
   if (options.ledger) {
@@ -625,11 +660,18 @@ function briefOf(options, brief, team, { id, repo, before, memoryContext, env = 
         + 'These direct test files were automatically added to your editable scope because they reference your allowed source files:\n\n'
         + options.autoAllowedTests.map(file => `- \`${file}\``).join('\n'));
     }
+    const snapshots = allowedSnapshots(options.cwd, options.allow);
+    if (snapshots) parts.push(snapshots);
   }
   if (isReadOnly(options) && (options.roleCard || options.role === roles.get('review'))) parts.push(roleChanges(options));
   // Last, after the task: a task that names the exact reply ("only reply ok") left a role answering in plain text.
-  return Buffer.concat([Buffer.from(parts.join('\n\n') + '\n\n# Task\n\n'), brief, Buffer.from(handsBack ? TASK_HANDBACK : '')]);
+  const body = Buffer.concat([Buffer.from((parts.length ? parts.join('\n\n') + '\n\n' : '') + '# Task\n\n'), brief,
+    Buffer.from(handsBack ? TASK_HANDBACK : '')]);
+  return { prefix: fixed.join('\n\n'), body };
 }
+
+const joinBrief = ({ prefix, body }) => Buffer.concat([Buffer.from(prefix + '\n\n'), body]);
+const briefOf = (...args) => joinBrief(briefSections(...args));
 
 const oneLine = message => String(message).replace(/[\r\n]+/g, ' ');
 const quoted = text => JSON.stringify(text).slice(1, -1);
@@ -1884,7 +1926,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     return process;
   }
   let controlClient = null, activeRuntime = null, nativeTurn = null, settleNative, nativeRunning = false, nativeStartupFailure;
-  let brokerDone = false, nativeState = null, wakeNative = null, nativeStartupCode = null;
+  let brokerDone = false, nativeState = null, wakeNative = null, nativeStartupCode = null, handedBackEarly = false;
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
   let controlFailure = 'bootstrap/missing_environment', lastControlFailure, lastControlNotice;
@@ -2480,7 +2522,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (labMeter) options.lab = true;
     // An owner's words added on a resume do not change the language the task set.
     options.language = reportLanguage(taskBrief, options.roleCard);
-    let brief = briefOf(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
+    let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
+    let brief = joinBrief(sections);
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
@@ -2620,7 +2663,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const warning = diagnosticLine(event.payload.text);
         if (warning && roleWarnings.size < 4) roleWarnings.add(warning.slice(0, 240));
       } else if (event.type === 'turn.started') {
-        roleDenial = null; nativeTerminalReason = undefined;
+        roleDenial = null; nativeTerminalReason = undefined; handedBackEarly = false;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
         wakeNative?.();
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
@@ -2649,7 +2692,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       else if (event.type === 'item.upsert' && event.payload.kind === 'agent-message' && event.payload.status === 'completed') {
         const content = event.payload.content;
         if (typeof content?.text === 'string' && (!content.phase || content.phase === 'final_answer')) output.result = content.text;
-      } else if (event.type === 'turn.completed' && event.turnId === nativeTurn) {
+      } else if (event.type === 'role.handed_back' && usesAppServer && !event.replay && event.turnId === nativeTurn) {
+        void handBackEarly(event.turnId);
+      } else if (event.type === 'turn.completed' && event.turnId === nativeTurn && !handedBackEarly) {
         nativeTerminalReason = event.replay ? undefined : event.payload.terminalReason;
         output.failed ||= event.payload.status === 'failed' && !worker.recoversDeniedTurn;
         output.capacity ||= ['serverOverloaded', 'policyCapacityUnavailable', 'flexUnavailable'].includes(event.payload.terminalReason);
@@ -2672,6 +2717,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       if (event.providerSessionId && output.confirmed && !usesAppServer) confirm();
       log.write(JSON.stringify(event) + '\n');
+    }
+    // A Codex role's saved handback settles the run at once, through the same finalize; its turn is interrupted, not awaited.
+    async function handBackEarly(turnId) {
+      const saved = await artifacts?.readRoleResultFile(roleFolder, id).catch(() => null);
+      if (saved?.source !== 'finish-role' || !nativeRunning || nativeTurn !== turnId || endSent || killed) return;
+      // Owner input now waits for a resumed segment, not a turn nobody awaits.
+      handedBackEarly = true; nativeRunning = false; finishingCodex = activeRuntime;
+      const runtime = activeRuntime;
+      void Promise.resolve().then(() => runtime?.interrupt()).catch(() => {});
+      wakeNative?.();
+      settleNative?.({ code: 0, outcome: 'completed', killedBy: null });
     }
     finalize = async result => {
       const { after, changed, outOfScope: observedOutOfScope } = inspectScope();
@@ -2779,6 +2835,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     for (;;) {
       detached?.activity?.({}, true);
       workerProcess = null; brokerExited = false; brokerDone = false; nativeTurn = null; nativeState = null; wakeNative = null; nativeTerminalReason = undefined; nativeStartupCode = null;
+      handedBackEarly = false;
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
         const nextOutput = workerOutput();
@@ -2800,11 +2857,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
         const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
-        brief = briefOf(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
+        sections = briefSections(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
           { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
+        brief = joinBrief(sections);
       }
+      const claude = worker.brokerMethod === 'claude-sdk.run';
       if (controlClient || usesAppServer || sshRuntime) {
-        if (killed) throw new Error('Dispatch interrupted before launch');
+        // A later Claude role of a batch waits --stagger-ms, so the first one's request has written the shared prompt's cache; a stop wakes it.
+        if (claude && !resumeSession && options.staggerMs > 0 && !stoppedOnRequest()) await new Promise(resolve => {
+          const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
+        });
+        if (stoppedOnRequest()) throw new Error('Dispatch interrupted before launch');
         const readOnly = roleReadOnly();
         const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
           cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
@@ -2904,7 +2967,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           if (!started) workerStartedAt = Date.now();
           const segmentImages = resumeSession ? resumeImages : initialRoomImages;
           const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
-          const remote = controlClient.request(worker.brokerMethod, { prompt: brief.toString('utf8'), model: options.model, effort: options.effort,
+          // A Claude role takes the part every role of the turn shares as its system prompt's addition, which its prompt cache keeps.
+          const prompt = claude ? sections.body : brief;
+          const remote = controlClient.request(worker.brokerMethod, { prompt: prompt.toString('utf8'), model: options.model, effort: options.effort,
+            ...(claude && { systemPrefix: sections.prefix }),
             fast: options.fast, resume: effective.resume || null, out: options.out, permission: options.permission,
             ...(segmentImages?.length && { images: segmentImages }),
             ...(segmentImageRefs?.length && { imageRefs: segmentImageRefs }),
@@ -2995,13 +3061,16 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (typeof output.result === 'string') fs.writeFileSync(options.out, output.result, { mode: 0o600 });
         const remoteResult = await activeRuntime.finished;
         if (remoteResult?.code) result = remoteResult;
-        if (usesAppServer && started && stoppingRuntime !== activeRuntime) {
+        const early = handedBackEarly && stoppingRuntime !== activeRuntime;
+        if (usesAppServer && started && stoppingRuntime !== activeRuntime && !early) {
           finishingCodex = activeRuntime;
           // A short turn can end while the quota reply or its account read is still in flight.
           await waitForAccountReport();
           await inboxRead;
         }
         if ((result.code === 0 || segmentStopped) && !killed && !noResume) queueUnreadControls();
+        // The end goes out first; the run's finally closes the interrupted Codex before the helper exits.
+        if (early && !messages.length && !killed) { finishingCodex = activeRuntime; child.exitCode = 0; clearInterval(pollTimer); break; }
         await activeRuntime.close(); activeRuntime = null; child.exitCode = result.code; clearInterval(pollTimer);
         finishingCodex = null;
         if (!started) failed(nativeStartupFailure || 'worker ended without execution evidence', 1, nativeStartupCode || 'unconfirmed');
@@ -3157,7 +3226,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   }
 }
 
-module.exports = { PLAIN_REPLIES, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf,
+module.exports = { PLAIN_REPLIES, HANDING_BACK_SECTION, TASK_HANDBACK, argumentsOf, commandOf, claudeStreamInput, briefOf, briefSections,
   recordFindings, WorkerOutput, CodexRollout, workerInput,
   runtimeFiles, dispatchCompanions, readSshRoomImages, loadRoomImageFiles,
   dispatchEvent, detachedEnd, endReason, renderDispatchLine, renderDispatchStart,

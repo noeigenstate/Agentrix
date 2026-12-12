@@ -3,13 +3,12 @@
 // differs), and each piece is laid out as Markdown on its own. Pure, so the view and its tests share it.
 export type ReportUnitKind = 'text' | 'heading' | 'item' | 'code' | 'rule';
 export type ReportUnit = { kind: ReportUnitKind; text: string };
-// lead: the report's opening (its first one or two sentences, or its heading), drawn larger; folded: inside the report's 详细说明 until the owner opens it.
-export type ShownUnit = ReportUnit & { lead: boolean; folded: boolean };
-export type ReportFold = { units: ShownUnit[]; hidden: number };
+// lead: the report's opening (its first one or two sentences, or its heading), drawn larger; the pieces after it are drawn whole under it.
+export type ShownUnit = ReportUnit & { lead: boolean };
 
 const FENCE = /^ {0,3}(`{3,}|~{3,})/, HEADING = /^ {0,3}#{1,6}(?:\s|$)/, ITEM = /^(?:[-*+]|\d{1,9}[.)])(?:\s|$)/;
 const RULE = /^ {0,3}([-*_])(?: *\1){2,} *$/, SETEXT = /^ {0,3}(?:=+|-+) *$/;
-// The opening is at most this many sentences of the first paragraph's first line: the rest of the report goes under 详细说明.
+// The opening is at most this many sentences of the first paragraph's first line: the rest of the report follows it in the normal size.
 export const LEAD_SENTENCES = 2;
 // A sentence ends at a full stop, question or exclamation mark (with the closing quotes after it), or at an English one before a space.
 const SENTENCE_END = /[。！？!?]+[」』”’"）)]*|\.(?=\s)/g;
@@ -52,23 +51,15 @@ export function reportUnits(text: string): ReportUnit[] {
   return units;
 }
 
-// The pieces that call the owner (by main's rule), each with the list items straight after it: its options stay with its question.
-function askingUnits(units: readonly ReportUnit[], asks: (text: string) => boolean) {
-  let asking = false;
-  return units.map(unit => asking = asks(unit.text) || asking && unit.kind === 'item');
-}
-
-// The report as the room shows it: its opening, then everything else under 详细说明, folded until the owner opens it. A first paragraph longer
-// than the opening is cut after it (between sentences, never inside a word), its rest the first piece folded. A piece that calls the owner is never
-// folded, nor the options straight after it; a rule is no point and is not counted.
-export function foldReport(units: readonly ReportUnit[], asks: (text: string) => boolean = () => false): ReportFold {
+// The report as the room shows it: its opening, then every other piece in order, none folded or dropped. A first paragraph longer than the opening is
+// cut after it (between sentences, never inside a word), its rest the next piece.
+export function leadReport(units: readonly ReportUnit[]): ShownUnit[] {
   let list = [...units];
   const first = units[0];
   if (first?.kind === 'text') {
     const cut = leadCut(first.text), rest = first.text.slice(cut).trim();
     if (rest) list = [{ kind: 'text', text: first.text.slice(0, cut).trimEnd() }, { kind: 'text', text: rest }, ...units.slice(1)];
   }
-  const lead = list[0] && (list[0].kind === 'text' || list[0].kind === 'heading') ? 1 : 0, asking = askingUnits(list, asks);
-  const shown = list.map((unit, index) => ({ ...unit, lead: index < lead, folded: index >= lead && !asking[index] }));
-  return { units: shown, hidden: shown.filter(unit => unit.folded && unit.kind !== 'rule').length };
+  const lead = list[0] && (list[0].kind === 'text' || list[0].kind === 'heading') ? 1 : 0;
+  return list.map((unit, index) => ({ ...unit, lead: index < lead }));
 }

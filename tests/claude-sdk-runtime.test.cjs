@@ -638,3 +638,30 @@ test('an accounting write failure cannot prevent stopping the SDK child', async 
   await session.start(); session.send({ clientMessageId: randomUUID(), text: 'pending' }); await until(() => fake.inputs.length === 1);
   await session.close(); assert.equal(fake.calls[0].options.abortController.signal.aborted, true); assert.equal(session.snapshot().state, 'stopped');
 });
+
+test("a lead's step that starts roles with start_roles, every call of it a successful role start, ends the turn; any other step keeps it", async t => {
+  const BATCH = 'mcp__agentrix__start_roles', START = 'mcp__agentrix__start_role';
+  const spec = { owner: 'gui', cwd: directory(t), env: {}, roleServer: { command: process.execPath, args: ['lead-tools'], env: {} } };
+  let ended = 0;
+  const options = queryOptions(spec, { key, executable: process.execPath, abort: new AbortController(), version: '2.1.341',
+    policy: createPolicy(spec), canUseTool: async () => ({ behavior: 'deny', message: 'unused' }), onTurnEnd: () => { ended++; } });
+  const hook = name => options.hooks[name][0].hooks[0];
+  const call = (name, id) => ({ tool_name: name, tool_input: {}, tool_use_id: id });
+  const step = async (calls, succeeded, extra = {}) => {
+    for (const item of calls.filter(item => succeeded.includes(item.tool_use_id))) await hook('PostToolUse')({ hook_event_name: 'PostToolUse', ...item, ...extra });
+    return hook('PostToolBatch')({ hook_event_name: 'PostToolBatch', tool_calls: calls, ...extra });
+  };
+  // A refused batch, a batch beside a read, a batch of a sub-agent and plain start_role calls leave the lead its turn.
+  assert.deepEqual(await step([call(BATCH, 'a')], []), {});
+  assert.deepEqual(await step([call(BATCH, 'b'), call('Read', 'c')], ['b', 'c']), {});
+  assert.deepEqual(await step([call(BATCH, 'd')], ['d'], { agent_id: 'child' }), {});
+  assert.deepEqual(await step([call(START, 'e'), call(START, 'f')], ['e', 'f']), {});
+  assert.deepEqual(await step([call(BATCH, 'g'), call(START, 'h')], ['g']), {});
+  // A batch that could not start one of its roles leaves the lead its turn to answer for it.
+  const partial = [{ type: 'text', text: JSON.stringify({ started: [{ id: 'r1' }], failed: [{ index: 1, error: 'busy' }] }, null, 2) }];
+  assert.deepEqual(await step([call(BATCH, 'p')], ['p'], { tool_response: partial }), {});
+  assert.equal(ended, 0);
+  assert.deepEqual(await step([call(BATCH, 'i'), call(START, 'j')], ['i', 'j']), { continue: false });
+  assert.deepEqual(await step([call(BATCH, 'k')], ['k'], { tool_response: [{ type: 'text', text: '{\n  "started": [],\n  "failed": []\n}' }] }), { continue: false });
+  assert.equal(ended, 2);
+});

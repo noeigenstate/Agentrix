@@ -12,8 +12,22 @@ const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes
 const notices = ['[Agentrix] Role run ', '[Agentrix] CI watch '];
 const wrapped = prefix => `(instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), '<pasted_content')=1
   AND instr(body, '>' || char(10) || '${prefix}')=instr(body, '>'))`;
+// A handback notice (lead-runs.cjs roleEndText) heads its text with one line, `[Agentrix] <seat> (<uuid>) · <outcome>`, the seat
+// a word of letters, digits, `-` and one `/`, the outcome one of dispatch-events.cjs ROLE_OUTCOMES. A terminal's echo may wrap it in
+// Claude Code's paste block and start it with the notice's id tag (`[Agentrix notice <uuid>] `); both are taken off first.
+const hex = count => '[0-9a-fA-F]'.repeat(count);
+const uuid = `${hex(8)}-${hex(4)}-${hex(4)}-${hex(4)}-${hex(12)}`;
+const OUTCOMES = ['handed back', 'not handed back (failure)', 'stopped by the lead', 'stopped by the owner',
+  'stopped because the SSH connection went away', 'stopped', 'failed'].map(text => `'${text}'`).join(', ');
+const echoed = `CASE WHEN instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), '<pasted_content')=1
+  AND instr(body, '>' || char(10))=instr(body, '>') THEN substr(body, instr(body, '>') + 2) ELSE COALESCE(body, '') END`;
+const untagged = `CASE WHEN e GLOB '[[]Agentrix notice ${uuid}] *' THEN substr(e, 56) ELSE e END`;
+const headed = `SELECT t, instr(t, ' (') AS p FROM (SELECT ${untagged} AS t FROM (SELECT ${echoed} AS e))`;
+const handbackBody = `EXISTS (SELECT 1 FROM (SELECT t, p, substr(t, p + 42) AS r FROM (${headed}))
+  WHERE t GLOB '[[]Agentrix] [a-zA-Z]*' AND p BETWEEN 13 AND 69 AND substr(t, 12, p - 12) NOT GLOB '*[^a-zA-Z0-9/-]*'
+  AND substr(t, p, 42) GLOB ' (${uuid}) · ' AND rtrim(substr(r, 1, instr(r || char(10), char(10)) - 1), char(13)) IN (${OUTCOMES}))`;
 const legacyPrefixes = [...notices, "Agentrix: the owner has just switched this conversation''s mode", '<task-notification', '<scheduled-task', '<cron-trigger']
-  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).concat(notices.map(wrapped)).join(' OR ');
+  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).concat(notices.map(wrapped), handbackBody).join(' OR ');
 // No-change self-check replies and unpaired queue operations stay out of the room while still claiming their snapshot copy.
 const suppressed = `json_extract(${metadata}, '$.suppressedNoChange') IS 1
   OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')`;

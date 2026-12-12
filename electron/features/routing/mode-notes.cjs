@@ -63,13 +63,15 @@ const passThrough = ownerWords => 'Pass a task through when the owner named a ro
   + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
     : "one start_role with toOwner: true and the owner's words verbatim as its brief")
   + ', then end the turn without a word; the role answers the owner. '
-  + (ownerWords ? 'Call start_role once per part in one turn, heaviest first, each with ownerMessage: true; each starts at once. '
-    + "Use ownerMessage only in the turn the owner's message began; in one Agentrix starts, write the task into each brief. "
+  // start_roles starts a turn's parts with one call and slices a long owner message per part (ownerSections); only this lead
+  // has the turn record both read.
+  + (ownerWords ? 'Start 2+ parts with one start_roles, heaviest first, one part with start_role; each starts at once. '
+    + "ownerMessage: true only in the owner's turn, else write the task into each brief; ownerSections: the spec sections a part needs. "
     // An SSH or terminal lead has no turn record, so shared would reach only the call that carries it: it is not named there.
-    + "Put what a turn's roles share (interfaces, rules) once in shared on its first start_role; every role of the turn gets it. "
+    + "Put what roles share (interfaces, rules) once in shared; the whole turn gets it. "
     : 'Put every start_role in one reply, heaviest part first. ')
   + "Each brief: only that role's part, its interfaces and exact allowed files"
-  + (ownerWords ? ", never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
+  + (ownerWords ? ", 2-3 lines, never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
   + "; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files. ";
 
 const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor: '
@@ -92,11 +94,13 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + 'even for a server a final check starts. '
   + "Your CLI's own sub-agent tools are off in this mode: start_role is the only way to get a helper. "
   + 'Delegate multistep investigations and long commands to roles. Never wait or poll just to keep a turn open. '
+  // A clean batch of a local lead ends with Agentrix running the project's tests once and quoting the result in the wake.
   + (remote ? '' : (ownerWords ? 'Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for a decision, approval, refusal, '
-    + 'stuck role or result held over 5 minutes; then handle what it lists and end the turn, as the roles still running wake you when they end. '
-    + 'Give wakeAlone: true to a start to handle its end alone. '
+    + 'stuck role or result held over 5 minutes; handle what it lists and end the turn; running roles wake you later. '
+    + 'wakeAlone: true makes a start wake you alone. '
+    + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
-    + 'For remote GitHub Actions CI, call watch_ci and end the turn; do not poll. ')
+    + 'For GitHub Actions CI, call watch_ci and end the turn. ')
   + 'Ask implementation roles for simple functional checks only. When every role has handed back with its tests passing and their files do not overlap, '
   + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
   + 'Run it first; no doc or usage lookups or new end-to-end scripts. '

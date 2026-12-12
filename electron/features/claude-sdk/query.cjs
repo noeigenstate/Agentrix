@@ -88,34 +88,50 @@ const takesAlwaysLoad = (version, release) => release === true && releasedFrom(v
 // empty, which Claude Code answers by asking the model once more for visible output. A pass-through ends the turn only as the
 // step's one call in a turn that started no role before it (`alone`): another call's result or error, or a role started earlier
 // in the turn, is still the lead's to answer.
-const LEAD_START = 'mcp__agentrix__start_role';
+// A lead's batch start (`start_roles`) ends the turn too, as a step whose every call is a role start that succeeded (`batch`):
+// the batch wakes the lead when its roles end, so a reply now would only say they started.
+const LEAD_START = 'mcp__agentrix__start_role', LEAD_BATCH = 'mcp__agentrix__start_roles';
+const LEAD_STARTS = [LEAD_START, LEAD_BATCH];
 const ENDS_TURN = {
   role: { ends: name => name === 'mcp__agentrix_role__finish_role', alone: false },
-  lead: { ends: (name, input) => name === LEAD_START && input?.toOwner === true, alone: true },
+  lead: { ends: (name, input) => name === LEAD_START && input?.toOwner === true, alone: true, batch: LEAD_BATCH },
 };
-// What the turn-ending hooks saw of the current turn: the ending calls that succeeded, and whether a step started a role.
-// The session clears it as each turn ends (its result), so a CLI that runs no PostToolBatch never lets it grow past one turn.
+// What the turn-ending hooks saw of the current turn: the ending calls that succeeded, the role starts that succeeded, and
+// whether a step started a role. The session clears it as each turn ends (its result), so a CLI that runs no PostToolBatch
+// never lets it grow past one turn.
 function turnState() {
-  const state = { succeeded: new Set(), started: false, clear() { state.succeeded.clear(); state.started = false; } };
+  const state = { succeeded: new Set(), dispatched: new Set(), started: false,
+    clear() { state.succeeded.clear(); state.dispatched.clear(); state.started = false; } };
   return state;
 }
+// A start_roles result names the roles it could not start (`failed`, role-tools.cjs); the lead is left its turn to answer for them.
+function startFailed(response) {
+  const blocks = typeof response === 'string' ? [{ text: response }] : Array.isArray(response) ? response : Array.isArray(response?.content) ? response.content : [];
+  return blocks.some(block => typeof block?.text === 'string' && /"failed":\s*\[\s*\{/.test(block.text));
+}
+// A step of role starts alone, one of them a batch start, every one of which succeeded.
+const batchStarted = (batch, calls, dispatched) => !!batch && calls.some(call => call.tool_name === batch)
+  && calls.every(call => LEAD_STARTS.includes(call.tool_name) && dispatched.has(call.tool_use_id));
 // Claude Code runs PostToolUse only for a call that succeeded (a refused handback goes to PostToolUseFailure and its error
 // reaches the model, which may try again), and PostToolBatch once every call of the step has finished, before the next model
 // request, naming every call of the step, failed ones too. Its `continue: false` ends the turn there: the result is a success
 // whose terminal_reason is hook_stopped, which `onTurnEnd` lets the session report as a completed turn. A sub-agent's calls
 // (agent_id) never end the session's turn.
-function turnEndHooks({ ends, alone }, onTurnEnd, turn) {
+function turnEndHooks({ ends, alone, batch }, onTurnEnd, turn) {
   return {
     PostToolUse: [{ hooks: [async input => {
-      if (!input.agent_id && ends(input.tool_name, input.tool_input)) turn.succeeded.add(input.tool_use_id);
+      if (input.agent_id) return {};
+      if (ends(input.tool_name, input.tool_input)) turn.succeeded.add(input.tool_use_id);
+      if (batch && LEAD_STARTS.includes(input.tool_name) && !startFailed(input.tool_response)) turn.dispatched.add(input.tool_use_id);
       return {};
     }] }],
     PostToolBatch: [{ hooks: [async input => {
       if (input.agent_id) return {};
       const calls = input.tool_calls || [];
-      const ended = calls.some(call => turn.succeeded.has(call.tool_use_id)) && (!alone || calls.length === 1 && !turn.started);
-      for (const call of calls) turn.succeeded.delete(call.tool_use_id);
-      if (calls.some(call => call.tool_name === LEAD_START)) turn.started = true;
+      const ended = calls.some(call => turn.succeeded.has(call.tool_use_id)) && (!alone || calls.length === 1 && !turn.started)
+        || batchStarted(batch, calls, turn.dispatched);
+      for (const call of calls) { turn.succeeded.delete(call.tool_use_id); turn.dispatched.delete(call.tool_use_id); }
+      if (calls.some(call => LEAD_STARTS.includes(call.tool_name))) turn.started = true;
       if (!ended) return {};
       turn.clear(); onTurnEnd();
       return { continue: false };

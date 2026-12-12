@@ -375,3 +375,33 @@ test('a queued Claude follow-up turn whose input is consumed keeps the inbox ope
   const replies = f.events.filter(event => event.type === 'room-message' && event.kind === 'owner-reply');
   assert.deepEqual(replies.map(event => event.replyTo), [m2, m1]);
 });
+
+test('a Claude role gets the part every role shares as its system prompt and only its own part as its first message', { timeout: 15000 }, async t => {
+  const f = await fixture(t);
+  await f.started;
+  const { append } = f.sdk.calls[0].options.systemPrompt;
+  const content = f.sdk.inputs[0].message.content;
+  const first = typeof content === 'string' ? content : content.map(block => block.text ?? '').join('');
+  assert.match(append, /# Standing rules\n/);
+  assert.doesNotMatch(append, /# Files you may change|Synthetic task/);
+  assert.doesNotMatch(first, /# Standing rules/);
+  assert.match(first, /# Files you may change\n\n- `src\/\*\*`/);
+  assert.match(first, /# Task\n\nSynthetic task/);
+  handBack(f); f.sdk.finish();
+  assert.equal(await f.result, 0);
+});
+
+test('a role start request takes a shared prompt part only for Claude, without NUL, and within the limit with its prompt', async () => {
+  const handlers = {};
+  const control = { onRequest: (method, handler) => { handlers[method] = handler; } };
+  registerClaudeWorker({ control, claude: {} });
+  const { registerAgyWorker } = require('../electron/features/native-session/worker.cjs');
+  registerAgyWorker({ control, adapterOf: () => ({ worker: { brokerMethod: 'agy-acp.run' } }), adapterOfModel: () => null, runtimeOf: () => null });
+  const run = { runId: randomUUID(), projectId: 'p', cwd: os.tmpdir(), allow: [], readOnly: true, local: true, agent: 'agy' };
+  const refused = (method, payload, problem) => assert.rejects(async () => handlers[method](run, payload, {}),
+    error => error.code === 'invalid_worker_request' && error.message.includes(problem));
+  await refused('claude-sdk.run', { prompt: 'Task', systemPrefix: 'Rules\0' }, 'invalid field systemPrefix');
+  await refused('claude-sdk.run', { prompt: 'Task', systemPrefix: 7 }, 'invalid field systemPrefix');
+  await refused('claude-sdk.run', { prompt: 'T'.repeat(200000), systemPrefix: 'R'.repeat(62145) }, 'over the 262144 limit');
+  await refused('agy-acp.run', { prompt: 'Task', systemPrefix: 'Rules' }, 'invalid field systemPrefix');
+});

@@ -13,7 +13,7 @@ const WORKER_PROMPT_LIMIT = 262144;
 const MAX_BROKER_IMAGES = 4;
 const MAX_BROKER_IMAGE_BYTES = 4 * 1024 * 1024;
 const BROKER_IMAGE_EXPIRED = '图片附件已过期或不可用，请重新发送。';
-const WORKER_FIELDS = ['prompt', 'model', 'effort', 'fast', 'resume', 'images', 'imageRefs', 'out', 'permission', 'roleResultFolder', 'commands'];
+const WORKER_FIELDS = ['prompt', 'systemPrefix', 'model', 'effort', 'fast', 'resume', 'images', 'imageRefs', 'out', 'permission', 'roleResultFolder', 'commands'];
 const FIELD_NAME = /^[A-Za-z][\w-]{0,39}$/;
 const optional = test => value => value === undefined || test(value);
 const validImageRefs = value => value === undefined
@@ -27,8 +27,10 @@ const sharedChecks = model => ({
   imageRefs: value => value === undefined,
   roleResultFolder: optional(value => text(value, 4096) && path.isAbsolute(value)),
   resume: value => value == null || typeof value === 'string' && SESSION_ID.test(value),
+  systemPrefix: value => value === undefined,
 });
 const CLAUDE_CHECKS = { ...sharedChecks(validModel), imageRefs: validImageRefs, fast: optional(value => typeof value === 'boolean'),
+  systemPrefix: optional(value => typeof value === 'string' && !value.includes('\0')),
   permission: value => value == null || ['plan', READ_ONLY_MODE, 'acceptEdits'].includes(value) };
 
 function dataUrlBytes(url) {
@@ -52,9 +54,11 @@ async function resolveBrokerImageSet(resolveBrokerImages, run, refs) {
   return { images: [...images], consume };
 }
 
-function promptProblem(prompt) {
+// The limit holds for the whole brief: the task prompt with the shared part a Claude role takes as its system prompt's addition.
+function promptProblem(prompt, systemPrefix = '') {
   if (typeof prompt !== 'string' || !prompt) return 'the task prompt is missing';
-  if (prompt.length > WORKER_PROMPT_LIMIT) return `the task prompt is ${prompt.length} characters, over the ${WORKER_PROMPT_LIMIT} limit`;
+  const length = prompt.length + (typeof systemPrefix === 'string' ? systemPrefix.length : 0);
+  if (length > WORKER_PROMPT_LIMIT) return `the task prompt is ${length} characters, over the ${WORKER_PROMPT_LIMIT} limit`;
   return prompt.includes('\0') ? 'the task prompt contains a NUL character' : null;
 }
 // Names the first item a role start request fails on: the field and the measured size, never the request's own text.
@@ -64,7 +68,7 @@ function checkWorkerRequest(payload, checks) {
     const extra = Object.keys(payload).find(key => !WORKER_FIELDS.includes(key));
     if (extra !== undefined) return `unexpected field ${FIELD_NAME.test(extra) ? extra : '(unnamed)'}`;
     const field = Object.keys(checks).find(key => !checks[key](payload[key]));
-    return promptProblem(payload.prompt) ?? (field && `invalid field ${field}`);
+    return promptProblem(payload.prompt, payload.systemPrefix) ?? (field && `invalid field ${field}`);
   })();
   if (problem) throw Object.assign(new Error(`Invalid role start request: ${problem}.`), { code: 'invalid_worker_request' });
 }
@@ -91,7 +95,7 @@ function registerClaudeWorker({ control, claude, context = () => '', env = () =>
     const remote = run.remote;
     const spec = { ...(remote && { kind: 'ssh', channel: remote }), agent: 'claude', owner: 'dispatch', runtimeSessionId: randomUUID(), terminalId: run.runId, projectId: run.projectId, runId: run.runId,
       cwd: run.cwd, worktree: run.worktree || run.cwd, allow: run.allow, readOnly: run.readOnly, commands: payload.commands,
-      model: payload.model, effort: payload.effort, fast: payload.fast, context: context(run), env: runtimeEnv,
+      model: payload.model, effort: payload.effort, fast: payload.fast, context: [payload.systemPrefix, context(run)].filter(Boolean).join('\n\n'), env: runtimeEnv,
       providerSessionId: payload.resume || null, permission: run.readOnly ? READ_ONLY_MODE : 'acceptEdits' };
     if (payload.roleResultFolder) {
       const server = roleResultServer?.(run.runId, payload.roleResultFolder);

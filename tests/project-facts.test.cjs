@@ -69,3 +69,26 @@ test('the work stops at its time limit and returns what it has', t => {
   const text = projectFacts(root, { now: () => (clock += 400) });
   assert.equal(text, 'Test command: npm test (vitest)');
 });
+
+test('the module type and the first lines of the first test file show how tests are written; entry files are inlined only when asked', t => {
+  const sample = Array.from({ length: 20 }, (_, index) => `const line${index} = require('node:assert/strict');`).join('\n');
+  const root = project(t, { 'package.json': JSON.stringify({ type: 'module', scripts: { test: 'node --test' } }),
+    'tests/a.test.js': sample + '\n', 'tests/b.test.js': 'later\n', 'src/index.js': 'export * from "./api.js";\n', 'src/api.js': 'export const api = 1;\n',
+    'src/main.js': 'm'.repeat(2000), 'lib/deep/index.js': 'deep\n' });
+  const text = projectFacts(root);
+  assert.equal(text, projectFacts(root), 'two calls give the same text');
+  assert.match(text, /^Package type: module$/m);
+  const shown = text.slice(text.indexOf('Test style (first lines of tests/a.test.js):\n```\n'));
+  assert.equal(shown.split('\n').filter(line => line.startsWith('const line')).length, 15);
+  assert.doesNotMatch(text, /later|Entry file/);
+  const inlined = projectFacts(root, { maxTotalInlineBytes: 4096 });
+  assert.match(inlined, /Entry file src\/index\.js:\n```\nexport \* from "\.\/api\.js";\n```/);
+  assert.doesNotMatch(inlined, /Entry file (?:src\/main\.js|src\/api\.js|lib\/deep)/, 'only small entry files near the top');
+  assert.ok(!inlined.includes(root), 'no absolute path');
+  // The sample stays inside its byte bound; without the package facts neither the type nor the sample is said.
+  const bounded = projectFacts(root, { maxInlineBytes: 120 });
+  assert.equal(bounded.split('\n').filter(line => line.startsWith('const line')).length, 2);
+  const plain = projectFacts(root, { includePackageMeta: false });
+  assert.doesNotMatch(plain, /Package type|Test style/);
+  assert.match(plain, /^Test command: npm test \(node --test\)$/m);
+});

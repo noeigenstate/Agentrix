@@ -1,9 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { reportUnits, foldReport, leadCut, LEAD_SENTENCES } = require('../src/features/room/report-units.ts');
+const { reportUnits, leadReport, leadCut, LEAD_SENTENCES } = require('../src/features/room/report-units.ts');
 
 // A role's report as the room shows it: split into pieces that are each the role's own Markdown, never rewritten, its opening (one or two sentences)
-// first and the rest folded under 详细说明 until the owner opens it.
+// first and every other piece whole under it: nothing is folded or dropped.
 const kinds = units => units.map(unit => unit.kind);
 
 test('a report splits into its paragraphs, headings, top-level items with what is nested under them, code, and rules; joined again it is the report', () => {
@@ -20,42 +20,31 @@ test('a report splits into its paragraphs, headings, top-level items with what i
 });
 
 // The owner saw a report whose first "paragraph" was its whole answer, one line per point with no blank line between: all of it was drawn large and bold.
-test('the opening is the first paragraph’s first one or two sentences; the rest of that paragraph is the first folded piece, its words kept', () => {
+test('the opening is the first paragraph’s first one or two sentences; the rest of that paragraph is the next piece, its words kept', () => {
   assert.equal(LEAD_SENTENCES, 2);
   const wall = ['完成：指南已改好，测试角色也收窄了。五个测试只剩边界检查没过。原因是另一个角色的改动。', '按风险派检查：单个开发改完直接交付。', '还没对齐：见待决定事项。'].join('\n');
-  const fold = foldReport(reportUnits(wall));
-  assert.equal(fold.units[0].text, '完成：指南已改好，测试角色也收窄了。五个测试只剩边界检查没过。', 'two sentences lead');
-  assert.equal(fold.units[0].lead, true);
-  assert.equal(fold.units[1].text, '原因是另一个角色的改动。\n按风险派检查：单个开发改完直接交付。\n还没对齐：见待决定事项。');
-  assert.equal(fold.units[1].folded, true);
-  assert.equal(fold.hidden, 1);
+  const units = leadReport(reportUnits(wall));
+  assert.equal(units[0].text, '完成：指南已改好，测试角色也收窄了。五个测试只剩边界检查没过。', 'two sentences lead');
+  assert.equal(units[0].lead, true);
+  assert.equal(units[1].text, '原因是另一个角色的改动。\n按风险派检查：单个开发改完直接交付。\n还没对齐：见待决定事项。');
+  assert.equal(units[1].lead, false);
   const words = string => string.replace(/\s+/g, '');
-  assert.equal(words(fold.units.map(unit => unit.text).join('')), words(wall), 'joined again it is the report');
+  assert.equal(words(units.map(unit => unit.text).join('')), words(wall), 'joined again it is the report');
   assert.equal(leadCut('第一句。\n第二行。'), '第一句。'.length, 'a line break ends the opening when it comes first');
   assert.equal(leadCut('“好了。”他说。然后呢？还有。'), '“好了。”他说。'.length, 'closing quotes stay with their sentence');
   assert.equal(leadCut('Fixed it. Tests pass. More here.'), 'Fixed it. Tests pass.'.length);
   assert.equal(leadCut('改了 `a.b. c` 和 **x。y** 两处。完了。再说。'), '改了 `a.b. c` 和 **x。y** 两处。完了。'.length, 'never inside code or bold');
-  assert.equal(foldReport(reportUnits('只有一句。')).hidden, 0, 'a short report is its opening alone');
+  assert.equal(leadReport(reportUnits('只有一句。')).length, 1, 'a short report is its opening alone');
 });
 
-test('everything after the opening folds, counted without rules; a report opening with a list has no opening', () => {
+test('every piece after the opening is kept in order, tables and rules too; a report opening with a list has no opening', () => {
   const points = count => Array.from({ length: count }, (_, index) => ({ kind: 'item', text: `- ${index + 1}` }));
-  const long = foldReport([{ kind: 'text', text: '结论' }, ...points(8)]);
-  assert.equal(long.hidden, 8);
-  assert.deepEqual(long.units.map(unit => [unit.lead, unit.folded]).slice(0, 3), [[true, false], [false, true], [false, true]]);
-  const ruled = foldReport([{ kind: 'text', text: '结论' }, ...points(4), { kind: 'rule', text: '---' }, ...points(2)]);
-  assert.equal(ruled.hidden, 6, 'a rule is no point');
-  const opensWithItem = foldReport(points(6));
-  assert.equal(opensWithItem.units[0].lead, false, 'a report opening with a list has no lead sentence');
-  assert.equal(opensWithItem.hidden, 6);
-});
-
-test('a piece that calls the owner is never folded, nor the options straight after it', () => {
-  const units = [{ kind: 'text', text: '结论' }, ...['a', 'b', 'c'].map(text => ({ kind: 'item', text: `- ${text}` })), { kind: 'text', text: '@主人 发不发？' }];
-  const fold = foldReport(units, text => text.startsWith('@主人'));
-  assert.equal(fold.units.at(-1).folded, false);
-  assert.equal(fold.hidden, 3);
-  const options = foldReport([...units, { kind: 'item', text: '1. 允许' }, { kind: 'item', text: '2. 不允许' }, { kind: 'text', text: '其余都过了。' }],
-    text => text.startsWith('@主人'));
-  assert.deepEqual(options.units.slice(-4).map(unit => unit.folded), [false, false, false, true], 'the options straight after the question stay with it');
+  const table = { kind: 'text', text: '| 项 | 结果 |\n| --- | --- |\n| 测试 | 12/12 |' };
+  const long = leadReport([{ kind: 'text', text: '结论' }, ...points(4), { kind: 'rule', text: '---' }, table]);
+  assert.deepEqual(long.map(unit => unit.lead), [true, false, false, false, false, false, false]);
+  assert.equal(long.at(-1).text, table.text, 'the data table is shown whole');
+  assert.equal(Object.keys(long[1]).includes('folded'), false, 'no piece is folded');
+  const opensWithItem = leadReport(points(6));
+  assert.equal(opensWithItem[0].lead, false, 'a report opening with a list has no lead sentence');
+  assert.equal(opensWithItem.length, 6);
 });

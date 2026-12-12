@@ -39,31 +39,6 @@
 .room-report-decide-text { flex: 1 1 12em; min-width: 0; }
 .room-report-decide-text .reading-markdown > * { margin: 0; }
 
-/* The folded parts (完成状态, 改动摘要, 详细说明): one quiet line each under a hairline, its name and a grey count; opened, the part sits under the
-   line's name, a caret's width in. The words that call the owner stand above them, never folded. */
-.room-report-asks { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-2); }
-.room-report-panel { align-self: stretch; min-width: 0; margin-top: var(--space-1); border-top: 1px solid var(--divider); }
-.room-report-decide + .room-report-panel, .room-report-lead + .room-report-panel, .room-report-asks + .room-report-panel { margin-top: var(--space-3); }
-.room-report-panel-head { display: flex; align-items: center; gap: 6px; width: 100%; padding: var(--space-2) 0 0; border: 0; background: none; text-align: left;
-  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text, 1))/var(--lh-ui) var(--font-ui); color: var(--text-2); cursor: pointer; }
-.room-report-panel-head:hover { color: var(--text-1); }
-.room-report-panel-head:focus-visible { border-radius: 4px; outline: 2px solid var(--focus-ring); outline-offset: 2px; }
-.room-report-panel-head > svg { flex: none; color: var(--text-3); }
-.room-report-panel-label { font-weight: var(--fw-strong); }
-.room-report-panel-meta { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); font-variant-numeric: tabular-nums; }
-.room-report-panel-body { display: flex; flex-direction: column; gap: var(--space-1); min-width: 0; padding: var(--space-2) 0 var(--space-1) 19px; }
-.room-report-panel-body[hidden] { display: none; }
-.room-report-panel-body .room-report-points { margin-top: 0; }
-.room-report-check { display: flex; align-items: flex-start; gap: var(--space-2); min-width: 0; }
-.room-report-check-tag { flex: none; }
-.room-report-check-tag.is-pass { --tone: var(--success); --tone-text: var(--success-text); }
-.room-report-check-tag:is(.is-fail, .is-error) { --tone: var(--danger); }
-.room-report-check-tag:is(.is-skipped, .is-running) { --tone: var(--text-3); }
-.room-report-check-text { min-width: 0; overflow-wrap: anywhere; }
-.room-report-check-text > code { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); }
-.room-report-check-note { margin-top: 2px; color: var(--text-2); }
-.room-report-unverified { display: flex; flex-direction: column; gap: var(--space-1); margin-top: var(--space-1); }
-.room-report-subhead { font-weight: var(--fw-strong); color: var(--text-2); }
 /* The pictures and pages it names, on the card: thumbnails and short names sit on the card's own white. */
 .room-report > .file-cards.is-compact { margin-top: var(--space-2); }
 /* The head's quiet facts: how long the run took and the files it changed, small and grey, the first to give way on a narrow card. */

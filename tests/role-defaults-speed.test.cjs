@@ -7,18 +7,57 @@ const { isLegacyDefaultDefinition } = require('../electron/features/routing/role
 const BUILDERS = ['developer', 'frontend', 'backend', 'performance', 'devops', 'gameplay', 'engine-tools', 'tech-art', 'level-content'];
 const BUILDER_RULES = {
   zh: [
-    '- 不在自己那部分测试通过后继续：不写穷举或模糊测试脚本，不做纯格式调整再重测',
+    '- 不在自己那部分测试通过后继续：立即 finish_role，不在临时目录写耗时的穷举、暴力或模糊测试脚本，不做纯格式调整再重测',
+    '- 不把约 300 行内的模块拆成多轮零散写：同一轮写出源码和精简测试，每条规格 1–2 个精准断言，测试代码不超过源码篇幅',
     '- 不等别的角色，也不为自检重写别人的部分或写很长的内联替身脚本：需要时在自己的测试文件里按写明的接口放几行假对象，跑不了的列为未验证',
     '- 不写超过约 40 行的一次性检查命令，更长的检查写进可写范围里的测试文件',
-    '- 不在中途发进度消息；交回正文只写一两句话，其余放进结构化字段',
+    '- 不在中途发进度消息；交回正文只写一两句话，其余放进结构化字段；没有异常时 answer 只写一句（60 字内），findings 留空，deadEnds 仍填 []',
   ],
   en: [
-    "- Do not go on once your part's tests pass: no exhaustive or fuzz scripts, no format-only edits and reruns",
+    "- Do not go on once your part's tests pass: call finish_role at once; no slow exhaustive, brute-force or fuzz scripts in temp folders, no format-only edits and reruns",
+    '- Do not spread a module of up to ~300 lines over several turns: write its source and lean tests in one turn, 1–2 precise assertions per spec, tests no longer than the source',
     "- Do not wait for other roles, rewrite their parts or write long inline stand-in scripts to self-check: if needed, put a few lines of fakes built to the written interface in your own test file; list what cannot run as unverified",
     '- Do not write one-off check commands over about 40 lines; put longer checks in a test file in scope',
-    '- Do not post progress messages; hand back in one or two sentences, the rest in the structured fields',
+    '- Do not post progress messages; hand back in one or two sentences, the rest in the structured fields; '
+      + 'with no issue, answer in one short sentence, leave findings empty and still send deadEnds: []',
   ],
 };
+// The builder rules as shipped in 1.6.12-beta.23, by index into BUILDER_RULES; null marks a rule added after it.
+const BETA23_RULES = {
+  zh: ['- 不在自己那部分测试通过后继续：不写穷举或模糊测试脚本，不做纯格式调整再重测', null, undefined, undefined,
+    '- 不在中途发进度消息；交回正文只写一两句话，其余放进结构化字段'],
+  en: ["- Do not go on once your part's tests pass: no exhaustive or fuzz scripts, no format-only edits and reruns", null, undefined, undefined,
+    '- Do not post progress messages; hand back in one or two sentences, the rest in the structured fields'],
+};
+// A builder's stop rule, [before, now]: it once stopped on any ambiguity, so a minor unstated edge case sent it back empty-handed.
+const STOP_RULE = {
+  zh: ['缺接口、有歧义、范围不够或同一错误连败两次，立刻停下，在交回工具的 needsDecision 或 needsApproval 里交总指挥裁决，绝不靠猜硬写。',
+    '只有缺接口、需求自相矛盾、范围不够或同一错误连败两次这类真正卡住干活的情况，才立刻停下，在交回工具的 needsDecision 或 needsApproval 里交总指挥裁决，不靠猜硬写；'
+      + '需求没写明也不违背需求的普通小边界，直接按简单常规做法写完并在 findings 里注明，不要为此空手停工。'],
+  en: ['On a missing interface, ambiguity, too narrow a scope or the same error twice, stop at once and put it in finish_role needsDecision or needsApproval for the Orchestrator; never guess.',
+    'Only when a missing interface, a contradiction in the brief, too narrow a scope or the same error twice truly blocks the work, stop at once and put it in finish_role needsDecision '
+      + 'or needsApproval for the Orchestrator; never guess past it. Settle an unstated minor edge case that breaks no requirement the simple usual way, note it in findings and finish; '
+      + 'never stop empty-handed over it.'],
+};
+function broadStop(id, lang) {
+  const { description, access } = factory[id][lang];
+  if (!BUILDERS.includes(id)) return { description, access };
+  return { description: description.replace(STOP_RULE[lang][1], STOP_RULE[lang][0]), access };
+}
+// A builder card as shipped in 1.6.12-beta.23: one turn per small module and the one-sentence clean handback were not there yet.
+function beta23(id, lang) {
+  const { description, access } = broadStop(id, lang);
+  if (!BUILDERS.includes(id)) return { description, access };
+  let text = description;
+  BUILDER_RULES[lang].forEach((rule, index) => {
+    const before = BETA23_RULES[lang][index];
+    if (before !== undefined) text = text.replace(before === null ? '\n' + rule : rule, before ?? '');
+  });
+  return { description: text, access };
+}
+const BETA23_BUILDER_RULES = Object.fromEntries(Object.entries(BUILDER_RULES).map(([lang, rules]) => [lang,
+  rules.map((rule, index) => BETA23_RULES[lang][index] === undefined ? rule : BETA23_RULES[lang][index]).filter(Boolean)]));
+
 // Each later wording paired with the one shipped before it, so the earlier copy is rebuilt and must upgrade silently.
 const REWORDED = {
   orchestrator: {
@@ -123,9 +162,9 @@ const COLLABORATION = {
 };
 
 function previous(id, lang) {
-  const { description, access } = factory[id][lang];
+  const { description, access } = beta23(id, lang);
   let text = description;
-  if (BUILDERS.includes(id)) for (const rule of BUILDER_RULES[lang]) text = text.replace('\n' + rule, '');
+  if (BUILDERS.includes(id)) for (const rule of BETA23_BUILDER_RULES[lang]) text = text.replace('\n' + rule, '');
   for (const [before, now] of REWORDED[id]?.[lang] ?? []) text = text.replace(now, before);
   text = text.replace(/^(?:协作：|Collaboration: ).*$/m, COLLABORATION[id][lang === 'zh' ? 0 : 1]);
   return { description: text, access };
@@ -165,6 +204,14 @@ test('the definitions shipped before these rules still upgrade silently', () => 
   }
 });
 
+test('builder cards shipped in 1.6.12-beta.23 upgrade silently to one turn per small module and a one-sentence clean handback', () => {
+  for (const id of BUILDERS) for (const lang of ['zh', 'en']) {
+    const before = beta23(id, lang);
+    assert.notEqual(before.description, factory[id][lang].description, `${id}.${lang} changed`);
+    assert.equal(isLegacyDefaultDefinition(id, before), true, `${id}.${lang}`);
+  }
+});
+
 test('roles take work only from the orchestrator and never confer; builders make the smallest change and stop to escalate', () => {
   for (const [id, locales] of Object.entries(factory)) for (const lang of ['zh', 'en']) {
     const line = locales[lang].description.split('\n').find(text => /^(?:协作：|Collaboration: )/.test(text));
@@ -178,5 +225,14 @@ test('roles take work only from the orchestrator and never confer; builders make
     assert.match(line, lang === 'zh' ? /最小直接实现，不过度设计、不自造多余抽象、不做未要求的重构或扩范围/
       : /smallest direct change .* no over-design, extra abstractions, unrequested refactors or scope growth/, `${id}.${lang}`);
     assert.match(line, /needsDecision 或 needsApproval|needsDecision or needsApproval/, `${id}.${lang}`);
+    assert.ok(line.includes(STOP_RULE[lang][1]), `${id}.${lang} stops only when blocked and settles a minor edge case itself`);
+  }
+});
+
+test('builder cards that stopped on any ambiguity upgrade silently to the narrower stop rule', () => {
+  for (const id of BUILDERS) for (const lang of ['zh', 'en']) {
+    const before = broadStop(id, lang);
+    assert.notEqual(before.description, factory[id][lang].description, `${id}.${lang} changed`);
+    assert.equal(isLegacyDefaultDefinition(id, before), true, `${id}.${lang}`);
   }
 });

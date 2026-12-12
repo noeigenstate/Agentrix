@@ -13,6 +13,13 @@
 // member has not begun: main's own receipt read ends such a member as a failed start past the helper's start window (two minutes,
 // dispatch-intake.cjs readRoleReceipt), well inside HOLD_MS, so the batch gets its one end and wakes the lead once whoever reported it.
 // A receipt that cannot be read at a look keeps the watch, and a batch whose ends were let go early is watched anew for the rest.
+// A local batch whose members all ended cleanly (exit, nothing to decide, approve or refuse, no file out of scope) and changed files in
+// one folder runs the project's test script once before it wakes the lead (runProjectCheck), its result at the notice's end. The
+// check stops its own process tree after AUTO_CHECK_MS; a check that fails, hangs or has no script still wakes the lead.
+const { spawn, execFile } = require('node:child_process');
+const fs = require('node:fs');
+const path = require('node:path');
+
 const CHECK_MS = 10_000;
 const SEAL_MS = 120_000;
 const HOLD_MS = 5 * 60_000;
@@ -22,10 +29,65 @@ const HOLD_MS = 5 * 60_000;
 // behind it (Claude Code keeps the notice for its next turn, agy queues it, Codex steers it into the running turn).
 const UNSEALED_MS = HOLD_MS;
 const PASSED_LIMIT = 512;
+const AUTO_CHECK_MS = 30_000;
+const TAIL_BYTES = 600;
 
 const count = list => Array.isArray(list) ? list.length : list?.count ?? 0;
 const urgent = ({ event, result }) => event.needsDecision === true || count(event.refused) > 0
   || [result?.needsDecision, result?.needsApproval].some(list => Array.isArray(list) && list.length > 0);
+const clean = notice => notice?.event.reason === 'exit' && !urgent(notice) && !(notice.event.outOfScopeCount > 0) && !count(notice.event.outOfScope);
+
+// The last `limit` bytes of a check's output, whole characters only, without terminal control sequences.
+function tailOf(text, limit = TAIL_BYTES) {
+  const plain = text.replace(/\x1b\[[0-9;?]*[A-Za-z]/g, '').replace(/\r\n?/g, '\n').replace(/[\x00-\x08\x0b-\x1f\x7f]/g, '').trim();
+  const bytes = Buffer.from(plain);
+  if (bytes.length <= limit) return plain;
+  let start = bytes.length - limit;
+  while ((bytes[start] & 0xc0) === 0x80) start++;
+  return bytes.subarray(start).toString('utf8');
+}
+
+// package.json's scripts.test, unless it is npm's placeholder that only fails.
+function testScript(cwd) {
+  try {
+    const script = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test;
+    return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script : null;
+  } catch { return null; }
+}
+
+// Stops the check's own process tree by its process id, never by program name.
+function stopTree(child) {
+  if (!child.pid) return;
+  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => {});
+  else try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+}
+
+// `npm test` in `cwd` once, stopped after timeoutMs: { command, exitCode (null when stopped), ms, tail }, or null without a test script.
+function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now, env = process.env } = {}) {
+  if (!cwd || !testScript(cwd)) return Promise.resolve(null);
+  const started = now(), command = 'npm test';
+  const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^AGENTRIX_/i.test(key)));
+  return new Promise(resolve => {
+    let output = '', timedOut = false;
+    // Windows starts npm's .cmd through its shell, given one command line.
+    const windows = process.platform === 'win32';
+    const child = spawn(windows ? command : 'npm', windows ? [] : ['test'], { cwd, env: childEnv, windowsHide: true,
+      shell: windows, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] });
+    const keep = chunk => { output = (output + chunk).slice(-8 * TAIL_BYTES); };
+    child.stdout.on('data', keep); child.stderr.on('data', keep);
+    const timer = setTimeout(() => { timedOut = true; stopTree(child); }, timeoutMs);
+    timer.unref?.();
+    const finish = (exitCode, note = '') => {
+      clearTimeout(timer);
+      resolve({ command, exitCode, ms: Math.max(0, now() - started), tail: tailOf(output + note) });
+    };
+    child.on('error', error => finish(null, `\n${error.message}`));
+    child.on('close', code => finish(timedOut ? null : code, timedOut ? `\nStopped after ${Math.round(timeoutMs / 1000)} s.` : ''));
+  });
+}
+
+const checkLine = ({ command, exitCode, ms, tail }) =>
+  `[Agentrix] Auto-check (${command}, ${ms}ms): exit ${exitCode ?? 'none (stopped)'}${tail ? `\n${tailOf(tail)}` : ''}`;
 
 function once(release) {
   let called = false;
@@ -55,8 +117,8 @@ function runningNote(running, stuck) {
 // deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId, bootstrap), readResult(terminalId, project, runId),
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
-// stop function. send(terminalId, notice) delivers one end alone, or
-// `{ project, batch, members, note }`.
+// stop function. Optional runBatchCheck(cwd, members) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced against
+// autoCheckMs. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
   const panes = new Map(), passed = new Map();
   const pane = id => panes.get(id) ?? panes.set(id, new Map()).get(id);
@@ -161,13 +223,33 @@ function createRoleBatches(deps, send) {
       seen.add(notice.event.id);
       if (seen.size > PASSED_LIMIT) seen.delete(seen.values().next().value);
     }
-    const sending = alone || notices.length === 1
-      ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(note && !index && { note }) })))
-      : send(entry.terminalId, { project: notices[0].project, batch: entry.id, members: notices, ...(note && { note }),
-        release: replay => { for (const notice of notices) notice.release?.(replay); } });
+    const checked = alone || note ? Promise.resolve(null) : autoCheck(project, batch, [...entry.held.values()]);
+    const sending = checked.then(check => {
+      const last = [note, check].filter(Boolean).join('\n\n') || null;
+      return alone || notices.length === 1
+        ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(last && !index && { note: last }) })))
+        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, members: notices, ...(last && { note: last }),
+          release: replay => { for (const notice of notices) notice.release?.(replay); } });
+    });
     // A member left running may never begin, and then only main's look ends it: the rest of the batch is watched anew.
     const rest = batch?.members?.find(member => !finished(entry, member));
     return rest ? Promise.all([sending, watchRest(entry, project, rest.id)]) : sending;
+  }
+
+  // The check line a whole batch that ended cleanly earns (see the top), or null. A check that fails or outlives its limit is none.
+  async function autoCheck(project, batch, held) {
+    if (!deps.runBatchCheck || !project || project.kind === 'ssh' || !batch?.members?.length) return null;
+    const ends = batch.members.map(member => held.find(notice => notice.event.id === member.id));
+    if (!ends.every(clean)) return null;
+    const changed = batch.members.filter((member, index) => ends[index].event.filesChangedCount > 0);
+    if (!changed.length || !changed[0].cwd || changed.some(member => member.cwd !== changed[0].cwd)) return null;
+    let timer;
+    const limit = new Promise(resolve => { timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, null); timer.unref?.(); });
+    try {
+      const result = await Promise.race([Promise.resolve().then(() => deps.runBatchCheck(changed[0].cwd, changed)), limit]);
+      return result ? checkLine(result) : null;
+    } catch (error) { deps.report?.(error); return null; }
+    finally { clearTimeout(timer); }
   }
 
   function watchRest(entry, project, member) {
@@ -213,4 +295,4 @@ function createRoleBatches(deps, send) {
   };
 }
 
-module.exports = { createRoleBatches, HOLD_MS, UNSEALED_MS };
+module.exports = { createRoleBatches, runProjectCheck, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };

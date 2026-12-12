@@ -218,3 +218,65 @@ test('a turn another session wrote is no turn of this one', async t => {
   assert.equal(fs.existsSync(leadTurnFile(bootstrap)), false, 'a turn with no session key is not written');
   assert.equal(calls.length, 0);
 });
+
+const SPEC = ['Shared opening: one product, two parts.', '', '## Backend', 'Build the API.', '### Storage', 'Keep it in SQLite.', '```',
+  '## Not a heading inside a fence', '```', '', '## Frontend', 'Draw the page.'].join('\n');
+
+test('start_roles starts its valid roles together from one preface, staggers the roles after the first of each CLI and lists the rest as failed', async t => {
+  const { tools, calls } = lead(t, { turn: ['owner', ['Build it']], seats: { builder: { model: 'opus', effort: 'high' },
+    reviewer: { model: 'opus', effort: 'high' }, coder: { model: 'gpt-6.2-sol', effort: 'high' } } });
+  const result = await tools.start_roles({ shared: 'Contract: GET /items returns JSON.', roles: [
+    { ...reader, title: 'First', brief: 'Read the API.' },
+    { seat: 'nobody', title: 'Lost', brief: 'x', readOnly: true },
+    { seat: 'coder', title: 'Codex', brief: 'Read the page.', readOnly: true, effort: 'low' },
+    { seat: 'reviewer', title: 'Second', brief: 'Review it.', readOnly: true, effort: 'medium' },
+    { ...reader, title: 'Unknown field', brief: 'x', toOwner: true },
+    { ...reader, title: 'No brief' },
+  ] });
+  assert.deepEqual(result.started.map(role => role.title).sort(), ['Codex', 'First', 'Second']);
+  assert.deepEqual(result.failed.map(({ index, seat, title }) => [index, seat, title]),
+    [[1, 'nobody', 'Lost'], [4, 'builder', 'Unknown field'], [5, 'builder', 'No brief']]);
+  assert.match(result.failed[0].error, /Seat nobody is not an enabled role/);
+  assert.equal(result.failed[2].error, 'A role needs a non-empty brief.');
+  const by = title => calls.find(call => call.args[call.args.indexOf('--title') + 1] === title);
+  const flag = (call, name) => call.args.includes(name) ? call.args[call.args.indexOf(name) + 1] : null;
+  // Every role reads the same preface; a role after the first of its CLI waits for the cache that one writes.
+  assert.deepEqual(new Set(calls.map(call => call.shared)), new Set(['# Shared brief\n\nContract: GET /items returns JSON.']));
+  assert.deepEqual(['First', 'Second', 'Codex'].map(title => flag(by(title), '--stagger-ms')), [null, '1200', null]);
+  assert.deepEqual(['First', 'Second', 'Codex'].map(title => flag(by(title), '--effort-cap')), [null, 'medium', 'low']);
+  // The shared text became the turn's, so a later start_role of the turn reads it too.
+  await tools.start_role({ ...reader, title: 'Later', brief: 'More.' });
+  assert.equal(by('Later').shared, '# Shared brief\n\nContract: GET /items returns JSON.');
+  await assert.rejects(tools.start_roles({ roles: [] }), { message: 'roles must list 1 to 20 roles.' });
+  await assert.rejects(tools.start_roles({ roles: Array(21).fill(reader) }), { message: 'roles must list 1 to 20 roles.' });
+});
+
+test('a start_roles call whose roles all fail lends the turn no shared text', async t => {
+  const { tools, calls } = lead(t, { turn: ['owner', ['Build it']] });
+  const result = await tools.start_roles({ shared: 'Never seen', roles: [{ ...reader, title: 'No brief' }] });
+  assert.deepEqual([result.started, result.failed.length], [[], 1]);
+  await tools.start_role({ ...reader, title: 'Next', brief: 'Go.' });
+  assert.equal(calls[0].shared, null);
+});
+
+test('ownerSections gives a role the opening and its own sections of the owner\'s message, and the whole message when none matches', async t => {
+  const { tools, calls } = lead(t, { turn: ['owner', [SPEC]] });
+  const result = await tools.start_roles({ ownerMessage: true, roles: [
+    { ...reader, title: 'Back', brief: 'Your part: the API.', ownerSections: ['backend'] },
+    { ...reader, title: 'Front', brief: 'Your part: the page.', ownerSections: ['Frontend', 'storage'] },
+    { ...reader, title: 'Nothing', brief: 'Your part: nothing matches.', ownerSections: ['billing'] },
+    { ...reader, title: 'Bad', brief: 'x', ownerSections: [''] },
+  ] });
+  assert.deepEqual(result.failed.map(role => role.title), ['Bad']);
+  const words = title => calls.find(call => call.args.includes(title)).shared.split('# The owner\'s message\n\n')[1];
+  // A section keeps its deeper headings and a fenced line that looks like a heading.
+  assert.equal(words('Back'), ['Shared opening: one product, two parts.', '', '## Backend', 'Build the API.', '### Storage', 'Keep it in SQLite.', '```',
+    '## Not a heading inside a fence', '```', ''].join('\n'));
+  // A deeper heading matches on its own, and sections keep the message's order.
+  assert.equal(words('Front'), ['Shared opening: one product, two parts.', '', '### Storage', 'Keep it in SQLite.', '```',
+    '## Not a heading inside a fence', '```', '', '## Frontend', 'Draw the page.'].join('\n'));
+  assert.equal(words('Nothing'), SPEC);
+  // Without a brief the chosen sections are the task itself.
+  await tools.start_roles({ ownerMessage: true, roles: [{ ...reader, title: 'Alone', ownerSections: ['frontend'] }] });
+  assert.equal(calls.at(-1).brief, ['Shared opening: one product, two parts.', '', '## Frontend', 'Draw the page.'].join('\n'));
+});

@@ -60,13 +60,15 @@ test('the window quits once its driver is gone, notes why in the results folder,
   assert.match(note.reason, /驱动进程已不在/);
 });
 
-// bench/run.cjs's command line and bench/lib/profile.cjs's isolated profile: --same-model puts every builder seat on the
-// orchestrator's model, effort and speed in the copy only, and nothing changes without it.
-const { options } = require('../bench/run.cjs');
-const { prepareProfile, seatsOffLead, LEAD_MODEL } = require('../bench/lib/profile.cjs');
+// bench/run.cjs's command line and bench/lib/profile.cjs's isolated profile: --same-model puts every seat on the
+// orchestrator's model, effort and speed in the copy only, --solo-agent picks the solo lead, and nothing changes without them.
+const { options, summary } = require('../bench/run.cjs');
+const { prepareProfile, seatsOffLead, leadMismatch, LEAD_MODEL } = require('../bench/lib/profile.cjs');
+const DEFAULT_LEAD = { agent: 'claude', model: LEAD_MODEL };
 
 test('--same-model runs a team named team-same, recorded as same-as-lead; without it the run is the template team', () => {
-  const base = { task: '05', conductor: true, dryRun: false, tasks: path.resolve(__dirname, '..', 'bench', 'tasks'), sourceProfile: path.resolve('real') };
+  const base = { task: '05', conductor: true, dryRun: false, lead: DEFAULT_LEAD, tasks: path.resolve(__dirname, '..', 'bench', 'tasks'),
+    sourceProfile: path.resolve('real') };
   // run-list.sh passes "05 team --same-model" unquoted, so the shell splits it into these arguments.
   assert.deepEqual(options(['05', 'team', '--same-model', '--source-profile', 'real']),
     { ...base, mode: 'team-same', sameModel: true, seatModels: 'same-as-lead' });
@@ -74,6 +76,27 @@ test('--same-model runs a team named team-same, recorded as same-as-lead; withou
   assert.equal(options(['05', 'solo', '--source-profile', 'real']).mode, 'solo');
   assert.throws(() => options(['05', 'solo', '--same-model']), /--same-model 只用于 team/);
   assert.throws(() => options(['05', 'team-same']), /用法/);
+});
+
+test('--solo-agent picks the solo lead\'s CLI, model, effort and speed; the default lead keeps the plain solo run', () => {
+  const solo = (...flags) => options(['05', 'solo', '--source-profile', 'real', ...flags]);
+  for (const flags of [[], ['--solo-agent', 'claude'], ['--solo-agent', 'claude', '--solo-model', LEAD_MODEL]]) {
+    assert.deepEqual([solo(...flags).mode, solo(...flags).lead], ['solo', DEFAULT_LEAD], flags.join(' '));
+  }
+  assert.deepEqual([solo('--solo-agent', 'codex').mode, solo('--solo-agent', 'codex').lead], ['solo-codex', { agent: 'codex', model: 'gpt-6.2-sol' }]);
+  assert.deepEqual(solo('--solo-agent', 'agy', '--solo-model', 'gemini-4-carbon', '--effort', 'high', '--no-fast').lead,
+    { agent: 'agy', model: 'gemini-4-carbon', effort: 'high', fast: false });
+  assert.equal(solo('--solo-agent', 'agy').lead.model, 'gemini-4-neon');
+  const claude = solo('--solo-agent', 'claude', '--effort', 'low', '--fast');
+  assert.deepEqual([claude.mode, claude.lead, claude.conductor], ['solo-claude', { ...DEFAULT_LEAD, effort: 'low', fast: true }, false]);
+  assert.throws(() => solo('--solo-agent', 'gemini'), /--solo-agent 只能是/);
+  assert.throws(() => solo('--solo-agent', 'codex', '--solo-model', 'claude-opus-5-5'), /不归 codex 运行/);
+  assert.throws(() => solo('--solo-agent', 'agy', '--solo-model', 'gpt-6.2-sol'), /不归 agy 运行/);
+  assert.throws(() => solo('--solo-agent', 'codex', '--effort', 'xhigh'), /--effort 只能是/);
+  assert.throws(() => solo('--solo-agent', 'codex', '--fast', '--no-fast'), /只能选一个/);
+  assert.throws(() => solo('--effort', 'high'), /要和 --solo-agent 一起用/);
+  assert.throws(() => solo('--solo-model', 'gpt-6.2-sol'), /要和 --solo-agent 一起用/);
+  assert.throws(() => options(['05', 'team', '--solo-agent', 'codex']), /只用于 solo/);
 });
 
 const TEMPLATE = { conductor: false, order: ['developer', 'backend', 'qa'], roles: {
@@ -92,13 +115,13 @@ function realProfile(t, template) {
   return { source, profile: path.join(dir, 'profile'), file, text: fs.readFileSync(file, 'utf8'), written };
 }
 
-test('--same-model sets the builder seats of the copied template to the lead\'s model, effort and speed and keeps every other seat', t => {
+test('--same-model sets every seat of the copied template to the lead\'s model, effort and speed and keeps their other fields', t => {
   const real = realProfile(t, TEMPLATE);
   const lead = { model: LEAD_MODEL, effort: 'medium', fast: false };
   const { template } = prepareProfile(real.source, real.profile, true, { sameModel: true });
   assert.deepEqual(real.written(), template);
-  assert.deepEqual(template, { ...TEMPLATE, conductor: true, roles: { ...TEMPLATE.roles, orchestrator: lead,
-    developer: { ...lead, enabled: true }, backend: { ...lead, enabled: true, name: '后端' } } });
+  assert.deepEqual(template, { ...TEMPLATE, conductor: true, roles: { orchestrator: lead, developer: { ...lead, enabled: true },
+    backend: { ...lead, enabled: true, name: '后端' }, reviewer: { ...lead, enabled: true }, qa: { ...lead, enabled: true }, researcher: lead } });
   assert.equal(fs.readFileSync(real.file, 'utf8'), real.text, 'the real profile is only read');
 });
 
@@ -109,19 +132,92 @@ test('without --same-model the copied template keeps every seat as the real one 
   assert.deepEqual(prepareProfile(real.source, real.profile, false, { sameModel: false }).template.roles, template.roles);
 });
 
-test('a template without a developer seat gains one on the lead\'s model, and a builder seat it leaves out stays out', t => {
+test('a template without a developer seat gains one on the lead\'s model, and a seat it leaves out stays out', t => {
   const real = realProfile(t, { roles: { orchestrator: { effort: 'high' }, qa: { enabled: true } } });
   const { roles } = prepareProfile(real.source, real.profile, true, { sameModel: true }).template;
-  assert.deepEqual(roles, { orchestrator: { effort: 'high', model: LEAD_MODEL }, qa: { enabled: true }, developer: { model: LEAD_MODEL, effort: 'high' } });
+  assert.deepEqual(roles, { orchestrator: { effort: 'high', model: LEAD_MODEL }, qa: { enabled: true, model: LEAD_MODEL, effort: 'high' },
+    developer: { model: LEAD_MODEL, effort: 'high' } });
 });
 
-test('the app\'s resolved builder seats are checked against the lead; other seats may differ', () => {
+test('every seat the app resolved is checked against the lead, the non-builder seats too', () => {
   const lead = { seat: 'orchestrator', agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false };
   const same = { seat: 'developer', agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false };
-  const qa = { seat: 'qa', model: 'sonnet', effort: 'high' };
-  assert.deepEqual(seatsOffLead(lead, [same, qa]), []);
-  const slow = { ...same, seat: 'backend', model: 'gpt-6.2-sol', fast: true };
-  assert.deepEqual(seatsOffLead(lead, [same, slow, qa, { ...same, seat: 'frontend', effort: 'high' }]).map(role => role.seat), ['backend', 'frontend']);
+  assert.deepEqual(seatsOffLead(lead, [same, { ...same, seat: 'reviewer' }]), []);
+  const others = [{ seat: 'qa', model: 'sonnet', effort: 'high' }, { ...same, seat: 'product', model: 'claude-fable-5-2' },
+    { ...same, seat: 'architect', effort: 'high' }, { ...same, seat: 'devops', fast: true }, { seat: 'researcher', model: LEAD_MODEL }];
+  assert.deepEqual(seatsOffLead(lead, [same, ...others]).map(role => role.seat), ['qa', 'product', 'architect', 'devops', 'researcher']);
+});
+
+test('--solo-agent puts the copied orchestrator on its model and the effort and speed it names, and keeps the other seats', t => {
+  const real = realProfile(t, { ...TEMPLATE, roles: { ...TEMPLATE.roles, orchestrator: { ...TEMPLATE.roles.orchestrator, ultracode: true } } });
+  const lead = lead => prepareProfile(real.source, real.profile, false, { lead }).template;
+  const codex = lead({ agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: true });
+  assert.deepEqual(codex.roles, { ...TEMPLATE.roles, orchestrator: { model: 'gpt-6.2-sol', effort: 'high', fast: true } });
+  assert.equal('conductor' in codex, false);
+  assert.deepEqual(real.written(), codex);
+  assert.deepEqual(lead({ agent: 'agy', model: 'gemini-4-neon' }).roles.orchestrator, { model: 'gemini-4-neon', effort: 'medium', fast: false });
+  assert.deepEqual(lead(DEFAULT_LEAD).roles.orchestrator, { model: LEAD_MODEL, effort: 'medium', fast: false, ultracode: true });
+  assert.deepEqual(lead(undefined).roles, lead(DEFAULT_LEAD).roles);
+  assert.equal(fs.readFileSync(real.file, 'utf8'), real.text, 'the real profile is only read');
+});
+
+test('the lead the app resolved must be the run\'s: model and CLI always, effort and speed when the run names them', () => {
+  const app = { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: true };
+  assert.deepEqual(leadMismatch(app, { agent: 'codex', model: 'gpt-6.2-sol' }), []);
+  assert.deepEqual(leadMismatch(app, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'medium', fast: true }), []);
+  assert.deepEqual(leadMismatch(app, { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: false }),
+    ['effort medium，应为 high', 'fast true，应为 false']);
+  assert.deepEqual(leadMismatch({ ...app, model: LEAD_MODEL }, DEFAULT_LEAD), ['CLI codex，应为 claude']);
+  assert.deepEqual(leadMismatch({ model: 'claude-fable-5-2' }, { model: LEAD_MODEL }), ['model claude-fable-5-2，应为 ' + LEAD_MODEL]);
+  assert.deepEqual(leadMismatch({ model: LEAD_MODEL }, { model: LEAD_MODEL }), []);
+});
+
+// bench/lib/usage.cjs: the lead's turns are counted by its CLI's own rule, so a Claude, Codex or Antigravity solo lead and
+// the role runs total by family on the same terms (uncached input, cached input, output).
+const { leadUsage, usageReport } = require('../bench/lib/usage.cjs');
+
+test('the lead\'s tokens of a Claude, Codex and Antigravity solo run are totalled per family on the same terms', () => {
+  const turns = tokens => ({ turns: tokens.map(value => ({ startedAt: 1, completedAt: 2, tokens: value })), messages: ['m1'] });
+  const claude = leadUsage(turns([{ input: 10, cachedInput: 100, cacheWrite: 5, output: 7 }, { input: 2, cachedInput: 50, cacheWrite: 0, output: 3 }]), LEAD_MODEL);
+  assert.deepEqual(claude, { seat: 'orchestrator', agent: 'claude', model: LEAD_MODEL, family: 'Claude', turns: 2, messages: 1,
+    inputTokens: 17, cachedTokens: 150, outputTokens: 10 });
+  // Codex reports cached reads inside its input; Antigravity apart from it, with cache writes that may be missing.
+  const codex = leadUsage(turns([{ input: 120, cachedInput: 100, cacheWrite: null, output: 9 }]), 'gpt-6.2-sol', 'codex');
+  assert.deepEqual([codex.agent, codex.family, codex.inputTokens, codex.cachedTokens, codex.outputTokens], ['codex', 'GPT', 20, 100, 9]);
+  const agy = leadUsage(turns([{ input: 30, cachedInput: 40, cacheWrite: null, output: 11 }, { input: 5, cachedInput: 0, cacheWrite: 2, output: 1 }]), 'gemini-4-neon');
+  assert.deepEqual([agy.agent, agy.family, agy.inputTokens, agy.cachedTokens, agy.outputTokens], ['agy', 'Gemini', 37, 40, 12]);
+  assert.equal(leadUsage(turns([{ input: 10, cachedInput: 1, cacheWrite: null, output: 1 }]), LEAD_MODEL).inputTokens, null, 'Claude without cache writes is unknown');
+  assert.equal(leadUsage(turns([null]), 'gpt-6.2-sol').outputTokens, null);
+  const role = { id: 'r1', seat: 'developer', agent: 'codex', model: 'gpt-6.2-sol', family: 'GPT', messages: 2, inputTokens: 5, cachedTokens: 1, outputTokens: 4 };
+  const report = (lead, roles = []) => usageReport({ lead, roles, subagents: [] }).families;
+  assert.deepEqual(report(claude), { Claude: { conversations: 1, messages: 1, inputTokens: 17, cachedTokens: 150, outputTokens: 10, unreportedRuns: 0 } });
+  assert.deepEqual(report(codex, [role]), { GPT: { conversations: 2, messages: 3, inputTokens: 25, cachedTokens: 101, outputTokens: 13, unreportedRuns: 0 } });
+  assert.deepEqual(report(agy), { Gemini: { conversations: 1, messages: 1, inputTokens: 37, cachedTokens: 40, outputTokens: 12, unreportedRuns: 0 } });
+  assert.equal(usageReport({ lead: leadUsage(null, null), roles: [], subagents: [] }).orchestrator.inputTokens, '未知');
+});
+
+test('a family\'s tokens total the runs that reported them: one stopped run without usage is counted apart, not made unknown', () => {
+  const run = (id, fields) => ({ id, seat: 'developer', agent: 'codex', model: 'gpt-6.2-sol', family: 'GPT', messages: 1,
+    inputTokens: 10, cachedTokens: 5, outputTokens: 4, ...fields });
+  const roles = [1, 2, 3, 4, 5].map(n => run('r' + n)).concat(run('stopped', { inputTokens: null, cachedTokens: null, outputTokens: null }));
+  const report = usageReport({ lead: leadUsage(null, null), roles, subagents: [] });
+  assert.deepEqual(report.families.GPT, { conversations: 6, messages: 6, inputTokens: 50, cachedTokens: 25, outputTokens: 20, unreportedRuns: 1 });
+  assert.deepEqual(report.seats[0], { seat: 'developer', models: ['gpt-6.2-sol'], conversations: 6, messages: 6,
+    inputTokens: 50, cachedTokens: 25, outputTokens: 20, unreportedRuns: 1 });
+  assert.equal(report.runs.at(-1).outputTokens, '未知', 'the stopped run itself stays unknown');
+  // Unknown only when no run of the family reported a value.
+  assert.deepEqual(report.families['其他'], { conversations: 1, messages: '未知', inputTokens: '未知', cachedTokens: '未知', outputTokens: '未知', unreportedRuns: 1 });
+  const none = usageReport({ lead: leadUsage(null, null), roles: [run('a', { outputTokens: null }), run('b', { outputTokens: null })], subagents: [] });
+  assert.deepEqual([none.families.GPT.outputTokens, none.families.GPT.inputTokens, none.families.GPT.unreportedRuns], ['未知', 20, 2]);
+});
+
+test('the summary line names the solo lead\'s CLI, model, effort and speed', () => {
+  const results = { mode: 'solo-codex', task: '05', status: 'done', elapsedMs: 61000, resultsFile: 'r.json', npmTest: { passed: 3, failed: 0 },
+    grade: { passed: 9, failed: 1 }, usage: { families: { GPT: { outputTokens: 2500 } } },
+    soloLead: { agent: 'codex', model: 'gpt-6.2-sol', effort: 'high', fast: true } };
+  assert.equal(summary(results), '[solo-codex] 05 done · 单兵 codex gpt-6.2-sol high 快速 · 用时 1:01 · npm test 3 过 / 0 失败'
+    + ' · 隐藏测试 9 过 / 1 失败 · GPT 输出 2.5k · r.json');
+  assert.doesNotMatch(summary({ ...results, mode: 'team', soloLead: undefined }), /单兵/);
 });
 
 // bench/lib/task.cjs: grade.json may give a long task a longer wait for the solver (runTimeoutSec); without it a run waits

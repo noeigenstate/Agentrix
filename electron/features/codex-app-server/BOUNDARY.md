@@ -8,6 +8,7 @@ Read-only dispatch selects and verifies the read-only sandbox with approvals dis
 After a startup write failure, diagnostics give local stdio and SSH up to 250 ms to report exit and stderr before cleanup.
 The detail uses `process_exited` when the exit status arrives, or `write_failed` when it is unavailable.
 The owner's startup sentence comes from `waitedMs` and `ended` (exit code or signal and the last redacted stderr line), never from the detail: no stage name or internal code reaches the owner.
+A dispatched role's `finish_role` call that completed without an error is also published as `role.handed_back` (`callId`, `tool`) on its turn, for the helper to settle without the turn's last reply.
 A dispatched role's developer instructions end with `ROLE_INSTRUCTIONS`, which turn off the intermediary updates and preambles Codex's own instructions ask for: no one reads a role's messages while it works. An owner's session keeps its own instructions.
 Initialize and thread/resume wait for 120 s of silence (Codex is silent while it backfills its state index: 14.6 to 25.5 s measured, 32 to 43 s on a busier computer); thread/start, history pages, thread/list and thread/read use the shared 30 s silence; control calls keep their short deadline.
 

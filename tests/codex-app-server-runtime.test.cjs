@@ -622,3 +622,17 @@ test('Codex treats explicit serviceTier: null as fast_unsupported while leaving 
   await omitted.session.send({ clientMessageId: 'n3', text: 'hello' });
   assert.deepEqual(omitted.turns, ['fast']);
 });
+
+test("a role's completed finish_role is told as handed back; a refused or failed one, another tool and an owner's session say nothing", () => {
+  const item = { type: 'mcpToolCall', id: 'finish', server: 'agentrix_role', tool: 'finish_role', status: 'completed', result: { content: [] } };
+  const told = (spec, value) => {
+    const events = [];
+    createEvents(spec, event => events.push(event), () => 0).notification('item/completed', { turnId: 'turn-1', item: value });
+    return events.filter(event => event.type === 'role.handed_back').map(({ turnId, payload }) => ({ turnId, ...payload }));
+  };
+  const role = { owner: 'dispatch', runtimeSessionId: 'r' };
+  assert.deepEqual(told(role, item), [{ turnId: 'turn-1', callId: 'finish', tool: 'finish_role' }]);
+  for (const other of [{ ...item, result: { content: [], isError: true } }, { ...item, status: 'failed' }, { ...item, error: { message: 'refused' } },
+    { ...item, tool: 'my_task' }, { ...item, server: 'other' }]) assert.deepEqual(told(role, other), [], JSON.stringify(other));
+  assert.deepEqual(told({ owner: 'gui', runtimeSessionId: 'o' }, item), []);
+});

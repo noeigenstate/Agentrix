@@ -624,7 +624,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "d46a8bea683d2165c2ab35963629d43689e26a89018b654c41b547270d83cd5c",
+      "digest": "404a55ab8274d5fd1c11abb2f26b6ff468cd90c5415d601b41eb6eb917996d3b",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

@@ -7,7 +7,7 @@ const os = require('node:os');
 const { spawn } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { createEventServer } = require('../electron/events.cjs');
-const { run, commandOf, claudeStreamInput } = require('../integration/dispatch.cjs');
+const { run, commandOf, claudeStreamInput, argumentsOf } = require('../integration/dispatch.cjs');
 const { createRoleArtifacts } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
@@ -233,4 +233,81 @@ test('a Claude role hands room image attachments to the SDK broker', async t => 
   assert.deepEqual(brokerPayload.images, images);
   assert.match(brokerPayload.prompt, /请检查这张截图的按钮对齐问题。/);
   assert.equal(fs.readFileSync(out, 'utf8'), '已收到截图并定位按钮对齐问题。');
+});
+
+test('--effort-cap only lowers the effort, an unknown cap is ignored, and --stagger-ms takes 0 to 2000', () => {
+  const cwd = os.tmpdir();
+  const options = (...flags) => argumentsOf(['codex', '--role', 'review', '--title', 'T', '--model', 'gpt-6.1-sol', '--cwd', cwd,
+    '--brief', 'b.md', '--out', 'o.md', '--read-only', ...flags], {});
+  for (const [effort, cap, expected] of [['xhigh', 'medium', 'medium'], ['high', 'low', 'low'], ['low', 'high', 'low'], ['medium', 'medium', 'medium'],
+    ['high', 'max', 'high'], ['high', 'bogus', 'high'], ['custom', 'low', 'custom']]) {
+    const parsed = options('--effort', effort, '--effort-cap', cap);
+    assert.deepEqual([parsed.effort, parsed.model, Object.hasOwn(parsed, 'effortCap')], [expected, 'gpt-6.1-sol', false], `${effort} capped at ${cap}`);
+  }
+  assert.equal(options('--effort', 'high', '--stagger-ms', '150').staggerMs, 150);
+  assert.equal(options('--effort', 'high', '--stagger-ms', '9999').staggerMs, 2000);
+  assert.equal(options('--effort', 'high').staggerMs, undefined);
+  for (const bad of ['abc', '-5', '1.5']) assert.throws(() => options('--effort', 'high', '--stagger-ms', bad), /Expected --stagger-ms 0 to 2000/);
+});
+
+test('a Claude role sends the shared part as systemPrefix and its own part as the prompt, after its stagger and with its capped effort', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-prefix-')), lifetime = resources(t);
+  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
+    ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true } : null });
+  const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
+  let payload, requestedAt, stdout = '';
+  control.onRequest('claude-sdk.run', answeringBroker('Synthetic answer', { onRun: (_run, value) => { payload = value; requestedAt = Date.now(); } }));
+  const bootstrap = path.join(root, 'bootstrap.json'), brief = path.join(root, 'brief.md'), out = path.join(root, 'out.md');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
+  fs.writeFileSync(brief, 'Synthetic task');
+  const env = apiEnvironment({ PATH: '', HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'), AGENTRIX_BOOTSTRAP: bootstrap }, 'sk-ant-api03-gui-offline-only', 'gui');
+  const startedAt = Date.now();
+  const code = await run(['claude', '--role', 'review', '--title', 'Prefixed role', '--model', 'synthetic-model', '--effort', 'xhigh', '--effort-cap', 'medium',
+    '--stagger-ms', '2000', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
+    env, stdout: { write: value => { stdout += value; } }, launch: () => { throw new Error('a Claude role must not launch a CLI'); },
+  });
+  assert.equal(code, 0, stdout);
+  assert.ok(requestedAt - startedAt >= 2000, `${requestedAt - startedAt} ms`);
+  assert.equal(payload.effort, 'medium');
+  assert.match(payload.systemPrefix, /^# Standing rules\n/);
+  assert.doesNotMatch(payload.prompt, /# Standing rules/);
+  assert.match(payload.prompt, /# Task\n\nSynthetic task/);
+  assert.doesNotMatch(payload.systemPrefix, /Synthetic task/);
+});
+
+test('a Claude role stopped while it staggers wakes at once and never sends its request', async t => {
+  const { execFileSync } = require('node:child_process');
+  const { projectTeam } = require('../electron/features/team/team.cjs');
+  const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
+  const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-stagger-stop-'))), lifetime = resources(t);
+  t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  // A Git folder gives the run its team, whose inbox carries the stop.
+  execFileSync('git', ['init', '-q', root], { windowsHide: true });
+  const control = createDispatchControl({ resolveRun: auth => auth.sessionKey === 'synthetic-session' && auth.capability === 'synthetic-capability'
+    ? { runId: auth.runId, projectId: 'p', agent: 'claude', cwd: root, allow: [], readOnly: true } : null });
+  const { address } = await control.listen(); lifetime.defer('close control', () => control.close());
+  let requested = false, stdout = '', staggerOver = false;
+  control.onRequest('claude-sdk.run', answeringBroker('Synthetic answer', { onRun: () => { requested = true; } }));
+  const bootstrap = path.join(root, '.git', 'bootstrap.json'), brief = path.join(root, '.git', 'brief.md'), out = path.join(root, '.git', 'out.md');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: address, projectId: 'p', sessionKey: 'synthetic-session', controlCapability: 'synthetic-capability' }));
+  fs.writeFileSync(brief, 'Synthetic task');
+  const env = apiEnvironment({ ...dispatchEnvironment(), HOME: root, USERPROFILE: root, CODEX_HOME: path.join(root, 'codex'),
+    AGENTRIX_BOOTSTRAP: bootstrap }, 'sk-ant-api03-gui-offline-only', 'gui');
+  // The stagger's own length, started first: a run that slept it out ends after this fires.
+  const reference = setTimeout(() => { staggerOver = true; }, 2000);
+  t.after(() => clearTimeout(reference));
+  const finished = run(['claude', '--role', 'review', '--title', 'Staggered role', '--model', 'synthetic-model', '--effort', 'high',
+    '--stagger-ms', '2000', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', out], {
+    env, stdout: { write: value => { stdout += value; } }, launch: () => { throw new Error('a Claude role must not launch a CLI'); },
+  });
+  const team = projectTeam(root);
+  let worker;
+  for (let n = 0; n < 400 && !(worker = team?.live().find(entry => entry.controls)); n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.ok(worker, stdout);
+  await team.queueControl(worker.id, { id: randomUUID(), type: 'stop', at: Date.now(), reason: 'lead', noResume: true });
+  assert.equal(await finished, 1, stdout);
+  assert.equal(staggerOver, false, 'the stop woke the stagger');
+  assert.equal(requested, false, 'a stopped role never sends claude-sdk.run');
+  assert.match(stdout, /Dispatch interrupted before launch/);
 });

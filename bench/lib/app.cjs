@@ -4,7 +4,7 @@ const { spawnSync } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 const { _electron: electron } = require('playwright-core');
-const { LEAD_MODEL, seatsOffLead } = require('./profile.cjs');
+const { LEAD_MODEL, seatsOffLead, leadMismatch } = require('./profile.cjs');
 const { driverEnv } = require('./driver.cjs');
 
 const root = path.resolve(__dirname, '..', '..');
@@ -59,8 +59,9 @@ async function addProject(app, page, dir) {
 
 // The project's team as the app resolved it: the mode, its trust and the seats. Mode and lead model must match the run's.
 // A new project has no team file of its own (state 'absent'): its team is the profile's template; a file in it must be trusted.
-// With sameModel every builder seat must run on the lead's model, effort and speed.
-async function checkTeam(page, ids, conductor, projectDir, sameModel = false) {
+// lead is the orchestrator the run asked for: its model always, and the effort and speed a solo run names; with sameModel
+// every other enabled seat must run on the lead's model, effort and speed.
+async function checkTeam(page, ids, { conductor, projectDir, sameModel = false, lead: wanted = { model: LEAD_MODEL } }) {
   const { ipc, waitUntil } = await scripts('real-roles-check-room.mjs');
   const seats = await waitUntil(async () => {
     const value = await ipc(page, 'refreshRouting', ids.projectId, ids.terminalId, 'manual');
@@ -73,11 +74,12 @@ async function checkTeam(page, ids, conductor, projectDir, sameModel = false) {
   if (seats.conductor !== conductor || file && !!file.conductor !== conductor) {
     throw new Error('指挥家模式不对：应用说 ' + seats.conductor + '，项目文件说 ' + !!file?.conductor + '，应为 ' + conductor);
   }
-  if (lead?.model !== LEAD_MODEL) throw new Error('总指挥的模型是 ' + lead?.model + '，应为 ' + LEAD_MODEL);
+  const leadOff = leadMismatch(lead, wanted);
+  if (leadOff.length) throw new Error('总指挥不是这次运行要的：' + leadOff.join('；'));
   const roles = (seats.roles ?? []).filter(role => role.enabled !== false && role.id !== seats.lead && seats.effective?.[role.id])
     .map(role => ({ seat: role.id, name: role.name, ...seats.effective[role.id] }));
   const off = sameModel ? seatsOffLead(lead, roles) : [];
-  if (off.length) throw new Error('开发席位没有用总指挥的模型：' + off.map(role => role.seat + ' ' + role.model + ' ' + role.effort + (role.fast ? ' 快速' : '')).join('；'));
+  if (off.length) throw new Error('有席位没有用总指挥的模型：' + off.map(role => role.seat + ' ' + role.model + ' ' + role.effort + (role.fast ? ' 快速' : '')).join('；'));
   // The same seats are configured in both modes; with the mode off the orchestrator cannot call them.
   return { conductor: seats.conductor, lead: { seat: seats.lead, ...lead }, roles };
 }

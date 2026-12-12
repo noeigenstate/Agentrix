@@ -38,9 +38,9 @@ function roleEngine() {
   open.resolve();
   const engine = async (args, { onEvent, beforeLaunch, onLaunched }) => {
     if (args[0] === 'wait') return;
-    const id = randomUUID(), title = args[args.indexOf('--title') + 1], shared = args.indexOf('--shared');
+    const id = randomUUID(), title = args[args.indexOf('--title') + 1], shared = args.indexOf('--shared'), stagger = args.indexOf('--stagger-ms');
     launches.push({ id, title, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'),
-      shared: shared < 0 ? null : fs.readFileSync(args[shared + 1], 'utf8') });
+      shared: shared < 0 ? null : fs.readFileSync(args[shared + 1], 'utf8'), stagger: stagger < 0 ? null : args[stagger + 1] });
     if (launches.length >= expected) open.resolve();
     await open.promise;
     await beforeSave.get(title);
@@ -122,10 +122,11 @@ function team(t, { ssh = false, route = false, projectFacts = () => '' } = {}) {
   };
 }
 
-test('start_roles is gone; start_role takes wakeAlone and says which starts of a turn are one batch', t => {
-  const tools = team(t).list(), names = tools.map(tool => tool.name), single = tools.find(tool => tool.name === 'start_role');
-  assert.ok(!names.includes('start_roles'), names.join());
-  assert.equal(single._meta['anthropic/alwaysLoad'], true);
+test('start_role takes wakeAlone and says which starts of a turn are one batch; start_roles starts several at once, as start_role each', t => {
+  const tools = team(t).list(), single = tools.find(tool => tool.name === 'start_role'), several = tools.find(tool => tool.name === 'start_roles');
+  for (const tool of [single, several]) assert.equal(tool._meta['anthropic/alwaysLoad'], true, tool.name);
+  assert.deepEqual([several.inputSchema.properties.roles.minItems, several.inputSchema.properties.roles.maxItems], [1, 20]);
+  assert.ok(!('toOwner' in several.inputSchema.properties.roles.items.properties), 'a batch never answers the owner');
   assert.equal(single.inputSchema.properties.wakeAlone.type, 'boolean');
   assert.equal(single.inputSchema.properties.shared.type, 'string');
   assert.match(single.inputSchema.properties.shared.description, /reuse it.*replaces it.*empty string/);
@@ -160,6 +161,29 @@ test('two start_role calls of one turn, then five at once in the next, are one b
   assert.equal(lead.sent.length, 1);
   await lead.ended(ids[3]);
   assert.deepEqual(lead.sent.slice(1), [told(...members)], 'five starts, one wake');
+});
+
+test('the roles of one start_roles call join their turn\'s batch, wakeAlone aside, and wake the lead once', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Build the parser, its tests and a review');
+  lead.expect(3);
+  const { started, failed } = await lead.tools.start_roles({ roles: [role('A'), role('B', { seat: 'nobody' }), role('C', { seat: 'reviewer' }),
+    role('D', { wakeAlone: true })] });
+  assert.deepEqual(failed.map(({ index, title }) => [index, title]), [[1, 'B']]);
+  assert.deepEqual(started.map(item => item.state ?? 'confirmed'), ['starting', 'starting', 'confirmed'],
+    'a batch member returns once listed and launched, one that wakes alone once its CLI confirmed it');
+  const [a, c, d] = started.map(item => item.id);
+  assert.deepEqual(lead.launches.map(launch => launch.stagger).sort(), ['1200', '1200', null],
+    'the first role of the CLI starts at once, every later one waits the same 1200 ms for the cache it writes');
+  await lead.finish();
+  assert.deepEqual([...await lead.members(a)].sort(), [a, c].sort());
+  await lead.ended(a);
+  assert.deepEqual(lead.sent, []);
+  await lead.ended(c);
+  assert.equal(lead.sent.length, 1, 'one wake for the batch');
+  await lead.ended(d);
+  assert.equal(lead.sent.length, 2, 'the role that wakes alone wakes on its own');
 });
 
 test('roles started in two turns are two batches; wakeAlone, toOwner and a start outside any turn join none', async t => {

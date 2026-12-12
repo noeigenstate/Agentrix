@@ -18,6 +18,9 @@ const ranCommand = item => item.commandActions?.length === 1 && typeof item.comm
 // Only a turn recorded as interrupted proves the outcome; any other result is unknown, never running and never done.
 const settleReplayed = (payload, turnStatus) => UNFINISHED.includes(payload.status)
   ? { ...payload, status: turnStatus === 'interrupted' ? 'interrupted' : 'unknown' } : payload;
+// A role's finish_role call its result server accepted: the handback is saved, so the helper need not wait for the turn's last reply.
+const handedBack = (spec, item) => spec.owner === 'dispatch' && item.type === 'mcpToolCall' && item.server === 'agentrix_role'
+  && item.tool === 'finish_role' && item.status === 'completed' && !item.error && item.result?.isError !== true;
 const ERRORS = {
   contextWindowExceeded: '输入超过上下文长度，本轮未能完成。', sessionBudgetExceeded: 'Codex 本轮预算已用完。',
   usageLimitExceeded: 'Codex 用量已达上限。', rateLimitExceeded: 'Codex 请求受到限流。', unauthorized: 'Codex 身份验证失败。',
@@ -154,6 +157,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       if (live) completed.add(item.id);
       if (live && spec.owner === 'dispatch' && item.status === 'declined') payload.providerStatus = 'declined';
       if (publish('item.upsert', payload, { itemId: item.id, turnId: params.turnId ?? binding.turnId }) && live) settle(item.id, 'live');
+      if (live && handedBack(spec, item)) publish('role.handed_back', { callId: item.id, tool: 'finish_role' }, { turnId: params.turnId ?? binding.turnId });
     } else if (['item/agentMessage/delta', 'item/commandExecution/outputDelta', 'item/reasoning/summaryTextDelta', 'item/plan/delta'].includes(method)) {
       if (completed.has(params.itemId) || typeof params.delta !== 'string') return;
       const channel = method.includes('outputDelta') ? 'output' : method.includes('reasoning') ? 'reasoning-summary' : method.includes('plan') ? 'plan' : 'text';

@@ -5,15 +5,22 @@
 ## 用法
 
 ```sh
-node bench/run.cjs <题号> <team|solo> [--same-model] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
+node bench/run.cjs <题号> <team|solo> [--same-model] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
+  [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
 ```
 
 - `team`：模板里打开指挥家模式；`solo`：关闭。建项目之前定好，之后不再切换。
-- `--same-model`：只用于 `team`。把团队里写代码的开发席位改成和总指挥相同的模型、推理档位和快速档（现在是 `claude-opus-5-5`、中等推理、不开快速），CLI 由模型决定，所以也和总指挥相同；其它席位（产品、架构、审查、测试等）保持模板原样。用来把“框架本身的开销”和“开发席位选了哪个模型”分开量。
-  - 开发席位指 `developer`、`frontend`、`backend`、`performance`、`desktop`、`database`、`ai`、`gameplay`、`engine-tools`：模板里写了的全部改；`developer` 即使模板没写也加上（应用在团队里默认启用它），其余没写的不加。
-  - 只改这次运行的隔离配置 `profile/routing-settings.json`，真实配置照旧只读。启动后核对应用算出的每个开发席位的模型、档位、快速档和总指挥一致，不一致就报错退出。
+- `--same-model`：只用于 `team`。把团队里除总指挥外的**所有席位**（开发、产品、架构、设计、审查、测试、运维、研究等）改成和总指挥相同的模型、推理档位、快速档和 ultracode（现在是 `claude-opus-5-5`、中等推理、不开快速），CLI 由模型决定，所以也和总指挥相同。用来把“框架本身的开销”和“各席位选了哪个模型”分开量。
+  - 模板里写了的席位全部改（只改这四项，`enabled`、名称等其它字段照旧）；`developer` 即使模板没写也加上，其余没写的不加；应用若启用了模板没写的席位，启动后的核对会把它查出来并报错。
+  - 只改这次运行的隔离配置 `profile/routing-settings.json`，真实配置照旧只读。启动后核对应用算出的每个启用席位的模型、档位、快速档和总指挥一致，不一致就报错退出。
   - 这次运行叫 `team-same`：运行编号和两个目录名带 `team-same`（如 `20261211-101618-05-team-same-ab12`），`results.json` 的 `mode` 为 `team-same`、`seatModels` 为 `same-as-lead`（不带此选项为 `template`），终端摘要以 `[team-same]` 开头。
   - 后台批量脚本 `.test-output/bench-base/run-list.sh` 按空格拆开每一项，所以直接写 `"05 team --same-model"`。
+- `--solo-agent <claude|codex|agy>`：只用于 `solo`，选单兵总指挥用哪个 CLI，分别跑 Claude 单兵、Codex（GPT）单兵和 Antigravity（Gemini）单兵；流程、隔离配置和隐藏评分与默认单兵完全相同。
+  - `--solo-model`：总指挥的模型，必须归这个 CLI 运行；不写时 `claude` 为 `claude-opus-5-5`、`codex` 为 `gpt-6.2-sol`、`agy` 为 `gemini-4-neon`。
+  - `--effort <low|medium|high>`、`--fast` / `--no-fast`：总指挥的推理档位和快速档；不写时用模板里总指挥的。换到 Claude 以外的 CLI 时去掉模板总指挥的 ultracode（只有 Claude 总指挥支持）。
+  - 启动后核对应用算出的总指挥的模型、CLI，以及写了的档位和快速档与要求一致，不一致就报错退出。
+  - 运行名：总指挥就是默认的 Claude Opus 5.5、没写档位和快速档时仍叫 `solo`（不写 `--solo-agent` 也一样，与以前完全相同）；否则叫 `solo-<CLI>`（如 `solo-codex`），不和默认单兵的数字混在一起。
+  - 单兵运行的 `results.json` 记 `soloLead`（`agent`、`model`、`effort`、`fast`，先记要求的，启动后改为应用算出的），终端摘要写 `单兵 <CLI> <模型> <档位> <快速/非快速>`。
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
 - `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Agentrix 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
@@ -113,7 +120,8 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `status` | `done`、`timeout`、`error`、`dry-run-ok`、`dry-run-failed`；驱动被外部结束时停在 `running` |
 | `stage` | 进行到的步骤，正常结束为 `结束` |
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
-| `seatModels` | 开发席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，和总指挥相同）；此字段加入之前的运行没有它，按 `mode` 区分 |
+| `seatModels` | 席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，除总指挥外所有席位和总指挥相同；早于全席位对齐的 `team-same` 运行只对齐了开发席位）；此字段加入之前的运行没有它，按 `mode` 区分 |
+| `soloLead` | 仅单兵：总指挥用的 CLI（`agent`）、模型、推理档位和快速档；此字段加入之前的单兵运行没有它，总指挥是 Claude Opus 5.5 |
 | `team` | 应用对这个项目算出的团队：`refreshRouting` 返回的模式、总指挥和各角色的模型、强度、快速档。两种方式配置的角色相同，单兵时总指挥不能调用它们 |
 | `runSettings` | 从真实配置复制的四项运行权限设置 |
 | `usage.orchestrator` | 总指挥自己的对话，见下 |
@@ -130,7 +138,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 各用量字段（所有地方含义相同）：
 
-- `inputTokens`：不含缓存读取的输入（Claude 为普通输入加写入缓存的输入；Codex 为总输入减缓存读取）。
+- `inputTokens`：不含缓存读取的输入（Claude 为普通输入加写入缓存的输入；Codex 为总输入减缓存读取；Antigravity 为普通输入加写入缓存的输入，没报写入缓存时按 0）。总指挥和角色按同一套规则换算（应用的 `electron/features/cli-adapters/workers.cjs` 里各 CLI 的 `nativeUsage`），所以三种 CLI 的单兵总指挥和团队角色口径相同。
 - `cachedTokens`：从缓存读取的输入。
 - `outputTokens`：输出。
 - `messages`：模型写出文字的消息条数。只调用工具、不写文字的回复不计在内，因为 Agentrix 没有单独记下这些回复的条数。
@@ -140,7 +148,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 - **总指挥**（`usage.orchestrator`）：发送前在窗口里订阅应用的 `nativeSession.onEvent`，只收这个项目、非重放、不属于角色运行的事件。
   - `turns`：`turn.started` / `turn.completed` 的轮数，包括角色结束后自动开始的轮。
-  - 用量：每轮 `turn.completed` 里应用给出的本轮用量 `tokens`（Claude Agent SDK 本轮结果里的 `usage`）。某轮没有给出用量（例如中断时）则合计为未知。不能事后从应用读：它的会话快照里每种事件只留最后一条。
+  - 用量：每轮 `turn.completed` 里应用给出的本轮用量 `tokens`，按总指挥的 CLI 换算成上面的三项；`usage.orchestrator.agent` 记这个 CLI。某轮没有给出用量（例如中断时）则合计为未知。不能事后从应用读：它的会话快照里每种事件只留最后一条。
   - `messages`：`item.upsert` 中 `agent-message` 条目按所属的模型消息编号去重后的条数。
 - **角色**：项目的记忆数据库 `project/.git/agentrix/memory.db`（旧式独立项目为 `project/.agentrix/memory.db`），以只读方式打开。
   - `runs` 表：`seat`、`agent`、模型（`observed_model`，未报告时用 `requested_model`）、`input_tokens`、`cached_tokens`、`total_output_tokens`（没有时用 `output_tokens`）。这些值在角色结束时写入，运行中或异常结束没有写入的为未知。
@@ -154,4 +162,5 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 
 - 正式运行（发出题目、等待完成、读取总指挥用量）没有在开发时实际跑过，只跑过 `--dry-run`；第一次正式运行请留意 `lead-turns.json` 是否记到了每一轮的用量。
 - `messages` 只数写出文字的消息，不是模型请求的总次数。
+- 主模型和侧调小模型分不开：Claude 总指挥每轮的 `tokens` 是应用把本轮结果里所有模型（含 Claude Code 自己调用的小模型）加在一起的数，`turn.completed` 没有按模型分开，所以 `usage` 没有单独的 `primary` 口径。要分开需要应用在 `turn.completed` 里带上按模型的用量。
 - 超时后程序会停掉角色和总指挥；如果某个角色进程不受应用控制而继续运行，可能在评分前后改动项目。
