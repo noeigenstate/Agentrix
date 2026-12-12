@@ -79,8 +79,8 @@ try {
   assert.deepEqual(await app.evaluate(() => globalThis.navigationOpened), [local.path]);
   await first.getByRole('button', { name: `进入 ${local.name}`, exact: true }).click(); await settled(true);
   const sidebar = page.getByRole('complementary', { name: '项目侧边栏' });
-  // The sidebar opens on "Project: <name>" and its folder button; files and Git share one switch, with no separate settings entry.
-  assert.equal(await sidebar.getByRole('heading', { name: `Project: ${local.name}`, exact: true }).count(), 1);
+  // The sidebar opens on "项目： <name>" (localized) and its folder button; files and Git share one switch, with no separate settings entry.
+  assert.equal(await sidebar.getByRole('heading', { name: `项目： ${local.name}`, exact: true }).count(), 1);
   assert.equal(await sidebar.getByRole('button', { name: '在文件管理器中打开项目目录', exact: true }).count(), 1);
   assert.equal(await sidebar.getByRole('button', { name: '返回总览', exact: true }).count(), 0, 'the way back is the title bar, not the sidebar');
   assert.deepEqual(await sidebar.locator('.explorer-tabs button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label'))), ['Agent', '资源管理器', 'Git 历史']);

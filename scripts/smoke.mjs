@@ -330,8 +330,8 @@ try {
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
   await page.getByRole('treeitem', { name: 'src', exact: true }).waitFor();
   assert.equal(await page.locator('.focus-toolbar').count(), 0, 'old top toolbar removed');
-  // The sidebar opens on "Project: <name>" with its folder button; the way back is the title bar's 总览, not the sidebar.
-  assert.equal(await page.locator('.focus-sidebar .explorer-title h2').innerText(), `Project: ${projects[0].name}`);
+  // The sidebar opens on "项目： <name>" (localized) with its folder button; the way back is the title bar's 总览, not the sidebar.
+  assert.equal(await page.locator('.focus-sidebar .explorer-title h2').innerText(), `项目： ${projects[0].name}`);
   assert.equal(await page.locator('.focus-sidebar').getByRole('button', { name: '返回总览', exact: true }).count(), 0);
   assert.equal(await page.locator('.titlebar').getByRole('button', { name: '返回总览', exact: true }).count(), 1);
   await page.getByRole('treeitem', { name: 'src', exact: true }).click();
