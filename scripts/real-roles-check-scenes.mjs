@@ -84,17 +84,6 @@ async function queuedWriter(ctx, rec) {
   await rec.step('等后端结束', { saw: said(await ctx.room.entries(), 'backend', entry?.at ?? 0).join('\n---\n'), state: { later, run } });
 }
 
-async function colleagueWake(ctx, rec) {
-  const { at, run } = await askRole(ctx, rec, 'developer', '开发',
-    '请用 ask_role 问产品一句：“请回答 ok”，再把产品的回答用一句话回复我。不要改文件。');
-  const talk = (await ctx.room.entries()).flatMap(e => e.blocks ?? []).filter(b => b.kind === 'role-talk' && (b.at ?? at) >= at - 5000)
-    .find(b => (b.from?.seatId ?? b.from?.seat) === 'developer' && (b.to?.seatId ?? b.to?.seat) === 'product');
-  rec.check('项目记录：开发问了产品、产品被叫醒', !!talk && talk.woke === true, talk);
-  rec.check('产品回答了一次', typeof talk?.answer === 'string' && talk.answer.trim().length > 0, talk?.answer);
-  rec.check('群聊显示“开发叫醒了产品来回答问题”', await shown(ctx, '开发叫醒了产品来回答问题'));
-  await rec.step('看群聊里的叫醒记录', { state: { talk, run: run && { state: run.state } } });
-}
-
 async function offlineRole(ctx, rec) {
   const member = (await ctx.room.members()).find(item => item.seat === 'reviewer');
   rec.check('审查是离线', member?.presence?.state === 'offline', member?.presence);
@@ -141,7 +130,6 @@ export const scenes = [
   { id: 's1', title: '指挥模式下总指挥派角色做小任务', expect: '开工回执、结束、交回原文直接进总指挥对话且只出现一次', run: conductorDispatch },
   { id: 's2', title: '主人直接 @ 空闲角色', expect: '可改全部的角色改了文件；可改指定范围的这次只读并显示说明', run: directMention },
   { id: 's3', title: '一个可写角色干活时 @ 另一个可写角色', expect: '显示“排队中：开发正在改文件”，开发结束后后端自动开工', run: queuedWriter },
-  { id: 's4', title: '角色问空闲同事', expect: '同事被叫醒只读回答一次，群聊出现叫醒说明', run: colleagueWake },
   { id: 's5', title: '@ 离线角色', expect: '显示“等它上线”和原因，撤回后变“已撤回”', run: offlineRole },
   { id: 's8', title: '带图 @ 角色', expect: '角色的回答说明它看到了图', run: pictureMention },
   { id: 's9', title: '走按量余额的 Codex 角色在线', expect: '成员列表里 Codex 角色显示在线；记录 usingCredits 和界面现在的样子', run: creditsOnline },

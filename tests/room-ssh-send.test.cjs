@@ -804,88 +804,20 @@ test('SSH offline image message waits without uploading and uploads fresh imageI
   assert.deepEqual(launches[0].imageIds, [uploadsByEpoch[0].imageId]);
 });
 
-test('SSH askPeer proves origin from ownerRuns, SQLite roomRunRecord, and lead calls, and enforces depth-1 and budgets', async t => {
+test('an SSH room wakes no colleague: the host has no peer ask and every SSH launch answers the owner', async t => {
   const launches = [];
-  let launchShouldFail = false;
   const f = sshFixture(t, {
-    handlers: {
-      'dispatch-launch': async data => {
-        launches.push(data);
-        if (launchShouldFail) return { status: 'failed', code: 'spawn_failed', reason: 'boom' };
-        return { status: 'started', runId: data.runId };
-      },
-    },
+    handlers: { 'dispatch-launch': async data => { launches.push(data); return { status: 'started', runId: data.runId }; } },
   });
-
-  // 1. Owner starts review on SSH (recorded in ownerRuns) -> review asks idle backend (wakes with peerAsk).
-  const ownerSend = await f.host.send(f.project.id, f.terminalId, { text: '检查后端接口', targets: [{ seat: 'review' }] });
-  const reviewRunId = ownerSend.deliveries[0].runId;
-  const reviewCall = { dispatch: true, key: reviewRunId, seat: 'review', title: '审查 · 回答主人', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/repo', roomOwner: true, startedAt: 100, done: false };
-  f.callsMap.set(reviewRunId, reviewCall);
-  await f.host.observe(f.project, f.session, reviewCall, { type: 'dispatch-start', id: reviewRunId });
-
-  const wake1 = await f.host.askPeer(f.project.id, f.terminalId, reviewRunId, { to: 'backend', question: '这个字段可空吗？' });
-  assert.equal(wake1.ok, true);
-  assert.equal(wake1.woke, true);
-  const wakeLaunch = launches.at(-1);
-  assert.equal(wakeLaunch.seat, 'backend');
-  assert.equal(wakeLaunch.readOnly, true, 'peer wake is always read-only even for all-access seat');
-  assert.equal(wakeLaunch.resume, null);
-  assert.equal(wakeLaunch.messageId, wake1.message_id);
-  assert.deepEqual(wakeLaunch.peerAsk, { id: wake1.message_id, runId: reviewRunId, seat: 'review', taskId: reviewRunId });
-  assert.equal(wakeLaunch.imageIds, undefined);
-  assert.equal(wakeLaunch.brokerImageRef, undefined);
-
-  // 2. Peer-woken backend (origin:'peer') cannot wake another idle role (depth 1 hard limit).
-  const peerRunId = wake1.runId;
-  const peerCall = { dispatch: true, key: peerRunId, seat: 'backend', title: '后端 · 回答同事', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', roomOwner: true, startedAt: 120, done: false };
-  f.callsMap.set(peerRunId, peerCall);
-  await f.host.observe(f.project, f.session, peerCall, { type: 'dispatch-start', id: peerRunId });
-
-  const depth2 = await f.host.askPeer(f.project.id, f.terminalId, peerRunId, { to: 'docs', question: '能再问文档吗？' });
-  assert.deepEqual(depth2, { ok: false, reason: 'wake_origin_contact_lead' });
-
-  // 3. Even after host restart clears in-memory ownerRuns, SQLite roomRunRecord still proves origin:'peer' (blocks depth 2) and origin:'owner' (allows wake).
-  const restartedHost = createRoomHost({
-    history: {
-      pendingDirectory: f.pendingDirectory,
-      context: () => ({ project: f.project, cwd: '/remote/repo', terminalId: f.terminalId, segmentId: 'seg-1', segmentIds: ['seg-1'], session: f.session, lead }),
-    },
-    memory: f.memory,
-    routing: () => ({ seatsInfo: () => ({ roles: f.roleDefs, lead: 'lead', conductor: true, effective: { review: { model: 'sonnet' }, backend: { model: 'gpt-5.4' }, design: { model: 'agy-pro' }, docs: { model: 'gpt-5.4' }, qa: { model: 'sonnet' }, security: { model: 'sonnet' } } }) }),
-    send: () => {},
-    remoteLaunch: (room, payload) => f.intake.launchRemoteRun(room.terminalId, payload),
-    report: assert.fail,
-  });
-  const depth2AfterRestart = await restartedHost.askPeer(f.project.id, f.terminalId, peerRunId, { to: 'docs', question: '重启后再试' });
-  assert.deepEqual(depth2AfterRestart, { ok: false, reason: 'wake_origin_contact_lead' });
-
-  // 4. Lead-dispatched active call (in session.calls, roomOwner !== true) is proved as origin:'lead' and can wake idle roles.
-  const leadRunId = randomUUID();
-  f.callsMap.set(leadRunId, { dispatch: true, key: leadRunId, seat: 'qa', title: '测试任务', sourceAgent: 'claude', model: 'sonnet', cwd: '/remote/repo', startedAt: 200, done: false });
-  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'qa', question: '问自己' }), { ok: false, reason: 'self' });
-  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'lead', question: '问总指挥' }), { ok: false, reason: 'unknown_role' });
-
-  // Failed wake rolls back charge and ownerRuns booking cleanly.
-  launchShouldFail = true;
-  const failedWake = await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: '这次会失败' });
-  assert.equal(failedWake.ok, false);
-  assert.equal(failedWake.reason, 'wake_failed');
-  assert.equal(restartedHost.isOwnerRun(launches.at(-1).runId, f.session), false);
-
-  // Successful lead-origin wakes obey PAIR_ASK_LIMIT = 3 and ROUND_WAKE_LIMIT = 5.
-  launchShouldFail = false;
-  for (let i = 0; i < 3; i++) {
-    const res = await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: `第 ${i + 1} 次问文档` });
-    assert.equal(res.ok, true, `ask ${i + 1}`);
-    assert.equal(res.woke, true);
-    // Mark woken run finished so the next ask exercises waking an idle role again.
-    f.callsMap.set(res.runId, { dispatch: true, key: res.runId, seat: 'docs', sourceAgent: 'codex', model: 'gpt-5.4', cwd: '/remote/repo', roomOwner: true, startedAt: 210 + i, finishedAt: 215 + i, done: true });
-  }
-  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'docs', question: '第 4 次问文档' }), { ok: false, reason: 'pair_limit_contact_lead' });
-  // Total wakes this turn so far: 1 (review->backend) + 3 (qa->docs) = 4; one more reaches 5, then 6th hits round limit.
-  assert.equal((await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'security', question: '第 5 次唤醒' })).ok, true);
-  assert.deepEqual(await restartedHost.askPeer(f.project.id, f.terminalId, leadRunId, { to: 'design', question: '第 6 次唤醒' }), { ok: false, reason: 'round_limit_contact_lead' });
+  assert.equal(f.host.askPeer, undefined);
+  const sent = await f.host.send(f.project.id, f.terminalId, { text: '检查后端接口', targets: [{ seat: 'review' }] });
+  assert.equal(sent.deliveries[0].status, 'started');
+  const [launch] = launches;
+  assert.equal(launch.messageId, sent.messageId);
+  assert.equal(launch.title, '审查 · 回答主人');
+  assert.equal(Object.hasOwn(launch, 'peerAsk'), false);
+  assert.match(launch.text, /这是主人直接发起的/);
+  assert.equal(f.host.isOwnerRun(launch.runId, f.session), true);
 });
 
 test('SSH upload preserves server quota-full and format-mismatch errors, and invalid_image maps to format mismatch', async t => {

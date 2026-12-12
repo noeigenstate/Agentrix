@@ -16,10 +16,12 @@ function addedChars(options, task) {
 }
 
 // 2,050: every card says to stop only the role's own processes by PID (an agy card passed to the owner reaches 2,037).
-const SHORT_LIMIT = 2050, REGULAR_LIMIT = 2500;
+// 2,900: a regular card's handback also says when to stop, what to do about a part not written yet and to send no progress
+// (an agy card reaches about 2,870).
+const SHORT_LIMIT = 2050, REGULAR_LIMIT = 2900;
 const readOnly = agent => agent === 'claude' ? { permission: 'dontAsk' } : { readOnly: true };
 
-test('small and owner-bound briefs add under 2,050 characters, and regular briefs under 2,500, in each CLI, language and machine', () => {
+test('small and owner-bound briefs add under 2,050 characters, and regular briefs under 2,900, in each CLI, language and machine', () => {
   for (const agent of ['claude', 'codex', 'agy']) for (const task of ['Fix the bug.', '修复这个问题。']) {
     for (const env of [{}, { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }]) {
       const label = `${agent} ${task} ${env.AGENTRIX_REMOTE_ROLE_TOOLS ? 'ssh' : 'local'}`;

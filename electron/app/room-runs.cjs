@@ -33,9 +33,7 @@ function callRun(room, call, binding = {}) {
   const seat = call.seat ?? call.declaredSpelling ?? binding.seat ?? null;
   const model = modelObserved(call.model) ? call.model : null;
   const taskId = typeof call.taskId === 'string' && call.taskId ? call.taskId : (binding.taskId ?? null);
-  const origin = ['lead', 'owner', 'peer'].includes(binding.origin)
-    ? binding.origin
-    : binding.peerAsk ? 'peer' : binding.ownerMessageId ? 'owner' : null;
+  const origin = ['lead', 'owner'].includes(binding.origin) ? binding.origin : binding.ownerMessageId ? 'owner' : null;
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
     ...(taskId ? { taskId } : {}),
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
@@ -44,7 +42,6 @@ function callRun(room, call, binding = {}) {
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     ...(binding.ownerMessageId ? { ownerMessageId: binding.ownerMessageId } : {}),
     ...(origin ? { origin } : {}),
-    ...(binding.peerAsk ? { peerAsk: binding.peerAsk } : {}),
     ...(binding.toOwner === true && { toOwner: true }),
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
     speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
@@ -58,7 +55,7 @@ async function registeredRuns(room) {
 
 function ownerRunBinding(session, id) {
   if (!session?.bootstrapFile) return null;
-  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && (run.ownerMessageId || run.origin === 'peer')) ?? null; }
+  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.ownerMessageId) ?? null; }
   catch { return null; }
 }
 

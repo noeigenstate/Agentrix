@@ -10,6 +10,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createRoleTools } = require('../integration/role-tools.cjs');
+const { dispatchEvent } = require('../integration/dispatch.cjs');
 const { leadBatch, leadTurnFile, readLeadTurn, readLeadRolesSync, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
@@ -28,29 +29,34 @@ const role = (title, fields) => ({ seat: 'developer', title, brief: `Part ${titl
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
 
 // A role engine: each launch waits until `expect(count)` launches have begun, so starts made one after another never get there;
-// a title in `beforeSave` is held before its run is listed, one in `gates` after it started.
+// a title in `beforeSave` is held before its run is listed, one in `afterSave` once it is listed and before its helper spawned, one
+// in `gates` after it was launched and before its CLI confirms it, as the real launcher (dispatch.cjs startDetached) says it
+// launched once the run is listed and its helper spawned.
 function roleEngine() {
-  const launches = [], gates = new Map(), beforeSave = new Map();
+  const launches = [], gates = new Map(), beforeSave = new Map(), afterSave = new Map(), failures = new Map();
   let open = Promise.withResolvers(), expected = 0;
   open.resolve();
-  const engine = async (args, { onEvent, beforeLaunch }) => {
+  const engine = async (args, { onEvent, beforeLaunch, onLaunched }) => {
     if (args[0] === 'wait') return;
-    const id = randomUUID(), title = args[args.indexOf('--title') + 1];
-    launches.push({ id, title, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8') });
+    const id = randomUUID(), title = args[args.indexOf('--title') + 1], shared = args.indexOf('--shared');
+    launches.push({ id, title, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'),
+      shared: shared < 0 ? null : fs.readFileSync(args[shared + 1], 'utf8') });
     if (launches.length >= expected) open.resolve();
     await open.promise;
     await beforeSave.get(title);
     await beforeLaunch?.(id);
-    onEvent(started(id, 'claude'));
+    await afterSave.get(title);
+    onLaunched?.(id);
     await gates.get(title);
+    onEvent(failures.has(title) ? dispatchEvent('start-failed', id, { code: 'helper-exit', message: failures.get(title) }) : started(id, 'claude'));
   };
   const expect = count => { expected = launches.length + count; open = Promise.withResolvers(); };
-  return { engine, launches, gates, beforeSave, expect };
+  return { engine, launches, gates, beforeSave, afterSave, failures, expect };
 }
 
 // A local pane as main writes it, its lead a native Claude session under the real router, and the pane's real host.
 // `route`: the host's sends go to the real router, as main's do, instead of being taken at once.
-function team(t, { ssh = false, route = false } = {}) {
+function team(t, { ssh = false, route = false, projectFacts = () => '' } = {}) {
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-turn-batch-')));
   const runtime = fs.mkdtempSync(path.join(root, 'runtime-')), claudeDir = fs.mkdtempSync(path.join(root, 'claude-'));
   const projectPath = path.join(root, 'project'), artifacts = path.join(root, 'artifacts');
@@ -61,7 +67,7 @@ function team(t, { ssh = false, route = false } = {}) {
   write(bootstrap + '.seats', { orchestrator: { model: 'opus', effort: 'high' }, developer: { model: 'sonnet', effort: 'high' },
     reviewer: { model: 'sonnet', effort: 'high' } });
   const roles = roleEngine(), env = { AGENTRIX_BOOTSTRAP: bootstrap, ...(ssh && { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }) };
-  const tools = createRoleTools({ env, cwd: projectPath, engine: roles.engine, tempRoot: artifacts });
+  const tools = createRoleTools({ env, cwd: projectPath, engine: roles.engine, tempRoot: artifacts, projectFacts });
 
   const s = { agent: 'claude', terminalId, nativeRuntimeSessionId: 'lead-runtime', nativeStructured: true, bootstrapFile: bootstrap };
   const project = { id: 'project', kind: 'local', path: projectPath }, state = { clock: 1000 }, sent = [], marked = new Set(), checks = new Set();
@@ -121,6 +127,8 @@ test('start_roles is gone; start_role takes wakeAlone and says which starts of a
   assert.ok(!names.includes('start_roles'), names.join());
   assert.equal(single._meta['anthropic/alwaysLoad'], true);
   assert.equal(single.inputSchema.properties.wakeAlone.type, 'boolean');
+  assert.equal(single.inputSchema.properties.shared.type, 'string');
+  assert.match(single.inputSchema.properties.shared.description, /reuse it.*replaces it.*empty string/);
   assert.match(single.description, /roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, /);
   assert.match(single.description, /earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes\./);
 });
@@ -295,13 +303,147 @@ test('ownerMessage gives each start of the owner\'s turn the owner\'s words, and
   const results = await Promise.all([{ seat: 'developer', title: 'Parser', brief: 'Only the parser.', allow: ['src/**'], ownerMessage: true },
     { seat: 'reviewer', title: 'Tests', allow: ['tests/**'], ownerMessage: true }].map(item => lead.tools.start_role(item)));
   assert.ok(results.every(result => result.id), JSON.stringify(results));
-  const briefs = Object.fromEntries(lead.launches.map(launch => [launch.title, launch.brief]));
-  assert.match(briefs.Parser, /^Only the parser\.\n\n## The owner's message\n\nBuild the parser and its tests$/);
-  assert.equal(briefs.Tests, 'Build the parser and its tests');
+  const briefs = Object.fromEntries(lead.launches.map(launch => [launch.title, launch]));
+  // The owner's words go ahead of the role's own part, with what every role of the turn reads; without a brief they are the task.
+  assert.equal(briefs.Parser.brief, 'Only the parser.');
+  assert.equal(briefs.Parser.shared, '# The owner\'s message\n\nBuild the parser and its tests');
+  assert.equal(briefs.Tests.brief, 'Build the parser and its tests');
+  assert.equal(briefs.Tests.shared, null);
   await lead.finish();
   await lead.begin(`[Agentrix] Role run ${results[0].id} has ended (exit, exit 0). Read it with role_result and report to the owner.`, 'system');
   await assert.rejects(lead.tools.start_role(role('A', { ownerMessage: true })), /Agentrix, not the owner, started this turn/);
   const remote = team(t, { ssh: true });
   await assert.rejects(remote.tools.start_role(role('A', { ownerMessage: true })), /the owner's message of this turn is not available here/);
   assert.equal(remote.launches.length, 0);
+});
+
+test('start_role in a turn returns once its run is listed: starts made one after another launch together, each listed once, and the routing comes in role_result', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Three parts');
+  const confirm = Promise.withResolvers();
+  for (const title of ['A', 'B', 'C']) lead.gates.set(title, confirm.promise);
+  // Each call returns while its CLI has not confirmed: no start waits for the one before it.
+  const a = await lead.tools.start_role(role('A'));
+  const b = await lead.tools.start_role(role('B', { seat: 'reviewer', readOnly: true, allow: [] }));
+  const c = await lead.tools.start_role(role('C'));
+  assert.deepEqual([a, b, c].map(run => [run.seat, run.title, run.state]), [['developer', 'A', 'starting'], ['reviewer', 'B', 'starting'], ['developer', 'C', 'starting']]);
+  assert.ok([a, b, c].every(run => !('routing' in run)), 'the routing is checked once the CLI confirms');
+  assert.equal(new Set([a.id, b.id, c.id]).size, 3);
+  await lead.finish();
+  assert.deepEqual(await lead.members(a.id), [a.id, b.id, c.id], 'each start listed once, in the order the lead called them');
+  confirm.resolve();
+  const routed = async id => (await lead.tools.role_result({ id })).routing;
+  await waitFor(async () => (await routed(a.id))?.observed?.model === 'fixture', 'the confirmed routing reaches role_result', SOON);
+  assert.equal((await routed(a.id)).requested.model, 'sonnet');
+  assert.equal((await lead.tools.role_result({ id: c.id })).state, 'running');
+});
+
+test('a start that fails after start_role returned stays in its batch: role_result says why and the batch wakes the lead once', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Two parts');
+  const fail = Promise.withResolvers();
+  lead.gates.set('F', fail.promise);
+  lead.failures.set('F', 'helper ended before confirmation');
+  const ok = await lead.tools.start_role(role('A')), broken = await lead.tools.start_role(role('F'));
+  assert.equal(broken.state, 'starting');
+  await lead.finish();
+  fail.resolve();
+  await waitFor(async () => (await lead.tools.role_result({ id: broken.id })).state === 'ended', 'the failed start is told', SOON);
+  const result = await lead.tools.role_result({ id: broken.id });
+  assert.match(result.end, /^\[dispatch\] failed to start .*helper ended before confirmation/);
+  assert.equal(result.reason, 'error');
+  assert.deepEqual(await lead.members(ok.id), [ok.id, broken.id], 'the failed start is still listed with its batch');
+  // The helper's failed start reaches the app as its end (dispatch.cjs), which waits for the batch like any other.
+  await lead.ended(broken.id);
+  assert.deepEqual(lead.sent, []);
+  await lead.ended(ok.id);
+  assert.deepEqual(lead.sent, [told(ok.id, broken.id)]);
+});
+
+test('toOwner and wakeAlone starts still wait for the CLI to confirm', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Answer me');
+  // Only a start that waited returns its CLI's confirmed start line; one that returned at launch says it is starting.
+  for (const [title, fields] of [['O', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [] }], ['W', { wakeAlone: true }]]) {
+    const result = await lead.tools.start_role(role(title, fields));
+    assert.match(result.started, /routing ok/, title);
+    assert.equal(result.state, undefined, title);
+  }
+});
+
+test('shared text: set by a turn\'s first start with it, reused, replaced, left out by an empty one; the facts are read once a turn', async t => {
+  let reads = 0;
+  const lead = team(t, { projectFacts: () => { reads++; return 'Node 24; tests run with node --test.'; } });
+  await lead.start();
+  await lead.begin('Seven parts');
+  const card = text => ['# Project facts\n\nNode 24; tests run with node --test.', ...(text ? [`# Shared brief\n\n${text}`] : [])].join('\n\n');
+  for (const [title, shared] of [['A'], ['B', 'GET /items returns { id, name }[]'], ['C'], ['D', ''], ['E'], ['F', 'GET /items v2'], ['G']]) {
+    await lead.tools.start_role(role(title, shared === undefined ? {} : { shared }));
+  }
+  await assert.rejects(lead.tools.start_role(role('H', { shared: 3 })), /shared must be a string/);
+  const first = 'GET /items returns { id, name }[]';
+  assert.deepEqual(lead.launches.map(launch => launch.shared), [card(), card(first), card(first), card(), card(first), card('GET /items v2'), card('GET /items v2')]);
+  assert.equal(reads, 1, 'the facts are read once a turn');
+  await lead.finish();
+  await lead.begin('One more');
+  await lead.tools.start_role(role('I'));
+  assert.equal(lead.launches.at(-1).shared, card(), 'a new turn starts without the last one\'s text');
+  assert.equal(reads, 2);
+
+  // Facts that cannot be read are none; without a turn (SSH) shared is the one call's.
+  const remote = team(t, { ssh: true, projectFacts: () => { throw new Error('no facts'); } });
+  await remote.tools.start_role(role('S', { shared: 'Only this role' }));
+  await remote.tools.start_role(role('T'));
+  assert.deepEqual(remote.launches.map(launch => launch.shared), ['# Shared brief\n\nOnly this role', null]);
+});
+
+test('a start_role call that fails its checks leaves the turn\'s shared text as it was', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Two parts');
+  await lead.tools.start_role(role('A', { shared: 'GET /items v1' }));
+  // A second role for the owner in one turn is refused after the shared text was read, as an unsafe scope is by the helper.
+  await lead.tools.start_role(role('O', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [] }));
+  await assert.rejects(lead.tools.start_role(role('B', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [], shared: 'POISONED' })), /already answers the owner/);
+  await lead.tools.start_role(role('D'));
+  assert.deepEqual(lead.launches.map(launch => [launch.title, launch.shared]),
+    [['A', '# Shared brief\n\nGET /items v1'], ['O', '# Shared brief\n\nGET /items v1'], ['D', '# Shared brief\n\nGET /items v1']]);
+});
+
+test('start_role calls made at once: one refused before its run is listed lends its shared text to none, one listed lends it to the rest', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Parts at once');
+  await lead.tools.start_role(role('A', { shared: 'GET /items v1' }));
+  const refuse = Promise.withResolvers();
+  lead.beforeSave.set('P', refuse.promise);
+  const poisoned = lead.tools.start_role(role('P', { shared: 'POISONED' })), reader = lead.tools.start_role(role('R'));
+  await waitFor(() => lead.launches.some(launch => launch.title === 'P'), 'the refused call reaches its launch', SOON);
+  refuse.reject(new Error('Synthetic refusal before listing'));
+  await assert.rejects(poisoned, /Synthetic refusal before listing/);
+  await reader;
+  await Promise.all([lead.tools.start_role(role('G', { shared: 'GET /items v2' })), lead.tools.start_role(role('H'))]);
+  const card = text => `# Shared brief\n\n${text}`;
+  assert.deepEqual(lead.launches.map(launch => [launch.title, launch.shared]),
+    [['A', card('GET /items v1')], ['P', card('POISONED')], ['R', card('GET /items v1')], ['G', card('GET /items v2')], ['H', card('GET /items v2')]]);
+});
+
+test('a start_role call whose run was listed but whose helper never spawned lends its shared text to none and leaves no run', async t => {
+  const lead = team(t);
+  await lead.start();
+  await lead.begin('Parts at once');
+  await lead.tools.start_role(role('A', { shared: 'GET /items v1' }));
+  const spawn = Promise.withResolvers();
+  lead.afterSave.set('P', spawn.promise);
+  const poisoned = lead.tools.start_role(role('P', { shared: 'POISONED' })), reader = lead.tools.start_role(role('R'));
+  await waitFor(async () => readLeadRolesSync(lead.bootstrap, { recovery: true, terminalId: 'pane' }).length === 2, 'the run of P is listed', SOON);
+  spawn.reject(new Error('Synthetic spawn failure'));
+  await assert.rejects(poisoned, /Synthetic spawn failure/);
+  await reader;
+  assert.deepEqual(lead.launches.map(launch => [launch.title, launch.shared]),
+    [['A', '# Shared brief\n\nGET /items v1'], ['P', '# Shared brief\n\nPOISONED'], ['R', '# Shared brief\n\nGET /items v1']]);
+  assert.deepEqual(readLeadRolesSync(lead.bootstrap, { recovery: true, terminalId: 'pane' }).map(run => run.title), ['A', 'R'], 'the rolled-back run is no longer listed');
 });

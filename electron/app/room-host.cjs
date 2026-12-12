@@ -7,9 +7,8 @@ const { createRoomEntries } = require('./room-entries.cjs');
 const { createRoomSend } = require('./room-send.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf } = require('./room-launch.cjs');
 const { pendingDelivery } = require('./room-pending.cjs');
-const { createRoomPeers } = require('./room-peers.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
-const { roomRecord, roomTargetRecord, deferredRoomReply, roomRunRecord } = require('../features/memory/room-records.cjs');
+const { roomRecord, roomTargetRecord, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
 const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
@@ -71,7 +70,7 @@ function createRoomNotes(history) {
 }
 
 function createRoomStorage(memory, send, { say }, getObserver) {
-  const recent = new Map(), deferred = new Map();
+  const recent = new Map();
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
   const write = async (room, row) => accepted(await memory.openProjectMemory(room.project, 'write', { entries: [row] }, room.cwd));
   const feed = createRoomEntries({
@@ -96,19 +95,6 @@ function createRoomStorage(memory, send, { say }, getObserver) {
     },
     publish: packet => send('room:entries', packet), said: say,
     ownerMention: (room, info) => getObserver()?.observe?.(room.project, room.terminalId, info),
-    async deferReply(room, reply) {
-      if (!await write(room, deferredRoomReply(room.terminalId, reply))) throw new Error('暂时无法保存提前到达的角色回答。');
-      bounded(deferred, reply.event.id, { terminalId: room.terminalId, reply }, 256);
-      return true;
-    },
-    async deferredReplies(room, id) {
-      const stored = (await read(room, 'room-records', { deferredAsk: id }))?.replies ?? [];
-      const replies = new Map(stored.map(reply => [reply.event.id, reply]));
-      for (const [key, { terminalId, reply }] of deferred) {
-        if (room.terminalId === terminalId && reply.event.replyTo === id) { replies.set(key, reply); deferred.delete(key); }
-      }
-      return [...replies.values()];
-    },
   });
   async function entries(room) {
     if (!room.segmentId) return [];
@@ -125,7 +111,6 @@ function createRoomStorage(memory, send, { say }, getObserver) {
   }
   function forgetTerminal(terminalId) {
     for (const [key, item] of recent) if (item.entry.roomId === terminalId) recent.delete(key);
-    for (const [key, item] of deferred) if (item.terminalId === terminalId) deferred.delete(key);
   }
   return { feed, read, write, entries, forgetTerminal };
 }
@@ -199,39 +184,25 @@ const LOCAL_RUN_LIMIT = 512;
 const SSH_RUN_LIMIT = 512;
 const SSH_RUN_MAX_BYTES = 512 * 1024;
 const SSH_RUN_KEYS = ['id', 'terminalId', 'segmentId', 'seat', 'title', 'cwd', 'agent', 'readOnly', 'origin',
-  'calledAt', 'observedStartAt', 'ownerMessageId', 'peerAsk', 'endedAt'];
+  'calledAt', 'observedStartAt', 'ownerMessageId', 'endedAt'];
 const SSH_RUN_OPTIONAL_STRINGS = ['seat', 'title', 'cwd', 'agent'];
-
-function sanitizePeerAsk(raw) {
-  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
-  const { id, runId, seat, taskId } = raw;
-  if (typeof id !== 'string' || !id || typeof runId !== 'string' || !runId
-    || typeof seat !== 'string' || !seat || typeof taskId !== 'string' || !taskId) return null;
-  return { id, runId, seat, taskId };
-}
 
 function sanitizeStoredSshRun(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
   if (typeof raw.id !== 'string' || !raw.id || typeof raw.terminalId !== 'string' || !raw.terminalId) return null;
-  if (!['owner', 'peer'].includes(raw.origin)) return null;
-  if (raw.origin === 'owner' && (typeof raw.ownerMessageId !== 'string' || !raw.ownerMessageId || raw.peerAsk !== undefined)) return null;
-  if (raw.origin === 'peer' && raw.ownerMessageId !== undefined) return null;
+  if (raw.origin !== 'owner' || typeof raw.ownerMessageId !== 'string' || !raw.ownerMessageId) return null;
   if (raw.segmentId !== undefined && (typeof raw.segmentId !== 'string' || !raw.segmentId)) return null;
   if (raw.readOnly !== undefined && typeof raw.readOnly !== 'boolean') return null;
   if (raw.calledAt !== undefined && !Number.isFinite(raw.calledAt)) return null;
   if (raw.observedStartAt !== undefined && !Number.isFinite(raw.observedStartAt)) return null;
   if (raw.endedAt !== undefined && raw.endedAt !== null && !Number.isFinite(raw.endedAt)) return null;
   for (const key of SSH_RUN_OPTIONAL_STRINGS) if (raw[key] !== undefined && typeof raw[key] !== 'string') return null;
-  const peerAsk = raw.peerAsk !== undefined ? sanitizePeerAsk(raw.peerAsk) : undefined;
-  if (raw.peerAsk !== undefined && !peerAsk) return null;
-  const clean = { id: raw.id, terminalId: raw.terminalId, origin: raw.origin, ssh: true, restored: true };
+  const clean = { id: raw.id, terminalId: raw.terminalId, origin: raw.origin, ownerMessageId: raw.ownerMessageId, ssh: true, restored: true };
   if (raw.segmentId !== undefined) clean.segmentId = raw.segmentId;
   for (const key of SSH_RUN_OPTIONAL_STRINGS) if (raw[key] !== undefined) clean[key] = raw[key];
   if (raw.readOnly !== undefined) clean.readOnly = raw.readOnly;
   if (raw.calledAt !== undefined) clean.calledAt = raw.calledAt;
   if (raw.observedStartAt !== undefined) clean.observedStartAt = raw.observedStartAt;
-  if (raw.ownerMessageId !== undefined) clean.ownerMessageId = raw.ownerMessageId;
-  if (peerAsk !== undefined) clean.peerAsk = peerAsk;
   if (raw.endedAt !== undefined) clean.endedAt = raw.endedAt;
   return clean;
 }
@@ -321,34 +292,6 @@ function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimi
   };
 }
 
-// Trusted origin bindings for SSH peer asks: never trust server self-reports. Priority order is
-// in-memory ownerRuns -> persisted SQLite roomRunRecord -> HMAC-verified active lead dispatch calls.
-async function sshPeerBindings(room, ownerRuns, read) {
-  const byId = new Map();
-  const segments = new Set(room.segmentIds ?? (room.segmentId ? [room.segmentId] : []));
-  for (const run of ownerRuns.values()) {
-    if (run.terminalId === room.terminalId && (!segments.size || segments.has(run.segmentId) || room.session?.calls?.calls?.has(run.id))) {
-      byId.set(run.id, run);
-    }
-  }
-  const stored = room.segmentIds?.length ? await read(room, 'room-records', { runSegments: room.segmentIds }) : null;
-  for (const run of stored?.runs ?? []) {
-    if (!run?.id || byId.has(run.id)) continue;
-    const origin = ['owner', 'peer', 'lead'].includes(run.origin)
-      ? run.origin
-      : run.peerAsk ? 'peer' : run.ownerStarted === true ? 'owner' : null;
-    if (origin) byId.set(run.id, { ...run, origin });
-  }
-  for (const call of room.session?.calls?.calls?.values() ?? []) {
-    if (!call?.dispatch || call.done || call.roomOwner === true || byId.has(call.key)) continue;
-    byId.set(call.key, {
-      id: call.key, seat: call.seat ?? call.declaredSpelling ?? null, origin: 'lead',
-      ...(call.taskId ? { taskId: call.taskId } : {}),
-    });
-  }
-  return [...byId.values()];
-}
-
 function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage,
   ownerDecision = null, claimModeNote = null, remoteLaunch = null, remoteWriters = null, remoteReceipt: readRemoteReceipt = null,
   remoteImages: uploadRemoteImages = null, stashImages: stashBrokerImages = null, clearImages: clearBrokerImages = null }) {
@@ -388,7 +331,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const launch = createRoomLaunch({ integrationDir, report,
     current, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
     async admit(room, run) {
-      if (run.origin === 'peer' ? !current(room) : !await authorize(room, run.ownerMessageId, run.id)) return false;
+      if (!await authorize(room, run.ownerMessageId, run.id)) return false;
       await ownerRuns.admit(room.project.kind, { ...run, segmentId: room.segmentId, terminalId: room.terminalId });
       return true;
     },
@@ -442,27 +385,6 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       if (!await feed.put(room, updated, { updateDelivery: true })) throw new Error('项目记录暂时无法保存送达状态。');
     },
   });
-  const peerBindings = room => room.project.kind === 'ssh' ? sshPeerBindings(room, ownerRuns.ssh, read) : registeredRuns(room);
-  const askPeer = createRoomPeers({ scope, bindings: peerBindings, current, launch,
-    async recordAsk(room, event, asker, role) {
-      const speaker = (seatId, seatName, agent, model, runId) => ({ kind: 'agent', role: 'role', seatId, seatName, agent, model, runId, modelVerified: false });
-      const from = asker.speaker ?? speaker(asker.seat, room.roles.find(r => r.id === asker.seat)?.name, asker.agent, asker.model, asker.id);
-      await feed.message(room, event, from, speaker(role.id, role.name, role.agent, role.model, event.to.runId));
-    },
-    async readBudget(room, askBudget) {
-      const stored = await read(room, 'room-records', { askBudget });
-      if (!stored?.available) throw new Error('无法核对本轮提问次数。');
-      return stored;
-    },
-    async charge(room, askId, askBudget) {
-      if (!await write(room, { id: 'room:ask-budget:' + askId, kind: 'system_notice', speaker_kind: 'system', provenance: 'native_event', body: '',
-        occurred_at: Date.now(), metadata: { roomTerminal: room.terminalId, askId, askBudget } })) throw new Error('无法保存本轮提问次数。');
-    },
-    async cancelCharge(room, askId) {
-      if (!await write(room, { id: 'room:ask-cancel:' + askId, kind: 'system_notice', speaker_kind: 'system', provenance: 'native_event',
-        body: '', occurred_at: Date.now(), metadata: { roomTerminal: room.terminalId } })) throw new Error('无法更新本轮提问次数。');
-    },
-  });
   const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
   const syncOwnerRun = row => ownerRuns.syncSsh(row);
   const observations = createRoomObservations({ context, read, write, feed, ownerRun, syncOwnerRun, report, say: notes.say });
@@ -475,7 +397,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     clearBrokerImages?.({ terminalId });
     observations.forgetTerminal(terminalId);
   }
-  return { ...api, ...observations, forgetTerminal, askPeer,
+  return { ...api, ...observations, forgetTerminal,
     observe(project, session, call, event) {
       starts.observe(session, call);
       if (call?.done) void api.refreshRoom(project.id, session.terminalId).catch(report);
@@ -536,12 +458,11 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
     const ownerStarted = !!direct?.ownerMessageId || known?.ownerStarted === true;
     if (known && !room.segmentIds.includes(known.segmentId) && !ownerStarted) return;
     const origin = direct?.origin ?? known?.origin;
-    const peerAsk = direct?.peerAsk ?? known?.peerAsk;
     const priorSegmentId = known?.segmentId ?? direct?.segmentId;
     const segmentId = priorSegmentId && room.segmentIds.includes(priorSegmentId) ? priorSegmentId : room.segmentId;
     const row = callRun(room, call, {
       ...direct, segmentId, taskId: known?.taskId,
-      ...(origin ? { origin } : {}), ...(peerAsk ? { peerAsk } : {}),
+      ...(origin ? { origin } : {}),
     });
     const previous = known?.rows ?? Promise.resolve();
     if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && known.segmentId === row.segmentId) return;
@@ -576,7 +497,7 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
           if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
         }
       }
-      if (known.ownerStarted || known.origin === 'peer') await write(room, roomRunRecord(room.terminalId, row));
+      if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
       await feed.run(original, recordOf(known));
       await linkStoppedTask(room, known);
     }).finally(() => {
@@ -589,17 +510,11 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
   async function message(project, session, event) {
     const room = context(project.id, session.terminalId);
     if (!room.segmentId || room.session !== session) return false;
-    const calls = session.calls?.calls;
-    const speaker = (runId, seat, allowPrior = false) => {
-      const call = calls?.get(runId), previous = observations.get(runId);
-      if (!call?.dispatch || !allowPrior && previous && !room.segmentIds.includes(previous.segmentId)) return null;
-      const row = callRun(room, call);
-      return row.seat === seat || call.declaredSpelling === seat ? row.speaker : null;
-    };
-    const from = speaker(event.from.runId, event.from.seat, event.kind === 'owner-reply');
-    const to = event.to.kind === 'owner' ? event.to : speaker(event.to.runId, event.to.seat);
-    if (!from || !to) return false;
-    return feed.message(room, { ...event, agent: from.agent, model: from.model }, from, to);
+    // Only a reply to the owner is a room message; a role's reply may come after the owner's message left this segment.
+    const call = event.kind === 'owner-reply' && event.to?.kind === 'owner' ? session.calls?.calls?.get(event.from.runId) : null;
+    const row = call?.dispatch && callRun(room, call);
+    if (!row || row.seat !== event.from.seat && call.declaredSpelling !== event.from.seat) return false;
+    return feed.message(room, { ...event, agent: row.speaker.agent, model: row.speaker.model }, row.speaker, event.to);
   }
 
   return { observe, message,

@@ -21,7 +21,7 @@ function duty(role, limit) {
 // The duty lengths a table tries in turn until it fits its budget; 0 leaves the duties to the role cards in the guide.
 const DUTY_CHARS = [80, 40, 0];
 // The SSH server keeps the first 8000 characters of a startup note (integration/remote-worker.py startup_note). With server
-// paths the reading, handoff and skills sentences take about 2600 of them and a remote conductor's rules about 4100, so a
+// paths the reading, handoff and skills sentences take about 2600 of them and a remote conductor's rules about 4350, so a
 // remote team table gives up its duties before the note outgrows the limit.
 const REMOTE_TABLE_CHARS = 1200;
 
@@ -46,12 +46,15 @@ const RISKS = 'auth, permissions, security; irreversible deletion or data migrat
   + 'concurrency, locks, atomic writes or crash recovery no test covers';
 
 // The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
-const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files '
-  + 'that could run at once; (2) small: about 3 source files or fewer (tests aside), clear, no design or repo-wide search first; '
-  + `(3) no risk: ${RISKS}; (4) its own tests suffice, no GUI or independent check; `
-  + '(5) the owner named no role or model and asked for no independent check. '
-  + 'If it then splits, outgrows (2) or meets (3), stop and give it to roles, with what is done in the brief. '
-  + 'Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check. ';
+// Below that size a batch of roles is no faster (each batch has a fixed start cost); above it the slowest role sets the
+// batch time, so roles are split by size rather than kept few.
+const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, or at most three small parts '
+  + '(each about 120 lines or fewer, about 400 in all); (2) clear, no design or repo-wide search first; '
+  + `(3) no risk: ${RISKS}; (4) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one. `
+  + 'If it then outgrows (1) or meets (3), hand it to roles with what is done. '
+  + 'Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, '
+  + 'even in one section (service plus CLI); never bundle large modules to start fewer roles: '
+  + 'a seat runs any number at once and the slowest sets the batch time. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message of the turn (a local
 // native lead, whose router records the turn and wakes it once per turn's starts); an SSH or terminal lead has no such
@@ -60,21 +63,27 @@ const passThrough = ownerWords => 'Pass a task through when the owner named a ro
   + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
     : "one start_role with toOwner: true and the owner's words verbatim as its brief")
   + ', then end the turn without a word; the role answers the owner. '
-  + (ownerWords ? 'For independent parts call start_role several times in one turn, heaviest part first, each with ownerMessage: true; '
-    + 'each starts at once. '
+  + (ownerWords ? 'Call start_role once per part in one turn, heaviest first, each with ownerMessage: true; each starts at once. '
     + "Use ownerMessage only in the turn the owner's message began; in one Agentrix starts, write the task into each brief. "
-    : 'Give a task with independent parts to several roles at once, every start_role in one reply, heaviest part first. ')
-  + "Each brief: only that role's part, its allowed files and where the interfaces it uses are"
+    // An SSH or terminal lead has no turn record, so shared would reach only the call that carries it: it is not named there.
+    + "Put what a turn's roles share (interfaces, rules) once in shared on its first start_role; every role of the turn gets it. "
+    : 'Put every start_role in one reply, heaviest part first. ')
+  + "Each brief: only that role's part, its interfaces and exact allowed files"
   + (ownerWords ? ", never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
-  + "; no test commands; tell it not to read other roles' files. ";
+  + "; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files. ";
 
 const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session in conductor mode: forget how you used to work. You are this project\'s conductor: '
   + 'get every task done fast and well, and answer the owner\'s questions yourself. '
   + (table ? `Your team (seat = name (permissions): duty): ${table} ` : '')
   + OWN_TASK
   + passThrough(ownerWords)
-  + 'Start parts with written interfaces and separate files all at once, not layer by layer. '
-  + 'Do not explore before dispatching (no ls or reading files) unless the split depends on it. '
+  // A batch takes as long as its slowest role, and start_role refuses depends_on on a running role rather than queueing it:
+  // a part starts with the parts it uses, and one owner of a shared registry file keeps parallel roles from overwriting it.
+  + 'Start parts with written interfaces and separate files all at once, not layer by layer: a part using another starts with it, '
+  + 'faking it in a few lines of its own tests. Start a second batch only if a brief needs earlier results (depends_on on a running role '
+  + 'is refused, not queued). One role, or you at integration, owns a shared registry, index or router; '
+  + `others use the export names in ${ownerWords ? 'shared' : 'their briefs'} and touch only their own files. `
+  + 'Do not explore before dispatching unless the split needs it. '
   + 'Everyone is in the same project group chat. After any other start, address each assigned role directly with @role in the conversation language '
   + '(such as @前端, @后端, or @Frontend) in one or two sentences to state the task and end the turn immediately. '
   + 'Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings. '
@@ -82,24 +91,25 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + 'End only processes you started, by the process id you noted, never by program name (Agentrix refuses taskkill /IM, pkill, killall), '
   + 'even for a server a final check starts. '
   + "Your CLI's own sub-agent tools are off in this mode: start_role is the only way to get a helper. "
-  + 'Delegate all multistep investigations, verification and long commands to roles. Never wait or poll just to keep a turn open. '
+  + 'Delegate multistep investigations and long commands to roles. Never wait or poll just to keep a turn open. '
   + (remote ? '' : (ownerWords ? 'Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for a decision, approval, refusal, '
     + 'stuck role or result held over 5 minutes; then handle what it lists and end the turn, as the roles still running wake you when they end. '
-    + 'Give wakeAlone: true to a start to handle its end alone (its result feeds the next role). '
+    + 'Give wakeAlone: true to a start to handle its end alone. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'For remote GitHub Actions CI, call watch_ci and end the turn; do not poll. ')
   + 'Ask implementation roles for simple functional checks only. When every role has handed back with its tests passing and their files do not overlap, '
-  + 'run at most one command (the whole tests, any end-to-end check in it) as you integrate, then report. '
-  + 'For parts built to a written interface that command is the check. '
-  + 'Send one independent check only for a risk in (3) or when the owner asks: start it, then run that command in the same turn, both at once; '
-  + 'its brief: this change and the named risks only, no full test rerun. '
+  + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
+  + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
+  + 'Send one independent check only for a risk in (3) or when the owner asks, started as you run that command; '
+  + 'its brief: this change and those risks only, no full rerun. '
   + 'Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner. '
   + 'In role_result, decide each needsDecision question and continue or restart the role; do each needsApproval action yourself if allowed, '
   + 'or ask the owner once and restart the role with a wider allowance if approved. '
-  + 'Ask the owner only about irreversible or outward-facing actions '
-  + '(such as publishing, sending or deleting) or product decisions they have not delegated. Ask once with options and a recommendation. '
-  + "Write briefs in the owner's language. When the roles finish, tell the owner in plain words what was done, by whom, what was verified and what was not, "
-  + 'without listing changed files; a passed-through run has already answered the owner.';
+  // Roles have no channel to each other, so a builder that meets an open design question hands it back instead of guessing.
+  + "Roles never confer, so all design is yours: fill a refusal's missing interface or scope; return changes or new files beyond the brief. "
+  + 'Ask the owner only about irreversible or outward-facing actions or product decisions they have not delegated. Ask once with options and a recommendation. '
+  + "Write briefs in the owner's language. When the roles finish, tell the owner only the outcome, what was verified and what they must know, "
+  + "without listing changed files or retelling handbacks, short when all went well; a passed-through run has already answered the owner.";
 
 // The conductor's instructions: its team and rules in the note itself, the rendered guide only for details. `roles`: the
 // team's roles, whose enabled workers are listed; a team of the orchestrator alone (or `false`) works directly and needs

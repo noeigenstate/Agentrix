@@ -8,7 +8,7 @@ const fs = require('node:fs'), os = require('node:os'), path = require('node:pat
 const ts = require('typescript');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
-const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { createCodexRuntime, ROLE_INSTRUCTIONS } = require('../electron/features/codex-app-server/index.cjs');
 const { ISOLATION, OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
@@ -210,7 +210,7 @@ test('local and SSH dispatch start and resume without a sandbox setup or cwd pro
       const [request] = server.threadRequests(resume ? 'thread/resume' : 'thread/start');
       const expected = readOnly ? ['read-only', 'never'] : ['danger-full-access', 'untrusted'];
       assert.deepEqual(policyOf(request.params), { sandbox: expected[0], approvalPolicy: expected[1], approvalsReviewer: 'user' });
-      assert.deepEqual(request.params.config, { ...ISOLATION, ...OWN_AGENTS_LIMIT, developer_instructions: '' }, 'a role runs without its own sub-agents, local or over SSH');
+      assert.deepEqual(request.params.config, { ...ISOLATION, ...OWN_AGENTS_LIMIT, developer_instructions: ROLE_INSTRUCTIONS }, 'a role runs without its own sub-agents, local or over SSH');
       assert.equal(server.wire.some(row => ['windowsSandbox/readiness', 'command/exec'].includes(row.method)), false);
       if (kind === 'local') assert.deepEqual(launches[0], ['app-server', '--listen', 'stdio://']);
       await session.close();

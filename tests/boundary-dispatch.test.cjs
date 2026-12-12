@@ -36,15 +36,16 @@ function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
   has(new RegExp('^- Never commit, push, run git reset --hard, change files outside the project '
     + '\\(system temp and caches aside; never move them into it\\), stop processes by name \\(only your own, by PID\\), or start another worker or agent\\.$', 'm'),
     'git, project, temp, processes and agents');
-  has(/^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working\.$/m, 'user, GUI and clipboard');
-  has(/^- Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$|^- Take the smaller option and note the other\. Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\.$/m, 'refusals');
+  has(/^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working\.$/m, 'user, GUI and clipboard');
+  assert.doesNotMatch(text, /reply_role|ask_role/, `${label}: no role-to-role tools`);
+  has(new RegExp('^- (?:Take the smaller option, note the other; add nothing unasked\\. )?Scope, UI or behavior changes and irreversible actions '
+    + 'are decisions; record refusals in needsApproval and never work around them\\.$', 'm'), 'refusals');
   has(/^Call finish_role with answer and deadEnds \(required, \[\] if none[^)]*\)\. Once it saves, send nothing more, not even a short confirmation; without the tool, send final text\.$/m, 'finish_role');
   assert.ok(text.endsWith(TASK_HANDBACK), `${label}: the handback reminder follows the task`);
   has(/^- Write in the task's language; code and comments follow the project\.$/m, 'task language');
   assert.equal(text.split(reportRules('zh')).length, 2, `${label}: the Chinese answer rule once`);
   assert.ok(!text.includes(ROLE_ANSWER_RULE.en), `${label}: no English answer rule`);
-  if (agent === 'claude') has(/^- Never call ExitPlanMode\.$/m, 'ExitPlanMode');
-  else assert.doesNotMatch(text, /ExitPlanMode/);
+  assert.doesNotMatch(text, /ExitPlanMode/, `${label}: the tool layer denies ExitPlanMode`);
   if (toOwner) {
     has(/# Your answer goes to the owner\n\nAnswer the owner, not the lead\.\nCall finish_role /, 'owner answer');
     assert.doesNotMatch(text, /finish_role\.findings/, `${label}: no notes for the lead`);

@@ -177,6 +177,21 @@ async function uploadSshImages(remote, images) {
   return { status: 'ok', imageIds };
 }
 
+// Main's read of a role run's receipt (integration/dispatch.cjs DetachedRuns) in its project's team. Given the pane's bootstrap it
+// also judges a run its helper may have left (dispatch.cjs reconcileDetachedRun): one launched by an earlier app runtime, and one its
+// helper has not begun, which ends as a failed start once that helper is gone or the helper's start window has passed. So a batch
+// member whose helper died before it began ends from main's own look (native-session/role-batches.cjs), whoever reported it or not.
+// deps: locateTeam(cwd, { details }) (team-locate.cjs) and dispatch (the helper module).
+async function readRoleReceipt({ locateTeam, dispatch }, cwd, id, bootstrap) {
+  const location = await locateTeam(cwd, { details: true });
+  if (location.status !== 'found' && location.status !== 'outside_git') return;
+  const runs = dispatch.detachedRuns(cwd, false, location.team), receipt = runs.read(id);
+  if (!bootstrap || !receipt || runs.isEnded(receipt)) return receipt;
+  const elsewhere = receipt.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap));
+  if (!elsewhere && (receipt.admitted || receipt.started)) return receipt;
+  return dispatch.readDetachedRun(runs, id, { env: { ...process.env, AGENTRIX_BOOTSTRAP: bootstrap } });
+}
+
 // Main's intake for the dispatch-* events a session's event pipe carries, and the Codex account reports dispatched
 // workers send. `deps` is the app shell (main.cjs), read on every call so its late values are current; these
 // functions are among its members and reach each other through it too.
@@ -304,7 +319,8 @@ function createDispatchIntake(deps) {
       received: id => deps.hasRoleNotice?.(s.terminalId, { id, kind: 'finished' }),
       apply: (event, key) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key),
       refused: value => deps.dispatchRefused?.(value) });
-    void entry.delivery.sweep();
+    // Once the outbox gave back what it holds, the pane looks after its batches (native-session/host.cjs resumeRoleBatches).
+    void entry.delivery.sweep().then(() => deps.resumeRoleBatches?.(s, project)).catch(error => deps.report?.(error));
   }
 
   // True when the event is a dispatch event, which ends its handling, whether or not the gate accepted it.
@@ -610,4 +626,4 @@ function reportDispatchRefusal({ code, id }, logger = console) {
   logger.warn('Dispatch event refused:', code, id || '');
 }
 
-module.exports = { createDispatchIntake, reportDispatchRefusal };
+module.exports = { readRoleReceipt, createDispatchIntake, reportDispatchRefusal };

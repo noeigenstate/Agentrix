@@ -5,6 +5,7 @@ const { createEventStream } = require('./events.cjs');
 const { validModel, EFFORT } = require('../routing/seat-rules.mjs');
 const { READ_ONLY_MODE } = require('../claude-runtime/decide.cjs');
 const { refusalHint } = require('../cli-adapters/workers.cjs');
+const { withoutShims } = require('../../shared/agentrix-shims.cjs');
 const SESSION_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const ACP_WORKER = 'agy-acp.run';
 // The role brief is the helper's whole startup prompt; its limit is this request's own, not a renderer input default.
@@ -68,9 +69,13 @@ function checkWorkerRequest(payload, checks) {
   if (problem) throw Object.assign(new Error(`Invalid role start request: ${problem}.`), { code: 'invalid_worker_request' });
 }
 
+// A Claude or Antigravity role runs in main's environment. When this app was started inside another Agentrix's planner, that
+// environment carries the planner's shims, whose BASH_ENV hook wraps every Bash command of the role (on Windows a long one
+// is then refused). A role starts without them, as an owner's terminal does (withoutShims), then without this app's
+// private session variables. In-process roles never had this app's own shims, run identity or depth, so dropping them takes nothing.
 function workerEnvironment(env) {
-  return Object.fromEntries(Object.entries(env).filter(([name]) =>
-    !/^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY|ROOM_IMAGES_FILE$|ROOM_PEER_ASK$|STANDALONE_TEAM_ROOT$)|^CLAUDE_CODE_ENTRYPOINT$/i.test(name)));
+  return Object.fromEntries(Object.entries(withoutShims(env)).filter(([name]) =>
+    !/^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|.*SESSION_KEY|ROOM_IMAGES_FILE$|STANDALONE_TEAM_ROOT$)|^CLAUDE_CODE_ENTRYPOINT$/i.test(name)));
 }
 
 function registerClaudeWorker({ control, claude, context = () => '', env = () => process.env, roleResultServer, resolveBrokerImages }) {

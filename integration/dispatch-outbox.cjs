@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const net = require('node:net');
+const { randomBytes } = require('node:crypto');
 // The same module runs beside the source helper, beside the packaged helper, and inside its carried electron runtime.
 // The lab's private bundle runs from memory with nothing on disk to find: it carries the runtime beside this module.
 const runtime = [__dirname, path.join(__dirname, 'electron'), path.join(__dirname, '../electron')]
@@ -201,7 +202,7 @@ class DetachedRuns {
   }
   update(id, changes, { unlessEnded = false } = {}) {
     const pending = (this.writes.get(id) || Promise.resolve()).catch(() => {}).then(async () => {
-      const previous = unlessEnded ? this.read(id, { fresh: true }) : this.latest.get(id) || this.read(id);
+      const previous = unlessEnded ? await this.readNow(id) : this.latest.get(id) || this.read(id);
       if (unlessEnded && (!previous || this.isEnded(previous))) return previous;
       if (!previous) throw new Error(`unknown run ${id}`);
       const entry = { ...previous, ...changes }, file = this.file(id), temporary = file + '.' + process.pid + '.tmp';
@@ -212,7 +213,7 @@ class DetachedRuns {
         fs.writeFileSync(temporary, JSON.stringify(entry), { flag: 'wx', mode: 0o600 });
         for (let attempt = 0; ; attempt++) {
           if (unlessEnded) {
-            const current = this.read(id, { fresh: true });
+            const current = await this.readNow(id);
             if (!current || this.isEnded(current)) {
               if (current) this.latest.set(id, current);
               return current;
@@ -231,6 +232,14 @@ class DetachedRuns {
     this.writes.set(id, pending);
     return pending;
   }
+  // The receipt as it is on disk: a read a sharing violation left unknown is tried again, as a rename is.
+  async readNow(id) {
+    for (let attempt = 0; ; attempt++) {
+      const entry = this.read(id, { fresh: true });
+      if (entry !== undefined || attempt === 7) return entry;
+      await this.delay(5 * 2 ** attempt);
+    }
+  }
   isEnded(entry) {
     return entry.settled || entry.ended || entry.legacy && entry.endedLine;
   }
@@ -238,9 +247,37 @@ class DetachedRuns {
     try { fs.closeSync(fs.openSync(this.file(id) + '.announced', 'wx', 0o600)); return true; }
     catch (error) { if (error.code === 'EEXIST') return false; throw error; }
   }
+  // A run's fate is decided once, by whoever comes first: its helper beginning it ('begun', before it tells the app of it) or a
+  // settler ending it unbegun ('settled'). True when the fate is `fate` (this call or an earlier one decided it: a settler that died
+  // before writing the end is finished by the next), false when it is the other, null when it cannot be known. The file appears
+  // whole (a link to a written copy), so no reader or crash ever finds it empty. Each copy is new: one a crash left behind may
+  // be the decided file itself, and writing into it would change the fate.
+  decide(id, fate) {
+    const file = this.file(id) + '.fate', copy = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+    try { fs.writeFileSync(copy, fate, { flag: 'wx', mode: 0o600 }); } catch (error) {
+      if (error.code !== 'EEXIST') fs.rmSync(copy, { force: true });
+      return null;
+    }
+    try {
+      try { fs.linkSync(copy, file); } catch (error) {
+        if (error.code === 'EEXIST') throw error;
+        // A volume without hard links creates the file in place.
+        fs.writeFileSync(file, fate, { flag: 'wx', mode: 0o600 });
+      }
+      return true;
+    } catch (error) {
+      if (error.code !== 'EEXIST') return null;
+      const decided = this.decided(id);
+      return decided && decided === fate;
+    } finally { fs.rmSync(copy, { force: true }); }
+  }
+  // The fate decided for a run, or null while none can be read.
+  decided(id) {
+    try { return fs.readFileSync(this.file(id) + '.fate', 'utf8') || null; } catch { return null; }
+  }
   prune(now = Date.now()) {
     for (const name of fs.readdirSync(this.directory)) {
-      if (/^[a-f\d-]{36}\.json\.[1-9]\d*\.tmp$/i.test(name)) {
+      if (/^[a-f\d-]{36}\.json(?:\.fate)?\.(?:[1-9]\d*|[a-f\d]{16})\.tmp$/i.test(name)) {
         const file = path.join(this.directory, name), stat = fs.lstatSync(file, { throwIfNoEntry: false });
         if (stat?.isFile() && !stat.isSymbolicLink() && now - stat.mtimeMs >= 7 * 86400000) {
           try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -250,7 +287,7 @@ class DetachedRuns {
       if (!/^[a-f\d-]{36}\.json$/i.test(name)) continue;
       const id = name.slice(0, -5), entry = this.read(id);
       if (!entry?.settled || now - (entry.activityAt || entry.createdAt) < 7 * 86400000) continue;
-      for (const suffix of ['.log', '.announced', '']) {
+      for (const suffix of ['.log', '.announced', '.fate', '']) {
         try { fs.unlinkSync(this.file(id) + suffix); } catch (error) { if (error.code !== 'ENOENT') break; }
       }
       if (!fs.existsSync(this.file(id))) { this.cache.delete(id); this.latest.delete(id); this.writes.delete(id); }

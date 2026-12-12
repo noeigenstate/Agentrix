@@ -20,7 +20,12 @@ const { fastDowngraded } = require('../dashboard/records-routing.cjs');
 const { startupDetail, stderrTail } = require('../agents/start-failure.cjs');
 const { routingCommand, routingPatch, routingOwned } = require('../agents/agent-command.cjs');
 const { ownerShell, ownerShellCommand } = require('../../shared/agentrix-shims.cjs');
-const { guardHookCommand, guardThreadConfig, runGuard } = require('./process-guard.cjs');
+const { guardHookCommand, guardThreadConfig, guardTrust, createGuardCache, runGuard } = require('./process-guard.cjs');
+// Codex's own instructions ask for commentary while it works: an update before exploring, every 30 s and before tool calls. A role's
+// messages reach no one while it works, and the first update alone held each role's first tool call back by about 1.5 s.
+const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your messages while you work. Send no intermediary updates, '
+  + 'preambles or progress commentary: start with your tools, and report once, when you hand back.';
+let sharedGuardCache;
 // A resumed conversation reads back this many of its newest generated pictures at once; older ones wait for the reader.
 const RECENT_PICTURES = 6;
 
@@ -167,7 +172,8 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
 function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExecutable, launchRemote, now = Date.now, timers = globalThis,
   renderImage, settleImage, resetAtLimit, translate = value => value, platform = process.platform, shellOf = ownerShell, accountKey,
   appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess, processGuard,
-  onGuardUnavailable = reason => console.warn(`Codex thread started without the process-name stop guard: ${reason}`) } = {}) {
+  onGuardUnavailable = reason => console.warn(`Codex thread started without the process-name stop guard: ${reason}`),
+  guardCache = processGuard && (sharedGuardCache ||= createGuardCache()) } = {}) {
   const scopes = new Map();
   async function readOnly(spec, { signal } = {}, read) {
     const abort = new AbortController(); let child, rpc;
@@ -239,7 +245,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
       let reconnecting = false, reopening = false, agentsOff = false;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
-      let wireCwd = spec.cwd, wireHome, bindRemote;
+      let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyCursor = null;
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null, settingsUpdateSeq = 0;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
@@ -461,6 +467,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           LOADING_DEADLINE);
         assertOpen();
         const compatibility = assertCompatible(init);
+        userAgent = init.userAgent;
         rpc.notify('initialized');
         onStage('capability_probe'); await probeCapabilities(rpc);
         assertOpen();
@@ -503,7 +510,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function threadConfig(context) {
         const own = !spec.roleServer ? {} : spec.owner === 'dispatch' ? { agentrix_role: dispatchRoleServer(spec.roleServer) } : { agentrix: spec.roleServer };
         agentsOff = ownAgentsOff(spec);
-        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, context || '', agentsOff);
+        const instructions = spec.owner === 'dispatch' ? [context, ROLE_INSTRUCTIONS].filter(Boolean).join('\n\n') : context || '';
+        const projected = codexThreadConfig(await readHostSetup(rpc, wireCwd), own, instructions, agentsOff);
         assertOpen();
         const guarded = processGuard && spec.kind !== 'ssh' && await guardConfig(projected);
         assertOpen();
@@ -518,7 +526,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function guardConfig(config) {
         const announced = new Set(); probing = announced;
         try {
-          return await guardThreadConfig(rpc, { cwd: wireCwd, hook: guardHookCommand(processGuard, platform), config,
+          const hook = guardHookCommand(processGuard, platform);
+          return await guardThreadConfig(rpc, { cwd: wireCwd, hook, config, trust: guardTrust(guardCache, { child, userAgent, hook, home: wireHome }),
             release: threadId => { announced.delete(threadId); releaseThread(threadId); } });
         } catch (error) {
           if (error.probeThread && error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
@@ -1095,4 +1104,4 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
 }
 
 module.exports = { createCodexRuntime, workerEnvironment, createRpc, stopProcess, replaceContextCwd, releaseTurnInputs,
-  tierOfFast, fastFromTier, requestWithServiceTier, runGuard };
+  tierOfFast, fastFromTier, requestWithServiceTier, runGuard, ROLE_INSTRUCTIONS };

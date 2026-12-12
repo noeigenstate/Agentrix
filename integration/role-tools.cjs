@@ -138,8 +138,10 @@ const START_FIELDS = {
   title: text('One line: what the role does'),
   brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules. '
     + 'Required unless toOwner or ownerMessage; never copy the owner\'s message into it'),
-  ownerMessage: { type: 'boolean', description: 'Agentrix adds the owner\'s message of this turn, verbatim with its images, below brief, '
+  ownerMessage: { type: 'boolean', description: 'Agentrix adds the owner\'s message of this turn, verbatim with its images, before brief, '
     + 'which then only says this role\'s part. Defaults to true for toOwner without brief.' },
+  shared: text('Text every role started this turn reads before its brief (contracts, common rules): the turn\'s first call with it sets it, '
+    + 'later calls reuse it, a non-empty one replaces it, an empty string leaves it out of that call; without a turn (SSH, terminal lead) it is that call\'s only.'),
   readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
   small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
   toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message.' },
@@ -156,6 +158,7 @@ const START_FIELDS = {
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
+      + 'In a local turn it returns once the run is recorded; routing, task id or a failed start then show in role_result. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
       + 'Locally, roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, '
@@ -598,6 +601,25 @@ function mergeRouting(current, incoming) {
   return { ...current, ...observed, source: 'observed', observed, verdict: incoming.verdict ?? current.verdict ?? null };
 }
 
+// A start that returned at launch takes its routing and task, or its failure as its end.
+async function settleLaunch(run, { events = [], timing = new Map(), error }, choice, registry) {
+  const started = events.find(event => event.type === 'dispatch.started');
+  const failure = !started && !events.some(event => event.type === 'dispatch.detached')
+    && (events.find(event => /^dispatch\.(start-)?failed$/.test(event.type)) ?? { message: error ?? 'The role did not start.' });
+  if (run.end || !started && !failure) return;
+  const status = started && timing.get(started.id);
+  Object.assign(run, { activity: null, ...(failure ? { end: failure.type ? renderDispatchLine(failure) : failure.message, observedEndAt: Date.now(),
+    detail: failure.message, reason: failure.code === 'timeout' ? 'unconfirmed' : 'error' } : { routing: mergeRouting(buildStartRouting(started, choice), status?.routing),
+    startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), ...(started.taskId && { taskId: started.taskId }) }) });
+  await registry?.save([run]);
+}
+
+function startError(events) {
+  const failure = events.find(event => event.type === 'dispatch.failed' || event.type === 'dispatch.start-failed');
+  if (failure?.code?.startsWith('memory.')) return Object.assign(new Error(failure.message), { code: failure.code });
+  return new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
+}
+
 function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief, title }) {
   if (worktree !== undefined && readOnly) throw new Error('A read-only role cannot create a worktree.');
   if (from !== undefined && (worktree === undefined || typeof from !== 'string' || !from.trim())) {
@@ -611,24 +633,34 @@ function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, al
   if (typeof title !== 'string' || !title.trim()) throw new Error('A role needs a non-empty title.');
 }
 
-const OWNER_HEADING = '## The owner\'s message';
 const TASK_LIMIT = 262144;
 const WRITE_BRIEF = ' Write the task in brief instead.';
 
-// An ownerMessage task: brief, then the owner's words of this turn as the lead's session router wrote them (lead-runs.cjs).
+// An ownerMessage task: the owner's words of this turn (lead-runs.cjs), or with a brief `ownerWords`.
 function ownerTask(turn, brief) {
   if (turn?.state === 'automatic') throw new Error('ownerMessage: Agentrix, not the owner, started this turn (a role, CI or mode notice).' + WRITE_BRIEF);
   if (turn?.state !== 'owner' || !turn.inputs.length) throw new Error('ownerMessage: the owner\'s message of this turn is not available here.' + WRITE_BRIEF);
   // A code span, which briefLanguage skips: the role reports in its brief's or card's language, not this note's.
   const words = turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n') || '`(Only images, attached.)`';
-  const task = brief?.trim() ? `${brief}\n\n${OWNER_HEADING}\n\n${words}` : words;
-  if (task.length > TASK_LIMIT) throw new Error(`ownerMessage: the task has ${task.length} characters, over the ${TASK_LIMIT} a role starts with.` + WRITE_BRIEF);
-  return { task, images: turn.inputs.flatMap(input => input.images) };
+  const own = brief?.trim() ? brief : null;
+  const length = own ? own.length + words.length : words.length;
+  if (length > TASK_LIMIT) throw new Error(`ownerMessage: the task has ${length} characters, over the ${TASK_LIMIT} a role starts with.` + WRITE_BRIEF);
+  return { task: own ?? words, ownerWords: own ? words : null, images: turn.inputs.flatMap(input => input.images) };
 }
+
+const readProjectFacts = cwd => require('./project-facts.cjs').projectFacts(cwd);
 
 // A seat's CLI takes pictures from start_role when its own option check accepts --image.
 function takesImages(worker, model) {
   try { worker.validate({ model, images: ['image'], allow: [], readOnly: false, fast: false }); return true; } catch { return false; }
+}
+
+// A role's brief, shared part and pictures, as dispatch options.
+function writeStartFiles(folder, { brief, images }, preface) {
+  const briefFile = path.join(folder, 'brief.md'), shared = path.join(folder, 'shared.md');
+  fs.writeFileSync(briefFile, brief, { mode: 0o600 });
+  if (preface) fs.writeFileSync(shared, preface, { mode: 0o600 });
+  return ['--brief', briefFile, ...(preface ? ['--shared', shared] : []), '--out', path.join(folder, 'answer.md'), ...writeOwnerImages(folder, images)];
 }
 
 function writeOwnerImages(folder, images) {
@@ -684,7 +716,7 @@ function summarize(run) {
 
 function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   now = Date.now, tempRoot = os.tmpdir(), cleanup = false, openMemory = openDispatchMemory, fingerprint = readCodeFingerprint, gitExec = exec,
-  ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl }) {
+  ssh = env.AGENTRIX_REMOTE_ROLE_TOOLS === '1', control = requestControl, projectFacts = readProjectFacts }) {
   let runs = new Map();
   const localLead = !ssh && env.AGENTRIX_BOOTSTRAP && !env.AGENTRIX_RUN_ID && !(Number(env.AGENTRIX_DISPATCH_DEPTH) > 0)
     ? require(path.join(runtime, 'features/agents/lead-runs.cjs')) : null;
@@ -765,7 +797,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   const ended = run => run.lost ? {} : { outcome: roleOutcome(run), ...(run.reason === 'no-result' && { failed: true, lastWords: run.detail ?? null }) };
   const describe = run => {
     const end = run.endedAt ?? run.observedEndAt;
-    return { id: run.id, seat: run.seat, title: run.title, state: run.end ? 'ended' : 'running',
+    return { id: run.id, seat: run.seat, title: run.title, state: run.end ? 'ended' : 'running', ...(run.taskId && { task_id: run.taskId }),
       seconds: elapsedSeconds(run),
       startSeconds: Math.max(0, ((run.confirmedAt ?? run.observedStartAt) - run.calledAt) / 1000),
       endedAt: end === undefined ? null : new Date(end).toISOString(),
@@ -782,18 +814,31 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // and the batch every other start of the turn joins unless it wakes alone (native-session/role-batches.cjs). Over SSH and in a
   // terminal lead no router writes the turn, so ownerMessage asks for a brief there and each role wakes the lead on its own.
   const ownerTurns = new Set();
-  function ownerStart({ toOwner, ownerMessage, wakeAlone, brief, worker, model }) {
+  function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model }) {
     if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
     if (typeof wakeAlone !== 'boolean') throw new Error('wakeAlone must be a boolean.');
+    if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
     if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
     const turn = ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null;
     const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
-    if (!ownerMessage) return { brief, images: [], turn, batch };
-    const { task, images } = ownerTask(turn, brief);
+    if (!ownerMessage) return { brief, ownerWords: null, images: [], turn, batch };
+    const { task, ownerWords, images } = ownerTask(turn, brief);
     if (images.length && !takesImages(worker, model)) {
       throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
     }
-    return { brief: task, images, turn, batch };
+    return { brief: task, ownerWords, images, turn, batch };
+  }
+  // What a turn's roles read first: facts (once a turn), shared text, owner's words. A call's shared text becomes the turn's only
+  // once its run is listed and launched (commit(true)); a later call without one waits for that, so a call refused before it lends no text.
+  let round = null;
+  function roundPreface(turn, shared, ownerWords) {
+    const facts = () => { try { return String(projectFacts(cwd) ?? '').trim(); } catch { return ''; } };
+    if (turn && round?.id !== turn.id) round = { id: turn.id, facts: facts(), shared: Promise.resolve('') };
+    const current = turn ? round : null, own = shared?.trim(), prior = current?.shared ?? Promise.resolve(''), listed = Promise.withResolvers();
+    if (current && own) current.shared = listed.promise.then(ok => ok ? own : prior);
+    const card = text => [[current ? current.facts : facts(), '# Project facts'], [text, '# Shared brief'], [ownerWords, '# The owner\'s message']]
+      .flatMap(([part, heading]) => part ? [`${heading}\n\n${part}`] : []).join('\n\n');
+    return { commit: listed.resolve, text: shared !== undefined ? Promise.resolve(card(own)) : prior.then(card) };
   }
   function claimOwnerTurn(turn) {
     if (!turn) return () => {};
@@ -802,6 +847,16 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     }
     ownerTurns.add(turn.id);
     return () => ownerTurns.delete(turn.id);
+  }
+
+  // A batch start returns once listed and spawned, so a turn's starts launch together.
+  async function startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice) {
+    const id = launched && await Promise.race([launched.promise, starting.then(() => null, () => null)]);
+    if (!id) return null;
+    const run = launchRuns.get(id);
+    run.routing ??= buildStartRouting(null, choice);
+    void starting.catch(error => ({ error: String(error?.message || error) })).then(result => settleLaunch(run, result, choice, launchRegistry)).catch(() => {});
+    return id;
   }
 
   async function refreshGroup(folder, open, seconds, untilAny, signal) {
@@ -873,7 +928,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
     async start_role({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
-      ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
+      ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn }) {
       bindConversation();
       const launchRuns = runs, launchRegistry = registry;
       const calledAt = Date.now();
@@ -884,20 +939,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         readOnly = true;
         allow = [];
       }
-      const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, brief, worker, model: choice.model }), { batch } = owner;
+      const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model }), { batch } = owner;
       validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title });
       const taskFlags = taskArguments(taskId, parentTaskId, dependsOn);
-      const release = toOwner === true ? claimOwnerTurn(owner.turn) : () => {};
-      const checkout = worktree === undefined ? undefined
-        : await createWorktree(cwd, worktree, folder, from, lastRoleCwd).catch(error => { release(); throw error; });
-      let trackedId;
+      const preface = roundPreface(owner.turn, shared, owner.ownerWords);
+      let release = () => {}, checkout, trackedId;
       try {
+        if (toOwner === true) release = claimOwnerTurn(owner.turn);
+        if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
         const work = checkout?.cwd ?? (folder || cwd);
         const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
-        const artifacts = await createRoleArtifacts(tempRoot);
-        const briefFile = path.join(artifacts.folder, 'brief.md'), out = path.join(artifacts.folder, 'answer.md');
-        fs.writeFileSync(briefFile, owner.brief, { mode: 0o600 });
-        const images = writeOwnerImages(artifacts.folder, owner.images);
+        const artifacts = await createRoleArtifacts(tempRoot), out = path.join(artifacts.folder, 'answer.md');
+        const files = writeStartFiles(artifacts.folder, owner, await preface.text);
         const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
         const register = (runId, extra) => {
           trackedId = runId;
@@ -906,31 +959,34 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           launchRuns.set(runId, run);
           return run;
         };
-        const { events, timing } = await call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
+        const launched = batch && !checkout ? Promise.withResolvers() : null;
+        const starting = call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
           ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
           ...worker.roleArgs(readOnly),
-          '--cwd', work, '--brief', briefFile, '--out', out, ...images, ...allow.flatMap(glob => ['--allow', glob])], {
+          '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
           roleArtifacts: artifacts,
-          beforeLaunch: async runId => { await launchRegistry?.save([register(runId)]); },
-          onTiming: status => {
-            if (!status.waiting) return;
-            const run = register(status.id, { activity: renderDispatchLine(status.waiting) });
-            void launchRegistry?.save([run]);
-          },
+          beforeLaunch: async runId => { const run = register(runId); await launchRegistry?.save([run]); },
+          ...(launched && { onLaunched: launched.resolve }),
+          onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
         });
+        const launchedId = await startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice);
+        // The shared text is the turn's once the run is listed and launched: a call rolled back after that lends it to none.
+        if (launchedId) {
+          preface.commit(true);
+          lastRoleCwd = work;
+          return { id: launchedId, seat, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
+        }
+        const { events, timing } = await starting;
         const started = events.find(event => event.type === 'dispatch.started');
         const pending = events.find(event => event.type === 'dispatch.detached');
-        if (!started && !pending) {
-          const failure = events.find(event => event.type === 'dispatch.failed' || event.type === 'dispatch.start-failed');
-          if (failure?.code?.startsWith('memory.')) throw Object.assign(new Error(failure.message), { code: failure.code });
-          throw new Error(failure ? renderDispatchLine(failure) : 'The role did not start.');
-        }
+        if (!started && !pending) throw startError(events);
         const runId = (started ?? pending).id, status = timing.get(runId);
         const routing = buildStartRouting(started, choice);
         const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
-        const run = register(runId, { ...(runRouting && { routing: runRouting }),
+        const run = register(runId, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
           startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
         await launchRegistry?.save([run]);
+        preface.commit(true);
         lastRoleCwd = work;
         return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
           ...(started?.taskId && { task_id: started.taskId }),
@@ -940,6 +996,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
           ...(checkout && { cwd: work, branch: checkout.branch, base: checkout.base, baseSource: checkout.baseSource }) };
       } catch (error) {
         release();
+        preface.commit(false);
         if (trackedId) {
           launchRuns.delete(trackedId);
           await launchRegistry?.save([], trackedId);
@@ -1014,7 +1071,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         const stored = storedResult(id);
         if (stored?.state === 'ended') {
           recordResultRead(id, { found: true, source: 'memory', empty: isEmptyAnswer(stored.answer) });
-          return stored;
+          // The run's own end keeps why it failed to start when project memory has no reason.
+          return stored.detail || !run.detail ? stored : { ...stored, detail: run.detail };
         }
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);

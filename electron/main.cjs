@@ -68,7 +68,7 @@ const { folderHistory } = require('./features/agents/launch.cjs');
 const { READING_NOTE } = require('./features/agents/reading-note.cjs');
 const { startupNote, withoutEmptyHandoff } = require('./features/agents/handoff.cjs');
 const { writeSeatMap } = require('./features/agents/call-seat.cjs');
-const { createDispatchIntake, reportDispatchRefusal } = require('./features/agents/dispatch-intake.cjs');
+const { createDispatchIntake, reportDispatchRefusal, readRoleReceipt: readDispatchReceipt } = require('./features/agents/dispatch-intake.cjs');
 const { readClaudeAccountCache } = require('./features/agents/agent-usage.cjs');
 const { AgentCalls } = require('./features/agents/agent-calls.cjs');
 const { sameDirectory } = require('./session-files.cjs');
@@ -152,16 +152,8 @@ const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, leg
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
-async function readRoleReceipt(cwd, id, bootstrap) {
-  const location = await host.loadTeamLocator().locateTeam(cwd, { details: true });
-  if (location.status !== 'found' && location.status !== 'outside_git') return;
-  const dispatch = require(path.join(integrationDir, 'dispatch.cjs')), runs = dispatch.detachedRuns(cwd, false, location.team);
-  const receipt = runs.read(id);
-  if (bootstrap && receipt?.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap)) && !runs.isEnded(receipt)) {
-    return dispatch.readDetachedRun(runs, id, { env: { ...process.env, AGENTRIX_BOOTSTRAP: bootstrap } });
-  }
-  return receipt;
-}
+const readRoleReceipt = (cwd, id, bootstrap) => readDispatchReceipt({ locateTeam: (...args) => host.loadTeamLocator().locateTeam(...args),
+  dispatch: require(path.join(integrationDir, 'dispatch.cjs')) }, cwd, id, bootstrap);
 const { handoffFile, scrubProjectSkills, refreshHandoff, recordMemoryRound,
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, sweepLeadHandoffs } =
   createProjectHandoff({ app, getStore: () => store, sessions, memory, report,

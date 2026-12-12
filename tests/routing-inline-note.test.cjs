@@ -117,17 +117,22 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     sshClaimingWords: launchNote({ conductor: true, remote: true, roles, ownerWords: true }) };
   for (const [name, note] of Object.entries(local)) {
     assert.match(note, /one start_role with toOwner: true and no brief \(Agentrix hands the role the owner's words\)/, name);
-    assert.match(note, /call start_role several times in one turn, heaviest part first, each with ownerMessage: true; each starts at once\. /, name);
+    assert.match(note, /Call start_role once per part in one turn, heaviest first, each with ownerMessage: true; each starts at once\. /, name);
     assert.match(note, /each starts at once\. Use ownerMessage only in the turn the owner's message began;/, name);
     assert.match(note, /Roles started in one turn, toOwner aside, are a batch: .* Give wakeAlone: true to a start to handle its end alone/, name);
     assert.doesNotMatch(note, /start_roles/, name);
-    assert.match(note, /never a copy of the owner's words; no test commands; tell it not to read other roles' files\./, name);
+    assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
   }
   for (const [name, note] of Object.entries(others)) {
     assert.doesNotMatch(note, /start_roles|ownerMessage|wakeAlone|no brief/, name);
     assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
-    assert.match(note, /every start_role in one reply, heaviest part first\. Each brief: only that role's part, its allowed files and where the interfaces it uses are, with/, name);
-    assert.match(note, /with the owner's words that part needs, quoted exactly; no test commands; tell it not to read other roles' files\./, name);
+    assert.match(note, /Put every start_role in one reply, heaviest part first\. Each brief: only that role's part/, name);
+    assert.doesNotMatch(note, /in shared|shared on/, name);
+    assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, with the owner's words that part needs, quoted exactly; /, name);
+    assert.match(note, /quoted exactly; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
+  }
+  for (const [name, note] of Object.entries(local)) {
+    assert.match(note, /Put what a turn's roles share \(interfaces, rules\) once in shared on its first start_role; every role of the turn gets it\. Each brief: only that role's part/, name);
   }
 });
 
@@ -139,25 +144,50 @@ test('a conductor with roles does a small safe task itself first and gives parts
     terminal: launchNote({ conductor: true, roles: f.store.seatsInfo(f.project.id).roles }) };
   for (const [name, note] of Object.entries(notes)) {
     const rules = note.split(/Your team \(seat = name \(permissions\): duty\): .*? (?=Do a task yourself)/)[1];
-    assert.ok(rules?.startsWith('Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, no parts in separate files'), name);
+    assert.ok(rules?.startsWith('Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, or at most three small parts '
+      + '(each about 120 lines or fewer, about 400 in all);'), name);
     const own = rules.slice(0, rules.indexOf('Pass a task through'));
-    for (const condition of [/\(2\) small: about 3 source files or fewer \(tests aside\), clear, no design or repo-wide search first;/,
+    for (const condition of [/\(2\) clear, no design or repo-wide search first;/,
       /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment; /,
       /payment; concurrency, locks, atomic writes or crash recovery no test covers;/,
-      /\(4\) its own tests suffice, no GUI or independent check;/, /\(5\) the owner named no role or model and asked for no independent check\./,
-      /If it then splits, outgrows \(2\) or meets \(3\), stop and give it to roles, with what is done in the brief\. /,
-      /Give other tasks to roles: independent parts to several at once, a risky one to a role plus one independent check\. $/]) assert.match(own, condition, name);
+      /\(4\) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one\./,
+      /If it then outgrows \(1\) or meets \(3\), hand it to roles with what is done\. /,
+      /Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, even in one section \(service plus CLI\); /,
+      /never bundle large modules to start fewer roles: a seat runs any number at once and the slowest sets the batch time\. $/]) assert.match(own, condition, name);
+    assert.doesNotMatch(note, /fewest|minimal|as few roles/i, name);
     assert.match(rules, /^[^]*?Pass a task through when the owner named a role or one seat clearly suits it better than you: one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
     assert.equal(note.match(/atomic writes/g).length, 1, name);
-    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks: start it, then run that command in the same turn, both at once;/, name);
-    assert.match(note, /For parts built to a written interface that command is the check\./, name);
+    assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
     assert.match(note, /End only processes you started, by the process id you noted, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }
   assert.match(notes.ssh, /frontend = 前端 \(scoped writes\): Implement scoped UI/, 'a small SSH team keeps its duties');
   const solo = launchNote({ conductor: true, roles: [] });
   assert.doesNotMatch(solo, /Do a task yourself|Pass a task through/, 'a solo conductor keeps its own sentence');
+});
+
+test('a conductor starts dependent parts in one batch, ends with one whole-tests command and a short report, within 113% of its earlier length', () => {
+  // Rule lengths before the by-size split, shared text, dependent-part rules, short report and no-confer rule were added (no team table,
+  // no guide path).
+  const before = { native: 4479, terminal: 4034, ssh: 3896 };
+  const notes = { native: launchNote({ conductor: true, ownerWords: true }), terminal: launchNote({ conductor: true }), ssh: launchNote({ conductor: true, remote: true }) };
+  for (const [name, note] of Object.entries(notes)) {
+    assert.ok(note.length <= before[name] * 1.13, `${name}: ${note.length} characters, ${before[name]} before`);
+    assert.match(note, /not layer by layer: a part using another starts with it, faking it in a few lines of its own tests\. /, name);
+    assert.match(note, /Start a second batch only if a brief needs earlier results \(depends_on on a running role is refused, not queued\)\. /, name);
+    assert.match(note, /One role, or you at integration, owns a shared registry, index or router; others use the export names in (shared|their briefs) and touch only their own files\. /, name);
+    assert.equal(/export names in shared/.test(note), name === 'native', name);
+    assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one independent check/, name);
+    assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\./, name);
+    assert.match(note, /tell the owner only the outcome, what was verified and what they must know, without listing changed files or retelling handbacks, /, name);
+    assert.match(note, /retelling handbacks, short when all went well; a passed-through run has already answered the owner\./, name);
+    assert.doesNotMatch(note, /what was done, by whom/, name);
+    assert.match(note, /Roles never confer, so all design is yours: fill a refusal's missing interface or scope; /, name);
+    assert.match(note, /missing interface or scope; return changes or new files beyond the brief\. /, name);
+    for (const kept of [/End only processes you started, by the process id you noted, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
+      /\(3\) no risk: auth, permissions, security;/]) assert.match(note, kept, name);
+  }
 });
 
 test('the SSH lead note of the largest team fits the server limit for every lead CLI, and the role cards still ride in the guide', t => {

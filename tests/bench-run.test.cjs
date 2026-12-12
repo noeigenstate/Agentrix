@@ -130,7 +130,7 @@ const { loadTask, RUN_TIMEOUT_SEC } = require('../bench/lib/task.cjs');
 
 test('a task\'s runTimeoutSec sets how long a run waits; without it the run waits 3600 seconds', t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-bench-task-'));
-  t.after(() => fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
   const task = (id, grade) => {
     for (const part of ['starter', 'hidden']) fs.mkdirSync(path.join(root, id, part), { recursive: true });
     fs.writeFileSync(path.join(root, id, 'prompt.md'), '题目\n');

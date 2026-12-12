@@ -1,6 +1,6 @@
 const fs = require('node:fs');
 const path = require('node:path');
-const { readEnvelope, validSeat, WIRE_FIELDS } = require('../agents/dispatch-events.cjs');
+const { readEnvelope, WIRE_FIELDS } = require('../agents/dispatch-events.cjs');
 
 const MAX_INBOX = 4 * 1024 * 1024;
 const MAX_ROOM_IMAGE_FILES = 4;
@@ -59,8 +59,8 @@ function controlOf(input, { withdrawal = false } = {}) {
       ...(brokerImageRef && { brokerImageRef }),
     } };
   }
-  if (room !== undefined && !(runId(room?.runId) && validSeat(room.seat) && typeof room.question === 'boolean')) throw new Error('invalid_room_control');
-  return { id: value.id, text: value.text, at: value.at, ...(room && { room: { runId: room.runId, seat: room.seat, question: room.question } }) };
+  if (room !== undefined) throw new Error('invalid_room_control');
+  return { id: value.id, text: value.text, at: value.at };
 }
 
 const boardEntry = entry => ({ ...entry, format: BOARD_FORMAT, version: boardFields.version });

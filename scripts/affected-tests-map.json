@@ -524,7 +524,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "1885c85a1ac8c00e5c28a6f67f59ac642f837e722c2e7bd168df9806c5ecac4f",
+      "digest": "08c73ea20165cea9cc78383032696361a97e9e870cf28bb1f0333bdddee43127",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -538,7 +538,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "48479ea5fa78768f80868a753014fa407cac93c2bd1997649af5dd83e10eeed5",
+      "digest": "adfd161cf06db1d45100fd90708749f8119cd0866167e4815ca9b9d1ca48dea3",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -624,7 +624,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "7eaad862e6c54fdbf4e43a59bdf6a9e45b92fabbf60e88d4653da7caf5fc9ee8",
+      "digest": "d46a8bea683d2165c2ab35963629d43689e26a89018b654c41b547270d83cd5c",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -687,7 +687,7 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "3efa792c4b3ff6fba52d720359a3d403dc76159714d015cb5ccb820a7d184a44",
+      "digest": "e5bda550e875564d57e89640ea9bb0bc83e04359934f744304c39e60993660bb",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs"

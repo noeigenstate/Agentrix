@@ -207,11 +207,12 @@ test('worktrees share team state and outside git the helper behaves as before', 
   const plain = await start(f, { cwd: f.runtime, edits: [['a.js', 'outside git']] });
   const result = await output(plain), captured = await json(plain.capture);
   assert.equal(result.code, 0); assert.match(result.stdout, /scope unchecked/); assert.doesNotMatch(result.stdout, / · roundtable /);
-  const [task] = captured.brief.split('\n\n');
-  assert.match(task, /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
-  const scope = captured.brief.indexOf('# Files you may change');
-  assert.ok(scope > 0);
-  assert.equal(captured.brief.slice(scope), briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
+  // The task record is the first part of the card that is the role's own, after the parts every role reads alike.
+  const context = captured.brief.indexOf('\n\n## Your task\n') + 2, scope = captured.brief.indexOf('# Files you may change');
+  assert.match(captured.brief.slice(context), /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
+  assert.ok(context > 2 && scope > context);
+  assert.equal(captured.brief.slice(0, context) + captured.brief.slice(scope),
+    briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
   assert.doesNotMatch(captured.brief, /# Project memory|# Working now|# Roundtable before work/);
   assert.match(briefOf({ cwd: f.runtime, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
 });

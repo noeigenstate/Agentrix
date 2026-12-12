@@ -18,7 +18,7 @@ function agentEnvironment(env, own = {}) {
 // pane's hooks) and Claude Code's entrypoint mark, so it cannot act as the lead. The SSH worker applies these too (remote-worker.py claude_open).
 const ROLE_HIDDEN = [HOST_ROUTING,
   new RegExp('^AGENTRIX_(?:BOOTSTRAP|CONTROL|CAPABILITY|REMOTE_ROLE_TOOLS$|.*SESSION_KEY|SEATS$|SSH_HANDOFF_FILE$'
-    + '|ROOM_OWNER_MESSAGE_ID$|ROOM_IMAGES_FILE$|ROOM_PEER_ASK$|STANDALONE_TEAM_ROOT$|EVENT_TOKEN_FILE$|SOCKET$'
+    + '|ROOM_OWNER_MESSAGE_ID$|ROOM_IMAGES_FILE$|STANDALONE_TEAM_ROOT$|EVENT_TOKEN_FILE$|SOCKET$'
     + '|NOTIFY_FILE$|READING_NOTE(?:_FILE)?$|ROOT$|PYTHON$)', 'i'),
   /^CLAUDE_CODE_ENTRYPOINT$/i];
 

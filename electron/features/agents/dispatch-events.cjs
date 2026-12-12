@@ -69,19 +69,17 @@ function verifyDispatchFrame(frame, key) {
   return timingSafeEqual(Buffer.from(frame.mac, 'hex'), createHmac('sha256', key).update(signedBytes(frame)).digest());
 }
 
-const roomPeer = peer => uuid(peer?.runId) && validSeat(peer.seat);
+// A role's reply to the owner is the only room message: roles do not talk to each other.
 function roomMessageOf(event) {
   if (event?.type !== 'room-message') return null;
   const { type, id: wireId, messageId, runId, at, kind, from, to, replyTo, text } = event;
   const id = messageId ?? wireId;
-  if (!uuid(id) || (messageId !== undefined && wireId !== runId) || !roomPeer(from) || from.runId !== runId
+  if (!uuid(id) || (messageId !== undefined && wireId !== runId) || !uuid(runId) || from?.runId !== runId || !validSeat(from.seat)
+    || kind !== 'owner-reply' || to?.kind !== 'owner' || !uuid(replyTo)
     || !Number.isSafeInteger(at) || at < 0 || typeof text !== 'string' || !text.trim() || text.length > 3800
     || /[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]/.test(text)) return null;
-  const owner = kind === 'owner-reply';
-  if (!(owner ? to?.kind === 'owner' && uuid(replyTo)
-    : roomPeer(to) && to.runId !== runId && (kind === 'role-ask' ? replyTo === null : kind === 'role-reply' && uuid(replyTo)))) return null;
-  return { type, id, runId, at, kind, from: { runId, seat: from.seat }, to: owner ? { kind: 'owner' } : { runId: to.runId, seat: to.seat },
-    replyTo, text, ...(event.recorded === true && { recorded: true }) };
+  return { type, id, runId, at, kind, from: { runId, seat: from.seat }, to: { kind: 'owner' }, replyTo, text,
+    ...(event.recorded === true && { recorded: true }) };
 }
 
 // A quota window as the worker's app-server merged it (mergeLimits); undefined when it is not one.
@@ -337,7 +335,7 @@ const WIRE_FIELDS = Object.freeze({
     'dispatch.waiting': dispatchFields('kind message'),
     'dispatch.start-failed': dispatchFields('code message'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
-      'interventions stops treeStopFailure warnings fallback stoppedBy detail'),
+      'interventions stops treeStopFailure warnings fallback stoppedBy detail audit'),
     'dispatch.running': dispatchFields('seconds lastActivityAt', 'waiting'),
     'dispatch.unknown-run': dispatchFields(),
     'dispatch.detached': dispatchFields(),
@@ -379,7 +377,7 @@ const WIRE_FIELDS = Object.freeze({
   files: Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
       'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode refused routing needsDecision'
-      + ' launchRuntime started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
+      + ' launchRuntime fenced started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
     'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),

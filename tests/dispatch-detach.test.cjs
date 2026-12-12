@@ -183,6 +183,7 @@ test('wait rejects a reused PID whose socket identity differs from the run lease
   } } : realRequire(name);
   loaded._compile(fs.readFileSync(filename, 'utf8'), filename);
   store.create({ id, createdAt: Date.now(), helperPid: process.pid, lease: { port: 123, token: randomUUID() } });
+  store.decide(id, 'begun');
   let text = '';
   assert.equal(await loaded.exports.waitDetached({ ids: [id], timeout: 0 }, { store, stdout: { write: value => { text += value; } } }), 0);
   assert.match(text, /helper exited without a final receipt/); assert.doesNotMatch(text, /still running/);
@@ -197,6 +198,7 @@ test('an uncertain identity probe cannot declare a live helper dead', async t =>
 test('a dead detached helper from a previous app runtime receives a durable interruption receipt', async t => {
   const store = receipts(t), id = randomUUID(), events = [];
   store.create({ id, cwd: store.directory, helperPid: 123, createdAt: Date.now(), launchRuntime: 'runtime-old' });
+  store.decide(id, 'begun');
   const env = { AGENTRIX_BOOTSTRAP: path.join(store.directory, 'runtime-new', 'pane.json') };
   await waitDetached({ ids: [id], timeout: 0 }, { store, env, alive: () => false, onEvent: event => events.push(event) });
   assert.deepEqual(events.map(event => event.reason), ['restart-interrupted']);
@@ -404,6 +406,24 @@ test('prune removes old orphaned receipt temp files and preserves recent replace
   assert.equal(fs.existsSync(old), false); assert.equal(fs.existsSync(recent), true);
 });
 
+test('a fate copy a crash left behind, linked to the decided fate, is never written into: the fate stays, and prune clears new copies', t => {
+  const store = receipts(t), id = randomUUID(), fate = store.file(id) + '.fate';
+  store.create({ id, argv: [], source: 'dispatch', cwd: store.directory, out: path.join(store.directory, 'out.md'), createdAt: Date.now(), fenced: true });
+  // A helper of this same pid linked its copy to the fate and died before it removed the copy.
+  fs.writeFileSync(fate, 'begun'); fs.linkSync(fate, `${fate}.${process.pid}.tmp`);
+  assert.equal(store.decide(id, 'settled'), false, 'a settler loses to the begun fate');
+  assert.equal(store.decided(id), 'begun');
+  assert.deepEqual(fs.readdirSync(store.directory).filter(name => name.endsWith('.tmp')), [`${id}.json.fate.${process.pid}.tmp`], 'its own copy is gone');
+  const copy = `${fate}.0123456789abcdef.tmp`, past = new Date(Date.now() - 8 * 86400000);
+  fs.writeFileSync(copy, 'settled'); fs.utimesSync(copy, past, past); fs.utimesSync(`${fate}.${process.pid}.tmp`, past, past);
+  store.prune();
+  assert.deepEqual(fs.readdirSync(store.directory).filter(name => name.endsWith('.tmp')), [], 'prune clears old copies of either name');
+  assert.equal(store.decided(id), 'begun');
+  // Every field a launcher writes into a receipt is one its format names.
+  const { required, optional } = require('../electron/features/agents/dispatch-events.cjs').WIRE_FIELDS.files['agentrix.detached-run'];
+  assert.deepEqual(Object.keys(store.read(id, { fresh: true })).filter(key => !['format', 'version', ...required, ...optional].includes(key)), []);
+});
+
 test('a fast helper exit cannot overwrite a finished receipt through the parent stale cache', async t => {
   const store = receipts(t), disk = new DetachedRuns(store.directory), read = store.read.bind(store); let id, initial;
   store.observe = () => new Promise(() => {});
@@ -530,6 +550,7 @@ test('wait timeout returns 75 and reports elapsed time and last activity for eac
 test('wait reports a helper crash as an error instead of claiming it is still running', async t => {
   const store = receipts(t), id = randomUUID(); let text = '';
   store.create({ id, createdAt: Date.now(), helperPid: 123 });
+  store.decide(id, 'begun');
   assert.equal(await waitDetached({ ids: [id], timeout: 0 }, { store, alive: () => false, stdout: { write: value => { text += value; } } }), 0);
   assert.match(text, /exit 1 reason error.*without a final receipt/);
   assert.doesNotMatch(text, /still running/);
@@ -718,4 +739,55 @@ test('detached workers with overlapping scopes both start and settle', async t =
   assert.equal(await waitDetached({ ids: [first.id, second.id], timeout: 15 }, { store: f.store, stdout: { write: value => { text += value; } } }), 0);
   assert.match(text, new RegExp(first.id + '.*exit 0 reason no-result'));
   assert.match(text, new RegExp(second.id + '.*exit 0 reason no-result'));
+});
+
+// A caller that took the run at launch (role-tools start_role in a lead's turn) no longer waits for it: a helper that exited before
+// its own run began sent the app nothing, so the launcher reports that start and its end, signed, as the helper's failed start would.
+test('a launcher that returned at launch reports a helper that died before its run began to the app; one that waited reports nothing', async t => {
+  const { dispatchDirectory, validDispatch } = require('../electron/features/agents/dispatch-events.cjs');
+  for (const early of [true, false]) {
+    const store = receipts(t), bootstrap = path.join(store.directory, 'runtime-a', 'pane.json');
+    fs.mkdirSync(path.dirname(bootstrap));
+    fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: `agentrix-test-${randomUUID()}`, projectId: 'pane', sessionKey: randomUUID() }));
+    let launched = null, id;
+    const code = await startDetached(['claude', '--detach', '--role', 'exec', '--title', 'Synthetic crash', '--model', 'sonnet', '--effort', 'high',
+      '--permission', 'acceptEdits', '--cwd', store.directory, '--brief', 'brief.md', '--out', 'answer.md', '--allow', 'src/**'], {
+      store, env: { AGENTRIX_BOOTSTRAP: bootstrap }, stdout: { write() {} }, ...(early && { onLaunched: run => { launched = run; } }),
+      launch: (_file, args) => {
+        id = path.basename(args.at(-1), '.json');
+        const child = new EventEmitter();
+        child.unref = () => {};
+        queueMicrotask(() => { child.emit('spawn'); child.emit('exit', 1, null); });
+        return child;
+      },
+    });
+    assert.equal(code, 1);
+    assert.equal(launched, early ? id : null, 'the launch is told once the helper spawned');
+    assert.equal(store.read(id).startFailed.code, 'helper-exit');
+    const outbox = path.join(dispatchDirectory(bootstrap), id);
+    if (!early) { assert.equal(fs.existsSync(outbox), false); continue; }
+    const frames = fs.readdirSync(outbox).filter(name => /^\d+\.json$/.test(name)).sort((a, b) => parseInt(a) - parseInt(b))
+      .map(name => JSON.parse(fs.readFileSync(path.join(outbox, name), 'utf8')));
+    assert.deepEqual(frames.map(frame => [frame.type, frame.id]), [['dispatch-start', id], ['dispatch-end', id]]);
+    assert.equal(frames[0].unconfirmed, true);
+    assert.equal(frames[1].reason, 'unconfirmed');
+    for (const frame of frames) assert.ok(validDispatch(frame), JSON.stringify(frame));
+  }
+});
+
+test('a run whose helper never began its run, read after the app restarted, ends as a failed start; one just created still starts', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-detach-board-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const board = path.join(root, 'board');
+  fs.mkdirSync(board);
+  const store = new DetachedRuns(path.join(root, 'detached'), { board });
+  const env = { AGENTRIX_BOOTSTRAP: path.join(root, 'runtime-new', 'pane.json') };
+  const stale = randomUUID(), fresh = randomUUID(), events = [];
+  store.create({ id: stale, cwd: root, createdAt: Date.now() - 10 * 60_000, launchRuntime: 'runtime-old' });
+  store.create({ id: fresh, cwd: root, createdAt: Date.now(), launchRuntime: 'runtime-old' });
+  assert.equal(await waitDetached({ ids: [stale, fresh], timeout: 0 }, { store, env, onEvent: event => events.push(event) }), 75);
+  assert.deepEqual(events.filter(event => event.type === 'dispatch.ended').map(event => [event.id, event.reason]), [[stale, 'unconfirmed']]);
+  assert.equal(store.read(stale).startFailed.code, 'timeout');
+  assert.equal(store.read(stale).settled, true);
+  assert.equal(store.read(fresh).settled, undefined);
 });

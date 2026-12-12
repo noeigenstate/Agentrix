@@ -4,7 +4,7 @@ const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, leadBatch, readLeadTurn, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
 const { createRoleBatches } = require('./role-batches.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -85,6 +85,19 @@ function createRoleDelivery(deps) {
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
   (id, notice) => send(deps.sessions.get(id), notice));
+  // Watches the pane's listed batches no end has reached yet (role-batches.cjs watch): one of each batch the lead has not read all
+  // of, or only `turnId`'s. A batch unlisted though its turn is over (an app restart lost the turn's end) is listed first.
+  async function watchBatches(terminalId, bootstrap, turnId, project = deps.store?.findTerminal?.(terminalId)?.project) {
+    const runs = await readLeadRoles(bootstrap, { terminalId, recovery: true }), turn = readLeadTurn(bootstrap)?.id, first = new Map();
+    for (const run of runs) {
+      const batch = run.batch?.id;
+      if (batch && !roleAnswerRead(run) && (turnId ? batch === turnId : batch !== turn) && !first.has(batch)) first.set(batch, run.id);
+    }
+    for (const [batch, member] of first) {
+      if (!turnId) await sealLeadBatch(bootstrap, batch, deps.now).catch(deps.report);
+      await batches.watch(terminalId, project, member);
+    }
+  }
   function holdSystem(id, notice) {
     if (!systems.has(id)) systems.set(id, new Map());
     const held = systems.get(id);
@@ -193,6 +206,12 @@ function createRoleDelivery(deps) {
       if (spec.kind === 'ssh' || !spec.bootstrapFile) return;
       await sealLeadBatch(spec.bootstrapFile, turnId, deps.now).catch(deps.report);
       await batches.sealed(spec.terminalId, turnId);
+      await watchBatches(spec.terminalId, spec.bootstrapFile, turnId);
+    },
+    // A pane's role delivery was bound again after its outbox replay (dispatch-intake.cjs bindRoleDelivery): an app restart lost the
+    // waits, so each batch is looked after again.
+    resumeRoleBatches(s, project) {
+      if (project?.kind !== 'ssh' && s?.bootstrapFile) return watchBatches(s.terminalId, s.bootstrapFile, null, project);
     },
     pendingRoleEnds: id => ends.get(id),
     flushRoleEnds: id => flushRoleEnds(id),
@@ -254,10 +273,6 @@ async function initializeNativeSessions(deps) {
       callsOf: deps.callsOf }, registration) });
   // A role helper on an SSH server reaches this control over its pane's channel.
   deps.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => deps.dispatchControl.accept(...args), createProcess: deps.createRemoteClaudeProcess });
-  deps.dispatchControl.onRequest('room.ask', (run, input) => {
-    const project = deps.store.findTerminal(run.projectId)?.project;
-    return project && deps.roomHost ? deps.roomHost.askPeer(project.id, run.projectId, run.runId, input) : { ok: false, reason: 'room_unavailable' };
-  });
   ({ address: deps.controlAddress } = await deps.dispatchControl.listen());
   const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
   deps.claudeRuntime = createClaudeProvider(deps, directory, createClaudeRuntime);

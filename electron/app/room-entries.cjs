@@ -46,7 +46,7 @@ function entryFor(room, key, at, speaker, block) {
     at, speaker, provenance: 'runtime_event', blocks: [block] };
 }
 
-function createRoomEntries({ save, load, publish, deferReply, deferredReplies = () => [], said = () => {}, ownerMention = () => {} }) {
+function createRoomEntries({ save, load, publish, said = () => {}, ownerMention = () => {} }) {
   const pending = new Map();
   function serialize(room, action) {
     const key = room.terminalId;
@@ -92,46 +92,20 @@ function createRoomEntries({ save, load, publish, deferReply, deferredReplies = 
   async function message(room, event, from, to) {
     if (!event.text || from?.kind !== 'agent' || from.role !== 'role' || !from.runId) return false;
     const { id, kind, at, text, replyTo } = event;
-    if (kind === 'role-ask' && to?.runId && to.runId !== from.runId) {
-      if ((await load(room, { key: `talk:${id}` })).length) return false;
-      const mention = detectOwnerMention(text);
-      const entry = { ...entryFor(room, `talk:${id}`, at, from, { kind: 'role-talk', askId: id, from, to, question: text, answer: null,
-        ...(event.woke === true && { woke: true }) }),
-        ...(mention && { mentionsOwner: true }) };
-      if (!await put(room, entry, event)) throw new Error('角色发言暂时无法保存。');
-      said(room, { id, at, from, to, text });
-      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
-      for (const deferred of await deferredReplies(room, id)) await message(room, deferred.event, deferred.from, deferred.to);
-      return true;
-    }
-    if (kind === 'role-reply' && replyTo && to?.runId) {
-      const [previous] = await load(room, { key: `talk:${replyTo}` });
-      if (!previous) return deferReply?.(room, { event, from, to }) ?? false;
-      const block = previous?.blocks[0];
-      if (block?.kind !== 'role-talk' || block.to.runId !== from.runId || block.from.runId !== to.runId || block.answer !== null) return false;
-      const mention = detectOwnerMention(text);
-      const updated = { ...previous, ...(mention && { mentionsOwner: true }), blocks: [{ ...block, answer: text, answeredAt: at ?? null }] };
-      if (!await put(room, updated, event)) throw new Error('角色回答暂时无法保存。');
-      said(room, { id, at, from, to, text });
-      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
-      return true;
-    }
-    if (kind === 'owner-reply' && replyTo && to?.kind === 'owner') {
-      const replyKey = `reply:${replyTo}:${from.runId}`;
-      if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
-      const [previous] = await load(room, { key: replyTo });
-      if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
-      const mention = detectOwnerMention(text);
-      const replyAt = Number.isSafeInteger(previous.at) && (!Number.isSafeInteger(at) || at <= previous.at) ? previous.at + 1 : at;
-      const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, replyAt, from, { kind: 'text', text }),
-        ...(mention && { mentionsOwner: true }),
-        replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
-      if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
-      said(room, { id, at, from, to, text });
-      if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
-      return true;
-    }
-    return false;
+    if (kind !== 'owner-reply' || !replyTo || to?.kind !== 'owner') return false;
+    const replyKey = `reply:${replyTo}:${from.runId}`;
+    if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
+    const [previous] = await load(room, { key: replyTo });
+    if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
+    const mention = detectOwnerMention(text);
+    const replyAt = Number.isSafeInteger(previous.at) && (!Number.isSafeInteger(at) || at <= previous.at) ? previous.at + 1 : at;
+    const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, replyAt, from, { kind: 'text', text }),
+      ...(mention && { mentionsOwner: true }),
+      replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
+    if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
+    said(room, { id, at, from, to, text });
+    if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
+    return true;
   }
 
   return { put, run: (room, row) => serialize(room, () => run(room, row)), message: (...args) => serialize(args[0], () => message(...args)) };

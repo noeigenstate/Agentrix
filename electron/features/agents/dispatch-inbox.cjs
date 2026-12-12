@@ -138,7 +138,8 @@ class DispatchInbox {
       const frame = await read(type);
       if (frame?.type !== type || frame.seq > ack.seq) continue;
       const event = admitDispatch(frame)?.event;
-      if (!event || !admitted && type !== 'dispatch-declared') continue;
+      // A run is known from its declaration or, as advance admits it, from the start of a failed start its launcher reported.
+      if (!event || !admitted && type !== 'dispatch-declared' && !(type === 'dispatch-start' && event.unconfirmed === true)) continue;
       if (this.disposed) return;
       await this.apply(event, key);
       admitted = true;

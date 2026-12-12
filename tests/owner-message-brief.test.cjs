@@ -110,25 +110,28 @@ function lead(t, { seats, turn } = {}) {
   };
   if (turn) setTurn(...turn);
   const engine = async (args, context) => {
-    calls.push({ args, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8') });
+    const shared = args.indexOf('--shared');
+    calls.push({ args, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'), shared: shared < 0 ? null : fs.readFileSync(args[shared + 1], 'utf8') });
     context.onEvent(startEvent(`run-${calls.length}`));
     return 0;
   };
-  const make = options => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: root, engine, ...options }).tools;
+  const make = options => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: root, engine, projectFacts: () => '', ...options }).tools;
   return { tools: make(), make, calls, setTurn, root };
 }
 
 const reader = { seat: 'builder', title: 'Answer', readOnly: true };
 
-test('toOwner without brief starts the role with the owner\'s message, and ownerMessage puts it under a short brief', async t => {
+test('toOwner without brief starts the role with the owner\'s message, and ownerMessage puts it in what the role reads before its short brief', async t => {
   const { tools, calls } = lead(t, { turn: ['owner', ['First line of the owner', '', 'A second message']] });
   await tools.start_role({ ...reader, toOwner: true });
   assert.equal(calls[0].brief, 'First line of the owner\n\nA second message');
   assert.ok(calls[0].args.includes('--to-owner'));
   await tools.start_role({ ...reader, brief: 'Do only the backend part.', ownerMessage: true });
   await tools.start_role({ ...reader, brief: 'Do only the tests.', ownerMessage: true });
-  assert.equal(calls[1].brief, 'Do only the backend part.\n\n## The owner\'s message\n\nFirst line of the owner\n\nA second message');
-  assert.match(calls[2].brief, /^Do only the tests\.\n\n## The owner's message\n\n/);
+  // The brief holds only the role's part; the owner's words, whole, go in the shared part every role of the turn reads first.
+  const words = '# The owner\'s message\n\nFirst line of the owner\n\nA second message';
+  assert.deepEqual(calls.slice(1).map(call => [call.brief, call.shared]), [['Do only the backend part.', words], ['Do only the tests.', words]]);
+  assert.equal(calls[0].shared, null, 'a task of the owner\'s words alone does not repeat them');
   assert.ok(!calls[1].args.includes('--to-owner'));
   // Without either, the brief is the task as before; toOwner with a brief keeps that brief.
   await assert.rejects(tools.start_role(reader), { message: 'A role needs a non-empty brief.' });
@@ -163,7 +166,8 @@ test('a message over the start limit is refused whole, from the full text', asyn
   assert.equal(calls[0].brief.length, 262144);
   setTurn('owner', [long], 'turn-2');
   await assert.rejects(tools.start_role({ ...reader, brief: 'Part', ownerMessage: true }),
-    { message: /^ownerMessage: the task has 262174 characters, over the 262144 a role starts with\. Write the task in brief instead\.$/ });
+    { message: /^ownerMessage: the task has 262148 characters, over the 262144 a role starts with\. Write the task in brief instead\.$/ });
+  assert.equal(calls.length, 1, 'the brief and the owner\'s words over the limit together start no role');
 });
 
 test('one role per turn answers the owner, while ownerMessage briefs may repeat', async t => {

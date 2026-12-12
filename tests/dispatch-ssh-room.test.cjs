@@ -658,7 +658,6 @@ async function runCarriedAgyImages(t, imageSupported) {
   fs.writeFileSync(fakeAcp, `const fs = require('node:fs'), rl = require('node:readline').createInterface({ input: process.stdin });
 fs.writeFileSync(${JSON.stringify(envDump)}, JSON.stringify({
   images: process.env.AGENTRIX_ROOM_IMAGES_FILE ?? null,
-  peerAsk: process.env.AGENTRIX_ROOM_PEER_ASK ?? null,
   standalone: process.env.AGENTRIX_STANDALONE_TEAM_ROOT ?? null,
 }));
 const send = m => process.stdout.write(JSON.stringify({ jsonrpc: '2.0', ...m }) + '\\n');
@@ -687,8 +686,7 @@ run(['agy', '--role', 'exec', '--title', 'SSH Agy Img', '--model', 'gemini-3.8-f
   launch: (file, args, opts) => spawn(file, args, opts),
 }).then(code => console.log(JSON.stringify({ code, events })));`;
   const env = { ...dispatchEnvironment(), HOME: home, USERPROFILE: home, AGENTRIX_REMOTE_ROLE_TOOLS: '1',
-    AGENTRIX_STANDALONE_TEAM_ROOT: cwd, AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID(),
-    AGENTRIX_ROOM_PEER_ASK: JSON.stringify({ id: randomUUID(), runId: randomUUID(), seat: 'qa', taskId: 't1' }) };
+    AGENTRIX_STANDALONE_TEAM_ROOT: cwd, AGENTRIX_ROOM_IMAGES_FILE: manifest, AGENTRIX_ROOM_OWNER_MESSAGE_ID: randomUUID() };
   const res = spawnSync(process.execPath, ['-e', runner, path.join(dataDir, 'dispatch.cjs'), cwd, brief, out, fakeAcp], {
     cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10000,
   });
@@ -704,7 +702,7 @@ run(['agy', '--role', 'exec', '--title', 'SSH Agy Img', '--model', 'gemini-3.8-f
 test('SSH agy (sshRuntime) sends image data-URLs, hides internal env vars from CLI child, cleans up, and reports image_unsupported', async t => {
   const ok = await runCarriedAgyImages(t, true);
   assert.equal(ok.code, 0, JSON.stringify(ok.events));
-  assert.deepEqual(ok.childEnv, { images: null, peerAsk: null, standalone: null }, 'internal env vars must not reach role CLI');
+  assert.deepEqual(ok.childEnv, { images: null, standalone: null }, 'internal env vars must not reach role CLI');
   const prompt = ok.trace.find(row => row.method === 'session/prompt');
   assert.ok(prompt.params.prompt.some(block => block.type === 'image' && block.mimeType === 'image/png' && block.data === PNG_BYTES.toString('base64')));
   assert.equal(fs.existsSync(ok.img), false, 'agy staged image cleaned up');

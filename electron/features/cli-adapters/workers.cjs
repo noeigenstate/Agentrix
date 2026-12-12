@@ -73,11 +73,11 @@ function codexSettings(record) {
 const READ_ONLY_MODE = 'dontAsk';
 const READ_TOOLS = ['Read', 'Glob', 'Grep', 'LS'];
 const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
-const WORKER_DENIED = ['EnterPlanMode', 'Agent', 'Task'];
-const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'ExitPlanMode', 'AskUserQuestion', 'mcp__*'];
+// Every role, a writing one too, runs the lead's task: it neither plans for approval, asks the user nor starts its own agents.
+const WORKER_DENIED = ['EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion'];
+const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'mcp__*'];
 const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get',
-  'task_board', 'file_history', 'check_result',
-  'reply_owner', 'ask_role', 'reply_role']);
+  'task_board', 'file_history', 'check_result', 'reply_owner']);
 const roleResultConfig = ({ toolNames, ...server }) => ({ mcpServers: { agentrix_role: server } });
 
 const FORBIDDEN_GIT_OPERATIONS = ['commit', 'push', 'reset --hard'];
@@ -312,15 +312,15 @@ function workerRules(rules) {
       'Never commit, push, run git reset --hard, change files outside the project (system temp and caches aside; never move them into it), '
         // A lead stopping its test server with `taskkill /IM node.exe` ended every Node process on the computer.
         + 'stop processes by name (only your own, by PID), or start another worker or agent.',
-      'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working.',
+      'Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working.',
       ...(rules.commands ? [rules.commands] : []),
       ...(readOnly && rules.shellScope ? [rules.shellScope] : []),
       `${short || options.lab ? '' : 'Run commands with the orchestrator\'s account and network. '}Run only the tests the task touches${short ? '' : ', never the whole suite'}.`,
-      'Verify claims yourself. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice.',
-      `${short ? '' : 'Take the smaller option and note the other. '}Scope, UI or behavior changes and irreversible actions are decisions; `
+      'Verify claims yourself. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.',
+      // Roles that added abstractions and refactors nobody asked for cost the lead a review round each.
+      `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval and never work around them.',
       ...(short ? [] : ['Skip a named skill only if it is neither installed nor in the repository\'s skills/ folder.']),
-      ...(rules.answer ? [rules.answer] : []),
       'Write in the task\'s language; code and comments follow the project.',
     ].map((line, index) => index ? `- ${line}` : line).join('\n') + (inline ? `\n\n# Code standards\n\n${inline}` : '');
   };
@@ -345,7 +345,6 @@ const claudeWorker = Object.freeze({
   rules: workerRules({
     readOnlyScope: 'This task is read-only: do not change, create, or delete project files.',
     shellScope: 'Read-only tool permissions do not sandbox shell commands. Run only commands that leave files unchanged.',
-    answer: 'Never call ExitPlanMode.',
   }),
 });
 const codexWorker = Object.freeze({

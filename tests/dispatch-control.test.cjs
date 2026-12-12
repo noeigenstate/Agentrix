@@ -120,6 +120,23 @@ test('registration rejection reports the failed binding without exposing credent
   }
 });
 
+test('a registration naming a purpose, the room-only one included, is refused before main resolves it', async t => {
+  const { createDispatchControl, net } = registrationChannel();
+  const resolved = [];
+  const channel = createDispatchControl({ resolveRun: registration => { resolved.push(registration); return { refused: 'dispatch.unknown_run' }; } });
+  const { address } = await channel.listen(); t.after(() => channel.close());
+  for (const purpose of ['room', 'other']) {
+    const wire = await new Promise((resolve, reject) => {
+      const socket = net.connect(address); let received = '';
+      socket.on('data', data => { received += data; }); socket.once('error', reject); socket.once('close', () => resolve(received));
+      socket.once('connect', () => socket.write(JSON.stringify({ v: 1, type: 'register', runId: 'room-run', projectId: 'terminal',
+        cwd: os.tmpdir(), agent: 'codex', allow: [], readOnly: true, purpose }) + '\n'));
+    });
+    assert.deepEqual(JSON.parse(wire), { v: 1, type: 'refused', runId: 'room-run', code: 'dispatch.control_unbound' }, purpose);
+  }
+  assert.deepEqual(resolved, []);
+});
+
 test('the register frame carries the worker declaration and never accepts its claimed lead mode', async t => {
   const { createDispatchControl, connectDispatchControl } = registrationChannel();
   const { resolveRegistration } = require('../electron/features/agents/dispatch-registration.cjs');

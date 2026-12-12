@@ -39,7 +39,7 @@ const MODEL = 'claude-opus-5-5';
 // The variables a lead's process on the server holds and a role's never does (agent-projection ROLE_HIDDEN).
 const LEAD_ONLY = ['AGENTRIX_BOOTSTRAP', 'AGENTRIX_REMOTE_ROLE_TOOLS', 'AGENTRIX_SEATS', 'AGENTRIX_SSH_HANDOFF_FILE', 'AGENTRIX_EVENT_TOKEN_FILE',
   'AGENTRIX_SOCKET', 'AGENTRIX_NOTIFY_FILE', 'AGENTRIX_READING_NOTE_FILE', 'AGENTRIX_ROOT', 'AGENTRIX_PYTHON',
-  'AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_ROOM_PEER_ASK', 'AGENTRIX_STANDALONE_TEAM_ROOT'];
+  'AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_STANDALONE_TEAM_ROOT'];
 // The pane's team as this computer saved it: the lead, a developer and a reviewer, each seat enabled when `members` names it.
 const teamOf = members => ({ conductor: true,
   roles: [{ id: 'orchestrator', name: 'Orchestrator', kind: 'lead', enabled: true },
@@ -499,8 +499,10 @@ test('a Claude role that cannot start on the server leaves its pane a card with 
 
 test('a role still running when its pane’s SSH channel goes away is recorded ended in the pane, and the lead is told once', { skip, timeout: 120000 }, async t => {
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' } });
-  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
-  f.scope.defer(async () => watcher.close()); // closed before the fixture removes the folder: libuv on Windows aborts when a watched folder is removed under it
+  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(fs.realpathSync.native(f.server));
+  // Watched by its real path: libuv on Windows aborts when a watched folder's 8.3 short name differs from the long name it reads
+  // back, and when a watched folder is removed under it, so the watcher closes before the fixture removes the folder.
+  f.scope.defer(async () => watcher.close());
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
   }), 'the role’s own command', 30000);
@@ -521,7 +523,7 @@ test('the owner’s stop for a running role of an SSH project ends it on the ser
   const { createInterventions } = require('../electron/features/agents/interventions.cjs');
   // The server's project is a git repository, as a team's is: a role's inbox is in its team folder.
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' }, git: true });
-  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
+  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(fs.realpathSync.native(f.server));
   f.scope.defer(async () => watcher.close());
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
@@ -541,7 +543,7 @@ test('the owner’s stop for a running role of an SSH project ends it on the ser
 
 test('a lead whose SSH pane is restarting when its channel goes away is told of the ended run once its session is back', { skip, timeout: 120000 }, async t => {
   const f = await sshLead(t, { server: { AGENTRIX_FAKE_ROLE_TURN: 'ROLE_HOLD' } });
-  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(f.server);
+  const held = path.join(f.server, 'role-hold.pid'), watcher = fs.watch(fs.realpathSync.native(f.server));
   f.scope.defer(async () => watcher.close());
   const holding = f.scope.wait(new Promise(resolve => {
     watcher.on('change', () => { if (fs.existsSync(held)) resolve(); });
@@ -562,7 +564,7 @@ test('a lead whose SSH pane is restarting when its channel goes away is told of 
   assert.equal(f.roomLines.get(f.records()[0]?.key ?? [...back.calls.calls.keys()][0]), 'stopped', 'the room line of the session that is back is drawn ended');
 });
 
-test('SSH purpose=room control connections allow only room.ask, enforce per-run and per-pane limits, and do not consume Claude broker slots', async () => {
+test('over SSH a codex run opens no room-only control connection and nothing serves room.ask, while a Claude broker run still binds', async () => {
   const pane = {};
   const calls = new Map();
   const team = {
@@ -587,18 +589,8 @@ test('SSH purpose=room control connections allow only room.ask, enforce per-run 
     routing: { seatsInfo: () => team },
     callsOf: () => ({ byId: id => calls.get(id) ?? null }),
   };
-  const asked = [];
-  let forbiddenCalled = 0;
   const control = createDispatchControl({ resolveRun: registration => resolveRegistration(regDeps, registration) });
-  control.onRequest('room.ask', (run, payload) => { asked.push({ runId: run.runId, roomOnly: run.roomOnly, payload }); return { ok: true, id: payload.id }; });
-  control.onRequest('claude-sdk.run', () => { forbiddenCalled++; return { status: 'completed' }; });
-  control.onRequest('agy-acp.run', () => { forbiddenCalled++; return { status: 'completed' }; });
-  control.onRequest('custom.op', () => { forbiddenCalled++; return { ok: true }; });
-  // Each stream the tunnels hand to the control server, by its connection, so a test can wait for the server to see it close.
-  const streams = new Map();
-  let accepted = null;
-  const accept = (stream, ...rest) => { accepted = stream; return control.accept(stream, ...rest); };
-  const tunnels = createControlTunnels({ accept, createProcess: createRemoteClaudeProcess });
+  const tunnels = createControlTunnels({ accept: (...args) => control.accept(...args), createProcess: createRemoteClaudeProcess });
   const events = new (require('node:events').EventEmitter)();
   const inbox = new Map();
   const connection = Object.assign(pane, {
@@ -625,7 +617,6 @@ test('SSH purpose=room control connections allow only room.ask, enforce per-run 
     inbox.set(connId, { items: [], waiters: [] });
     const frame = { v: 1, type: 'register', projectId: 't', cwd: '/srv/project', allow: [], readOnly: true, ...register };
     tunnels.receive({ type: 'control-open', connection: connId, register: frame, roleTools }, connection);
-    streams.set(connId, accepted);
     return nextFrame(connId);
   };
   const sendRequest = (connId, requestId, method, payload = {}) => {
@@ -633,71 +624,18 @@ test('SSH purpose=room control connections allow only room.ask, enforce per-run 
     tunnels.receive({ type: 'control-data', connection: connId, data }, connection);
     return nextFrame(connId);
   };
-  // The control server frees the stream's slots on its 'close', which it listened for first.
-  const closeConn = async connId => {
-    const closed = require('node:events').once(streams.get(connId), 'close');
-    tunnels.receive({ type: 'control-close', connection: connId }, connection);
-    await closed;
-  };
-
-  const declareCodex = runId => calls.set(`dispatch:${runId}`, {
-    dispatch: true, done: false, sourceAgent: 'codex', cwd: '/srv/project', role: '执行', readOnly: true,
-    allowDigest: scopeDigest([]), seat: 'backend', seatSource: 'declared', requested: { model: 'gpt-5.4' },
-  });
-  const declareClaude = runId => calls.set(`dispatch:${runId}`, {
-    dispatch: true, done: false, sourceAgent: 'claude', cwd: '/srv/project', role: '执行', readOnly: true,
-    allowDigest: scopeDigest([]), seat: 'developer', seatSource: 'declared', requested: { model: MODEL },
-  });
-
+  calls.set('dispatch:codex-run', { dispatch: true, done: false, sourceAgent: 'codex', cwd: '/srv/project', role: '执行', readOnly: true,
+    allowDigest: scopeDigest([]), seat: 'backend', seatSource: 'declared', requested: { model: 'gpt-5.4' } });
+  calls.set('dispatch:claude-run', { dispatch: true, done: false, sourceAgent: 'claude', cwd: '/srv/project', role: '执行', readOnly: true,
+    allowDigest: scopeDigest([]), seat: 'developer', seatSource: 'declared', requested: { model: MODEL } });
   try {
-    declareCodex('codex-run-1');
-    assert.equal((await openConn(1, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' })).type, 'registered');
-    // Allowed: room.ask
-    const askRes = await sendRequest(1, 'r1', 'room.ask', { id: 'q1', target: 'developer' });
-    assert.deepEqual(askRes, { v: 1, type: 'result', requestId: 'r1', ok: true, value: { ok: true, id: 'q1' } });
-    assert.equal(asked.length, 1);
-    assert.equal(asked[0].roomOnly, true);
-
-    // Denied: every non-room.ask method is rejected with run_binding_rejected.
-    for (const [reqId, method, payload] of [
-      ['r2', 'claude-sdk.run', { prompt: 'x' }],
-      ['r3', 'agy-acp.run', { prompt: 'x' }],
-      ['r4', 'control.deliver', { messageId: 'm1', type: 'intervene', text: 'hi' }],
-      ['r5', 'control.finish', {}],
-      ['r6', 'custom.op', {}],
-    ]) {
-      const denied = await sendRequest(1, reqId, method, payload);
-      assert.deepEqual(denied, { v: 1, type: 'result', requestId: reqId, ok: false, error: 'run_binding_rejected' });
+    for (const [id, register, code] of [[1, { purpose: 'room' }, 'dispatch.control_unbound'], [2, {}, 'dispatch.remote_project']]) {
+      const refused = await openConn(id, { runId: 'codex-run', agent: 'codex', ...register });
+      assert.deepEqual([refused.type, refused.code], ['refused', code]);
     }
-    assert.equal(forbiddenCalled, 0);
-
-    // pushControl must not wake a roomOnly connection.
-    assert.deepEqual(await control.pushControl('codex-run-1', { messageId: 'push-1', type: 'stop' }), { messageId: 'push-1', status: 'queued' });
-
-    // Per-runId limit: a second concurrent room connection for the same runId is refused.
-    const dup = await openConn(2, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' });
-    assert.deepEqual([dup.type, dup.code], ['refused', 'dispatch.duplicate_run']);
-
-    // Closing frees the runId for a subsequent lazy room.ask connection while the run is still active.
-    await closeConn(1);
-    assert.equal((await openConn(3, { runId: 'codex-run-1', agent: 'codex', purpose: 'room' })).type, 'registered');
-
-    // Per-pane limit: 32 concurrent room connections allowed; 33rd refused with dispatch.role_limit.
-    for (let i = 2; i <= 32; i++) {
-      declareCodex(`codex-run-${i}`);
-      assert.equal((await openConn(10 + i, { runId: `codex-run-${i}`, agent: 'codex', purpose: 'room' })).type, 'registered');
-    }
-    declareCodex('codex-run-33');
-    const overLimit = await openConn(100, { runId: 'codex-run-33', agent: 'codex', purpose: 'room' });
-    assert.deepEqual([overLimit.type, overLimit.code], ['refused', 'dispatch.role_limit']);
-
-    // Independent quota: with 32 roomOnly connections open, a Claude broker connection still succeeds.
-    declareClaude('claude-run-1');
-    assert.equal((await openConn(200, { runId: 'claude-run-1', agent: 'claude' })).type, 'registered');
-
-    // Closing one roomOnly connection frees a slot.
-    await closeConn(12);
-    assert.equal((await openConn(101, { runId: 'codex-run-33', agent: 'codex', purpose: 'room' })).type, 'registered');
+    assert.equal((await openConn(3, { runId: 'claude-run', agent: 'claude' })).type, 'registered');
+    assert.deepEqual(await sendRequest(3, 'r1', 'room.ask', { to: 'backend', question: 'Ready?' }),
+      { v: 1, type: 'result', requestId: 'r1', ok: false, error: 'unsupported_request' });
   } finally {
     control.close();
   }
@@ -793,9 +731,9 @@ test('Claude worker resolves stashed SSH broker images on start and intervention
   assert.equal(stash.has(unconsumedRef), false, 'resumed stash consumed');
 });
 
-test('native-session host forwards SSH room.ask to roomHost and injects resolveBrokerImages into registerClaudeWorker', async () => {
+test('native-session host serves no room.ask and injects resolveBrokerImages into registerClaudeWorker', async () => {
   const { createNativeHost } = require('../electron/features/native-session/host.cjs');
-  const handlers = new Map(), asked = [], resolved = [];
+  const handlers = new Map(), resolved = [];
   let workerOptions;
   const project = { id: 'proj-ssh', kind: 'ssh', path: '/srv/project' };
   const fakeControl = {
@@ -809,7 +747,7 @@ test('native-session host forwards SSH room.ask to roomHost and injects resolveB
     loadDispatchRegistration: () => ({ resolveRegistration: async () => ({ refused: 'dispatch.control_unbound' }) }),
     createControlTunnels: () => ({}),
     store: { findTerminal: id => id === 'pane-ssh' ? { project } : null, settings: {} },
-    roomHost: { askPeer: (...args) => { asked.push(args); return { ok: true, forwarded: true }; } },
+    roomHost: {},
     resolveBrokerImages: (run, refs) => { resolved.push({ run, refs }); return { images: ['data:image/png;base64,AA=='], consume() {} }; },
     app: { getPath: () => os.tmpdir(), isPackaged: false, getVersion: () => '0.0.0' },
     path, safeStorage, createSdkLoader: () => async () => ({}), netRequest: () => () => {}, electronNet: null,
@@ -825,11 +763,7 @@ test('native-session host forwards SSH room.ask to roomHost and injects resolveB
   const nativeHost = createNativeHost(deps);
   await nativeHost.initializeNativeSessions();
 
-  const roomAsk = handlers.get('room.ask');
-  assert.equal(typeof roomAsk, 'function');
-  const sshResult = roomAsk({ local: false, roomOnly: true, projectId: 'pane-ssh', runId: 'run-ssh' }, { seat: 'reviewer', text: 'check' });
-  assert.deepEqual(sshResult, { ok: true, forwarded: true });
-  assert.deepEqual(asked, [['proj-ssh', 'pane-ssh', 'run-ssh', { seat: 'reviewer', text: 'check' }]]);
+  assert.equal(handlers.has('room.ask'), false);
 
   assert.equal(typeof workerOptions?.resolveBrokerImages, 'function');
   const out = workerOptions.resolveBrokerImages({ projectId: 'pane-ssh', runId: 'run-ssh' }, ['ref-1']);

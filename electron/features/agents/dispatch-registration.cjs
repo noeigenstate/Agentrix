@@ -13,8 +13,6 @@ const validScope = allow => Array.isArray(allow) && allow.length <= 256 && allow
 const scopeDigest = allow => createHash('sha256').update(JSON.stringify(allow)).digest('hex');
 // How long an SSH run's request waits for its declaration, which comes over the same channel by another connection.
 const RECORD_WAIT_MS = 1500;
-// Independent concurrent room-ask connection limit per SSH pane (does not consume Claude broker seat slots).
-const REMOTE_ROOM_LIMIT = 32;
 
 const inside = (root, folder) => {
   const relative = path.relative(root, folder);
@@ -53,8 +51,7 @@ const teamMembers = team => team.roles.filter(role => role && typeof role === 'o
 // what main can know it decides itself: the run's seat must be an enabled member of the pane's own team, run on that seat's CLI
 // and model, and a seat whose role reads only (or a reviewer) runs read-only whatever was declared. The folder must be the
 // declared one, and the files a writable role may change are the declared ones (their digest): main has no record of its own of
-// those. `limit` is the team's size for Claude broker runs (`sshBroker`), or `REMOTE_ROOM_LIMIT` for `purpose === 'room'` runs
-// (SSH codex/agy active runs bound strictly to `room.ask` via `roomOnly: true`).
+// those. `limit` is the team's size: only a role whose model runs through main (`sshBroker`) binds here.
 async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now },
   registration) {
   const { connection, channel } = registration.via;
@@ -65,10 +62,8 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   const leadMode = workerOf(session.agent)?.leadMode?.(session.nativeStructured) ?? (session.agent ? null : 'codex');
   if (!leadMode) return { refused: 'dispatch.control_unbound' };
   const refuse = code => ({ refused: code, leadMode });
-  const roomOnly = registration.purpose === 'room';
-  if (registration.purpose !== undefined && !roomOnly) return refuse('dispatch.control_unbound');
   const worker = isDispatchAgent(registration.agent) ? workerOf(registration.agent) : null;
-  if (!worker || (roomOnly ? !!worker.sshBroker : !worker.sshBroker)) return refuse('dispatch.remote_project');
+  if (!worker?.sshBroker) return refuse('dispatch.remote_project');
   if (!paneTeam(connection, routing, project.id).conductor) return refuse('dispatch.conductor_off');
   if (typeof registration.cwd !== 'string' || !path.isAbsolute(registration.cwd) || !validScope(registration.allow)) return refuse('dispatch.control_unbound');
   const started = now();
@@ -87,9 +82,8 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   const readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || role.definition?.access === 'read' || role.kind === 'reviewer';
   return {
     run: { runId: registration.runId, projectId: registration.projectId, agent: call.sourceAgent, cwd: call.cwd, worktree: call.cwd,
-      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode,
-      ...(roomOnly ? { roomOnly: true } : { remote: channel }) },
-    limit: { pane: connection, size: roomOnly ? REMOTE_ROOM_LIMIT : members.length },
+      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel },
+    limit: { pane: connection, size: members.length },
   };
 }
 
@@ -112,8 +106,6 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   };
   if (!leadMode()) return { refused: 'dispatch.control_unbound' };
   if (registration.leadControl === true) return resolveLeadRegistration({ sessions, store, locateTeam, routing }, registration, refusal, leadMode);
-  const roomOnly = registration.purpose === 'room';
-  if (registration.purpose !== undefined && !roomOnly) return refuse('dispatch.control_unbound');
   if (typeof registration.cwd !== 'string' || !path.isAbsolute(registration.cwd) || !isDispatchAgent(registration.agent)
     || !validScope(registration.allow) || typeof registration.readOnly !== 'boolean') return refuse('dispatch.control_unbound');
   const [location, parent] = await Promise.all([locateTeam(registration.cwd, { details: true }), locateTeam(project.path, { details: true })]);
@@ -144,7 +136,7 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   const local = project.kind !== 'ssh';
   return { run: { runId: worker.id, projectId: registration.projectId, agent: worker.agent, cwd: worker.cwd, worktree: worker.cwd,
     allow: [...worker.allow], readOnly: worker.readOnly === true || ['调查', '审查'].includes(worker.role) || registration.readOnly,
-    local, leadMode: mode, ...(roomOnly && { roomOnly: true }) } };
+    local, leadMode: mode } };
 }
 
-module.exports = { resolveRegistration, resolveRemoteRegistration, scopeDigest, REMOTE_ROOM_LIMIT };
+module.exports = { resolveRegistration, resolveRemoteRegistration, scopeDigest };

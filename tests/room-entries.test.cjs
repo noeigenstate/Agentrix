@@ -100,17 +100,12 @@ test('handback keeps summaries over 600 chars intact, safely caps extreme output
   assert.equal(entries.get('segment:room:reply:segment:room:owner-1:run-a').replyTo.excerpt.length, 240);
 });
 
-test('role messages join only through the proved sender, recipient and reply identity', async () => {
+test('roles do not talk to each other: a role question or a role answer is never saved', async () => {
   const { room, entries, pushed } = setup();
-  await room.message(scope, { id: 'ask', kind: 'role-ask', at: 100, text: '引用哪里？' }, review, docs);
-  await room.message(scope, { id: 'bad', kind: 'role-reply', at: 102, replyTo: 'ask', text: '冒名' }, review, docs);
-  assert.equal(pushed.length, 1);
-  await room.message(scope, { id: 'answer', kind: 'role-reply', at: 104, replyTo: 'ask', text: '手册' }, docs, review);
-  assert.equal(entries.size, 1);
-  assert.equal(pushed.at(-1).entries[0].blocks[0].answer, '手册');
-  assert.equal(pushed.at(-1).entries[0].blocks[0].answeredAt, 104, 'the answer keeps its own time; the record keeps the question’s');
-  assert.equal(pushed.at(-1).entries[0].at, 100);
-  assert.equal(pushed[0].entries[0].id, pushed.at(-1).entries[0].id);
+  assert.equal(await room.message(scope, { id: 'ask', kind: 'role-ask', at: 100, text: '引用哪里？' }, review, docs), false);
+  assert.equal(await room.message(scope, { id: 'answer', kind: 'role-reply', at: 104, replyTo: 'ask', text: '手册' }, docs, review), false);
+  assert.equal(entries.size, 0);
+  assert.equal(pushed.length, 0);
 });
 
 test('replies update the conversation without notifying, and lead notes hide credentials only', async () => {

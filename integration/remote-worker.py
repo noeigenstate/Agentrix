@@ -29,7 +29,7 @@ MAX_MESSAGE = 2 * 1024 * 1024
 MAX_OPEN_MESSAGE = 2560 * 1024
 # The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
-DISPATCH_HELPER_BYTES = 384 * 1024
+DISPATCH_HELPER_BYTES = 400 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
 DISPATCH_MODULE_BYTES = 960 * 1024
@@ -68,7 +68,6 @@ ROOM_IMAGE_TTL_SECONDS = 5 * 60
 ROOM_IMAGE_ORPHAN_SECONDS = 24 * 60 * 60
 ROOM_IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 ROOM_IMAGE_NAME = re.compile(r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(png|jpg|webp)", re.I)
-PEER_ASK_FIELDS = frozenset(("id", "runId", "seat", "taskId"))
 VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?")
 RESUME_SESSION_ID = re.compile(r"[A-Za-z0-9][\w-]{0,159}")
 CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
@@ -2124,24 +2123,6 @@ class Worker:
             return {"image_ids": None, "broker_image_ref": broker_ref}, None
         return {"image_ids": None, "broker_image_ref": None}, None
 
-    def _validate_peer_ask(self, peer_ask, message_id, seat, read_only, resume, has_images):
-        fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
-        if peer_ask is None: return None, None
-        if not isinstance(peer_ask, dict) or set(peer_ask) != PEER_ASK_FIELDS:
-            return fail("invalid_request", "Invalid peerAsk.")
-        ask_id, ask_run, ask_seat, task_id = peer_ask["id"], peer_ask["runId"], peer_ask["seat"], peer_ask["taskId"]
-        if not isinstance(ask_id, str) or not DISPATCH_ID.fullmatch(ask_id): return fail("invalid_request", "Invalid peerAsk.id.")
-        if not isinstance(ask_run, str) or not DISPATCH_ID.fullmatch(ask_run): return fail("invalid_request", "Invalid peerAsk.runId.")
-        if not isinstance(ask_seat, str) or not VALID_SEAT.fullmatch(ask_seat): return fail("invalid_request", "Invalid peerAsk.seat.")
-        if not isinstance(task_id, str) or not 1 <= len(task_id) <= 160 or CONTROL_CHAR.search(task_id):
-            return fail("invalid_request", "Invalid peerAsk.taskId.")
-        if not read_only: return fail("read_only_required", "Peer-ask launches must be read-only.")
-        if resume is not None: return fail("invalid_request", "Peer-ask launches cannot resume a session.")
-        if has_images: return fail("invalid_request", "Peer-ask launches cannot include images.")
-        if ask_id != message_id: return fail("invalid_request", "peerAsk.id must match messageId.")
-        if ask_seat == seat: return fail("invalid_request", "Peer-ask cannot target the asking seat.")
-        return {"id": ask_id, "runId": ask_run, "seat": ask_seat, "taskId": task_id}, None
-
     def _validate_launch(self, request):
         fail = lambda code, reason: (None, {"status": "failed", "code": code, "reason": reason})
         if self.session_mode() != "conductor": return fail("conductor_required", "Conductor mode is off.")
@@ -2164,9 +2145,6 @@ class Worker:
         if include_bg is not None and type(include_bg) is not bool: return fail("invalid_request", "Invalid includeBackground flag.")
         images, img_error = self._validate_launch_images(request, agent, run_id)
         if img_error: return None, img_error
-        has_images = bool(images["image_ids"] or images["broker_image_ref"])
-        peer_ask, peer_error = self._validate_peer_ask(request.get("peerAsk"), message_id, seat, read_only, resume, has_images)
-        if peer_error: return None, peer_error
         chosen, choice = launch_seat_choice(seat, self.read_seats_map())
         if not choice: return fail("unknown_seat", "Seat is not enabled in the team.")
         if agent_of_model(choice.get("model")) != agent: return fail("agent_mismatch", "Agent does not match the seat model.")
@@ -2176,17 +2154,12 @@ class Worker:
         if cwd_error: return None, cwd_error
         return {"run_id": run_id, "message_id": message_id, "seat": seat, "agent": agent, "title": title, "text": text,
                 "read_only": read_only, "folder": folder, "resume": resume, "include_background": include_bg is True,
-                "image_ids": images["image_ids"], "broker_image_ref": images["broker_image_ref"], "peer_ask": peer_ask}, None
+                "image_ids": images["image_ids"], "broker_image_ref": images["broker_image_ref"]}, None
 
     def _launch_env(self, server, parsed, images_file=None):
         env = dict(getattr(self, "agent_env", {}), **server["env"])
         if self.root: env.setdefault("AGENTRIX_STANDALONE_TEAM_ROOT", self.root)
-        if parsed["peer_ask"]:
-            env["AGENTRIX_ROOM_PEER_ASK"] = json.dumps(parsed["peer_ask"], separators=(",", ":"), ensure_ascii=False)
-            env.pop("AGENTRIX_ROOM_OWNER_MESSAGE_ID", None)
-        else:
-            env["AGENTRIX_ROOM_OWNER_MESSAGE_ID"] = parsed["message_id"]
-            env.pop("AGENTRIX_ROOM_PEER_ASK", None)
+        env["AGENTRIX_ROOM_OWNER_MESSAGE_ID"] = parsed["message_id"]
         if images_file: env["AGENTRIX_ROOM_IMAGES_FILE"] = images_file
         else: env.pop("AGENTRIX_ROOM_IMAGES_FILE", None)
         if not parsed["include_background"]:

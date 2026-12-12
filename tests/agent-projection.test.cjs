@@ -190,14 +190,13 @@ test('roleEnvironment and ROLE_HIDDEN strip internal room image, peer ask and st
     PATH: '/usr/bin',
     KEEP_ME: 'ok',
     AGENTRIX_ROOM_IMAGES_FILE: '/tmp/agentrix-1/room-runs/r/room-images.json',
-    agentrix_room_peer_ask: '{"id":"1"}',
     Agentrix_Standalone_Team_Root: '/srv/project',
     AGENTRIX_ROOM_OWNER_MESSAGE_ID: 'msg-1',
     AGENTRIX_BOOTSTRAP: '/tmp/agentrix-1/dispatch.json',
   };
   const filtered = roleEnvironment(source);
   assert.deepEqual(filtered, { PATH: '/usr/bin', KEEP_ME: 'ok' });
-  for (const name of ['AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_ROOM_PEER_ASK', 'AGENTRIX_STANDALONE_TEAM_ROOT']) {
+  for (const name of ['AGENTRIX_ROOM_IMAGES_FILE', 'AGENTRIX_STANDALONE_TEAM_ROOT']) {
     assert.ok(ROLE_HIDDEN.some(rule => rule.test(name) && rule.test(name.toLowerCase())), `${name} must match ROLE_HIDDEN`);
   }
 });

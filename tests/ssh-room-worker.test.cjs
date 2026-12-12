@@ -37,7 +37,6 @@ if (record) {
     stdin,
     cwd: process.cwd(),
     ownerMessageId: process.env.AGENTRIX_ROOM_OWNER_MESSAGE_ID || null,
-    peerAsk: process.env.AGENTRIX_ROOM_PEER_ASK || null,
     imagesFile,
     imagesManifest,
     standaloneRoot: process.env.AGENTRIX_STANDALONE_TEAM_ROOT || null,
@@ -835,7 +834,7 @@ print('room images OK')
   if (out !== null) assert.match(out, /room images OK/);
 });
 
-test('non-Git standalone team supports writers, dispatch-run, mid-run git init merge, peerAsk launch, and split thread pools', t => {
+test('non-Git standalone team supports writers, dispatch-run, mid-run git init merge, owner launch, and split thread pools', t => {
   const out = runPython(t, String.raw`
 import json, os, pathlib, queue, runpy, shutil, subprocess, sys, tempfile, threading, time, uuid
 from unittest.mock import patch
@@ -905,37 +904,20 @@ with tempfile.TemporaryDirectory(prefix='ssh-room-p2-') as base:
     finally:
         shutil.rmtree(standalone, ignore_errors=True)
 
-    # 2. peerAsk launch: valid sets AGENTRIX_ROOM_PEER_ASK & clears AGENTRIX_ROOM_OWNER_MESSAGE_ID
-    ask_id, asker_run = str(uuid.uuid4()), str(uuid.uuid4())
-    peer_ask = {'id': ask_id, 'runId': asker_run, 'seat': 'backend', 'taskId': 'task-123'}
+    # 2. Owner launch: a launch always answers the owner; a role-to-role question field is no launch kind and is ignored
+    owner_id = str(uuid.uuid4())
     def preq(**over):
-        d = {'runId': str(uuid.uuid4()), 'messageId': ask_id, 'seat': 'architect', 'agent': 'codex',
-             'title': '架构师 · 回答同事', 'text': '同事提问', 'readOnly': True, 'cwd': str(nongit), 'resume': None, 'peerAsk': peer_ask}
+        d = {'runId': str(uuid.uuid4()), 'messageId': owner_id, 'seat': 'architect', 'agent': 'codex',
+             'title': '架构师 · 回答主人', 'text': '主人提问', 'readOnly': True, 'cwd': str(nongit), 'resume': None}
         d.update(over); return d
     worker.agent_env['AGENTRIX_ROOM_OWNER_MESSAGE_ID'] = 'stale-owner-id'
-    p1 = preq()
+    p1 = preq(peerAsk={'id': owner_id, 'runId': str(uuid.uuid4()), 'seat': 'backend', 'taskId': 'task-123'})
     assert worker.dispatch_launch(p1) == {'status': 'started', 'runId': p1['runId']}
     seen_p = json.loads(record.read_text(encoding='utf-8'))
-    assert seen_p['ownerMessageId'] is None, seen_p
-    assert json.loads(seen_p['peerAsk']) == peer_ask, seen_p
+    assert seen_p['ownerMessageId'] == owner_id, seen_p
     assert seen_p['standaloneRoot'] == os.path.realpath(nongit)
-    # Duplicate runId rejected
     assert worker.dispatch_launch(preq(runId=p1['runId']))['code'] == 'duplicate_run'
-    # Hard rejections: readOnly=False, resume, images, id!=messageId, self seat, bad taskId/fields
-    assert worker.dispatch_launch(preq(seat='backend', agent='claude', readOnly=False, peerAsk={**peer_ask, 'seat': 'architect'}))['code'] == 'read_only_required'
-    for bad in (
-        preq(resume='sess-1'),
-        preq(imageIds=[str(uuid.uuid4())]),
-        preq(seat='backend', agent='claude', brokerImageRef=str(uuid.uuid4())),
-        preq(messageId=str(uuid.uuid4())),
-        preq(peerAsk={**peer_ask, 'seat': 'architect'}),
-        preq(peerAsk={**peer_ask, 'taskId': ''}),
-        preq(peerAsk={**peer_ask, 'taskId': 'x' * 161}),
-        preq(peerAsk={**peer_ask, 'taskId': 'bad\nline'}),
-        preq(peerAsk={**peer_ask, 'extra': 1}),
-    ):
-        res_bad = worker.dispatch_launch(bad)
-        assert res_bad['status'] == 'failed' and res_bad['code'] == 'invalid_request', (bad, res_bad)
+    assert worker.dispatch_launch(preq(readOnly=False))['code'] == 'read_only_required'
 
     # 3. Split thread pools: 4 blocked dispatch-launch calls do NOT starve requests pool (real-paths / directory)
     written, arrived = [], threading.Condition()

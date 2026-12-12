@@ -3578,5 +3578,14 @@
   "CLI 更新被占用": "CLI update blocked by a file in use",
   "修复：更新 Codex CLI 时提示程序文件正被占用；现在会先结束占用它的无窗口后台进程，仍被占用时写明是哪个进程。": "Fixed: updating the Codex CLI failed because its program file was in use; the update now first ends the windowless background processes holding it, and names the process when the file is still held.",
   "交回后不再重复": "No repeat after handing back",
-  "Claude 角色交回结果后这一轮立即结束，不再把结果重说一遍。": "A Claude role's turn ends as soon as it has handed back, without saying the result again."
+  "Claude 角色交回结果后这一轮立即结束，不再把结果重说一遍。": "A Claude role's turn ends as soon as it has handed back, without saying the result again.",
+  "同一轮分派的多个角色立刻同时开工，共享的背景说明自动复用缓存，多路协作耗时明显缩短。": "Roles started in the same round begin work at once and reuse the cached shared background, so work split across several roles finishes noticeably sooner.",
+  "角色少走弯路": "Fewer detours for roles",
+  "角色开工时自动带上项目概况，有依赖的任务分工和收尾也更顺，减少重复排查。": "Roles start with an overview of the project, and tasks that depend on each other are split and wrapped up more smoothly, so less is investigated twice.",
+  "启动开销更低": "Lower start-up cost",
+  "Codex 的环境检查结果会被记住，多余的环境变量也不再带进角色，角色启动更快，长命令也不会被误拒。": "The Codex environment check result is remembered and unneeded environment variables are no longer passed to roles, so roles start faster and long commands are no longer refused by mistake.",
+  "异常兜底更稳": "Steadier failure handling",
+  "角色启动失败或重启时被中断，会自动收尾并及时提醒总指挥，不再漏报或重复汇报。": "When a role fails to start or is interrupted by a restart, it is wrapped up automatically and the lead is told promptly, with no missed or repeated reports.",
+  "角色只听总指挥": "Roles answer only to the lead",
+  "角色之间不再私下商量，统一由总指挥分派、按单执行，不做多余设计；遇到阻塞立刻交总指挥裁决。": "Roles no longer confer among themselves: the lead assigns every task, roles do exactly what it says without extra design, and anything blocking goes straight to the lead to decide."
 }

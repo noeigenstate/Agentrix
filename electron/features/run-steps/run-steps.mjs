@@ -18,7 +18,7 @@ const TOOL_ACT = new Map(Object.entries({ read: 'read', notebookread: 'read', vi
   ls: 'list', list_dir: 'list', websearch: 'web', webfetch: 'web', web_search: 'web', search_web: 'web', web_fetch: 'web',
   read_url_content: 'web', notebookedit: 'edit', todowrite: null, update_plan: null, enterplanmode: null, exitplanmode: null }));
 // The role tools, under any server prefix (mcp__agentrix_role__x, mcp_agentrix_role_x, or x with its server apart).
-const ROLE_TOOL = /(?:^|_)(finish_role|reply_owner|reply_role|memory_search|memory_get|my_task|task_board|file_history|check_result)$/;
+const ROLE_TOOL = /(?:^|_)(finish_role|reply_owner|memory_search|memory_get|my_task|task_board|file_history|check_result)$/;
 const LOOK = /screenshot|browser|chrome|playwright|computer|preview/i;
 const IMAGE = /\.(?:png|jpe?g|gif|webp)$/i;
 const RUNNING = new Set(['in-progress', 'running', 'pending']);

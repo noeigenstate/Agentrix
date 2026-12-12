@@ -24,9 +24,9 @@ const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
 const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
-  'reply_owner', 'ask_role', 'reply_role'];
-const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer messages with reply_owner or reply_role and keep working\.$/m;
-const verifyRule = /^- Verify claims yourself\. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice\.$/m;
+  'reply_owner'];
+const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working\.$/m;
+const verifyRule = /^- Verify claims yourself\. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision\.$/m;
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
 
 test('Antigravity routing clears the prior turn and never borrows the configured model', () => {
@@ -292,7 +292,7 @@ test('helper constructs exact Codex/Claude argv and rejects incomplete or ambigu
   const git = shells.flatMap(shell => [`${shell}(git commit *)`, `${shell}(git push *)`, `${shell}(git reset *--hard*)`]);
   assert.deepEqual(commandOf(argumentsOf(['claude', ...base, '--permission', 'acceptEdits']), true),
     ['-p', '--model', 'test-model', '--effort', 'high', '--permission-mode', 'acceptEdits', '--allowedTools', ['Read', 'Glob', 'Grep', 'LS', ...shells].join(','),
-      '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
+      '--disallowedTools', ['EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion', ...git].join(','), '--output-format', 'stream-json', '--verbose']);
   for (const seat of ['designer', 'developer/frontend', 'a' + '1'.repeat(31) + '/b' + '2'.repeat(23)]) {
     assert.equal(argumentsOf(['codex', ...base, '--seat', seat]).seat, seat);
   }
@@ -1402,9 +1402,9 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
-  // Pin the default briefs, so a change made for small briefs does not reach them.
+  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the shared part moved ahead).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['285261bfca203289667afc1c9125024c57fc93cf6cc31d8a9fb0103d4257a77f', '5509119bca4da2eda48c9a4bf38e2f64e6bac1e10c19dc9fe788d866c5625bcb']);
+    ['487ff9e21850e8d416d4d9e1554803505c1904aed8b2a7f76662b14540408392', 'da1b9499aa66034ede446f16da0ff014ad12c2be35a33b9fe8e0ec4492296d32']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
@@ -1443,7 +1443,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       assert.match(text, /Scope, UI or behavior changes and irreversible actions are decisions; record refusals in needsApproval and never work around them\./);
       assert.match(text, /^- Write in the task's language; code and comments follow the project\.$/m);
       // A small brief drops what guides a wider task; the account line goes with it.
-      assert.equal(/^- Take the smaller option and note the other\. /m.test(text), !small);
+      assert.equal(/^- Take the smaller option, note the other; add nothing unasked\. /m.test(text), !small);
       assert.equal(/^- Skip a named skill only if it is neither installed nor in the repository's skills\/ folder\.$/m.test(text), !small);
       assert.equal(/^- Run commands with the orchestrator's account and network\. Run only the tests the task touches, never the whole suite\.$/m.test(text), !small);
       if (small) assert.match(text, /^- Run only the tests the task touches\.$/m);
@@ -1452,10 +1452,10 @@ test('standing rules inline bounded standards for normal briefs and keep referen
       // A role that writes no code is not sent after a standard this project does not have.
       assert.doesNotMatch(text, /Code standard|code-standard/);
     }
-    assert.match(claude, /^- Never call ExitPlanMode\.$/m);
     assert.match(claude, /do not change, create, or delete project files/);
     assert.match(claude, /Read-only tool permissions do not sandbox shell commands/);
-    assert.doesNotMatch(codex, /ExitPlanMode/);
+    // ExitPlanMode is denied at the tool layer for every role, so no brief needs to forbid it.
+    for (const text of [claude, codex]) assert.doesNotMatch(text, /ExitPlanMode/);
   }
   // The helper looked where the project is, so a role without a code-standard file is told so and does not search for one.
   assert.match(scoped, /^- Code standard: this project has none\.$/m);
@@ -1541,6 +1541,24 @@ test('a shared checkout reports in-scope edits without assigning their author', 
     extra: ['--allow', 'src/**'], setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '' }),
   });
   assert.match((await finished).stdout, /reason no-result · files changed during run: 1 \(author unknown\) · not handed back \(finish_role not called\) · out /);
+});
+
+test('the end line counts what a writing role changed and added from the tree, and flags a small task over 3 files and unnamed new files', async t => {
+  const lines = [...codex, ...['src/a.js', 'src/new.js', 'src/extra.js', 'docs/x.md'].map(file => ({ write: file, text: 'edit' }))];
+  const { finished } = await fixture(t, lines, { extra: ['--small', '--allow', 'src/a.js', '--allow', 'src/new.js'],
+    setup: directory => gitInit(directory, { '.gitignore': PROBE_FILES, 'src/a.js': '' }) });
+  assert.match((await finished).stdout, new RegExp(' · changed 4, added 3 \\(docs/x\\.md, src/extra\\.js, src/new\\.js\\), deleted 0'
+    + ' · CHECK: small task changed 4 files \\(limit 3\\) · CHECK: new files not named in allow: docs/x\\.md, src/extra\\.js\\n'));
+});
+
+test('the change audit names at most 10 new files and counts deleted ones', () => {
+  const { dispatchEvent } = require('../integration/dispatch.cjs');
+  const added = Array.from({ length: 10 }, (_, i) => `n${i}.js`);
+  const event = dispatchEvent('ended', 'fixture', { agent: 'codex', model: 'm', effort: null, fast: null, exitCode: 0, reason: 'exit', rate: null,
+    scope: { state: 'off', count: 0, files: [] }, refused: { count: 0 }, needsDecision: null, result: { source: 'finish-role', out: 'o.md' },
+    routing: null, audit: { changed: 13, added, addedCount: 12, deleted: 1, unnamed: added, unnamedCount: 12 } });
+  assert.match(renderDispatchLine(event),
+    / · changed 13, added 12 \(n0\.js, [^)]*, n9\.js and 2 more\), deleted 1 · CHECK: new files not named in allow: n0\.js, .*, n9\.js and 2 more$/);
 });
 
 test('dispatch keeps in-scope skill edits on successful and failed runs', async t => {

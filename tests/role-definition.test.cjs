@@ -100,9 +100,12 @@ test('dispatch pins restrictions from the accepted seat and hands description pl
   const args = workerToolArgs(true, 'win32');
   assert.ok(args[args.indexOf('--allowedTools') + 1].split(',').includes('Bash'));
   const brief = briefOf(options, Buffer.from('The original brief'), null, { memoryContext: 'background '.repeat(600) }).toString();
-  assert.match(brief, /^# Role: Code Audit\n\n  Verify the component\nRead the component and report evidence\.  \n\n## Permissions\nread-only\./);
+  // The role card is the first part of the card that is this role's own, after what every role of the turn reads alike.
+  assert.match(brief, /^# Standing rules\n/);
+  assert.match(brief, /\n\n# Role: Code Audit\n\n  Verify the component\nRead the component and report evidence\.  \n\n## Permissions\nread-only\./);
+  assert.ok(brief.indexOf('# Plain replies') < brief.indexOf('# Role: Code Audit'));
   assert.doesNotMatch(brief, /## 1\. Mission & Position|## 2\. Strict Boundaries|## 3\. Workflow|## 4\. Output Contract|## Completion and Escalation/);
-  assert.match(brief, /^- Verify claims yourself\. Stop and report if information is missing, a prerequisite is unmet, or one issue fails twice\.$/m);
+  assert.match(brief, /^- Verify claims yourself\. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision\.$/m);
   assert.ok(brief.endsWith('# Task\n\nThe original brief' + require('../integration/dispatch.cjs').TASK_HANDBACK));
 });
 

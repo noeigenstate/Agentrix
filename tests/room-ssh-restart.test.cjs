@@ -366,32 +366,30 @@ test('ssh-runs.json trims oldest entries under byte cap, sanitizes fields/types 
   assert.equal(reloaded.at(-1).id, 'run-5', 'newest run is preserved');
   assert.equal(reloaded.some(r => r.id === 'run-1'), false, 'oldest run trimmed first');
 
-  // 2. Load whitelists keys and validates types (readOnly, segmentId, peerAsk, origin).
+  // 2. Load whitelists keys and validates types (readOnly, segmentId, origin); a saved colleague run of the removed role questions is dropped.
   const tampered = {
     version: 1,
     runs: [
       { id: 'ok-owner', terminalId: 'pane-1', segmentId: 'seg-1', origin: 'owner', ownerMessageId: 'm-1', readOnly: true,
         toOwner: true, ownerStarted: true, restored: false, extraField: 'injected' },
-      { id: 'ok-peer', terminalId: 'pane-1', segmentId: 'seg-1', origin: 'peer',
+      { id: 'old-peer', terminalId: 'pane-1', segmentId: 'seg-1', origin: 'peer',
         peerAsk: { id: 'a1', runId: 'r0', seat: 'qa', taskId: 't1', spoof: true }, extra: 1 },
       { id: 'bad-readonly', terminalId: 'pane-1', origin: 'owner', ownerMessageId: 'm-2', readOnly: 'false' },
       { id: 'bad-segment', terminalId: 'pane-1', segmentId: 12345, origin: 'owner', ownerMessageId: 'm-3' },
-      { id: 'bad-peerask', terminalId: 'pane-1', origin: 'peer', peerAsk: { id: 123, runId: 'r0', seat: 'qa', taskId: 't1' } },
       { id: 'bad-origin', terminalId: 'pane-1', origin: 'lead' },
-      { id: 'bad-owner-peerask', terminalId: 'pane-1', origin: 'owner', ownerMessageId: 'm-4',
+      { id: 'owner-old-field', terminalId: 'pane-1', origin: 'owner', ownerMessageId: 'm-4',
         peerAsk: { id: 'a2', runId: 'r0', seat: 'qa', taskId: 't1' } },
     ],
   };
   fs.writeFileSync(path.join(dir, 'ssh-runs.json'), JSON.stringify(tampered), { mode: 0o600 });
   const loaded = createSshRunStore(dir, assert.fail).load();
-  assert.deepEqual(loaded.map(r => r.id), ['ok-owner', 'ok-peer']);
+  assert.deepEqual(loaded.map(r => r.id), ['ok-owner', 'owner-old-field']);
   assert.equal(loaded[0].restored, true);
   assert.equal(loaded[0].ssh, true);
   assert.equal(Object.hasOwn(loaded[0], 'toOwner'), false);
   assert.equal(Object.hasOwn(loaded[0], 'ownerStarted'), false);
   assert.equal(Object.hasOwn(loaded[0], 'extraField'), false);
-  assert.deepEqual(loaded[1].peerAsk, { id: 'a1', runId: 'r0', seat: 'qa', taskId: 't1' });
-  assert.equal(Object.hasOwn(loaded[1], 'extra'), false);
+  assert.equal(Object.hasOwn(loaded[1], 'peerAsk'), false);
 
   // 3. rosterRuns enforces terminalId consistency when reading ownerRuns.
   const otherPaneRunId = randomUUID();

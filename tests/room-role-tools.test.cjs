@@ -9,14 +9,14 @@ const test = require('node:test');
 require('./fixtures/team-isolation.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomRoleHandler, createRoomRoleTools, openRoomRoleServer, callRoomRole } = require('../integration/role-tools.cjs');
-const { projectTeam, standaloneTeam, openDispatchRoom } = require('../electron/features/team/team.cjs');
+const { projectTeam, standaloneTeam } = require('../electron/features/team/team.cjs');
 const { RunInbox } = require('../electron/features/team/inbox.cjs');
-const { workerInput, run } = require('../integration/dispatch.cjs');
+const { run } = require('../integration/dispatch.cjs');
 const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
 const { createRoleArtifacts, writeRoleRoomBinding, readRoleRoomBinding } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { dispatchEnvironment } = require('./fixtures/team-isolation.cjs');
-const { dispatchFrame, validDispatch, verifyDispatchFrame, roomMessageOf, dispatchDirectory, dispatchKeyId } = require('../electron/features/agents/dispatch-events.cjs');
+const { dispatchFrame, validDispatch, verifyDispatchFrame, roomMessageOf, dispatchDirectory } = require('../electron/features/agents/dispatch-events.cjs');
 const { ROLE_MCP_TOOLS } = require('../electron/features/cli-adapters/workers.cjs');
 const { openDispatchMemory, recordRoomMessage } = require('../electron/features/agents/dispatch-memory.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
@@ -38,25 +38,26 @@ async function fixture(t) {
     await inbox.open();
     if (ready) await inbox.readyRoom(room, seat);
     const events = [], records = [];
-    const handler = createRoomRoleHandler({ team, runId, group: room, seat, seats: ['dev', 'reviewer', 'idle', 'other', 'starting'],
-      emit: event => events.push(event), record: event => records.push(event) });
+    const handler = createRoomRoleHandler({ team, runId, group: room, seat, emit: event => events.push(event), record: event => records.push(event) });
     return { runId, seat, inbox, handler, events, records };
   }
   return { cwd, team, group, role, close };
 }
 
-test('role MCP advertises the three room tools and keeps planner tools out', async t => {
+test('role MCP advertises only reply_owner: no tool asks or answers a colleague, and planner tools stay out', async t => {
   const { role } = await fixture(t);
   const { handler } = await role('dev');
   const server = await openRoomRoleServer(handler.invoke);
   t.after(server.close);
   const tools = createRoomRoleTools((name, args) => callRoomRole(server.binding, name, args));
   const names = tools.list().map(tool => tool.name);
-  assert.deepEqual(names, ['reply_owner', 'ask_role', 'reply_role']);
+  assert.deepEqual(names, ['reply_owner']);
   assert.ok(names.every(name => ROLE_MCP_TOOLS.includes(name)));
-  assert.equal(tools.tools.start_role, undefined);
-  assert.deepEqual(await tools.tools.ask_role({ to: 'dev', question: 'hello' }), { ok: false, reason: 'self' });
-  await assert.rejects(async () => tools.tools.ask_role({ to: 'dev', question: 'hello', from: 'reviewer' }), /Invalid/);
+  for (const name of ['ask_role', 'reply_role', 'start_role']) {
+    assert.equal(tools.tools[name], undefined, name);
+    assert.ok(!ROLE_MCP_TOOLS.includes(name), name);
+  }
+  await assert.rejects(callRoomRole(server.binding, 'ask_role', { to: 'reviewer', question: 'hello' }), /^Error: room_delivery_unavailable$/);
 });
 
 test('the SSH role MCP process can call room tools and leaves the signed frame pending', async t => {
@@ -89,40 +90,21 @@ test('the SSH role MCP process can call room tools and leaves the signed frame p
   assert.equal(roomMessageOf(frame).replyTo, messageId);
 });
 
-test('role lookup only delivers to a running colleague in the same pane', async t => {
-  const { group, role } = await fixture(t);
-  const sender = await role('dev'), target = await role('reviewer'), other = await role('other', 'b'.repeat(64));
-  const starting = await role('starting', group, false);
-  const ask = to => sender.handler.invoke('ask_role', { to, question: '这个检查跑完了吗？' });
-  for (const to of ['dev', sender.runId]) assert.deepEqual(await ask(to), { ok: false, reason: 'self' });
-  for (const to of ['idle', other.runId, starting.runId]) assert.deepEqual(await ask(to), { ok: false, reason: 'not_running' });
-  assert.deepEqual(await ask('typo'), { ok: false, reason: 'unknown_role' });
-  await assert.rejects(sender.handler.invoke('reply_owner', { message_id: randomUUID(), text: 'forged' }), /message/);
-  const result = await ask('reviewer');
-  assert.equal(result.ok, true);
-  assert.equal(sender.records.length, 1);
-  const [control] = await target.inbox.take();
-  assert.equal(control.id, result.message_id);
-  assert.match(control.text, new RegExp(`^\\[Agentrix\\] dev 问你（message_id=${result.message_id}）：\\n`));
-  assert.match(control.text, /reply_role.*继续手上的工作/);
-  assert.deepEqual(await other.inbox.take(), []);
-  const [event] = sender.events;
-  assert.deepEqual(event, { type: 'room-message', id: result.message_id, runId: sender.runId, at: event.at,
-    kind: 'role-ask', from: { runId: sender.runId, seat: 'dev' }, to: { runId: target.runId, seat: 'reviewer' },
-    replyTo: null, text: '这个检查跑完了吗？' });
-  target.handler.observe(control);
-  await assert.rejects(target.handler.invoke('reply_owner', { message_id: control.id, text: 'wrong addressee' }), /message/);
-  assert.deepEqual(await target.handler.invoke('reply_role', { message_id: control.id, text: '已经跑完' }), { ok: true });
-  const [reply] = await sender.inbox.take();
-  assert.match(reply.text, /reviewer 回答你/);
-  assert.equal(target.events[0].replyTo, result.message_id);
-  assert.equal(reply.id, target.events[0].id);
-  const input = { type: 'item.upsert', itemId: 'provider-input', payload: { kind: 'user-message', content: { clientMessageId: reply.id } } };
-  assert.deepEqual(workerInput(input, new Map([[reply.id, reply.text]]), [], null, new Set([reply.id])),
-    { entryId: 'u:provider-input', inputId: reply.id, origin: 'planner', ownerMessageIds: [] });
-  await target.inbox.close();
-  assert.deepEqual(await ask(target.runId), { ok: false, reason: 'not_running' });
-  assert.equal(sender.events.length, 1);
+test('a role neither asks nor answers a colleague: the tools, the colleague control and the room message are all refused', async t => {
+  const { team, role } = await fixture(t);
+  const sender = await role('dev'), target = await role('reviewer');
+  const messageId = randomUUID();
+  await assert.rejects(sender.handler.invoke('ask_role', { to: 'reviewer', question: '这个检查跑完了吗？' }), /Invalid room tool arguments/);
+  await assert.rejects(target.handler.invoke('reply_role', { message_id: messageId, text: '已经跑完' }), /Invalid room tool arguments/);
+  await assert.rejects(team.queueControl(target.runId, { id: messageId, at: Date.now(), text: 'dev 问你',
+    room: { runId: sender.runId, seat: 'dev', question: true } }), /invalid_room_control/);
+  assert.deepEqual(await target.inbox.take(), []);
+  const from = { runId: sender.runId, seat: 'dev' }, to = { runId: target.runId, seat: 'reviewer' };
+  const message = { type: 'room-message', id: messageId, runId: sender.runId, at: Date.now(), from, to, text: 'hi' };
+  assert.equal(roomMessageOf({ ...message, kind: 'role-ask', replyTo: null }), null);
+  assert.equal(roomMessageOf({ ...message, kind: 'role-reply', replyTo: randomUUID() }), null);
+  assert.equal(roomMessageOf({ ...message, kind: 'owner-reply', to: { kind: 'owner' }, replyTo: randomUUID() }).kind, 'owner-reply');
+  assert.deepEqual([sender.events, target.events, sender.records], [[], [], []]);
 });
 
 test('an owner reply binds to the received message and survives a failed memory attempt via the event', async t => {
@@ -178,7 +160,7 @@ test('a new role can reply with its admitted initial question and signs the queu
   const outbox = new DispatchOutbox({ directory: path.join(cwd, 'dispatch'), id: runId, projectId: 'pane', sessionKey: 'fixture-key' });
   const handler = createRoomRoleHandler({ team, runId, group, seat, ownerMessageId, emit: event => outbox.append(event),
     record: () => ({ spooled: true }) });
-  await assert.rejects(handler.invoke('reply_role', { message_id: ownerMessageId, text: 'wrong recipient' }), /message_not_received/);
+  await assert.rejects(handler.invoke('reply_owner', { message_id: randomUUID(), text: 'not received' }), /message_not_received/);
   assert.deepEqual(await handler.invoke('reply_owner', { message_id: ownerMessageId, text: 'Answer' }), { ok: true });
   const [frame] = outbox.pending();
   assert.equal(verifyDispatchFrame(frame, 'fixture-key'), true);
@@ -226,8 +208,7 @@ test('a running role answers the owner through the inbox and signed outbox, with
   note.restore();
   assert.equal(host.claimNote(project.id, terminalId).text, note.text);
 });
-const { createRoomPeers } = require('../electron/app/room-peers.cjs');
-test('a local question can wait for cold startup after authentication while ordinary replies keep their deadlines', async t => {
+test('every room call keeps the ordinary deadline: no tool waits for a woken colleague', async t => {
   const timeouts = t.mock.method(require('node:net').Socket.prototype, 'setTimeout');
   const server = await openRoomRoleServer(() => {
     const sockets = timeouts.mock.calls.map(call => call.this);
@@ -235,12 +216,11 @@ test('a local question can wait for cold startup after authentication while ordi
       server: sockets.find(s => s.localPort === server.binding.port).timeout };
   });
   t.after(() => server.close());
-  const reply = await callRoomRole(server.binding, 'reply_role', {});
-  timeouts.mock.resetCalls();
-  const ask = await callRoomRole(server.binding, 'ask_role', {});
-  assert.ok(reply.client > 0 && reply.server > 0);
-  assert.equal(ask.server, 0);
-  assert.ok(ask.client > 30000, 'the client can wait through the dispatch startup deadline');
+  for (const name of ['reply_owner', 'ask_role']) {
+    timeouts.mock.resetCalls();
+    const { client, server: side } = await callRoomRole(server.binding, name, {});
+    assert.ok(client > 0 && client <= 30000 && side > 0 && side <= 30000, name);
+  }
 });
 
 test('room role socket stays writable after reading a request and enforces token, size and framing rules', async t => {
@@ -284,62 +264,16 @@ test('room role socket stays writable after reading a request and enforces token
   assert.equal(calls.length, 1);
 });
 
-test('local peer questions enforce origin, read-only, one level, three exchanges per task and five wakes per turn', async () => {
-  const caller = randomUUID(), taskId = randomUUID(), calls = [], records = [], charges = [];
-  const roles = ['dev', 'review', 'docs', 'qa', 'design', 'backend', 'security'].map(id => ({ id, name: id, access: 'all' }));
-  const room = { project: { kind: 'local' }, session: { activitySnapshot: { turnId: 'first' } }, roles, runs: [{ id: caller, seat: 'dev', taskId, state: 'running' }] };
-  let origin = 'peer';
-  const options = { scope: () => room, bindings: () => [{ id: caller, origin }], current: () => true,
-    async readBudget(_room, keys) {
-      const matching = name => charges.filter(row => row.keys[name] === keys[name]).map(row => row.id);
-      return { pair: matching('pair'), round: matching('round') };
-    },
-    charge: (_room, id, keys) => charges.push({ id, keys }), recordAsk: (_room, event) => records.push(event),
-    launch(_room, _role, request) {
-      assert.ok(charges.some(row => row.id === request.peerAsk.id), 'the ask is charged before the worker starts');
-      calls.push(request);
-      return { runId: randomUUID() };
-    } };
-  let peers = createRoomPeers(options);
-  const ask = to => peers('p', 't', caller, { to, question: '需要哪项检查？' });
-  assert.equal((await ask('review')).reason, 'wake_origin_contact_lead');
-  origin = 'owner';
-  roles[1].presence = { state: 'offline', reason: 'no_model' };
-  assert.equal((await ask('review')).offlineReason, 'no_model');
-  delete roles[1].presence;
-  for (let i = 0; i < 3; i++) assert.equal((await ask('review')).woke, true);
-  assert.equal((await ask('review')).reason, 'pair_limit_contact_lead');
-  origin = 'lead';
-  for (const seat of ['docs', 'qa']) assert.equal((await ask(seat)).woke, true);
-  peers = createRoomPeers(options);
-  assert.equal((await ask('design')).reason, 'round_limit_contact_lead');
-  room.session.activitySnapshot.turnId = 'second';
-  assert.equal((await ask('design')).woke, true);
-  assert.equal((await ask('review')).reason, 'pair_limit_contact_lead');
-  assert.equal(records.length, 6);
-  assert.ok(records.every((event, i) => event.woke === true && event.from.runId === caller && event.id === calls[i].peerAsk.id && calls[i].readOnly));
-  room.project.kind = 'ssh';
-  assert.equal((await ask('security')).woke, true);
-  origin = 'peer';
-  assert.equal((await ask('backend')).reason, 'wake_origin_contact_lead');
-});
-
-test('closing the inbox or stopping a role rejects reply_owner, reply_role and ask_role while a live open role can always answer', async t => {
+test('closing the inbox or stopping a role rejects reply_owner while a live open role can always answer', async t => {
   const { team, role } = await fixture(t);
-  const dev = await role('dev'), reviewer = await role('reviewer');
+  const dev = await role('dev');
   const ownerMessageId = randomUUID();
   await team.queueControl(dev.runId, { id: randomUUID(), at: Date.now(), text: 'Owner question', room: { ownerMessageId } });
   for (const control of await dev.inbox.take()) dev.handler.observe(control);
-  const asked = await reviewer.handler.invoke('ask_role', { to: 'dev', question: 'Peer question' });
-  assert.equal(asked.ok, true);
-  for (const control of await dev.inbox.take()) dev.handler.observe(control);
 
-  // Alive and unstopped: all room replies succeed and forged message IDs are still refused.
+  // Alive and unstopped: the owner reply succeeds and forged message IDs are still refused.
   assert.deepEqual(await dev.handler.invoke('reply_owner', { message_id: ownerMessageId, text: 'Live owner answer' }), { ok: true });
   assert.deepEqual(dev.events.at(-1).replyTo, ownerMessageId);
-  assert.deepEqual(await dev.handler.invoke('reply_role', { message_id: asked.message_id, text: 'Live peer answer' }), { ok: true });
-  const [peerReply] = await reviewer.inbox.take();
-  assert.match(peerReply.text, /Live peer answer/);
   await assert.rejects(dev.handler.invoke('reply_owner', { message_id: randomUUID(), text: 'forged' }), /room_message_not_received/);
 
   // Closing the inbox rejects new incoming messages as well as late replies from the closing role.
@@ -348,10 +282,7 @@ test('closing the inbox or stopping a role rejects reply_owner, reply_role and a
     team.queueControl(dev.runId, { id: randomUUID(), at: Date.now(), text: 'Too late', room: { ownerMessageId: randomUUID() } }),
     error => error.code === 'worker_unavailable' && error.closing === true,
   );
-  assert.deepEqual(await reviewer.handler.invoke('ask_role', { to: 'dev', question: 'After close' }), { ok: false, reason: 'not_running' });
-  await assert.rejects(dev.handler.invoke('ask_role', { to: 'reviewer', question: 'Cannot open new ask while closing' }), /^Error: room_unavailable$/);
   await assert.rejects(dev.handler.invoke('reply_owner', { message_id: ownerMessageId, text: 'After close' }), /^Error: room_unavailable$/);
-  await assert.rejects(dev.handler.invoke('reply_role', { message_id: asked.message_id, text: 'After close' }), /^Error: room_unavailable$/);
 
   // stop --no-resume marks the board closing immediately and rejects replies before the worker exits.
   const stopped = await role('qa');
@@ -385,79 +316,55 @@ test('RunInbox.take re-evaluates its close predicate under the team lock and clo
   assert.equal(first.inbox.reopen, undefined);
 });
 
-test('SSH roles enable AGENTRIX_ROOM_PEER_ASK and admitAsk, lazily connecting purpose: room on first ask_role', async t => {
-  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-peer-')));
+
+test('an SSH role answers the owner through its room and never opens a control connection of its own for the room', async t => {
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-ssh-room-')));
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const cwd = path.join(dir, 'non-git'), brief = path.join(dir, 'brief.md'), out = path.join(dir, 'out.md');
   const runtimeDir = path.join(dir, 'runtime'), outboxDir = path.join(runtimeDir, 'dispatch');
   fs.mkdirSync(cwd, { mode: 0o700 }); fs.mkdirSync(outboxDir, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(brief, 'Peer ask task.', { mode: 0o600 });
+  fs.writeFileSync(brief, 'Owner question.', { mode: 0o600 });
 
-  const registrations = [], asks = [];
-  const control = createDispatchControl({
-    resolveRun: req => {
-      registrations.push(req);
-      return { run: { runId: req.runId, projectId: req.projectId, cwd: req.cwd, agent: req.agent, allow: req.allow, readOnly: req.readOnly, roomOnly: req.purpose === 'room' } };
-    },
-  });
+  const registrations = [];
+  const control = createDispatchControl({ resolveRun: request => { registrations.push(request); return { refused: 'dispatch.control_unbound' }; } });
   t.after(() => control.close());
-  control.onRequest('room.ask', (boundRun, args) => {
-    asks.push({ runId: boundRun.runId, roomOnly: boundRun.roomOnly, args });
-    return { ok: true, message_id: randomUUID(), runId: randomUUID(), seat: args.to, woke: true };
-  });
   const { address } = await control.listen();
   const bootstrap = path.join(runtimeDir, 'bootstrap.json');
   fs.writeFileSync(bootstrap, JSON.stringify({
-    pipeName: 'agx-ssh-peer-unused', controlAddress: address, controlCapability: 'cap',
-    sessionKey: 'peer-key', projectId: 'pane', leadScope: 'scope',
+    pipeName: 'agx-ssh-room-unused', controlAddress: address, controlCapability: 'cap',
+    sessionKey: 'room-key', projectId: 'pane', leadScope: 'scope',
   }), { mode: 0o600 });
-
   const team = standaloneTeam(cwd, cwd, true);
   t.after(() => fs.rmSync(team.directory, { recursive: true, force: true }));
-  const askerId = randomUUID(), askMessageId = randomUUID();
-  team.register({ cwd, agent: 'codex', model: 'gpt-6.1-sol', title: 'Asker', role: '执行', allow: [], seat: 'dev' }, askerId);
-  const askerInbox = new RunInbox(team, askerId);
-  await askerInbox.open();
-  await askerInbox.readyRoom(dispatchKeyId([dir, 'pane', 'scope'].join('\0')), 'dev');
-
   const artifacts = await createRoleArtifacts(dir);
-  const peerAsk = { id: askMessageId, runId: askerId, seat: 'dev', taskId: randomUUID() };
+  const ownerMessageId = randomUUID();
   const env = { ...dispatchEnvironment(), AGENTRIX_REMOTE_ROLE_TOOLS: '1', AGENTRIX_STANDALONE_TEAM_ROOT: cwd,
-    AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_ROOM_PEER_ASK: JSON.stringify(peerAsk),
+    AGENTRIX_BOOTSTRAP: bootstrap, AGENTRIX_ROOM_OWNER_MESSAGE_ID: ownerMessageId,
     SYNTHETIC_CODEX_MODE: 'hold', CODEX_HOME: path.join(dir, 'codex-home') };
   const codexStandIn = path.resolve(__dirname, 'fixtures/codex-app-server.cjs');
 
-  let roomError = null, roomVerified = false, roleRunId = null;
-  const code = await run(['codex', '--role', 'investigate', '--read-only', '--seat', 'reviewer', '--title', 'Woken Peer',
+  let roomError = null, roleRunId = null;
+  const code = await run(['codex', '--role', 'investigate', '--read-only', '--seat', 'reviewer', '--title', 'Owner answer',
     '--model', 'gpt-6.1-sol', '--effort', 'high', '--cwd', cwd, '--brief', brief, '--out', out], {
     env, stdout: null, roleArtifacts: artifacts,
     resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [codexStandIn, ...args] }),
     onEvent: event => {
-      if (event.type !== 'dispatch.started' || roomVerified) return;
-      roomVerified = true; roleRunId = event.id;
+      if (event.type !== 'dispatch.started' || roleRunId) return;
+      roleRunId = event.id;
       void (async () => {
-        assert.equal(registrations.length, 0);
         const binding = await readRoleRoomBinding(artifacts.folder, event.id);
-        assert.deepEqual(await callRoomRole(binding, 'reply_role', { message_id: askMessageId, text: 'SSH peer answer' }), { ok: true });
-        const [delivered] = await askerInbox.take();
-        assert.match(delivered.text, /reviewer 回答你.*SSH peer answer/s);
-        assert.equal((await callRoomRole(binding, 'ask_role', { to: 'qa', question: 'Ready?' })).woke, true);
-        assert.equal((await callRoomRole(binding, 'ask_role', { to: 'docs', question: 'Checked?' })).woke, true);
-        assert.equal(registrations.length, 1);
-        assert.equal(registrations[0].purpose, 'room');
-        assert.equal(asks.length, 2);
-        assert.equal(asks[0].roomOnly, true);
+        assert.deepEqual(await callRoomRole(binding, 'reply_owner', { message_id: ownerMessageId, text: 'SSH owner answer' }), { ok: true });
+        await assert.rejects(callRoomRole(binding, 'ask_role', { to: 'qa', question: 'Ready?' }), /room_delivery_unavailable/);
+        await assert.rejects(callRoomRole(binding, 'reply_role', { message_id: ownerMessageId, text: 'x' }), /room_delivery_unavailable/);
       })().catch(error => { roomError = error; }).finally(() =>
         team.queueControl(event.id, { id: randomUUID(), type: 'stop', noResume: true, at: Date.now() }).catch(() => {}));
     },
   });
   assert.equal(roomError, null, roomError?.stack);
-  assert.ok(roomVerified && roleRunId);
+  assert.ok(roleRunId);
   assert.equal(code, 1);
-  const frames = new DispatchOutbox({ directory: dispatchDirectory(bootstrap), id: roleRunId, projectId: 'pane', sessionKey: 'peer-key' }).pending();
-  assert.ok(frames.some(frame => frame.type === 'room-message' && frame.kind === 'role-reply' && frame.replyTo === askMessageId && verifyDispatchFrame(frame, 'peer-key')));
-  const room = await openDispatchRoom({ env, bootstrap: { projectId: 'pane', leadScope: 'scope' }, team, runId: randomUUID(), seat: 'qa',
-    remote: true, createHandler: createRoomRoleHandler, client: async () => ({ connected: true, request: async (_m, a) => ({ ok: true, woke: true, seat: a.to }) }),
-    earlyInputs: [], saveBinding: async () => {}, emit: () => true });
-  room.close();
+  assert.deepEqual(registrations, []);
+  const frames = new DispatchOutbox({ directory: dispatchDirectory(bootstrap), id: roleRunId, projectId: 'pane', sessionKey: 'room-key' }).pending();
+  const replies = frames.filter(frame => frame.type === 'room-message');
+  assert.deepEqual(replies.map(frame => [frame.kind, frame.replyTo, verifyDispatchFrame(frame, 'room-key')]), [['owner-reply', ownerMessageId, true]]);
 });
