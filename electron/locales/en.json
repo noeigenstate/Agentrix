@@ -3595,5 +3595,19 @@
   "卡片更清爽": "Cleaner report cards",
   "角色交回卡片去掉了“完成状态”“改动摘要”“详细说明”三个折叠区，只留关键结论、数据和待你决定的事。": "A role's hand-back card drops the \"Completion status\", \"Change summary\" and \"Details\" sections and keeps only the key conclusions, figures and what is waiting for your decision.",
   "回放不再串号": "History replay keeps senders straight",
-  "重连或重启后，角色交回时发给总指挥的内部提醒不会再被误显示成你发出的消息。": "After a reconnect or restart, the internal notice a role sends the lead on hand-back is no longer shown as a message from you."
+  "重连或重启后，角色交回时发给总指挥的内部提醒不会再被误显示成你发出的消息。": "After a reconnect or restart, the internal notice a role sends the lead on hand-back is no longer shown as a message from you.",
+  "团队并行提速": "Faster parallel teams",
+  "总指挥一次派出多个角色并共用缓存，小任务直接自己完成，复杂并行任务耗时显著缩短、词元消耗更省。": "The lead sends out multiple roles at once with a shared cache and handles small tasks itself, cutting time and token use on complex parallel work.",
+  "角色只听指挥": "Lead-only control",
+  "移除了角色间的自由讨论，子角色只专注执行派发的任务，交回后自动跑一次项目测试并汇总结果。": "Removed role-to-role chatter so each role focuses on its assigned task, and project tests now run automatically once a coding batch hands back.",
+  "直呼与传图": "Direct @ mentions & images",
+  "在本机和远程 SSH 项目里都可以直接 @ 任意角色并附带图片，简单分工由角色直接向你作答。": "Mention any role with @ and attach images in both local and SSH projects, and simple hand-offs let the role answer you directly.",
+  "界面更清爽": "Cleaner reading view",
+  "角色交回卡片去掉多余折叠区、只留关键结论与待决定事项，团队卡片排列整齐，重连回放不再串号。": "Hand-back cards drop redundant collapsible drawers to show key conclusions and decisions directly, team cards stay neatly aligned, and replayed notices keep senders straight.",
+  "跨端与重连": "Steadier SSH & live switching",
+  "远程 SSH 支持完整的三家模型与团队模式，断线会自动重连，总指挥切换、权限设置和角色增删即时生效。": "Remote SSH supports all three model providers and conductor mode with automatic reconnect, while lead switches, permission changes, and role edits take effect immediately.",
+  "项目彼此隔离": "Isolated projects",
+  "每个项目独立保管登录与环境配置、互不串号，终端命令按原样运行，不再包转接层。": "Each project keeps its own sign-in and environment settings without leaking across projects, and terminal commands run as typed with no wrapper layer.",
+  "额度与计费": "Clearer usage & billing",
+  "套餐额度与三家用量读取更准确，支持按项目选择 Claude 计费方式，以及 Codex 超快档位。": "Plan quotas and usage readings across all three providers are more accurate, with per-project Claude billing choices and Codex ultrafast speed."
 }

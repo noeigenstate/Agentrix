@@ -29,8 +29,9 @@ const historySelection = (tasks, projectId = 'p') => ({ selections: [
   { source: 'history', projectId, tasks: tasks.map(task => ({ id: task.id || task.commit })) },
 ] });
 
+const testScale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const isolatedTest = (name, run) => test(name, {
-  timeout: 60000,
+  timeout: 60000 * testScale,
   skip: process.platform !== 'darwin' ? 'macOS filesystem isolation is required' : false,
 }, run);
 
@@ -189,7 +190,7 @@ async function fixture(t, options = {}) {
   const directory = await temporary(t), projectPath = path.join(directory, 'project'), userData = path.join(directory, 'data');
   await fs.mkdir(projectPath); await fs.mkdir(userData);
   const git = async (...args) => (await execute('git', ['-c', 'core.hooksPath=', '-c', 'user.name=Lab fixture', '-c', 'user.email=lab@example.invalid',
-    ...args], { cwd: projectPath, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' }, windowsHide: true, timeout: 10000, signal: t.signal })).stdout.trim();
+    ...args], { cwd: projectPath, env: { ...process.env, GIT_CONFIG_NOSYSTEM: '1' }, windowsHide: true, timeout: 10000 * testScale, signal: t.signal })).stdout.trim();
   await git('init');
   for (const folder of ['src/a', 'src/b', 'tests/fixtures', 'node_modules/fixture-pkg']) {
     await fs.mkdir(path.join(projectPath, folder), { recursive: true });
@@ -528,7 +529,7 @@ test('persisted running experiments are stopped on reload and store ids cannot e
   await engine.cleanupTail; engine.close();
 });
 
-test('ready exposes and persists stopped experiments before a blocked startup cleanup finishes on every platform', { timeout: 5000 }, async t => {
+test('ready exposes and persists stopped experiments before a blocked startup cleanup finishes on every platform', { timeout: 5000 * testScale }, async t => {
   const directory = await temporary(t), store = new LabStore(directory), id = randomUUID();
   await store.save({ id, createdAt: 1, state: 'running', sources: ['history'], tasks: [],
     lanes: [{ source: 'history', state: 'running' }], runs: [
@@ -621,7 +622,7 @@ test('metering accepts only authenticated run events and ignores duplicates, tex
   assert.equal(usage.calls.size, 1);
 });
 
-test('usage channels handle long profile paths and reject unauthenticated events', { timeout: 15000 }, async t => {
+test('usage channels handle long profile paths and reject unauthenticated events', { timeout: 15000 * testScale }, async t => {
   const root = await temporary(t), directory = path.join(root, 'long-profile-'.repeat(12));
   await fs.mkdir(directory);
   const usage = new LabUsage({ directory, socketDirectory: directory, project: { id: 'p' }, prices });
@@ -659,7 +660,7 @@ test('stop during brief preparation cannot launch a worker afterwards', async t 
   assert.equal(await fs.stat(path.join(directory, 'worker.log')).catch(() => null), null);
 });
 
-test('closing the lab during initial persistence prevents a late experiment launch', { timeout: 15000 }, async t => {
+test('closing the lab during initial persistence prevents a late experiment launch', { timeout: 15000 * testScale }, async t => {
   const f = await fixture(t, { referenceRunner: async () => ({ total: 1, names: ['value'], files: [] }) }), original = f.engine.store.save.bind(f.engine.store);
   let release, saving;
   t.signal.addEventListener('abort', () => release?.(), { once: true });
@@ -676,7 +677,7 @@ test('closing the lab during initial persistence prevents a late experiment laun
   assert.deepEqual(await f.readCalls(), []);
 });
 
-test('stop cancels the persisted reference stage without starting any model', { timeout: 15000 }, async t => {
+test('stop cancels the persisted reference stage without starting any model', { timeout: 15000 * testScale }, async t => {
   let entered;
   const checking = new Promise(resolve => { entered = resolve; });
   const f = await fixture(t, { referenceRunner: ({ signal }) => new Promise((resolve, reject) => {
@@ -902,7 +903,7 @@ isolatedTest('partially unknown costs charge at least the known sum and lab reco
 });
 
 test('startup kills reparented marked processes and removes stale repositories and workspaces', {
-  timeout: 20000,
+  timeout: 20000 * testScale,
   skip: !['darwin', 'linux'].includes(process.platform) ? 'POSIX process markers are required' : false,
 }, async t => {
   const f = await fixture(t), id = randomUUID(), runId = randomUUID();
@@ -1019,7 +1020,7 @@ test('the lab copy of the real dispatch helper starts Codex on the file credenti
   assert.deepEqual(['BASH_ENV', 'ZDOTDIR', 'CLAUDE_ENV_FILE', 'AGENTRIX_SHIMS'].filter(name => name in worker), []);
 });
 
-const testScale = Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
+
 const executorTest = { timeout: 30000 * testScale };
 const tail = text => text.length > 2000 ? '…' + text.slice(-2000) : text;
 

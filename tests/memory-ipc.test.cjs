@@ -967,8 +967,11 @@ test('the idle check on the memory worker asks again while a run is open, stops 
     assert.equal(seed.prepare("SELECT ended_at FROM runs WHERE id='active-run'").get().ended_at, null);
 
     writer.finalizeRun({ run_id, reason: 'exit', answer_text: 'Finished', ended_at: now - 500 });
+    await waitFor(() => idleTicks.at(-1)?.roleRunning === false, 'the running idle check sees that the run ended and stops', 4000);
+    const afterStop = idleTicks.length;
     await memory.openProjectMemory(project, 'write', { entries: [reply('after-run-done')] });
-    await waitFor(() => idleTicks.at(-1).roleRunning === false, 'the idle check sees that no role runs', 4000);
+    await waitFor(() => idleTicks.length > afterStop, 'the idle check runs once after the write', 4000);
+    assert.deepEqual(idleTicks.slice(afterStop), [{ type: 'memory_idle_tick', roleRunning: false }]);
     const settled = idleTicks.length;
     assert.deepEqual(tables(), before, 'the idle check creates no table');
     assert.deepEqual(before.filter(name => /digest|annotation|extraction|consolidation|memory_key/.test(name)), []);
