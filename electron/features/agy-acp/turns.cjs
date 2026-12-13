@@ -228,10 +228,12 @@ class TurnQueue {
       // A backpressured prompt may still be waiting to write. Cancel follows it on the wire.
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); }
       finally { this.requests.clear(); }
-      turn.cancelTimer = setTimeout(() => {
-        if (this.active === turn && !turn.settling && !turn.result) this.onDisconnect('cancel_timeout');
-      }, this.cancelTimeoutMs);
-      turn.cancelTimer.unref?.();
+      if (this.active === turn && !turn.settling && !turn.result && !this.stopped) {
+        turn.cancelTimer = setTimeout(() => {
+          if (this.active === turn && !turn.settling && !turn.result) this.onDisconnect('cancel_timeout');
+        }, this.cancelTimeoutMs);
+        turn.cancelTimer.unref?.();
+      }
     } else {
       this.settle(turn, { status: 'interrupted', terminalReason: 'cancelled', error: null }, 'rejected');
       this.pump();

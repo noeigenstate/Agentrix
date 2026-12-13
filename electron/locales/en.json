@@ -3611,5 +3611,11 @@
   "额度与计费": "Clearer usage & billing",
   "套餐额度与三家用量读取更准确，支持按项目选择 Claude 计费方式，以及 Codex 超快档位。": "Plan quotas and usage readings across all three providers are more accurate, with per-project Claude billing choices and Codex ultrafast speed.",
   "{name} 取消当前回复超时，连接已断开。": "{name} took too long to cancel the current reply, so the connection was closed.",
-  "已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。": "No new activity for {minutes} min. You can keep waiting, or press Esc to interrupt."
+  "已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。": "No new activity for {minutes} min. You can keep waiting, or press Esc to interrupt.",
+  "停止即清队列": "Stop clears the queue",
+  "按 Esc 或停止按钮时，排队等待的后续消息会退回为可重发或丢弃的未送达卡片，不再自动接着跑；点「立刻发」才只打断当前回复。": "Pressing Esc or Stop returns queued messages as undelivered cards you can resend or discard instead of running them one by one; Send now still interrupts only the current reply.",
+  "卡住自动兜底": "Timeouts for stuck replies",
+  "取消回复 15 秒无响应或整轮长时间没有新动静时，会自动断开并回收卡住的后台进程；超过两分钟无动静也会温和提醒。": "If cancelling goes unanswered for 15 seconds or a reply stays silent for too long, the session disconnects and cleans up stuck processes, with a gentle note after two silent minutes.",
+  "队列与预览": "Queue order and previews",
+  "排队消息不再插到最新回复上方，发消息后自动滚到底部；点击不存在的图片路径时准确提示找不到图片，不再误报格式不对。": "Queued messages stay below the latest reply, sending scrolls back to the bottom, and clicking a missing image path says the image was not found instead of calling it a non-image."
 }

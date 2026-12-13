@@ -1329,9 +1329,11 @@ test('the working line is the round’s: each round counts from its own start, a
   assert.deepEqual(first.round, { id: 'a', startedAt: 1002, lastActivityAt: 1002 });
   const moved = applyEvents(first, [ev('item.delta', { channel: 'reasoning-summary', text: '…' }, { itemId: 'r' }), ev('turn.diff', { diff: '+x' })]).model;
   assert.deepEqual([moved.round.startedAt, moved.round.lastActivityAt], [1002, 1004], 'a reasoning summary and a diff are signs of work');
-  const ended = applyEvents(moved, [ev('turn.completed', { status: 'completed' })]).model;
+  const answered = applyEvents(moved, [ev('request.opened', { requestId: 'q1' }), ev('request.resolved', { requestId: 'q1' })]).model;
+  assert.deepEqual([answered.round.startedAt, answered.round.lastActivityAt], [1002, 1006], 'resolving a waiting request resets silence');
+  const ended = applyEvents(answered, [ev('turn.completed', { status: 'completed' })]).model;
   assert.equal(ended.round, null);
-  assert.deepEqual(applyEvents(ended, [ev('turn.started', {}, { turnId: 'b' })]).model.round, { id: 'b', startedAt: 1006, lastActivityAt: 1006 });
+  assert.deepEqual(applyEvents(ended, [ev('turn.started', {}, { turnId: 'b' })]).model.round, { id: 'b', startedAt: 1008, lastActivityAt: 1008 });
 
   const view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: null })], {});
   try {

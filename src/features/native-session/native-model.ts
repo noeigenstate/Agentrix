@@ -77,7 +77,7 @@ const OVER_STATES = new Set(['stopped', 'failed', 'disconnected']);
 // The card a channel's first delta creates when the item itself was not announced.
 const DELTA_KIND: Record<string, string> = { text: 'agent-message', output: 'command', plan: 'plan' };
 // The events that show the turn under way is still at work (a reasoning summary's delta included, though it is no part of the conversation).
-const ACTIVITY = new Set(['item.upsert', 'item.delta', 'request.opened', 'context.compacting', 'context.compacted', 'turn.diff', 'plan.updated']);
+const ACTIVITY = new Set(['item.upsert', 'item.delta', 'request.opened', 'request.resolved', 'context.compacting', 'context.compacted', 'turn.diff', 'plan.updated']);
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 const object = (value: unknown): Payload => (value && typeof value === 'object' && !Array.isArray(value) ? value as Payload : {});
