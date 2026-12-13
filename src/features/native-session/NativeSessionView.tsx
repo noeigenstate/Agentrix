@@ -12,8 +12,9 @@ import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFitt
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { actionText } from '../agents/action-text';
 import { roleOf, roleRuns } from '../../shared/role-steps.ts';
-import { dictateInto } from '../voice/voice-input';
+import { dictateInto, voiceBoxChanged } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
+import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, missedWords, MentionTargets, OwnerDecisionLine, pastedPicture,
   PendingPromptEntries, QuoteChip, quoteExcerpt,
@@ -275,15 +276,25 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   voiceInput.current = { open, edit };
   useLayoutEffect(() => {
     let current = true;
+    // A correction that follows swaps the words in place (write); the caret goes after them. One that arrives by itself (focus false) leaves
+    // the focus where the owner put it; read is the box's text as it is now, ahead of the state, so words typed a moment ago are never overwritten.
+    const write = (value: string, at: number, focus = true) => {
+      if (!current || !voiceInput.current.open) return;
+      caret.current = at; voiceInput.current.edit(value);
+      if (focus) box.current?.focus();
+    };
     const unregister = dictateInto(terminalId, words => {
       const node = box.current;
       if (!current || !voiceInput.current.open || !node) return;
       const here = document.activeElement === node, at = here ? node.selectionStart : node.value.length, end = here ? node.selectionEnd : node.value.length;
-      caret.current = at + words.length;
-      voiceInput.current.edit(node.value.slice(0, at) + words + node.value.slice(end)); node.focus();
-    }, { available: () => current && voiceInput.current.open, sessionId });
+      const value = node.value.slice(0, at) + words + node.value.slice(end);
+      write(value, at + words.length);
+      return { at, value };
+    }, { available: () => current && voiceInput.current.open, sessionId, write, read: () => box.current?.value ?? '' });
     return () => { current = false; unregister(); };
   }, [terminalId, sessionId]);
+  // Any change of the box that dictation did not make (typing, sending, taking a message back) ends the offer to restore the raw words.
+  useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
   const attach = async (files: File[]) => {
     const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - carried.length);
@@ -399,6 +410,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       <div className="reading-notice-actions"><button type="button" className="button small" disabled={!!text.trim() || locked} onClick={() => take(item)}>{t('取回')}</button></div></li>)}</ul></div>}
     {quote && <QuoteChip quote={quote} onRemove={() => { setQuote(null); box.current?.focus(); }} />}
     {commandList(palette)}
+    <VoiceUndoBar id={terminalId} />
     <div className="reading-composer">
       <MentionPalette mentions={mentions} />
       {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { setTargets(list => list.filter(member => member.seat !== seat)); box.current?.focus(); }} />}

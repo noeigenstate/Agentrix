@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { easeVoiceLevel } = require('../src/features/voice/voice-level.ts');
+const { preprocessVoice, normalizeLevel, trimSilence, VOICE_RATE } = require('../src/features/voice/voice-preprocess.ts');
+const { VoiceSegmenter } = require('../src/features/voice/voice-vad.ts');
 
 test('voice envelope attacks quickly, releases slowly and never overshoots', () => {
   const attack = easeVoiceLevel(0, 1, 40), release = easeVoiceLevel(1, 0, 40);
@@ -57,9 +59,9 @@ test('the actual capture worklet sends one level per 4096 samples, plus the fina
   assert.equal(messages[1].samples.length, 128); assert.equal(messages[2].flushed, true);
 });
 
-function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = null } = {}) {
+function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = null, gate = null, bridge = {}, tail = new ArrayBuffer(0) } = {}) {
   const events = new Map();
-  let emit, notifications = 0, subscribed = false, recognize, opens = 0;
+  let emit, notifications = 0, subscribed = false, recognize, opens = 0, phrase = null, started = 0;
   const pasted = [], written = [], timers = [], media = { lists: 0, watchers: [] };
   const ready = { ready: true, phase: 'ready' };
   stubGlobals(t, {
@@ -67,23 +69,25 @@ function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = nu
     document: { querySelector: () => null, addEventListener: (name, fn) => events.set(name, fn) },
     navigator: { mediaDevices: { addEventListener: (name, fn) => media.watchers.push([name, fn]), enumerateDevices: async () => { media.lists++; return devices; } } },
     window: { agentrix: { onVoiceState() {}, getVoiceState: async () => ({ ok: true, value: ready }), warmVoice() {},
-      transcribe: () => new Promise(resolve => { recognize = resolve; }), pasteTerminal: async (...args) => { pasted.push(args); return { ok: true }; }, writeTerminal: (...args) => written.push(args) } },
+      transcribe: () => new Promise(resolve => { recognize = resolve; }), pasteTerminal: async (...args) => { pasted.push(args); return { ok: true }; },
+      writeTerminal: (...args) => written.push(args), ...bridge } },
   });
   const controller = rendererLoader({
     react: { useSyncExternalStore(subscribe, get) {
       if (!subscribed) { subscribed = true; subscribe(() => notifications++); } return get();
     } },
     './voice-audio': { MicrophoneCapture: class {
-      async open(_id, onLevel) { opens++; if (openError) throw openError; emit = onLevel; }
+      async open(_id, onLevel) { opens++; await gate; if (openError) throw openError; emit = onLevel; }
       async close() {}
-      startRecording() {}
-      async stopRecording() { return new ArrayBuffer(0); }
+      startRecording(onPhrase) { started++; phrase = onPhrase; }
+      async stopRecording() { return tail; }
     } },
+    './voice-context': { voiceContext: () => ({ projectId: 'project', hotwords: ['README'] }) },
     './i18n': { t: text => text }, './platform': {}, './shortcuts': { shortcut: () => 'Ctrl+T' },
   })('src/features/voice/voice-input.ts');
   controller.useVoice();
   return { controller, emit: value => emit(value), get notifications() { return notifications; },
-    pasted, written, timers, media, get opens() { return opens; },
+    pasted, written, timers, media, get opens() { return opens; }, get started() { return started; }, phrase: wav => phrase(Promise.resolve(wav)),
     enter() { let taken = false; events.get('keydown')({ key: 'Enter', isComposing: false, preventDefault() { taken = true; }, stopPropagation() {} }); return taken; },
     recognize: result => recognize(result), cancel() { events.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); } };
 }
@@ -230,4 +234,168 @@ test('the shared microphone button retains icons and status, stops click propaga
   snapshot = { ...snapshot, model: { ready: false, phase: 'downloading', percent: 40 } }; assert.equal(button(false).props.title, '语音模型下载中 {percent}%');
   snapshot = { ...snapshot, model: { ready: false, phase: 'missing' } }; assert.equal(button(false).props.title, '点击下载语音模型');
   snapshot = { ...snapshot, microphone: true }; assert.equal(button(false).props.title, '麦克风已连接 · 点击下载语音模型');
+});
+
+test('the window says the microphone is being prepared until it really records, and Enter before that records nothing', async t => {
+  let ready; const gate = new Promise(resolve => { ready = resolve; });
+  const f = voiceController(t, { gate }); await flush();
+  const opening = f.controller.toggleDictation('terminal', 'session', assert.fail);
+  await flush();
+  assert.equal(f.controller.useVoice().opening, true); assert.equal(f.started, 0, 'nothing is recorded before the microphone is open');
+  assert.equal(f.enter(), true); await flush(); assert.equal(f.controller.useVoice().recording, null);
+  ready(); await opening; assert.equal(f.started, 0, 'a cancelled open never starts recording');
+  const second = voiceController(t); await flush(); await second.controller.toggleDictation('terminal', 'session', assert.fail);
+  assert.equal(second.controller.useVoice().opening, false); assert.equal(second.started, 1);
+});
+
+test('phrases are recognized while talking, Enter sends only the rest, and the words come from the finished session', async t => {
+  const calls = [], tail = new ArrayBuffer(8);
+  const bridge = { transcribeVoiceSegment: async (...args) => { calls.push(['segment', ...args]); return { ok: true, value: { sessionId: args[0], seq: args[1], text: 'hello' } }; },
+    finishVoiceSession: async (...args) => { calls.push(['finish', ...args]); return { ok: true, value: { text: 'hello world' } }; },
+    cancelVoiceSession: async (...args) => { calls.push(['cancel', ...args]); return { ok: true, value: true }; }, transcribe: assert.fail };
+  const f = voiceController(t, { bridge, tail }); await flush();
+  await f.controller.toggleDictation('terminal', 'session', assert.fail);
+  const phrase = new ArrayBuffer(4); f.phrase(phrase); await flush();
+  const [, id, seq, audio, options] = calls[0];
+  assert.deepEqual([seq, audio, options], [0, phrase, { projectId: 'project', hotwords: ['README'] }]); assert.equal(f.controller.useVoice().draft, 'hello');
+  f.enter(); await flush(); await flush();
+  assert.deepEqual(calls[1], ['finish', id, tail, { ...options, progressive: false }]); assert.deepEqual(f.pasted, [['terminal', 'hello world', 'session']]);
+  assert.equal(calls.length, 2, 'a finished session is not cancelled'); assert.equal(f.controller.useVoice().draft, '');
+});
+
+test('Escape cancels the phrase session, and a late phrase result never reaches the window', async t => {
+  const calls = []; let late;
+  const bridge = { transcribeVoiceSegment: (...args) => { calls.push(['segment', ...args]); return new Promise(resolve => { late = resolve; }); },
+    finishVoiceSession: assert.fail, cancelVoiceSession: async (...args) => { calls.push(['cancel', ...args]); return { ok: true, value: true }; } };
+  const f = voiceController(t, { bridge }); await flush();
+  await f.controller.toggleDictation('terminal', 'session', assert.fail);
+  f.phrase(new ArrayBuffer(4)); await flush(); f.cancel(); await flush();
+  assert.deepEqual(calls.map(call => call.slice(0, 2)), [['segment', calls[0][1]], ['cancel', calls[0][1]]]);
+  late({ ok: true, value: { text: 'late' } }); f.phrase(new ArrayBuffer(4)); await flush();
+  assert.equal(f.controller.useVoice().draft, ''); assert.equal(calls.length, 2, 'nothing more is sent after cancel');
+});
+
+// A box that swaps words in place: dictation appends, write replaces the whole text.
+function correctedBox(f, id = 'native', sessionId = 'runtime', readable = false) {
+  const box = { value: 'say ', writes: [], focus: [] };
+  box.unregister = f.controller.dictateInto(id, words => { const at = box.value.length; box.value += words; return { at, value: box.value }; },
+    { sessionId, write: (value, caret, focus) => { box.value = value; box.writes.push(value); box.focus.push(focus); }, read: readable ? () => box.value : undefined });
+  return box;
+}
+function correcting(t, transcript) {
+  const calls = [], heard = {};
+  const bridge = { transcribeVoiceSegment: assert.fail, cancelVoiceSession: async () => ({ ok: true, value: true }),
+    finishVoiceSession: async (...args) => { calls.push(args); return { ok: true, value: transcript }; }, onVoiceCorrected: fn => { heard.emit = fn; return () => {}; } };
+  return { f: voiceController(t, { bridge }), calls, heard };
+}
+const dictate = async (f, id = 'native', session = null) => { await f.controller.toggleDictation(id, session, assert.fail); f.enter(); await flush(); await flush(); };
+
+test('a fast correction goes in at once and 恢复原稿 puts the raw words back; the offer ends after 5 s', async t => {
+  const { f, calls } = correcting(t, { text: 'open README', rawText: 'open read me', corrected: true }); await flush();
+  const box = correctedBox(f); await dictate(f);
+  assert.equal(calls[0][2].progressive, true, 'a box that swaps words asks for the progressive result');
+  assert.equal(box.value, 'say open README'); assert.equal(f.controller.useVoice().corrected.id, 'native');
+  f.controller.restoreVoiceDraft('native');
+  assert.equal(box.value, 'say open read me'); assert.equal(f.controller.useVoice().corrected, null);
+  await dictate(f); f.timers.filter(timer => timer.delay === 5000).at(-1).run();
+  assert.equal(f.controller.useVoice().corrected, null, 'five seconds end the offer'); box.unregister();
+});
+
+test('a slow device gets the draft first and the correction swapped in place, with the offer to restore', async t => {
+  const { f, heard } = correcting(t, { text: 'git status', rawText: 'git status', corrected: false, pendingCorrectionId: 'c1' }); await flush();
+  const box = correctedBox(f); await dictate(f);
+  assert.equal(box.value, 'say git status');
+  heard.emit({ id: 'other', text: 'x', rawText: 'git status', corrected: true }); assert.equal(box.value, 'say git status', 'another correction is not ours');
+  heard.emit({ id: 'c1', text: 'git stash', rawText: 'git status', corrected: true });
+  assert.equal(box.value, 'say git stash'); assert.equal(f.controller.useVoice().corrected.id, 'native');
+  f.controller.voiceBoxChanged('native', 'say git stash'); assert.ok(f.controller.useVoice().corrected, 'the swap itself is no edit');
+  f.controller.voiceBoxChanged('native', 'say git stash!'); assert.equal(f.controller.useVoice().corrected, null, 'an edit ends the offer'); box.unregister();
+});
+
+test('a late correction is dropped after an edit, a session switch or 1.5 s', async t => {
+  const { f, heard } = correcting(t, { text: 'raw', rawText: 'raw', corrected: false, pendingCorrectionId: 'c1' }); await flush();
+  const late = { id: 'c1', text: 'fixed', rawText: 'raw', corrected: true };
+  let box = correctedBox(f); await dictate(f);
+  f.controller.voiceBoxChanged('native', box.value + ' typed'); heard.emit(late); assert.deepEqual(box.writes, [], 'nothing is swapped'); box.unregister();
+  box = correctedBox(f); await dictate(f); box.unregister();
+  const next = correctedBox(f, 'native', 'next'); heard.emit(late); assert.deepEqual(next.writes, [], 'the new session never takes it'); next.unregister();
+  box = correctedBox(f); await dictate(f); f.timers.filter(timer => timer.delay === 1500).at(-1).run();
+  heard.emit(late); assert.deepEqual(box.writes, []); assert.equal(f.controller.useVoice().corrected, null); box.unregister();
+});
+
+test('a late correction never takes the focus while 恢复原稿 does, and words typed before the box reported them are never overwritten', async t => {
+  const { f, heard } = correcting(t, { text: 'git status', rawText: 'git status', corrected: false, pendingCorrectionId: 'c1' }); await flush();
+  const late = { id: 'c1', text: 'git stash', rawText: 'git status', corrected: true };
+  let box = correctedBox(f, 'native', 'runtime', true); await dictate(f);
+  heard.emit(late); f.controller.restoreVoiceDraft('native');
+  assert.equal(box.value, 'say git status'); assert.deepEqual(box.focus, [false, true]); box.unregister();
+  box = correctedBox(f, 'native', 'runtime', true); await dictate(f);
+  box.value += '!'; heard.emit(late);
+  assert.deepEqual(box.writes, [], 'the typed box keeps its words'); assert.equal(f.controller.useVoice().corrected, null); box.unregister();
+});
+
+test('a terminal asks for the finished words only and gets one paste with no key to take any back', async t => {
+  const { f, calls } = correcting(t, { text: 'npm test', rawText: 'npm tests', corrected: true }); await flush();
+  await dictate(f, 'terminal', 'session');
+  assert.equal(calls[0][2].progressive, false);
+  assert.deepEqual(f.pasted, [['terminal', 'npm test', 'session']]); assert.deepEqual(f.written, []);
+  assert.equal(f.controller.useVoice().corrected, null);
+});
+
+test('unmounting the box ends its offer to restore', async t => {
+  const { f } = correcting(t, { text: 'fixed', rawText: 'raw', corrected: true }); await flush();
+  const box = correctedBox(f); await dictate(f);
+  assert.ok(f.controller.useVoice().corrected); box.unregister();
+  assert.equal(f.controller.useVoice().corrected, null); f.controller.restoreVoiceDraft('native'); assert.equal(box.value, 'say fixed');
+});
+
+// Seconds of a 220 Hz tone at amplitude (speech stand-in), or of faint noise at amplitude (a quiet room).
+const tone = (seconds, amplitude, rate = VOICE_RATE) => Float32Array.from({ length: Math.round(seconds * rate) }, (_, i) => amplitude * Math.sin(2 * Math.PI * 220 * i / rate));
+const hush = (seconds, rate = VOICE_RATE) => Float32Array.from({ length: Math.round(seconds * rate) }, (_, i) => .001 * Math.sin(i * 1.7));
+const join = (...parts) => {
+  const out = new Float32Array(parts.reduce((sum, part) => sum + part.length, 0)); let at = 0;
+  for (const part of parts) { out.set(part, at); at += part.length; } return out;
+};
+const seconds = samples => samples.length / VOICE_RATE;
+const peak = samples => samples.reduce((top, value) => Math.max(top, Math.abs(value)), 0);
+
+test('silence around the words is cut down to a 150 ms guard either side, and a silent recording leaves nothing', () => {
+  const kept = seconds(trimSilence(join(hush(1), tone(.5, .2), hush(1))));
+  assert.ok(Math.abs(kept - .8) <= .021, `${kept}s kept`);
+  assert.equal(trimSilence(hush(2)).length, 0);
+  assert.equal(preprocessVoice(hush(2)).length, 0);
+});
+
+test('a recording ended by a key loses the key click at its end, but a very short one is left whole', () => {
+  const clicked = join(tone(1, .2), hush(.3), tone(.06, .9));
+  assert.ok(Math.abs(seconds(preprocessVoice(clicked, { keyEnded: true })) - 1.15) <= .021, 'ends at the words plus the guard');
+  assert.ok(seconds(preprocessVoice(clicked)) > 1.3, 'without a key press the end is speech and stays');
+  const short = join(tone(.2, .2), tone(.06, .9));
+  assert.equal(preprocessVoice(short, { keyEnded: true }).length, short.length, 'under 400 ms nothing is taken off the end');
+});
+
+test('levelling lifts quiet speech with a capped gain and never clips loud speech', () => {
+  const quiet = normalizeLevel(tone(1, .01));
+  assert.ok(Math.abs(peak(quiet) - .06) < 1e-3, 'gain stops at 6x so room noise is not raised further');
+  const loud = normalizeLevel(join(tone(1, .05), tone(.01, 1)));
+  assert.ok(peak(loud) <= .95 + 1e-6, 'peaks stay below full scale');
+  assert.equal(normalizeLevel(new Float32Array(10)).length, 10);
+});
+
+const feed = (segmenter, samples) => { const cuts = []; for (let at = 0; at < samples.length; at += 4096) cuts.push(...segmenter.push(samples.subarray(at, at + 4096))); return cuts; };
+
+test('a 550 ms pause after at least 1.5 s with words cuts the phrase off; a shorter stretch is kept whole', () => {
+  const rate = 48000, segmenter = new VoiceSegmenter(rate);
+  const cuts = feed(segmenter, join(tone(1.2, .1, rate), hush(.7, rate), tone(.4, .1, rate)));
+  assert.equal(cuts.length, 1);
+  assert.ok(cuts[0].length / rate > 1.4 && cuts[0].length / rate < 1.7, `${cuts[0].length / rate}s phrase`);
+  assert.ok(segmenter.take().length / rate > .6, 'the rest stays for the next phrase or Enter');
+  assert.deepEqual(feed(new VoiceSegmenter(rate), join(tone(.5, .1, rate), hush(.6, rate))), [], 'under 1.5 s nothing is cut');
+});
+
+test('a phrase with no pause is cut at 18 s at the quietest moment of its last 3 s', () => {
+  const rate = 16000, segmenter = new VoiceSegmenter(rate);
+  const cuts = feed(segmenter, join(tone(16.5, .1, rate), tone(.04, .02, rate), tone(3, .1, rate)));
+  assert.equal(cuts.length, 1);
+  assert.ok(Math.abs(cuts[0].length / rate - 16.52) <= .03, `${cuts[0].length / rate}s phrase`);
 });

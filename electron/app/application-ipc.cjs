@@ -47,7 +47,7 @@ function registerApplicationIpc(host) {
   registerGitIpc({ handle, findProject, projectGit,
     setBranch: (id, branch) => { setBranch(id, branch); if (branch) host.syncProjectCommits?.(store.findTerminal(id)?.project); },
     affectsEditor, allowEditorClose, getWindow: () => host.window, dialog, t });
-  registerVoiceIpc({ handle, voiceManager });
+  registerVoiceIpc({ handle, voiceManager, findProject, getSettings: () => store.settings, send });
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
   registerNativeIpc({ handle });
@@ -97,7 +97,7 @@ function registerAppWorkspace(host, handle) {
     },
     listProjectImageCandidates: folder => projectImageCandidates(folder, 6, store.settings.theme),
     getSettings: () => store.settings, updateStoreSettings,
-    clearRestorePlans: () => restorePlans.clear(), chooseVoiceModel: model => voiceManager.choose(model) });
+    clearRestorePlans: () => restorePlans.clear(), chooseVoiceModel: model => { voiceManager.configure(store.settings); voiceManager.choose(model); } });
 }
 
 function registerReadingIpc(host, handle) {

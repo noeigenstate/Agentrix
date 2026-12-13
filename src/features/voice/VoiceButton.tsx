@@ -5,30 +5,8 @@ import { easeVoiceLevel } from './voice-level';
 import './voice-overlay.css';
 import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
-import { Select } from '../../shared/Select';
 import { motionReduced, observeMotion } from '../../shared/motion';
 import { observeBounds } from '../../shared/observeBounds';
-
-// What each recognizer is for, shown with its name and download size.
-const VOICE_MODEL_KINDS: Record<string, string> = { sensevoice: '标准 · 速度快', qwen3: '高精度 · 中英混合' };
-const downloadSize = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
-
-// Settings: the offline recognizer for dictation, and how its download stands. The default downloads by itself
-// after installation; a model chosen later downloads in the background while the one in use keeps working.
-export function VoiceModelSetting({ choice, onChoose }: { choice: string; onChoose: (id: string) => void }) {
-  const { model: voice } = useVoice();
-  if (!voice?.models?.length) return null;
-  const chosen = voice.models.find(model => model.id === choice) ?? voice.models[0];
-  const status = chosen.phase === 'ready' ? <span className="voice-model-status is-ready" role="status">{t('已就绪')}</span>
-    : chosen.phase === 'downloading' ? <span className="voice-model-status" role="status">{voice.active && voice.active !== chosen.id
-      ? t('下载中 {percent}%，完成前继续使用 {model}', { percent: chosen.percent, model: voice.model }) : t('下载中 {percent}%', { percent: chosen.percent })}</span>
-    : <button type="button" className="button secondary small" title={chosen.error ? t(chosen.error) : undefined} onClick={() => void window.agentrix.prepareVoice()}>{chosen.phase === 'error' ? t('重试下载') : t('下载模型')}</button>;
-  return <span className="voice-model-setting">
-    <Select label={t('语音识别模型')} value={chosen.id} onChange={onChoose}
-      options={voice.models.map(model => ({ value: model.id, label: `${model.label} · ${t(VOICE_MODEL_KINDS[model.id] ?? '')}（${downloadSize(model.downloadBytes)}）` }))} />
-    {status}
-  </span>;
-}
 
 // Blue: a microphone is connected. Red: none is connected. Plain until the first dictation has looked for one,
 // and the title then claims nothing about the microphone either. Pulsing: recording this terminal.
@@ -36,7 +14,7 @@ export function VoiceButton({ terminalId, sessionId, name, size = 14, disabled =
   const voice = useVoice();
   const recording = voice.recording === terminalId, busy = voice.busy === terminalId;
   const model = voice.model, known = voice.microphone === true;
-  const status = recording ? t('正在录音 · Enter 或再次点击插入文字（Esc 取消）')
+  const status = recording ? (voice.opening ? t('正在准备麦克风…') : t('正在录音 · Enter 或再次点击插入文字（Esc 取消）'))
     : busy ? t('正在识别…')
     : voice.microphone === false ? t('未检测到麦克风')
     : model?.phase === 'downloading' ? (known ? t('麦克风已连接 · 语音模型下载中 {percent}%', { percent: model.percent }) : t('语音模型下载中 {percent}%', { percent: model.percent }))
@@ -115,17 +93,19 @@ function MicrophoneGlyph() {
 export function VoiceOverlay() {
   const voice = useVoice();
   const anchor = useCardBox(voice.recording || voice.busy);
-  const recording = !!voice.recording;
+  const recording = !!voice.recording, opening = recording && voice.opening;
   const stage = useVoiceLevel(voice.recording);
   if (!recording && !voice.busy) return null;
   // Without a visible card (for example, while a file preview covers it) the window centre is used.
   return <div className="voice-overlay-anchor" ref={anchor}><div className="voice-overlay" role="status" aria-live="polite" aria-label={t('语音输入')}>
-    <div className={`voice-stage ${recording ? 'is-recording' : 'is-busy'}`} ref={stage} aria-hidden="true">
+    <div className={`voice-stage ${opening ? 'is-opening' : recording ? 'is-recording' : 'is-busy'}`} ref={stage} aria-hidden="true">
       <Wave side="left" /><Wave side="right" />
       <i className="voice-halo is-far" /><i className="voice-halo is-near" />
       <div className={`voice-orb ${recording ? 'is-recording' : 'is-busy'}`}>{recording ? <MicrophoneGlyph /> : <SpinnerGap className="loading-spinner" />}</div>
     </div>
-    <b className="voice-title">{recording ? t('正在聆听…') : t('正在识别…')}</b>
+    <b className="voice-title">{opening ? t('正在准备麦克风…') : recording ? t('正在聆听…') : t('正在识别…')}</b>
+    {/* The phrases recognized so far, a preview only: the words go in once Enter is pressed. Not announced, to keep the status short. */}
+    {voice.draft && <p className="voice-draft" aria-hidden="true">{voice.draft}</p>}
     {recording && <span className="voice-overlay-keys"><kbd>Enter</kbd><span>{t('插入')}</span><i className="voice-keys-gap" /><kbd>Esc</kbd><span>{t('取消')}</span></span>}
   </div></div>;
 }

@@ -1,13 +1,12 @@
-const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { createHash } = require('node:crypto');
 const { Worker } = require('node:worker_threads');
-const { gunzip } = require('node:zlib');
-const { promisify } = require('node:util');
-
-const unzip = promisify(gunzip);
+const { digest, downloadAsset, extractTarball } = require('./features/voice/archive.cjs');
+const { detectHardware, listDevices, createGpuBreaker, GPU_FAILED } = require('./features/voice/hardware.cjs');
+const llama = require('./features/voice/llama-runtime.cjs');
+const { SherpaSttProvider, LlamaAsrProvider } = require('./features/voice/stt-provider.cjs');
+const { correctText } = require('./features/voice/corrector.cjs');
 
 const HOSTS = ['https://huggingface.co', 'https://hf-mirror.com'];
 // Every file is pinned to one repository revision, so a repository update can never change the verified bytes.
@@ -42,7 +41,11 @@ const MODELS = {
       { name: 'encoder.int8.onnx', size: 182491662, sha256: '60748d3e6744a57c9c91e1b17424a6c2990567e8adceb0783940c03ed98fa9d9' },
       { name: 'decoder.int8.onnx', size: 755914231, sha256: '4f6885be5959ae26af3089d38ee7972c5fafbeeb1cf8d5e76eab6d8b61ca5771' },
     ]),
-    config: file => ({ qwen3Asr: { convFrontend: file('conv_frontend.onnx'), encoder: file('encoder.int8.onnx'), decoder: file('decoder.int8.onnx'), tokenizer: file('tokenizer'), hotwords: '' } }),
+    // The default total length of 512 tokens cut dictation off silently after about 30 seconds.
+    config: file => ({ qwen3Asr: {
+      convFrontend: file('conv_frontend.onnx'), encoder: file('encoder.int8.onnx'), decoder: file('decoder.int8.onnx'), tokenizer: file('tokenizer'),
+      hotwords: '', maxTotalLen: 1024, maxNewTokens: 256,
+    } }),
   },
 };
 // Version and SHA-512 integrities must follow package-lock.json when sherpa-onnx is upgraded.
@@ -66,97 +69,25 @@ const CURRENT_RUNTIME = RUNTIMES[`${process.platform === 'win32' ? 'win' : proce
 // Downloaded after installation, and used while a model chosen later is still downloading.
 const DEFAULT_MODEL = 'sensevoice';
 const downloadBytes = (id, runtime = CURRENT_RUNTIME) => MODELS[id].files.reduce((total, file) => total + file.size, runtime?.size || 0);
-// Files from the previous Whisper engine, removed once so they stop occupying about 64 MB.
 // A loaded model holds a few hundred MB or more. It is released after this long without dictation and loaded
-// again while the next recording is being spoken (warm).
-const IDLE_RELEASE = 5 * 60 * 1000;
-
-async function digest(filename, algorithm = 'sha256') { const hash = createHash(algorithm); for await (const chunk of fs.createReadStream(filename)) hash.update(chunk); return hash.digest(algorithm === 'sha512' ? 'base64' : 'hex'); }
-async function verified(asset, filename) { return asset.integrity ? `sha512-${await digest(filename, 'sha512')}` === asset.integrity : await digest(filename) === asset.sha256; }
-
-async function downloadFrom(url, asset, filename, fetcher, signal, progress) {
-  const partial = filename + '.partial';
-  let offset = 0;
-  try { offset = (await fsp.stat(partial)).size; } catch { }
-  if (offset > asset.size) { await fsp.unlink(partial); offset = 0; }
-  if (offset < asset.size) {
-    const response = await fetcher(url, { headers: offset ? { Range: `bytes=${offset}-` } : {}, signal });
-    if (!response.ok || !response.body) throw new Error(`下载失败（HTTP ${response.status}），请检查网络后重试。`);
-    if (response.status === 206) { if (!response.headers.get('content-range')?.startsWith(`bytes ${offset}-`)) throw new Error('下载续传响应无效，请重试。'); }
-    else offset = 0;
-    const file = await fsp.open(partial, offset ? 'a' : 'w');
-    try {
-      for await (const value of response.body) {
-        if (signal.aborted) throw new Error('下载已暂停。');
-        if (offset + value.length > asset.size) throw new Error('下载文件大小不正确。');
-        await file.writeFile(value); offset += value.length; progress(offset);
-      }
-    } finally { await file.close(); }
-  }
-  if (offset !== asset.size) throw new Error('下载中断，稍后会自动继续。');
-  if (!await verified(asset, partial)) { await fsp.unlink(partial); throw new Error('下载文件校验失败，请重试。'); }
-  await fsp.rename(partial, filename);
-}
-
-// Tries each mirror in turn. A partial file is shared between mirrors because every mirror
-// serves identical bytes, and the pinned checksum rejects anything that is not.
-async function downloadAsset(asset, filename, fetcher, signal, progress) {
-  await fsp.mkdir(path.dirname(filename), { recursive: true });
-  try { if ((await fsp.stat(filename)).size === asset.size && await verified(asset, filename)) { progress(asset.size); return; } } catch { }
-  let failure;
-  for (const url of asset.urls || [asset.url]) {
-    if (signal.aborted) break;
-    try { return await downloadFrom(url, asset, filename, fetcher, signal, progress); }
-    catch (error) { failure = error; }
-  }
-  throw failure || new Error('下载已暂停。');
-}
-
-async function extractTarball(filename, directory, signal, keep = () => true) {
-  const invalidFormat = '语音引擎压缩包格式无效。';
-  const unsafePath = '语音引擎压缩包包含不安全路径。';
-  const tar = await unzip(await fsp.readFile(filename));
-  const links = [];
-  for (let offset = 0; offset < tar.length;) {
-    signal?.throwIfAborted();
-    if (offset + 512 > tar.length) throw new Error('语音引擎压缩包不完整。');
-    const header = tar.subarray(offset, offset + 512);
-    if (header.every(byte => byte === 0)) break;
-    const field = (start, length) => header.subarray(start, start + length).toString('utf8').split('\0', 1)[0];
-    const number = (start, length) => {
-      const value = field(start, length).trim();
-      if (!/^[0-7]+$/.test(value)) throw new Error(invalidFormat);
-      const parsed = parseInt(value, 8);
-      if (!Number.isSafeInteger(parsed)) throw new Error(invalidFormat);
-      return parsed;
-    };
-    const checksum = header.reduce((sum, byte, index) => sum + (index >= 148 && index < 156 ? 32 : byte), 0);
-    if (field(257, 6) !== 'ustar' || checksum !== number(148, 8)) throw new Error(invalidFormat);
-    const name = [field(345, 155), field(0, 100)].filter(Boolean).join('/');
-    if (name.startsWith('/') || /[\\:]/.test(name) || name.split('/').includes('..') || !/^package(?:\/|$)/.test(name)) throw new Error(unsafePath);
-    const relative = name.replace(/^package\/?/, ''), size = number(124, 12), mode = number(100, 8) & 0o777;
-    const type = field(156, 1), next = offset + 512 + Math.ceil(size / 512) * 512;
-    if (next > tar.length || !['', '0', '2', '5'].includes(type)) throw new Error(invalidFormat);
-    const target = path.join(directory, relative);
-    if (type === '2') {
-      const link = field(157, 100);
-      if (!link || link.startsWith('/') || /[\\:]/.test(link) || link.split('/').includes('..')) throw new Error(unsafePath);
-      if (relative && keep(relative)) links.push({ target, link });
-    } else if (type === '5') await fsp.mkdir(target, { recursive: true, mode });
-    else if (relative && keep(relative)) {
-      await fsp.mkdir(path.dirname(target), { recursive: true });
-      await fsp.writeFile(target, tar.subarray(offset + 512, offset + 512 + size), { flag: 'wx', mode });
-      await fsp.chmod(target, mode);
-    }
-    offset = next;
-  }
-  // Links are created last, so later file entries cannot write through an archive's symlink.
-  for (const { target, link } of links) {
-    signal?.throwIfAborted();
-    await fsp.mkdir(path.dirname(target), { recursive: true });
-    await fsp.symlink(link, target);
-  }
-}
+// again while the next recording is being spoken (warm); a machine with plenty of memory keeps it longer.
+const idleRelease = (total = os.totalmem()) => total >= 16 * 1024 ** 3 ? 25 * 60 * 1000 : 5 * 60 * 1000;
+const IDLE_RELEASE = idleRelease();
+const recognizerThreads = (cpus = os.cpus().length) => Math.min(8, Math.max(4, Math.floor(cpus / 2)));
+const RATE = 16000;
+// Audio longer than LONGEST is recognized in pieces cut at the quietest 20 ms between SHORTEST and LONGEST, so no
+// model limit truncates a long recording. A piece of a session shorter than SHORTEST_PIECE holds no speech.
+const SHORTEST = 16 * RATE, LONGEST = 22 * RATE, FRAME = RATE / 50, SHORTEST_PIECE = RATE / 5;
+// The recognizers settings may name. Qwen3-ASR runs as GGUF on the graphics card when one is usable, else on
+// sherpa-onnx; the 1.7B one is graphics only and falls back to the 0.6B sherpa model on the processor.
+const VOICE_MODEL_IDS = ['sensevoice', 'qwen3', 'qwen3-1.7b'];
+const VOICE_GPU_MODES = ['auto', 'cpu'];
+const VOICE_CORRECTORS = ['off', 'qwen3-0.6b', 'qwen3-1.7b'];
+const ASR = llama.manifest.asr, CORRECTORS = llama.manifest.correctors;
+const fileBytes = files => files.reduce((total, file) => total + file.size, 0);
+const missing = () => ({ phase: 'missing', percent: 0, error: null });
+const PAUSED = '下载已暂停，下次启动会继续。';
+const CORRECTOR_NOT_READY = '本地纠错模型尚未就绪。';
 
 async function runtimePresent(directory, runtime) {
   try {
@@ -182,14 +113,15 @@ async function downloadRuntime(runtime, directory, fetcher, signal, progress) {
   } finally { await fsp.rm(temporary, { recursive: true, force: true }); }
 }
 
-function validateAudio(value) {
+// minimum: bytes of samples below which a recording is refused as too short; pieces of a session pass 0.
+function validateAudio(value, minimum = 16000) {
   const bytes = Buffer.from(value instanceof ArrayBuffer ? new Uint8Array(value) : value);
   if (bytes.length < 44 || bytes.length > 20 * 1024 * 1024 ||
     bytes.toString('ascii', 0, 4) !== 'RIFF' || bytes.readUInt32LE(4) !== bytes.length - 8 || bytes.toString('ascii', 8, 12) !== 'WAVE' ||
     bytes.toString('ascii', 12, 16) !== 'fmt ' || bytes.readUInt32LE(16) !== 16 || bytes.readUInt16LE(20) !== 1 || bytes.readUInt16LE(22) !== 1 ||
     bytes.readUInt32LE(24) !== 16000 || bytes.readUInt32LE(28) !== 32000 || bytes.readUInt16LE(32) !== 2 || bytes.readUInt16LE(34) !== 16 ||
     bytes.toString('ascii', 36, 40) !== 'data' || bytes.readUInt32LE(40) !== bytes.length - 44 || (bytes.length - 44) % 2) throw new Error('录音数据无效，请重新录制。');
-  if (bytes.length - 44 < 16000) throw new Error('录音太短，请说完后再停止。');
+  if (bytes.length - 44 < minimum) throw new Error('录音太短，请说完后再停止。');
   return bytes;
 }
 
@@ -199,33 +131,214 @@ function samplesFromWav(bytes) {
   return samples;
 }
 
+function splitSamples(samples) {
+  const pieces = [];
+  let start = 0;
+  while (samples.length - start > LONGEST) {
+    let cut = start + LONGEST, quietest = Infinity;
+    for (let frame = start + SHORTEST; frame + FRAME <= start + LONGEST; frame += FRAME) {
+      let energy = 0;
+      for (let index = frame; index < frame + FRAME; index++) energy += samples[index] * samples[index];
+      if (energy < quietest) { quietest = energy; cut = frame + FRAME / 2; }
+    }
+    // Copies, because each piece's buffer is handed over to the worker.
+    pieces.push(samples.slice(start, cut)); start = cut;
+  }
+  pieces.push(samples.slice(start));
+  return pieces;
+}
+
+// Joins recognized pieces: a space only between two Latin words or after Latin punctuation, never next to Chinese.
+function joinTranscripts(parts) {
+  return parts.reduce((text, part) => {
+    const next = String(part ?? '').trim();
+    if (!next) return text;
+    return text + (/[A-Za-z0-9.,!?;:]$/.test(text) && /^[A-Za-z0-9]/.test(next) ? ' ' : '') + next;
+  }, '');
+}
+
 // One model is chosen in settings. Recordings go to it once it is downloaded; until then they go to the
 // default model, so choosing a larger one never interrupts dictation.
 class VoiceManager {
-  constructor({ directory, model = DEFAULT_MODEL, fetcher = fetch, changed = () => {}, idle = IDLE_RELEASE, worker = path.join(__dirname, 'voice-worker.cjs'), runtime = CURRENT_RUNTIME }) {
-    Object.assign(this, { directory, fetcher, changed, idle, workerFile: worker, runtime });
+  // hardware, llamaAsset, llamaRuntime and listDevices stand in for the machine and llama-server in tests.
+  constructor({ directory, model = DEFAULT_MODEL, fetcher = fetch, changed = () => {}, idle = IDLE_RELEASE, worker = path.join(__dirname, 'voice-worker.cjs'), runtime = CURRENT_RUNTIME,
+    hardware = detectHardware(), llamaAsset, llamaRuntime, listDevices: devices = listDevices, gpuMode = 'auto', corrector = 'off' }) {
+    Object.assign(this, { directory, fetcher, changed, idle, workerFile: worker, runtime, listDevices: devices });
     this.runtimeDirectory = runtime ? path.join(directory, 'runtime', `${runtime.name}-${RUNTIME_VERSION}`) : null;
-    this.choice = MODELS[model] ? model : DEFAULT_MODEL;
-    this.status = Object.fromEntries(Object.keys(MODELS).map(id => [id, { phase: 'missing', percent: 0, error: null }]));
+    this.choice = this.known(model) ? model : DEFAULT_MODEL;
+    this.status = Object.fromEntries(Object.keys(MODELS).map(id => [id, missing()]));
+    this.hardware = { backend: hardware.backend, gpuName: hardware.gpuName ?? null };
+    this.breaker = createGpuBreaker();
+    this.llamaAsset = llamaAsset === undefined ? llama.runtimeAsset(process.platform, process.arch, this.hardware.backend) : llamaAsset;
+    this.llamaDirectory = this.llamaAsset ? path.join(directory, 'llama', `runtime-${llama.manifest.release}-${this.llamaAsset.kind}`) : null;
+    this.llamaRuntime = llamaRuntime || llama.createLlamaRuntime({ binary: () => llama.serverBinary(this.llamaDirectory) });
+    this.gguf = Object.fromEntries(Object.keys(ASR).map(id => [id, missing()]));
+    this.correctorStatus = Object.fromEntries(Object.keys(CORRECTORS).map(id => [id, missing()]));
+    this.gpuMode = VOICE_GPU_MODES.includes(gpuMode) ? gpuMode : 'auto';
+    this.correctorChoice = VOICE_CORRECTORS.includes(corrector) ? corrector : 'off';
+    this.closer = new AbortController(); this.llamaListeners = new Set();
     this.transcribing = false;
     this.state = this.snapshot();
     this.requests = new Map(); this.sequence = 0;
+    this.queue = Promise.resolve(); this.pending = 0;
   }
+  known(id) { return Object.hasOwn(MODELS, id) || Object.hasOwn(ASR, id); }
   file(id, name) { return path.join(this.directory, MODELS[id].directory, name); }
-  // The model recordings go to now: the chosen one, else the default, else any downloaded one while the chosen one
-  // is not downloaded yet.
-  active() { return [this.choice, DEFAULT_MODEL, ...Object.keys(MODELS)].find(id => this.status[id].phase === 'ready') || null; }
+  llamaFile(section, id, name) { return path.join(this.directory, 'llama', llama.modelFolder(section, id), name); }
+  // The sherpa model standing for id on the processor.
+  sherpaId(id) { return Object.hasOwn(MODELS, id) ? id : id === 'qwen3-1.7b' ? 'qwen3' : DEFAULT_MODEL; }
+  gpuUsable() { return this.gpuMode !== 'cpu' && this.hardware.backend !== 'cpu' && !this.breaker.tripped && !!this.llamaAsset; }
+  // id is recognized on the graphics card once its GGUF files are there.
+  wantsGpu(id) { return this.gpuUsable() && Object.hasOwn(ASR, id); }
+  gpuModel() { return this.wantsGpu(this.choice) && this.llamaReady && this.gguf[this.choice].phase === 'ready' ? this.choice : null; }
+  // The sherpa model recordings go to now: the chosen one, else the default, else any downloaded one while the
+  // chosen one is not downloaded yet.
+  active() { return [this.sherpaId(this.choice), DEFAULT_MODEL, ...Object.keys(MODELS)].find(id => this.status[id].phase === 'ready') || null; }
+  statusOf(id) { return this.wantsGpu(id) ? this.gguf[id] : this.status[this.sherpaId(id)]; }
+  bytesOf(id) { return this.wantsGpu(id) ? this.llamaAsset.size + fileBytes(ASR[id].files) : downloadBytes(this.sherpaId(id), this.runtime); }
+  label(id) { return MODELS[id]?.label || ASR[id].label; }
   // phase, percent and error describe the model in use, or, before any is downloaded, the chosen one.
   snapshot() {
-    const active = this.active(), shown = this.status[active || this.choice];
+    const active = this.gpuModel() || this.active(), shown = active ? this.statusOf(active) : this.statusOf(this.choice);
+    const ids = [...new Set([...Object.keys(MODELS), ...Object.keys(ASR)])];
     return {
       phase: !active ? shown.phase : this.transcribing ? 'transcribing' : 'ready', ready: !!active, percent: shown.percent, error: shown.error,
-      model: MODELS[active || this.choice].label, downloadBytes: downloadBytes(this.choice, this.runtime), choice: this.choice, active,
-      models: Object.keys(MODELS).map(id => ({ id, label: MODELS[id].label, downloadBytes: downloadBytes(id, this.runtime), ...this.status[id] })),
+      model: this.label(active || this.choice), downloadBytes: this.bytesOf(this.choice), choice: this.choice, active,
+      models: ids.map(id => ({ id, label: this.label(id), downloadBytes: this.bytesOf(id), ...this.statusOf(id) })),
+      hardware: { backend: this.breaker.tripped ? 'cpu' : this.hardware.backend, gpuName: this.hardware.gpuName, fallbackReason: this.breaker.reason },
+      corrector: this.correctorSnapshot(),
+    };
+  }
+  correctorModel() {
+    const id = this.correctorChoice;
+    return id !== 'off' && this.llamaReady && this.correctorStatus[id].phase === 'ready' ? id : null;
+  }
+  correctorSnapshot() {
+    const choice = this.correctorChoice, shown = choice === 'off' ? null : this.correctorStatus[choice];
+    const downloading = Object.values(this.correctorStatus).find(status => status.phase === 'downloading');
+    const ready = !!this.correctorModel();
+    return {
+      phase: !this.llamaAsset ? 'unavailable' : downloading ? 'downloading' : ready ? 'ready' : shown?.phase === 'error' ? 'error' : 'idle',
+      ready, percent: downloading ? downloading.percent : null, choice, active: this.correctorModel(),
+      models: Object.keys(CORRECTORS).map(id => ({ id, bytes: fileBytes(CORRECTORS[id].files), ready: this.correctorStatus[id].phase === 'ready' })),
+      error: shown?.error || null, downloadBytes: choice === 'off' || !this.llamaAsset ? 0 : this.llamaAsset.size + fileBytes(CORRECTORS[choice].files),
     };
   }
   emit() { const next = this.snapshot(); if (JSON.stringify(next) === JSON.stringify(this.state)) return; this.state = next; this.changed(next); }
   set(id, patch) { Object.assign(this.status[id], patch); this.emit(); }
+  // Settings: whether the graphics card may be used, and which corrector (if any) runs after recognition.
+  configure({ voiceGpuMode, voiceCorrector } = {}) {
+    if (VOICE_GPU_MODES.includes(voiceGpuMode) && voiceGpuMode !== this.gpuMode) {
+      this.gpuMode = voiceGpuMode;
+      if (!this.gpuUsable()) {
+        void this.llamaRuntime.stop('stt');
+        // A GGUF download is of no use on the processor: the chosen model's processor files download instead.
+        if (this.download?.id.startsWith('gguf:') && !this.download.controller.signal.aborted) {
+          this.download.controller.abort();
+          void this.prepare(this.choice).catch(() => {});
+        }
+      }
+    }
+    if (VOICE_CORRECTORS.includes(voiceCorrector) && voiceCorrector !== this.correctorChoice) {
+      this.correctorChoice = voiceCorrector;
+      if (this.correctorDownload && this.correctorDownload.id !== voiceCorrector) this.correctorDownload.controller.abort();
+      if (voiceCorrector === 'off') void this.llamaRuntime.stop('corrector');
+    }
+    this.emit();
+  }
+  // Size is enough at startup; the full hash already ran when each file was downloaded.
+  async filesPresent(files, filename) {
+    try { for (const file of files) if ((await fsp.stat(filename(file.name))).size !== file.size) return false; } catch { return false; }
+    return true;
+  }
+  async readyLlama() {
+    if (!this.llamaAsset) return;
+    this.llamaReady = await llama.runtimePresent(this.llamaDirectory, this.llamaAsset);
+    if (!this.llamaReady) return;
+    await this.checkDevices();
+    const ready = async (section, statuses, id) => {
+      if (statuses[id].phase !== 'downloading' && await this.filesPresent(section === 'asr' ? ASR[id].files : CORRECTORS[id].files, name => this.llamaFile(section, id, name))) {
+        Object.assign(statuses[id], { phase: 'ready', percent: 100, error: null });
+      }
+    };
+    await Promise.all([...Object.keys(ASR).map(id => ready('asr', this.gguf, id)), ...Object.keys(CORRECTORS).map(id => ready('correctors', this.correctorStatus, id))]);
+    this.emit();
+  }
+  // The server confirms a device of the detected backend once per run; none means the processor from now on.
+  // Every caller waits for the same check, so none goes on before its answer.
+  checkDevices() {
+    if (this.hardware.backend === 'cpu' || !this.llamaReady) return Promise.resolve();
+    this.devicesChecked ??= (async () => {
+      const devices = await this.listDevices(llama.serverBinary(this.llamaDirectory), this.hardware.backend);
+      if (!devices.length) this.breaker.trip(GPU_FAILED);
+      else this.hardware.gpuName ??= devices[0].name;
+      this.emit();
+    })();
+    return this.devicesChecked;
+  }
+  // The llama.cpp server, downloaded once however many models wait for it; a caller's abort only stops its wait.
+  async installLlama(signal, progress) {
+    if (this.llamaReady) { progress(this.llamaAsset.size); await this.checkDevices(); return; }
+    this.llamaListeners.add(progress);
+    this.llamaInstall ??= llama.installRuntime(this.llamaAsset, this.llamaDirectory, this.fetcher, this.closer.signal, count => { for (const listener of this.llamaListeners) listener(count); })
+      .then(() => { this.llamaReady = true; }).finally(() => { this.llamaInstall = null; });
+    const aborted = new Promise((_, reject) => signal.addEventListener('abort', () => reject(new Error('下载已暂停。')), { once: true }));
+    try { await Promise.race([this.llamaInstall, aborted]); } finally { this.llamaListeners.delete(progress); }
+    await this.checkDevices();
+  }
+  // One download per slot ('download' for recognizers, 'correctorDownload' for correctors). A live download of the
+  // same id is the one to wait for; any other ends first, so two writers never share a partial file.
+  async runDownload(slot, id, status, total, paused, work) {
+    while (this[slot]) {
+      const previous = this[slot];
+      if (previous.id === id && !previous.controller.signal.aborted) return previous.promise;
+      previous.controller.abort();
+      await previous.promise.catch(() => {});
+    }
+    const controller = new AbortController();
+    const update = patch => { Object.assign(status, patch); this.emit(); };
+    update({ phase: 'downloading', error: null });
+    const promise = (async () => {
+      try {
+        await work(controller.signal, count => update({ percent: Math.floor(count / total * 100) }));
+        update({ phase: 'ready', percent: 100, error: null });
+      } catch (error) {
+        update(controller.signal.aborted ? { phase: 'missing', error: paused() } : { phase: 'error', error: error.message });
+        throw error;
+      } finally { if (this[slot]?.controller === controller) this[slot] = null; }
+      return this.snapshot();
+    })();
+    this[slot] = { id, controller, promise };
+    return promise;
+  }
+  // The llama.cpp server and then each pinned file of section's id, with progress over both.
+  llamaWork(section, id) {
+    return async (signal, progress) => {
+      await this.installLlama(signal, progress);
+      // The server found no usable device: GGUF recognizers would never run here.
+      if (section === 'asr' && !this.gpuUsable()) throw new Error(this.breaker.reason || GPU_FAILED);
+      let completed = this.llamaAsset.size;
+      progress(completed);
+      for (const file of llama.modelAssets(section, id)) {
+        await downloadAsset(file, this.llamaFile(section, id, file.name), this.fetcher, signal, count => progress(completed + count));
+        completed += file.size;
+      }
+    };
+  }
+  async prepareCorrector(id = this.correctorChoice) {
+    if (!Object.hasOwn(CORRECTORS, id)) throw new Error('无效的语音纠错模型设置。');
+    await this.getState();
+    if (!this.llamaAsset) throw new Error('本地识别引擎不支持当前平台。');
+    if (this.correctorStatus[id].phase === 'ready' && this.llamaReady) return this.snapshot();
+    await this.runDownload('correctorDownload', id, this.correctorStatus[id], this.llamaAsset.size + fileBytes(CORRECTORS[id].files), () => null, this.llamaWork('correctors', id));
+    return this.snapshot();
+  }
+  async cancelCorrector() {
+    const download = this.correctorDownload;
+    download?.controller.abort();
+    await download?.promise.catch(() => {});
+    return this.snapshot();
+  }
   async readyModels() {
     if (!this.runtimeReady) return;
     // Size is enough at startup; the full hash already ran when each file was downloaded.
@@ -237,6 +350,7 @@ class VoiceManager {
   }
   async getState() {
     this.initialized ??= (async () => {
+      await this.readyLlama();
       if (!this.runtime) {
         for (const id of Object.keys(MODELS)) this.set(id, { phase: 'error', error: '本地识别引擎不支持当前平台。' });
         return;
@@ -250,51 +364,37 @@ class VoiceManager {
   }
   // Downloads a model (the chosen one unless named). One download runs at a time; starting another pauses it,
   // and its partial files resume later.
+  // A model chosen for the graphics card downloads its GGUF files while the sherpa model in use keeps working.
   async prepare(id = this.choice) {
     await this.getState();
+    if (this.wantsGpu(id)) {
+      if (this.gguf[id].phase === 'ready' && this.llamaReady) return this.snapshot();
+      return this.runDownload('download', `gguf:${id}`, this.gguf[id], this.bytesOf(id), () => id === this.choice ? PAUSED : null, this.llamaWork('asr', id));
+    }
+    id = this.sherpaId(id);
     if (!this.runtime) throw new Error(this.status[id].error);
     if (this.status[id].phase === 'ready') return this.snapshot();
-    // A live download of this model is the one to wait for; any other (or one being stopped) ends first, so two
-    // writers never share a partial file.
-    while (this.download) {
-      const previous = this.download;
-      if (previous.id === id && !previous.controller.signal.aborted) return previous.promise;
-      previous.controller.abort();
-      await previous.promise.catch(() => {});
-    }
-    const controller = new AbortController();
-    this.set(id, { phase: 'downloading', error: null });
-    const promise = (async () => {
-      try {
-        const total = downloadBytes(id, this.runtime);
-        const progress = count => this.set(id, { percent: Math.floor(count / total * 100) });
-        if (!this.runtimeReady) {
-          await downloadRuntime(this.runtime, this.runtimeDirectory, this.fetcher, controller.signal, progress);
-          this.engineDirectory = this.runtimeDirectory;
-          this.runtimeReady = true;
-          await this.readyModels();
-        }
-        let completed = this.runtime.size;
-        progress(completed);
-        for (const file of MODELS[id].files) {
-          await downloadAsset(file, this.file(id, file.name), this.fetcher, controller.signal, count => progress(completed + count));
-          completed += file.size;
-        }
-        this.set(id, { phase: 'ready', percent: 100, error: null });
-      } catch (error) {
-        this.set(id, controller.signal.aborted ? { phase: 'missing', error: id === this.choice ? '下载已暂停，下次启动会继续。' : null } : { phase: 'error', error: error.message });
-        throw error;
-      } finally { if (this.download?.controller === controller) this.download = null; }
-      return this.snapshot();
-    })();
-    this.download = { id, controller, promise };
-    return promise;
+    return this.runDownload('download', id, this.status[id], downloadBytes(id, this.runtime), () => id === this.choice ? PAUSED : null, async (signal, progress) => {
+      if (!this.runtimeReady) {
+        await downloadRuntime(this.runtime, this.runtimeDirectory, this.fetcher, signal, progress);
+        this.engineDirectory = this.runtimeDirectory;
+        this.runtimeReady = true;
+        await this.readyModels();
+      }
+      let completed = this.runtime.size;
+      progress(completed);
+      for (const file of MODELS[id].files) {
+        await downloadAsset(file, this.file(id, file.name), this.fetcher, signal, count => progress(completed + count));
+        completed += file.size;
+      }
+    });
   }
   // Chosen in settings: downloads it if needed. The loaded recognizer changes between recordings (engine).
   choose(id) {
-    if (!MODELS[id] || id === this.choice) return;
+    if (!this.known(id) || id === this.choice) return;
     this.choice = id; this.emit();
-    if (this.download && this.download.id !== id) this.download.controller.abort();
+    const slot = this.wantsGpu(id) ? `gguf:${id}` : this.sherpaId(id);
+    if (this.download && this.download.id !== slot) this.download.controller.abort();
     void this.prepare(id).catch(() => {});
   }
   releaseWorker() { const worker = this.worker; this.worker = null; void worker?.terminate(); }
@@ -304,7 +404,7 @@ class VoiceManager {
     if (this.worker && this.workerModel === id) return this.worker;
     // A different model is now in use; the previous one has no recognition pending (transcribe runs one at a time).
     this.releaseWorker();
-    const threads = Math.min(4, Math.max(1, os.availableParallelism() - 2));
+    const threads = recognizerThreads();
     const worker = this.worker = new Worker(this.workerFile, { workerData: { model: MODELS[id].config(name => this.file(id, name)), threads, runtimeDirectory: this.engineDirectory } });
     this.workerModel = id;
     worker.on('message', ({ id, text, error }) => {
@@ -322,45 +422,119 @@ class VoiceManager {
     worker.on('exit', code => fail(`退出代码 ${code}`));
     return worker;
   }
-  // Counts the idle time again from now. When it runs out the worker and its model are released.
+  // Counts the idle time again from now. When it runs out the worker and its model are released, and the
+  // llama-servers stop so they hold no graphics memory.
   rest() {
+    if (this.closed) return;
     clearTimeout(this.idleTimer);
     this.idleTimer = setTimeout(() => {
-      if (this.requests.size) { this.rest(); return; }
+      if (this.requests.size || this.pending || this.correcting) { this.rest(); return; }
       this.releaseWorker();
+      void this.llamaRuntime.stop('stt').catch(() => {});
+      void this.llamaRuntime.stop('corrector').catch(() => {});
     }, this.idle);
     this.idleTimer.unref?.();
   }
   // Loads the model while a recording is still being spoken, so recognition starts at once.
   async warm() {
     await this.getState();
+    this.rest();
+    if (this.gpuModel()) void this.sttServer().catch(() => {});
     // A recognition still running keeps its worker, even if another model was chosen meanwhile.
-    if (this.active() && !this.requests.size) this.engine().postMessage({ warm: true });
+    else if (this.active() && !this.requests.size) this.engine().postMessage({ warm: true });
+    if (this.correctorModel()) void this.correctorServer().catch(() => {});
   }
-  async transcribe(audio) {
+  // Hotwords are read only for the models that take them (Qwen3-ASR, on either engine).
+  async usesHotwords() { await this.getState(); return ['qwen3', 'qwen3-1.7b'].includes(this.gpuModel() || this.active()); }
+  // A role's llama-server on the graphics card when usable. A graphics failure trips the breaker for this run: the
+  // corrector then starts on the processor, and recognition goes back to sherpa.
+  async llamaServer(role, files) {
+    const gpu = this.gpuUsable();
+    try { return await this.llamaRuntime.ensure(role, { ...files, gpu }); }
+    catch (error) {
+      if (!gpu || this.closed) throw error;
+      this.breaker.trip(GPU_FAILED); this.emit();
+      if (role === 'stt') throw error;
+      return this.llamaRuntime.ensure(role, { ...files, gpu: false });
+    }
+  }
+  sttServer() {
+    const id = this.gpuModel(), file = role => this.llamaFile('asr', id, ASR[id].files.find(item => item.role === role).name);
+    return this.llamaServer('stt', { model: file('model'), mmproj: file('mmproj') });
+  }
+  async correctorServer() {
+    const id = this.correctorModel();
+    try { return await this.llamaServer('corrector', { model: this.llamaFile('correctors', id, CORRECTORS[id].files[0].name) }); }
+    catch (error) {
+      // A corrector that cannot start even on the processor waits for the next prepareCorrector instead of retrying.
+      if (!this.closed) { Object.assign(this.correctorStatus[id], { phase: 'error', error: CORRECTOR_NOT_READY }); this.emit(); }
+      throw error;
+    }
+  }
+  // Stage 2: the corrected transcript, or rawText with a fallbackReason; never rejects.
+  async correct(rawText, context = {}) {
+    if (!this.correctorModel()) return { text: rawText, rawText, corrected: false, fallbackReason: CORRECTOR_NOT_READY };
+    this.correcting = (this.correcting || 0) + 1;
+    try {
+      return await correctText({ rawText, context, request: async (body, signal) => (await this.correctorServer()).request('/v1/chat/completions', {
+        body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal }) });
+    } finally { this.correcting--; this.rest(); }
+  }
+  // One piece on the graphics card when its model is there; a failure there finishes it, and the rest, on sherpa.
+  async recognizePiece(samples, hotwords) {
+    if (this.gpuModel()) {
+      try { return await new LlamaAsrProvider({ server: () => this.sttServer() }).recognize(samples, hotwords); }
+      catch (error) {
+        if (this.closed) throw error;
+        this.breaker.trip(GPU_FAILED); void this.llamaRuntime.stop('stt'); this.emit();
+        if (!this.active()) throw new Error(GPU_FAILED);
+      } finally { this.rest(); }
+    }
+    return new SherpaSttProvider((piece, words) => this.decode(piece, words)).recognize(samples, hotwords);
+  }
+  // A whole recording: refused when too short or when nothing was heard. hotwords: a comma-separated string.
+  async transcribe(audio, { hotwords = '' } = {}) {
+    const text = await this.recognizeAudio(audio, { hotwords });
+    if (!text) throw new Error('没有识别到文字，请靠近麦克风重试。');
+    return text;
+  }
+  // Recognitions run one at a time, in the order asked. partial: a piece of a session, which may be short or silent;
+  // skip(): true once the piece's session ended, so its queued work is dropped.
+  async recognizeAudio(audio, { hotwords = '', partial = false, skip = () => false } = {}) {
     const state = await this.getState();
     if (!state.ready) throw new Error(state.phase === 'downloading' ? `语音模型正在下载（${state.percent}%），完成后即可使用。` : '语音模型尚未下载。');
-    if (this.requests.size) throw new Error('正在识别上一段录音，请稍后。');
-    const samples = samplesFromWav(validateAudio(audio));
-    this.transcribing = true; this.emit();
-    try {
-      const id = ++this.sequence;
-      const raw = await new Promise((resolve, reject) => {
-        const timer = setTimeout(() => { this.requests.delete(id); reject(new Error('识别超时，请缩短录音后重试。')); }, 2 * 60 * 1000);
-        this.requests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
-        this.engine().postMessage({ id, samples }, [samples.buffer]);
-      });
-      const text = raw.trim();
-      if (!text) throw new Error('没有识别到文字，请靠近麦克风重试。');
-      return text;
-    } finally { this.transcribing = false; this.emit(); }
+    const samples = samplesFromWav(validateAudio(audio, partial ? 0 : 16000));
+    if (samples.length < SHORTEST_PIECE) return '';
+    this.pending++; this.transcribing = true; this.emit();
+    const run = this.queue.then(async () => {
+      if (skip()) return '';
+      const texts = [];
+      for (const piece of splitSamples(samples)) texts.push(await this.recognizePiece(piece, hotwords));
+      return joinTranscripts(texts);
+    });
+    this.queue = run.catch(() => {});
+    try { return await run; } finally { if (!--this.pending) { this.transcribing = false; this.emit(); } }
   }
-  // Shutdown: stop any download and fail pending recognitions before the worker goes away.
+  decode(samples, hotwords) {
+    if (this.closed) return Promise.reject(new Error('识别已取消。'));
+    const id = ++this.sequence;
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { this.requests.delete(id); reject(new Error('识别超时，请缩短录音后重试。')); }, 2 * 60 * 1000);
+      this.requests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
+      const worker = this.engine();
+      worker.postMessage({ id, samples, ...(hotwords && this.workerModel === 'qwen3' ? { hotwords } : {}) }, [samples.buffer]);
+    });
+  }
+  // Shutdown: stop any download and fail pending recognitions before the worker goes away; resolves once every
+  // llama-server this manager started is stopped by its process ID.
   close() {
-    this.download?.controller.abort(); clearTimeout(this.idleTimer);
+    this.closed = true; this.download?.controller.abort(); this.correctorDownload?.controller.abort(); this.closer.abort(); clearTimeout(this.idleTimer);
     for (const { reject } of this.requests.values()) reject(new Error('识别已取消。'));
     this.requests.clear();
     this.releaseWorker();
+    return this.llamaRuntime.close();
   }
 }
-module.exports = { VoiceManager, MODELS, DEFAULT_MODEL, RUNTIME_VERSION, RUNTIMES, downloadBytes, digest, downloadAsset, downloadRuntime, extractTarball, validateAudio, samplesFromWav };
+module.exports = { VoiceManager, MODELS, DEFAULT_MODEL, VOICE_MODEL_IDS, VOICE_GPU_MODES, VOICE_CORRECTORS, RUNTIME_VERSION, RUNTIMES, downloadBytes, digest,
+  downloadAsset, downloadRuntime, extractTarball, validateAudio, samplesFromWav,
+  splitSamples, joinTranscripts, recognizerThreads, idleRelease };

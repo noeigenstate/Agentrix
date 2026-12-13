@@ -6,7 +6,7 @@ const { CODEX_PERMISSIONS } = require('./codex-permissions.cjs');
 const { AGY_PERMISSIONS } = require('./agy-permissions.mjs');
 const { CLAUDE_PERMISSIONS, DEFAULT_CLAUDE_PERMISSIONS } = require('./claude-permissions.mjs');
 const { sanitizeProjectSvg } = require('./project-svg.cjs');
-const { MODELS: VOICE_MODELS, DEFAULT_MODEL: DEFAULT_VOICE_MODEL } = require('./voice.cjs');
+const { VOICE_MODEL_IDS, VOICE_GPU_MODES, VOICE_CORRECTORS, DEFAULT_MODEL: DEFAULT_VOICE_MODEL } = require('./voice.cjs');
 const { steps: UI_ZOOM_STEPS } = require('./window-zoom.json');
 const { retryFileOperation } = require('./file-retry.cjs');
 const { writeFileAtomic } = require('./atomic-write.cjs');
@@ -85,7 +85,8 @@ const defaults = {
   startView: DEFAULT_START, terminalRenderer: 'gpu', autoSave: true, activityPane: true,
   notifications: true, sound: true, language: 'en', theme: 'mono', shortcuts: {}, guideVersion: '', shell: 'powershell', closeToTray: true,
   explorerCollapsed: false, hideTreeNoise: false, fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
-  restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, updateChannel: 'stable', betaAgreement: null,
+  restoreSessions: true, focusAnimation: 'smooth', uiZoom: DEFAULT_ZOOM, voiceModel: DEFAULT_VOICE_MODEL, voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off',
+  updateChannel: 'stable', betaAgreement: null,
   codexPermissions: 'full', agyPermissions: 'full', claudePermissions: DEFAULT_CLAUDE_PERMISSIONS, claudeBackgroundTasks: false,
 };
 
@@ -94,6 +95,7 @@ const defaults = {
 // The user's picture is a small data URL made in the window (256x256 WebP, about 20 KB); anything else is dropped.
 const AVATAR_URL = /^data:image\/(?:webp|png|jpeg);base64,[A-Za-z0-9+/]+={0,2}$/;
 const AVATAR_MAX_LENGTH = 200_000;
+const VOICE_HOTWORDS_MAX = 500;
 const PROJECT_IMAGE_MODES = new Set(['auto', 'custom', 'number']);
 const SHORTCUT_ACTIONS = ['search', 'addProject', 'voice', 'overview', 'decisions', 'explorer', 'settings', 'nextProject', 'previousProject', 'projectAbove', 'projectBelow', 'maximize', 'fullscreen', 'newTerminal', 'removeProject'];
 const SHORTCUT = /^(?:(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:F(?:[1-9]|1[0-2]))|(?=Ctrl\+|Alt\+)(?:Ctrl\+)?(?:Alt\+)?(?:Shift\+)?(?:[A-Z0-9,./;'[\]\\=`-]|Space|Tab|Enter|Left|Right|Up|Down))$/;
@@ -139,7 +141,13 @@ function cleanSettings(input = {}) {
     theme: ['mono', 'light'].includes(input.theme) ? input.theme : defaults.theme,
     terminalRenderer: input.terminalRenderer === 'dom' ? 'dom' : 'gpu',
     // The offline recognizer for dictation (voice.cjs).
-    voiceModel: Object.hasOwn(VOICE_MODELS, input.voiceModel) ? input.voiceModel : defaults.voiceModel,
+    voiceModel: VOICE_MODEL_IDS.includes(input.voiceModel) ? input.voiceModel : defaults.voiceModel,
+    // Recognition and correction on the graphics card when one is usable ('auto'), or only on the processor.
+    voiceGpuMode: VOICE_GPU_MODES.includes(input.voiceGpuMode) ? input.voiceGpuMode : defaults.voiceGpuMode,
+    // The local model that corrects recognized text (features/voice/corrector.cjs), or 'off'.
+    voiceCorrector: VOICE_CORRECTORS.includes(input.voiceCorrector) ? input.voiceCorrector : defaults.voiceCorrector,
+    // The user's own dictation terms, comma or line separated (features/voice/hotwords.cjs).
+    voiceHotwords: typeof input.voiceHotwords === 'string' ? input.voiceHotwords.trim().slice(0, VOICE_HOTWORDS_MAX) : defaults.voiceHotwords,
     shortcuts: cleanShortcuts(input.shortcuts),
     // Local terminals: PowerShell or Command Prompt on Windows, Bash or zsh on macOS and Linux. Until chosen,
     // macOS uses Bash and Linux the login shell's kind. SSH projects always use Bash on the server.
@@ -489,4 +497,4 @@ class WorkspaceStore {
   }
 }
 
-module.exports = { WorkspaceStore, cleanSettings, CODEX_PERMISSIONS };
+module.exports = { WorkspaceStore, cleanSettings, CODEX_PERMISSIONS, VOICE_HOTWORDS_MAX, VOICE_GPU_MODES, VOICE_CORRECTORS };

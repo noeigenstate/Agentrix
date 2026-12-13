@@ -383,13 +383,16 @@ test('settings reject invalid layout and font values', () => {
     focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono',
     terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell', notifications: true, sound: false,
     closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
-    voiceModel: 'sensevoice', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
+    voiceModel: 'sensevoice', voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
   });
   // The spoken notice is gone: its old settings are dropped.
   const old = cleanSettings({ announce: true, announcePhrase: '{项目}', summary: { mode: 'local' } });
   assert.equal('announce' in old || 'announcePhrase' in old || 'summary' in old, false);
   assert.equal(cleanSettings({ autoSave: false }).autoSave, false);
   assert.equal(cleanSettings({ voiceModel: 'toString' }).voiceModel, 'sensevoice', 'only a listed recognizer can be chosen');
+  assert.deepEqual(['sensevoice', 'qwen3', 'qwen3-1.7b'].map(voiceModel => cleanSettings({ voiceModel }).voiceModel), ['sensevoice', 'qwen3', 'qwen3-1.7b']);
+  assert.deepEqual([cleanSettings({ voiceGpuMode: 'cpu', voiceCorrector: 'qwen3-1.7b' }), cleanSettings({ voiceGpuMode: 'gpu', voiceCorrector: 'qwen3' })]
+    .map(({ voiceGpuMode, voiceCorrector }) => [voiceGpuMode, voiceCorrector]), [['cpu', 'qwen3-1.7b'], ['auto', 'off']]);
   assert.equal(cleanSettings({ terminalRenderer: 'dom' }).terminalRenderer, 'dom'); assert.equal(cleanSettings({ terminalRenderer: 'canvas' }).terminalRenderer, 'gpu');
   assert.equal(cleanSettings({ language: 'fr' }).language, 'en');
   assert.equal(cleanSettings({ shell: 'cmd' }).shell, 'cmd');

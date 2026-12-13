@@ -9,6 +9,15 @@ function loadSherpa(load, runtimeDirectory) {
   return load('sherpa-onnx-node');
 }
 
+// hotwords: a comma-separated string, sent only for Qwen3-ASR; a recognizer whose stream has no options ignores it.
+function decodeSamples(asr, samples, hotwords) {
+  const stream = asr.createStream();
+  if (hotwords && typeof stream.setOption === 'function') stream.setOption('hotwords', hotwords);
+  stream.acceptWaveform({ sampleRate: 16000, samples });
+  asr.decode(stream);
+  return asr.getResult(stream).text || '';
+}
+
 function listen(parentPort, workerData) {
   const sherpa = loadSherpa(require, workerData.runtimeDirectory);
   let engine;
@@ -22,18 +31,12 @@ function listen(parentPort, workerData) {
     return engine;
   }
 
-  parentPort.on('message', ({ id, samples, warm }) => {
+  parentPort.on('message', ({ id, samples, warm, hotwords }) => {
     // Loading ahead of a recording; a failure is reported by the recognition that follows.
     if (warm) { try { recognizer(); } catch { } return; }
-    try {
-      const asr = recognizer();
-      const stream = asr.createStream();
-      stream.acceptWaveform({ sampleRate: 16000, samples });
-      asr.decode(stream);
-      parentPort.postMessage({ id, text: asr.getResult(stream).text || '' });
-    } catch (error) { parentPort.postMessage({ id, error: error.message || String(error) }); }
+    try { parentPort.postMessage({ id, text: decodeSamples(recognizer(), samples, hotwords) }); } catch (error) { parentPort.postMessage({ id, error: error.message || String(error) }); }
   });
 }
 
-module.exports = { loadSherpa };
+module.exports = { loadSherpa, decodeSamples };
 if (parentPort) listen(parentPort, workerData);

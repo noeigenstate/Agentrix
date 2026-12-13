@@ -1,0 +1,53 @@
+{
+  "release": "b13171",
+  "commit": "88405c1afe4557e6e90e078650d94d61a3a568aa",
+  "license": "MIT",
+  "runtimeBase": "https://github.com/ggml-org/llama.cpp/releases/download/b13171/",
+  "runtimes": {
+    "win32-x64": {
+      "vulkan": { "name": "llama-b13171-bin-win-vulkan-x64.zip", "size": 39010051, "sha256": "71436f810fce3195ce5f90603184cc14da31f5401c60d1624ef8c723ff74a0cd" },
+      "cpu": { "name": "llama-b13171-bin-win-cpu-x64.zip", "size": 25741203, "sha256": "5d91f747a77f5418ba825ec7f6b7a51c31fdbada720a51ad6ba3c3982525fbef" }
+    },
+    "darwin-arm64": {
+      "metal": { "name": "llama-b13171-bin-macos-arm64.tar.gz", "size": 17281988, "sha256": "2aabc6be47f7287c30c734c6af2118a765b8e1db17bde84af3a34c134561d84b" }
+    },
+    "darwin-x64": {
+      "cpu": { "name": "llama-b13171-bin-macos-x64.tar.gz", "size": 12864698, "sha256": "bae9cd399cb4d676a85c736edbc7c0ef4e186a5be615efd0b8d17bdaaff04b86" }
+    },
+    "linux-x64": {
+      "vulkan": { "name": "llama-b13171-bin-ubuntu-vulkan-x64.tar.gz", "size": 36947787, "sha256": "40233e459624654c2d05cc4e43df51c3072be4ac255e3d83e69380fe1a2708b0" },
+      "cpu": { "name": "llama-b13171-bin-ubuntu-x64.tar.gz", "size": 23947989, "sha256": "9dfd06783e12d2d03db426fa77497f380acea847b8b3ce1c24b9d6b11b401e9b" }
+    }
+  },
+  "modelHosts": ["https://huggingface.co", "https://hf-mirror.com"],
+  "asr": {
+    "qwen3": {
+      "label": "Qwen3-ASR 0.6B (GPU)", "repository": "ggml-org/Qwen3-ASR-0.6B-GGUF", "revision": "b98bf4381df3b400b929dcaff0dc83b6dafe221b", "license": "apache-2.0",
+      "files": [
+        { "role": "model", "name": "Qwen3-ASR-0.6B-Q8_0.gguf", "size": 804749536, "sha256": "05c9e10cecb37f6fc0cac0e786195dba82f12c15021f0b8a09473dbf3b6f090d" },
+        { "role": "mmproj", "name": "mmproj-Qwen3-ASR-0.6B-Q8_0.gguf", "size": 214392544, "sha256": "3b5e371a03e7d14bc1b5a66f38ff3c5eec3a99b3f96deb72b3814da9adafb16d" }
+      ]
+    },
+    "qwen3-1.7b": {
+      "label": "Qwen3-ASR 1.7B (GPU)", "repository": "ggml-org/Qwen3-ASR-1.7B-GGUF", "revision": "3b2c29585c2180452ccb14d3b6b58127f352400d", "license": "apache-2.0",
+      "files": [
+        { "role": "model", "name": "Qwen3-ASR-1.7B-Q8_0.gguf", "size": 2165035232, "sha256": "cd5f5ce9d7c9c03ff47d54d7f2726e63a39e61e3001640c5d08b6e4d3aed1e6d" },
+        { "role": "mmproj", "name": "mmproj-Qwen3-ASR-1.7B-Q8_0.gguf", "size": 355709376, "sha256": "24eaf9a96fa94fe36ed0c1de68d44cccdb3f2229ee614e5b1b5bab951bc37883" }
+      ]
+    }
+  },
+  "correctors": {
+    "qwen3-0.6b": {
+      "label": "Qwen3-0.6B", "repository": "unsloth/Qwen3-0.6B-GGUF", "revision": "50968a4468ef4233ed78cd7c3de230dd1d61a56b", "license": "apache-2.0",
+      "files": [
+        { "role": "model", "name": "Qwen3-0.6B-Q4_K_M.gguf", "size": 396705472, "sha256": "ac2d97712095a558e31573f62f466a3f9d93990898b0ec79d7c974c1780d524a" }
+      ]
+    },
+    "qwen3-1.7b": {
+      "label": "Qwen3-1.7B", "repository": "unsloth/Qwen3-1.7B-GGUF", "revision": "d7f544eead698dbd1f15126ef60b45a1e1933222", "license": "apache-2.0",
+      "files": [
+        { "role": "model", "name": "Qwen3-1.7B-Q4_K_M.gguf", "size": 1107409472, "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897" }
+      ]
+    }
+  }
+}

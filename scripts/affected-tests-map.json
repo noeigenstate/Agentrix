@@ -90,6 +90,7 @@
     "tests/updates-release.test.cjs",
     "tests/updates.test.cjs",
     "tests/user-avatar.test.cjs",
+    "tests/voice-corrector.test.cjs",
     "tests/voice-motion.test.cjs",
     "tests/voice-runtime.test.cjs",
     "tests/voice.test.cjs",
@@ -612,7 +613,7 @@
       "reason": "Reads the carried dispatch runtime and SSH companion inventories."
     },
     "electron/voice-worker.cjs": {
-      "digest": "23ef6ff9ca19352939940ad1c303907c645d9c007b2eaea776c719f5012f3a07",
+      "digest": "507049f7406ec7f8e3d133e992b508b4157997a25abb94028751d3621d81778a",
       "targets": [],
       "reason": "Loads the external Sherpa wrapper and seeds it with the native engine chosen by the voice runtime."
     },

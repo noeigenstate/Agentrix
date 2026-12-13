@@ -78,7 +78,7 @@ function settingsDialogFixture(t, props = {}) {
   const original = mod.require.bind(mod), empty = () => null;
   const components = {
     './AgentRuntimeSettings': { AgentRuntimeSettings: empty },
-    '../voice/VoiceButton': { VoiceModelSetting: empty }, '../shortcuts/ShortcutSettings': { ShortcutSettings: empty },
+    '../voice/VoiceSettings': { VoiceSettings: empty }, '../shortcuts/ShortcutSettings': { ShortcutSettings: empty },
     '../agents/AgentsSettings': { AgentsSettings: empty }, './TerminalFontSettings': { TerminalFontSettings: empty },
     './UserAvatarSetting': { UserAvatarSetting: Avatar }, './ThemeSetting': { ThemeSetting: empty },
     './ProjectImagesSettings': { ProjectImagesSettings: List }, './AboutSettings': { AboutSettings: empty },

@@ -1,6 +1,7 @@
 import { useEffect, useSyncExternalStore, type RefObject } from 'react';
-import { MicrophoneCapture } from './voice-audio';
-import type { VoiceState } from '../../shared/types';
+import { MicrophoneCapture, type VoicePhrase } from './voice-audio';
+import { voiceContext } from './voice-context';
+import type { Result, VoiceCorrectedEvent, VoiceState, VoiceTranscribeOptions, VoiceTranscript } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
 import { isMac, isLinux } from '../../shared/platform';
@@ -8,8 +9,12 @@ import { isMac, isLinux } from '../../shared/platform';
 // One shared dictation controller: a single microphone, one recording at a time,
 // and every terminal's microphone button reflecting the same device and model state.
 // label names the terminal being dictated to. Dictation only ever puts the words in: nothing is sent or submitted for the owner.
-type VoiceSnapshot = { microphone: boolean | null; model: VoiceState | null; recording: string | null; busy: string | null; label: string | null };
-let snapshot: VoiceSnapshot = { microphone: null, model: null, recording: null, busy: null, label: null };
+// opening: the recording has been asked for and the microphone is still starting, so nothing is heard yet.
+// draft: what the phrases already recognized while the owner talks say, shown until the words go in.
+// corrected: the box whose last dictation was corrected and may go back to the raw words (seq tells one correction from the next).
+type VoiceSnapshot = { microphone: boolean | null; model: VoiceState | null; recording: string | null; opening: boolean; busy: string | null; label: string | null; draft: string;
+  corrected: { id: string; seq: number } | null };
+let snapshot: VoiceSnapshot = { microphone: null, model: null, recording: null, opening: false, busy: null, label: null, draft: '', corrected: null };
 // Audio messages update the meter without notifying React's voice-state subscribers.
 let measuredLevel = 0;
 export function getVoiceLevel() { return measuredLevel; }
@@ -17,7 +22,11 @@ const listeners = new Set<() => void>();
 const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...patch }; listeners.forEach(listener => listener()); };
 
 const capture = new MicrophoneCapture();
-let target: { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void } | null = null;
+type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions };
+let target: Target | null = null;
+// One recording recognized in phrases: each phrase cut at a pause goes to the recognizer at once, the rest on Enter.
+type Phrases = { id: string; options: VoiceTranscribeOptions; sent: Promise<void>[]; drafts: string[] };
+let phrases: Phrases | null = null;
 let started = false;
 // Microphone opens run one after another, so a cancelled open that finishes late never closes a newer recording.
 let opening: Promise<unknown> = Promise.resolve();
@@ -26,15 +35,78 @@ let lastTerminal: string | null = null;
 // A reading view showing a terminal's conversation takes the words dictated to that terminal into its message
 // box instead. A text box of its own, such as the decision page's
 // (data-voice-target="<id>" on it, for the shortcut), takes dictation under its id with no terminal at all.
-type Composer = { insert: (text: string) => void; available: () => boolean; sessionId?: string };
+// A box that can swap words back (write) says where its insert went (at) and its whole text after (value); such a box shows the draft at
+// once and takes the correction in its place later. A box that cannot gets only the finished words.
+// write's focus is false for a correction that arrives by itself, so it never takes the focus from wherever the owner went; read gives the
+// box's text as it is now, before its change has been reported, so words typed a moment ago are never overwritten.
+type Inserted = { at: number; value: string };
+type Write = (value: string, caret: number, focus?: boolean) => void;
+type Composer = { insert: (text: string) => Inserted | void; available: () => boolean; sessionId?: string; write?: Write; read?: () => string };
 const composers = new Map<string, Composer>();
-export function dictateInto(id: string, insert: (text: string) => void, options: { available?: () => boolean; sessionId?: string } = {}) {
-  const composer = { insert, available: options.available ?? (() => true), sessionId: options.sessionId };
+export function dictateInto(id: string, insert: (text: string) => Inserted | void,
+  options: { available?: () => boolean; sessionId?: string; write?: Write; read?: () => string } = {}) {
+  const composer: Composer = { insert, available: options.available ?? (() => true), sessionId: options.sessionId, write: options.write, read: options.read };
   composers.set(id, composer);
   return () => {
     if (composers.get(id) === composer) composers.delete(id);
     if (target?.composer === composer) void cancelDictation();
+    if (placed?.composer === composer || waiting?.placed.composer === composer) forgetCorrection(id);
   };
+}
+
+// The words dictation last put into one box: where they start, the words now there, the raw recognition, and the box's whole text
+// right after — its version: any other text means the owner edited it (or sent it), and the record is gone.
+type Placed = { id: string; composer: Composer; at: number; text: string; rawText: string; value: string };
+const UNDO_MS = 5000, LATE_MS = 1500;
+let placed: Placed | null = null, waiting: { correctionId: string; placed: Placed } | null = null, correctionSeq = 0;
+function forgetCorrection(id: string) {
+  if (waiting?.placed.id === id) waiting = null;
+  if (placed?.id === id) { placed = null; set({ corrected: null }); }
+}
+// The box reports every change of its text; one that is not the text dictation left ends the offer to restore and drops a late correction.
+export function voiceBoxChanged(id: string, value: string) {
+  if (placed?.id === id && placed.value !== value || waiting?.placed.id === id && waiting.placed.value !== value) forgetCorrection(id);
+}
+export const dismissVoiceCorrection = forgetCorrection;
+const live = (record: Placed) => composers.get(record.id) === record.composer && record.composer.available();
+// A box whose text is no longer what dictation left keeps it: the swap is dropped.
+function swap(record: Placed, text: string, focus: boolean): Placed | null {
+  if (record.composer.read && record.composer.read() !== record.value) return null;
+  const value = record.value.slice(0, record.at) + text + record.value.slice(record.at + record.text.length);
+  record.composer.write!(value, record.at + text.length, focus);
+  return { ...record, text, value };
+}
+// For five seconds 恢复原稿 puts the raw words back where the corrected ones are.
+function offerUndo(record: Placed) {
+  placed = record; const seq = ++correctionSeq;
+  set({ corrected: { id: record.id, seq } });
+  setTimeout(() => { if (placed === record) forgetCorrection(record.id); }, UNDO_MS);
+}
+export function restoreVoiceDraft(id: string) {
+  const record = placed;
+  if (record?.id !== id) return;
+  forgetCorrection(id);
+  if (live(record)) swap(record, record.rawText, true);
+}
+// A correction that arrives within 1.5 s replaces the draft in place, unless the box changed or went meanwhile; a later one is dropped.
+function corrected(event: VoiceCorrectedEvent) {
+  const held = waiting;
+  if (!held || held.correctionId !== event.id) return;
+  waiting = null;
+  const text = event.text.trim();
+  if (!event.corrected || !text || text === held.placed.text || !live(held.placed)) return;
+  const swapped = swap(held.placed, text, false);
+  if (swapped) offerUndo(swapped);
+}
+function put(id: string, composer: Composer, said: VoiceTranscript) {
+  forgetCorrection(id);
+  const text = said.text.trim(), rawText = said.rawText?.trim() || text, spot = composer.insert(text);
+  if (!spot || !composer.write) return;
+  const record: Placed = { id, composer, at: spot.at, text, rawText, value: spot.value };
+  if (said.pendingCorrectionId) {
+    const held = waiting = { correctionId: said.pendingCorrectionId, placed: record };
+    setTimeout(() => { if (waiting === held) waiting = null; }, LATE_MS);
+  } else if (said.corrected && rawText !== text) offerUndo(record);
 }
 // Such a text box (the decision page's new work, a review's comments): the words go in at its caret, or at the end
 // when it has no focus; sending stays the box's own button.
@@ -66,6 +138,7 @@ function watchMicrophone() {
 function start() {
   if (started) return; started = true;
   window.agentrix.onVoiceState(model => set({ model }));
+  window.agentrix.onVoiceCorrected?.(corrected);
   void window.agentrix.getVoiceState().then(result => { if (result.ok) set({ model: result.value }); });
   document.addEventListener('visibilitychange', () => { if (document.hidden && snapshot.recording) void cancelDictation(); });
   document.addEventListener('focusin', event => {
@@ -97,29 +170,69 @@ function focusTerminal(id: string) {
   document.querySelector<HTMLTextAreaElement>(`[data-terminal-id="${CSS.escape(id)}"] .xterm-helper-textarea`)?.focus();
 }
 
+// A bridge from before phrase recognition (or a test's) recognizes the whole recording at the end instead.
+const phrased = () => typeof window.agentrix.transcribeVoiceSegment === 'function' && typeof window.agentrix.finishVoiceSession === 'function'
+  && typeof window.agentrix.cancelVoiceSession === 'function';
+// A space only between two Latin words; Chinese phrases join directly.
+const joinPhrases = (parts: string[]) => parts.filter(Boolean).reduce((text, part) => text + (/[A-Za-z0-9]$/.test(text) && /^[A-Za-z0-9]/.test(part) ? ' ' : '') + part, '');
+
+function sendPhrases(current: Phrases) {
+  let seq = 0;
+  return (phrase: VoicePhrase) => {
+    const at = seq++;
+    current.sent.push(phrase.then(wav => wav && phrases === current ? window.agentrix.transcribeVoiceSegment!(current.id, at, wav, current.options) : null).then(result => {
+      if (phrases !== current || !result?.ok || !result.value.text.trim()) return;
+      current.drafts[at] = result.value.text.trim(); set({ draft: joinPhrases(current.drafts) });
+    }).catch(() => {}));
+  };
+}
+// Late phrase results of a dropped recording are ignored, and the recognizer forgets its phrases.
+function dropPhrases() {
+  const current = phrases; phrases = null;
+  if (current) void window.agentrix.cancelVoiceSession?.(current.id);
+}
+
 async function cancelDictation() {
-  target = null; measuredLevel = 0; await capture.close(); set({ recording: null, label: null });
+  target = null; measuredLevel = 0; dropPhrases(); await capture.close(); set({ recording: null, opening: false, label: null, draft: '' });
+}
+
+// progressive: a box that can swap words takes the draft at once and its correction later; a terminal gets one paste of the finished
+// words and never a key to take any back.
+async function recognize(wav: ArrayBuffer | null, current: Phrases | null, options: VoiceTranscribeOptions, progressive: boolean): Promise<Result<VoiceTranscript>> {
+  if (!current) {
+    if (!wav) throw new Error('未检测到声音，请检查麦克风后重试。');
+    const result = await window.agentrix.transcribe(wav, options);
+    return result.ok ? { ok: true, value: typeof result.value === 'string' ? { text: result.value } : result.value } : result;
+  }
+  await Promise.all(current.sent);
+  if (!wav && !current.sent.length) throw new Error('未检测到声音，请检查麦克风后重试。');
+  const result = await window.agentrix.finishVoiceSession!(current.id, wav, { ...current.options, progressive });
+  if (phrases === current) phrases = null;
+  return result;
 }
 
 // The words go into the box (a terminal's own input line where there is no box); nothing presses Enter.
 async function finish() {
   const current = target; if (!current) return;
+  // Ended before the microphone was ready: nothing was heard, so nothing is recognized.
+  if (snapshot.opening) return cancelDictation();
+  const spoken = phrases;
   target = null; measuredLevel = 0; set({ recording: null, busy: current.id });
   const currentComposer = () => !current.composer || composers.get(current.id) === current.composer && current.composer.available();
   try {
     const wav = await capture.stopRecording(); await capture.close();
     if (!currentComposer()) return;
-    const text = await window.agentrix.transcribe(wav);
-    if (!text.ok) throw new Error(text.error);
-    if (!text.value.trim()) throw new Error(t('没有识别出文字，请再说一遍。'));
+    const heard = await recognize(wav, spoken, current.options, !!current.composer?.write);
+    if (!heard.ok) throw new Error(heard.error);
+    if (!heard.value.text.trim()) throw new Error(t('没有识别出文字，请再说一遍。'));
     const composer = composers.get(current.id);
     if (!currentComposer() || composer && (!composer.available() || composer.sessionId && composer.sessionId !== current.sessionId)) return;
-    if (composer) { composer.insert(text.value.trim()); return; }
-    const pasted = await window.agentrix.pasteTerminal(current.id, text.value, current.sessionId);
+    if (composer) { put(current.id, composer, heard.value); return; }
+    const pasted = await window.agentrix.pasteTerminal(current.id, heard.value.text, current.sessionId);
     if (!pasted.ok) throw new Error(pasted.error);
     focusTerminal(current.id);
   } catch (error) { if (currentComposer()) current.onError(microphoneMessage(error)); }
-  finally { await capture.close(); set({ busy: null, label: null }); }
+  finally { if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
 }
 
 // Click once to start talking. Click again, press Enter or press Ctrl+T to insert the recognised text into this
@@ -139,8 +252,9 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     return onError(t('语音模型开始下载，完成后即可使用。'));
   }
   // Recording counts from the keypress or click, so an Escape while the microphone is still opening cancels it.
-  const pending = { id, sessionId: composer?.sessionId ?? sessionId ?? '', composer, onError };
-  target = pending; measuredLevel = 0; set({ recording: id, label: label || null });
+  const element = document.querySelector(`[data-terminal-id="${CSS.escape(id)}"], [data-voice-target="${CSS.escape(id)}"]`);
+  const pending: Target = { id, sessionId: composer?.sessionId ?? sessionId ?? '', composer, onError, options: voiceContext(element) };
+  target = pending; measuredLevel = 0; set({ recording: id, opening: true, label: label || null, draft: '' });
   // The recognizer is released after a few idle minutes; load it again while the user is speaking.
   void window.agentrix.warmVoice();
   const opened = opening.then(() => target === pending ? capture.open('', level => {
@@ -151,11 +265,13 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     await opened;
     // Cancelled or finished while opening: release the microphone unless a newer dictation already owns it.
     if (target !== pending) { if (!target) await capture.close(); return; }
+    // Only now is the microphone heard: the first words are not lost to a cold start, and the window says so from here.
     capture.onLimit = () => void finish();
-    capture.startRecording();
-    set({ microphone: true });
+    phrases = phrased() ? { id: crypto.randomUUID(), options: pending.options, sent: [], drafts: [] } : null;
+    capture.startRecording(phrases && sendPhrases(phrases));
+    set({ microphone: true, opening: false });
   } catch (error) {
-    if (target === pending) { target = null; measuredLevel = 0; set({ recording: null, label: null }); }
+    if (target === pending) { target = null; measuredLevel = 0; set({ recording: null, opening: false, label: null }); }
     if (!target) await capture.close();
     if (!composer || composers.get(id) === composer && composer.available()) onError(microphoneMessage(error));
     void refreshMicrophone();

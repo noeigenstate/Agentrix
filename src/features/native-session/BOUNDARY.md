@@ -32,6 +32,7 @@ The events' envelope and types are contract §1 (`src/shared/agent-events.ts`). 
 - `src/features/agents/action-text.ts`
 - `src/features/voice/voice-input.ts`
 - `src/features/voice/VoiceButton.tsx`
+- `src/features/voice/VoiceUndoBar.tsx`
 - `src/features/room/RoomHistory.tsx` and `src/features/room/RoomLive.tsx` (the room's history above the conversation and its live items, loaded apart)
 
 ## Invariants

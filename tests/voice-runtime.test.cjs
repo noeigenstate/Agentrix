@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { gzipSync } = require('node:zlib');
-const { VoiceManager, MODELS, RUNTIMES, RUNTIME_VERSION, downloadRuntime, extractTarball } = require('../electron/voice.cjs');
+const { VoiceManager, MODELS, RUNTIMES, RUNTIME_VERSION, downloadRuntime, extractTarball, recognizerThreads, idleRelease } = require('../electron/voice.cjs');
 
 function tarball(entries) {
   const chunks = [];
@@ -280,4 +280,138 @@ test('the worker seeds sherpa with the engine directory chosen by the main proce
     loadSherpa(load, runtimeDirectory);
     assert.deepEqual(calls, [addon]);
   }
+});
+
+test('Qwen3-ASR is configured past the 30 second cut-off and the worker sets hotwords only on streams that take options', () => {
+  const { qwen3Asr } = MODELS.qwen3.config(name => name);
+  assert.equal(qwen3Asr.maxTotalLen, 1024); assert.equal(qwen3Asr.maxNewTokens, 256);
+  const { decodeSamples } = require('../electron/voice-worker.cjs');
+  const options = [];
+  const asr = withOptions => ({
+    createStream: () => ({ acceptWaveform() {}, ...(withOptions ? { setOption: (key, value) => options.push([key, value]) } : {}) }),
+    decode() {}, getResult: () => ({ text: 'ok' }),
+  });
+  assert.equal(decodeSamples(asr(true), new Float32Array(4), 'README,Git'), 'ok');
+  assert.equal(decodeSamples(asr(true), new Float32Array(4), ''), 'ok');
+  assert.equal(decodeSamples(asr(false), new Float32Array(4), 'README'), 'ok');
+  assert.deepEqual(options, [['hotwords', 'README,Git']]);
+});
+
+test('recognizer threads and the idle release scale with the machine', () => {
+  assert.deepEqual([2, 8, 12, 32].map(cpus => recognizerThreads(cpus)), [4, 4, 6, 8]);
+  assert.equal(idleRelease(16 * 1024 ** 3), 25 * 60 * 1000); assert.equal(idleRelease(8 * 1024 ** 3), 5 * 60 * 1000);
+});
+
+const { extractLlamaArchive } = require('../electron/features/voice/archive.cjs');
+const { detectHardware, parseDevices, listDevices } = require('../electron/features/voice/hardware.cjs');
+const llama = require('../electron/features/voice/llama-runtime.cjs');
+
+// A ZIP of stored entries; unix: the entry's mode bits in the external attributes.
+function zipOf(entries) {
+  const locals = [], centrals = [];
+  let offset = 0;
+  for (const { name, bytes = Buffer.alloc(0), unix } of entries) {
+    const local = Buffer.alloc(30); local.writeUInt32LE(0x04034b50, 0); local.writeUInt32LE(bytes.length, 18); local.writeUInt32LE(bytes.length, 22); local.writeUInt16LE(Buffer.byteLength(name), 26);
+    const central = Buffer.alloc(46); central.writeUInt32LE(0x02014b50, 0); central[5] = unix ? 3 : 0;
+    central.writeUInt32LE(bytes.length, 20); central.writeUInt32LE(bytes.length, 24); central.writeUInt16LE(Buffer.byteLength(name), 28);
+    central.writeUInt32LE(((unix || 0) << 16) >>> 0, 38); central.writeUInt32LE(offset, 42);
+    locals.push(local, Buffer.from(name), bytes); centrals.push(central, Buffer.from(name));
+    offset += 30 + Buffer.byteLength(name) + bytes.length;
+  }
+  const directory = Buffer.concat(centrals), end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(entries.length, 8); end.writeUInt16LE(entries.length, 10); end.writeUInt32LE(directory.length, 12); end.writeUInt32LE(offset, 16);
+  return Buffer.concat([...locals, directory, end]);
+}
+
+test('llama archives keep only the server and its libraries, flattened, and refuse unsafe paths and links', async t => {
+  const folder = await temporary(t), zip = path.join(folder, 'build.zip'), tgz = path.join(folder, 'build.tar.gz');
+  await fs.writeFile(zip, zipOf([{ name: 'llama-server.exe', bytes: Buffer.from('server') }, { name: 'bin/ggml-vulkan.dll', bytes: Buffer.from('vk') },
+    { name: 'llama-cli.exe' }, { name: 'llama-cli-impl.dll' }, { name: 'llama-server-impl.dll', bytes: Buffer.from('impl') }, { name: 'LICENSE' }]));
+  await extractLlamaArchive(zip, path.join(folder, 'zip'));
+  assert.deepEqual((await fs.readdir(path.join(folder, 'zip'))).sort(), ['ggml-vulkan.dll', 'llama-server-impl.dll', 'llama-server.exe']);
+  await fs.writeFile(tgz, tarball([{ name: 'llama-b1/', type: '5' }, { name: 'llama-b1/llama-server', bytes: Buffer.from('server'), mode: 0o755 },
+    { name: 'llama-b1/libllama.so.1.1.1', bytes: Buffer.from('lib'), mode: 0o755 }, { name: 'llama-b1/llama-tts', bytes: Buffer.from('x') }]));
+  await extractLlamaArchive(tgz, path.join(folder, 'tar'));
+  assert.deepEqual((await fs.readdir(path.join(folder, 'tar'))).sort(), ['libllama.so.1.1.1', 'llama-server']);
+  for (const name of ['../llama-server', '/llama-server', 'C:/llama-server', 'a\\..\\llama-server']) {
+    await fs.writeFile(zip, zipOf([{ name, bytes: Buffer.from('x') }]));
+    await assert.rejects(extractLlamaArchive(zip, path.join(folder, 'unsafe')), /不安全路径/, name);
+  }
+  await fs.writeFile(zip, zipOf([{ name: 'libggml.so', unix: 0o120777, bytes: Buffer.from('/etc/passwd') }]));
+  await assert.rejects(extractLlamaArchive(zip, path.join(folder, 'unsafe')), /不安全路径/);
+  for (const link of ['../libggml.so', 'sub/libggml.so', 'llama-tts']) {
+    await fs.writeFile(tgz, tarball([{ name: 'llama-b1/libggml.so', type: '2', link }]));
+    await assert.rejects(extractLlamaArchive(tgz, path.join(folder, 'unsafe')), /不安全路径/, link);
+  }
+  assert.deepEqual(await fs.readdir(path.join(folder, 'unsafe')), []);
+});
+
+test('the llama.cpp build and GGUF models are pinned to one release and revision with full SHA-256', () => {
+  const { manifest } = llama;
+  assert.equal(manifest.release, 'b13171'); assert.match(manifest.commit, /^[0-9a-f]{40}$/);
+  assert.deepEqual(Object.keys(manifest.runtimes).sort(), ['darwin-arm64', 'darwin-x64', 'linux-x64', 'win32-x64']);
+  assert.deepEqual([llama.runtimeAsset('win32', 'x64', 'vulkan').kind, llama.runtimeAsset('win32', 'x64', 'cpu').kind, llama.runtimeAsset('darwin', 'arm64', 'metal').kind,
+    llama.runtimeAsset('linux', 'x64', 'vulkan').kind, llama.runtimeAsset('linux', 'arm64')], ['vulkan', 'cpu', 'metal', 'vulkan', null]);
+  for (const builds of Object.values(manifest.runtimes)) for (const build of Object.values(builds)) { assert.match(build.sha256, /^[0-9a-f]{64}$/); assert.ok(build.size > 0); }
+  for (const [section, id] of [['asr', 'qwen3'], ['asr', 'qwen3-1.7b'], ['correctors', 'qwen3-0.6b'], ['correctors', 'qwen3-1.7b']]) {
+    assert.match(manifest[section][id].revision, /^[0-9a-f]{40}$/);
+    for (const file of llama.modelAssets(section, id)) {
+      assert.match(file.sha256, /^[0-9a-f]{64}$/); assert.ok(file.size > 0);
+      assert.deepEqual(file.urls.map(url => new URL(url).host), ['huggingface.co', 'hf-mirror.com']);
+    }
+  }
+});
+
+test('the graphics backend follows the platform and the Vulkan loader, and the server confirms its devices', async () => {
+  const none = () => false, all = () => true;
+  assert.deepEqual(detectHardware({ platform: 'darwin', arch: 'arm64', exists: none }), { backend: 'metal', gpuName: null });
+  assert.deepEqual(detectHardware({ platform: 'win32', arch: 'x64', exists: file => file === 'D:\\Win\\System32\\vulkan-1.dll', systemRoot: 'D:\\Win', gpuName: ' GPU ' }),
+    { backend: 'vulkan', gpuName: 'GPU' });
+  assert.equal(detectHardware({ platform: 'win32', arch: 'x64', exists: none }).backend, 'cpu');
+  assert.equal(detectHardware({ platform: 'linux', arch: 'x64', exists: all }).backend, 'vulkan');
+  assert.equal(detectHardware({ platform: 'darwin', arch: 'x64', exists: all }).backend, 'cpu');
+  const output = 'Available devices:\n  Vulkan0: AMD Radeon RX 9070 XT (16304 MiB, 15439 MiB free)\n  MTL0: Apple M2 (10922 MiB, 10922 MiB free)\n';
+  assert.deepEqual(parseDevices(output).map(device => device.name), ['AMD Radeon RX 9070 XT', 'Apple M2']);
+  const run = (stdout, error = null) => (_file, args, _options, done) => { assert.deepEqual(args, ['--list-devices']); done(error, stdout, ''); };
+  assert.deepEqual(await listDevices('llama-server', 'metal', { run: run(output) }), [{ id: 'MTL0', name: 'Apple M2' }]);
+  assert.deepEqual(await listDevices('llama-server', 'vulkan', { run: run('', new Error('crash')) }), []);
+});
+
+test('llama-server listens on 127.0.0.1 with a fresh key, the corrector gets its fixed flags, and stopping kills by PID', async () => {
+  const corrector = llama.serverArgs('corrector', { model: 'c.gguf', gpu: true }, 120);
+  assert.deepEqual(corrector.slice(4), ['--reasoning-budget', '0', '--cache-prompt', '-c', '1024', '-np', '1', '--sleep-idle-seconds', '120']);
+  assert.deepEqual(llama.serverArgs('stt', { model: 'a.gguf', mmproj: 'p.gguf', gpu: false }).slice(0, 8), ['-m', 'a.gguf', '--mmproj', 'p.gguf', '-ngl', '0', '--device', 'none']);
+  const spawned = [], killed = [], { EventEmitter } = require('node:events');
+  const spawn = (binary, args) => { const child = Object.assign(new EventEmitter(), { pid: 4242, stderr: new EventEmitter() }); spawned.push(args); return child; };
+  const runtime = llama.createLlamaRuntime({ binary: () => 'llama-server', spawn, kill: async pid => { killed.push(pid); },
+    fetch: async (url, { headers }) => {
+      assert.match(url, /^http:\/\/127\.0\.0\.1:\d+\/health$/); assert.match(headers.Authorization, /^Bearer [0-9a-f]{64}$/);
+      return new Response('{}');
+    } });
+  await runtime.ensure('corrector', { model: 'c.gguf', gpu: true });
+  await runtime.ensure('corrector', { model: 'c.gguf', gpu: true });
+  assert.equal(spawned.length, 1, 'the same files and device reuse the running server');
+  assert.deepEqual(spawned[0].slice(0, 3), ['--host', '127.0.0.1', '--port']); assert.match(spawned[0][5], /^[0-9a-f]{64}$/);
+  assert.ok(llama.live.has(4242));
+  await runtime.close(); assert.deepEqual(killed, [4242]); assert.ok(!llama.live.has(4242));
+  const calls = [];
+  await llama.killPid(77, { platform: 'win32', run: (file, args, _options, done) => { calls.push([file, ...args]); done(); } });
+  assert.deepEqual(calls, [['taskkill.exe', '/PID', '77', '/T', '/F']]);
+});
+
+test('the recognizer server sleeps when idle, a spawn error fails the start at once, and a stop during the port search spawns nothing', async () => {
+  assert.deepEqual(llama.serverArgs('stt', { model: 'a.gguf', mmproj: 'p.gguf', gpu: true }, 90).slice(-2), ['--sleep-idle-seconds', '90']);
+  const { EventEmitter } = require('node:events');
+  let spawned = 0;
+  const spawn = () => { spawned++; const child = Object.assign(new EventEmitter(), { stderr: new EventEmitter() });
+    process.nextTick(() => child.emit('error', Object.assign(new Error('spawn llama-server ENOENT'), { code: 'ENOENT' }))); return child; };
+  const fetch = async () => { throw new Error('refused'); };
+  const runtime = llama.createLlamaRuntime({ binary: () => 'llama-server', spawn, fetch, kill: async () => {} });
+  let timer;
+  const late = new Promise((_, reject) => { timer = setTimeout(reject, 2000, new Error('still waiting')); });
+  await assert.rejects(Promise.race([runtime.ensure('stt', { model: 'a.gguf', mmproj: 'p.gguf', gpu: true }), late]), /ENOENT/);
+  clearTimeout(timer); assert.equal(runtime.size, 0);
+  const server = new llama.LlamaServer({ binary: 'llama-server', args: [], spawn, fetch, kill: async () => {} });
+  const starting = server.start(); void server.stop();
+  await assert.rejects(starting, /stopped while starting/); assert.equal(spawned, 1);
 });

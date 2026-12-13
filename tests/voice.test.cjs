@@ -6,6 +6,25 @@ const path = require('node:path');
 const { createHash } = require('node:crypto');
 const { VoiceManager, downloadAsset, validateAudio, samplesFromWav, MODELS } = require('../electron/voice.cjs');
 const { wavFromSamples } = require('../src/features/voice/voice-audio.ts');
+const { buildHotwords, mergeHotwords } = require('../electron/features/voice/hotwords.cjs');
+const { createVoiceSegments } = require('../electron/features/voice/segments.cjs');
+const { registerVoiceIpc } = require('../electron/features/voice/ipc.cjs');
+const { registerWorkspaceIpc } = require('../electron/features/workspace/ipc.cjs');
+const { cleanSettings } = require('../electron/state.cjs');
+
+function deferred() { let resolve; const promise = new Promise(done => { resolve = done; }); return { promise, resolve }; }
+// Recognitions the test answers by audio name; called(name) resolves with the options once it was asked for.
+function recognitions() {
+  const calls = new Map();
+  const entry = name => { if (!calls.has(name)) calls.set(name, { called: deferred(), result: deferred() }); return calls.get(name); };
+  return { take: (name, options) => { entry(name).called.resolve(options); return entry(name).result.promise; },
+    called: name => entry(name).called.promise, answer: (name, text) => entry(name).result.resolve(text) };
+}
+function voiceIpc(voiceManager, extra = {}) {
+  const handlers = {};
+  const { segments } = registerVoiceIpc({ handle: (name, handler) => { handlers[name] = handler; }, voiceManager, ...extra });
+  return { handlers, segments };
+}
 
 test('microphone encoder makes bounded mono 16 kHz WAV with safe clipping', () => {
   const samples = new Float32Array(16000); samples[0] = 2; samples[1] = -2; samples[2] = .5;
@@ -130,4 +149,100 @@ test('choosing a model back while its download is being stopped starts it again'
   voice.choose('sensevoice'); voice.choose('fixture');
   for (let tries = 0; tries < 200 && voice.status.fixture.phase !== 'ready'; tries++) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(voice.status.fixture.phase, 'ready'); assert.equal(calls, 2);
+});
+
+test('hotwords drop case-insensitive duplicates, keep built-in spelling and stay within 40 words and 380 characters', () => {
+  assert.equal(mergeHotwords([['readme', 'Agentrix'], ['README', 'agentrix', ' 热词 ']]), 'README,Agentrix,热词');
+  assert.equal(mergeHotwords([Array.from({ length: 60 }, (_, index) => `word${index}`)]).split(',').length, 40);
+  const long = mergeHotwords([Array.from({ length: 30 }, (_, index) => `${'x'.repeat(30)}${index}`)]);
+  assert.ok(long.length <= 380); assert.equal(long.split(',').length, 11);
+});
+
+test('hotwords take the window words, then settings, then the project folder, branch and package.json', async t => {
+  const prefix = path.join(os.tmpdir(), 'agentrix-voice-hotwords-'), folder = await fs.mkdtemp(prefix);
+  t.after(async () => { assert.ok(path.resolve(folder).startsWith(prefix)); await fs.rm(folder, { recursive: true, force: true }); });
+  await fs.mkdir(path.join(folder, '.git')); await fs.writeFile(path.join(folder, '.git', 'HEAD'), 'ref: refs/heads/voice-batch\n');
+  const dependencies = { react: '1', '@types/node': '1', 'sherpa-onnx-node': '1' };
+  await fs.writeFile(path.join(folder, 'package.json'), JSON.stringify({ name: '@scope/demo-app', version: '1.7.0', dependencies }));
+  const words = (await buildHotwords({ projectPath: folder, hotwords: ['useEffect'], settingsHotwords: 'Tauri，Vite\nreadme' })).split(',');
+  assert.deepEqual(words.slice(0, 10), ['useEffect', 'Tauri', 'Vite', 'README', path.basename(folder), 'voice-batch', 'demo-app', '1.7.0', 'React', 'sherpa-onnx-node']);
+  assert.ok(!words.includes('node') && words.includes('Agentrix'));
+  assert.match(await buildHotwords({ projectPath: path.join(folder, 'missing') }), /^missing,README,Git,/);
+});
+
+test('segments finishing out of order are joined in seq order, with spaces only between Latin words', async () => {
+  const calls = recognitions();
+  const { handlers, segments } = voiceIpc({ usesHotwords: async () => true, recognizeAudio: (audio, options) => calls.take(String(audio), options) },
+    { findProject: () => ({ kind: 'ssh', path: '/srv' }), getSettings: () => ({ voiceHotwords: 'Tauri' }) });
+  const first = handlers['voice:segment']('s1', 0, 'a0', { projectId: 'p', hotwords: ['useEffect'] });
+  const second = handlers['voice:segment']('s1', 1, 'a1');
+  const [{ hotwords }] = await Promise.all([calls.called('a0'), calls.called('a1')]);
+  calls.answer('a1', 'README file');
+  assert.deepEqual(await second, { sessionId: 's1', seq: 1, text: 'README file' });
+  const finished = handlers['voice:finish']('s1', Buffer.from('tail'));
+  calls.answer('a0', '打开'); await calls.called('tail'); calls.answer('tail', 'and commit');
+  assert.deepEqual(await first, { sessionId: 's1', seq: 0, text: '打开' });
+  assert.deepEqual(await finished, { text: '打开README file and commit', rawText: '打开README file and commit', corrected: false });
+  assert.match(hotwords, /^useEffect,Tauri,README,/); assert.ok(!hotwords.split(',').includes('srv'), 'SSH projects are not read');
+  assert.equal(segments.size, 0);
+});
+
+test('a cancelled session drops pending and late segments, and invalid requests are refused', async () => {
+  const calls = recognitions();
+  const { handlers, segments } = voiceIpc({ usesHotwords: async () => false, recognizeAudio: (audio, options) => calls.take(String(audio), options) });
+  const running = handlers['voice:segment']('s2', 0, 'a');
+  const { skip, hotwords } = await calls.called('a');
+  assert.equal(hotwords, '');
+  assert.equal(handlers['voice:cancel']('s2'), true); assert.equal(skip(), true);
+  calls.answer('a', '丢弃');
+  assert.deepEqual(await running, { sessionId: 's2', seq: 0, text: '' });
+  assert.deepEqual(await handlers['voice:segment']('s2', 1, 'b'), { sessionId: 's2', seq: 1, text: '' });
+  await assert.rejects(handlers['voice:finish']('s2', null), /已取消/);
+  await assert.rejects(handlers['voice:segment']('', 0, 'a'), /无效的语音分段请求/);
+  await assert.rejects(handlers['voice:segment']('s3', 1.5, 'a'), /无效的语音分段请求/);
+  assert.throws(() => handlers['voice:cancel']('x'.repeat(65)), /无效的语音分段请求/);
+  segments.close(); assert.equal(segments.size, 0);
+});
+
+test('a session left unfinished is forgotten after its time to live', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const segments = createVoiceSegments({ recognize: () => new Promise(() => {}), ttl: 1000 });
+  void segments.segment('s4', 0, 'a');
+  assert.equal(segments.size, 1); t.mock.timers.tick(1000); assert.equal(segments.size, 0);
+});
+
+test('the single-argument transcribe call still works and hotwords reach the worker only for Qwen3-ASR', async t => {
+  const transcribed = [];
+  const { handlers } = voiceIpc({ usesHotwords: async () => false, transcribe: async (...args) => { transcribed.push(args); return 'text'; } });
+  assert.equal(await handlers['voice:transcribe']('wav'), 'text'); assert.deepEqual(transcribed, [['wav', { hotwords: '' }]]);
+  const voice = new VoiceManager({ directory: os.tmpdir() });
+  t.after(() => voice.close());
+  voice.initialized = Promise.resolve(); voice.runtimeReady = true; voice.status.qwen3.phase = 'ready';
+  const posted = [];
+  voice.engine = () => {
+    voice.workerModel = voice.active();
+    return { postMessage: message => { posted.push(message); queueMicrotask(() => voice.requests.get(message.id).resolve(`part${posted.length}`)); } };
+  };
+  // 40 seconds of sound with a quiet 40 ms at 18 seconds: cut there, inside the 16-22 second window.
+  const samples = new Float32Array(40 * 16000).fill(.3); samples.fill(0, 18 * 16000, 18 * 16000 + 640);
+  assert.equal(await voice.usesHotwords(), true);
+  assert.equal(await voice.transcribe(wavFromSamples(samples), { hotwords: 'README,Git' }), 'part1 part2');
+  assert.deepEqual(posted.map(message => [message.samples.length, message.hotwords]), [[18 * 16000 + 160, 'README,Git'], [22 * 16000 - 160, 'README,Git']]);
+  assert.equal(await voice.recognizeAudio(wavFromSamples(new Float32Array(1000)), { partial: true }), '');
+  voice.status.qwen3.phase = 'missing'; voice.status.sensevoice.phase = 'ready';
+  assert.equal(await voice.transcribe(wavFromSamples(new Float32Array(16000)), { hotwords: 'README' }), 'part3');
+  assert.equal(posted.length, 3); assert.equal(posted[2].hotwords, undefined);
+});
+
+test('voiceHotwords is trimmed and capped in the store and refused over 500 characters from the window', () => {
+  assert.equal(cleanSettings({}).voiceHotwords, ''); assert.equal(cleanSettings({ voiceHotwords: 5 }).voiceHotwords, '');
+  assert.equal(cleanSettings({ voiceHotwords: '  Tauri, Vite \n' }).voiceHotwords, 'Tauri, Vite');
+  assert.equal(cleanSettings({ voiceHotwords: 'x'.repeat(600) }).voiceHotwords.length, 500);
+  const handlers = {}, written = [];
+  registerWorkspaceIpc({ handle: (name, handler) => { handlers[name] = handler; }, updateStoreSettings: patch => written.push(patch),
+    broadcast() {}, clearRestorePlans() {}, chooseVoiceModel() {}, getSettings: () => ({}) });
+  handlers['workspace:settings']({ voiceHotwords: 'Tauri' });
+  assert.throws(() => handlers['workspace:settings']({ voiceHotwords: 'x'.repeat(501) }), /最多 500/);
+  assert.throws(() => handlers['workspace:settings']({ voiceHotwords: ['x'] }), /无效的设置/);
+  assert.deepEqual(written, [{ voiceHotwords: 'Tauri' }]);
 });

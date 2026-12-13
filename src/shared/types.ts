@@ -140,6 +140,10 @@ export type Settings = {
   rolePermissionsNoticeSeen: boolean;
   shell: 'powershell' | 'cmd' | 'bash' | 'zsh';
   voiceModel: string;
+  // Words the recognizer should favour, separated by commas or new lines; at most 500 characters.
+  voiceHotwords: string;
+  voiceGpuMode: VoiceGpuMode;
+  voiceCorrector: VoiceCorrectorId;
   updateChannel: 'stable' | 'beta';
   betaAgreement: string | null;
   codexPermissions: CodexPermissions;
@@ -168,7 +172,22 @@ export type FileProgress = { projectId: string; text: string } | null;
 // One offline recognizer: downloaded (ready), downloading, paused (missing) or failed (error).
 type VoiceModel = { id: string; label: string; downloadBytes: number; phase: 'missing' | 'downloading' | 'ready' | 'error'; percent: number; error: string | null };
 // phase, percent and error describe the model in use (active), or the chosen one before any is downloaded.
-export type VoiceState = { phase: 'missing' | 'downloading' | 'ready' | 'transcribing' | 'error'; ready: boolean; percent: number; error: string | null; model: string; downloadBytes: number; choice: string; active: string | null; models: VoiceModel[] };
+export type VoiceModelId = 'sensevoice' | 'qwen3' | 'qwen3-1.7b';
+export type VoiceGpuMode = 'auto' | 'cpu';
+export type VoiceCorrectorId = 'off' | 'qwen3-0.6b' | 'qwen3-1.7b';
+// Where recognition runs: the graphics backend found (with the card's name when known), or the processor and why.
+export type VoiceHardwareState = { backend: 'vulkan' | 'metal' | 'cpu'; gpuName: string | null; fallbackReason?: string | null };
+// The optional local correction model: the chosen one (choice), the one loaded (active), and its download.
+export type VoiceCorrectorState = { phase: 'idle' | 'downloading' | 'ready' | 'error' | 'unavailable'; ready: boolean; percent: number | null; choice: VoiceCorrectorId;
+  active: VoiceCorrectorId | null; models: { id: Exclude<VoiceCorrectorId, 'off'>; bytes: number; ready: boolean }[]; error: string | null; downloadBytes: number };
+// Light hints for one recognition: the project, a few short words (file names, project terms) and at most 80 characters before the caret.
+// progressive: the words go into a text box that can show a draft and swap in the correction later; a terminal never does.
+export type VoiceTranscribeOptions = { projectId?: string; hotwords?: string[]; activeFiles?: string[]; beforeCursor?: string; progressive?: boolean };
+// pendingCorrectionId: text is the raw draft, and its correction may follow as a voice:corrected event with this id.
+export type VoiceTranscript = { text: string; rawText?: string; corrected?: boolean; fallbackReason?: string; pendingCorrectionId?: string };
+export type VoiceCorrectedEvent = { id: string; text: string; rawText: string; corrected: boolean; fallbackReason?: string };
+export type VoiceState = { phase: 'missing' | 'downloading' | 'ready' | 'transcribing' | 'error'; ready: boolean; percent: number; error: string | null; model: string; downloadBytes: number;
+  choice: string; active: string | null; models: VoiceModel[]; hardware?: VoiceHardwareState; corrector?: VoiceCorrectorState };
 export type DirectoryListing = { path: string; entries: FileEntry[]; total: number; nextOffset: number | null };
 export type MentionFile = { path: string; kind: 'file' | 'dir' };
 export type GitChange = { path: string; index: string; worktree: string; originalPath: string | null; submodule: boolean; conflict: boolean; untracked: boolean };
@@ -495,8 +514,15 @@ type Bridge = {
   getVoiceState(): Promise<Result<VoiceState>>;
   prepareVoice(): Promise<Result<VoiceState>>;
   warmVoice(): Promise<Result<void>>;
-  transcribe(audio: ArrayBuffer): Promise<Result<string>>;
+  transcribe(audio: ArrayBuffer | Uint8Array, options?: VoiceTranscribeOptions): Promise<Result<string | VoiceTranscript>>;
+  // Recognition while the owner is still talking: each finished phrase goes as a segment, the rest at the end.
+  transcribeVoiceSegment?(sessionId: string, seq: number, audio: ArrayBuffer | Uint8Array, options?: VoiceTranscribeOptions): Promise<Result<{ sessionId: string; seq: number; text: string }>>;
+  finishVoiceSession?(sessionId: string, tailAudio: ArrayBuffer | Uint8Array | null, options?: VoiceTranscribeOptions): Promise<Result<VoiceTranscript>>;
+  cancelVoiceSession?(sessionId: string): Promise<Result<boolean>>;
   onVoiceState(callback: (state: VoiceState) => void): () => void;
+  prepareVoiceCorrector?(id?: VoiceCorrectorId): Promise<Result<VoiceState>>;
+  cancelVoiceCorrector?(): Promise<Result<VoiceState>>;
+  onVoiceCorrected?(callback: (event: VoiceCorrectedEvent) => void): () => void;
   pasteTerminal(id: string, text: string, sessionId: string): Promise<Result<void>>;
   onTerminalPaste(callback: (packet: { id: string; sessionId: string; text: string; lineBreak: string | null }) => void): () => void;
   readFile(id: string, relativePath: string, pageIndex?: number): Promise<Result<FilePreview>>;

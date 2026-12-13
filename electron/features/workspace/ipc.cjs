@@ -1,5 +1,5 @@
 const { sanitizeProjectSvg } = require('../../project-svg.cjs');
-const { CODEX_PERMISSIONS } = require('../../state.cjs');
+const { CODEX_PERMISSIONS, VOICE_HOTWORDS_MAX, VOICE_GPU_MODES, VOICE_CORRECTORS } = require('../../state.cjs');
 const { AGY_PERMISSIONS } = require('../../agy-permissions.mjs');
 const { CLAUDE_PERMISSIONS } = require('../../claude-permissions.mjs');
 
@@ -60,6 +60,12 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
     if (Object.hasOwn(patch, 'codexPermissions') && !CODEX_PERMISSIONS.includes(patch.codexPermissions)) throw new Error('无效的 Codex 权限设置。');
     if (Object.hasOwn(patch, 'agyPermissions') && !AGY_PERMISSIONS.includes(patch.agyPermissions)) throw new Error('无效的 Antigravity CLI 权限设置。');
     if (Object.hasOwn(patch, 'claudePermissions') && !CLAUDE_PERMISSIONS.includes(patch.claudePermissions)) throw new Error('无效的 Claude Code 权限设置。');
+    if (Object.hasOwn(patch, 'voiceGpuMode') && !VOICE_GPU_MODES.includes(patch.voiceGpuMode)) throw new Error('无效的语音显卡加速设置。');
+    if (Object.hasOwn(patch, 'voiceCorrector') && !VOICE_CORRECTORS.includes(patch.voiceCorrector)) throw new Error('无效的语音纠错模型设置。');
+    if (Object.hasOwn(patch, 'voiceHotwords')) {
+      if (typeof patch.voiceHotwords !== 'string') throw new Error('无效的设置。');
+      if (patch.voiceHotwords.trim().length > VOICE_HOTWORDS_MAX) throw new Error('自定义热词最多 500 个字符。');
+    }
     updateStoreSettings(patch); broadcast();
     if (patch.restoreSessions === false) clearRestorePlans();
     chooseVoiceModel(getSettings().voiceModel);

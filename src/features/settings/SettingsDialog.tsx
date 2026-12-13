@@ -1,13 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import {
   Bell, ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, SpeakerHigh, Globe,
-  MagnifyingGlassPlus, Microphone, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
+  MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
 } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, Project, Settings, Workspace } from '../../shared/types';
-import { VoiceModelSetting } from '../voice/VoiceButton';
+import { VoiceSettings } from '../voice/VoiceSettings';
 import { currentLanguage, t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
-import { shortcut } from '../shortcuts/shortcuts';
 import { ShortcutSettings } from '../shortcuts/ShortcutSettings';
 import { AgentsSettings } from '../agents/AgentsSettings';
 import { AgentRuntimeSettings } from './AgentRuntimeSettings';
@@ -96,7 +95,7 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
         </span></span>
         <input type="checkbox" checked={settings.autoSave} onChange={event => update({ autoSave: event.target.checked })} />
       </label>
-      <div className="setting-row"><span><Microphone size={19} /><span><b>{t('本地语音输入')}</b><small>{t('按 {key} 或点击输入框旁的麦克风说话，按回车识别并插入输入框，Esc 取消', { key: shortcut('voice') })}</small></span></span><VoiceModelSetting choice={settings.voiceModel} onChoose={voiceModel => update({ voiceModel })} /></div>
+      <VoiceSettings settings={settings} update={update} />
       </section>
       <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={current.id !== 'agents'}>
       <AgentsSettings agents={agents} onChange={onAgents} visible={current.id === 'agents'} />
