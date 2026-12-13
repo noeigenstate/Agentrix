@@ -88,7 +88,7 @@ type ConversationView = {
   start: number; earlier: boolean; morePages: boolean; ready: boolean; content: RefObject<HTMLDivElement | null>;
   onError: (message: string) => void; onOpenLink: (target: string) => void; setError: (message: string | null) => void;
   quoteMessage: (who: string, words: string) => void; continueWith: (prefill?: string) => void; retry: (request: string) => void;
-  resendPrompt: (prompt: PendingPrompt) => void; discardPrompt: (prompt: PendingPrompt) => void; stopTurn: () => void; showEarlier: () => void;
+  resendPrompt: (prompt: PendingPrompt) => void; discardPrompt: (prompt: PendingPrompt) => void; sendNow: () => void; showEarlier: () => void;
 };
 
 // The conversation, with what the agent is doing, the result of the latest round and the requests waiting at its end.
@@ -98,8 +98,10 @@ function conversationOf(view: ConversationView) {
   const step = runningStep(entries);
   // A role call names its role and task here as in the feed (a wait or stop names only the run, which earlier calls told).
   const roleLabel = step && roleOf(step) ? <RoleStepLabel tool={step} projectId={projectId} runs={roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : []))} /> : null;
+  // The working line is the round's own: a new round counts from its own start, and a long silence in it is told.
+  const round = model.round;
   const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
-    : working ? <WorkingLine key={sessionId} agent={kind}
+    : working ? <WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind} startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt}
       label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
@@ -109,10 +111,10 @@ function conversationOf(view: ConversationView) {
     <ResultActions result={result} projectId={projectId} canSend={open} onContinue={view.continueWith} onRetry={() => view.retry(result.request)} onError={view.setError} />
   </>;
   const last = entries.at(-1), statusInTurn = turnOpen(entries) && pending.prompts.every(prompt => pending.queued.has(prompt.id));
-  // The messages not in the conversation yet go between its turns by the time they were sent, with the room's items; the working line and the tail stay last.
-  const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, node: <PendingPromptEntries prompts={[message]}
+  // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
+  const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, node: <PendingPromptEntries prompts={[message]}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
-    queuedNote={queuedNote(view.transport)} lead={speaker.lead} members={speaker.members} onSendNow={view.stopTurn}
+    queuedNote={queuedNote(view.transport)} lead={speaker.lead} members={speaker.members} onSendNow={view.sendNow}
     sendNow={prompt => oneMessagePerTurn(view.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
   const afterFeed = <>
     {status && !statusInTurn && <TimelineStep at={pending.prompts.at(-1)?.at ?? last?.at} kind="agent" who={speaker.name} detail={speaker.detail}
@@ -258,7 +260,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     const marked = withQuote(quoted?.excerpt, leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value), quoted?.who);
     edit(''); setCarried([]); setQuote(null); setTargets([]); setError(null);
     const [led, talked] = await Promise.all([lead || !roles.length ? post(marked, pictures) : false, roles.length ? talk(words, pictures, roles, lead) : false]);
-    if (led || talked) return;
+    // What was sent and the reply to it are shown, even when the owner had scrolled up to read.
+    if (led || talked) { toBottom(); return; }
     setText(current => current || value); setCarried(current => current.length ? current : pictures); setQuote(current => current ?? quoted);
     setTargets(current => current.length ? current : to);
   };
@@ -306,10 +309,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     discard(prompt);
     if (!await post(prompt.text, prompt.images ?? NO_PICTURES)) setDiscarded(list => { const rest = new Set(list); rest.delete(prompt.id); return rest; });
   };
-  const stop = async () => {
-    const result = await nativeBridge()?.interrupt(terminalId, sessionId).catch(failure);
+  // The owner's stop (Esc or the button) ends the reply and clears the queue; a queued card's 立刻发 ends only the reply, so the queue goes on with it.
+  const interrupt = async (options?: { keepQueue: true }) => {
+    const bridge = nativeBridge(), result = await (options ? bridge?.interrupt(terminalId, sessionId, options) : bridge?.interrupt(terminalId, sessionId))?.catch(failure);
     if (result && !result.ok) setError(result.error);
   };
+  const stop = () => interrupt();
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing) return;
     if (mentions.keys(event) || palette.keys(event)) return;
@@ -348,7 +353,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { setQuote({ who, excerpt }); box.current?.focus(); } });
   const continueWith = useSteady((prefill?: string) => { if (prefill && !text.trim()) edit(prefill); box.current?.focus(); });
   const retry = useSteady((request: string) => void post(request, NO_PICTURES)), resendPrompt = useSteady((prompt: PendingPrompt) => void resend(prompt));
-  const discardPrompt = useSteady(discard), stopTurn = useSteady(() => void stop());
+  const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
   // comes with when it recovers, only if the provider says when.
@@ -365,7 +370,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, working, waiting,
     settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content,
-    onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, stopTurn, showEarlier };
+    onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
   const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps
 

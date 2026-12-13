@@ -408,7 +408,8 @@ type Bridge = {
     history(terminalId: string, agent: AgentProvider): Promise<Result<NativeHistorySession[]>>;
     remoteModels(terminalId: string, agent: AgentProvider): Promise<Result<Pick<SeatModel, 'model' | 'label' | 'efforts' | 'defaultEffort' | 'fast' | 'ultrafast' | 'isDefault'>[]>>;
     send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
-    interrupt(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
+    // keepQueue: stop only the reply in hand and let the queued messages go on (a queued card's 立刻发); without it the queue is cleared too.
+    interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean }): Promise<Result<unknown>>;
     stop(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
     answer(terminalId: string, runtimeSessionId: string, requestId: string, answer: NativeAnswer): Promise<Result<unknown>>;
     snapshot(terminalId: string): Promise<Result<NativeSnapshot | null>>;

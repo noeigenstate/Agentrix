@@ -12,7 +12,8 @@
 //   routing.updated  observed.model, effective.model (the model that speaks from then on; an item keeps the one it began under), reason ('fast_unsupported':
 //                    a faster tier was asked for (declared.fast) and Codex runs a slower one (effective.fast: fast, or normal); 'model_fallback': a resumed conversation's saved model or thinking level is
 //                    gone and it keeps its own, told by main's sentence in notice)
-// turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs).
+// turn.diff and plan.updated are the agent's work, which the conversation does not show (a step is the working line while it runs); they, a reasoning
+// summary's delta and every other sign of work (ACTIVITY) count only as the turn under way still moving.
 // usage.updated is not part of the conversation: the usage panel asks the main process for the numbers (ApiUsage). Of limits.updated only
 // the provider's own notice that a limit was reached is kept, to be said in the conversation.
 import { fastValue } from '../../shared/fast-mode.ts';
@@ -38,6 +39,9 @@ export type NativeModel = {
   conversation: string | null;
   session: { state: string; reason: string | null } | null;
   turn: { running: boolean; status: string | null; error: string | null; end: TurnEnd | null };
+  // The turn under way (null when none): when it began and when it last gave any sign of work, by the time main heard it. The working line counts
+  // from the one and tells a long silence from the other.
+  round: { id: string; startedAt: number; lastActivityAt: number } | null;
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
   path: { previous: string | null; selected: string; reason: string | null; at: number } | null;
   error: { code: string | null; message: string; willRetry: boolean } | null;
@@ -63,7 +67,7 @@ export type NativeHistory = { hasEarlier: boolean; cursor: string | null; loadin
 const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: false, error: null };
 
 export const emptyModel = (): NativeModel => ({
-  identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null },
+  identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null,
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
   limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, history: NO_HISTORY,
 });
@@ -72,6 +76,8 @@ const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
 const OVER_STATES = new Set(['stopped', 'failed', 'disconnected']);
 // The card a channel's first delta creates when the item itself was not announced.
 const DELTA_KIND: Record<string, string> = { text: 'agent-message', output: 'command', plan: 'plan' };
+// The events that show the turn under way is still at work (a reasoning summary's delta included, though it is no part of the conversation).
+const ACTIVITY = new Set(['item.upsert', 'item.delta', 'request.opened', 'context.compacting', 'context.compacted', 'turn.diff', 'plan.updated']);
 
 const text = (value: unknown) => (typeof value === 'string' ? value : null);
 const object = (value: unknown): Payload => (value && typeof value === 'object' && !Array.isArray(value) ? value as Payload : {});
@@ -134,20 +140,22 @@ function routingNotice(sequence: number, payload: Payload): RoutingNotice | null
 }
 
 function handle(draft: NativeModel, event: AgentEvent) {
-  const payload = object(event.payload);
+  const payload = object(event.payload), heard = event.receivedAtMs;
+  if (draft.round && ACTIVITY.has(event.type)) draft.round = { ...draft.round, lastActivityAt: Math.max(draft.round.lastActivityAt, heard) };
   switch (event.type) {
     case 'session.state': {
       const state = text(payload.state) ?? 'unknown';
       draft.session = { state, reason: text(payload.reason) };
-      if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; }
+      if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; draft.round = null; }
       break;
     }
     case 'turn.started':
       draft.turn = { running: true, status: null, error: null, end: null }; draft.error = null;
+      draft.round = { id: event.turnId ?? `sequence:${event.sequence}`, startedAt: heard, lastActivityAt: heard };
       // Main's fallback sentence is about the resume; once a turn begins it is no longer news (main's next routing state drops it too).
       if (draft.routingNotice?.reason === 'model_fallback') draft.routingNotice = null;
       break;
-    case 'turn.completed': draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) }; draft.compacting = false; break;
+    case 'turn.completed': draft.turn = { running: false, status: text(payload.status), error: text(payload.error), end: endOf(payload) }; draft.compacting = false; draft.round = null; break;
     case 'item.upsert': upsert(draft, event, payload); break;
     case 'item.delta': delta(draft, event, payload); break;
     case 'request.opened': {

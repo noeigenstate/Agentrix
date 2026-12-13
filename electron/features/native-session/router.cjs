@@ -1234,11 +1234,11 @@ function createRouter({
         if (ownerMessage) { record.ownerSends--; switches.observe(id); }
       }
     },
-    interrupt(id, runtimeSessionId) {
+    interrupt(id, runtimeSessionId, options) {
       const record = current(id, runtimeSessionId);
       record.ownerStopped = true;
       if (record.nativePolicy.canContinueInterrupted) saveInterrupted(id, false);
-      return record.runtime.interrupt();
+      return record.runtime.interrupt(options);
     },
     answer(id, runtimeSessionId, requestId, answer) {
       if (answer.mode) return modeChanges.answer(current(id, runtimeSessionId), answer.mode);

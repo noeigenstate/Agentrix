@@ -7,7 +7,10 @@ const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
-const TURN_TIMEOUT = 30 * 60 * 1000;
+// A prompt fails once agy says nothing for silenceMs, and at limitMs whatever it says (stdio-rpc deadlines). A number stays a fixed deadline.
+const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: 30 * 60 * 1000 });
+// A turn agy does not end within this long after session/cancel disconnects the session, which stops the process tree.
+const CANCEL_TIMEOUT_MS = 15_000;
 const MODEL_PROBE_LIMIT = 4;
 const MODEL_PROBE_INTERVAL_MS = 5000;
 const MODEL_UPDATE_PHASE = new Map([
@@ -55,8 +58,8 @@ class TurnQueue {
     Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff });
   }
 
-  bind({ rpc, requests, profile, sessionId, turnTimeoutMs = TURN_TIMEOUT }) {
-    Object.assign(this, { rpc, requests, profile, sessionId, turnTimeoutMs });
+  bind({ rpc, requests, profile, sessionId, turnTimeoutMs = TURN_TIMEOUT, cancelTimeoutMs = CANCEL_TIMEOUT_MS }) {
+    Object.assign(this, { rpc, requests, profile, sessionId, turnTimeoutMs, cancelTimeoutMs });
   }
 
   awaitingApproval() {
@@ -114,7 +117,7 @@ class TurnQueue {
     if (update?.status !== 'completed' || toolIntent(update).tool !== OWN_AGENT_TOOL || turn.cancelling || !this.ownAgentsOff?.()) return;
     this.events.publish('error', { code: 'own_agents_off', message: OWN_AGENT_STOPPED, retryable: false, willRetry: false, stage: 'turn' });
     if (!this.owner) this.events.publish('worker.notice', { text: 'agy started a sub-agent of its own, which a role may not use. Agentrix stopped the turn.' });
-    void this.interrupt();
+    void this.interrupt({ keepQueue: true });
   }
 
   receipt(entry, status) {
@@ -130,6 +133,7 @@ class TurnQueue {
   settle(turn, outcome, delivery, result) {
     if (!turn || this.active !== turn || turn.settling) return;
     turn.settling = true;
+    clearTimeout(turn.cancelTimer);
     this.requests.clear();
     this.receipt(turn.entry, delivery);
     turn.items.finish(outcome.terminalReason === 'end_turn' ? 'completed' : outcome.status);
@@ -213,14 +217,21 @@ class TurnQueue {
     return accepted;
   }
 
-  async interrupt() {
-    const turn = this.active;
-    if (this.stopped || !this.awaitingApproval()) return;
+  // A plain stop also rejects every queued input, so the owner gets it back unsent; keepQueue stops only the current turn.
+  async interrupt(options = {}) {
+    const turn = this.active, keepQueue = options?.keepQueue === true;
+    if (this.stopped) return;
+    if (!keepQueue) for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected');
+    if (!this.awaitingApproval()) return;
     turn.cancelling = true;
     if (turn.submitted) {
       // A backpressured prompt may still be waiting to write. Cancel follows it on the wire.
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); }
       finally { this.requests.clear(); }
+      turn.cancelTimer = setTimeout(() => {
+        if (this.active === turn && !turn.settling && !turn.result) this.onDisconnect('cancel_timeout');
+      }, this.cancelTimeoutMs);
+      turn.cancelTimer.unref?.();
     } else {
       this.settle(turn, { status: 'interrupted', terminalReason: 'cancelled', error: null }, 'rejected');
       this.pump();
@@ -231,6 +242,7 @@ class TurnQueue {
     if (this.stopped) return;
     this.stopped = true;
     const turn = this.active;
+    clearTimeout(turn?.cancelTimer);
     if (status === 'interrupted' && turn?.written && !turn.cancelling && !turn.result) {
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); } catch {}
     }

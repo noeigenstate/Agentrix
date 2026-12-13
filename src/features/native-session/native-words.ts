@@ -127,6 +127,7 @@ const CUT_OFF_WORDS: Record<string, string> = {
   process_exited: '{name} 的后台程序意外退出了。', process_failed: '{name} 的后台程序意外退出了。',
   disconnected: '和 {name} 的连接断开了。', write_failed: '和 {name} 的连接断开了。', invalid_response: '和 {name} 的连接断开了。',
   rpc_timeout: '{name} 很久没有回应，连接已断开。', input_delivery_unknown: '发消息时连接断开了，不确定 {name} 有没有收到。',
+  cancel_timeout: '{name} 取消当前回复超时，连接已断开。',
 };
 export const cutOffWords = (reason: string | null | undefined, name: string) =>
   (reason && CUT_OFF_WORDS[reason] ? t(CUT_OFF_WORDS[reason], { name }) : reasonWords(reason) ?? t('和 {name} 的连接意外断开了。', { name }));

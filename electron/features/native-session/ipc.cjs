@@ -35,7 +35,12 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     assert(id(clientMessageId) && text(value, 262144, !!images?.length) && validImages(images));
     return router.send(terminalId, runtimeSessionId, { clientMessageId, text: value, images }, 'owner');
   });
-  handle('native:interrupt', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.interrupt(terminalId, runtimeSessionId); });
+  // options: none for a plain stop that empties the queue, or { keepQueue } to stop only the current turn.
+  handle('native:interrupt', (terminalId, runtimeSessionId, options) => {
+    binding(terminalId, runtimeSessionId);
+    assert(options === undefined || exact(options, ['keepQueue']) && (options.keepQueue === undefined || typeof options.keepQueue === 'boolean'));
+    return router.interrupt(terminalId, runtimeSessionId, options);
+  });
   handle('native:stop', (terminalId, runtimeSessionId) => { binding(terminalId, runtimeSessionId); return router.stop(terminalId, runtimeSessionId); });
   handle('native:answer', (terminalId, runtimeSessionId, requestId, answer) => {
     binding(terminalId, runtimeSessionId);

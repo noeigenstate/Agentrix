@@ -656,10 +656,10 @@ test('agy replay prioritizes ACP timestamps, aligns transcript tail, buffers dro
   assert.deepEqual(fallback.published.map(event => event.occurredAtMs), [9997, 9998, 9999]);
 });
 
-async function startScriptedRole(t, { now = Date.now } = {}) {
+async function startScriptedRole(t, { now = Date.now, spec = {}, stopChild = async () => {} } = {}) {
   const agy = scriptedAgy(), dataDir = await temporary(t), profile = path.join(dataDir, 'profile');
-  const { runtime, events } = session(dataDir, { ...flash, geminiDir: profile },
-    { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild: async () => {}, now });
+  const { runtime, events } = session(dataDir, { ...flash, geminiDir: profile, ...spec },
+    { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild, now });
   t.after(() => runtime.close());
   const opened = agy.until('session/new');
   const starting = runtime.start();
@@ -801,6 +801,70 @@ test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives
   await idle2;
   assert.equal(events.all.some(event => event.type === 'error'), false);
   assert.equal(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.reason, 'model_unverified');
+});
+
+test('a plain stop rejects queued input, also while cancelling, and keepQueue goes on to the next prompt', { timeout: 10000 }, async t => {
+  const { runtime, events, written, say, until, settle } = await startScriptedRole(t);
+  const receipts = id => events.all.filter(event => event.type === 'input.receipt' && event.payload.clientMessageId === id).map(event => event.payload.status);
+  const prompts = () => written.filter(row => row.method === 'session/prompt').map(row => row.params.prompt[0].text);
+  let prompt = until('session/prompt');
+  await runtime.send(input('one'));
+  const first = await prompt;
+  await runtime.send(input('two'));
+  await runtime.interrupt({ keepQueue: true });
+  assert.deepEqual(receipts('two'), ['queued']);
+  prompt = until('session/prompt');
+  say({ id: first.id, result: { stopReason: 'cancelled' } });
+  const second = await prompt;
+  assert.deepEqual(prompts(), ['one', 'two']);
+
+  await runtime.send(input('three'));
+  await runtime.interrupt();
+  await runtime.send(input('four'));
+  await runtime.interrupt();
+  assert.deepEqual([receipts('three'), receipts('four')], [['queued', 'rejected'], ['queued', 'rejected']]);
+  assert.equal(written.filter(row => row.method === 'session/cancel').length, 2, 'a second stop while cancelling sends no second cancel');
+  const idle = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+  say({ id: second.id, result: { stopReason: 'cancelled' } });
+  await idle;
+  await settle();
+  assert.deepEqual(prompts(), ['one', 'two']);
+});
+
+test('a cancel agy never answers disconnects the session with cancel_timeout and stops its process', { timeout: 10000 }, async t => {
+  let stops = 0;
+  const { runtime, events, until } = await startScriptedRole(t, { spec: { cancelTimeoutMs: 50 }, stopChild: async () => { stops += 1; } });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const prompt = until('session/prompt');
+  await runtime.send(input('one'));
+  await prompt;
+  await runtime.interrupt();
+  const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
+  t.mock.timers.tick(49);
+  assert.equal(events.all.some(event => event.type === 'session.state' && event.payload.state === 'disconnected'), false);
+  t.mock.timers.tick(1);
+  assert.equal((await disconnected).payload.reason, 'cancel_timeout');
+  assert.equal(events.all.find(event => event.type === 'turn.completed').payload.status, 'unknown');
+  await runtime.close();
+  assert.equal(stops, 1);
+});
+
+test('a prompt agy goes silent on disconnects after the silence, and a number stays a fixed deadline', { timeout: 10000 }, async t => {
+  for (const [spec, waits] of [[{}, [10 * 60 * 1000 - 1, 1]], [{ turnTimeoutMs: 1000 }, [500, 500]]]) {
+    const { runtime, events, until, update } = await startScriptedRole(t, { spec });
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const prompt = until('session/prompt');
+    await runtime.send(input('one'));
+    await prompt;
+    const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
+    t.mock.timers.tick(waits[0]);
+    // A fixed deadline ignores what agy says; the silence deadline restarts on it, so it is not spoken here.
+    if (spec.turnTimeoutMs) update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'still here' } });
+    assert.equal(events.all.some(event => event.type === 'session.state' && event.payload.state === 'disconnected'), false);
+    t.mock.timers.tick(waits[1]);
+    assert.equal((await disconnected).payload.reason, 'rpc_timeout');
+    t.mock.timers.reset();
+  }
 });
 
 test("a sub-agent of agy's own that starts while they are off ends the turn at once, and one that was refused or allowed does not", { timeout: 15000 }, async t => {

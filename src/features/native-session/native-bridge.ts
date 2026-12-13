@@ -41,7 +41,8 @@ export interface NativeBridge {
   history?: SessionApi['history'];
   remoteModels?: SessionApi['remoteModels'];
   send(terminalId: string, runtimeSessionId: string, clientMessageId: string, text: string, images?: string[]): Promise<Result<unknown>>;
-  interrupt(terminalId: string, runtimeSessionId: string): Promise<Result<unknown>>;
+  // keepQueue: stop only the reply in hand and let the queued messages go on; without it the queue is cleared too.
+  interrupt(terminalId: string, runtimeSessionId: string, options?: { keepQueue?: boolean }): Promise<Result<unknown>>;
   // The commands the session runs without a terminal (contract addendum, native composer); an older main has none, and that reads as an empty list.
   commands?(terminalId: string, runtimeSessionId: string): Promise<Result<AgentCommand[]>>;
   // Native provider controls: an empty patch reads choices without starting a turn.

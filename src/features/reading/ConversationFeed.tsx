@@ -370,8 +370,11 @@ const drawsRoles = (turn: AgentTurn, main: boolean) =>
 // A run the lead sent (dispatchedAt) is said after the lead's words that sent it, never above them: below the turn whose start_role started it (runId),
 // else the newest turn opened by then, even when its time says earlier (a replay, or a dispatch recorded before the lead's first words). While the lead
 // still works, a run its current round sent waits and comes under its words once it stops, unless it waits on the owner (urgent). room: something the
-// room said (not a message waiting for the lead), which the working line goes under.
-export type FeedInsert = { key: string; at: number | null; node: ReactNode; keep?: boolean; runId?: string; dispatchedAt?: number | null; urgent?: boolean; room?: boolean };
+// room said (not a message waiting for the lead), which the working line goes under. pending: a message the lead has not taken yet, which is always
+// after the last turn (by time among the room's items there), never above a turn it came before: the reply it waits behind may have begun earlier.
+export type FeedInsert = {
+  key: string; at: number | null; node: ReactNode; keep?: boolean; runId?: string; dispatchedAt?: number | null; urgent?: boolean; room?: boolean; pending?: boolean;
+};
 const UNTIMED_INSERTS = 12;
 type Turns = ReturnType<typeof conversationTurns>;
 // The runs a turn's start_role calls started, by the ids they returned.
@@ -407,6 +410,7 @@ function placeInserts(turns: Turns, inserts: readonly FeedInsert[], earlier: boo
   const waiting = new Set(earlier && first == null ? sorted.filter(insert => !insert.keep).slice(0, -UNTIMED_INSERTS) : []);
   for (const insert of sorted) {
     if (running && !insert.urgent && thisRound(insert)) continue;
+    if (insert.pending) { after.push(insert); continue; }
     const at = insert.at, byTime = at == null ? -1 : times.findIndex(time => time != null && time > at);
     if (waiting.has(insert) || earlier && !insert.keep && at != null && first != null && at < first) continue;
     const sender = senderOf(turns, started, insert), caused = toldOf(turns, insert);

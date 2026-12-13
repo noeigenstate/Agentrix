@@ -270,6 +270,15 @@ test('native IPC denies extra options and accepts only bound structured answers'
   assert.throws(() => handles.get('native:answer')('t', 's', 'r', { decision: 'allow', env: {} }));
   assert.throws(() => handles.get('native:answer')('t', 's', 'r', { answers: { q: { secret: true } } }));
 });
+test('native:interrupt passes only a boolean keepQueue on to the router', () => {
+  const handles = new Map(), calls = [], router = { interrupt: (...args) => calls.push(args) };
+  registerIpc({ handle: (name, fn) => handles.set(name, fn), router });
+  const interrupt = handles.get('native:interrupt');
+  for (const options of [undefined, { keepQueue: true }, { keepQueue: false }]) interrupt('t', 's', options);
+  assert.deepEqual(calls, [['t', 's', undefined], ['t', 's', { keepQueue: true }], ['t', 's', { keepQueue: false }]]);
+  for (const options of [{ keepQueue: true, force: true }, { keepQueue: 'yes' }, null, 'keepQueue']) assert.throws(() => interrupt('t', 's', options));
+  assert.equal(calls.length, 3);
+});
 test('native owner start and resume admit agy through the provider registry', () => {
   const handles = new Map(), router = { start: (id, options) => ({ id, ...options }) };
   registerIpc({ handle: (name, fn) => handles.set(name, fn), router });

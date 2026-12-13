@@ -186,11 +186,19 @@ export function OwnerDecisionLine({ projectId, decision }: { projectId: string; 
   </div>;
 }
 
-// The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it.
-export function WorkingLine({ agent, label }: { agent: AgentProvider; label: ReactNode }) {
-  const [started] = useState(() => Date.now()), now = useNow(started);
+// How long a round may give no sign of work before the working line says so.
+export const QUIET_SECONDS = 120;
+const seconds = (from: number, now: number) => Math.max(0, Math.floor((now - from) / 1000));
+
+// The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it. startedAt: when the round
+// began (else when the line was first drawn); lastActivityAt: its last sign of work, and after QUIET_SECONDS of none the line says so, gently.
+export function WorkingLine({ agent, label, startedAt, lastActivityAt }: { agent: AgentProvider; label: ReactNode; startedAt?: number; lastActivityAt?: number }) {
+  const [drawn] = useState(() => Date.now()), now = useNow(Date.now), started = startedAt ?? drawn;
+  const quiet = lastActivityAt === undefined ? 0 : seconds(lastActivityAt, now);
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}
-    <span>{label}…</span><small>{t('（{seconds} 秒 · Esc 中断）', { seconds: Math.floor((now - started) / 1000) })}</small>
+    <span>{label}…</span><small>{t('（{seconds} 秒 · Esc 中断）', { seconds: seconds(started, now) })}</small>
+    {quiet >= QUIET_SECONDS && <small className="reading-status-quiet">
+      {t('已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。', { minutes: Math.floor(quiet / 60) })}</small>}
   </div>;
 }

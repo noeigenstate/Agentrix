@@ -205,7 +205,8 @@ class AgySession {
       let fallbackNotice = null;
       this.options = await configure(this.connection, session, spec, { resumed, onFallback: text => { fallbackNotice = text; } });
       this.checkOpen();
-      this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs });
+      this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs,
+        cancelTimeoutMs: spec.cancelTimeoutMs });
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
       this.model(null, fallbackNotice);
       if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });
@@ -351,7 +352,7 @@ class AgySession {
     const available = !this.closing && (!this.configuring || this.routingChanges.length > 0) && ['idle', 'running', 'waiting'].includes(this.state);
     return this.turns.send(input, available);
   }
-  interrupt() { return this.turns.interrupt(); }
+  interrupt(options) { return this.turns.interrupt(options); }
   answer(id, answer) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.answer(id, answer); }
   cancel(id) { if (!this.requests) throw errorWithCode('request_expired'); return this.requests.cancel(id); }
   workerIntent(id) { return this.requests?.workerIntent(id); }

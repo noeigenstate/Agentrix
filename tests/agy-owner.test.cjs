@@ -196,6 +196,37 @@ test('agy applies the changed lead model and effort before a queued turn starts'
   } finally { await router.close(); }
 });
 
+test('an owner stop empties the agy queue and gives each message back, while keepQueue runs the next one', { timeout: 15000 }, async t => {
+  const { spec, events, factory } = await fixture(t);
+  const router = createRouter({ agy: factory, claude: {}, settings: { get: () => ({}) }, resolveSpec: () => ({ ...spec, permissions: 'ask' }),
+    emit: events.emit });
+  const id = spec.terminalId, started = clientMessageId => events.all.some(event => event.type === 'turn.started' && event.payload.clientMessageId === clientMessageId);
+  try {
+    const { runtimeSessionId } = await router.start(id, { agent: agy });
+    const queueBehindApproval = async () => {
+      const opened = approval(events), next = randomUUID();
+      await router.send(id, runtimeSessionId, { clientMessageId: randomUUID(), text: 'CANCEL' });
+      await opened;
+      assert.equal((await router.send(id, runtimeSessionId, { clientMessageId: next, text: 'OK' })).status, 'queued');
+      return next;
+    };
+    const kept = await queueBehindApproval();
+    const keptStarted = events.wait(event => event.type === 'turn.started' && event.payload.clientMessageId === kept);
+    await router.interrupt(id, runtimeSessionId, { keepQueue: true });
+    const { turnId } = await keptStarted;
+    const keptDone = event => event.type === 'turn.completed' && event.turnId === turnId;
+    assert.equal((events.all.find(keptDone) ?? await events.wait(keptDone)).payload.status, 'completed');
+
+    const dropped = await queueBehindApproval(), stopped = done(events);
+    const idle = events.wait(event => event.type === 'session.state' && event.payload.state === 'idle');
+    await router.interrupt(id, runtimeSessionId);
+    assert.ok(events.all.some(event => event.type === 'input.receipt' && event.payload.clientMessageId === dropped && event.payload.status === 'rejected'));
+    assert.equal((await stopped).payload.status, 'interrupted');
+    await idle;
+    assert.equal(started(dropped), false, 'a plain stop never runs the message it gave back');
+  } finally { await router.close(); }
+});
+
 test('agy startup explains missing installation, old version and missing login', { timeout: 10000 }, async t => {
   const messages = { agy_cli_required: /未找到/, agy_cli_outdated: /版本过低/, agy_auth_required: /先登录/ };
   const options = { agy_cli_required: { resolveExecutable: () => null }, agy_cli_outdated: {

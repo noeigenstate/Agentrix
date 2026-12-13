@@ -3609,5 +3609,7 @@
   "项目彼此隔离": "Isolated projects",
   "每个项目独立保管登录与环境配置、互不串号，终端命令按原样运行，不再包转接层。": "Each project keeps its own sign-in and environment settings without leaking across projects, and terminal commands run as typed with no wrapper layer.",
   "额度与计费": "Clearer usage & billing",
-  "套餐额度与三家用量读取更准确，支持按项目选择 Claude 计费方式，以及 Codex 超快档位。": "Plan quotas and usage readings across all three providers are more accurate, with per-project Claude billing choices and Codex ultrafast speed."
+  "套餐额度与三家用量读取更准确，支持按项目选择 Claude 计费方式，以及 Codex 超快档位。": "Plan quotas and usage readings across all three providers are more accurate, with per-project Claude billing choices and Codex ultrafast speed.",
+  "{name} 取消当前回复超时，连接已断开。": "{name} took too long to cancel the current reply, so the connection was closed.",
+  "已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。": "No new activity for {minutes} min. You can keep waiting, or press Esc to interrupt."
 }

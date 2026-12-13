@@ -738,6 +738,20 @@ test('a message queued while the lead works stays above what came after it: 17:3
   assert.match(paged, /顺便加个记住我/); assert.doesNotMatch(paged, />older-room</);
 });
 
+// A message queued at 22:08 waits behind a reply whose turn the feed dates 22:09 (a turn opened after it was sent): by its time it would go above that
+// reply. Pending, it stays after the last turn, among the room's items there by time, and the paged view still keeps it.
+test('a pending message sent before a newer reply’s turn stays under that reply, ordered by time with the room’s items after the last turn', () => {
+  const entries = [...feedEntries, said('u3', 9, '另一个窗口发的', 'user'), said('a3', 10, '新的回复')];
+  const waiting = { key: 'pending:q', at: at(8), keep: true, pending: true, node: React.createElement('p', null, 'queued-for-lead') };
+  const room = [{ ...marker('early-room', 7), room: true }, { ...marker('late-room', 11), room: true }];
+  const words = /还在做|early-room|另一个窗口发的|新的回复|queued-for-lead|late-room|正在思考/g, status = React.createElement('p', null, '正在思考');
+  assert.deepEqual(ordered(entries, [...room, waiting], { running: true, status }, words).order,
+    ['还在做', 'early-room', '另一个窗口发的', '新的回复', 'queued-for-lead', 'late-room', '正在思考']);
+  assert.deepEqual(ordered(entries, [{ ...waiting, pending: false }], {}, words).order, ['还在做', 'queued-for-lead', '另一个窗口发的', '新的回复'],
+    'an item that is not pending still goes by its time');
+  assert.match(ordered(entries, [waiting], { start: 4 }, words).html, /queued-for-lead/, 'kept with earlier pages hidden');
+});
+
 test('an entry the history above the switch line draws is left to it: the live items never draw it a second time', () => {
   const React = require('react'), pushed = [];
   globalThis.window = { agentrix: { room: { onEntries: listener => { pushed.push(listener); return () => {}; } } } };

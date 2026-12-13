@@ -27,7 +27,7 @@ contextBridge.exposeInMainWorld('agentrix', {
     history: (terminalId, agent) => ipcRenderer.invoke('native:history', terminalId, agent),
     remoteModels: (terminalId, agent) => ipcRenderer.invoke('native:remote-models', terminalId, agent),
     send: (terminalId, runtimeSessionId, clientMessageId, text, images) => ipcRenderer.invoke('native:send', terminalId, runtimeSessionId, clientMessageId, text, images),
-    interrupt: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:interrupt', terminalId, runtimeSessionId),
+    interrupt: (terminalId, runtimeSessionId, options) => ipcRenderer.invoke('native:interrupt', terminalId, runtimeSessionId, options),
     stop: (terminalId, runtimeSessionId) => ipcRenderer.invoke('native:stop', terminalId, runtimeSessionId),
     answer: (terminalId, runtimeSessionId, requestId, answer) => ipcRenderer.invoke('native:answer', terminalId, runtimeSessionId, requestId, answer),
     snapshot: terminalId => ipcRenderer.invoke('native:snapshot', terminalId),

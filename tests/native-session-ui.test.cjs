@@ -1299,6 +1299,56 @@ test('Stop is the composer’s button while it works, Esc does the same, neither
   } finally { ended.done(); }
 });
 
+test('the owner’s stop clears the queue and a queued card’s 立刻发 keeps it: interrupt without options, then with { keepQueue: true }', async () => {
+  const interrupts = [], view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: null }),
+    ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'next', clientMessageId: 'q1' } }, { itemId: 'q1' }),
+    ev('input.receipt', { clientMessageId: 'q1', status: 'queued' })], { interrupt: async (...args) => { interrupts.push(args); return { ok: true, value: {} }; } });
+  try {
+    const [queued] = view.feed().inserts;
+    assert.deepEqual([queued.key, queued.pending, queued.keep], ['pending:q1', true, true], 'a waiting message reaches the feed as pending');
+    queued.node.props.onSendNow(); await settle();
+    stopButton(view).props.onClick(); await settle();
+    assert.deepEqual(interrupts, [['t1', 'rs1', { keepQueue: true }], ['t1', 'rs1']]);
+  } finally { view.done(); }
+});
+
+test('a message sent brings the conversation to its end, even when the owner had scrolled up; a refused one moves nothing', async () => {
+  let ok = true;
+  const view = sessionView(idle, { send: async () => ok ? { ok: true, value: {} } : { ok: false, error: 'refused' } });
+  try {
+    view.type('hello'); view.press(); await settle();
+    assert.equal(view.toBottom.length, 1);
+    ok = false; view.type('again'); view.press(); await settle();
+    assert.equal(view.toBottom.length, 1);
+  } finally { view.done(); }
+});
+
+test('the working line is the round’s: each round counts from its own start, any sign of work keeps it moving, and 120 s of none is told gently', () => {
+  const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const first = applyEvents(emptyModel(), [ev('session.state', { state: 'running' }), ev('turn.started', {}, { turnId: 'a' })]).model;
+  assert.deepEqual(first.round, { id: 'a', startedAt: 1002, lastActivityAt: 1002 });
+  const moved = applyEvents(first, [ev('item.delta', { channel: 'reasoning-summary', text: '…' }, { itemId: 'r' }), ev('turn.diff', { diff: '+x' })]).model;
+  assert.deepEqual([moved.round.startedAt, moved.round.lastActivityAt], [1002, 1004], 'a reasoning summary and a diff are signs of work');
+  const ended = applyEvents(moved, [ev('turn.completed', { status: 'completed' })]).model;
+  assert.equal(ended.round, null);
+  assert.deepEqual(applyEvents(ended, [ev('turn.started', {}, { turnId: 'b' })]).model.round, { id: 'b', startedAt: 1006, lastActivityAt: 1006 });
+
+  const view = sessionView(ev => [...idle(ev), ev('turn.started', { origin: 'user', clientMessageId: null })], {});
+  try {
+    const line = () => view.find(node => node.type === view.parts.WorkingLine);
+    const one = line();
+    assert.deepEqual([one.props.startedAt, one.props.lastActivityAt], [1002, 1002]);
+    view.show([...idle(view.ev), view.ev('turn.completed', { status: 'completed' }), view.ev('turn.started', { origin: 'user', clientMessageId: null }, { turnId: 'turn2' })]);
+    assert.notEqual(line().key, one.key, 'a new round is a new line, counting from its own start');
+    assert.ok(line().props.startedAt > one.props.startedAt);
+  } finally { view.done(); }
+
+  const { WorkingLine } = load('features/reading/ResultCard.tsx'), now = Date.now();
+  const drawn = quiet => renderToStaticMarkup(React.createElement(WorkingLine, { agent: 'claude', label: '正在思考', startedAt: now - 200000, lastActivityAt: now - quiet }));
+  assert.match(drawn(130000), /（200 秒 · Esc 中断）.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
+  assert.doesNotMatch(drawn(100000), /没有新动静/, 'under 120 s it says nothing more');
+});
+
 // A session cut off while it ran (its process exited, its connection broke) still has its conversation at the provider: the way back is to reconnect
 // to the same one, never a new conversation. The owner's own stop and a start that failed keep their line (the tests around these).
 const CONVERSATION = '0f8fad5b-d9cb-469f-a165-70867728950e';
@@ -1313,6 +1363,7 @@ test('a cut-off session keeps its conversation number; only a disconnected one i
     cutOffWords('agy_mystery_code', 'Antigravity'), cutOffWords(null, 'Antigravity'), cutOffWords('agy_auth_required', 'Antigravity')],
   ['Antigravity 的后台程序意外退出了。', 'Antigravity 很久没有回应，连接已断开。', '和 Antigravity 的连接断开了。',
     '和 Antigravity 的连接意外断开了。', '和 Antigravity 的连接意外断开了。', '请先登录 Google Antigravity CLI（agy）。'], 'a code is told in plain words, never as the code');
+  assert.equal(cutOffWords('cancel_timeout', 'Antigravity'), 'Antigravity 取消当前回复超时，连接已断开。', 'a stop the agent never answered closes the connection');
 });
 
 test('a session cut off offers 重新连接此对话 with its own conversation, and no 开始新的对话', () => {
