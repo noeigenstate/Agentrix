@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="900" viewBox="0 0 1040 900" role="img" aria-labelledby="title desc">
+  <title id="title">Agentrix: solo vs team, measured wall-clock time</title>
+  <desc id="desc">Same-model ablation, every seat claude-opus-5-5 medium: task 05 169.4 s solo vs 54.5 s team (3.1x, output -7%), task 06 180.0 s vs 63.6 s (2.8x, -7%), task 07 433.5 s vs 100.4 s (4.3x, -17%). Three models solo vs teams: task 05 Claude 169.4 s, Gemini 217.8 s, GPT fast 154.3 s, multi-model team 68.4 s, same-model team 54.5 s; task 07 Claude 433.5 s, Gemini 430.1 s, GPT 421.7 s, multi-model team 106.6 s, same-model team 100.4 s. 100% hidden tests passed, bench/run.cjs.</desc>
+  <style>
+    text { font-family: "Segoe UI", -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial, "PingFang SC", "Microsoft YaHei", sans-serif; fill: #e6edf3; }
+    .muted { fill: #8b949e; }
+    .h1 { font-size: 26px; font-weight: 700; }
+    .h2 { font-size: 18px; font-weight: 650; }
+    .sub { font-size: 13px; }
+    .task { font-size: 15px; font-weight: 650; }
+    .label { font-size: 13px; }
+    .val { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .val-b { font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .x { font-size: 28px; font-weight: 750; fill: #b9a2ff; }
+    .ok { font-size: 14px; font-weight: 650; fill: #3fb950; }
+  </style>
+  <rect x="1" y="1" width="1038" height="898" rx="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+
+  <text x="40" y="54" class="h1">Solo vs Team — measured wall-clock time</text>
+  <text x="40" y="80" class="sub muted">Agentrix 1.7.0 · open benchmark tasks in bench/ · shorter bar is faster</text>
+
+  <!-- Same-model ablation -->
+  <text x="40" y="128" class="h2">Same model, solo vs team</text>
+  <text x="40" y="149" class="sub muted">Every seat locked to claude-opus-5-5 · medium effort · fast mode off</text>
+  <rect x="790" y="117" width="14" height="14" rx="3" fill="#6e7681"/><text x="810" y="129" class="label">Solo</text>
+  <rect x="862" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="882" y="129" class="label">Agentrix team</text>
+
+  <g transform="translate(0,176)">
+    <text x="40" y="20" class="task">Task 05</text>
+    <text x="40" y="40" class="sub muted">5 independent modules</text>
+    <text x="40" y="58" class="sub muted">20 hidden tests</text>
+    <rect x="230" y="4" width="218.8" height="24" rx="5" fill="#6e7681"/><text x="456.8" y="21" class="val">169.4 s</text>
+    <rect x="230" y="34" width="70.4" height="24" rx="5" fill="#8b6cf0"/><text x="308.4" y="51" class="val-b">54.5 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">3.1×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">output tokens −7%</text>
+  </g>
+  <g transform="translate(0,264)">
+    <text x="40" y="20" class="task">Task 06</text>
+    <text x="40" y="40" class="sub muted">5 layers, built to interface docs</text>
+    <text x="40" y="58" class="sub muted">22 hidden tests</text>
+    <rect x="230" y="4" width="232.5" height="24" rx="5" fill="#6e7681"/><text x="470.5" y="21" class="val">180.0 s</text>
+    <rect x="230" y="34" width="82.2" height="24" rx="5" fill="#8b6cf0"/><text x="320.2" y="51" class="val-b">63.6 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">2.8×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">output tokens −7%</text>
+  </g>
+  <g transform="translate(0,352)">
+    <text x="40" y="20" class="task">Task 07</text>
+    <text x="40" y="40" class="sub muted">5 heavy independent modules</text>
+    <text x="40" y="58" class="sub muted">35 hidden tests</text>
+    <rect x="230" y="4" width="560" height="24" rx="5" fill="#6e7681"/><text x="798" y="21" class="val">433.5 s</text>
+    <rect x="230" y="34" width="129.7" height="24" rx="5" fill="#8b6cf0"/><text x="367.7" y="51" class="val-b">100.4 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">4.3×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">output tokens −17%</text>
+  </g>
+
+  <line x1="40" y1="446" x2="1000" y2="446" stroke="#30363d" stroke-width="1"/>
+
+  <!-- Three models solo vs teams -->
+  <text x="40" y="484" class="h2">Three models alone vs Agentrix teams</text>
+  <text x="40" y="505" class="sub muted">Each bar: time · output tokens. Multi-model team = Claude lead + GPT builders · Same-model team = all Claude Opus 5.5</text>
+
+  <g transform="translate(40,530)">
+    <text x="0" y="16" class="task">Task 05 <tspan class="sub muted" font-weight="400">· 20/20 tests</tspan></text>
+    <g transform="translate(0,34)">
+      <text x="0" y="17" class="label">Claude solo</text>
+      <rect x="140" y="2" width="70.3" height="22" rx="4" fill="#d97757"/><text x="218.3" y="18" class="val">169.4 s · 20.6k</text>
+      <text x="0" y="55" class="label">Gemini solo</text>
+      <rect x="140" y="40" width="90.4" height="22" rx="4" fill="#5b8def"/><text x="238.4" y="56" class="val">217.8 s · 29.4k</text>
+      <text x="0" y="93" class="label">GPT solo (fast)</text>
+      <rect x="140" y="78" width="64.1" height="22" rx="4" fill="#19a37f"/><text x="212.1" y="94" class="val">154.3 s · 9.9k</text>
+      <text x="0" y="131" class="label" font-weight="650">Multi-model team</text>
+      <rect x="140" y="116" width="28.4" height="22" rx="4" fill="#c3a6ff"/><text x="176.4" y="132" class="val-b">68.4 s · 13.4k</text>
+      <text x="0" y="169" class="label" font-weight="650">Same-model team</text>
+      <rect x="140" y="154" width="22.6" height="22" rx="4" fill="#8b6cf0"/><text x="170.6" y="170" class="val-b">54.5 s · 19.1k</text>
+    </g>
+    <text x="0" y="238" class="sub"><tspan fill="#b9a2ff" font-weight="700">2.3×–4.4× faster</tspan><tspan class="muted"> than every solo run</tspan></text>
+  </g>
+
+  <g transform="translate(540,530)">
+    <text x="0" y="16" class="task">Task 07 <tspan class="sub muted" font-weight="400">· 35/35 tests</tspan></text>
+    <g transform="translate(0,34)">
+      <text x="0" y="17" class="label">Claude solo</text>
+      <rect x="140" y="2" width="180" height="22" rx="4" fill="#d97757"/><text x="328" y="18" class="val">433.5 s · 56.1k</text>
+      <text x="0" y="55" class="label">Gemini solo</text>
+      <rect x="140" y="40" width="178.6" height="22" rx="4" fill="#5b8def"/><text x="326.6" y="56" class="val">430.1 s · 60.7k</text>
+      <text x="0" y="93" class="label">GPT solo (fast)</text>
+      <rect x="140" y="78" width="175.1" height="22" rx="4" fill="#19a37f"/><text x="323.1" y="94" class="val">421.7 s · 26.9k</text>
+      <text x="0" y="131" class="label" font-weight="650">Multi-model team</text>
+      <rect x="140" y="116" width="44.3" height="22" rx="4" fill="#c3a6ff"/><text x="192.3" y="132" class="val-b">106.6 s · 28.0k</text>
+      <text x="0" y="169" class="label" font-weight="650">Same-model team</text>
+      <rect x="140" y="154" width="41.7" height="22" rx="4" fill="#8b6cf0"/><text x="189.7" y="170" class="val-b">100.4 s · 46.6k</text>
+    </g>
+    <text x="0" y="238" class="sub"><tspan fill="#b9a2ff" font-weight="700">4.0×–4.3× faster</tspan><tspan class="muted"> than every solo run</tspan></text>
+  </g>
+
+  <line x1="40" y1="796" x2="1000" y2="796" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="826" class="ok">✓ 100% hidden tests passed · bench/run.cjs</text>
+  <text x="40" y="852" class="sub muted">Medians where repeated · medium effort · GPT solo on Task 05 at medium: 242.1 s. Gains come from tasks that split into parts;</text>
+  <text x="40" y="870" class="sub muted">a small fix is done by the lead alone (~1.1×, no team overhead).</text>
+</svg>

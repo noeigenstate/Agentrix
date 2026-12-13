@@ -17,6 +17,7 @@
 <p align="center">
   <a href="https://github.com/noeigenstate/Agentrix/releases/latest"><strong>⬇️ Download</strong></a> ·
   <a href="#-at-a-glance">At a glance</a> ·
+  <a href="#-benchmarks-solo-vs-conductor-team">Benchmarks</a> ·
   <a href="#-highlights">Highlights</a> ·
   <a href="#-get-started">Get started</a> ·
   <a href="#-faq">FAQ</a> ·
@@ -24,13 +25,15 @@
 </p>
 
 <p align="center">
-  <img src="docs/images/promo.webp" alt="Agentrix film in four smooth acts: one goal appears, AI roles fan out to work on it in parallel while several projects run side by side, their results are handed back in a shared group chat and come together, and everything resolves into the Agentrix mark" width="960" />
+  <img src="docs/images/demo.webp" alt="Screen recording of the real Agentrix app: projects on the grid, one project opened into its group chat with the orchestrator and its roles" width="960" />
 </p>
-<p align="center"><sub>30-second film · <a href="docs/images/promo.mp4">full quality</a></sub></p>
+<p align="center"><sub>Recorded in the real app · <a href="docs/images/demo.mp4">HD video</a></sub></p>
 
 ## ✨ At a glance
 
 Agentrix is a desktop app that runs AI coding agents for you. Add your project folders, tell each one what you want in plain words, and come back when its card lights up. One agent can do the work alone, or you can turn a project into a team: an orchestrator that plans and a set of roles (frontend, backend, review, testing and more) that each run on the model you pick.
+
+On work that splits into parallel modules, a team on the **same model** finished **2.8×–4.3× faster** than one agent alone, wrote **fewer output tokens**, and passed every hidden test ([benchmarks](#-benchmarks-solo-vs-conductor-team)).
 
 <table>
   <tr>
@@ -45,9 +48,61 @@ Agentrix is a desktop app that runs AI coding agents for you. Add your project f
   </tr>
 </table>
 
+## 📈 Benchmarks: Solo vs. Conductor Team
+
+<p align="center">
+  <img src="docs/images/bench-comparison.svg" alt="Chart comparing the time one agent alone and a conductor team took on the same benchmark tasks, every run passing all hidden tests" width="100%" />
+</p>
+
+The same task is given once to a single agent (conductor mode off) and once to a team (conductor mode on). **Every run below passed 100% of the task's hidden acceptance tests.** Times are wall-clock; output is the model's output tokens.
+
+### Same model, solo vs. team
+
+Every enabled seat is locked to the same model and effort (`claude-opus-5-5`, medium, fast mode off), so the only difference is the team.
+
+| Task | Shape of the work | Hidden tests | Solo | Team | Faster | Output tokens, solo → team |
+| --- | --- | --- | --- | --- | --- | --- |
+| 01 | Small change; the orchestrator does it itself | 12/12 | 65.1 s | 57.5 s | ~1.1× | 7.6k–7.9k → 6.6k–7.2k |
+| 05 | 5 independent modules | 20/20 | 169.4 s | **54.5 s** | **3.11×** (best 3.48×) | 20.5k → 19.1k (−7%) |
+| 06 | 5 layers built against interface docs | 22/22 | 180.0 s | **63.6 s** | **2.83×** | 22.7k → 21.0k (−7%) |
+| 07 | 5 heavy independent modules | 35/35 | 433.5 s | **100.4 s** | **4.32×** | 56.1k → 46.6k (−17%) |
+
+Task 05 shows the median of three runs each (solo 154.0 / 169.4 / 169.4 s, team 48.7 / 54.5 / 55.2 s); tasks 01 and 06 average two runs where two were made. On task 04 (3 independent modules, 17/17), the default mixed team finished in 69.6 s vs 96.6 s solo (1.39× faster, −23% output tokens). On larger work the same-model team also passed everything: task 09 (8 independent modules, 48/48) in 104.1 s with 62.4k output tokens, and task 10 (a warehouse system of 15 modules in 4 phases, 72/72) in 194.6 s with 133.4k.
+
+### Three vendors: each solo vs. a team
+
+Each cell is time · output tokens; every run passed all hidden tests.
+
+| Who did the work | Task 05 (20/20) | Task 07 (35/35) |
+| --- | --- | --- |
+| Claude solo · `claude-opus-5-5` medium | 169.4 s · 20.6k | 433.5 s · 56.1k |
+| Gemini solo · `gemini-4-neon` medium | 217.8 s · 29.4k | 430.1 s · 60.7k |
+| GPT solo · `gpt-6.2-sol` medium | 242.1 s · 10.9k | — |
+| GPT solo · `gpt-6.2-sol` medium, fast | 154.3 s · 9.9k | 421.7 s · 26.9k |
+| **Mixed team** · Claude orchestrator + GPT roles | **68.4 s** · 13.4k | **106.6 s** · 28.0k |
+| **Same-model team** · all Claude Opus 5.5 | **54.5 s** · 19.1k | **100.4 s** · 46.6k |
+
+- **Task 05:** the mixed team was 2.26×–3.54× faster than any single agent, the same-model team 2.83×–4.44×.
+- **Task 07:** the mixed team was 3.96×–4.07× faster than any single agent, with about as many output tokens as GPT alone and half of Claude or Gemini alone; the same-model team was 4.20×–4.32× faster and wrote 17% less than Claude alone.
+
+### Why it is faster and writes less
+
+1. **Batch dispatch, sliced briefs.** The orchestrator hands out all parallel tasks at once, and each role gets only the part of the brief its task needs.
+2. **Shared prompt cache, 1.2 s stagger.** Roles start from the same system prefix and launch 1.2 s apart, so later roles read the cache the first one wrote.
+3. **Small files inlined, project facts up front.** Small files a role may change come inside its task, with a short project summary (folders, test command, test style), so roles skip a round of exploring.
+4. **Lead-only control, tests on hand-back.** Roles never talk among themselves and take orders only from the orchestrator; when coding roles hand back, the project tests run once on their own.
+
+### Where it helps, and what it costs
+
+- Large speed-ups come only on work that splits into independent modules or into layers built against interfaces (tasks 05–07: 2.8×–4.3×). Small changes and single-thread debugging the orchestrator does itself, so they carry no hand-off overhead (task 01).
+- Several roles at once read more input and cache tokens in total than one agent alone (task 05: team 59k–158k input + 170k–441k cache reads, solo 30k + 176k–329k), even with the shared cache and stagger. Output tokens, the most expensive kind, still came out lower than solo on tasks 04–07.
+- All 10 tasks, their hidden tests and the isolated grading scripts are in `bench/`; see [bench/README.md](bench/README.md) (Chinese) to rerun them.
+
 ## 🚀 Highlights
 
 ### 🧩 Every project on one grid
+
+<img src="docs/images/overview.jpg" alt="Overview grid with several projects side by side, each card showing its live conversation and state" width="100%" />
 
 Switch between **Overview** (every project as a card) and **Workbench** (one project opened up) in the title bar. Each card shows one project's live conversation and its state:
 
@@ -58,21 +113,26 @@ Switch between **Overview** (every project as a card) and **Workbench** (one pro
 
 The card waits for the whole team, including background roles and queued messages, before it alerts, and each instruction alerts once. Drag cards by their header to reorder them. Typing, selecting and copying inside a small card never opens it; the header or the expand button does.
 
-Any folder works: it does not need to be a Git repository. **SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews all run over SSH, and a folder button opens a window to browse remote files and download them.
+Any folder works: it does not need to be a Git repository. **SSH projects** reuse your VS Code Remote-SSH hosts; the conversation, files, Git and previews all run over SSH, all three CLIs and conductor mode work there, and a dropped connection reconnects on its own. A folder button opens a window to browse remote files and download them.
 
 ### 💬 Your AI team in one group chat
 
+<img src="docs/images/reading-view.jpg" alt="Workbench group chat with the orchestrator and roles, and a role's hand-back card showing its key conclusions" width="100%" />
+
 Open a project and you are talking to the **orchestrator**, the model that leads the project. By default it does the work itself. Turn on **Conductor mode** under **Team & models** and it becomes a planner: it splits your goal into tasks and hands them to the roles on your team, each limited to the files its task allows.
 
-- **One group chat.** You, the orchestrator and every role talk in the same feed. Hand-offs, a role's questions, its results and roles answering each other all show up there, each with the speaker's name and model.
-- **`@` anyone, any number.** Type `@` anywhere in a message to pick one or more roles and talk to them directly, even while they work or while the orchestrator is replying. Pasted screenshots go with the message.
-- **Member directory.** The left column lists the orchestrator and every member, so you can see who is working and who is waiting for you.
-- **Plain reports.** Roles report back in plain words: what they did, what they checked, whether it passed, and anything they could not do and why. Pictures they make appear right in the chat.
+- **One group chat.** You, the orchestrator and every role talk in the same feed. Hand-offs, a role's questions and its results all show up there, each with the speaker's name and model.
+- **The orchestrator is in charge.** Roles do not discuss among themselves: each works only on the task the orchestrator gave it and hands back to the orchestrator, which decides what happens next.
+- **`@` anyone, any number.** Type `@` anywhere in a message to pick one or more roles and talk to them directly, in local and SSH projects, even while they work or while the orchestrator is replying. Pasted screenshots go with the message, and for a simple request the role answers you directly.
+- **Clean hand-back cards.** A role's card shows its key conclusions, figures and anything waiting for your decision, with no extra folded sections. Pictures it makes appear right in the chat.
+- **Batch dispatch, tests on hand-back.** The orchestrator sends out several roles at once and does small tasks itself; when coding roles hand back, the project tests run once and the result is summed up.
 - **No idle waiting.** The orchestrator hands out work and moves on; Agentrix wakes it when a role finishes or gets stuck.
 
 Tasks, results and findings are kept in a per-project record, so a role picking up later work knows what was already done and checked.
 
 ### 🌳 You pick the team and models
+
+<img src="docs/images/team-models.jpg" alt="Team and models tree with conductor mode on: the orchestrator, its roles and the model behind each role" width="100%" />
 
 **Team & models** (in the project's Agent tab) shows the team as a tree: the orchestrator, its roles, and the model behind each role. For every role you choose the model, its thinking effort and fast mode.
 
@@ -115,6 +175,7 @@ Keep reusable instructions in the project's `skills/` folder, one folder with a 
 ### And also
 
 - **Pick up where you left off**: conversations and terminals come back on start, and Claude Code and Codex share what was done in each folder.
+- **Projects kept apart**: each project keeps its own sign-in and environment settings, and terminal commands run exactly as typed, with no wrapper layer.
 - **Install and sign in inside the window**: a missing Claude Code or Codex installs in one click, and sign-in runs in a pop-up. Install and sign in to Antigravity (`agy`) yourself.
 - **CLI updates on your terms**: Agentrix checks each CLI for a new version at startup and updates only when you click; for Antigravity it shows the official command to copy.
 - **CI in the background**: waiting for a GitHub CI run happens quietly, and the orchestrator reports once when it ends.
@@ -145,7 +206,7 @@ New installs start in English; switch to 中文 under **Settings → Appearance 
 curl -fsSL https://raw.githubusercontent.com/noeigenstate/Agentrix/main/scripts/install-macos.sh | bash
 ```
 
-The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.6.10` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
+The macOS command installs the latest release after checking its SHA-256 checksum; add `AGENTRIX_VERSION=1.7.0` before `bash` to pick a version. The app is signed ad hoc, not notarized, so a DMG from the browser may need **Open Anyway** in **System Settings → Privacy & Security** the first time. More install details are in the [usage guide](docs/usage.md#安装细节) (Chinese).
 
 <details>
 <summary><strong>⌨️ Shortcuts</strong> (all remappable in Settings; macOS also uses Control)</summary>
@@ -215,7 +276,7 @@ npm run test:desktop   # real desktop interaction tests
 npm run dist           # Windows installer (dist:mac on macOS, dist:linux on Linux)
 ```
 
-Electron · React · TypeScript · xterm.js · node-pty. Screenshots come from `scripts/readme-shots.mjs`; the film is rendered from `scripts/promo/`.
+Electron · React · TypeScript · xterm.js · node-pty. Screenshots and the demo recording come from `scripts/readme-shots.mjs --video`.
 
 ## 📄 License
 

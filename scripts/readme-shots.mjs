@@ -1,14 +1,14 @@
 // Screenshots for the README, from an isolated demo profile. Each card's conversation is a native Claude Code session on the demo
 // Claude (tests/fixtures/readme-demo-claude.cjs): it plays the Chinese turns below as claude-sonnet-5-5, and the offline fixture
 // (tests/fixtures/claude-sdk-cli.cjs) answers everything else it is asked. No model is called. Run with
-// `node scripts/readme-shots.mjs`; images are written to docs/images, or to the folder `--out=<dir>` names. With --video and an
-// ffmpeg path in FFMPEG, it also records a short demo (demo.gif for the README, demo.mp4 to upload to GitHub for an inline video).
+// `node scripts/readme-shots.mjs`; images are written to docs/images, or to the folder `--out=<dir>` names. With --video it also
+// records a short demo with the ffmpeg FFMPEG names, or else the one on PATH (demo.webp for the README, demo.mp4 for an inline video).
 // The demo projects live in C:\AgentrixDemo while it runs, so no personal path shows in the pictures.
 import { testRun } from './test-output.mjs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import assert from 'node:assert/strict';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createRequire } from 'node:module';
 import { randomUUID } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
@@ -54,7 +54,15 @@ const settles = turn => turn.answer && !turn.ask && !turn.release;
 const demoRoot = 'C:\\AgentrixDemo';
 const video = process.argv.includes('--video');
 if (process.platform !== 'win32') throw new Error('The README fixtures require Windows and C:\\AgentrixDemo.');
-if (video && !process.env.FFMPEG) throw new Error('Set FFMPEG to an ffmpeg executable to record the demo.');
+// The ffmpeg FFMPEG names, else the first one `where` finds on PATH.
+function findFfmpeg() {
+  if (process.env.FFMPEG) return process.env.FFMPEG;
+  try {
+    return execFileSync('where.exe', ['ffmpeg'], { windowsHide: true, encoding: 'utf8' }).split(/\r?\n/).find(Boolean);
+  } catch { return null; }
+}
+const ffmpegPath = video ? findFfmpeg() : null;
+if (video && !ffmpegPath) throw new Error('Install ffmpeg on PATH, or set FFMPEG to an ffmpeg executable, to record the demo.');
 
 // The storefront is a real Git repository with an uncommitted change, for the hunk review. The app's own folder is ignored.
 async function storefront(shop, env) {
@@ -90,7 +98,10 @@ async function demoClaudeEnvironment(work, env) {
   const cli = path.join(work, 'demo-claude.cjs'), source = path.join(work, 'demo-launcher.cs');
   const turns = Object.fromEntries([...TURNS.flat(), VIDEO_TURN].map(turn => [turn.say, turn]));
   const demo = JSON.stringify(path.join(root, 'tests', 'fixtures', 'readme-demo-claude.cjs'));
-  await fs.writeFile(cli, `require(${demo}).demoClaude(${JSON.stringify(env.AGENTRIX_FAKE_CLI)}, ${JSON.stringify(turns)});\n`);
+  // Antigravity is the lead-switch smoke's offline agy (a version and an ACP model list), so the team shows all three CLIs.
+  const agy = JSON.stringify(pathToFileURL(path.join(root, 'tests', 'fixtures', 'lead-switch-cli.mjs')).href);
+  await fs.writeFile(cli, `if (process.argv[2] === 'agy') import(${agy});\n`
+    + `else require(${demo}).demoClaude(${JSON.stringify(env.AGENTRIX_FAKE_CLI)}, ${JSON.stringify(turns)});\n`);
   const lines = 'string line; while ((line = Console.ReadLine()) != null) p.StandardInput.WriteLine(line);';
   const bytes = 'var stdin = Console.OpenStandardInput(); var buffer = new byte[65536]; int read; while ((read = stdin.Read(buffer, 0, buffer.Length)) > 0) '
     + '{ p.StandardInput.BaseStream.Write(buffer, 0, read); p.StandardInput.BaseStream.Flush(); }';
@@ -99,6 +110,7 @@ async function demoClaudeEnvironment(work, env) {
   await fs.writeFile(source, launcher.replace(lines, bytes));
   const compiler = path.join(process.env.SystemRoot || 'C:\\Windows', 'Microsoft.NET', 'Framework64', 'v4.0.30319', 'csc.exe');
   execFileSync(compiler, ['/nologo', '/target:exe', `/out:${path.join(work, 'bin', 'claude.exe')}`, source], { windowsHide: true });
+  await fs.copyFile(path.join(work, 'bin', 'claude.exe'), path.join(work, 'bin', 'agy.exe'));
   return { ...env, AGENTRIX_FAKE_CLI: cli };
 }
 
@@ -127,9 +139,10 @@ async function couponPreview(application, shop) {
 }
 
 // Chromium's screencast of the overview and the storefront: every painted frame with its time, so motion plays back at its real
-// speed. The dashboard takes a turn and finishes it (VIDEO_TURN works until agentrix-release appears in its folder).
+// speed. The dashboard takes a turn and finishes it (VIDEO_TURN works until agentrix-release appears in its folder), then the
+// storefront opens on its conversation and its team, and the overview comes back.
 async function recordDemo({ page, work, project, say, state, panel }) {
-  const ffmpeg = process.env.FFMPEG, frames = path.join(work, 'frames');
+  const frames = path.join(work, 'frames');
   await fs.mkdir(frames, { recursive: true });
   const client = await page.context().newCDPSession(page);
   const captured = [], frameWrites = [];
@@ -151,11 +164,14 @@ async function recordDemo({ page, work, project, say, state, panel }) {
     await fs.writeFile(path.join(project(2).path, 'agentrix-release'), '');
     await waitFor(async () => (await state(2)).unread > 0, 'dashboard finished');
     await page.waitForTimeout(4200);
-    // The storefront opens on its conversation, then the overview comes back.
     await panel(0).getByRole('button', { name: `进入 ${project(0).name}`, exact: true }).click();
     await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await page.mouse.move(800, 2);
     await page.waitForTimeout(3000);
+    await openTeam(page);
+    await page.waitForTimeout(3500);
+    await closeTeam(page);
+    await page.waitForTimeout(1200);
     await page.getByRole('button', { name: '返回总览', exact: true }).click();
     await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
     await page.waitForTimeout(3500);
@@ -172,12 +188,13 @@ async function recordDemo({ page, work, project, say, state, panel }) {
   const list = captured.map((frame, index) => `${entry(frame)}\nduration ${Math.max(1 / 60, (captured[index + 1]?.time ?? frame.time + 1 / 30) - frame.time).toFixed(4)}`)
     .join('\n') + `\n${entry(captured.at(-1))}\n`;
   await fs.writeFile(path.join(work, 'frames.txt'), list);
-  const run = args => execFileSync(ffmpeg, ['-y', '-loglevel', 'error', ...args], { windowsHide: true });
+  const run = args => execFileSync(ffmpegPath, ['-y', '-loglevel', 'error', ...args], { windowsHide: true });
   run(['-f', 'concat', '-safe', '0', '-i', path.join(work, 'frames.txt'), '-vf', 'fps=30,scale=1600:-2:flags=lanczos,format=yuv420p',
     '-c:v', 'libx264', '-crf', '20', '-preset', 'slow', '-movflags', '+faststart', path.join(images, 'demo.mp4')]);
-  run(['-i', path.join(images, 'demo.mp4'), '-vf', 'fps=12,scale=960:-1:flags=lanczos,split[a][b];[a]palettegen=max_colors=200:stats_mode=diff[p];'
-    + '[b][p]paletteuse=dither=bayer:bayer_scale=4:diff_mode=rectangle', path.join(images, 'demo.gif')]);
-  console.log(`Demo recorded: ${captured.length} frames`);
+  run(['-i', path.join(images, 'demo.mp4'), '-vf', 'fps=12,scale=960:-2:flags=lanczos', '-c:v', 'libwebp_anim', '-loop', '0',
+    '-quality', '82', '-compression_level', '6', '-an', path.join(images, 'demo.webp')]);
+  const sizes = await Promise.all(['demo.webp', 'demo.mp4'].map(async name => `${name} ${((await fs.stat(path.join(images, name))).size / 2 ** 20).toFixed(2)} MB`));
+  console.log(`Demo recorded: ${captured.length} frames; ${sizes.join(', ')}`);
 }
 
 // The cards of the running app: what each holds, its element, and a message to its conversation as the reading view sends one.
@@ -222,10 +239,48 @@ async function overviewShot(page, { panel, project }, shot) {
   await shot('overview.jpg');
 }
 
-// The storefront expanded, its Git change, then dictation over the payments card.
-async function detailShots(application, page, { panel }, shot) {
+// The storefront's team in conductor mode: the lead plans, and builders and checkers on Claude Code, Codex and Antigravity do the
+// work. Only the routing is saved; no role runs. The lead keeps the model the demo Claude reports.
+const TEAM = { conductor: true, roles: { orchestrator: { model: 'sonnet', effort: 'high' },
+  frontend: { enabled: true, model: 'opus', effort: 'medium' }, backend: { enabled: true, model: 'gpt-6.1-sol', effort: 'high' },
+  reviewer: { enabled: true, model: 'gemini-4-neon', effort: 'high' }, qa: { enabled: true, model: 'gpt-6.1-sol', effort: 'medium' } } };
+
+// The window's content height, waited for: the next picture is taken at that size.
+async function resize(application, page, height) {
+  await application.evaluate(({ BrowserWindow }, height) => BrowserWindow.getAllWindows()[0].setContentSize(1600, height), height);
+  await page.waitForFunction(height => window.innerHeight === height, height);
+}
+
+// The expanded card's Agent tab, then 团队与模型 from its foot: the routing dialog with its team chart.
+async function openTeam(page) {
+  await page.locator('.focus-sidebar .explorer-tabs').getByRole('button', { name: 'Agent', exact: true }).click();
+  await page.locator('.focus-sidebar').getByRole('button', { name: '团队与模型', exact: true }).click();
+  await page.locator('.seats-chart [data-conductor][aria-pressed="true"]').waitFor();
+}
+async function closeTeam(page) {
+  await page.locator('header:has([data-reset])').getByRole('button', { name: '关闭', exact: true }).click();
+  await page.locator('.seats-chart').waitFor({ state: 'detached' });
+}
+
+async function teamShot(application, page, projectId, shot) {
+  const saved = await page.evaluate(async ({ projectId, config }) => {
+    const current = await window.agentrix.routingSeats(projectId, null);
+    return window.agentrix.saveRouting('project', projectId, config, current.routing.digest ?? null);
+  }, { projectId, config: TEAM });
+  assert.ok(saved.ok, JSON.stringify(saved));
+  await resize(application, page, 1040);
+  await openTeam(page);
+  for (const seat of ['frontend', 'backend', 'reviewer', 'qa']) await page.locator(`.seats-chart [data-seat="${seat}"]`).waitFor();
+  await page.waitForTimeout(600);
+  await shot('team-models.jpg');
+  await closeTeam(page);
+  await resize(application, page, 900);
+}
+
+// The storefront expanded, its Git change, its team, then dictation over the payments card.
+async function detailShots(application, page, { panel, project }, shot) {
   // The storefront, expanded: its laid-out answer and the picture it names, with the activity pane, while its tests run.
-  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 1040));
+  await resize(application, page, 1040);
   await panel(0).getByRole('button', { name: '进入 商城前端', exact: true }).click();
   await page.waitForFunction(() => document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
   const reader = panel(0).locator('.reading-view');
@@ -237,7 +292,7 @@ async function detailShots(application, page, { panel }, shot) {
   await shot('reading-view.jpg');
 
   // Git: the change, hunk by hunk.
-  await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setContentSize(1600, 900));
+  await resize(application, page, 900);
   await page.locator('.focus-sidebar .explorer-tabs').getByRole('button', { name: 'Git 历史', exact: true }).click();
   await page.locator('.git-panel').getByRole('button', { name: '已修改 src/pages/Checkout.tsx', exact: true }).click();
   const diff = page.locator('.git-diff-view');
@@ -249,6 +304,7 @@ async function detailShots(application, page, { panel }, shot) {
   await page.locator('.git-history .git-commit-row').filter({ hasText: '结算页初版' }).waitFor();
   await shot('git-review.jpg');
   await diff.getByRole('button', { name: '关闭更改视图', exact: true }).click();
+  await teamShot(application, page, project(0).id, shot);
   await page.getByRole('button', { name: '返回总览', exact: true }).click();
   await page.waitForFunction(() => !document.querySelector('.focus-mode') && !document.querySelector('[data-focus-motion]'));
 

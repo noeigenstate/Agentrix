@@ -1,0 +1,100 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1040" height="900" viewBox="0 0 1040 900" role="img" aria-labelledby="title desc">
+  <title id="title">Agentrix：单兵 vs 指挥家团队实测用时对比</title>
+  <desc id="desc">严格同模型消融（全席位 claude-opus-5-5 中等推理、非快速）：题 05 单兵 169.4 秒 vs 团队 54.5 秒（3.1 倍，输出 -7%）；题 06 180.0 秒 vs 63.6 秒（2.8 倍，输出 -7%）；题 07 433.5 秒 vs 100.4 秒（4.3 倍，输出 -17%）。三家单兵 vs 团队：题 05 Claude 169.4 秒、Gemini 217.8 秒、GPT 快速 154.3 秒、多模型团队 68.4 秒、同模型团队 54.5 秒；题 07 Claude 433.5 秒、Gemini 430.1 秒、GPT 快速 421.7 秒、多模型团队 106.6 秒、同模型团队 100.4 秒。隐藏测试 100% 通过，bench/run.cjs。</desc>
+  <style>
+    text { font-family: "Microsoft YaHei UI", "PingFang SC", "Segoe UI", -apple-system, BlinkMacSystemFont, sans-serif; fill: #e6edf3; }
+    .muted { fill: #8b949e; }
+    .h1 { font-size: 26px; font-weight: 700; }
+    .h2 { font-size: 18px; font-weight: 650; }
+    .sub { font-size: 13px; }
+    .task { font-size: 15px; font-weight: 650; }
+    .label { font-size: 13px; }
+    .val { font-size: 12.5px; font-variant-numeric: tabular-nums; }
+    .val-b { font-size: 12.5px; font-weight: 650; font-variant-numeric: tabular-nums; }
+    .x { font-size: 28px; font-weight: 750; fill: #b9a2ff; }
+    .ok { font-size: 14px; font-weight: 650; fill: #3fb950; }
+  </style>
+  <rect x="1" y="1" width="1038" height="898" rx="20" fill="#0d1117" stroke="#30363d" stroke-width="2"/>
+
+  <text x="40" y="54" class="h1">单兵 vs 指挥家团队 — 实测墙钟耗时</text>
+  <text x="40" y="80" class="sub muted">Agentrix 1.7.0 · 题库与隐藏测试开源在 bench/ · 柱条越短越快</text>
+
+  <!-- 同模型消融 -->
+  <text x="40" y="128" class="h2">严格同模型对照：单兵 vs 团队</text>
+  <text x="40" y="149" class="sub muted">所有启用席位统一锁为 claude-opus-5-5 · 中等推理 · 关闭快速档</text>
+  <rect x="784" y="117" width="14" height="14" rx="3" fill="#6e7681"/><text x="804" y="129" class="label">单兵</text>
+  <rect x="854" y="117" width="14" height="14" rx="3" fill="#8b6cf0"/><text x="874" y="129" class="label">Agentrix 团队</text>
+
+  <g transform="translate(0,176)">
+    <text x="40" y="20" class="task">题 05</text>
+    <text x="40" y="40" class="sub muted">5 路独立模块</text>
+    <text x="40" y="58" class="sub muted">20 条隐藏测试</text>
+    <rect x="230" y="4" width="218.8" height="24" rx="5" fill="#6e7681"/><text x="456.8" y="21" class="val">169.4 s</text>
+    <rect x="230" y="34" width="70.4" height="24" rx="5" fill="#8b6cf0"/><text x="308.4" y="51" class="val-b">54.5 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">3.1×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">输出词元 −7%</text>
+  </g>
+  <g transform="translate(0,264)">
+    <text x="40" y="20" class="task">题 06</text>
+    <text x="40" y="40" class="sub muted">5 层按接口文档依赖</text>
+    <text x="40" y="58" class="sub muted">22 条隐藏测试</text>
+    <rect x="230" y="4" width="232.5" height="24" rx="5" fill="#6e7681"/><text x="470.5" y="21" class="val">180.0 s</text>
+    <rect x="230" y="34" width="82.2" height="24" rx="5" fill="#8b6cf0"/><text x="320.2" y="51" class="val-b">63.6 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">2.8×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">输出词元 −7%</text>
+  </g>
+  <g transform="translate(0,352)">
+    <text x="40" y="20" class="task">题 07</text>
+    <text x="40" y="40" class="sub muted">5 路重型独立模块</text>
+    <text x="40" y="58" class="sub muted">35 条隐藏测试</text>
+    <rect x="230" y="4" width="560" height="24" rx="5" fill="#6e7681"/><text x="798" y="21" class="val">433.5 s</text>
+    <rect x="230" y="34" width="129.7" height="24" rx="5" fill="#8b6cf0"/><text x="367.7" y="51" class="val-b">100.4 s</text>
+    <text x="1000" y="34" class="x" text-anchor="end">4.3×</text>
+    <text x="1000" y="54" class="sub muted" text-anchor="end">输出词元 −17%</text>
+  </g>
+
+  <line x1="40" y1="446" x2="1000" y2="446" stroke="#30363d" stroke-width="1"/>
+
+  <!-- 三家单兵 vs 团队 -->
+  <text x="40" y="484" class="h2">三家模型各自单兵 vs Agentrix 团队</text>
+  <text x="40" y="505" class="sub muted">每条标注：耗时 · 输出词元。多模型团队 = Claude 总指挥 + GPT 执行 · 同模型团队 = 全员 Claude Opus 5.5</text>
+
+  <g transform="translate(40,530)">
+    <text x="0" y="16" class="task">题 05 <tspan class="sub muted" font-weight="400">· 20/20 通过</tspan></text>
+    <g transform="translate(0,34)">
+      <text x="0" y="17" class="label">Claude 单兵</text>
+      <rect x="132" y="2" width="70.3" height="22" rx="4" fill="#d97757"/><text x="210.3" y="18" class="val">169.4 s · 20.6k</text>
+      <text x="0" y="55" class="label">Gemini 单兵</text>
+      <rect x="132" y="40" width="90.4" height="22" rx="4" fill="#5b8def"/><text x="230.4" y="56" class="val">217.8 s · 29.4k</text>
+      <text x="0" y="93" class="label">GPT 单兵（快速）</text>
+      <rect x="132" y="78" width="64.1" height="22" rx="4" fill="#19a37f"/><text x="204.1" y="94" class="val">154.3 s · 9.9k</text>
+      <text x="0" y="131" class="label" font-weight="650">多模型团队</text>
+      <rect x="132" y="116" width="28.4" height="22" rx="4" fill="#c3a6ff"/><text x="168.4" y="132" class="val-b">68.4 s · 13.4k</text>
+      <text x="0" y="169" class="label" font-weight="650">同模型团队</text>
+      <rect x="132" y="154" width="22.6" height="22" rx="4" fill="#8b6cf0"/><text x="162.6" y="170" class="val-b">54.5 s · 19.1k</text>
+    </g>
+    <text x="0" y="238" class="sub"><tspan fill="#b9a2ff" font-weight="700">快于任意单兵 2.3×–4.4×</tspan><tspan class="muted">（含 GPT 标准档 242.1 s）</tspan></text>
+  </g>
+
+  <g transform="translate(540,530)">
+    <text x="0" y="16" class="task">题 07 <tspan class="sub muted" font-weight="400">· 35/35 通过</tspan></text>
+    <g transform="translate(0,34)">
+      <text x="0" y="17" class="label">Claude 单兵</text>
+      <rect x="132" y="2" width="180" height="22" rx="4" fill="#d97757"/><text x="320" y="18" class="val">433.5 s · 56.1k</text>
+      <text x="0" y="55" class="label">Gemini 单兵</text>
+      <rect x="132" y="40" width="178.6" height="22" rx="4" fill="#5b8def"/><text x="318.6" y="56" class="val">430.1 s · 60.7k</text>
+      <text x="0" y="93" class="label">GPT 单兵（快速）</text>
+      <rect x="132" y="78" width="175.1" height="22" rx="4" fill="#19a37f"/><text x="315.1" y="94" class="val">421.7 s · 26.9k</text>
+      <text x="0" y="131" class="label" font-weight="650">多模型团队</text>
+      <rect x="132" y="116" width="44.3" height="22" rx="4" fill="#c3a6ff"/><text x="184.3" y="132" class="val-b">106.6 s · 28.0k</text>
+      <text x="0" y="169" class="label" font-weight="650">同模型团队</text>
+      <rect x="132" y="154" width="41.7" height="22" rx="4" fill="#8b6cf0"/><text x="181.7" y="170" class="val-b">100.4 s · 46.6k</text>
+    </g>
+    <text x="0" y="238" class="sub"><tspan fill="#b9a2ff" font-weight="700">快于任意单兵 4.0×–4.3×</tspan><tspan class="muted">，输出显著更省</tspan></text>
+  </g>
+
+  <line x1="40" y1="796" x2="1000" y2="796" stroke="#30363d" stroke-width="1"/>
+  <text x="40" y="826" class="ok">✓ 100% 隐藏验收测试通过 · bench/run.cjs</text>
+  <text x="40" y="852" class="sub muted">重复运行取中位数 · 中等推理档 · 提速来自可并行的多模块/按接口分层任务；小改动由总指挥直接完成（约 1.1×，无团队开销）。</text>
+  <text x="40" y="870" class="sub muted">多角色并行总输入与缓存读取高于单兵，但输出词元在并行题上反而更低。</text>
+</svg>
