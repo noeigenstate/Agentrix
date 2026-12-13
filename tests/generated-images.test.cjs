@@ -161,9 +161,13 @@ test('the picture popup reads an SSH project picture back over its connection, a
   assert.deepEqual(await handlers['agent:image']('docs/a.png', 'ssh'), { url: 'buffer:bytes', width: 10, height: 5 });
   assert.deepEqual(remote, [['ssh', 'docs/a.png']]);
   fs.mkdirSync(path.join(project, 'docs')); fs.writeFileSync(path.join(project, 'docs', 'a.png'), 'x');
+  fs.mkdirSync(path.join(project, 'docs', 'folder.png'));
   assert.equal((await handlers['agent:image']('docs/a.png', 'local')).url, `path:${path.join(project, 'docs', 'a.png')}`);
+  await assert.rejects(handlers['agent:image']('docs/missing.png', 'local'), /找不到这张图片/);
+  await assert.rejects(handlers['agent:image']('docs/folder.png', 'local'), /只能显示图片文件/);
   await assert.rejects(handlers['agent:image']('docs/a.txt', 'local'), /只能显示图片文件/);
   assert.equal((await handlers['agent:image'](picture)).url, `path:${picture}`, 'a generated picture needs no project');
+  await assert.rejects(handlers['agent:image'](path.join(path.dirname(picture), 'missing.png')), /找不到这张图片/);
   assert.equal(remote.length, 1, 'a local project is never read over SSH');
 });
 

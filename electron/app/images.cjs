@@ -140,10 +140,11 @@ function registerImageIpc({ handle, app, findProject, getSession, clipboard, nat
       // link in a reply cannot make this computer authenticate to another. A name that starts with two slashes of either
       // kind is refused as written, on every system: POSIX would otherwise resolve //host/share to /host/share.
       if (/^[\\/]{2}/.test(file)) throw new Error('只能显示图片文件。');
-      const local =project && !isGeneratedImage(file) ? resolveRevealPathText(project.path, file) : file;
+      const local = project && !isGeneratedImage(file) ? resolveRevealPathText(project.path, file) : file;
       if (!(isGeneratedImage(local) || isImageFile(local) && path.isAbsolute(local))) throw new Error('只能显示图片文件。');
       const stat = fs.statSync(local, { throwIfNoEntry: false });
-      if (!stat?.isFile()) throw new Error('只能显示图片文件。');
+      if (!stat) throw new Error('找不到这张图片。');
+      if (!stat.isFile()) throw new Error('只能显示图片文件。');
       image = nativeImage.createFromPath(local);
       if (image.isEmpty() && stat.size <= REMOTE_IMAGE_BYTES) bytes = await fs.promises.readFile(local);
     }
