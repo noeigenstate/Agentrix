@@ -20,7 +20,7 @@ function registerVoiceIpc({ handle, voiceManager, findProject, getSettings, send
       settingsHotwords: getSettings?.()?.voiceHotwords });
   };
   // Only Qwen3-ASR takes hotwords, so the project files are read only while it is the model in use.
-  async function hotwordsFor(options) { return await voiceManager.usesHotwords() ? projectHotwords(options) : ''; }
+  async function hotwordsFor(options) { return await voiceManager.usesHotwords?.() ? projectHotwords(options) : ''; }
   // Stage 2 when a corrector is chosen and ready: the final transcript, or for a progressive window the heard text
   // first and the correction later as voice:corrected.
   async function finalize(rawText, options) {
@@ -40,7 +40,9 @@ function registerVoiceIpc({ handle, voiceManager, findProject, getSettings, send
   handle('voice:warm', () => voiceManager.warm());
   // Without a correction the text alone, as before; with one the whole transcript.
   handle('voice:transcribe', async (audio, options) => {
-    const text = await voiceManager.transcribe(audio, { hotwords: await hotwordsFor(options) });
+    const text = await (voiceManager.usesHotwords
+      ? voiceManager.transcribe(audio, { hotwords: await hotwordsFor(options) })
+      : voiceManager.transcribe(audio));
     return await finalize(text, options) || text;
   });
   handle('voice:segment', (sessionId, seq, audio, options) => segments.segment(sessionId, seq, audio, options));
