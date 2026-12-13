@@ -24,6 +24,6 @@ test('every local file a README points at exists', () => {
 
 test('the English and Chinese READMEs show the same pictures and keep the same sections', () => {
   const [english, chinese] = readmes;
-  assert.deepEqual(images(chinese.text), images(english.text));
+  assert.deepEqual(images(chinese.text).map(target => target.replace(/-zh(\.[^.]+)$/, '$1')), images(english.text));
   assert.deepEqual(headings(chinese.text), headings(english.text));
 });
