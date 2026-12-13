@@ -5,7 +5,7 @@ function settingsView(t) {
   const AgentRuntimeSettings = () => null;
   const view = hookHarness('src/features/settings/SettingsDialog.tsx', {
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: text => text, currentLanguage: () => 'en' },
-    './VoiceButton': {}, './shortcuts': { shortcut: () => '' }, './ShortcutSettings': {}, './AgentsSettings': {},
+    './VoiceSettings': { VoiceSettings: () => null }, './shortcuts': { shortcut: () => '' }, './ShortcutSettings': {}, './AgentsSettings': {},
     './AgentRuntimeSettings': { AgentRuntimeSettings }, './platform': { commandShortcut: key => '⌘' + key }, './TerminalFontSettings': {}, './UserAvatarSetting': {},
     './ThemeSetting': {}, './Select': {}, './ProjectImagesSettings': {}, './AboutSettings': {}, './cli-names': { cliNames: () => 'Claude Code, Antigravity and Codex' },
   });

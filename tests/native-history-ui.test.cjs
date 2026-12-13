@@ -153,7 +153,7 @@ function nativeView(t, { count = 300, hasEarlier = true, session = 'idle' } = {}
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', {
     ...real, './role-steps.ts': plain('src/shared/role-steps.ts'), './routing-command.ts': plain('src/shared/routing-command.ts'), './native-words': plain('src/features/native-session/native-words.ts'),
     '@phosphor-icons/react': new Proxy({}, { get: () => none }), './i18n': words, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
-    './action-text': { actionText: () => '' }, './ConversationFeed': feed, './feed-parts': parts, './voice-input': { dictateInto: () => () => {} }, './VoiceButton': { VoiceButton: none },
+    './action-text': { actionText: () => '' }, './ConversationFeed': feed, './feed-parts': parts, './voice-input': { dictateInto: () => () => {}, voiceBoxChanged: () => {} }, './VoiceButton': { VoiceButton: none }, './VoiceUndoBar': { VoiceUndoBar: none },
     './native-store.ts': { dismissNative() {}, nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal,
       loadEarlierNativeHistory: id => { loads.push(id); return Promise.resolve(true); } },
     './useComposerActions.ts': { useComposerActions: () => ({ renewing: false, menu: null, panel: null, told: null, forget() {}, close() {} }) },
