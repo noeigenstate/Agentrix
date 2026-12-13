@@ -46,8 +46,9 @@ const load = makeLoader({
   './Markdown': { Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text) },
   '../../shared/UserAvatar': { UserAvatar: () => React.createElement('i', { className: 'avatar' }) },
   '../../shared/useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[fit.index] ?? '' },
-  '../voice/voice-input': { dictateInto: () => () => {} },
+  '../voice/voice-input': { dictateInto: () => () => {}, voiceBoxChanged: () => {} },
   '../voice/VoiceButton': { VoiceButton: ({ disabled, name }) => React.createElement('button', { type: 'button', className: 'icon-button voice-button', disabled, 'aria-label': `语音输入 ${name}` }) },
+  '../voice/VoiceUndoBar': { VoiceUndoBar: () => null },
 });
 const routingCommand = load('shared/routing-command.ts');
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
@@ -1012,8 +1013,8 @@ function sessionView(events, bridge, base = {}) {
     './native-notices.ts': load('features/native-session/native-notices.ts'),
     // The hook of the Claude commands runs on the same hooks as the view (the harness is made just below).
     './useComposerActions.ts': { get useComposerActions() { return harness.load('src/features/native-session/useComposerActions.ts').useComposerActions; } },
-    './voice-input': { dictateInto: (id, insert, options) => { const binding = { id, insert, options }; voice = binding; return () => { if (voice === binding) voice = null; }; } },
-    './VoiceButton': { VoiceButton },
+    './voice-input': { dictateInto: (id, insert, options) => { const binding = { id, insert, options }; voice = binding; return () => { if (voice === binding) voice = null; }; }, voiceBoxChanged: () => {} },
+    './VoiceButton': { VoiceButton }, './VoiceUndoBar': { VoiceUndoBar: () => null },
     './SwitchNotice': { asksChoice: state => (state?.phase === 'awaiting-choice' || state?.phase === 'waiting-background') && !!state.requestId, SwitchLine() {}, SwitchQuestion() {},
       asksMode: state => !!state?.requestId, ModeQuestion() {} }, './native-words': words(),
   });

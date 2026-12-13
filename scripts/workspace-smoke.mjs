@@ -87,8 +87,13 @@ try {
   }, output);
   if (!assets) await application.evaluate(({ ipcMain }) => {
     const model = { id: 'sensevoice', label: 'test stub', downloadBytes: 0, phase: 'ready', percent: 100, error: null };
+    const text = 'Please open the project folder and continue the task.';
+    const seen = new Map();
     ipcMain.removeHandler('voice:state'); ipcMain.handle('voice:state', () => ({ ok: true, value: { phase: 'ready', ready: true, percent: 100, model: model.label, error: null, downloadBytes: 0, choice: model.id, active: model.id, models: [model] } }));
-    ipcMain.removeHandler('voice:transcribe'); ipcMain.handle('voice:transcribe', (_event, audio) => { if (audio.byteLength < 16000) return { ok: false, error: 'Missing recorded microphone samples' }; return { ok: true, value: 'Please open the project folder and continue the task.' }; });
+    ipcMain.removeHandler('voice:transcribe'); ipcMain.handle('voice:transcribe', (_event, audio) => { if (audio.byteLength < 16000) return { ok: false, error: 'Missing recorded microphone samples' }; return { ok: true, value: text }; });
+    ipcMain.removeHandler('voice:segment'); ipcMain.handle('voice:segment', (_event, sessionId, seq, audio) => { seen.set(sessionId, (seen.get(sessionId) || 0) + (audio?.byteLength || 0)); return { ok: true, value: { sessionId, seq, text: '' } }; });
+    ipcMain.removeHandler('voice:finish'); ipcMain.handle('voice:finish', (_event, sessionId, audio) => { const bytes = (seen.get(sessionId) || 0) + (audio?.byteLength || 0); seen.delete(sessionId); if (bytes < 16000) return { ok: false, error: 'Missing recorded microphone samples' }; return { ok: true, value: { text, rawText: text, corrected: false } }; });
+    ipcMain.removeHandler('voice:cancel'); ipcMain.handle('voice:cancel', (_event, sessionId) => { seen.delete(sessionId); return { ok: true, value: true }; });
   });
   // Updating from an older version opens the usage guide on what is new; it can be paged and is shown once.
   const guide = page.locator('dialog.guide-dialog[open]');
