@@ -14,8 +14,9 @@ export type RoomLiveApi = {
 
 const EMPTY: ReadonlyMap<string, LiveEntry> = new Map();
 let panes: ReadonlyMap<string, ReadonlyMap<string, LiveEntry>> = new Map();
-let subscribed = false;
-const asked = new Set<string>(), listeners = new Set<() => void>();
+let subscribed = false, forgetting = false;
+// asked: the pane's one read of main's held entries, by a token of its own, so a read that answers after its pane was forgotten adds nothing.
+const asked = new Map<string, object>(), listeners = new Set<() => void>();
 const bridge = () => (window as { agentrix?: { room?: Partial<RoomLiveApi> } }).agentrix?.room;
 
 function accept(packet: unknown) {
@@ -28,11 +29,27 @@ function accept(packet: unknown) {
 // The window's one subscription, then the pane's held entries once; a read that fails or a main without the call leaves the pane to what is pushed.
 function follow(projectId: string, terminalId: string) {
   const room = bridge();
+  if (!forgetting) { forgetting = true; window.addEventListener?.(NEW_CONVERSATION, forgotten); }
   if (!subscribed && typeof room?.onEntries === 'function') { subscribed = true; room.onEntries(accept); }
   const key = paneKey(projectId, terminalId);
   if (!subscribed || asked.has(key) || typeof room?.entries !== 'function') return;
-  asked.add(key);
-  void room.entries(projectId, terminalId).then(result => { if (result.ok) accept({ projectId, terminalId, entries: result.value }); }, () => {});
+  const token = {};
+  asked.set(key, token);
+  void room.entries(projectId, terminalId).then(result => { if (result.ok && asked.get(key) === token) accept({ projectId, terminalId, entries: result.value }); }, () => {});
+}
+
+// A new conversation began on the pane: its live entries go at once, a read of the old ones still on its way is dropped, and the next view of the pane
+// asks main again. A switch of the lead in the same conversation never calls this, so its room stays.
+function forgetPane(projectId: string, terminalId: string) {
+  asked.delete(paneKey(projectId, terminalId));
+  accept({ projectId, terminalId, entries: [], replace: true });
+}
+
+// The native view's new conversation (/clear, /new, /reset) as the window event `{ projectId, terminalId }` it sends once main started it.
+const NEW_CONVERSATION = 'agentrix:new-conversation';
+function forgotten(event: Event) {
+  const { projectId, terminalId } = (event as CustomEvent<{ projectId?: unknown; terminalId?: unknown }>).detail ?? {};
+  if (typeof projectId === 'string' && typeof terminalId === 'string') forgetPane(projectId, terminalId);
 }
 
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }

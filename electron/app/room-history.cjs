@@ -109,7 +109,8 @@ function activeFor(room, live, saved, legacyAgent) {
   return last ?? null;
 }
 
-function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }) }) {
+function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
+  publish = () => {} }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
   function historyScope(projectId, terminalId) {
     const found = findTerminal(terminalId);
@@ -137,15 +138,17 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     const { project, room, active } = historyScope(projectId, terminalId), revision = room.revision;
     const start = cursor && cursors.get(cursor), activeId = active?.id ?? null;
     if (cursor && (!start || start.room !== room || start.revision !== revision || start.activeId !== activeId)) throw new Error('房间历史已变化，请刷新后重试。');
-    const groups = [], activeIndex = room.segments.indexOf(active);
-    let index = start?.index ?? (activeIndex < 0 ? room.segments.length : activeIndex) - 1, before = start?.before ?? null;
+    const groups = [], activeIndex = room.segments.indexOf(active), top = activeIndex < 0 ? room.segments.length : activeIndex;
+    // An explicit new conversation starts a clean room: paging stops at the newest cleared boundary before the active segment.
+    const floor = room.segments.findLastIndex((segment, at) => at < top && segment.clearHistory === true);
+    let index = start?.index ?? top - 1, before = start?.before ?? null;
     let remaining = limit, timelineAvailable = true;
     const activeRecords = active && (!cursor || start.activeBefore) ? await roomRecords(project, terminalId, active, start?.activeBefore, 101) : null;
     const activeRows = activeRecords?.rows ?? [];
     const activeEntries = activeRows.slice(0, 100).map(row => annotateRoomEntry(row.entry)).reverse();
     const activeBefore = activeRows.length > 100 ? { at: activeRows[99].at, seq: activeRows[99].seq } : null;
     if (activeRecords) timelineAvailable &&= activeRecords.available === true;
-    for (; !activeBefore && index >= 0 && remaining > 0; index--, before = null) {
+    for (; !activeBefore && index > floor && remaining > 0; index--, before = null) {
       const segment = room.segments[index];
       if (sameProvider(segment, active) || segment.endedAt == null) continue;
       const snapshot = room.latest?.id === segment.id ? room.latest.entries : [];
@@ -170,7 +173,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       remaining -= Math.max(1, chosen.length);
     }
     let nextCursor = null;
-    if (index >= 0 || activeBefore) {
+    if (index > floor || activeBefore) {
       if (cursors.size >= 256) cursors.delete(cursors.keys().next().value);
       nextCursor = randomUUID();
       cursors.set(nextCursor, { room, revision, activeId, index, before, activeBefore });
@@ -198,8 +201,11 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
         host: source.identity, model: snapshot?.model, roles: sourceRoles, runIds,
       });
       const to = segmentOf(target, at, { host: targetHost, roles: targetRoles, model: targetModel });
-      journal.switched(target.projectId, target.terminalId, { from, to, at, recovering, reason: newConversation ? 'new-conversation' : 'lead-switch' },
+      journal.switched(target.projectId, target.terminalId, { from, to, at, recovering,
+        reason: newConversation ? 'new-conversation' : 'lead-switch', ...(newConversation ? { clearHistory: true } : {}) },
         snapshot?.entries ?? []);
+      // Every open pane drops the old conversation's live entries; a lead switch keeps them.
+      if (newConversation) publish({ projectId: target.projectId, terminalId: target.terminalId, entries: [], replace: true });
     },
   };
 }

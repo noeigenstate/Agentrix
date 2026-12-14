@@ -43,10 +43,15 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     if (!now.ok) return fail(words, now.error);
     setMenu(permissionChoices(now.value.permissions));
   };
+  // A new conversation starts on a clean screen: the room (src/features/room, loaded apart) drops the old one's live items on the window event
+  // agentrix:new-conversation before the card shows the new session.
   const renew = async (words: string) => {
     setRenewing(true); clear();
     const result = await ask(nativeBridge()?.newConversation?.(terminalId, sessionId));
-    if (result.ok) { refreshNativeSession(terminalId); return; }
+    if (result.ok) {
+      window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId, terminalId } }));
+      refreshNativeSession(terminalId); return;
+    }
     setRenewing(false); fail(words, reasonWords(result.error) ?? result.error);
   };
 

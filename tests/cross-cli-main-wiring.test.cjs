@@ -186,7 +186,8 @@ function setupHost(f, project, root, runtimeDir, memory) {
 
 function roomReader(f, host, memory) {
   return require('../electron/app/room-history.cjs').createRoomHistory({ userData: f.root, memory,
-    findTerminal: id => host.store.findTerminal(id), getSession: id => host.sessions.get(id), report: assert.fail });
+    findTerminal: id => host.store.findTerminal(id), getSession: id => host.sessions.get(id), report: assert.fail,
+    publish: packet => (f.cleared ??= []).push(packet) });
 }
 
 async function fixture(t, { kind = 'local', conductor = true, initialSeat, restore } = {}) {
@@ -376,6 +377,25 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.deepEqual(page.segments.map(group => group.segment.agent), ['codex']);
     assert.equal(page.segments[0].switchAfter.blocks[0].to.agent, 'agy');
     assert.ok(page.segments[0].entries.some(entry => entry.blocks.some(block => block.kind === 'tool-group')));
+  });
+
+  test('a new conversation hides older room history and clears live entries, and a later lead switch shows only the new conversation', limits, async t => {
+    const f = await fixture(t);
+    await f.switchToAgy();
+    assert.equal((await f.host.rooms.history('project', 'pane')).segments.length, 1);
+    assert.equal(f.cleared, undefined, 'a lead switch keeps the live entries');
+    await f.router.newConversation('pane', f.active().nativeRuntimeSessionId);
+    const fresh = await f.host.rooms.history('project', 'pane');
+    assert.deepEqual([fresh.segments, fresh.nextCursor], [[], null]);
+    assert.deepEqual(f.cleared, [{ projectId: 'project', terminalId: 'pane', entries: [], replace: true }]);
+    f.save(CLAUDE); await f.settle();
+    const page = await f.host.rooms.history('project', 'pane');
+    assert.deepEqual(page.segments.map(group => [group.segment.agent, group.switchAfter.blocks[0].reason]), [['agy', 'lead-switch']]);
+    assert.equal(page.nextCursor, null);
+    assert.equal(f.cleared.length, 1);
+    await f.host.rooms.flush();
+    const saved = require('../electron/app/room-segments.cjs').createRoomSegments(f.root).room('project', 'pane').segments;
+    assert.deepEqual(saved.map(segment => segment.agent), ['codex', 'agy', 'agy', 'claude'], 'the saved segments keep the old conversation');
   });
 
   test('room history is empty before a switch and checks the project and pane binding', limits, async t => {

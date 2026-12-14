@@ -979,10 +979,13 @@ test('Antigravity has its own reading identity, approval and usage, without a Cl
 // The session component with real hooks, the heavy neighbours stood in. `show` replaces the model's events; `change` is the terminal's SwitchState.
 function sessionView(events, bridge, base = {}) {
   const model = require('../src/features/native-session/native-model.ts'), ev = stream(base), dismissed = [], refreshed = [], handoff = handoffStub(), toBottom = [];
+  // The panes whose live room items a new conversation forgot, each with how many refreshes of the card came before it.
+  const forgotten = [];
   let change = null, voice = null;
   const VoiceButton = () => null, NativePanel = function NativePanel() {}, NativeToast = function NativeToast() {}, NativeCutOff = function NativeCutOff() {};
   const previous = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: { nativeSession: bridge, room: base.room } }) });
+  window.addEventListener('agentrix:new-conversation', event => forgotten.push([event.detail.projectId, event.detail.terminalId, refreshed.length]));
   const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, handoff: null });
   const parts = { turnOpen: load('features/reading/result-round.ts').turnOpen,
     AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
@@ -1023,7 +1026,7 @@ function sessionView(events, bridge, base = {}) {
     switchState: change, handoff, onError() {}, onOpenLink() {} }).result;
   const find = predicate => elements(tree()).find(predicate), box = () => find(node => node.type === 'textarea');
   return {
-    ev, find, box, tree, dismissed, refreshed, handoff, parts, toBottom, NativeCutOff, show(list) { entry = build(list); }, switching(state) { change = state; },
+    ev, find, box, tree, dismissed, refreshed, forgotten, handoff, parts, toBottom, NativeCutOff, show(list) { entry = build(list); }, switching(state) { change = state; },
     // The result window the view shows (props: state, onClose, onRefresh) and the note after a setting was changed.
     panel: () => find(node => node.type === NativePanel)?.props, toasts: () => elements(tree()).filter(node => node.type === NativeToast).map(node => node.props.text),
     voice: () => { tree(); return voice; }, voiceButton: () => find(node => node.type === VoiceButton)?.props,
@@ -3021,12 +3024,14 @@ test('/clear, /new and /reset begin a new conversation, the box shut meanwhile; 
       await settle();
       assert.deepEqual([calls, view.refreshed, view.box().props.value, view.box().props.disabled], [[['t1', 'rs1']], ['t1'], '', true], `${command}: the card is asked for the new session, which replaces this view`);
       assert.deepEqual(view.prompts().prompts, [], 'nothing was sent as a message');
+      assert.deepEqual(view.forgotten, [['p1', 't1', 0]], 'the old conversation’s room items go before the card shows the new session');
     } finally { view.done(); }
   }
   const sends = [], view = sessionView(idle, { newConversation: async () => ({ ok: false, error: 'busy' }), send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } });
   try {
     view.type('/clear'); view.press(); await settle();
     assert.deepEqual([view.box().props.value, view.box().props.disabled, alertOf(view), view.refreshed], ['/clear', false, 'busy', []], 'the old conversation stays and the words come back');
+    assert.deepEqual(view.forgotten, [], 'a refusal keeps the old conversation’s room items');
     view.type('/clear now'); view.press(); await settle(); assert.deepEqual(sends.map(send => send[3]), ['/clear now'], 'with words after it, it is a message');
   } finally { view.done(); }
   const old = sessionView(idle, { send: async () => ({ ok: true, value: {} }) });

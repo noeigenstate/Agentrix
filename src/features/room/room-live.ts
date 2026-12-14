@@ -20,7 +20,8 @@ export type LiveBlock =
   | { kind: 'role-talk'; askId: string; from: RoomAgentSpeaker; to: RoomAgentSpeaker; question: string; answer: string | null;
       answeredAt?: number | null; woke?: boolean };
 export type LiveEntry = Omit<RoomEntry, 'blocks'> & { blocks: ReadonlyArray<RoomBlock | LiveBlock>; replyTo?: { entryId: string; excerpt: string } | null };
-export type RoomEntriesPacket = { projectId: string; terminalId: string; entries: LiveEntry[] };
+// replace: the pane's entries are these alone (a new conversation began: none of the old one stays on screen); otherwise they join the pane's.
+export type RoomEntriesPacket = { projectId: string; terminalId: string; entries: LiveEntry[]; replace?: boolean };
 
 type Of<K extends LiveBlock['kind']> = Extract<LiveBlock, { kind: K }>;
 // mentionsOwner: main marked the entry as calling the owner (@主人); the view marks that paragraph.
@@ -53,13 +54,15 @@ export const roomKey = (id: string) => { const at = id.lastIndexOf(':room:'); re
 const usable = (entry: unknown): entry is LiveEntry => !!entry && typeof (entry as LiveEntry).id === 'string' && Array.isArray((entry as LiveEntry).blocks)
   && !!(entry as LiveEntry).speaker && typeof (entry as LiveEntry).speaker === 'object';
 
-// A packet's entries into their pane, each id once (the newest wins); a packet with nothing usable gives back the same panes.
+// A packet's entries into their pane, each id once (the newest wins); a packet with nothing usable gives back the same panes. A replacing packet
+// stands for the pane's whole cache: its usable entries alone, none clearing the pane.
 export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveEntry>>, packet: unknown): ReadonlyMap<string, ReadonlyMap<string, LiveEntry>> {
-  const { projectId, terminalId, entries } = (packet ?? {}) as Partial<RoomEntriesPacket>;
+  const { projectId, terminalId, entries, replace } = (packet ?? {}) as Partial<RoomEntriesPacket>;
   if (typeof projectId !== 'string' || typeof terminalId !== 'string' || !Array.isArray(entries)) return panes;
-  const fresh = entries.filter(usable);
+  const fresh = entries.filter(usable), key = paneKey(projectId, terminalId);
+  if (replace === true) return !fresh.length && !panes.get(key)?.size ? panes : new Map(panes).set(key, new Map(fresh.map(entry => [entry.id, entry])));
   if (!fresh.length) return panes;
-  const key = paneKey(projectId, terminalId), pane = new Map(panes.get(key));
+  const pane = new Map(panes.get(key));
   for (const entry of fresh) pane.set(entry.id, entry);
   return new Map(panes).set(key, pane);
 }

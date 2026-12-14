@@ -54,6 +54,33 @@ test('a repeated id updates the entry it names, and a packet for another pane or
   assert.equal(live.mergePacket(panes, { projectId: 'p' }), panes);
 });
 
+test('a replacing packet stands for the pane whole: its entries alone, none clearing it; other panes keep theirs', () => {
+  let panes = live.mergePacket(new Map(), { projectId: 'p', terminalId: 't', entries: [dispatch('run-f', 'frontend', 'running')] });
+  panes = live.mergePacket(panes, { projectId: 'p', terminalId: 'u', entries: [dispatch('run-b', 'backend', 'running')] });
+  const fresh = live.mergePacket(panes, { projectId: 'p', terminalId: 't', entries: [dispatch('run-n', 'frontend', 'running')], replace: true });
+  assert.deepEqual([...fresh.get(live.paneKey('p', 't')).keys()], ['s:room:dispatch:run-n']);
+  const cleared = live.mergePacket(panes, { projectId: 'p', terminalId: 't', entries: [], replace: true });
+  assert.deepEqual([cleared.get(live.paneKey('p', 't')).size, cleared.get(live.paneKey('p', 'u')).size], [0, 1]);
+  assert.equal(live.mergePacket(cleared, { projectId: 'p', terminalId: 't', entries: [], replace: true }), cleared, 'an empty pane cleared again is the same panes');
+});
+
+test('a new conversation forgets the pane at once: a read of the old entries still on its way adds nothing, and the next view asks again', async () => {
+  const React = require('react'), pushed = [], reads = [];
+  globalThis.window = Object.assign(new EventTarget(), { agentrix: { room: { onEntries: listener => { pushed.push(listener); return () => {}; },
+    entries: () => { let done; const read = new Promise(resolve => { done = resolve; }); reads.push({ read, done }); return read; } } } });
+  const hooks = { ...React, useEffect: run => run(), useMemo: make => make(), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  const scoped = rendererLoader({ react: hooks }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+  const { useRoomLive } = scoped('src/features/room/useRoomLive.ts');
+  try {
+    useRoomLive('p', 't');
+    pushed[0]({ projectId: 'p', terminalId: 't', entries: [dispatch('run-f', 'frontend', 'running')] });
+    assert.equal(useRoomLive('p', 't').length, 1);
+    window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId: 'p', terminalId: 't' } }));
+    reads[0].done({ ok: true, value: [dispatch('run-old', 'backend', 'running')] }); await reads[0].read;
+    assert.deepEqual([useRoomLive('p', 't'), reads.length], [[], 2], 'nothing of the old conversation, and the next view asks main again');
+  } finally { delete globalThis.window; }
+});
+
 test('one run is one item: its dispatch, question and handback update it in place, at the time of its newest part', () => {
   const asked = live.liveItems([dispatch('run-f', 'frontend', 'waiting'), question('run-f', 'frontend', 3)]);
   assert.deepEqual(kinds(asked), [['run', 'run:run-f']]);

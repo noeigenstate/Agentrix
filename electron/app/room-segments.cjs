@@ -8,7 +8,7 @@ const keyOf = (projectId, terminalId) => JSON.stringify([projectId, terminalId])
 const combine = (a, b) => ({ ...b, id: a.id, providerSessionId: b.providerSessionId ?? a.providerSessionId, startedAt: a.startedAt ?? b.startedAt,
   seatId: a.seatId ?? b.seatId, seatName: a.seatName ?? b.seatName, seatNames: { ...b.seatNames, ...a.seatNames }, model: b.model ?? a.model });
 
-function apply(room, { from, to, at, reason, recovering }) {
+function apply(room, { from, to, at, reason, recovering, clearHistory }) {
   const active = room.segments.at(-1);
   if (recovering && sameSegment(active, from) && sameSegment(room.segments.at(-2), to)) {
     room.segments.pop();
@@ -25,7 +25,8 @@ function apply(room, { from, to, at, reason, recovering }) {
     if (active && !sameSegment(active, retired)) {
       room.segments[room.segments.length - 1] = { ...active, endedAt: retired.startedAt ?? at, reason: 'new-conversation' };
     } else if (active) room.segments.pop();
-    room.segments.push({ ...retired, endedAt: at, reason });
+    // Only an explicit new conversation hides older history; an observed provider change keeps it.
+    room.segments.push({ ...retired, endedAt: at, reason, ...(clearHistory === true ? { clearHistory: true } : {}) });
   }
   room.segments.push(to);
 }

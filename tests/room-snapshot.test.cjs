@@ -226,3 +226,21 @@ test('room snapshot and switch commit stay within the latency budget', async t =
   total.sort((a, b) => a - b);
   assertLatency(t, 'Snapshot capture and switch commit, P95', total[Math.ceil(total.length * 0.95) - 1], 25);
 });
+
+test('only an explicit new conversation hides older history, also after the journal is replayed', async t => {
+  const root = roomDirectory(t), project = { id: spec.projectId };
+  const memory = { openProjectMemory: () => ({ available: true, rows: [], matches: [] }) };
+  const open = () => createRoomHistory({ userData: root, findTerminal: () => ({ project }), getSession: () => null, report: assert.fail, memory });
+  const lead = name => ({ ...spec, providerSessionId: name, runtimeSessionId: name + '-runtime' });
+  const shown = async room => (await room.history(spec.projectId, spec.terminalId)).segments.map(group => group.segment.providerSessionId);
+  const room = open();
+  room.observe(lead('a'), at);
+  room.observe(lead('b'), at + 1);
+  assert.deepEqual(await shown(room), ['a'], 'an observed provider change keeps the older conversation');
+  room.commit({ spec: lead('b') }, lead('c'), at + 2, { sourceRoles: [], targetRoles: [], newConversation: true });
+  assert.deepEqual(await shown(room), [], 'an explicit new conversation shows none of the old one');
+  room.observe(lead('d'), at + 3);
+  assert.deepEqual(await shown(room), ['c'], 'a later observed change pages back only to the explicit boundary');
+  await room.flush();
+  assert.deepEqual(await shown(open()), ['c'], 'the replayed journal keeps the explicit boundary');
+});

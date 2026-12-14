@@ -148,7 +148,7 @@ const memberAvailability = createMemberAvailability({
 const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
-  findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report });
+  findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);

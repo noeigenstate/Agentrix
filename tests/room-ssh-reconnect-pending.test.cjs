@@ -10,6 +10,7 @@ const { createMemberAvailability, withMemberPresence } = require('../electron/fe
 const { createNativeUsage } = require('../electron/features/native-session/agent-usage.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createRoomHistory } = require('../electron/app/room-history.cjs');
+const { createRoomSegments } = require('../electron/app/room-segments.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
 const { createRoomSend } = require('../electron/app/room-send.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
@@ -87,10 +88,11 @@ function createSshRoomHarness(t, { language = 'zh', reconnectDelays = [15, 25], 
   });
   const memberPresence = (info, projectId, id) => withMemberPresence(info, project, id, sessions, availability.presence);
 
+  const cleared = [];
   const history = createRoomHistory({
     userData, memory, findTerminal: store.findTerminal, getSession: id => sessions.get(id),
     readRoomRecords: (proj, filter, cwd) => memory.openProjectMemory(proj, 'room-records', filter, cwd),
-    report: assert.fail,
+    report: assert.fail, publish: packet => cleared.push(packet),
   });
 
   let roomHost = null;
@@ -277,7 +279,20 @@ function createSshRoomHarness(t, { language = 'zh', reconnectDelays = [15, 25], 
     while (observed.length) await Promise.all(observed.splice(0, observed.length));
   };
 
-  return { project, terminalId, userData, router, history, roomHost, sessions, runtimes, launches, pushed, drainRefreshes, deliverFrames, shutdown };
+  const savedSeams = async () => {
+    await history.flush();
+    return createRoomSegments(userData).room(project.id, terminalId).segments.filter(segment => segment.reason === 'new-conversation').length;
+  };
+
+  return { project, terminalId, userData, router, history, roomHost, sessions, runtimes, launches, pushed, cleared, savedSeams,
+    drainRefreshes, deliverFrames, shutdown };
+}
+
+async function assertCleanNewConversation(f) {
+  const page = await f.history.history(f.project.id, f.terminalId);
+  assert.deepEqual([page.segments, page.nextCursor], [[], null], 'a new conversation shows none of the old one');
+  assert.equal(await f.savedSeams(), 1, 'the saved segments hold exactly one new-conversation seam');
+  assert.deepEqual(f.cleared, [{ projectId: f.project.id, terminalId: f.terminalId, entries: [], replace: true }]);
 }
 
 test('empty SSH Claude session: waiting mail delivers after auto-reconnect with no new-conversation seam and reply lands after message', async t => {
@@ -308,8 +323,8 @@ test('empty SSH Claude session: waiting mail delivers after auto-reconnect with 
   assert.notEqual(after.runtimeSessionId, started.runtimeSessionId);
 
   // 5. No new-conversation seam inserted, and waiting message was delivered (NOT failed!).
-  const pageBeforeReply = await f.history.history(f.project.id, f.terminalId);
-  assert.equal(pageBeforeReply.segments.length, 0, 'empty SSH reconnect must not insert a new-conversation seam');
+  assert.deepEqual((await f.history.history(f.project.id, f.terminalId)).segments, []);
+  assert.equal(await f.savedSeams(), 0, 'empty SSH reconnect must not insert a new-conversation seam');
   assert.equal(f.launches.length, 1, 'waiting mail must be launched on the server after reconnect');
   const updatedOwner = f.pushed.findLast(entry => entry.id === sent.messageId);
   assert.equal(updatedOwner?.deliveries?.[0]?.status, 'started');
@@ -356,8 +371,8 @@ test('empty SSH Claude session: manual reconnect ("重新连接此对话") after
   await f.router.start(f.terminalId, { agent: 'claude', resume: true });
   await f.drainRefreshes();
 
-  const page = await f.history.history(f.project.id, f.terminalId);
-  assert.equal(page.segments.length, 0, 'manual reconnect of empty session must not insert a new-conversation seam');
+  assert.deepEqual((await f.history.history(f.project.id, f.terminalId)).segments, []);
+  assert.equal(await f.savedSeams(), 0, 'manual reconnect of empty session must not insert a new-conversation seam');
   assert.equal(f.launches.length, 1, 'waiting mail must auto-deliver after manual reconnect');
   const runId = f.launches[0].runId;
   await f.deliverFrames(makeSignedRoleFrames(f.terminalId, f.sessions.get(f.terminalId).sessionKey, runId, 'dev', {
@@ -387,8 +402,8 @@ test('SSH Claude session with history resumes exact conversation on auto-reconne
   await f.drainRefreshes();
 
   assert.equal(f.router.providerSessionId(f.terminalId), 'conv-existing-1');
-  const page = await f.history.history(f.project.id, f.terminalId);
-  assert.equal(page.segments.length, 0, 'resumed conversation must not insert a new-conversation seam');
+  assert.deepEqual((await f.history.history(f.project.id, f.terminalId)).segments, []);
+  assert.equal(await f.savedSeams(), 0, 'resumed conversation must not insert a new-conversation seam');
   assert.equal(f.launches.length, 1);
   assert.equal(f.pushed.findLast(entry => entry.id === sent.messageId)?.deliveries?.[0]?.status, 'started');
 });
@@ -438,10 +453,9 @@ test('owner starting a new conversation still fails old waiting mail with transl
   await f2.drainRefreshes();
   assert.equal(f2.launches.length, 1, 'auto-reconnect delivered waiting mail before /new');
   const afterReconnectId = f2.router.snapshot(f2.terminalId).runtimeSessionId;
+  assert.equal(await f2.savedSeams(), 0);
   await f2.router.newConversation(f2.terminalId, afterReconnectId);
-  const page = await f2.history.history(f2.project.id, f2.terminalId);
-  assert.equal(page.segments.length, 1, 'explicit /new after empty reconnect creates exactly one seam');
-  assert.equal(page.segments[0].switchAfter?.blocks?.[0]?.reason, 'new-conversation');
+  await assertCleanNewConversation(f2);
 });
 
 test('all owner-visible failure reasons in room-pending and room-send translate cleanly in English mode', async t => {
@@ -545,8 +559,8 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
   await app2.router.start(app2.terminalId, { agent: 'claude', resume: true });
   await app2.drainRefreshes();
 
-  const pageAfterRestart = await app2.history.history(app2.project.id, app2.terminalId);
-  assert.equal(pageAfterRestart.segments.length, 0, 'restarting an empty SSH session must not insert a new-conversation seam');
+  assert.deepEqual((await app2.history.history(app2.project.id, app2.terminalId)).segments, []);
+  assert.equal(await app2.savedSeams(), 0, 'restarting an empty SSH session must not insert a new-conversation seam');
   assert.equal(app2.launches.length, 1, 'waiting mail must be delivered after restart instead of failing');
   const updated = app2.pushed.findLast(entry => entry.id === waiting.messageId);
   assert.equal(updated?.deliveries?.[0]?.status, 'started');
@@ -557,8 +571,8 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
     replyTo: waiting.messageId, replyText: '重启恢复后已回答。', answer: '完成',
   }));
   app2.runtimes[0].completeTurn('conv-first-after-restart', '总指挥第一句');
-  const pageAfterFirstTurn = await app2.history.history(app2.project.id, app2.terminalId);
-  assert.equal(pageAfterFirstTurn.segments.length, 0, 'binding providerSessionId after empty-segment reuse must not create a seam');
+  assert.deepEqual((await app2.history.history(app2.project.id, app2.terminalId)).segments, []);
+  assert.equal(await app2.savedSeams(), 0, 'binding providerSessionId after empty-segment reuse must not create a seam');
   const entries = await app2.roomHost.entries(app2.project.id, app2.terminalId);
   const ownerIdx = entries.findIndex(entry => entry.id === waiting.messageId);
   const replyIdx = entries.findIndex(entry => entry.replyTo?.entryId === waiting.messageId);
@@ -582,8 +596,6 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
   const failedOwner = app4.pushed.findLast(entry => entry.id === oldWaiting.messageId);
   assert.equal(failedOwner?.deliveries?.[0]?.status, 'failed');
   assert.equal(failedOwner?.deliveries?.[0]?.reason, '窗格已切换到新的对话。');
-  const pageExplicitNew = await app4.history.history(app4.project.id, app4.terminalId);
-  assert.equal(pageExplicitNew.segments.length, 1);
-  assert.equal(pageExplicitNew.segments[0].switchAfter?.blocks?.[0]?.reason, 'new-conversation');
+  await assertCleanNewConversation(app4);
   await app4.shutdown();
 });
