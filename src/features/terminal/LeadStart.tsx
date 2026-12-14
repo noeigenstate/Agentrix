@@ -218,7 +218,7 @@ export function LeadStart({
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={null} scroller={scroller} autoLoad onError={onError} onOpenLink={onOpenLink} /></Suspense>
-        {asked && <TimelineStep at={asked.at} kind="user" who={t('你')} mark={<UserAvatar />}>
+        {asked && <TimelineStep at={asked.at} kind="user" who={t('你')} mark={<UserAvatar />} enter="user">
           <div className="reading-user reading-pending is-sending"><UserMessage text={asked.text} /></div></TimelineStep>}
         {statusLine(notice, line, starting, { retry, seats: () => openSeats({ projectId, terminalId }), newTerminal: onNewTerminal })}
       </div>

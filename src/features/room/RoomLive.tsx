@@ -18,8 +18,8 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, Markdown, missedWords, ReplyQuote, RoomTo, roomSent, sendToRoom,
-  TimelineStep, UserMessage, watchRoomSent, withdrawFromRoom, withReceipts, withRoomSent, type DeliveryNote, type SentActions } from '../reading/feed-parts';
+import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, missedWords, ReplyQuote, RoomTo, roomSent, sendToRoom,
+  TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withReceipts, withRoomSent, type DeliveryNote, type SentActions } from '../reading/feed-parts';
 import { roomKey, sentReceipts, withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type WakeItem } from './room-live';
 import { nameOf } from './RoomTalk';
@@ -212,13 +212,16 @@ function SayEntry({ item, projectId, terminalId, onError }: { item: SayItem } & 
   </TimelineStep>;
 }
 
+// The item arrives with the motion the feed gave it (InsertEnter), once, on its own box: the steps inside it take none.
 export function RoomLiveItem({ item, projectId, terminalId, onError }: { item: LiveItem } & Props) {
-  const current = item.kind === 'run' && item.current;
+  const enter = useInsertEnter(), current = item.kind === 'run' && item.current;
   // A run the lead passed through answers the owner in the lead's place: its report shows on a small card as the lead's own reply would.
   const answer = item.kind === 'run' && !!item.handback && item.dispatch?.toOwner === true;
-  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}`} data-room-entry={item.key}>
-    {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} /> : item.kind === 'wake' ? <WakeNote item={item} projectId={projectId} />
-      : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} />}
+  return <div className={`room-live is-${item.kind}${current ? ' is-current' : ''}${answer ? ' is-answer' : ''}`} data-room-entry={item.key} data-enter={enter}>
+    <InsertEnter.Provider value={undefined}>
+      {item.kind === 'run' ? <RunEntry item={item} projectId={projectId} onError={onError} /> : item.kind === 'wake' ? <WakeNote item={item} projectId={projectId} />
+        : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} />}
+    </InsertEnter.Provider>
   </div>;
 }
 

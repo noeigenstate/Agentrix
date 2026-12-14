@@ -79,12 +79,27 @@ function useSteady<A extends unknown[], R>(run: (...args: A) => R) {
   return useCallback((...args: A) => latest.current(...args), []);
 }
 
+// The requests that came while the session was shown, from the last commit's: those it was restored or opened with are only learned.
+type Requests = { known: ReadonlySet<string>; fresh: ReadonlySet<string> };
+function useNewRequests(ids: readonly string[], restoring: boolean) {
+  const committed = useRef<Requests | null>(null), key = ids.join('\n');
+  const next = useMemo((): Requests => {
+    const last = committed.current;
+    if (restoring || !last) return { known: new Set(ids), fresh: new Set() };
+    return { known: new Set([...last.known, ...ids]), fresh: new Set([...last.fresh, ...ids.filter(id => !last.known.has(id))]) };
+  }, [key, restoring]); // eslint-disable-line react-hooks/exhaustive-deps -- the ids by value
+  useLayoutEffect(() => { committed.current = next; }, [next]);
+  return next.fresh;
+}
+
 // Everything the conversation and the lines at its end are drawn from; the handlers are steady (useSteady).
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
   pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; speaker: ReturnType<typeof useLeadSpeaker>;
   open: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
   errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
+  // Still replayed or restored (nothing enters with motion), and the requests that came while the session was shown (each rises in once).
+  restoring: boolean; newRequests: ReadonlySet<string>;
   // The first block drawn, whether the room's history above waits, and whether the conversation has earlier blocks or pages of its own.
   start: number; earlier: boolean; morePages: boolean; ready: boolean; content: RefObject<HTMLDivElement | null>;
   onError: (message: string) => void; onOpenLink: (target: string) => void; setError: (message: string | null) => void;
@@ -113,7 +128,8 @@ function conversationOf(view: ConversationView) {
   </>;
   const last = entries.at(-1), statusInTurn = turnOpen(entries) && pending.prompts.every(prompt => pending.queued.has(prompt.id));
   // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
-  const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, node: <PendingPromptEntries prompts={[message]}
+  const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
+    node: <PendingPromptEntries prompts={[message]}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
     queuedNote={queuedNote(view.transport)} lead={speaker.lead} members={speaker.members} onSendNow={view.sendNow}
     sendNow={prompt => oneMessagePerTurn(view.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
@@ -126,13 +142,15 @@ function conversationOf(view: ConversationView) {
         : <p className="form-error" role="alert">{errorLine}{view.retrying ? ` · ${t('正在重试')}` : ''}</p>)}
       {noticeLine && <p className="reading-status" role="status">{noticeLine}</p>}
       {view.checkNotice && <BillingLink projectId={projectId} />}
-      {model.requests.map(request => <NativeRequestCard key={request.id} request={request} terminalId={terminalId} sessionId={sessionId} who={speaker.name} mark={speaker.mark} />)}
+      {model.requests.map(request => <div key={request.id} className="native-request-slot" data-enter={view.newRequests.has(request.id) ? 'card' : undefined}>
+        <NativeRequestCard request={request} terminalId={terminalId} sessionId={sessionId} who={speaker.name} mark={speaker.mark} /></div>)}
       <SwitchQuestion terminalId={terminalId} sessionId={sessionId} state={change} />
       <ModeQuestion terminalId={terminalId} sessionId={sessionId} state={model.modeChange} />
     </div>}
   </>;
   const pages = model.history;
-  return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
+  return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
+    status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
     asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
     quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
@@ -206,6 +224,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // has no earlier pages of its own; the room's items older than what is shown wait with those pages.
   const restoring = model.lastSequence === null || model.session?.state === 'starting', earlier = restoring || tail.hasEarlier;
   const showEarlier = useSteady(() => void tail.showEarlier());
+  const newRequests = useNewRequests(useMemo(() => model.requests.map(request => request.id), [model.requests]), restoring);
   useEffect(() => {
     const node = scroller.current, sentinel = node?.querySelector('.conversation-feed > .reading-earlier');
     if (!node || !sentinel || !tail.hasEarlier || pages.loading || stuck || typeof IntersectionObserver === 'undefined') return;
@@ -380,7 +399,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, working, waiting,
-    settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content,
+    settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, restoring, newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content,
     onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
   const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps

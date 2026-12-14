@@ -1,12 +1,13 @@
-import type { ReactNode } from 'react';
+import { useContext, type ReactNode } from 'react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { ClaudeLogo, speakerIconOf } from '../agents/AgentBrandIcon.ts';
+import { InsertEnter } from './insert-enter.ts';
 
 // Main rail nodes belong to user and agent turns. An agent's messages and tools live inside its body.
 // Named heads always show their time; child items show it when the minute changes.
 export const stepTime = (at: number | null | undefined) => at ? new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false }) : '';
 
-export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, look, children }: {
+export function TimelineStep({ at, kind, mark, who, detail, status, showTime = true, state, agent, latest = true, look, enter, children }: {
   at: number | null | undefined; kind: 'user' | 'agent'; mark: ReactNode;
   // look: what the step's body is drawn as, when it is not a plain message (a role's report: a light card).
   look?: 'report';
@@ -17,10 +18,13 @@ export function TimelineStep({ at, kind, mark, who, detail, status, showTime = t
   state?: 'running' | 'failed' | null; agent?: AgentProvider | null;
   // The newest round's step; earlier rounds' steps speak more quietly.
   latest?: boolean; children: ReactNode;
+  // enter: the motion the step arrives with (live-arrival.ts); left out, the insert's around it, if any.
+  enter?: 'user' | 'reply';
 }) {
+  const inserted = useContext(InsertEnter), entering = enter ?? inserted;
   const time = who || showTime ? stepTime(at) : '';
   const stamp = status ?? (time ? <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time> : null);
-  return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}${look ? ` is-${look}` : ''}`}>
+  return <div className={`reading-step is-${kind}${agent ? ` is-${agent}` : ''}${state ? ` is-${state}` : ''}${latest ? ' is-latest' : ''}${look ? ` is-${look}` : ''}`} data-enter={entering}>
     <span className="reading-node" aria-hidden="true">{mark}</span>
     <div className="reading-step-body">
       {(who || stamp) && <div className="reading-step-head">{who && <b className="reading-step-label">{who}</b>}
@@ -30,12 +34,13 @@ export function TimelineStep({ at, kind, mark, who, detail, status, showTime = t
   </div>;
 }
 
-export function AgentTurnItem({ at, kind, showTime, state, children }: {
+// enter: the block came into a turn already shown (live-arrival.ts).
+export function AgentTurnItem({ at, kind, showTime, state, enter, children }: {
   at: number | null | undefined; kind: 'message' | 'tools'; showTime: boolean;
-  state?: 'running' | 'failed' | null; children: ReactNode;
+  state?: 'running' | 'failed' | null; enter?: 'item'; children: ReactNode;
 }) {
   const time = showTime ? stepTime(at) : '';
-  return <div className={`reading-turn-${kind}${state ? ` is-${state}` : ''}`}>
+  return <div className={`reading-turn-${kind}${state ? ` is-${state}` : ''}`} data-enter={enter}>
     <div className="reading-turn-item-body">
       {kind === 'message' && time && <time dateTime={at ? new Date(at).toISOString() : undefined}>{time}</time>}
       {children}

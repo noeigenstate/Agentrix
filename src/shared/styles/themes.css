@@ -17,6 +17,9 @@
   --h-tag: 22px; --h-control: 32px; --h-input: 48px; --avatar: 32px; --avatar-gap: 16px;
   /* A soft tag's fill: its tone mixed into nothing at this share. */
   --tag-mix: 14%;
+  /* Motion, the restrained set: a press, a hover or a caret, an item coming in, a dialog; every move is transform or opacity. */
+  --motion-press: 90ms; --motion-fast: 150ms; --motion-enter: 200ms; --motion-dialog: 220ms;
+  --ease-out: cubic-bezier(.2, .8, .2, 1); --ease-out-expo: cubic-bezier(.22, 1, .36, 1);
   color-scheme: dark;
   --bg-app: #181818; --bg-titlebar: var(--bg-app); --bg-sidebar: #232323; --bg-aside: var(--bg-sidebar); --bg-aside-well: var(--bg-input); --bg-card: #262626; --bg-input: #2d2d2d;
   --bg-control: var(--bg-input); --bg-menu: #303030;

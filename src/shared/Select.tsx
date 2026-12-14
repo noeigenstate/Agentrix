@@ -31,7 +31,7 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
 }) {
   const [open, setOpen] = useState(false);
   const [active, setActive] = useState(0);
-  const [place, setPlace] = useState<{ left: number; minWidth: number; maxWidth: number; top?: number; bottom?: number; maxHeight: number } | null>(null);
+  const [place, setPlace] = useState<{ left: number; minWidth: number; maxWidth: number; top?: number; bottom?: number; maxHeight: number; side: 'up' | 'down' } | null>(null);
   const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLUListElement>(null), typed = useRef({ text: '', at: 0 });
   const id = useId();
   const optionId = (index: number, part: 'label' | 'description') => `${id}-${index}-${part}`;
@@ -59,7 +59,7 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
     const wanted = Math.min(MAX_HEIGHT, list.scrollHeight + 2);
     const { up, maxHeight } = selectMenuSide(wanted, room.below, room.above);
     list.style.maxHeight = `${maxHeight}px`;
-    setPlace({ ...widths, left: selectMenuLeft(box.left, list.getBoundingClientRect().width, innerWidth), maxHeight,
+    setPlace({ ...widths, left: selectMenuLeft(box.left, list.getBoundingClientRect().width, innerWidth), maxHeight, side: up ? 'up' : 'down',
       ...(up ? { bottom: innerHeight - box.top + MENU_GAP } : { top: box.bottom + MENU_GAP }) });
   }, [open, options.length]);
 
@@ -99,7 +99,7 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
       disabled={disabled} data-value={value} onClick={() => open ? close(false) : openMenu()} onKeyDown={onKeyDown}>
       {icon}<span className="select-value">{options[selected]?.label ?? ''}</span><CaretDown size={12} aria-hidden="true" />
     </button>
-    {open && createPortal(<ul ref={menu} id={id} role="listbox" aria-label={label} className="select-menu"
+    {open && createPortal(<ul ref={menu} id={id} role="listbox" aria-label={label} className="select-menu" data-side={place?.side}
       style={{ left: place?.left, width: 'max-content', minWidth: place?.minWidth, maxWidth: place?.maxWidth, top: place?.top, bottom: place?.bottom, maxHeight: place?.maxHeight, visibility: place ? undefined : 'hidden' }}>
       {options.map((option, index) => <li key={option.value} role="option" aria-selected={index === selected} aria-disabled={option.disabled || undefined} data-described={option.description ? true : undefined} aria-labelledby={option.description ? optionId(index, 'label') : undefined} aria-describedby={option.description ? optionId(index, 'description') : undefined} data-value={option.value} data-active={index === active} title={typeof option.label === 'string' ? [option.label, typeof option.description === 'string' ? option.description : ''].filter(Boolean).join(String.fromCharCode(10)) : undefined}
         onPointerEnter={() => !option.disabled && setActive(index)} onPointerDown={event => event.preventDefault()} onClick={() => choose(index)}>{option.description

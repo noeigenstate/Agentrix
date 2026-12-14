@@ -156,7 +156,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-finished-head:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 8px; }
 .activity-finished-head svg { transition: transform .12s ease; }
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
-@media (prefers-reduced-motion: reduce) { .activity-finished-head svg { transition: none; } }
+@media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }
 
 /* A read-only card like the usage card above it; its 8px title gap overrides the pane's 4px card gap. */
 .activity-card.activity-routing-key {

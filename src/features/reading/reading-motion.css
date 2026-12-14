@@ -1,0 +1,47 @@
+/* What arrives while the owner watches a conversation (live-arrival.ts marks it data-enter) and the reading view's small reactions. Only transform
+   and opacity move, each once (fill "backwards": nothing stays transformed after it, so a fixed menu inside keeps its place). The app's motion
+   setting stops all of it (styles.css, and the rules at the end). */
+@keyframes reading-enter-bubble { from { opacity: 0; transform: translateY(10px) scale(.97); } }
+@keyframes reading-enter-fade { from { opacity: 0; } }
+@keyframes reading-enter-rise-8 { from { opacity: 0; transform: translateY(8px); } }
+@keyframes reading-enter-rise-6 { from { opacity: 0; transform: translateY(6px); } }
+@keyframes reading-enter-rise-4 { from { opacity: 0; transform: translateY(4px); } }
+@keyframes reading-enter-pop { from { opacity: 0; transform: translateY(6px) scale(.94); } }
+@keyframes reading-copied { 45% { transform: scale(1.08); } }
+
+/* The owner's message: its bubble rises from its lower right corner, its avatar and name line fade in. */
+[data-enter="user"] .reading-user { transform-origin: 100% 100%;
+  animation: reading-enter-bubble var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+[data-enter="user"] > .reading-node, [data-enter="user"] .reading-step-head {
+  animation: reading-enter-fade var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+/* An agent's or a role's answer, a block that came into a turn shown already, and a request waiting on the owner. */
+[data-enter="reply"] { animation: reading-enter-rise-6 var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+[data-enter="item"] { animation: reading-enter-rise-4 var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+[data-enter="card"] { animation: reading-enter-rise-8 var(--motion-dialog, 220ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+
+/* A sent bubble settles from "sending" to sent. */
+.reading-pending { transition: opacity var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
+/* A group of steps opened. */
+.reading-tools-tree { animation: reading-enter-fade var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+/* The way back to the newest message pops up from its corner. */
+.reading-latest, .reading-unseen { transform-origin: 100% 100%;
+  animation: reading-enter-pop var(--motion-enter, 200ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+/* The "/" list rises from the box; what waits to go with the next message comes in lightly. */
+.reading-commands.dropdown, .reading-commands.is-inline {
+  animation: reading-enter-rise-6 var(--motion-fast, 150ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)) backwards; }
+.reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target {
+  animation: reading-enter-rise-4 var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
+/* A code block's 复制 answers the click (ConversationFeed marks it while it says 已复制). */
+.reading-code-bar button[data-copied="true"] { animation: reading-copied var(--motion-dialog, 220ms) var(--ease-out-expo, cubic-bezier(.22, 1, .36, 1)); }
+/* Send sinks a little deeper than other buttons. */
+.reading-composer .icon-button.reading-send { transition: transform var(--motion-press, 90ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
+.reading-composer .icon-button.reading-send:active:not(:disabled) { transform: scale(.92); }
+
+:root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree,
+  .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
+  animation: none; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="system"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree,
+    .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
+    animation: none; }
+}

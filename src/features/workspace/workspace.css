@@ -163,6 +163,8 @@
 .terminal-slot.drag-placeholder::before { content: ''; position: absolute; inset: 0; border: 1px dashed var(--border-hover); pointer-events: none; }
 .terminal-grid.is-reordering .terminal-split.drop-target { outline: 2px solid var(--text-1); outline-offset: -2px; }
 .reorder-hint { position: fixed; z-index: 110; top: 52px; left: 50%; transform: translateX(-50%); max-width: calc(100vw - 40px); padding: 8px 16px; border: 1px solid var(--border); border-radius: 999px; pointer-events: none; font-size: 12px; color: var(--text-1); background: var(--bg-menu); }
+.reorder-hint { animation: reorder-hint-in var(--motion-enter) var(--ease-out); }
+@keyframes reorder-hint-in { from { opacity: 0; } }
 .reorder-hint span { margin-left: 16px; font-size: 11px; color: var(--text-3); }
 
 /* The empty workbench and the no-result state: text only, no picture. */
@@ -200,7 +202,7 @@
 .recent-open b { display: block; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 13px; font-weight: 600; }
 .recent-open small { display: block; margin-top: 4px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--text-3); }
 .recent-open time { flex-shrink: 0; font-size: 11px; color: var(--text-3); }
-.recent-projects li > .icon-button { margin-right: 4px; opacity: 0; }
+.recent-projects li > .icon-button { margin-right: 4px; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out), transform var(--motion-press) var(--ease-out); }
 .recent-projects li:is(:hover, :focus-within) > .icon-button { opacity: 1; }
 .recent-projects li.is-missing .recent-open { opacity: .55; cursor: default; }
 .ssh-config-path { margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-size: 11px; color: var(--text-3); }

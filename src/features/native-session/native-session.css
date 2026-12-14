@@ -25,6 +25,9 @@
   border-radius: var(--radius-panel); background: var(--bg-card); color: var(--text-1); font-size: var(--fs-meta); }
 /* Split controls occupy the top 34px; keep the notice and its dismiss button below them. */
 .has-terminals .native-path-note { top: 40px; }
+/* The note comes in lightly from above (transform and opacity only; the app's motion setting stops it in styles.css). */
+@keyframes native-path-note-enter { from { opacity: 0; transform: translateY(-4px); } }
+.native-path-note { animation: native-path-note-enter var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
 .native-path-summary { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
 .native-path-summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .native-path-note.is-switch-complete { border-color: transparent; box-shadow: none; }

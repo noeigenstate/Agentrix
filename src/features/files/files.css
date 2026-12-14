@@ -26,7 +26,9 @@
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
-.explorer-tools { display: flex; flex-shrink: 0; gap: 2px; opacity: 0; }
+.explorer-tools { display: flex; flex-shrink: 0; gap: 2px; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.explorer-tabs button { transition: transform var(--motion-press) var(--ease-out); }
+.explorer-tabs button:active { transform: scale(.97); }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }

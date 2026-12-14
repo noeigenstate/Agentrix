@@ -4,6 +4,12 @@ dialog { color: var(--text-1); }
 .settings-dialog { width: 510px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); padding: 0; overflow: auto; border: 1px solid var(--border); border-radius: 16px; color: var(--text-1); background: var(--bg-card); }
 .settings-dialog::backdrop { background: color-mix(in srgb, var(--bg-app) 80%, transparent); }
 .settings-dialog::-webkit-scrollbar-track { margin-block: 16px; }
+/* A dialog opens with its scrim fading in and the card growing from just under its size; a category shown fades in. Opacity and transform only. */
+.settings-dialog[open] { animation: settings-dialog-in var(--motion-dialog) var(--ease-out-expo); }
+.settings-dialog[open]::backdrop { animation: settings-fade-in var(--motion-dialog) var(--ease-out); }
+.settings-section:not([hidden]) { animation: settings-fade-in var(--motion-enter) var(--ease-out); }
+@keyframes settings-dialog-in { from { opacity: 0; transform: scale(.97); } }
+@keyframes settings-fade-in { from { opacity: 0; } }
 .dialog-content { padding: 24px; }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
 .dialog-heading h2 { margin: 8px 0 0; font-size: 20px; font-weight: 600; }
@@ -21,7 +27,8 @@ dialog { color: var(--text-1); }
   appearance: none; flex: 0 0 38px; position: relative; width: 38px; height: 22px;
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); cursor: pointer;
 }
-.setting-row input[type="checkbox"]::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-2); }
+.setting-row input[type="checkbox"]::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 50%; background: var(--text-2);
+  transition: transform var(--motion-fast) var(--ease-out); }
 .setting-row input[type="checkbox"]:checked { background: var(--text-1); border-color: var(--text-1); }
 .setting-row input[type="checkbox"]:checked::before { background: var(--bg-app); transform: translateX(16px); }
 .setting-row input[type="checkbox"]::after { content: ''; position: absolute; inset: -6px -2px; } /* a 42 x 34 px hit area around the 38 x 22 px switch */
@@ -115,7 +122,9 @@ dialog { color: var(--text-1); }
 .tour-shade { position: fixed; pointer-events: auto; background: color-mix(in srgb, var(--bg-app) 70%, transparent); }
 .tour-ring { position: fixed; pointer-events: none; border-radius: 8px; box-shadow: 0 0 0 2px var(--text-1); }
 .tour-ring.tour-blocked { pointer-events: auto; }
-.tour-bubble { position: fixed; pointer-events: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--border); border-radius: 16px; color: var(--text-1); background: var(--bg-menu); }
+.tour-bubble { position: fixed; pointer-events: auto; box-sizing: border-box; padding: 16px; border: 1px solid var(--border); border-radius: 16px; color: var(--text-1); background: var(--bg-menu);
+  animation: tour-bubble-in var(--motion-enter) var(--ease-out); }
+@keyframes tour-bubble-in { from { opacity: 0; transform: translate3d(0, 4px, 0); } }
 .tour-bubble h3 { margin: 4px 0 8px; font-size: 16px; font-weight: 600; }
 .tour-bubble p { margin: 0 0 8px; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .tour-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin-top: 12px; }

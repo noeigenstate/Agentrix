@@ -4,6 +4,9 @@
 // and the message box's own helpers: the memory of what was sent (↑ ↓), the command list (/) and the @ list (team members and files), with the
 // marks of the members a message goes to and its bubble; and the cards of the pictures, pages and videos a text names.
 export { AgentMark, TimelineStep } from './Timeline';
+export { InsertEnter, useInsertEnter } from './insert-enter.ts';
+// The steps' arrival motion goes with them wherever a view draws them (Timeline.tsx is loaded bare by tests, so it imports no style).
+import './reading-motion.css';
 export { FileCards } from './FileCards';
 export { replyFiles } from './reply-files';
 export { Markdown } from './Markdown';
