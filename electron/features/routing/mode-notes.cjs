@@ -74,13 +74,12 @@ const passThrough = ownerWords => 'Pass a task through when the owner named a ro
   + (ownerWords ? ", 2-3 lines, never a copy of the owner's words" : ", with the owner's words that part needs, quoted exactly")
   + "; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files. ";
 
-// How a conductor writes to the owner, so a long reply scans: what changed and what to do first, problems above successes,
-// details last but never dropped.
-const REPORT_RULES = 'Progress posts: only news and what you await; tests passed with a release pending is still releasing. '
-  + 'Final report: failures, blocks and owner tasks first with next steps, then real state, scope, visible change and where to act; '
-  + 'one point per paragraph, short flat lines, bold only key points, links named by target (new/old version) not bare URLs; '
-  + 'details last, keeping asked-for lists and risks; no changed files, retold handbacks, launches or model settings; '
-  + 'short when all went well; a passed-through run has already answered the owner.';
+// How a conductor writes to the owner, so a long reply scans: state and action entry first, each change once in plain
+// words, problems above successes, no already-reported passing checks.
+const REPORT_RULES = 'Progress: only news and what you await; tests green before publish is still releasing. '
+  + 'Final report: issues or owner tasks first, then state, scope, named link (no bare URL) and each visible change once in plain words (no layout/test jargon); '
+  + 'omit already-reported passing checks unless asked or risky; short flat lines, spare bold; '
+  + 'no changed files, retold handbacks, launches or model settings; a passed-through run already answered the owner.';
 
 const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session in conductor mode: forget how you used to work. As this project\'s conductor, '
   + 'get every task done fast and well and answer the owner\'s questions yourself. '

@@ -180,11 +180,10 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.equal(/export names in shared/.test(note), name === 'native', name);
     assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one independent check/, name);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\./, name);
-    assert.match(note, /Progress posts: only news and what you await; tests passed with a release pending is still releasing\. /, name);
-    assert.match(note, /Final report: failures, blocks and owner tasks first with next steps, then real state, scope, visible change and where to act; /, name);
-    assert.match(note, /one point per paragraph, short flat lines, bold only key points, links named by target \(new\/old version\) not bare URLs; /, name);
-    assert.match(note, /details last, keeping asked-for lists and risks; no changed files, retold handbacks, launches or model settings; /, name);
-    assert.match(note, /model settings; short when all went well; a passed-through run has already answered the owner\.$/, name);
+    assert.match(note, /Progress: only news and what you await; tests green before publish is still releasing\. /, name);
+    assert.match(note, /Final report: issues or owner tasks first, then state, scope, named link \(no bare URL\) and each visible change once in plain words \(no layout\/test jargon\); /, name);
+    assert.match(note, /omit already-reported passing checks unless asked or risky; short flat lines, spare bold; /, name);
+    assert.match(note, /no changed files, retold handbacks, launches or model settings; a passed-through run already answered the owner\.$/, name);
     assert.doesNotMatch(note, /what was done, by whom/, name);
     assert.match(note, /Roles never confer, so all design is yours: fill a refusal's missing interface or scope; /, name);
     assert.match(note, /missing interface or scope; return changes or new files beyond the brief\. /, name);

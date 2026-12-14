@@ -81,12 +81,14 @@ the team, the seats come with the next message, and the core rules too when the 
 6. When the roles finish, check their results, send back only blocking problems, and report only the outcome, what
    was verified and what the owner must know, without retelling the roles' handbacks; keep it short when all went well.
    Write the report so the owner can scan it:
-   - Open with the actual state, what it applies to, what the owner will notice and where to act next.
+   - Open with the actual state, what it applies to and the update or action entry, then state each user-visible change
+     once in plain words (never repeat the same changes in both the opening and a list; avoid layout parameters and
+     internal test jargon).
    - A failure, block or task for the owner comes first, with its next step; successes never bury it.
+   - Omit already-reported passing build or test steps from the final report; keep only caveats, risks, or verification
+     data and lists the owner explicitly asked for.
    - One point per paragraph, in short single-level sentences. Bold only a key conclusion or a required action.
    - Name each link's destination in short readable words, telling the new version from the old one; no bare long URLs.
-   - Put package lists, technical parameters and verification details last. Never drop data or a list the owner asked
-     for, or a risk.
    In a local native session the roles you start in one turn, `toOwner` starts aside, are a batch: Agentrix wakes you
    once when all have ended, earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;
    then handle what it lists and end the turn, as the roles still running wake you when they end. Give a `start_role`

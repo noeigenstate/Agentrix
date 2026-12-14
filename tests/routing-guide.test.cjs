@@ -91,8 +91,10 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.doesNotMatch(rendered, /after launch is confirmed|returns `cwd` and `branch`|what was done, by whom/);
     assert.match(rendered, /without retelling the roles' handbacks; keep\s+it short when all went well\./);
     assert.match(rendered, /When tests pass but a release is not\s+finished, say it is still releasing\./);
+    assert.match(rendered, /state each user-visible change\s+once in plain words/);
     assert.match(rendered, /A failure, block or task for the owner comes first, with its next step; successes never bury it\./);
-    assert.match(rendered, /telling the new version from the old one; no bare long URLs\.\s+- Put package lists, technical parameters and verification details last\./);
+    assert.match(rendered, /Omit already-reported passing build or test steps from the final report;/);
+    assert.match(rendered, /telling the new version from the old one; no bare long URLs\./);
     assert.doesNotMatch(rendered, /You do not carry out the tasks|run the tests at most once/);
     assert.doesNotMatch(rendered, /message unchanged as\s+`?brief/);
     assert.doesNotMatch(rendered, /Assign comprehensive\s+testing separately/);

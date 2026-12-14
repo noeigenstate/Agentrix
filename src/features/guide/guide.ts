@@ -3,10 +3,11 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "阅读更易扫读", text: "长回复列宽收窄并拉开标题、段落和列表层级，行内代码视觉更柔和，长链接自动换行不撑破排版。", group: "new", highlight: true },
-  { title: "汇报先看重点", text: "总指挥的进度和收尾汇报优先交代状态、问题与操作入口，减少大段加粗和裸长网址，细节放在最后。", group: "new", highlight: true },
-  { title: "新会话即清屏", text: "点击开始新会话或运行 /new、/clear 后立即清空屏幕上的旧对话与角色卡片，同会话内切换总指挥仍保持连续。", group: "new", highlight: true },
-  { title: "移除桌面通知", text: "不再弹出系统桌面通知和提示音，设置里的「提醒」分类随之去掉；做完后卡片照常亮起白色呼吸光。", group: "new" },
+  { title: "汇报更精简", text: "总指挥收尾汇报只说一次用户可见的变化，省去重复概述和已报过的测试过程，直接给结论和入口。", group: "new", highlight: true },
+  { title: "阅读更易扫读", text: "长回复列宽收窄并拉开标题、段落和列表层级，行内代码视觉更柔和，长链接自动换行不撑破排版。" },
+  { title: "汇报先看重点", text: "总指挥的进度和收尾汇报优先交代状态、问题与操作入口，减少大段加粗和裸长网址，细节放在最后。" },
+  { title: "新会话即清屏", text: "点击开始新会话或运行 /new、/clear 后立即清空屏幕上的旧对话与角色卡片，同会话内切换总指挥仍保持连续。" },
+  { title: "移除桌面通知", text: "不再弹出系统桌面通知和提示音，设置里的「提醒」分类随之去掉；做完后卡片照常亮起白色呼吸光。" },
   { title: "语音显卡加速", text: "新增本机显卡语音识别（支持 AMD / NVIDIA / Intel 和 Apple 芯片）与旗舰高精度模型，纯离线按需下载，无可用显卡时自动回退处理器。" },
   { title: "本地实时纠错", text: "设置里可开启本地小语言模型，结合当前项目文件名和自定义热词离线修正同音错字与编程术语，支持一键恢复原稿。" },
   { title: "听写更快更准", text: "说话停顿期间提前分段识别、裁掉首尾静音与按键声、修复开麦吞字并解除 30 秒截断，长句出字明显更快。" },
