@@ -84,7 +84,7 @@ const { setThumbnailer, isGeneratedImage, setGeneratedPreview, setConversationTr
 const { saveDialogOptions, saveTarget } = require('./image-save.cjs');
 const { registerVoiceIpc } = require('./features/voice/ipc.cjs');
 const { createIpcAdapter } = require('./shared/ipc.cjs');
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, Notification, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -204,7 +204,7 @@ const { refreshRoutingNotes, claimModeNote, forgetModeNote } =
 
 const { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSettings, updateIndicators, trayImage,
   macMenu, trayMenu, showWindow, notifyCompletion, updateListener } = createWindowHost({
-  nativeTheme, nativeImage, app, Menu, Notification, path, root, t, send, updateBootstrapBackground, sessions, report,
+  nativeTheme, nativeImage, app, Menu, path, root, t, send, updateBootstrapBackground, sessions, report,
   get store() { return store; }, get window() { return window; }, get tray() { return tray; }, get updatesIpc() { return updatesIpc; },
   get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; }, get updateManager() { return updateManager; },
   get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
@@ -527,7 +527,7 @@ if (!app.requestSingleInstanceLock()) {
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls, publicState, projectImageAuto, fs,
       takeLaunchProject: () => { const id = launchProjectId; launchProjectId = null; return id; }, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
-      remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, Notification, path, root, showWindow, saveDialogOptions,
+      remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
       saveTarget, adapterOf, folderHistory, registerTerminalIpc, nativeSpecs,
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,

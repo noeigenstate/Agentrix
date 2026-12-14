@@ -199,16 +199,15 @@ test('E3 atomic replacement retries transient Windows rename failures', { skip: 
   assert.equal(attempts, 3);
 });
 
-test('H1 a destroyed window is never flashed and the completion notification still appears', () => {
-  const seen = [];
-  class Notification {
-    static isSupported() { return true; }
-    constructor(options) { this.options = options; }
-    on() {}
-    show() { seen.push(this.options.title); }
-  }
-  const host = createWindowHost({ window: { isDestroyed: () => true, isFocused: assert.fail, flashFrame: assert.fail },
-    store: { settings: { notifications: true } }, Notification, t: (text, values) => text.replace('{name}', values?.name ?? ''), path, root: os.tmpdir() });
-  host.notifyCompletion({ name: 'Example' });
-  assert.deepEqual(seen, ['Example · 本轮已完成']);
+test('H1 completion flashes only an unfocused live window and never shows a desktop notification', () => {
+  const Notification = class { constructor() { assert.fail('no desktop notification'); } };
+  const destroyed = createWindowHost({ window: { isDestroyed: () => true, isFocused: assert.fail, flashFrame: assert.fail },
+    store: { settings: { notifications: true } }, Notification, path, root: os.tmpdir() });
+  destroyed.notifyCompletion({ name: 'Example' });
+  const flashes = [];
+  const host = { window: { isDestroyed: () => false, isFocused: () => false, flashFrame: on => flashes.push(on) },
+    store: { settings: { notifications: true, sound: true } }, Notification, path, root: os.tmpdir() };
+  createWindowHost(host).notifyCompletion({ name: 'Example' });
+  assert.deepEqual(flashes, [true]);
+  clearTimeout(host.attentionTimer);
 });

@@ -48,7 +48,7 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
     },
     {
       id: 'prompt', title: t('下达指令'), interactive: true,
-      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起白色呼吸光，你不必盯着；开启桌面通知时还会提醒你。')],
+      body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起白色呼吸光，你不必盯着。')],
       target: () => visible('.project-panel'), done: () => leadStarted(project) && project?.codexActivity === 'working',
     },
     {

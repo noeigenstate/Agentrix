@@ -3,8 +3,8 @@ const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
 const MAX_SEEN = 512;
 const trackers = new WeakMap();
 
-function notifyOwnerWaiting(host, project, { title, kind, onClick }) {
-  const { window, store, Notification, t, path, root } = host || {};
+function notifyOwnerWaiting(host) {
+  const window = host?.window;
   if (!window || window.isDestroyed() || window.isFocused()) return false;
   window.flashFrame(true);
   clearTimeout(host.attentionTimer);
@@ -12,17 +12,6 @@ function notifyOwnerWaiting(host, project, { title, kind, onClick }) {
     if (host.window && !host.window.isDestroyed()) host.window.flashFrame(false);
   }, 9000);
   host.attentionTimer.unref?.();
-  if (store?.settings?.notifications && Notification?.isSupported?.()) {
-    const note = new Notification({
-      title: t('{name} · {kind}', { name: project.name, kind: String(kind).slice(0, 20) }),
-      body: String(title).slice(0, 120),
-      icon: path.join(root, 'assets/icon-alert.png'),
-      silent: !store.settings.sound,
-    });
-    if (onClick) note.on('click', onClick);
-    note.on('failed', () => {});
-    note.show();
-  }
   return true;
 }
 
@@ -40,7 +29,7 @@ function createOwnerDecisions(initialHost = null) {
   let notifyHost = null, broadcastHost = null;
   function bindHost(host) {
     if (!host) return;
-    if (host.Notification || host.window) notifyHost = host;
+    if (host.window) notifyHost = host;
     if (host.broadcast || host.scheduleState) broadcastHost = host;
   }
   bindHost(initialHost);
@@ -62,14 +51,7 @@ function createOwnerDecisions(initialHost = null) {
     const decision = { id: key, at: Number.isFinite(at) ? at : Date.now(), excerpt: body, ...(speaker && { speaker }) };
     pending.set(terminalId, decision);
     publish();
-    if (project && notifyHost) {
-      const translate = notifyHost.t ?? (value => value);
-      notifyOwnerWaiting(notifyHost, project, {
-        title: decision.excerpt || translate('需要你决定'),
-        kind: translate('等你决定'),
-        onClick: () => notifyHost.showWindow?.(project.id),
-      });
-    }
+    if (project && notifyHost) notifyOwnerWaiting(notifyHost);
     return true;
   }
 

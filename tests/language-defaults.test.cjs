@@ -44,7 +44,7 @@ test('explicit Chinese and English preferences survive unrelated settings update
     const store = new WorkspaceStore(file);
     assert.equal(store.settings.language, language);
     assert.equal(fs.readFileSync(file, 'utf8'), saved);
-    store.updateSettings({ sound: false });
+    store.updateSettings({ closeToTray: false });
     assert.equal(new WorkspaceStore(file).settings.language, language);
   }
   const store = new WorkspaceStore(file);
@@ -90,32 +90,24 @@ test('backend translation before settings and for invalid language uses English;
   assert.equal(translate('zh', '添加项目'), '添加项目');
 });
 
-// Execute the real main-process menu and notification builders with inert native APIs.
-test('native menus and completion notifications follow default English and explicit Chinese', () => {
-  let trayItems, notification;
-  class Notification {
-    static isSupported() { return true; }
-    constructor(options) { notification = options; }
-    on() {} show() {}
-  }
+// Execute the real main-process menu builders with inert native APIs.
+test('native menus follow default English and explicit Chinese', () => {
+  let trayItems;
   const context = { store: undefined, app: { name: 'Agentrix' }, path, root,
     updateManager: undefined,
-    Menu: { buildFromTemplate: items => items }, Notification, window: { isFocused: () => true, isDestroyed: () => false },
+    Menu: { buildFromTemplate: items => items }, window: { isFocused: () => true, isDestroyed: () => false },
     tray: { isDestroyed: () => false, setContextMenu: items => { trayItems = items; } } };
   context.t = createTranslator(() => context.store);
-  const { macMenu, trayMenu, notifyCompletion } = createWindowHost(context);
+  const { macMenu, trayMenu } = createWindowHost(context);
   // No store yet: native fallbacks already use English.
   assert.equal(macMenu()[0].submenu[0].label, 'About Agentrix');
   for (const language of [undefined, 'fr', 'en', 'zh']) {
-    context.store = { settings: { language, notifications: true, sound: false } };
+    context.store = { settings: { language } };
     const chinese = language === 'zh';
     const menu = macMenu();
     assert.equal(menu.length, 1);
     assert.equal(menu[0].submenu[3].label, chinese ? '设置…' : 'Settings…');
-    trayMenu(); notifyCompletion({ id: 'test', name: 'Demo' });
+    trayMenu();
     assert.equal(trayItems[0].label, chinese ? '打开 Agentrix' : 'Open Agentrix');
-    assert.equal(notification.title, translate(language, '{name} · 本轮已完成', { name: 'Demo' }));
-    assert.equal(notification.body, translate(language, '这一轮任务已结束，点击查看终端。'));
-    if (!chinese) assert.doesNotMatch(notification.title + notification.body, /[一-鿿]/);
   }
 });

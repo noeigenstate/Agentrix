@@ -104,7 +104,7 @@ function settingsDialogFixture(t, props = {}) {
 test('project thumbnails enter from one appearance row and keep the original sidebar categories', t => {
   const h = settingsDialogFixture(t), tree = nodes(h.render());
   const tabs = tree.filter(node => node.props['data-settings-tab']).map(node => node.props['data-settings-tab']);
-  assert.deepEqual(tabs, ['appearance', 'notifications', 'terminal', 'agents', 'runtime', 'shortcuts', 'about']);
+  assert.deepEqual(tabs, ['appearance', 'terminal', 'agents', 'runtime', 'shortcuts', 'about']);
   const appearance = h.section('appearance'), children = React.Children.toArray(appearance.props.children);
   const avatar = children.findIndex(node => node.type === h.Avatar), entry = children.findIndex(node => node.props['data-project-images-setting'] === true);
   assert.equal(entry, avatar + 1); assert.equal(children[entry].props.className, 'setting-row');
@@ -129,7 +129,7 @@ test('back to appearance restores its existing controls without saving settings'
 
 test('choosing any sidebar category exits thumbnail management, including choosing appearance again', t => {
   const h = settingsDialogFixture(t);
-  for (const id of ['notifications', 'terminal', 'agents', 'shortcuts', 'about', 'appearance']) {
+  for (const id of ['terminal', 'agents', 'shortcuts', 'about', 'appearance']) {
     h.tab('appearance').props.onClick(); h.open(); h.tab(id).props.onClick();
     assert.equal(h.section('project-images').props.hidden, true); assert.equal(h.find(node => node.type === h.List), undefined);
     h.tab('appearance').props.onClick(); assert.equal(h.title(), '外观'); assert.equal(h.section('appearance').props.hidden, false);
@@ -141,7 +141,7 @@ test('sidebar arrow navigation leaves thumbnail management and returns to the or
   const h = settingsDialogFixture(t); let prevented = 0;
   h.open();
   h.find(node => node.type === 'nav').props.onKeyDown({ key: 'ArrowDown', preventDefault() { prevented++; } });
-  assert.equal(h.tab('notifications').props['aria-current'], 'page'); assert.equal(h.section('project-images').props.hidden, true);
+  assert.equal(h.tab('terminal').props['aria-current'], 'page'); assert.equal(h.section('project-images').props.hidden, true);
   h.find(node => node.type === 'nav').props.onKeyDown({ key: 'ArrowUp', preventDefault() { prevented++; } });
   assert.equal(h.title(), '外观'); assert.equal(h.section('appearance').props.hidden, false); assert.equal(prevented, 2); assert.deepEqual(h.updates, []);
 });

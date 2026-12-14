@@ -116,8 +116,6 @@ export type Settings = {
   terminalRenderer: 'gpu' | 'dom';
   autoSave: boolean;
   activityPane: boolean;
-  notifications: boolean;
-  sound: boolean;
   closeToTray: boolean;
   explorerCollapsed: boolean;
   hideTreeNoise: boolean;

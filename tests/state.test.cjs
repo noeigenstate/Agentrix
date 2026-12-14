@@ -342,7 +342,7 @@ test('an existing workspace file keeps its theme whatever the system theme is', 
       assert.equal(store.settings.theme, theme, `${saved} on a ${systemTheme} system`);
       assert.deepEqual(store.warnings, []);
       assert.equal(fs.readFileSync(file, 'utf8'), saved);
-      store.updateSettings({ sound: false });
+      store.updateSettings({ closeToTray: false });
       assert.equal(new WorkspaceStore(file, { systemTheme: 'light' }).settings.theme, theme, 'saving settings keeps it');
     }
   }
@@ -377,17 +377,28 @@ test('legacy theme values fall back to the first theme on load and on settings u
   }
 });
 
+test('an old workspace with desktop notification settings loads without warnings and drops them on save', t => {
+  const { file } = fixture(t);
+  fs.writeFileSync(file, JSON.stringify({ version: 2, projects: [], settings: { notifications: false, sound: true, fontSize: 16 } }));
+  const restored = new WorkspaceStore(file);
+  assert.deepEqual(restored.warnings, []);
+  assert.equal(restored.settings.fontSize, 16);
+  restored.updateSettings({ fontSize: 14 });
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')).settings;
+  assert.equal('notifications' in saved || 'sound' in saved || 'notifications' in restored.settings, false);
+});
+
 test('settings reject invalid layout and font values', () => {
-  assert.deepEqual(cleanSettings({ columns: 999, fontSize: -2, notifications: 'yes', sound: false }), {
+  assert.deepEqual(cleanSettings({ columns: 999, fontSize: -2 }), {
     startView: 'decisions', fontSize: 12, terminalFontWeight: 400, terminalFontFamily: '', terminalCjkFontFamily: '', userAvatar: '',
     focusAnimation: 'smooth', uiZoom: null, language: 'en', theme: 'mono',
-    terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell', notifications: true, sound: false,
+    terminalRenderer: 'gpu', shortcuts: {}, guideVersion: '', rolePermissionsNoticeSeen: false, shell: 'powershell',
     closeToTray: true, explorerCollapsed: false, hideTreeNoise: false, restoreSessions: true, autoSave: true, activityPane: true,
     voiceModel: 'sensevoice', voiceHotwords: '', voiceGpuMode: 'auto', voiceCorrector: 'off', updateChannel: 'stable', betaAgreement: null, codexPermissions: 'full', agyPermissions: 'full', claudePermissions: 'risky', claudeBackgroundTasks: false,
   });
-  // The spoken notice is gone: its old settings are dropped.
-  const old = cleanSettings({ announce: true, announcePhrase: '{项目}', summary: { mode: 'local' } });
-  assert.equal('announce' in old || 'announcePhrase' in old || 'summary' in old, false);
+  // The spoken notice and desktop notifications are gone: their old settings are dropped.
+  const old = cleanSettings({ announce: true, announcePhrase: '{项目}', summary: { mode: 'local' }, notifications: false, sound: true });
+  assert.equal(['announce', 'announcePhrase', 'summary', 'notifications', 'sound'].some(key => key in old), false);
   assert.equal(cleanSettings({ autoSave: false }).autoSave, false);
   assert.equal(cleanSettings({ voiceModel: 'toString' }).voiceModel, 'sensevoice', 'only a listed recognizer can be chosen');
   assert.deepEqual(['sensevoice', 'qwen3', 'qwen3-1.7b'].map(voiceModel => cleanSettings({ voiceModel }).voiceModel), ['sensevoice', 'qwen3', 'qwen3-1.7b']);

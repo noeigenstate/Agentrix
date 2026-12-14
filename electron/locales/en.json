@@ -3661,5 +3661,8 @@
   "汇报先看重点": "Key points first",
   "总指挥的进度和收尾汇报优先交代状态、问题与操作入口，减少大段加粗和裸长网址，细节放在最后。": "The orchestrator now leads progress and final reports with status, issues and next actions, uses short readable links with less bold clutter, and moves details to the end.",
   "新会话即清屏": "Clean screen on new chat",
-  "点击开始新会话或运行 /new、/clear 后立即清空屏幕上的旧对话与角色卡片，同会话内切换总指挥仍保持连续。": "Starting a new conversation or running /new or /clear now clears previous messages and role cards from the screen immediately, while switching the lead within a conversation stays continuous."
+  "点击开始新会话或运行 /new、/clear 后立即清空屏幕上的旧对话与角色卡片，同会话内切换总指挥仍保持连续。": "Starting a new conversation or running /new or /clear now clears previous messages and role cards from the screen immediately, while switching the lead within a conversation stays continuous.",
+  "全部做完后，卡片亮起白色呼吸光，你不必盯着。": "When everything is done the card glows white, so you need not watch it.",
+  "移除桌面通知": "Desktop notifications removed",
+  "不再弹出系统桌面通知和提示音，设置里的「提醒」分类随之去掉；做完后卡片照常亮起白色呼吸光。": "System desktop notifications and their sound are gone, along with the Notifications category in Settings; finished cards still glow white as before."
 }

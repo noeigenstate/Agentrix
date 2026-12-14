@@ -119,24 +119,12 @@ function createWindowHost(host) {
     if (id) send('project:focus', id);
   }
 
-  function notifyCompletion(project) {
-    const { window, store, Notification, t, path, root } = host;
-      if (window && !window.isDestroyed() && !window.isFocused()) {
-      window.flashFrame(true); clearTimeout(host.attentionTimer);
-      host.attentionTimer = setTimeout(() => { if (host.window && !host.window.isDestroyed()) host.window.flashFrame(false); }, 9000);
-      host.attentionTimer.unref?.();
-    }
-    if (store.settings.notifications && Notification.isSupported()) {
-      const note = new Notification({
-        title: t('{name} · 本轮已完成', { name: project.name }),
-        body: t('这一轮任务已结束，点击查看终端。'),
-        icon: path.join(root, 'assets/icon-alert.png'),
-        silent: !store.settings.sound,
-      });
-      note.on('click', () => showWindow(project.id));
-      note.on('failed', () => {});
-      note.show();
-    }
+  function notifyCompletion() {
+    const { window } = host;
+    if (!window || window.isDestroyed() || window.isFocused()) return;
+    window.flashFrame(true); clearTimeout(host.attentionTimer);
+    host.attentionTimer = setTimeout(() => { if (host.window && !host.window.isDestroyed()) host.window.flashFrame(false); }, 9000);
+    host.attentionTimer.unref?.();
   }
 
   function updateListener() {
@@ -153,9 +141,8 @@ function createWindowHost(host) {
   }
 
   decisions?.bindHost({
-    get window() { return host.window; }, get store() { return host.store; }, get Notification() { return host.Notification; },
-    get t() { return host.t; }, get path() { return host.path; }, get root() { return host.root; },
-    get attentionTimer() { return host.attentionTimer; }, set attentionTimer(value) { host.attentionTimer = value; }, showWindow,
+    get window() { return host.window; },
+    get attentionTimer() { return host.attentionTimer; }, set attentionTimer(value) { host.attentionTimer = value; },
   });
 
   return { windowBackgroundColor, systemTheme, applyNativeTheme, updateStoreSettings, updateIndicators,

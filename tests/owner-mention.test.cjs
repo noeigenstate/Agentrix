@@ -278,7 +278,7 @@ test('a project waiting on the owner turns the tray to the alert icon on every s
   }
 });
 
-test('native orchestrator across claude, codex, and agy marks mentionsOwner on live & replayed items, notifies once only on live, and clears on owner send', async () => {
+test('native orchestrator across claude, codex, and agy marks mentionsOwner on live & replayed items, flashes the taskbar once only on live without a desktop notification, and clears on owner send', async () => {
   for (const agent of ['claude', 'codex', 'agy']) {
     const sessions = new Map();
     const project = { id: 'p1', name: 'NativeProj', path: '/repo', unread: 0, lastCompletedAt: null, kind: agent === 'claude' ? 'local' : 'ssh', terminals: [] };
@@ -320,10 +320,10 @@ test('native orchestrator across claude, codex, and agy marks mentionsOwner on l
     const started = await router.start('p1', { agent });
     const rtId = started.runtimeSessionId;
 
-    // Replay event with @Owner marks content.mentionsOwner=true but does NOT trigger waiting state or notification.
+    // Replay event with @Owner marks content.mentionsOwner=true but does NOT trigger waiting state or a taskbar flash.
     eventsRef.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '@Owner from replay.' } }, { itemId: 'rep-1', replay: true });
     assert.equal(decisions.get('p1'), null);
-    assert.equal(shown.length, 0);
+    assert.equal(win.flashes.length, 0);
     const snap1 = router.snapshot('p1');
     assert.equal(snap1.events.find(e => e.itemId === 'rep-1').payload.content.mentionsOwner, true);
 
@@ -331,19 +331,20 @@ test('native orchestrator across claude, codex, and agy marks mentionsOwner on l
     const page = await router.historyPage('p1', rtId, { cursor: snap1.historyCursor, limit: 10 });
     assert.equal(page.events[0].payload.content.mentionsOwner, true);
     assert.equal(decisions.get('p1'), null);
-    assert.equal(shown.length, 0);
+    assert.equal(win.flashes.length, 0);
 
     // Live item without @Owner (or inside code block) does not trigger waiting state.
     eventsRef.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: '```\n@Owner in code\n```' } }, { itemId: 'live-0' });
     assert.equal(decisions.get('p1'), null);
-    assert.equal(shown.length, 0);
+    assert.equal(win.flashes.length, 0);
 
-    // Live completed item with @Owner sets content.mentionsOwner=true, enters awaitingDecision, and notifies ONCE.
+    // Live completed item with @Owner sets content.mentionsOwner=true, enters awaitingDecision, and flashes ONCE.
     eventsRef.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Ready.\n\n@Owner choose option A or B; recommend A.' } }, { itemId: 'live-1' });
     const liveEvent = emitted.findLast(([ch, ev]) => ch === 'native:event' && ev.itemId === 'live-1')?.[1];
     assert.equal(liveEvent.payload.content.mentionsOwner, true);
     assert.equal(decisions.get('p1').id, `native:${rtId}:live-1`);
-    assert.equal(shown.length, 1);
+    assert.deepEqual(win.flashes, [true], 'an unfocused window flashes once');
+    assert.equal(shown.length, 0, 'no desktop notification even with the old settings on');
 
     // Owner sending a reply clears awaitingDecision.
     await router.send('p1', rtId, { clientMessageId: 'msg-1', text: 'Go with A' }, 'owner');

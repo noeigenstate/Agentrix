@@ -84,7 +84,7 @@ try {
   // The page is opaque in every theme: no material, glass background or transparency setting is offered.
   for (const name of ['界面材质', '玻璃背景', '玻璃透明度模式']) assert.equal(await page.getByRole('combobox', { name, exact: true }).count(), 0, name);
   assert.equal((await state()).settings.fontSize, 18); assert.equal((await state()).settings.terminalFontWeight, 600);
-  assert.equal((await state()).settings.notifications, false); assert.equal((await state()).settings.restoreSessions, false); assert.deepEqual((await state()).settings.shortcuts, { search: 'Ctrl+K' });
+  assert.equal('notifications' in (await state()).settings || 'sound' in (await state()).settings, false); assert.equal((await state()).settings.restoreSessions, false); assert.deepEqual((await state()).settings.shortcuts, { search: 'Ctrl+K' });
   assert.equal((await state()).projects[0].sessionId, session);
   await page.getByRole('button', { name: '关闭设置', exact: true }).click();
   assert.ok((await page.evaluate(() => window.agentrix.attachTerminal('appearance'))).value.data.includes('APPEARANCE_UNSENT_DRAFT')); await page.evaluate(() => window.agentrix.writeTerminal('appearance', '\x03'));
