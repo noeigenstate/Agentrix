@@ -190,3 +190,19 @@ test('search, memory_get and file history read evidence records only and know no
     assert.equal(read[name], undefined, name);
   }
 });
+
+test('code fingerprints skip the .agentrix folder and stop at a time or size budget', t => {
+  const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-fingerprint-')));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
+  const git = (...args) => execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true });
+  git('init', '-q');
+  fs.writeFileSync(path.join(cwd, 'a.js'), 'one\n');
+  const before = codeFingerprint(cwd);
+  fs.mkdirSync(path.join(cwd, '.agentrix'));
+  fs.writeFileSync(path.join(cwd, '.agentrix/memory.db'), 'db');
+  git('add', '-A');
+  assert.equal(codeFingerprint(cwd), before);
+  assert.equal(codeFingerprint(cwd, undefined, { maxBytes: 3 }), null);
+  assert.equal(codeFingerprint(cwd, undefined, { maxMs: -1 }), null);
+  assert.equal(codeFingerprint(cwd, undefined, { maxBytes: 4, maxMs: 60_000 }), before);
+});

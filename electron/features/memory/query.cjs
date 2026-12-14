@@ -336,19 +336,22 @@ function gitNames(buffer) {
   return names.split('\0').filter(Boolean);
 }
 
+// Agentrix's own project folder (memory database, write queue) is never code.
+const isInternalPath = file => file === '.agentrix' || file.startsWith('.agentrix/');
+
 function fingerprintFiles(root) {
   const files = new Map();
   const records = gitNames(fingerprintGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z']));
   for (const record of records) {
     if (record.startsWith('? ')) {
       const file = record.slice(2).replace(/\/$/, '');
-      if (!files.has(file)) files.set(file, {});
+      if (!isInternalPath(file) && !files.has(file)) files.set(file, {});
       continue;
     }
     const end = record.indexOf('\t');
     const [mode, object, stage] = record.slice(2, end).split(' ');
     if (stage !== '0') throw new Error('Unmerged code state');
-    files.set(record.slice(end + 1), { mode, object });
+    if (!isInternalPath(record.slice(end + 1))) files.set(record.slice(end + 1), { mode, object });
   }
   return files;
 }
@@ -366,14 +369,21 @@ function digestFile(file, stat) {
   return digest.digest('hex');
 }
 
-function fingerprintItem(root, file, indexed) {
+// Charges a file's size before it is read, so a spent budget never reads the file.
+function spendBudget(budget, bytes) {
+  budget.bytes += bytes;
+  if (budget.bytes > budget.maxBytes || Date.now() - budget.startedAt > budget.maxMs) throw new Error('Code state budget exceeded');
+}
+
+function fingerprintItem(root, file, indexed, budget) {
   const absolute = path.join(root, file);
   const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
   if (!stat) return ['missing', null];
   let part;
-  if (stat.isDirectory()) part = fingerprintDirectory(absolute, indexed);
+  if (stat.isDirectory()) part = fingerprintDirectory(absolute, indexed, budget);
   else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
   else if (stat.isFile()) {
+    spendBudget(budget, Number(stat.size));
     const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
     part = [executable ? 'executable' : 'regular', digestFile(absolute, stat)];
   } else throw new Error('Unsupported working-tree entry');
@@ -386,7 +396,7 @@ function fingerprintItem(root, file, indexed) {
 
 const gitRootOf = cwd => fingerprintGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').replace(/\r?\n$/, '');
 
-function fingerprintDirectory(absolute, indexed) {
+function fingerprintDirectory(absolute, indexed, budget) {
   const submodule = indexed.mode === '160000';
   if (indexed.mode && !submodule) throw new Error('Unsupported working-tree entry');
   const checkout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
@@ -395,21 +405,24 @@ function fingerprintDirectory(absolute, indexed) {
   if (!root || path.relative(fs.realpathSync.native(absolute), fs.realpathSync.native(root))) {
     throw new Error('Unsupported working-tree directory');
   }
-  const fingerprint = codeFingerprint(absolute, root);
-  if (!fingerprint) throw new Error('Indeterminate nested repository code state');
-  return [submodule ? 'submodule' : 'nested-repository', fingerprint];
+  return [submodule ? 'submodule' : 'nested-repository', treeFingerprint(root, budget)];
 }
 
-function codeFingerprint(cwd, gitRoot) {
+function treeFingerprint(root, budget) {
+  const files = fingerprintFiles(root);
+  const digest = createHash('sha256');
+  for (const file of [...files.keys()].sort()) {
+    spendBudget(budget, 0);
+    digest.update(JSON.stringify([file, ...fingerprintItem(root, file, files.get(file), budget)]) + '\n');
+  }
+  return 'sha256-v1:' + digest.digest('hex');
+}
+
+// options.maxMs and options.maxBytes bound the work (unbounded by default); past either the code state is unknown (null).
+function codeFingerprint(cwd, gitRoot, { maxMs = Infinity, maxBytes = Infinity } = {}) {
   try {
     if (!cwd || /^ssh:\/\//.test(cwd)) return null;
-    const root = gitRoot ?? gitRootOf(cwd);
-    const files = fingerprintFiles(root);
-    const digest = createHash('sha256');
-    for (const file of [...files.keys()].sort()) {
-      digest.update(JSON.stringify([file, ...fingerprintItem(root, file, files.get(file))]) + '\n');
-    }
-    return 'sha256-v1:' + digest.digest('hex');
+    return treeFingerprint(gitRoot ?? gitRootOf(cwd), { maxMs, maxBytes, bytes: 0, startedAt: Date.now() });
   } catch { return null; }
 }
 

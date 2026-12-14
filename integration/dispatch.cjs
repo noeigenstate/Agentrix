@@ -1576,8 +1576,20 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   return 0;
 }
 
+// One startup stage of a detached helper as a helper.log line: the time, ms since the process began, and scrubbed key=value fields.
+function stageLine(name, fields = {}) {
+  const pairs = Object.entries(fields).filter(([, value]) => value != null && value !== '').map(([key, value]) => {
+    const text = typeof value === 'boolean' ? (value ? 'yes' : 'no') : typeof value === 'number' ? String(Math.round(value)) : diagnosticLine(String(value));
+    return `${key}=${/[\s"]/.test(text) ? JSON.stringify(text) : text}`;
+  });
+  return `[dispatch-stage] ${new Date().toISOString()} +${Math.round(performance.now())}ms ${[name, ...pairs].join(' ')}\n`;
+}
+
 async function runDetached(file, deps = {}) {
+  // The helper's stderr is its helper.log: a start that hangs or fails shows the last stage it reached.
+  const stage = (name, fields) => { try { (deps.helperLog ?? process.stderr).write(stageLine(name, fields)); } catch {} };
   const store = new DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = store.read(id);
+  stage('start', { agent: entry?.argv?.[0] });
   if (entry.helperPid || entry.settled || !Array.isArray(entry.argv) || entry.argv.includes('--detach')) throw new Error('Invalid detached launch');
   const env = { ...(deps.env || process.env) };
   if (deps.pinnedSeats) Object.defineProperty(env, PINNED_SEATS, { value: parseSeatMap(env.AGENTRIX_DISPATCH_PINNED_SEATS) });
@@ -1633,7 +1645,7 @@ async function runDetached(file, deps = {}) {
     }
     return false;
   };
-  const detached = { id, begin: () => (begun ??= claim()),
+  const detached = { id, stage, begin: () => (begun ??= claim()),
     admitted: memoryAdmitted => receipt({ admitted: true, ...(memoryAdmitted && { memoryAdmitted }) }),
     activity: (evidence, reset = false) => {
       const changed = Object.entries(evidence).some(([key, value]) => key !== 'lastMessageAt' && activity[key] !== value);
@@ -1923,7 +1935,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const id = detached?.id || randomUUID();
   const signal = (type, fields) => emit(dispatchEvent(type, id, fields));
   const notice = (code, detail) => signal('notice', { code, ...(detail !== undefined && { detail }) });
-  const send = labMeter ?? eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
+  const stage = (name, fields) => detached?.stage?.(name, fields);
+  const send = labMeter ??eventSink(env.AGENTRIX_BOOTSTRAP, notice, pipeWakeTimeout, !isSshDispatch(env));
   // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
   let workerEnv = roleEnvironment(env);
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
@@ -2129,6 +2142,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (!started) {
       started = true;
       const confirmedAt = Date.now(), currentTaskId = knownTaskId();
+      stage('session_confirmed', { ms: confirmedAt - (workerStartedAt ?? confirmedAt) });
       recordMemoryConfirmation(confirmedAt);
       detached?.confirmed?.(workerStartedAt, confirmedAt, roleRouting());
       sentRoute = actual; send({ ...assignment(), ...actual, ...(mismatch ? { declared: requested } : {}) });
@@ -2470,8 +2484,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let memoryContext;
     if (!labMeter && !isSshDispatch(env)) {
       const at = performance.now();
-      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, notice, leadId: send.conversation });
+      let spooled = false;
+      const admitted = startMemoryRun({ options, brief: taskBrief, head: beforeGit?.head, env, id, openMemory, leadId: send.conversation,
+        notice: (code, detail) => { spooled ||= code === 'memory_write_spooled'; notice(code, detail); } });
       ({ memory, writeMemory, recordRunFact, memoryRun, taskId, memoryContext, memorySeat, codeState: startCodeState } = admitted);
+      stage('createRun_done', { ms: performance.now() - at, spooled, codeState: Boolean(startCodeState) });
       if (memoryRun) onMemoryTiming?.({ phase: 'start', bytes: Buffer.byteLength(memoryContext), ms: performance.now() - at });
       // The helper watches the checks the role runs; what it saw is recorded at handback apart from what the role reports.
       if (memoryRun && memory?.reader) checkObserver = loadDispatchMemory().createCheckObserver({
@@ -2481,6 +2498,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       stepTracker = createStepTracker({ id, cwd: options.cwd, repo, env, send: frame => { if (!endSent) send(frame); }, interval: stepInterval });
     }
     // What the working tree held before the worker, so its own changes can be checked against --allow afterwards.
+    const snapshotAt = performance.now();
     if (teamIsGit && (scoped || options.readOnly)) before = snapshot(options.cwd, repo);
     const checking = scoped || Boolean(before);
     const restoreRoot = teamIsGit && scoped && !options.readOnly ? isolatedRoot(options.cwd) : null;
@@ -2496,6 +2514,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         }
       } catch { /* A missing original is captured as absent by the scope snapshot. */ }
     }
+    const snapshotMs = performance.now() - snapshotAt;
     function restoreScope(files) {
       if (!files?.length) return;
       let restored = 0, quarantine;
@@ -2553,10 +2572,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     options.language = reportLanguage(taskBrief, options.roleCard);
     let sections = briefSections(options, taskBrief, team, { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
     let brief = joinBrief(sections);
+    stage('prompt_built', { snapshotMs, dirty: before?.status?.length ?? 0, briefBytes: Buffer.byteLength(brief) });
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
     await detached?.admitted(Boolean(taskId));
+    stage('admitted', { ok: true, memory: Boolean(taskId) });
     async function openControl() {
       if (controlOpening || ending) return;
       controlOpening = true; controlAttemptAt = Date.now();
@@ -2599,6 +2620,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     }
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
+    stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
     if (!controlClient && needsBroker) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
     // The in-memory Lab helper cannot spawn its own MCP script.
     if (fs.existsSync(__filename)) {
@@ -2898,6 +2920,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
         });
         if (stoppedOnRequest()) throw new Error('Dispatch interrupted before launch');
+        if (!started) stage('spawn_agent', { mode: usesAppServer ? 'native' : sshRuntime ? 'ssh' : 'broker', agent: options.agent });
         const readOnly = roleReadOnly();
         const spec = { owner: 'dispatch', projectId: bootstrap?.projectId || id, terminalId: bootstrap?.projectId || id, runtimeSessionId: id, runId: id,
           cwd: options.cwd, worktree: options.cwd, model: options.model, effort: options.effort, fast: options.fast,
@@ -3015,6 +3038,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             brokerDone = true;
             nativeRunning = false;
             wakeNative?.();
+            if (!started && value?.status !== 'completed') stage('broker_error', { status: value?.status || 'none' });
             // The broker settles every run with a status; a reply without one ends the role as failed.
             const result = { code: value?.status === 'completed' ? 0 : 1, outcome: value?.status || 'failed',
               killedBy: value?.status === 'interrupted' ? 'SIGTERM' : null };
@@ -3024,6 +3048,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             brokerDone = true;
             nativeRunning = false;
             wakeNative?.();
+            stage('broker_error', { code: error?.code, message: error?.message });
             if (!started) {
               if (!nativeStartupCode && ROOM_IMAGE_CODES.has(error?.code)) nativeStartupCode = error.code;
               const message = ROOM_IMAGE_CODES.has(error?.code) ? error.reason || error.message : error?.message;
@@ -3139,7 +3164,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       const command = resolveExecutable(options.agent, commandOf({ ...effective, roleConfig, roleToolNames: roleServer?.toolNames }, true), env, claudeFile);
 
       if (killed) throw new Error('Dispatch interrupted before launch');
-      if (!started) workerStartedAt = Date.now();
+      if (!started) { workerStartedAt = Date.now(); stage('spawn_agent', { mode: 'cli', agent: options.agent, bin: path.basename(command.file) }); }
       workerEnv = worker.cliEnvironment(workerEnv);
       child = trackWorker(launch(command.file, command.args, { cwd: options.cwd, env: workerEnv, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
         detached: process.platform !== 'win32' }));
@@ -3175,8 +3200,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       clearInterval(pollTimer);
       confirm(true); drain();
       clearTimeout(startTimer); await treeStop;
-      if (!started) failed(spawnError?.message || unconfirmedExit(result.code, result.killedBy),
-        result.code === 0 ? 1 : result.code, spawnError ? 'spawn' : 'unconfirmed');
+      if (!started) {
+        const why = spawnError?.message || unconfirmedExit(result.code, result.killedBy);
+        stage('cli_error', { exit: result.code, message: why });
+        failed(why, result.code === 0 ? 1 : result.code, spawnError ? 'spawn' : 'unconfirmed');
+      }
       if (resumeSession && !segmentConfirmed) { spawnError ||= new Error('Resumed worker exited without a confirmed session'); result.code = result.code || 1; }
       if (resumeSession && spawnError) signal('resume', { state: 'failed', message: oneLine(spawnError.message) });
       if (output.result !== null && output.result !== undefined) fs.writeFileSync(options.out, output.result, { mode: 0o600 });

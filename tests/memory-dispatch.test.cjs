@@ -1029,3 +1029,15 @@ test('a brief names memory tools only for records beside its own task and run, a
     assert.doesNotMatch(briefOf({ agent, cwd: f.cwd, allow: ['src/protected.js'] }, Buffer.from('Fix'), null, { memoryContext: broken }).toString(), tools);
   }
 });
+
+test('the dispatch code state is bounded and is not read for a queued run', t => {
+  const f = fixture(t);
+  const memoryDispatch = require('../electron/features/agents/dispatch-memory.cjs');
+  assert.match(memoryDispatch.readCodeFingerprint(f.cwd), /^sha256-v1:/);
+  assert.equal(memoryDispatch.readCodeFingerprint(f.cwd, undefined, { maxBytes: 1 }), null);
+  const memory = { writer: { createRun: () => ({ available: false, spooled: true }) }, deferWrites: () => null, close() {} };
+  let reads = 0;
+  const started = memoryDispatch.startMemoryRun({ options: { agent: 'codex', cwd: f.cwd, allow: [] }, brief: Buffer.from('Fix'), head: null,
+    env: f.env, id: 'queued-run', openMemory: () => memory, fingerprint: () => { reads++; return 'state'; } });
+  assert.deepEqual([reads, started.codeState, started.memoryRun], [0, null, true]);
+});

@@ -165,3 +165,17 @@ test('directTestsFor skips read-only, no-sources, broad globs, oversized source 
     candidateCount: MAX_AUTO_ALLOW_TESTS + 1,
   });
 });
+
+test('snapshots leave out .agentrix and mark oversized dirty files by size and time', t => {
+  const { directory } = repository(t);
+  fs.mkdirSync(path.join(directory, '.agentrix'));
+  fs.writeFileSync(path.join(directory, '.agentrix/memory.db'), 'db');
+  const large = path.join(directory, 'big.bin');
+  fs.writeFileSync(large, '');
+  fs.truncateSync(large, 32 * 1024 * 1024 + 1);
+  const before = snapshot(directory);
+  assert.deepEqual([...before.files.keys()], ['big.bin']);
+  assert.match(before.files.get('big.bin'), /^stat:33554433:/);
+  fs.truncateSync(large, 32 * 1024 * 1024 + 2);
+  assert.deepEqual(changedBetween(before, snapshot(directory)), ['big.bin']);
+});

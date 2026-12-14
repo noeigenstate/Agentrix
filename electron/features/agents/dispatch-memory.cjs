@@ -83,8 +83,9 @@ function memoryWriteRoot(directory) {
   } catch { return false; }
 }
 
-function readCodeFingerprint(cwd, gitRoot) {
-  return memoryModules()?.codeFingerprint?.(cwd, gitRoot) ?? null;
+// Bounded so a huge working tree leaves the code state unknown instead of blocking the role start.
+function readCodeFingerprint(cwd, gitRoot, options = { maxMs: 2500, maxBytes: 64 * 1024 * 1024 }) {
+  return memoryModules()?.codeFingerprint?.(cwd, gitRoot, options) ?? null;
 }
 
 function dispatchMemoryWriter(memory, notice) {
@@ -331,7 +332,7 @@ function startMemoryRun({ options, brief, head, env, id, openMemory, fingerprint
     const run = writeMemory('createRun', { ...row, ...(leadId && { lead_id: leadId, helper_pid: process.pid }) });
     const taskId = run?.task_id;
     const memoryRun = taskId || run?.spooled || run?.pending;
-    const codeState = memoryRun ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
+    const codeState = memoryRun && run?.available !== false ? fingerprint(options.cwd, env, memory?.gitRoot) : null;
     const recordRunFact = fact => writeMemory('run_fact', fact);
     const memoryContext = run?.available === false ? '' : dispatchMemoryContext(memory, id, taskId, options, brief, notice, codeState, recordRunFact);
     const memorySeat = options.seat ?? run?.seat ?? (taskId ? memory?.reader?.getEntry({ entity_type: 'task', entity_id: taskId })?.data?.seat : null);

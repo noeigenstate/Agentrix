@@ -326,16 +326,45 @@ test('a failed Claude broker turn acknowledges finish and saves the failed recei
   });
   store.create({ id, out, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failed turn',
     '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out] });
+  let helperLog = '';
   const code = await dispatch.runDetached(store.file(id), {
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null,
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null, helperLog: { write: text => { helperLog += text; } },
     resolveExecutable: () => assert.fail('the fixture broker needs no CLI'),
   });
+  // Every startup stage reached is in helper.log once, in order, through the session's confirmation.
+  const stages = helperLog.trim().split('\n');
+  assert.deepEqual(stages.map(line => line.split(' ')[3]),
+    ['start', 'createRun_done', 'prompt_built', 'admitted', 'control_ready', 'spawn_agent', 'session_confirmed']);
+  assert.match(stages[1], /createRun_done ms=\d+ spooled=(?:yes|no) codeState=(?:yes|no)$/);
+  assert.match(stages[4], /control_ready ok=yes$/);
+  assert.match(stages[5], /spawn_agent mode=broker agent=claude$/);
   assert.deepEqual(finishes, [{ allowContinuation: false }]);
   assert.equal(code, 1);
   const receipt = store.read(id);
   assert.equal(receipt.settled, true);
   assert.equal(receipt.ended.reason, 'error');
   assert.equal(fs.existsSync(out), false, 'a commentary reply is not the role’s answer');
+});
+
+test('a broker request refused before the session leaves its scrubbed code and message as the last helper.log stage', async t => {
+  const store = receipts(t), id = randomUUID(), home = os.userInfo().homedir;
+  const bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md'), out = path.join(store.directory, 'answer.md');
+  fs.writeFileSync(brief, 'Synthetic refused broker');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'synthetic', controlCapability: 'synthetic', projectId: 'fixture', sessionKey: 'fixture' }));
+  const dispatch = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => name.endsWith('dispatch-control.cjs')
+    ? { connectDispatchControl: async () => ({ close() {}, async request() {
+      throw Object.assign(new Error(`model refused, sessionKey=abc123def456 in ${home}`), { code: 'broker_refused' });
+    } }) } : load(name));
+  store.create({ id, out, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic refused broker',
+    '--model', 'sonnet', '--effort', 'high', '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', out] });
+  let helperLog = '';
+  const code = await dispatch.runDetached(store.file(id), { env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null,
+    helperLog: { write: text => { helperLog += text; } }, resolveExecutable: () => assert.fail('the fixture broker needs no CLI') });
+  assert.equal(code, 1);
+  const stages = helperLog.trim().split('\n');
+  assert.deepEqual(stages.slice(-2).map(line => line.split(' ')[3]), ['spawn_agent', 'broker_error']);
+  assert.match(stages.at(-1), /broker_error code=broker_refused message="model refused, sessionKey=<secret> in <home>"$/);
+  assert.ok(!helperLog.includes('abc123def456') && !helperLog.includes(home));
 });
 
 function receipts(t) {

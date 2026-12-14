@@ -3,8 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "子角色防卡死", text: "修复子角色启动卡在未确认不结束、并发注册超时及 Windows 路径大小写问题，并将助手报错日志脱敏带回便于排错。", group: "new", highlight: true },
-  { title: "交互更灵动", text: "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。", group: "new", highlight: true },
+  { title: "大项目防卡死", text: "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。", group: "new", highlight: true },
+  { title: "子角色防卡死", text: "修复子角色启动卡在未确认不结束、并发注册超时及 Windows 路径大小写问题，并将助手报错日志脱敏带回便于排错。" },
+  { title: "交互更灵动", text: "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。" },
   { title: "汇报更精简", text: "总指挥收尾汇报只说一次用户可见的变化，省去重复概述和已报过的测试过程，直接给结论和入口。" },
   { title: "阅读更易扫读", text: "长回复列宽收窄并拉开标题、段落和列表层级，行内代码视觉更柔和，长链接自动换行不撑破排版。" },
   { title: "汇报先看重点", text: "总指挥的进度和收尾汇报优先交代状态、问题与操作入口，减少大段加粗和裸长网址，细节放在最后。" },

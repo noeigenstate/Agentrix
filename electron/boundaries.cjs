@@ -26,19 +26,32 @@ function repoFiles(cwd) {
   } catch { return null; }
 }
 
-// Content hashes of dirty files for change checks, plus their status for the worker's repository brief.
+const SNAPSHOT_FILE_BYTES = 32 * 1024 * 1024;
+const SNAPSHOT_TOTAL_BYTES = 128 * 1024 * 1024;
+
+// A dirty file's change marker: its content hash, or its size and time once a file or the whole read would be too large.
+function snapshotHash(filename, budget) {
+  const stat = fs.statSync(filename);
+  if (stat.isFile() && (stat.size > SNAPSHOT_FILE_BYTES || budget.bytes + stat.size > SNAPSHOT_TOTAL_BYTES)) return `stat:${stat.size}:${stat.mtimeMs}`;
+  budget.bytes += stat.size;
+  return createHash('sha1').update(fs.readFileSync(filename)).digest('hex');
+}
+
+// Change markers of dirty files for change checks, plus their status for the worker's repository brief.
+// Agentrix's own project folder (.agentrix/) is not the worker's work and is left out.
 // A precomputed repository listing supplies the root without another Git lookup.
 function snapshot(cwd, repo) {
   let root = repo?.root;
   try { root ||= git(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').trim(); } catch { return null; }
   const head = (() => { try { return git(root, ['rev-parse', 'HEAD']).toString('utf8').trim(); } catch { return null; } })();
   const dirty = git(root, ['status', '--porcelain=v1', '-z', '--untracked-files=all']).toString('utf8').split('\0').filter(Boolean);
-  const files = new Map(), statuses = [], unreadable = new Set();
+  const files = new Map(), statuses = [], unreadable = new Set(), budget = { bytes: 0 };
   for (let i = 0; i < dirty.length; i++) {
     const entry = dirty[i], status = entry.slice(0, 2), file = entry.slice(3);
     const source = status[0] === 'R' || status[0] === 'C' ? dirty[++i] : undefined;
+    if (file === '.agentrix' || file.startsWith('.agentrix/')) continue;
     let hash = 'deleted';
-    try { hash = createHash('sha1').update(fs.readFileSync(path.join(root, file))).digest('hex'); }
+    try { hash = snapshotHash(path.join(root, file), budget); }
     catch (error) { if (!['ENOENT', 'ENOTDIR'].includes(error.code)) unreadable.add(file); }
     files.set(file, hash);
     statuses.push({ status, file, ...(source ? { source } : {}) });

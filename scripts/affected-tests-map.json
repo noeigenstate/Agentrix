@@ -553,7 +553,7 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "b30f020bac836ed8e8d7121070672b1fe8775319e1a768296d0d27839a824491"
+      "digest": "e797379cbe9e0aa6ffea704324eb60e92a55dbec96c32ccdaf8a78c0cdb4df8c"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
@@ -625,7 +625,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "afec3f79005602f42450566d0b4496d0ab70d73094042bb31d217978f50f19e0",
+      "digest": "0958961b050cb1a2403ae142cf0d3538c962c6ca36c3083a00f79053b0a83c97",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

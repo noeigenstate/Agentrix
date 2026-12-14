@@ -168,13 +168,14 @@ test('a failed start keeps its reason in its end, so role_result can say why', a
   });
   store.create({ id, source: 'dispatch', createdAt: Date.now(), argv: ['claude', '--role', 'review', '--title', 'Synthetic failed start', '--model', 'sonnet',
     '--effort', 'high', '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')] });
+  let helperLog = '';
   const code = await helper.runDetached(store.file(id), {
-    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, labMeter: async () => true,
-    resolveExecutable: () => ({ file: 'synthetic-worker', args: [] }), launch: () => {
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, labMeter: async () => true, helperLog: { write: text => { helperLog += text; } },
+    resolveExecutable: () => ({ file: path.join(os.userInfo().homedir, 'bin', 'synthetic-worker'), args: [] }), launch: () => {
       const child = new EventEmitter(); child.pid = 123; child.exitCode = null;
       child.stdin = new PassThrough(); child.stdout = new PassThrough(); child.stderr = new PassThrough();
       child.stdin.once('finish', () => queueMicrotask(() => {
-        child.stderr.write('Error: login expired\n');
+        child.stderr.write(`Error: login expired for ${os.userInfo().homedir}\n`);
         child.stdout.end(); child.stderr.end(); child.exitCode = 3; child.emit('exit', 3); child.emit('close', 3, null);
       }));
       return child;
@@ -184,6 +185,12 @@ test('a failed start keeps its reason in its end, so role_result can say why', a
   const receipt = store.read(id, { fresh: true });
   assert.equal(receipt.ended.reason, 'unconfirmed');
   assert.match(receipt.ended.detail, /worker exited without a confirmed session \(exit 3\).*login expired/);
+  // helper.log names each stage it reached, the CLI by its base name only, and ends with the CLI's scrubbed startup error.
+  const stages = helperLog.trim().split('\n');
+  assert.deepEqual(stages.map(line => line.split(' ')[3]), ['start', 'prompt_built', 'admitted', 'control_ready', 'spawn_agent', 'cli_error']);
+  assert.match(stages[4], /^\[dispatch-stage\] \d{4}-\d\d-\d\dT[\d:.]+Z \+\d+ms spawn_agent mode=cli agent=claude bin=synthetic-worker$/);
+  assert.match(stages[5], /cli_error exit=3 message=".*login expired/);
+  assert.ok(!helperLog.includes(os.userInfo().homedir), 'no personal path reaches helper.log');
   // A receipt that holds only the failed start (a settler ended it) gives its reason as the end's detail.
   const other = randomUUID();
   store.create({ id: other, argv: [], source: 'dispatch', cwd: root, out: path.join(root, 'other.md'), createdAt: Date.now() - 2 * WINDOW });
@@ -536,4 +543,49 @@ test('a begun helper stopped or crashed before admission is reported once, with 
   const tail = readHelperLogTail(big);
   assert.equal(tail.at(-1), 'last');
   assert.ok(tail.join('').length <= 4000 && !tail.some(value => value.startsWith('x')));
+});
+
+// A helper stuck before admission is stopped at the start window: its helper.log stage lines, kept in the failed start's tail
+// (role_result's helperLogTail), end with the last stage it reached, so the hang is placed without guessing.
+test('a helper stuck before admission ends its failed start with its stage lines, the last one where it hung', async t => {
+  const root = folder(t, 'agx-helper-stage-'), artifacts = path.join(root, 'role'), log = path.join(artifacts, 'helper.log');
+  const brief = path.join(root, 'brief.md'), gate = Promise.withResolvers();
+  fs.mkdirSync(artifacts, { mode: 0o700 }); fs.writeFileSync(brief, 'Synthetic stuck start');
+  // The real helper in this process: its admission write waits for the gate, as a helper whose event loop stalled would.
+  const helper = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+    const file = name.replaceAll('\\', '/');
+    if (file.endsWith('/features/team/team.cjs')) return { ...load(name), projectTeam: () => null };
+    if (file.endsWith('/role-artifacts.cjs')) return { ...load(name), trackRoleProcess() {}, stampRoleArtifacts: async () => {} };
+    if (file.endsWith('/dispatch-outbox.cjs')) return { ...load(name), DetachedRuns: class extends DetachedRuns {
+      update(id, changes, guard) { return changes.admitted ? gate.promise.then(() => super.update(id, changes, guard)) : super.update(id, changes, guard); } } };
+    if (name === 'node:net') return { createServer: () => { const server = new EventEmitter(); server.listen = (_port, _host, done) => queueMicrotask(done);
+      server.address = () => ({ port: 123 }); server.close = done => done(); return server; } };
+    return load(name);
+  });
+  const store = new DetachedRuns(root);
+  let running, id;
+  const code = await startDetached(['claude', '--detach', '--role', 'review', '--title', 'Synthetic', '--model', 'sonnet', '--effort', 'high',
+    '--permission', 'plan', '--cwd', root, '--brief', brief, '--out', path.join(root, 'answer.md')], {
+    store, timeout: 2000, roleArtifacts: { folder: artifacts }, env: dispatchEnvironment(), stdout: { write() {} },
+    launch: (_file, args, options) => {
+      id = path.basename(args.at(-1), '.json');
+      const child = new EventEmitter();
+      child.unref = () => {};
+      child.kill = () => queueMicrotask(() => child.emit('exit', null, 'SIGTERM'));
+      queueMicrotask(() => {
+        child.emit('spawn');
+        running = helper.runDetached(args.at(-1), { env: options.env, labMeter: async () => true,
+          helperLog: { write: text => fs.appendFileSync(log, text) }, resolveExecutable: () => assert.fail('the stuck helper launches no worker') });
+      });
+      return child;
+    },
+  });
+  const { startFailed, helperLogTail } = store.read(id, { fresh: true });
+  gate.resolve(); await running;
+  assert.equal(code, 1);
+  assert.equal(startFailed.code, 'timeout');
+  assert.deepEqual(helperLogTail, startFailed.helperLogTail);
+  assert.deepEqual(helperLogTail.map(line => line.split(' ')[3]), ['start', 'prompt_built'], 'it hung after its prompt, at admission');
+  assert.match(helperLogTail.at(-1), /^\[dispatch-stage\] \S+Z \+\d+ms prompt_built snapshotMs=\d+ dirty=0 briefBytes=\d+$/);
+  assert.match(startFailed.message, /admission not confirmed within 2 s \(signal SIGTERM\) · helper\.log: \[dispatch-stage\] .* prompt_built/);
 });
