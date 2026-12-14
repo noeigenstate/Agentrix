@@ -16,7 +16,7 @@ const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleRes
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
 const { suggestScope } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
-const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
+const { launchSeat, canonicalSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
@@ -167,8 +167,8 @@ const TOOLS = [
       + 'In a local turn it returns once the run is recorded; routing, task id or a failed start then show in role_result. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
-      + 'Locally, roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, '
-      + 'earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes.',
+      + 'Hard rule: each role executes only one task at a time; starting a busy seat is refused with its running id and title. '
+      + 'Locally, Agentrix wakes you as soon as any role ends (briefly coalescing simultaneous ends) so you can assign work to idle roles immediately.',
     inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
   { name: 'start_roles', ...ALWAYS_LOAD, inputSchema: START_ROLES,
     description: 'Start 1-20 roles at once, each as start_role; shared and ownerMessage apply to all. Returns started and failed.' },
@@ -704,6 +704,9 @@ function writeOwnerImages(folder, images) {
   });
 }
 
+const busySeat = (seat, busy) => new Error(`Seat ${seat} is busy with "${busy.title}" (run ${busy.id ?? 'starting'}). `
+  + 'Each role handles one task at a time; assign another idle role or wait until this run ends.');
+
 function teamSeat(liveSeats, seat) {
   if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
     throw new Error('Only the orchestrator is on this team right now (no other roles are enabled): '
@@ -853,6 +856,24 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // and the batch every other start of the turn joins unless it wakes alone (native-session/role-batches.cjs). Over SSH and in a
   // terminal lead no router writes the turn, so ownerMessage asks for a brief there and each role wakes the lead on its own.
   const ownerTurns = new Set();
+  // Seats a start holds from its checks until its run is listed (or it fails): a second start of one seat is refused at once.
+  const claimingSeats = new Map();
+  function claimSeat(canon, seat, title) {
+    const claimed = claimingSeats.get(canon);
+    if (claimed) throw busySeat(canon, claimed);
+    const claim = { seat, title, id: null };
+    claimingSeats.set(canon, claim);
+    return claim;
+  }
+  // A listed run of the seat that has not ended, checked against its helper so an ended, crashed or lost one frees the seat.
+  async function refuseBusySeat(canon, enabled) {
+    if (localLead) await loadRuns();
+    const open = [...runs.values()].filter(run => !run.end && canonicalSeat(run.seat, enabled) === canon);
+    if (!open.length) return;
+    await refresh(open, 0);
+    const busy = open.find(run => !run.end);
+    if (busy) throw busySeat(canon, busy);
+  }
   function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
     if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
     if (typeof wakeAlone !== 'boolean') throw new Error('wakeAlone must be a boolean.');
@@ -978,15 +999,19 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const launchRuns = runs, launchRegistry = registry;
     const calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
-    const choice = teamSeat(liveSeatMap(env.AGENTRIX_BOOTSTRAP), seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
+    const liveSeats = liveSeatMap(env.AGENTRIX_BOOTSTRAP), enabled = Object.keys(liveSeats ?? {});
+    const choice = teamSeat(liveSeats, seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
     const permissionNotice = readOnlyNotice(choice.access);
     if (permissionNotice) [readOnly, allow] = [true, []];
     const owner = ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model: choice.model, ownerSections }), { batch } = owner;
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title, effort });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
-    let release = () => {}, checkout, trackedId;
+    const canon = canonicalSeat(seat, enabled);
+    let release = () => {}, checkout, trackedId, claim;
     try {
+      claim = claimSeat(canon, seat, title);
+      await refuseBusySeat(canon, enabled);
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
@@ -995,7 +1020,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const files = writeStartFiles(artifacts.folder, owner, await preface.text(owner.ownerWords));
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
       const register = (runId, extra) => {
-        trackedId = runId;
+        trackedId = claim.id = runId;
         const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, ...(batch && { batch }),
           calledAt, observedStartAt: Date.now() }, extra);
         launchRuns.set(runId, run);
@@ -1045,6 +1070,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       }
       await checkout?.rollback().catch(() => {});
       throw error;
+    } finally {
+      if (claim && claimingSeats.get(canon) === claim) claimingSeats.delete(canon);
     }
   }
 

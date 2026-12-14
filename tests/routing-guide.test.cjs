@@ -71,7 +71,12 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /`toOwner: true`, no `brief`/);
     assert.match(rendered, /Without `start_roles`, call `start_role` once per independent part in the\s+same turn, the heaviest part first,/);
     assert.match(rendered, /the heaviest part first,\s+each with `ownerMessage: true`; each role starts as you call it\./);
-    assert.match(rendered, /the roles you start in one turn, `toOwner` starts aside, are a batch: Agentrix wakes you\s+once when all have ended/);
+    assert.match(rendered, /In a local native session Agentrix wakes you as soon as any role ends, after a brief pause that merges ends close\s+together \(at once for an urgent end or the last running role\)\./);
+    assert.match(rendered, /if tasks remain, start\s+them on the roles that are now idle at once instead of waiting for slower roles/);
+    assert.match(rendered, /`start_role` refuses a start on a busy role\s+with its running id and title, so give independent tasks to different idle roles/);
+    assert.match(rendered, /^- Each role runs only one task at a time; a start on a busy role is refused\./m);
+    assert.match(rendered, /A seat that is already running a task is refused with its running id and title/);
+    assert.doesNotMatch(rendered, /any number of roles at once|once when all have ended|held over 5 minutes/);
     assert.match(rendered, /Give a `start_role`\s+`wakeAlone: true` when you must handle its end alone/);
     assert.match(rendered, /Use `ownerMessage` only in the turn the owner's message began/);
     assert.match(rendered, /Limit a check's brief to this change and the named risks, not a rerun of\s+every test\./);
@@ -84,7 +89,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /When several parts register in one file \(a\s+registry, index or router\), that file belongs to one role, or you edit it yourself as you integrate; write the\s+agreed export names in `shared`, and the other roles change only their own files\./);
     assert.match(rendered, /`depends_on` naming a role that is still running is refused at once, not queued/);
     assert.match(rendered, /When the roles' end wakes you, run that command first: no\s+commands to look up docs or usage before it, and no end-to-end script written on the spot\./);
-    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles; a seat can run any number of roles at once, and the slowest role sets the time of\s+the whole batch\./);
+    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles\. Each role runs only one task at a time:/);
     assert.match(rendered, /in `shared` on the turn's first\s+`start_role`; later starts in that turn without `shared` reuse it, and every role started in the turn receives\s+it\./);
     assert.match(rendered, /When parts share an existing test file, give each\s+role a test file of its own in `allow`\./);
     assert.match(rendered, /returns its run id at once, without waiting for the launch; a start that fails shows in your wake-up and in `role_result`\./);
@@ -125,9 +130,9 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, 2-3 lines, never a copy of the owner's words;/);
     assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./);
     assert.match(note, /start_role is the only way to get a helper\./);
-    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for/);
-    assert.match(note, /earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes;/);
-    assert.match(note, /handle what it lists and end the turn; running roles wake you later\. wakeAlone: true makes a start wake you alone\./);
+    assert.match(note, /Agentrix wakes you soon after any role ends \(ends close together merge briefly; urgent or last ends at once\): /);
+    assert.match(note, /start any remaining task on the idle roles at once without waiting for slower ones, and end the turn\. wakeAlone: true makes a start wake you alone\./);
+    assert.doesNotMatch(note, /once when all have ended|held over 5 minutes/);
     // A clean batch's automatic test run stands in for the lead's one command.
     assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report\./);
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);

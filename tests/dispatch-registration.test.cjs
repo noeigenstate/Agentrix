@@ -33,7 +33,7 @@ test('a worker in a worktree registers against the board its helper admitted it 
   const declared = { ...f.registration, readOnly: true, allow: ['docs/**'], leadMode: 'native', local: false, worktree: f.root };
   const outside = (await resolveRegistration(f.deps, declared)).run;
   assert.deepEqual(outside, { runId: declared.runId, projectId: declared.projectId, agent: 'claude', cwd: declared.cwd,
-    worktree: declared.cwd, allow: ['docs/**'], readOnly: true, local: true, leadMode: 'native' });
+    worktree: declared.cwd, allow: ['docs/**'], readOnly: true, local: true, leadMode: 'native', seat: null });
   declared.allow.push('**'); assert.deepEqual(outside.allow, ['docs/**'], 'later declaration mutations cannot widen a binding');
 });
 

@@ -1,12 +1,12 @@
-// The roles a local native lead starts in one turn are a batch that wakes it once (integration/role-tools.cjs start_role); the
-// turn's end lists its members (lead-runs.cjs sealLeadBatch). The end of a batch member waits here until every member has ended,
-// been told or been read, and the ends then go to the lead as one notice, in the order the lead gave them. Only the wait lives
+// The roles a local native lead starts in one turn are a batch (integration/role-tools.cjs start_role); the turn's end lists its
+// members (lead-runs.cjs sealLeadBatch). Once listed, the end of a batch member waits here at most COALESCE_MS for the ends that come
+// with it, so the lead can give an idle role its next task at once: the ends then go as one notice, in the order the lead gave them,
+// naming the members still running, and the later ends wait anew. Ends of every member go at once. Only the wait lives
 // here; whether a member ended, was told or was read comes from durable records: the end notices, the notice journal and the
 // lead's signed run list (lead-runs.cjs leadBatch). After a restart each end not yet told comes back from its outbox and waits
 // again, so a lost wait loses no wake. An end that comes while its turn still runs waits for the turn's end, never interrupting it.
 // An end the lead must act on goes at once, with the batch's ends held so far: a decision, an approval or a refused operation. So
-// does a wait while a member waits before it can start, a member the pane's own check finds stuck (member-stuck.cjs), and a wait
-// held HOLD_MS: that notice names the members still running, and their ends wait anew under the same rules. A batch the run list
+// does a wait while a member waits before it can start and a member the pane's own check finds stuck (member-stuck.cjs). A batch the run list
 // no longer describes, or one whose members are still unlisted SEAL_MS after its turn ended or UNSEALED_MS after its first end was
 // held, lets its ends go one by one. While the pane has no session (its lead restarting) nothing is let go: the ends wait for it.
 // A listed batch that holds no end yet is watched too (watch: at its turn's end, and once a restarted pane is bound again) while a
@@ -14,13 +14,17 @@
 // dispatch-intake.cjs readRoleReceipt), well inside HOLD_MS, so the batch gets its one end and wakes the lead once whoever reported it.
 // A receipt that cannot be read at a look keeps the watch, and a batch whose ends were let go early is watched anew for the rest.
 // A local batch whose members all ended cleanly (exit, nothing to decide, approve or refuse, no file out of scope) and changed files in
-// one folder runs the project's test script once before it wakes the lead (runProjectCheck), its result at the notice's end. The
-// check stops its own process tree after AUTO_CHECK_MS; a check that fails, hangs or has no script still wakes the lead.
+// one folder runs the project's test script once before its last notice wakes the lead (runProjectCheck), its result at the notice's
+// end: what each member's end was is kept across the batch's early notices (batchHistory), and no check runs while the pane has
+// another role running (hasActiveRoles), whose work may still change the files. The check stops its own process tree after
+// AUTO_CHECK_MS; a check that fails, hangs or has no script still wakes the lead.
 const { spawn, execFile } = require('node:child_process');
 const fs = require('node:fs');
 const path = require('node:path');
 
 const CHECK_MS = 10_000;
+// How long a listed batch's end waits for the ends that come with it before it wakes the lead.
+const COALESCE_MS = 1500;
 const SEAL_MS = 120_000;
 const HOLD_MS = 5 * 60_000;
 // The longest an end waits for a batch its turn never listed, whatever the turn file says: a turn's end can be lost (one the router
@@ -118,9 +122,12 @@ function runningNote(running, stuck) {
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
 // stop function. Optional runBatchCheck(cwd, members) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced against
-// autoCheckMs. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
+// autoCheckMs. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
+// replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
-  const panes = new Map(), passed = new Map();
+  const panes = new Map(), passed = new Map(), batchHistory = new Map();
+  const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
+  const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   const pane = id => panes.get(id) ?? panes.set(id, new Map()).get(id);
   const finished = (entry, member) => member.read || member.gone || member.lost || entry.held.has(member.id)
     || passed.get(entry.terminalId)?.has(member.id) || deps.told(entry.terminalId, member.id);
@@ -151,9 +158,17 @@ function createRoleBatches(deps, send) {
       const running = batch.members.filter(member => !finished(entry, member));
       if (!running.length) return letGo(entry, batch);
       const stuck = new Map(running.flatMap(member => { const found = deps.stuck?.(entry.terminalId, member.id); return found ? [[member.id, found]] : []; }));
-      if (stuck.size || deps.now() - entry.since >= HOLD_MS) return letGo(entry, batch, false, runningNote(running, stuck));
+      if (stuck.size || deps.now() - entry.since >= coalesceMs) return letGo(entry, batch, false, runningNote(running, stuck));
     }
-    entry.stop ??= deps.every(() => check(entry).catch(deps.report), CHECK_MS);
+    poll(entry, batch.members ? Math.min(CHECK_MS, Math.max(100, coalesceMs)) : CHECK_MS);
+  }
+
+  // Looks at the wait every `ms`, the earlier timer replaced when the interval changes (a batch listed while its ends wait).
+  function poll(entry, ms = entry.every ?? CHECK_MS) {
+    if (entry.stop && entry.every === ms) return;
+    entry.stop?.();
+    entry.every = ms;
+    entry.stop = deps.every(() => check(entry).catch(deps.report), ms);
   }
 
   // The periodic look while ends wait or a member has not begun: a member that waits to start, one whose end the app never heard but
@@ -187,8 +202,7 @@ function createRoleBatches(deps, send) {
     if (!entry.held.size) {
       entry.watched ??= deps.now();
       if (!unbegun || deps.now() - entry.watched >= HOLD_MS) return forget(entry);
-      entry.stop ??= deps.every(() => check(entry).catch(deps.report), CHECK_MS);
-      return;
+      return poll(entry);
     }
     await (pressing ? letGo(entry, batch) : settle(entry, batch));
   }
@@ -209,10 +223,7 @@ function createRoleBatches(deps, send) {
     if (!entry.held.size) return forget(entry);
     // A wait kept for the pane's session goes later (flush, or the next look) with the batch it was let go with.
     entry.batch = batch ?? entry.batch;
-    if (!deps.bootstrapOf(entry.terminalId)) {
-      entry.stop ??= deps.every(() => check(entry).catch(deps.report), CHECK_MS);
-      return;
-    }
+    if (!deps.bootstrapOf(entry.terminalId)) return poll(entry);
     forget(entry);
     const project = entry.project ?? entry.held.values().next().value.project;
     const order = batch?.members?.map(member => member.id) ?? [];
@@ -223,7 +234,10 @@ function createRoleBatches(deps, send) {
       seen.add(notice.event.id);
       if (seen.size > PASSED_LIMIT) seen.delete(seen.values().next().value);
     }
-    const checked = alone || note ? Promise.resolve(null) : autoCheck(project, batch, [...entry.held.values()]);
+    // Only the notice that ends the whole batch may earn its check.
+    const history = alone ? null : remember(entry, batch), whole = !batch?.members?.some(member => !finished(entry, member));
+    if (history && whole) batchHistory.delete(historyKey(entry));
+    const checked = history && whole ? autoCheck(entry.terminalId, project, batch, history) : Promise.resolve(null);
     const sending = checked.then(check => {
       const last = [note, check].filter(Boolean).join('\n\n') || null;
       return alone || notices.length === 1
@@ -236,13 +250,28 @@ function createRoleBatches(deps, send) {
     return rest ? Promise.all([sending, watchRest(entry, project, rest.id)]) : sending;
   }
 
+  // Keeps what each end of `batch` let go now was, beside those of its earlier notices: the members' ends by id, or null unlisted.
+  function remember(entry, batch) {
+    if (!batch?.members) return null;
+    const key = historyKey(entry), ends = batchHistory.get(key) ?? new Map();
+    batchHistory.delete(key);
+    batchHistory.set(key, ends);
+    if (batchHistory.size > PASSED_LIMIT) batchHistory.delete(batchHistory.keys().next().value);
+    for (const notice of entry.held.values()) {
+      const cwd = batch.members.find(member => member.id === notice.event.id)?.cwd;
+      ends.set(notice.event.id, { clean: clean(notice), changed: notice.event.filesChangedCount > 0, cwd });
+    }
+    return ends;
+  }
+
   // The check line a whole batch that ended cleanly earns (see the top), or null. A check that fails or outlives its limit is none.
-  async function autoCheck(project, batch, held) {
+  async function autoCheck(terminalId, project, batch, history) {
     if (!deps.runBatchCheck || !project || project.kind === 'ssh' || !batch?.members?.length) return null;
-    const ends = batch.members.map(member => held.find(notice => notice.event.id === member.id));
-    if (!ends.every(clean)) return null;
-    const changed = batch.members.filter((member, index) => ends[index].event.filesChangedCount > 0);
+    const ends = batch.members.map(member => history.get(member.id));
+    if (!ends.every(end => end?.clean)) return null;
+    const changed = batch.members.filter((member, index) => ends[index].changed);
     if (!changed.length || !changed[0].cwd || changed.some(member => member.cwd !== changed[0].cwd)) return null;
+    if (deps.hasActiveRoles?.(terminalId, batch.members.map(member => member.id))) return null;
     let timer;
     const limit = new Promise(resolve => { timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, null); timer.unref?.(); });
     try {
@@ -291,8 +320,9 @@ function createRoleBatches(deps, send) {
       }
       panes.delete(terminalId);
       passed.delete(terminalId);
+      for (const key of batchHistory.keys()) if (key.startsWith(`${terminalId}\n`)) batchHistory.delete(key);
     },
   };
 }
 
-module.exports = { createRoleBatches, runProjectCheck, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };
+module.exports = { createRoleBatches, runProjectCheck, COALESCE_MS, HOLD_MS, UNSEALED_MS, AUTO_CHECK_MS };

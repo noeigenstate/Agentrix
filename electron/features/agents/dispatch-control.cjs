@@ -18,7 +18,7 @@ const { diagnosticLine } = require('./start-failure.cjs');
 const validId = value => typeof value === 'string' && /^[\w-]{1,160}$/.test(value);
 const status = value => ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(value);
 const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.control_unbound', 'dispatch.unknown_run',
-  'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off', 'dispatch.off_team', 'dispatch.role_limit']);
+  'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off', 'dispatch.off_team', 'dispatch.role_limit', 'dispatch.seat_busy']);
 // Run ids once admitted over SSH (a run binds there at most once); the newest REMOTE_ADMITTED are kept.
 const REMOTE_ADMITTED = 4096;
 const leadModes = new Set(['native', 'codex', 'native-independent']);
@@ -135,13 +135,18 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
         const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
         if (clients.has(run.runId) || via && admitted.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
+        // Each seat of a pane runs one task at a time; a seatless run (an old helper's) is not counted.
+        const sameSeat = other => !!run.seat && other.run.seat === run.seat;
         if (via) {
           const pane = result.limit?.pane;
           if (!pane || typeof result.limit?.size !== 'number' || [...clients.values()].filter(other => other.pane === pane).length >= result.limit.size) {
             return refuse(run.runId, 'dispatch.role_limit', run.leadMode);
           }
+          if ([...clients.values()].some(other => other.pane === pane && sameSeat(other))) return refuse(run.runId, 'dispatch.seat_busy', run.leadMode);
           admitted.add(run.runId);
           if (admitted.size > REMOTE_ADMITTED) admitted.delete(admitted.values().next().value);
+        } else if ([...clients.values()].some(other => !other.pane && other.run.projectId === run.projectId && sameSeat(other))) {
+          return refuse(run.runId, 'dispatch.seat_busy', run.leadMode);
         }
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1,
           ...(via && { pane: result.limit.pane }) };

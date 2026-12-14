@@ -207,7 +207,9 @@ test('direct roles follow their access tier and reserve the writer', async t => 
     } });
   const room = { cwd, roles, runs: [], project: { kind: 'local' }, conductor: true, session: { agent: 'codex', bootstrapFile } };
   const parsed = [];
+  let receipts;
   t.mock.method(dispatch, 'startDetached', async (argv, { env, store, roleArtifacts, beforeLaunch, onEvent }) => {
+    receipts = store;
     const options = dispatch.argumentsOf(argv, env), id = randomUUID();
     const images = await require('../electron/features/agents/dispatch-memory.cjs').roomImages(roleArtifacts.folder);
     parsed.push({ agent: options.agent, readOnly: options.readOnly, allow: options.allow, resume: options.resume, images });
@@ -222,6 +224,10 @@ test('direct roles follow their access tier and reserve the writer', async t => 
         previous: session && { agent: role.agent, cwd, session, readOnly: false, allow: ['src/**'] } });
       assert.match(result.runId ?? '', /^[\da-f-]{36}$/, result.reason);
       assert.deepEqual(parsed.at(-1), { agent: role.agent, readOnly: true, allow: [], resume: session, images });
+      // One task per role: while the run lives a new message joins it; once its receipt settles the seat is free.
+      const again = await launch(room, role, { messageId: randomUUID(), text: '再看', images: [] });
+      assert.deepEqual(again.busyRun, { id: result.runId, seat: role.id, title: `${role.name} · 回答主人`, state: 'starting' });
+      await receipts.update(result.runId, { settled: true, exitCode: 0 });
     }
   }
   const writer = { ...roles[2], access: 'all' }, request = { messageId: randomUUID(), text: '修改说明' };
@@ -231,6 +237,8 @@ test('direct roles follow their access tier and reserve the writer', async t => 
   assert.equal(parsed.at(-1).readOnly, false);
   const blocked = await launch(room, { ...roles[1], access: 'all' }, request);
   assert.deepEqual(blocked.blockedBy, { seat: 'docs', name: '文档' });
+  // The writer's own seat joins its run instead of queueing behind it.
+  assert.equal((await launch(room, writer, request)).busyRun?.id, answer.runId);
 });
 
 test('offline mail keeps its reason and original image through recovery; expiry and withdrawal affect only their target', async t => {

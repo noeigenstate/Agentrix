@@ -13,7 +13,7 @@ const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const read = file => JSON.parse(fs.readFileSync(file, 'utf8'));
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const receipt = (root, id) => path.join(root, 'workers', `${id}.json`);
-const assignment = title => ({ seat: 'developer', title, brief: 'Fixture work', allow: ['src/**'] });
+const assignment = (title, seat = 'developer') => ({ seat, title, brief: 'Fixture work', allow: ['src/**'] });
 const timeout = 15000 * (Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
 const retainedMs = 30 * 60 * 1000;
 
@@ -105,7 +105,12 @@ function setup(t) {
     const controlCapability = randomUUID();
     write(bootstrap, { format: 'agentrix.bootstrap', version: 1, projectId, projectPath, sessionKey, controlAddress, controlCapability, pipeName: 'fixture' });
     fs.writeFileSync(bootstrap + '.mode', 'conductor\n', { mode: 0o600 });
-    write(bootstrap + '.seats', { developer: { model: 'sonnet', effort: 'high' } });
+    write(bootstrap + '.seats', {
+      developer: { model: 'sonnet', effort: 'high' },
+      frontend: { model: 'sonnet', effort: 'high' },
+      backend: { model: 'sonnet', effort: 'high' },
+      qa: { model: 'sonnet', effort: 'high' },
+    });
     return { bootstrap, file, projectId, sessionKey, controlCapability };
   }
   async function peer({ bootstrap }, clock = Date.now(), ssh = false) {
@@ -195,8 +200,8 @@ else {
   });
   test('a replacement process can status, wait, read and stop the old lead’s independent roles', { timeout }, async t => {
     const fx = setup(t), pane = fx.pane(), first = await fx.peer(pane);
-    const { id } = await first.call('start_role', assignment('Build'));
-    const other = await first.call('start_role', assignment('Other'));
+    const { id } = await first.call('start_role', assignment('Build', 'developer'));
+    const other = await first.call('start_role', assignment('Other', 'frontend'));
     await first.close();
 
     const second = await fx.peer(pane);
@@ -254,7 +259,8 @@ else {
 
   test('a signed entry still needs a UUID, its own marker, and an answer path inside the isolated folder', { timeout }, async t => {
     const fx = setup(t), pane = fx.pane(), first = await fx.peer(pane);
-    const roles = await Promise.all(['Valid', 'Wrong marker', 'Wrong path', 'Wrong id'].map(title => first.call('start_role', assignment(title))));
+    const seats = ['developer', 'frontend', 'backend', 'qa'];
+    const roles = await Promise.all(['Valid', 'Wrong marker', 'Wrong path', 'Wrong id'].map((title, i) => first.call('start_role', assignment(title, seats[i]))));
     await first.close();
     resign(pane.file, pane.sessionKey, ({ runs }) => {
       runs.find(run => run.id === roles[1].id).artifacts.token = randomUUID();
@@ -283,7 +289,8 @@ else {
 
   test('startup removes read results over 30 minutes old and retains unread and running roles', { timeout }, async t => {
     const fx = setup(t), pane = fx.pane(), now = Date.now(), first = await fx.peer(pane, now - retainedMs);
-    const roles = await Promise.all(['Expired', 'Boundary', 'Running', 'Unread'].map(title => first.call('start_role', assignment(title))));
+    const seats = ['developer', 'frontend', 'backend', 'qa'];
+    const roles = await Promise.all(['Expired', 'Boundary', 'Running', 'Unread'].map((title, i) => first.call('start_role', assignment(title, seats[i]))));
     fx.finish(roles[0].id, 'Expired result', now - retainedMs - 1);
     fx.finish(roles[1].id, 'Recent result', now - retainedMs);
     fx.finish(roles[3].id, 'Old unread result', now - retainedMs - 1);

@@ -1412,24 +1412,46 @@ test('a custom role reads as main saves it: a fresh reader reviews, another read
   assert.deepEqual(kinds, { 'x-read': 'member', 'x-fresh': 'reviewer', 'x-copy': 'reviewer', 'x-scoped': 'author', 'x-all': 'author' });
 });
 
-test('the role library locks only the orchestrator and the editor supports copy and replace', t => {
-  const h = dialogHarness(t, seatsInfo());
+test('派遣同角色 adds numbered, enabled copies after their source with its definition and model; the orchestrator has none', async t => {
+  const check = { from: 'reviewer', name: '校对员1', definition: { description: 'Check.', access: 'read' }, model: 'sonnet', effort: 'high' };
+  const order = ['product', 'architect', 'designer', 'developer', 'reviewer', 'qa', 'x-check'];
+  const h = dialogHarness(t, seatsInfo({ config: { roles: { developer: { model: 'opus', effort: 'max' }, 'x-check': check }, order } }), { language: 'zh' });
   byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
   const tree = h.render();
-  assert.equal(byAttr(tree, 'data-toggle-role', 'reviewer').props.disabled, false);
+  assert.equal(byAttr(tree, 'data-spawn-same-role', 'orchestrator'), undefined);
   assert.equal(byAttr(tree, 'data-toggle-role', 'orchestrator').props.disabled, true);
-  byAttr(tree, 'data-replace-role', 'reviewer').props.onClick();
-  const editor = find(h.render(), node => node.type?.name === 'RoleEditor');
-  assert.equal(editor.props.initial.from, 'reviewer');
-  assert.equal(editor.props.id, 'x-reviewer-1');
-  assert.equal(editor.props.replace, 'reviewer');
-  editor.props.save(editor.props.id, { ...editor.props.initial, name: 'Review copy' });
-  const next = h.render();
-  assert.equal(byAttr(next, 'data-toggle-role', 'reviewer').props.disabled, false);
-  assert.equal(byAttr(next, 'data-toggle-role', 'x-reviewer-1').props.disabled, false);
+  byAttr(tree, 'data-spawn-same-role', 'developer').props.onClick();
+  assert.equal(find(h.render(), node => node.type?.name === 'RoleEditor'), undefined, 'no editor opens');
+  assert.match(textOf(byAttr(h.render(), 'className', 'seats-notice')), /草稿 · 已派遣 开发 2/);
+  byAttr(h.render(), 'data-spawn-same-role', 'developer').props.onClick();
+  byAttr(h.render(), 'data-spawn-same-role', 'x-check').props.onClick();
+  byAttr(h.render(), 'data-save').props.onClick();
+  await settle();
+  const saved = h.calls[0][2], definition = { description: team.roles.find(role => role.id === 'developer').detail, access: 'scoped' };
+  assert.deepEqual(saved.roles['x-developer-1'], { from: 'developer', name: '开发 2', definition }, 'the developer model it inherits is not repeated');
+  assert.equal(saved.roles['x-developer-2'].name, '开发 3');
+  assert.deepEqual(saved.roles['x-reviewer-1'], { ...check, name: '校对员2' }, 'a project role passes on its own model');
+  assert.deepEqual(saved.order, ['product', 'architect', 'designer', 'developer', 'x-developer-2', 'x-developer-1', 'reviewer', 'qa', 'x-check', 'x-reviewer-1']);
 });
 
-for (const action of ['disable', 'delete', 'replace']) test(`role menu ${action} keeps Escape and the Tab trap after removing the card`, t => {
+test('派遣同角色 is disabled with the reason once project roles or enabled roles reach their limit', t => {
+  const customs = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['x-dev-' + i, { from: 'developer', name: 'Extra ' + i, duty: 'Develop', enabled: false }]));
+  const library = Array.from({ length: 16 - SEATS.length }, (_, i) => shipped({ id: 'lib-' + i, name: 'Lib ' + i, duty: '', detail: '', outputs: '' }, 'library'));
+  const joined = Object.fromEntries(library.map(role => [role.id, { enabled: true }]));
+  for (const [roles, config, limit] of [[[], customs, /8 project roles|项目角色/], [library, joined, /16/]]) {
+    const h = dialogHarness(t, seatsInfo({ roles: [...team.roles.map(role => shipped(role)), ...library.filter(role => roles.includes(role))], config: { roles: config } }));
+    byAttr(h.render(), 'data-role-more', 'reviewer').props.onClick(pickButton('reviewer'));
+    const item = byAttr(liveMenu(h), 'data-spawn-same-role', 'reviewer');
+    assert.equal(item.props['aria-disabled'], true);
+    assert.match(textOf(byAttr(liveMenu(h), 'id', item.props['aria-describedby'])), limit);
+    item.props.onClick();
+    assert.equal(h.render() && h.calls.length, 0);
+    byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
+    assert.equal(byAttr(h.render(), 'data-spawn-same-role', 'reviewer').props.disabled, true);
+  }
+});
+
+for (const action of ['disable', 'delete']) test(`role menu ${action} keeps Escape and the Tab trap after removing the card`, t => {
   const custom = action === 'delete' ? { 'x-build': { from: 'developer', name: 'Builder', duty: 'Build features' } } : null;
   const id = custom ? 'x-build' : 'designer';
   const h = dialogHarness(t, seatsInfo({ project: custom }));
@@ -1444,12 +1466,7 @@ for (const action of ['disable', 'delete', 'replace']) test(`role menu ${action}
   const initial = h.render(tree => { dialog(tree).props.ref.current = panel; });
   byAttr(initial, 'data-role-more', id).props.onClick({ currentTarget: opener });
   const menu = liveMenu(h);
-  if (action === 'replace') {
-    byAttr(menu, 'data-replace-role', id).props.onClick();
-    assert.equal(document.activeElement, opener);
-    const editor = find(h.render(), node => node.type?.name === 'RoleEditor');
-    editor.props.save(editor.props.id, editor.props.initial);
-  } else if (action === 'delete') {
+  if (action === 'delete') {
     find(menu, node => node.type === 'button' && textOf(node) === 'Delete role').props.onClick();
   } else byAttr(menu, 'data-toggle-role', id).props.onClick();
   const next = h.render(() => {
@@ -1457,7 +1474,7 @@ for (const action of ['disable', 'delete', 'replace']) test(`role menu ${action}
     if (document.activeElement === opener) document.activeElement = document.body;
   });
   assert.equal(byAttr(next, 'data-seat', id), undefined);
-  assert.equal(document.activeElement, action === 'replace' ? panel : teamTab);
+  assert.equal(document.activeElement, teamTab);
   teamTab.focus();
   dialog(next).props.onKeyDown(keyEvent('Tab'));
   assert.equal(document.activeElement, first);

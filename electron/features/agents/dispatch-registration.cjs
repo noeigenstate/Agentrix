@@ -3,6 +3,7 @@ const { realpath } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { isDispatchAgent } = require('./dispatch-events.cjs');
 const { workerOf, agentOfModel } = require('../cli-adapters/workers.cjs');
+const { canonicalSeat } = require('./call-seat.cjs');
 
 const samePath = (left, right) => typeof left === 'string' && typeof right === 'string' && path.isAbsolute(left) && path.isAbsolute(right)
   && (process.platform === 'win32' ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right));
@@ -82,7 +83,7 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   const readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || role.definition?.access === 'read' || role.kind === 'reviewer';
   return {
     run: { runId: registration.runId, projectId: registration.projectId, agent: call.sourceAgent, cwd: call.cwd, worktree: call.cwd,
-      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel },
+      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel, seat: role.id },
     limit: { pane: connection, size: members.length },
   };
 }
@@ -134,9 +135,11 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   const mode = leadMode();
   if (!mode) return { refused: 'dispatch.control_unbound' };
   const local = project.kind !== 'ssh';
+  // The seat a run holds in its pane (dispatch-control.cjs admits one run per seat at a time).
+  const enabled = (routing?.seatsInfo?.(project.id)?.roles ?? []).filter(role => role?.enabled).map(role => role.id);
   return { run: { runId: worker.id, projectId: registration.projectId, agent: worker.agent, cwd: worker.cwd, worktree: worker.cwd,
     allow: [...worker.allow], readOnly: worker.readOnly === true || ['调查', '审查'].includes(worker.role) || registration.readOnly,
-    local, leadMode: mode } };
+    local, leadMode: mode, seat: worker.seat ? canonicalSeat(worker.seat, enabled) : null } };
 }
 
 module.exports = { resolveRegistration, resolveRemoteRegistration, scopeDigest };

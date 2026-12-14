@@ -36,9 +36,14 @@ export const accessSummary = (definition: RoleDefinition) => accessLabel(definit
 export const roleDefinition = (role: TeamRole): RoleDefinition => structuredClone(role.definition
   ?? { description: role.detail || role.duty, access: role.kind === 'author' ? 'scoped' : 'read' });
 
-function copyName(from: TeamRole, id: string, roles: TeamRole[], replace?: string) {
-  const base = roleName(from).replace(/[,.()]/g, '');
-  const copy = t('副本'), others = roles.filter(role => role.id !== replace);
+// A role's name with only the characters a saved name allows, one space between words (QA / Tester → QA Tester).
+function nameChars(text: string) {
+  return [...text].map(char => normalizeRoleText('name', 'A' + char + 'A') === null ? ' ' : char).join('').replace(/\s+/gu, ' ').trim();
+}
+
+function copyName(from: TeamRole, id: string, roles: TeamRole[]) {
+  const base = nameChars(roleName(from)) || t('角色');
+  const copy = t('副本'), others = roles;
   for (let number = 1; ; number++) {
     const suffix = number === 1 ? copy : copy + number;
     const name = [...base].slice(0, ROLE_TEXT_LIMITS.name[1] - [...suffix].length).join('').trimEnd() + suffix;
@@ -47,9 +52,37 @@ function copyName(from: TeamRole, id: string, roles: TeamRole[], replace?: strin
 }
 
 // Copying takes the role's content once; `from` stays only as the model the copy inherits until it picks its own.
-export function copyRole(id: string, draft: { from: TeamRole; roles: TeamRole[]; replace?: string }): RoleConfig {
+export function copyRole(id: string, draft: { from: TeamRole; roles: TeamRole[] }): RoleConfig {
   const { from } = draft, parent = from.source === 'custom' ? from.from : from.id;
-  return { ...(parent && { from: parent }), name: copyName(from, id, draft.roles, draft.replace), definition: roleDefinition(from), enabled: true };
+  return { ...(parent && { from: parent }), name: copyName(from, id, draft.roles), definition: roleDefinition(from), enabled: true };
+}
+
+// `stem` cut to fit, then `gap` and the first free number from `start`; nothing once the number leaves no room or the name is refused.
+function numbered(stem: string, gap: string, start: number, free: (name: string) => boolean) {
+  const max = ROLE_TEXT_LIMITS.name[1];
+  for (let number = start; [...gap + number].length + (stem ? 1 : 0) <= max; number++) {
+    const name = [...stem].slice(0, max - [...gap + number].length).join('').trimEnd() + gap + number;
+    if (normalizeRoleText('name', name) === null) return;
+    if (free(name)) return name;
+  }
+}
+
+// 派遣同角色 numbers the copy: 后端 → 后端 2; a name already ending in a number keeps its form (校对员1 → 校对员2, 前端 2 → 前端 3).
+// The name keeps only allowed characters (QA / Tester → QA Tester 2); a number that outgrows it starts over (999999999999 → 9999999999 2).
+function spawnName(from: TeamRole, id: string, roles: TeamRole[]) {
+  const fallback = t('角色'), name = nameChars(roleName(from)) || fallback;
+  const [, stem, gap, tail] = /^(.*?)(\s*)(\d+)$/u.exec(name) ?? [name, name, ' ', '1'];
+  const used = new Set(roles.flatMap(role => [role.name, roleName(role)]).map(text => text.toLocaleLowerCase()));
+  const free = (text: string) => !used.has(text.toLocaleLowerCase()) && !conflictingRole({ ...from, id, source: 'custom', name: text, enabled: true }, roles);
+  return numbered(stem, gap, Number(tail) + 1, free) ?? numbered(name, ' ', 2, free) ?? numbered(fallback, ' ', 2, free)!;
+}
+
+// One enabled copy of the role with its whole definition and the model it runs now; `seat` is that model.
+export function spawnRole(id: string, from: TeamRole, roles: TeamRole[], seat?: Seat & { fresh?: boolean }): RoleConfig {
+  const parent = from.source === 'custom' ? from.from : from.id;
+  const run = seat && { model: seat.model, effort: seat.effort, ...(seat.fast !== undefined && { fast: seat.fast }) };
+  return { ...(parent && { from: parent }), name: spawnName(from, id, roles), definition: roleDefinition(from), enabled: true,
+    ...run, fresh: seat?.fresh ?? from.fresh };
 }
 
 function nameIssue(text: string) {
@@ -165,8 +198,8 @@ function RoleFast({ seat, row, update }: { seat: Seat; row: SeatModel; update: (
 }
 
 type EditorProps = {
-  id: string; initial: RoleConfig; existing?: TeamRole; replace?: string; roles: TeamRole[]; taken: string[];
-  catalog: SeatModel[]; models: SeatMap; idLocked?: boolean; close: () => void; save: (id: string, value: RoleConfig) => void; copy: (role: TeamRole) => void;
+  id: string; initial: RoleConfig; existing?: TeamRole; roles: TeamRole[]; taken: string[];
+  catalog: SeatModel[]; models: SeatMap; idLocked?: boolean; close: () => void; save: (id: string, value: RoleConfig) => void;
 };
 type Shown = 'name' | 'description';
 type Form = {
@@ -174,7 +207,7 @@ type Form = {
   touched: Shown[];
 };
 
-// A new role opened from 复制后自定义 shows the role it was copied from; one already saved keeps its content and has no copy choice.
+// A new role started from another shows the role it was copied from; one already saved keeps its content and has no copy choice.
 function startForm({ id, initial, roles, existing }: EditorProps): Form {
   const parent = roles.find(role => role.id === initial.from);
   const value = { ...initial, definition: definitionOf(initial, parent && roleDefinition(parent)) };
@@ -182,12 +215,12 @@ function startForm({ id, initial, roles, existing }: EditorProps): Form {
   return { id, value, start: initial.definition ? initial : value, editedId: false, source, tried: 0, advanced: false, touched: [] };
 }
 
-function useChecks(form: Form, { existing, replace, roles, taken, id }: EditorProps) {
+function useChecks(form: Form, { existing, roles, taken, id }: EditorProps) {
   const { id: roleId, value } = form, definition = value.definition;
   const name = normalizeRoleText('name', value.name) ?? '';
   const candidate: TeamRole = { id: roleId, name, duty: '', detail: '', outputs: '', source: 'custom', locked: [],
     kind: definition.access === 'read' ? 'member' : 'author', enabled: value.enabled !== false, fresh: !!value.fresh };
-  const others = roles.filter(role => role.id !== existing?.id).map(role => role.id === replace ? { ...role, enabled: false } : role);
+  const others = roles.filter(role => role.id !== existing?.id);
   const description = descriptionIssue(definition.description);
   const errors: Partial<Record<Shown | 'id', string>> = { name: nameIssue(value.name ?? ''), description: description && descriptionWords(description) };
   const collision = !errors.name && conflictingRole(candidate, others);
@@ -210,7 +243,7 @@ function saveBlocker(value: Form['value'], changed: boolean, existing?: TeamRole
 }
 
 function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null>) {
-  const { existing, idLocked, replace, roles, taken, save } = props;
+  const { existing, idLocked, roles, taken, save } = props;
   const [form, setForm] = useState(() => startForm(props));
   const locked = !!existing && existing.source !== 'custom';
   const { errors, invalid, team } = useChecks(form, props);
@@ -222,9 +255,9 @@ function useEditor(props: EditorProps, fieldset: RefObject<HTMLDivElement | null
     if (!source) return { ...previous, source: '', value: kept };
     const base = source.source === 'custom' ? source.from ?? 'role' : source.id;
     const id = idLocked || previous.editedId ? previous.id : nextRoleId(base, taken);
-    const copied = copyRole(id, { from: source, roles, replace });
+    const copied = copyRole(id, { from: source, roles });
     const prior = sources.find(role => role.id === previous.source);
-    const keepName = !!kept.name?.trim() && (!prior || kept.name !== copyName(prior, previous.id, roles, replace));
+    const keepName = !!kept.name?.trim() && (!prior || kept.name !== copyName(prior, previous.id, roles));
     return { ...previous, id, source: sourceId, value: { ...kept, ...(copied.from && { from: copied.from }),
       name: keepName ? kept.name : copied.name, definition: copied.definition!, fresh: source.fresh } };
   });
@@ -273,7 +306,7 @@ function useEditorClose(dirty: boolean, close: () => void, fieldset: RefObject<H
 }
 
 function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; props: EditorProps }) {
-  const { value } = editor.form, { catalog, models, roles, replace, idLocked } = props;
+  const { value } = editor.form, { catalog, models, roles, idLocked } = props;
   const parent = roles.find(role => role.id === value.from);
   const seat = value.model && value.effort ? { model: value.model, effort: value.effort, fast: value.fast } : undefined;
   const updateSeat = (next: Seat | undefined) => {
@@ -287,7 +320,7 @@ function RunSettings({ editor, props }: { editor: ReturnType<typeof useEditor>; 
     </div>
     <RoleModel seat={seat} catalog={catalog} inherited={models[value.from ?? 'developer']} update={updateSeat} />
     <div className="seats-role-model">
-      <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} disabled={!!replace} data-role-enabled
+      <label className="seats-check"><input type="checkbox" checked={value.enabled !== false} data-role-enabled
         onChange={event => editor.setValue({ ...value, enabled: event.target.checked })} />{t('启用')}</label>
       <label className="seats-check"><input type="checkbox" checked={value.fresh ?? !!parent?.fresh} data-role-fresh
         onChange={event => editor.setValue({ ...value, fresh: event.target.checked })} />{t('新实例')}</label>
@@ -313,10 +346,9 @@ function Advanced({ editor, idLocked }: { editor: ReturnType<typeof useEditor>; 
   </div>;
 }
 
-function EditorFooter({ editor, props, discard, keep, requestClose, prompt }: {
-  editor: ReturnType<typeof useEditor>; props: EditorProps; discard: boolean; keep: () => void; requestClose: () => void; prompt: RefObject<HTMLDivElement | null>;
+function EditorFooter({ editor, discard, keep, requestClose, prompt, close }: {
+  editor: ReturnType<typeof useEditor>; close: () => void; discard: boolean; keep: () => void; requestClose: () => void; prompt: RefObject<HTMLDivElement | null>;
 }) {
-  const { existing, replace, close, copy } = props;
   if (discard) return <footer><div ref={prompt} className="seats-banner is-warn seats-editor-discard" role="alertdialog" aria-label={t('放弃未保存的修改？')}>
     <Warning size={14} aria-hidden="true" /><span>{t('关闭会丢掉未保存的修改。')}</span>
     <button type="button" className="seats-btn" onClick={keep}>{t('继续编辑')}</button>
@@ -324,12 +356,10 @@ function EditorFooter({ editor, props, discard, keep, requestClose, prompt }: {
   </div></footer>;
   return <footer><div className="seats-editor-actions">
     <button type="button" className="seats-btn" onClick={requestClose}>{t('取消')}</button>
-    {editor.locked ? !existing?.locked.includes('copy') && <button type="button" className="seats-btn is-primary"
-      onClick={() => existing && copy(existing)}>{t('复制后自定义')}</button>
-      : <div className="seats-editor-save">
+    {!editor.locked && <div className="seats-editor-save">
         <span className="seats-role-save-note" id="role-save-note" aria-live="polite" data-role-save-note>{editor.blocker}</span>
         <button type="button" className="seats-btn is-primary" data-save-role disabled={!!editor.blocker}
-          aria-describedby={editor.blocker ? 'role-save-note' : undefined} onClick={editor.submit}>{t(replace ? '复制并替换' : '保存角色')}</button>
+          aria-describedby={editor.blocker ? 'role-save-note' : undefined} onClick={editor.submit}>{t('保存角色')}</button>
       </div>}
   </div></footer>;
 }
@@ -370,7 +400,7 @@ export function RoleEditor(props: EditorProps) {
         {!locked && <RunSettings editor={editor} props={props} />}
         {!locked && form.tried > 0 && team && <p role="status" className="seats-role-error">{routingError(team)}</p>}
       </div>
-      <EditorFooter editor={editor} props={props} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />
+      <EditorFooter editor={editor} close={props.close} discard={discard} keep={keep} requestClose={requestClose} prompt={prompt} />
     </div>
   </div>;
 }

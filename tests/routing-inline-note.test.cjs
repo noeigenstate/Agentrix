@@ -119,7 +119,7 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     assert.match(note, /one start_role with toOwner: true and no brief \(Agentrix hands the role the owner's words\)/, name);
     assert.match(note, /Start 2\+ parts with one start_roles, heaviest first, one part with start_role; each starts at once\. /, name);
     assert.match(note, /each starts at once\. ownerMessage: true only in the owner's turn, else write the task into each brief;/, name);
-    assert.match(note, /Roles started in one turn, toOwner aside, are a batch: .* wakeAlone: true makes a start wake you alone\. /, name);
+    assert.match(note, /Agentrix wakes you soon after any role ends .* wakeAlone: true makes a start wake you alone\. /, name);
     assert.match(note, /wake you alone\. A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report\. /, name);
     assert.match(note, /2-3 lines, never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
   }
@@ -153,7 +153,9 @@ test('a conductor with roles does a small safe task itself first and gives parts
       /\(4\) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one\./,
       /If it then outgrows \(1\) or meets \(3\), hand it to roles with what is done\. /,
       /Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, even in one section \(service plus CLI\); /,
-      /never bundle large modules to start fewer roles: a seat runs any number at once and the slowest sets the batch time\. $/]) assert.match(own, condition, name);
+      /never bundle large modules to start fewer roles: each role runs one task at a time and a start on a busy role is refused, so give separate tasks to separate idle roles\. $/])
+      assert.match(own, condition, name);
+    assert.doesNotMatch(note, /any number at once|once when all have ended/, name);
     assert.doesNotMatch(note, /fewest|minimal|as few roles/i, name);
     assert.match(rules, /^[^]*?Pass a task through when the owner named a role or one seat clearly suits it better than you: one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.

@@ -86,6 +86,9 @@ function launchSeat(value, enabledIds) {
   return enabledIds.includes(seat) ? seat : null;
 }
 
+// The one seat a run occupies: its enabled launch seat, else its base (developer/x and developer share developer unless x is enabled).
+const canonicalSeat = (value, enabledIds) => typeof value === 'string' && value ? launchSeat(value, enabledIds) ?? value.split('/')[0] : null;
+
 function declaredSeat(value, rolesOf) {
   if (typeof value !== 'string' || !value) return null;
   const roles = rolesOf() ?? [];
@@ -119,5 +122,5 @@ function callSeat(call, model) {
   return { seat, seatSource, ...(specialty ? { specialty } : {}), ...(seatName === undefined ? {} : { seatName }), ...(offTeam ? { offTeam } : {}) };
 }
 
-module.exports = { agentDescription, declaredSeat, callSeat, launchSeat, CLAUDE_ALIAS, CLAUDE_EFFORT, agentOfModel, manifestOfModel, isClaudeModel,
+module.exports = { agentDescription, declaredSeat, callSeat, launchSeat, canonicalSeat, CLAUDE_ALIAS, CLAUDE_EFFORT, agentOfModel, manifestOfModel, isClaudeModel,
   liveSeatMap, launchSeatMap, parseSeatMap, writeSeatMap, seatExpectation, claudeLeadSeat, SEAT_BYTES };

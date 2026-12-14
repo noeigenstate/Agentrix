@@ -25,7 +25,11 @@ const SEAL_MS = 120_000;
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const end = id => ({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0 });
 const told = (...ids) => ids.map(id => roleEndText(end(id))).join('\n\n');
-const role = (title, fields) => ({ seat: 'developer', title, brief: `Part ${title}`, allow: ['src/shared/**'], ...fields });
+// Each role executes one task at a time and a busy seat is refused, so the roles of a test that run together each take their own seat.
+const SEATS = { A: 'developer', B: 'reviewer', C: 'frontend', D: 'backend', E: 'qa' };
+const seatOf = title => SEATS[title] ?? `seat-${title.toLowerCase()}`;
+const EXTRA = ['F', 'G', 'H', 'I', 'L', 'O', 'P', 'R', 'S', 'T', 'V', 'W', 'X', 'Check'].map(seatOf);
+const role = (title, fields) => ({ seat: seatOf(title), title, brief: `Part ${title}`, allow: ['src/shared/**'], ...fields });
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
 
 // A role engine: each launch waits until `expect(count)` launches have begun, so starts made one after another never get there;
@@ -64,8 +68,8 @@ function team(t, { ssh = false, route = false, projectFacts = () => '' } = {}) {
   const terminalId = 'pane', sessionKey = randomUUID(), bootstrap = path.join(runtime, `${terminalId}.json`);
   write(bootstrap, { format: 'agentrix.bootstrap', version: 1, projectId: terminalId, projectPath, sessionKey, pipeName: 'fixture' });
   fs.writeFileSync(bootstrap + '.mode', 'conductor\n', { mode: 0o600 });
-  write(bootstrap + '.seats', { orchestrator: { model: 'opus', effort: 'high' }, developer: { model: 'sonnet', effort: 'high' },
-    reviewer: { model: 'sonnet', effort: 'high' } });
+  write(bootstrap + '.seats', Object.fromEntries([['orchestrator', { model: 'opus', effort: 'high' }],
+    ...[...Object.values(SEATS), ...EXTRA].map(seat => [seat, { model: 'sonnet', effort: 'high' }])]));
   const roles = roleEngine(), env = { AGENTRIX_BOOTSTRAP: bootstrap, ...(ssh && { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }) };
   const tools = createRoleTools({ env, cwd: projectPath, engine: roles.engine, tempRoot: artifacts, projectFacts });
 
@@ -130,15 +134,15 @@ test('start_role takes wakeAlone and says which starts of a turn are one batch; 
   assert.equal(single.inputSchema.properties.wakeAlone.type, 'boolean');
   assert.equal(single.inputSchema.properties.shared.type, 'string');
   assert.match(single.inputSchema.properties.shared.description, /reuse it.*replaces it.*empty string/);
-  assert.match(single.description, /roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, /);
-  assert.match(single.description, /earlier only for a decision, approval, refusal, stuck role or result held over 5 minutes\./);
+  assert.ok(single.description.includes('Hard rule: each role executes only one task at a time; starting a busy seat is refused with its running id and title. '
+    + 'Locally, Agentrix wakes you as soon as any role ends (briefly coalescing simultaneous ends) so you can assign work to idle roles immediately.'));
 });
 
 test('two start_role calls of one turn, then five at once in the next, are one batch each and wake the lead once each', async t => {
   const lead = team(t);
   await lead.start();
   const turn = await lead.begin('Build the parser and its tests');
-  const a = await lead.tools.start_role(role('A')), b = await lead.tools.start_role(role('B', { seat: 'reviewer' }));
+  const a = await lead.tools.start_role(role('A')), b = await lead.tools.start_role(role('B'));
   await lead.finish();
   assert.deepEqual(await lead.members(a.id), [a.id, b.id], 'listed in the order the lead called them');
   assert.equal((await leadBatch(lead.bootstrap, b.id)).id, turn);
@@ -149,7 +153,7 @@ test('two start_role calls of one turn, then five at once in the next, are one b
 
   await lead.begin(`[Agentrix] Role run ${b.id} has ended (exit, exit 0). Read it with role_result and report to the owner.`, 'system');
   lead.expect(4);
-  const results = await Promise.all([role('C'), role('D', { seat: 'nobody' }), role('E'), role('F'), role('G', { seat: 'reviewer' })]
+  const results = await Promise.all([role('C'), role('D', { seat: 'nobody' }), role('E'), role('F'), role('G')]
     .map(item => lead.tools.start_role(item).catch(error => ({ error: error.message }))));
   assert.match(results[1].error, /Seat nobody is not an enabled role/, 'one start that fails leaves the others started');
   const ids = results.flatMap(result => result.id ?? []);
@@ -168,7 +172,7 @@ test('the roles of one start_roles call join their turn\'s batch, wakeAlone asid
   await lead.start();
   await lead.begin('Build the parser, its tests and a review');
   lead.expect(3);
-  const { started, failed } = await lead.tools.start_roles({ roles: [role('A'), role('B', { seat: 'nobody' }), role('C', { seat: 'reviewer' }),
+  const { started, failed } = await lead.tools.start_roles({ roles: [role('A'), role('B', { seat: 'nobody' }), role('C'),
     role('D', { wakeAlone: true })] });
   assert.deepEqual(failed.map(({ index, title }) => [index, title]), [[1, 'B']]);
   assert.deepEqual(started.map(item => item.state ?? 'confirmed'), ['starting', 'starting', 'confirmed'],
@@ -192,7 +196,7 @@ test('roles started in two turns are two batches; wakeAlone, toOwner and a start
   await lead.begin('Answer me and fix the bug');
   const a = await lead.tools.start_role(role('A'));
   const alone = await lead.tools.start_role(role('W', { wakeAlone: true }));
-  const owner = await lead.tools.start_role({ seat: 'reviewer', title: 'X', toOwner: true, readOnly: true });
+  const owner = await lead.tools.start_role({ seat: seatOf('X'), title: 'X', toOwner: true, readOnly: true });
   await assert.rejects(lead.tools.start_role(role('V', { wakeAlone: 'yes' })), /wakeAlone must be a boolean/);
   await lead.finish();
   await lead.begin('And the docs');
@@ -335,7 +339,7 @@ test('ownerMessage gives each start of the owner\'s turn the owner\'s words, and
   assert.equal(briefs.Tests.shared, null);
   await lead.finish();
   await lead.begin(`[Agentrix] Role run ${results[0].id} has ended (exit, exit 0). Read it with role_result and report to the owner.`, 'system');
-  await assert.rejects(lead.tools.start_role(role('A', { ownerMessage: true })), /Agentrix, not the owner, started this turn/);
+  await assert.rejects(lead.tools.start_role(role('E', { ownerMessage: true })), /Agentrix, not the owner, started this turn/);
   const remote = team(t, { ssh: true });
   await assert.rejects(remote.tools.start_role(role('A', { ownerMessage: true })), /the owner's message of this turn is not available here/);
   assert.equal(remote.launches.length, 0);
@@ -349,9 +353,9 @@ test('start_role in a turn returns once its run is listed: starts made one after
   for (const title of ['A', 'B', 'C']) lead.gates.set(title, confirm.promise);
   // Each call returns while its CLI has not confirmed: no start waits for the one before it.
   const a = await lead.tools.start_role(role('A'));
-  const b = await lead.tools.start_role(role('B', { seat: 'reviewer', readOnly: true, allow: [] }));
+  const b = await lead.tools.start_role(role('B', { readOnly: true, allow: [] }));
   const c = await lead.tools.start_role(role('C'));
-  assert.deepEqual([a, b, c].map(run => [run.seat, run.title, run.state]), [['developer', 'A', 'starting'], ['reviewer', 'B', 'starting'], ['developer', 'C', 'starting']]);
+  assert.deepEqual([a, b, c].map(run => [run.seat, run.title, run.state]), [['developer', 'A', 'starting'], ['reviewer', 'B', 'starting'], ['frontend', 'C', 'starting']]);
   assert.ok([a, b, c].every(run => !('routing' in run)), 'the routing is checked once the CLI confirms');
   assert.equal(new Set([a.id, b.id, c.id]).size, 3);
   await lead.finish();
@@ -391,7 +395,7 @@ test('toOwner and wakeAlone starts still wait for the CLI to confirm', async t =
   await lead.start();
   await lead.begin('Answer me');
   // Only a start that waited returns its CLI's confirmed start line; one that returned at launch says it is starting.
-  for (const [title, fields] of [['O', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [] }], ['W', { wakeAlone: true }]]) {
+  for (const [title, fields] of [['O', { toOwner: true, readOnly: true, allow: [] }], ['W', { wakeAlone: true }]]) {
     const result = await lead.tools.start_role(role(title, fields));
     assert.match(result.started, /routing ok/, title);
     assert.equal(result.state, undefined, title);
@@ -430,8 +434,8 @@ test('a start_role call that fails its checks leaves the turn\'s shared text as 
   await lead.begin('Two parts');
   await lead.tools.start_role(role('A', { shared: 'GET /items v1' }));
   // A second role for the owner in one turn is refused after the shared text was read, as an unsafe scope is by the helper.
-  await lead.tools.start_role(role('O', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [] }));
-  await assert.rejects(lead.tools.start_role(role('B', { seat: 'reviewer', toOwner: true, readOnly: true, allow: [], shared: 'POISONED' })), /already answers the owner/);
+  await lead.tools.start_role(role('O', { toOwner: true, readOnly: true, allow: [] }));
+  await assert.rejects(lead.tools.start_role(role('B', { toOwner: true, readOnly: true, allow: [], shared: 'POISONED' })), /already answers the owner/);
   await lead.tools.start_role(role('D'));
   assert.deepEqual(lead.launches.map(launch => [launch.title, launch.shared]),
     [['A', '# Shared brief\n\nGET /items v1'], ['O', '# Shared brief\n\nGET /items v1'], ['D', '# Shared brief\n\nGET /items v1']]);

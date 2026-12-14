@@ -286,6 +286,7 @@ test('start_role toOwner records the pass-through in the lead’s signed run rec
   fs.writeFileSync(bootstrap + '.mode.env', 'format=agentrix.session-mode\nversion=1\nmode=conductor\n', { mode: 0o600 });
   fs.writeFileSync(bootstrap + '.seats', JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: {
     developer: { model: 'agy:gemini-4-neon', effort: 'high', fast: false },
+    frontend: { model: 'agy:gemini-4-neon', effort: 'high', fast: false },
   } }), { mode: 0o600 });
   const seen = [];
   const { tools } = createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: projectPath, tempRoot: root,
@@ -297,7 +298,7 @@ test('start_role toOwner records the pass-through in the lead’s signed run rec
       return 0;
     } });
   const passed = await tools.start_role({ seat: 'developer', title: 'Fix', brief: '把按钮改成蓝色。', allow: ['src/**'], toOwner: true });
-  const kept = await tools.start_role({ seat: 'developer', title: 'Fix', brief: 'Make the button blue.', allow: ['src/**'] });
+  const kept = await tools.start_role({ seat: 'frontend', title: 'Fix', brief: 'Make the button blue.', allow: ['src/**'] });
   assert.ok(seen[0].argv.includes('--to-owner') && !seen[1].argv.includes('--to-owner'));
   const { passThroughBinding } = require('../electron/app/room-runs.cjs');
   const session = { bootstrapFile: bootstrap, terminalId: 'pane', sessionKey };

@@ -3672,5 +3672,7 @@
   "交互更灵动": "Smoother UI motion",
   "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。": "Added subtle animations for sent bubbles, new replies, request cards, dialogs, menus and button presses while keeping history still and honoring the animation setting.",
   "大项目防卡死": "Large-repo fast start",
-  "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。": "Sub-role startup now skips .agentrix and caps file hashing so large repositories do not time out at 60 seconds, with timestamped stage logs in helper.log."
+  "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。": "Sub-role startup now skips .agentrix and caps file hashing so large repositories do not time out at 60 seconds, with timestamped stage logs in helper.log.",
+  "派遣同角色": "Dispatch same role",
+  "草稿 · 已派遣 {seat}": "Draft · dispatched {seat}"
 }

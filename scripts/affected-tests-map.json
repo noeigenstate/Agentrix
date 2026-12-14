@@ -539,7 +539,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "adfd161cf06db1d45100fd90708749f8119cd0866167e4815ca9b9d1ca48dea3",
+      "digest": "5f8ec0aa31dbb8c94c65badc099a1d53f7a115c545e9f4223b0217f8189e996a",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -625,7 +625,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "0958961b050cb1a2403ae142cf0d3538c962c6ca36c3083a00f79053b0a83c97",
+      "digest": "0fee2e494c3d22402d22b59632a11e3b52b580a270bbe3a84f6daa6885789766",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -715,7 +715,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "553d2b3034a23c0c09377c92e126975f53955b39062bdb5046aa6ceb68f1f0b8",
+      "digest": "54817e762cb63201dc3b0b2c04761b5620ad968b35027c030d8c051b2abf1ee1",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

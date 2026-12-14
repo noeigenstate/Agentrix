@@ -1,6 +1,7 @@
-// The roles a native lead starts in one turn wake it once: the ends of its members wait in main (native-session/role-batches.cjs) until
-// every member has ended, been told or been read, then go as one notice in the lead's order. Decisions, approvals, refusals and a
-// member waiting to start wake the lead at once; restarts, a replaced or switching lead and a lost batch never lose a wake.
+// The roles a native lead starts in one turn are a batch: once listed, an end of a member waits in main (native-session/role-batches.cjs)
+// at most COALESCE_MS for the ends that come with it, then the ends go as one notice in the lead's order, naming the members still
+// running. Decisions, approvals, refusals and a member waiting to start wake the lead at once; restarts, a replaced or switching lead
+// and a lost batch never lose a wake.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
@@ -9,7 +10,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
-const { HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
+const { COALESCE_MS, HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { SILENCE_MS } = require('../electron/features/agents/member-stuck.cjs');
 
@@ -234,12 +235,12 @@ test('a member the pane\'s own check finds stuck lets the held ends go at once, 
   assert.deepEqual(h.texts().slice(1), [told([b])]);
 });
 
-test('held ends go once they waited HOLD_MS, naming the members still running; the rest still go together, and a flush lets a wait go', async t => {
+test('a listed end wakes the lead once COALESCE_MS passed, naming the members still running; the rest still go together, and a flush lets a wait go', async t => {
   const h = nativeLead(t, 'codex'), [a, b, c, d] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
-  assert.equal(HOLD_MS, 5 * 60_000);
+  assert.deepEqual([COALESCE_MS, HOLD_MS], [1500, 5 * 60_000]);
   await h.batch([a, b, c, d]);
   await h.ended(a);
-  h.state.clock += HOLD_MS - 1;
+  h.state.clock += COALESCE_MS - 1;
   await h.check();
   assert.equal(h.sent.length, 0);
   h.state.clock += 1;
@@ -318,6 +319,23 @@ test('a batch let go twice while the lead cannot take it is told once with both 
   await h.deps.flushRoleEnds(h.s.terminalId);
   assert.deepEqual(h.texts(), [told([a], [b], [c], [d], [e])]);
   assert.deepEqual([a, b, c].map(id => released.get(id)), [false, false, false]);
+});
+
+test('an end of a listed batch wakes the lead once COALESCE_MS passed, and ends that come within it wake it together', async t => {
+  for (const agent of AGENTS) {
+    const h = nativeLead(t, agent), [a, b, c] = [randomUUID(), randomUUID(), randomUUID()];
+    await h.batch([a, b, c]);
+    await h.ended(a);
+    assert.equal(h.checks.size, 1, `${agent}: one look while the end waits`);
+    h.state.clock += COALESCE_MS;
+    await h.check();
+    assert.deepEqual(h.texts(), [`${told([a])}\n\n${still([b, c])}`], `${agent}: an idle role is told at once, the running ones named`);
+    await h.ended(b);
+    h.state.clock += COALESCE_MS - 1;
+    await h.ended(c);
+    assert.deepEqual(h.texts().slice(1), [told([b], [c])], `${agent}: two ends within the window wake the lead once`);
+    assert.equal(h.checks.size, 0);
+  }
 });
 
 test('in a batch of five, one early wake leaves the others to wake the lead once together', async t => {

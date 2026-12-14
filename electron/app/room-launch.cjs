@@ -26,6 +26,24 @@ function blockingWriter(team, room) {
   return blockedByOf(worker, room);
 }
 
+// The seat a run holds as the room's roster names it: the room does not import call-seat.cjs, whose canonicalSeat this follows.
+const seatOf = (value, ids) => {
+  const [base, specialty] = String(value ?? '').split('/');
+  return base === 'developer' && ids.includes(specialty) ? specialty : base;
+};
+
+// A run of the role's seat that is still alive: each role runs one task at a time, so the message goes to that run instead.
+// `stateOf` gives a live run's state ('starting' until its worker confirmed its start) or nothing for a run that has ended.
+async function liveSeatRun(runs, room, seat, stateOf) {
+  const ids = room.roles.map(role => role.id);
+  for (const run of runs) {
+    if (run.end || seatOf(run.seat, ids) !== seat) continue;
+    const state = await stateOf(run).catch(() => null);
+    if (state) return { id: run.id, seat, title: run.title, state };
+  }
+  return null;
+}
+
 async function reserveWriter(team, room, binding, role) {
   if (!team) return;
   await team.locked(() => {
@@ -137,6 +155,10 @@ async function launchRemoteRole(room, role, request, deps) {
   const prompt = `${String(text ?? '').replace(/\0/g, '')}\n\n${ownerInstructions(readOnly)}`
     + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : '');
   if (prompt.length > 4500 || Buffer.byteLength(prompt, 'utf8') > 16384) return { reason: '消息内容过长，请精简后再发。' };
+  // A resume continues the run its caller found stopped (the roster may still list it as running); any other live run holds the seat.
+  const busyRun = await liveSeatRun((room.runs ?? []).filter(run => run.id !== prev?.id), room, role.id,
+    async run => ['starting', 'running', 'waiting'].includes(run.state) && run.state);
+  if (busyRun) return { busyRun };
   const runId = randomUUID(), started = now();
   const prepared = await prepareRemoteImages(room, role, runId, { images, imageIds }, deps);
   if (!prepared.ok) return prepared.offline ? { offline: prepared.offline } : { reason: prepared.reason };
@@ -186,14 +208,25 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
     const cwd = previous?.cwd ?? room.cwd;
     if (previous && previous.agent !== role.agent) return { resumeUnavailable: true };
     if (previous?.cwd && !await fs.stat(previous.cwd).then(stat => stat.isDirectory(), () => false)) return { resumeUnavailable: true };
-    if (!readOnly) {
-      const blockedBy = blockingWriter(await writerBoard(cwd), room);
-      if (blockedBy) return { blockedBy };
-    }
     const dispatch = require(path.join(integrationDir, 'dispatch.cjs'));
     const { createRoleArtifacts, readRoleBinding, stampRoleArtifacts } = require(path.join(integrationDir, 'role-artifacts.cjs'));
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
     if (!registry) return { reason: '角色运行无法绑定到这个窗格。' };
+    await registry.load();
+    // Its receipt decides whether a listed run still lives, so a dead helper never holds the seat. The seat's own run comes before
+    // the writer check: a message to a role that is itself writing joins its run instead of queueing behind it.
+    const readEnv = { ...process.env, AGENTRIX_BOOTSTRAP: session.bootstrapFile };
+    const busyRun = await liveSeatRun(runs.values(), room, role.id, async run => {
+      const location = await locateTeam(run.cwd, { details: true });
+      if (!['found', 'outside_git'].includes(location.status)) return null;
+      const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env: readEnv });
+      return receipt && !receipt.ended && !receipt.settled ? (receipt.started ? 'running' : 'starting') : null;
+    });
+    if (busyRun) return { busyRun };
+    if (!readOnly) {
+      const blockedBy = blockingWriter(await writerBoard(cwd), room);
+      if (blockedBy) return { blockedBy };
+    }
     const artifacts = await createRoleArtifacts(tempRoot);
     const out = path.join(artifacts.folder, 'answer.md'), brief = path.join(artifacts.folder, 'brief.md');
     const title = `${role.name} · 回答主人`;
@@ -249,4 +282,4 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
   };
 }
 
-module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf };
+module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf };

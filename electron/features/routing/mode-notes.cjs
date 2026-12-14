@@ -46,18 +46,19 @@ const RISKS = 'auth, permissions, security; irreversible deletion or data migrat
   + 'concurrency, locks, atomic writes or crash recovery no test covers';
 
 // The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
-// Below that size a batch of roles is no faster (each batch has a fixed start cost); above it the slowest role sets the
-// batch time, so roles are split by size rather than kept few.
+// Below that size a batch of roles is no faster (each batch has a fixed start cost); above it roles are split by size
+// rather than kept few, and since a seat runs one task at a time (start_role refuses a busy one), separate tasks go to
+// separate idle roles instead of queueing on one.
 const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, or at most three small parts '
   + '(each about 120 lines or fewer, about 400 in all); (2) clear, no design or repo-wide search first; '
   + `(3) no risk: ${RISKS}; (4) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one. `
   + 'If it then outgrows (1) or meets (3), hand it to roles with what is done. '
   + 'Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, '
   + 'even in one section (service plus CLI); never bundle large modules to start fewer roles: '
-  + 'a seat runs any number at once and the slowest sets the batch time. ';
+  + 'each role runs one task at a time and a start on a busy role is refused, so give separate tasks to separate idle roles. ';
 
 // How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message of the turn (a local
-// native lead, whose router records the turn and wakes it once per turn's starts); an SSH or terminal lead has no such
+// native lead, whose router records the turn and wakes it as its roles end); an SSH or terminal lead has no such
 // record, so it writes the words into the brief.
 const passThrough = ownerWords => 'Pass a task through when the owner named a role or one seat clearly suits it better than you: '
   + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
@@ -100,9 +101,10 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + "even a final check's server. "
   + "Your CLI's own sub-agents are off: start_role is the only way to get a helper. "
   + 'Delegate multistep investigations and long commands; never wait or poll just to keep a turn open. '
-  // A clean batch of a local lead ends with Agentrix running the project's tests once and quoting the result in the wake.
-  + (remote ? '' : (ownerWords ? 'Roles started in one turn, toOwner aside, are a batch: Agentrix wakes you once when all have ended, earlier only for a decision, approval, refusal, '
-    + 'stuck role or result held over 5 minutes; handle what it lists and end the turn; running roles wake you later. '
+  // A local lead is woken soon after any role ends, so it can give remaining tasks to the idle roles; once the whole batch
+  // has ended and no role runs, Agentrix runs the project's tests once and quotes the result in the wake.
+  + (remote ? '' : (ownerWords ? 'Agentrix wakes you soon after any role ends (ends close together merge briefly; urgent or last ends at once): '
+    + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
     + 'wakeAlone: true makes a start wake you alone. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')

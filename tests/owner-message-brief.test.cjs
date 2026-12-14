@@ -110,6 +110,11 @@ function lead(t, { seats, turn } = {}) {
   };
   if (turn) setTurn(...turn);
   const engine = async (args, context) => {
+    // A role runs one task at a time: here every earlier run has gone by the next start of its seat.
+    if (args[0] === 'wait') {
+      for (const id of args.slice(1, args.indexOf('--cwd'))) context.onEvent({ type: 'dispatch.unknown-run', id });
+      return 0;
+    }
     const shared = args.indexOf('--shared');
     calls.push({ args, brief: fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'), shared: shared < 0 ? null : fs.readFileSync(args[shared + 1], 'utf8') });
     context.onEvent(startEvent(`run-${calls.length}`));
@@ -172,7 +177,8 @@ test('a message over the start limit is refused whole, from the full text', asyn
 
 test('one role per turn answers the owner, while ownerMessage briefs may repeat', async t => {
   const { tools, calls, setTurn } = lead(t, { turn: ['owner', ['Two questions']] });
-  const [first, second] = await Promise.allSettled([tools.start_role({ ...reader, toOwner: true }), tools.start_role({ ...reader, toOwner: true })]);
+  const [first, second] = await Promise.allSettled([tools.start_role({ ...reader, toOwner: true }),
+    tools.start_role({ ...reader, seat: 'coder', toOwner: true })]);
   assert.equal(first.status, 'fulfilled');
   assert.equal(second.reason.message, 'toOwner: a role already answers the owner in this turn. Start this one without toOwner.');
   await assert.rejects(tools.start_role({ ...reader, brief: 'Answer it', toOwner: true }), /already answers the owner/);
@@ -260,11 +266,12 @@ test('a start_roles call whose roles all fail lends the turn no shared text', as
 });
 
 test('ownerSections gives a role the opening and its own sections of the owner\'s message, and the whole message when none matches', async t => {
-  const { tools, calls } = lead(t, { turn: ['owner', [SPEC]] });
+  const seats = { builder: { model: 'opus', effort: 'high' }, planner: { model: 'opus', effort: 'high' }, writer: { model: 'opus', effort: 'high' } };
+  const { tools, calls } = lead(t, { turn: ['owner', [SPEC]], seats });
   const result = await tools.start_roles({ ownerMessage: true, roles: [
     { ...reader, title: 'Back', brief: 'Your part: the API.', ownerSections: ['backend'] },
-    { ...reader, title: 'Front', brief: 'Your part: the page.', ownerSections: ['Frontend', 'storage'] },
-    { ...reader, title: 'Nothing', brief: 'Your part: nothing matches.', ownerSections: ['billing'] },
+    { ...reader, seat: 'planner', title: 'Front', brief: 'Your part: the page.', ownerSections: ['Frontend', 'storage'] },
+    { ...reader, seat: 'writer', title: 'Nothing', brief: 'Your part: nothing matches.', ownerSections: ['billing'] },
     { ...reader, title: 'Bad', brief: 'x', ownerSections: [''] },
   ] });
   assert.deepEqual(result.failed.map(role => role.title), ['Bad']);

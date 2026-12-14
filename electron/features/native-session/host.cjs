@@ -74,6 +74,12 @@ function roleStuck(deps, id, runId) {
   return call && !call.done ? call.stuck ?? null : null;
 }
 
+// Whether the pane's own calls hold a role run not done other than `finishedIds` (a role the lead started since, maybe on an idle seat).
+function roleRunning(deps, id, finishedIds) {
+  const calls = (deps.sessions.get(id)?.calls || deps.AgentCalls?.forTerminal(deps.sessions, id))?.calls;
+  return [...calls?.values() ?? []].some(call => call.dispatch && !call.done && !finishedIds.includes(call.key));
+}
+
 function createRoleDelivery(deps) {
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap(), slowCheckCwds = new Set();
   const switching = id => {
@@ -94,7 +100,8 @@ function createRoleDelivery(deps) {
         slowCheckCwds.add(cwd);
       }
       return result;
-    } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs,
+    } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs, coalesceMs: deps.roleBatchCoalesceMs,
+    hasActiveRoles: (id, finishedIds) => roleRunning(deps, id, finishedIds),
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
     every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
   (id, notice) => send(deps.sessions.get(id), notice));

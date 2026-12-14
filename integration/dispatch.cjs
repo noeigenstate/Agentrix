@@ -2621,7 +2621,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (sshRuntime) bootstrap = send.bootstrap;
     else await openControl();
     stage('control_ready', { ok: Boolean(controlClient || sshRuntime), failure: controlFailure });
-    if (!controlClient && needsBroker) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
+    // A seat already running a task refuses every new run of it, Codex on this computer included, which otherwise starts without control.
+    if (!controlClient && (needsBroker || controlFailure === 'control_register/dispatch.seat_busy')) throw new Error(`Agentrix control is unavailable (${controlFailure}), so the role was not started.`);
     // The in-memory Lab helper cannot spawn its own MCP script.
     if (fs.existsSync(__filename)) {
       artifacts = require('./role-artifacts.cjs');

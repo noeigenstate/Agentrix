@@ -8,7 +8,7 @@ const React = require('react');
 const seatsLib = require('../src/features/agents/routing-seats.ts');
 const definitionLib = require('../src/features/agents/role-definition.ts');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
-const { roleKind, roleLocks } = require('../electron/features/routing/role-rules.mjs');
+const { normalizeRoleText, roleKind, roleLocks } = require('../electron/features/routing/role-rules.mjs');
 const en = require('../electron/locales/en.json');
 const team = require('./fixtures/team-seats.json');
 
@@ -105,7 +105,7 @@ function editor(t, props = {}) {
   const saves = [];
   const handle = mount(t, 'RoleEditor.tsx', 'RoleEditor', {
     id: 'x-role-1', initial: { name: '', definition: { description: '', access: 'read' }, enabled: true }, roles: roles(), catalog, models: team.defaults, taken: [],
-    save: (...args) => saves.push(args), close: () => {}, copy: () => {}, ...props,
+    save: (...args) => saves.push(args), close: () => {}, ...props,
   });
   return Object.assign(handle, { saves });
 }
@@ -195,7 +195,7 @@ test('the shared rules open and fold from their line and are read-only', t => {
   assert.equal(attr('data-role-rules-list'), undefined);
 });
 
-test('a saved custom role saves only after a change; a built-in role is read-only with its copy button', t => {
+test('a saved custom role saves only after a change; a built-in role is read-only with no copy button', t => {
   const custom = { ...shipped({ id: 'x-plan', name: 'Planner', duty: '', detail: '', outputs: '' }, 'custom'), from: 'developer', definition: REVIEWER };
   const handle = editor(t, { id: 'x-plan', existing: custom, idLocked: true, initial: { from: 'developer', name: 'Planner', definition: REVIEWER } });
   assert.equal(save(handle).props.disabled, true);
@@ -214,10 +214,7 @@ test('a saved custom role saves only after a change; a built-in role is read-onl
   assert.ok(builtin.attr('data-role-locked'));
   assert.equal(builtin.attr('data-save-role'), undefined);
   assert.equal(builtin.attr('data-role-section', 'run'), undefined);
-  assert.ok(builtin.nodes.find(node => node.type === 'button' && textOf(node) === en['复制后自定义']));
-  const lead = roles().find(role => role.id === 'orchestrator');
-  const leadTree = editor(t, { id: 'orchestrator', existing: lead, initial: { name: lead.name } }).render();
-  assert.equal(find(leadTree, node => node.type === 'button' && textOf(node) === en['复制后自定义']), undefined);
+  assert.deepEqual(builtin.nodes.filter(node => node.type === 'button' && /copy/i.test(textOf(node))), [], '派遣同角色 replaces the copy buttons');
 });
 
 test('copying from an existing role is optional, brings its description and access once and leaves no tie but the inherited model', t => {
@@ -241,7 +238,7 @@ test('copying from an existing role is optional, brings its description and acce
   assert.ok(!('duty' in value) && !('outputs' in value));
   const copied = editor(t, { id: 'x-reviewer-1', initial: { from: 'reviewer', name: 'Reviewer copy', definition: REVIEWER, enabled: true } }).render();
   assert.equal(find(copied, node => node.type?.name === 'Select' && node.props.className === 'seats-role-copy').props.value, 'reviewer',
-    'a copy opened from 复制后自定义 names its source');
+    'a copy started from another role names its source');
 });
 
 test('run settings offer 关 / 快速 / 极速 for an ultrafast model and keep the fast check box for any other', t => {
@@ -302,6 +299,17 @@ test('every editor phrase, tier and shared rule has an English entry, and no ent
   assert.ok(phrases.length > 30);
   assert.deepEqual([...phrases, ...listed].filter(phrase => !Object.hasOwn(en, phrase)), []);
   assert.deepEqual(Object.keys(en).filter(key => /\{\w+\}/.test(key) && !key.replace(/\{\w+\}/g, '').trim()), []);
+});
+
+test('派遣同角色 and copying name the role with only allowed characters, at most 12, past a number that outgrows the name', () => {
+  const { spawnRole, copyRole } = compile('RoleEditor.tsx', {});
+  const custom = name => ({ ...shipped({ id: 'x-n', name, duty: '', detail: '', outputs: '' }), source: 'custom', from: 'developer', kind: 'member', locked: [] });
+  const qa = roles().find(role => role.id === 'qa'), digits = custom('999999999999');
+  const name = (from, team) => spawnRole('x-new', from, team).name;
+  const names = [name(qa, roles()), name(qa, [...roles(), custom('QA Tester 2')]), name(digits, [...roles(), digits]),
+    name(custom('199999999999'), roles()), copyRole('x-new', { from: qa, roles: roles() }).name];
+  assert.deepEqual(names, ['QA Tester 2', 'QA Tester 3', '9999999999 2', '200000000000', 'QA Test copy']);
+  assert.deepEqual(names.filter(text => normalizeRoleText('name', text) !== text || [...text].length > 12), []);
 });
 
 test('description checks follow the contract: 1–4000 characters, no control characters, trimmed with line breaks kept', () => {

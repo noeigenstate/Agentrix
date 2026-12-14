@@ -40,6 +40,13 @@ function engine(answers) {
   return { calls, run };
 }
 
+// Each role runs one task at a time: here a role's earlier run has gone by its next start (its wait reports an unknown run).
+const oneAtATime = run => async (args, context) => {
+  if (args[0] !== 'wait') return run(args, context);
+  for (const id of args.slice(1, args.indexOf('--cwd'))) context.onEvent(dispatchEvent('unknown-run', id));
+  return 0;
+};
+
 function gitFixture(project) {
   const git = (args, cwd = project) => execFileSync('git', args, { cwd, encoding: 'utf8', windowsHide: true }).trim();
   git(['init', '--quiet', '--template=']);
@@ -206,7 +213,7 @@ test('role results and status expose a settled decision without reading the answ
 
 test('start_role passes small through to the engine and refuses wide writable scopes before checkout', async t => {
   const { env, folder } = session(t, 'conductor'), fake = engine(() => startEvent('run-1'));
-  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  const { tools } = createRoleTools({ env, cwd: folder, engine: oneAtATime(fake.run) });
   const request = { seat: 'developer', title: 'Inspect', brief: 'Inspect src/a.js.', small: true };
   const message = 'A small writable role needs one or two named files in allow, without wildcards.';
   for (const allow of [[], ['a', 'b', 'c'], ['src/**'], ['src/a?.js'], ['src/[ab].js'], ['src/{a,b}.js']]) {
@@ -266,7 +273,7 @@ test('start_role creates local worktrees from HEAD, copies private dependencies 
   const project = path.join(folder, 'project');
   fs.mkdirSync(project);
   const fake = engine(args => startEvent(path.basename(args[args.indexOf('--cwd') + 1])));
-  const { tools } = createRoleTools({ env, cwd: project, engine: fake.run });
+  const { tools } = createRoleTools({ env, cwd: project, engine: oneAtATime(fake.run) });
   const request = { seat: 'developer', title: 'Build', brief: 'Implement the update', allow: ['source'], worktree: 'frontend' };
   await assert.rejects(tools.start_role({ ...request, readOnly: true }), /read-only role cannot create a worktree/);
   await assert.rejects(tools.start_role(request), /not a Git repository/);
@@ -279,7 +286,7 @@ test('start_role creates local worktrees from HEAD, copies private dependencies 
   fs.mkdirSync(modules);
   fs.writeFileSync(path.join(modules, 'fixture'), 'shared');
 
-  const attempts = await Promise.allSettled([tools.start_role(request), tools.start_role(request)]);
+  const attempts = await Promise.allSettled([tools.start_role(request), tools.start_role({ ...request, seat: 'reviewer' })]);
   const created = attempts.filter(result => result.status === 'fulfilled');
   for (const { value } of created) cleanups.push(() => {
     git(['worktree', 'remove', '--force', value.cwd]);
@@ -333,7 +340,7 @@ test('start_role bases a new worktree on the lead checkout or a verified explici
   fs.mkdirSync(modules);
   fs.writeFileSync(path.join(modules, 'fixture'), 'shared');
   const fake = engine(args => startEvent(path.basename(args[args.indexOf('--cwd') + 1])));
-  const { tools } = createRoleTools({ env, cwd: project, engine: fake.run, tempRoot: folder });
+  const { tools } = createRoleTools({ env, cwd: project, engine: oneAtATime(fake.run), tempRoot: folder });
   const task = { seat: 'developer', title: 'Build', brief: 'Build it', allow: ['source'] };
   const blob = git(['rev-parse', 'HEAD:source']);
   for (const from of ['', '--all', 'missing-branch', blob]) {
@@ -375,7 +382,7 @@ test('start_role defaults to the last role directory in this conversation when i
 
   let count = 0;
   const fake = engine(() => startEvent('role-' + ++count));
-  const { tools } = createRoleTools({ env, cwd: project, engine: fake.run, tempRoot: folder });
+  const { tools } = createRoleTools({ env, cwd: project, engine: oneAtATime(fake.run), tempRoot: folder });
   const task = { seat: 'developer', title: 'Build', brief: 'Build it', allow: ['source'] };
   await tools.start_role({ ...task, cwd: previous });
   fs.writeFileSync(path.join(previous, 'source'), 'previous role commit');
@@ -612,7 +619,7 @@ test('SSH wait_roles keeps its default and limit and returns on the first ending
   assert.deepEqual(await tools.wait_roles(), []);
   const request = { seat: 'developer', title: 'Inspect', brief: 'Read the code', readOnly: true };
   await tools.start_role(request);
-  await tools.start_role({ ...request, cwd: path.dirname(folder) });
+  await tools.start_role({ ...request, seat: 'reviewer', cwd: path.dirname(folder) });
   const waiting = tools.wait_roles();
   assert.deepEqual(fake.calls.slice(-2).map(args => [args[1], args[3], args.at(-1)]), [
     ['run-1', folder, '240'], ['run-2', path.dirname(folder), '240'],
@@ -681,7 +688,8 @@ test('local roles_status advises after an unchanged role state within one conver
 });
 
 test('roles_status keeps the ten-minute boundary and role_result can still read older answers', async t => {
-  const { env, folder } = session(t, 'conductor');
+  const { env, folder } = session(t, 'conductor', { developer: { model: 'opus', effort: 'high' }, reviewer: { model: 'opus', effort: 'high' },
+    tester: { model: 'opus', effort: 'high' } });
   const startedAt = Date.UTC(2026, 0, 1), endedAt = startedAt + 31000;
   let now = startedAt;
   t.mock.method(Date, 'now', () => now);
@@ -702,7 +710,7 @@ test('roles_status keeps the ten-minute boundary and role_result can still read 
     });
   });
   const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
-  await Promise.all(Array.from({ length: 3 }, () => tools.start_role({ seat: 'developer', title: 'Inspect', brief: 'Read', readOnly: true })));
+  await Promise.all(['developer', 'reviewer', 'tester'].map(seat => tools.start_role({ seat, title: 'Inspect', brief: 'Read', readOnly: true })));
   now = endedAt + 700000;
   const [first] = await tools.wait_roles({ ids: ['run-1'] });
   assert.equal(first.seconds, 31);
@@ -766,7 +774,7 @@ test('a wait failure leaves every role running and only its unknown receipt ends
     return startEvent(args[args.indexOf('--title') + 1]);
   });
   const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
-  for (const title of ['missing', 'recovered']) await tools.start_role({ seat: 'developer', title, brief: 'Read', readOnly: true });
+  for (const [seat, title] of [['developer', 'missing'], ['reviewer', 'recovered']]) await tools.start_role({ seat, title, brief: 'Read', readOnly: true });
   assert.deepEqual((await tools.roles_status()).roles.map(role => role.state), ['running', 'running']);
   waitResponse = [dispatchEvent('unknown-run', 'missing'), endEvent('recovered')];
   const roles = new Map((await tools.wait_roles()).map(role => [role.id, role]));
@@ -805,7 +813,7 @@ test('MCP starts roles concurrently and answers a status request while a wait is
   }
   const inspect = { seat: 'developer', brief: 'Read', readOnly: true };
   const first = request(1, 'start_role', { ...inspect, title: 'first' });
-  assert.equal((await request(2, 'start_role', { ...inspect, title: 'second' })).id, 'second');
+  assert.equal((await request(2, 'start_role', { ...inspect, seat: 'reviewer', title: 'second' })).id, 'second');
   const waiting = request(3, 'wait_roles', { ids: ['second'], seconds: 5 });
   const status = await request(4, 'roles_status', {});
   assert.deepEqual(status.roles.map(({ id, state }) => [id, state]), [['second', 'running']]);
@@ -1020,7 +1028,7 @@ test('start_role forwards autoAllowTests to --no-auto-tests and surfaces auto te
   const { env, folder } = session(t, 'conductor');
   let eventExtra = {};
   const fake = engine(args => startEvent('run-1', args[0], { model: 'gpt-6.2-sol', effort: 'high', fast: true, ...eventExtra }));
-  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  const { tools } = createRoleTools({ env, cwd: folder, engine: oneAtATime(fake.run) });
   const schema = TOOLS.find(tool => tool.name === 'start_role').inputSchema.properties;
   assert.equal(schema.autoAllowTests.type, 'boolean');
 

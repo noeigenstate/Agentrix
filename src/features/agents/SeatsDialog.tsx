@@ -23,7 +23,7 @@ import { rankByName } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
-import { accessSummary, blankDefinition, copyRole, roleDefinition, roleName, RoleEditor, sameRoleConfig } from './RoleEditor';
+import { accessSummary, blankDefinition, roleDefinition, roleName, RoleEditor, sameRoleConfig, spawnRole } from './RoleEditor';
 import { resolveRouting, RoutingReview, routingError, routingLayer } from './RoutingReview';
 import { TeamMemoryTab } from '../team-memory/TeamMemoryTab';
 import './seats-dialog.css';
@@ -487,7 +487,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
   return { over, ghost, startDrag, dragged };
 }
 
-type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole; replace?: string; idLocked?: boolean; base: string | null };
+type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole; idLocked?: boolean; base: string | null };
 
 function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>) {
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -511,11 +511,22 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     id: role.id, existing: role, idLocked: Object.hasOwn(configFor(source.info, draft.scope).roles, role.id),
     initial: role.source === 'custom' ? draft.config.roles[role.id] : { name: role.name, definition: roleDefinition(role) },
   });
-  // 新建角色 starts blank; 复制后自定义 and 复制并替换 start from that role's content.
-  const create = (from?: TeamRole, replace?: string) => {
-    if (draft.saving || draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES) return;
-    const id = nextRoleId(from?.id ?? 'role', taken);
-    open({ id, initial: from ? copyRole(id, { from, roles: draft.roles, replace }) : { name: '', definition: blankDefinition(), enabled: true }, replace });
+  const customFull = draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
+  // 新建角色 starts blank in the editor.
+  const create = () => {
+    if (draft.saving || customFull) return;
+    open({ id: nextRoleId('role', taken), initial: { name: '', definition: blankDefinition(), enabled: true } });
+  };
+  // 派遣同角色 adds a numbered, enabled copy right after its source without opening the editor.
+  const spawn = (from: TeamRole) => {
+    if (draft.saving || customFull || draft.enabled.length >= MAX_ENABLED_ROLES) return;
+    const id = nextRoleId(from.source === 'custom' ? from.from ?? 'role' : from.id, taken), own = draft.config.roles[from.id];
+    const seat = own?.model && own.effort ? { model: own.model, effort: own.effort, fast: own.fast } : getSlot(draft.working, from.id);
+    const value = spawnRole(id, from, draft.roles, seat && { ...seat, fresh: own?.fresh });
+    const at = draft.config.order?.indexOf(from.id) ?? -1;
+    const order = at < 0 ? draft.config.order : [...draft.config.order!.slice(0, at + 1), id, ...draft.config.order!.slice(at + 1)];
+    draft.setConfig({ ...draft.config, roles: { ...draft.config.roles, [id]: value }, ...(order && { order }) });
+    source.setNotice({ kind: 'info', text: t('草稿 · 已派遣 {seat}', { seat: value.name ?? id }) });
   };
   const change = (role: TeamRole, value: RoleConfig) => draft.setConfig({
     ...draft.config, roles: { ...draft.config.roles, [role.id]: { ...draft.config.roles[role.id], ...value } },
@@ -524,9 +535,8 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     const roles = { ...draft.config.roles, [id]: value };
     const renamed = editor?.existing && editor.existing.id !== id ? editor.existing.id : undefined;
     if (renamed) delete roles[renamed];
-    if (editor?.replace) roles[editor.replace] = { ...roles[editor.replace], enabled: false };
-    // A renamed role, or the copy that replaces one, keeps that card's place.
-    const held = renamed ?? editor?.replace, order = draft.config.order?.map(item => item === held ? id : item);
+    // A renamed role keeps that card's place.
+    const order = draft.config.order?.map(item => item === renamed ? id : item);
     draft.setConfig({ ...draft.config, roles, ...(order && { order }) }, editor?.base);
     close();
   };
@@ -543,7 +553,7 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     arrange(order);
     source.setNotice({ kind: 'info', text: t('草稿 · {seat} 移到第 {index} 位', { seat: roleName(role), index: order.indexOf(role.id) + 1 }) });
   };
-  return { editor, taken, close, edit, create, change, save, remove, arrange, move };
+  return { editor, taken, close, edit, create, spawn, change, save, remove, arrange, move };
 }
 
 function useReviewCooldown(visible: boolean, digest: string | null) {
@@ -664,11 +674,12 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
 }
 
 function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; library?: boolean }) {
-  const { saving, enabled, roles, team } = state.draft, { edit, create, change, remove, move } = state.roles;
+  const { saving, enabled, roles, team } = state.draft, { edit, spawn, change, remove, move } = state.roles;
   const place = library ? -1 : team.indexOf(role.id);
   const lock = role.locked.includes('enabled');
   const full = enabled.length >= MAX_ENABLED_ROLES, copiesFull = roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
-  const custom = role.source === 'custom', canCopy = !custom && !role.locked.includes('copy');
+  const custom = role.source === 'custom', canSpawn = role.kind !== 'lead' && !role.locked.includes('copy') && !role.deprecated;
+  const spawnReason = copiesFull ? customLimit() : full ? enabledLimit() : undefined;
   const toggleReason = lock ? t('总指挥必须保留。') : !role.enabled && full ? enabledLimit() : undefined;
   const run = (action: () => void) => { if (!library) state.popup.closeMenu(); action(); };
   const membership = (action: () => void) => run(() => {
@@ -678,7 +689,7 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
   });
   const cls = library ? 'seats-btn' : 'seats-menu-item', itemRole = library ? undefined : 'menuitem';
   const reasonId = `seats-${role.id}-${library ? 'library' : 'menu'}-lock`;
-  const copyReasonId = library ? 'seats-library-custom-limit' : 'seats-menu-custom-limit';
+  const spawnReasonId = library ? copiesFull ? 'seats-library-custom-limit' : 'seats-library-enabled-limit' : 'seats-menu-spawn-limit';
   return <div className={library ? 'seats-role-actions' : 'seats-menu-list'}>
     <button type="button" className={cls} role={itemRole} data-edit-role={role.id} disabled={saving} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
     <button type="button" className={cls} role={itemRole} data-toggle-role={role.id} disabled={saving || !!library && !!toggleReason}
@@ -687,14 +698,11 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
       {t(role.enabled ? library ? '移出团队' : '停用' : '加入团队')}
     </button>
     {toggleReason && <span id={reasonId} className="seats-role-reason" data-role-lock="membership">{toggleReason}</span>}
-    {canCopy && <>
-      <button type="button" className={cls} role={itemRole} disabled={saving || !!library && copiesFull}
-        aria-disabled={copiesFull || undefined} aria-describedby={copiesFull ? copyReasonId : undefined}
-        onClick={() => { if (!copiesFull) run(() => create(role)); }}>{t('复制后自定义')}</button>
-      {role.enabled && <button type="button" className={cls} role={itemRole} data-replace-role={role.id} disabled={saving || !!library && copiesFull}
-        aria-disabled={copiesFull || undefined} aria-describedby={copiesFull ? copyReasonId : undefined}
-        onClick={() => { if (!copiesFull) run(() => create(role, role.id)); }}>{t('复制并替换')}</button>}
-      {!library && copiesFull && <span id={copyReasonId} className="seats-role-reason">{customLimit()}</span>}
+    {canSpawn && <>
+      <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id} disabled={saving || !!library && !!spawnReason}
+        aria-disabled={!!spawnReason || undefined} aria-describedby={spawnReason ? spawnReasonId : undefined}
+        onClick={() => { if (!spawnReason) run(() => spawn(role)); }}>{t('派遣同角色')}</button>
+      {!library && spawnReason && <span id={spawnReasonId} className="seats-role-reason" data-role-lock="spawn">{spawnReason}</span>}
     </>}
     {custom && <button type="button" className={cls} role={itemRole} disabled={saving || !!library && lock}
       aria-disabled={lock || undefined} aria-describedby={lock ? reasonId : undefined}
@@ -734,7 +742,7 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
       <button type="button" className="seats-btn" data-new-role disabled={saving || customCount >= MAX_CUSTOM_ROLES}
         onClick={() => state.roles.create()}>{t('新建角色')}</button>
       {(enabled.length >= MAX_ENABLED_ROLES || customCount >= MAX_CUSTOM_ROLES) && <div className="seats-library-limits">
-        {enabled.length >= MAX_ENABLED_ROLES && <p data-role-limit="enabled">{enabledLimit()}</p>}
+        {enabled.length >= MAX_ENABLED_ROLES && <p id="seats-library-enabled-limit" data-role-limit="enabled">{enabledLimit()}</p>}
         {customCount >= MAX_CUSTOM_ROLES && <p id="seats-library-custom-limit" data-role-limit="custom">{customLimit()}</p>}
       </div>}
     </div>
@@ -1187,7 +1195,7 @@ export function SeatsDialog(props: SeatsDialogProps) {
         </span>}
         </div>
         {editor && <RoleEditor key={JSON.stringify([editor.id, !!editor.existing])} {...editor} roles={state.draft.roles} taken={state.roles.taken}
-          catalog={catalog} models={working} close={state.roles.close} save={state.roles.save} copy={state.roles.create} />}
+          catalog={catalog} models={working} close={state.roles.close} save={state.roles.save} />}
       </div>
     </div>, document.body);
 }
