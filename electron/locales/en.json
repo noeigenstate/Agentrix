@@ -3655,5 +3655,11 @@
   "本地实时纠错": "Local live correction",
   "设置里可开启本地小语言模型，结合当前项目文件名和自定义热词离线修正同音错字与编程术语，支持一键恢复原稿。": "Turn on a small local language model in Settings to fix sound-alike mistakes and programming terms offline, using the current project's file names and your own hotwords; one click restores the original.",
   "听写更快更准": "Faster, more accurate dictation",
-  "说话停顿期间提前分段识别、裁掉首尾静音与按键声、修复开麦吞字并解除 30 秒截断，长句出字明显更快。": "Phrases are recognized during pauses, silence and key clicks at the start and end are trimmed, words lost when the microphone opens are fixed and the 30-second cutoff is gone, so long sentences appear much sooner."
+  "说话停顿期间提前分段识别、裁掉首尾静音与按键声、修复开麦吞字并解除 30 秒截断，长句出字明显更快。": "Phrases are recognized during pauses, silence and key clicks at the start and end are trimmed, words lost when the microphone opens are fixed and the 30-second cutoff is gone, so long sentences appear much sooner.",
+  "阅读更易扫读": "Easier-to-scan reading",
+  "长回复列宽收窄并拉开标题、段落和列表层级，行内代码视觉更柔和，长链接自动换行不撑破排版。": "Long replies use a narrower measure with clear heading, paragraph and list hierarchy, softer inline code styling, and wrapped long links that never break layout.",
+  "汇报先看重点": "Key points first",
+  "总指挥的进度和收尾汇报优先交代状态、问题与操作入口，减少大段加粗和裸长网址，细节放在最后。": "The orchestrator now leads progress and final reports with status, issues and next actions, uses short readable links with less bold clutter, and moves details to the end.",
+  "新会话即清屏": "Clean screen on new chat",
+  "点击开始新会话或运行 /new、/clear 后立即清空屏幕上的旧对话与角色卡片，同会话内切换总指挥仍保持连续。": "Starting a new conversation or running /new or /clear now clears previous messages and role cards from the screen immediately, while switching the lead within a conversation stays continuous."
 }
