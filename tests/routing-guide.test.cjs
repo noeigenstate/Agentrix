@@ -90,6 +90,9 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /returns its run id at once, without waiting for the launch; a start that fails shows in your wake-up and in `role_result`\./);
     assert.doesNotMatch(rendered, /after launch is confirmed|returns `cwd` and `branch`|what was done, by whom/);
     assert.match(rendered, /without retelling the roles' handbacks; keep\s+it short when all went well\./);
+    assert.match(rendered, /When tests pass but a release is not\s+finished, say it is still releasing\./);
+    assert.match(rendered, /A failure, block or task for the owner comes first, with its next step; successes never bury it\./);
+    assert.match(rendered, /telling the new version from the old one; no bare long URLs\.\s+- Put package lists, technical parameters and verification details last\./);
     assert.doesNotMatch(rendered, /You do not carry out the tasks|run the tests at most once/);
     assert.doesNotMatch(rendered, /message unchanged as\s+`?brief/);
     assert.doesNotMatch(rendered, /Assign comprehensive\s+testing separately/);
@@ -128,28 +131,28 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
-    assert.match(note, /Everyone is in the same project group chat\. After any other start, address each assigned role directly with @role/);
+    assert.match(note, /In the shared group chat, after any other start, @ each assigned role in the conversation language/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
     assert.match(note, /Start parts with written interfaces and separate files all at once, not layer by layer: a part using another starts with it/);
     assert.match(note, /touch only their own files\. Do not explore before dispatching unless the split needs it\./);
-    assert.match(note, /When every role has handed back with its tests passing and their files do not overlap, run at most one command /);
+    assert.match(note, /Once every role has handed back with tests passing and no overlapping files, run at most one command /);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\. Run it first; no doc or usage lookups/);
     assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command;/);
     assert.match(note, /started as you run that command; its brief: this change and those risks only, no full rerun\./);
     assert.match(note, /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
     assert.match(note, /payment; concurrency, locks, atomic writes or crash recovery no test covers;/);
     assert.doesNotMatch(note, /cross-module|clearly larger/, 'a written interface alone calls for no independent check');
-    assert.match(note, /End only processes you started, by the process id you noted, never by program name /);
-    assert.match(note, /never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\), even for a server a final check starts\./);
+    assert.match(note, /End only processes you started, by their noted process id, never by program name /);
+    assert.match(note, /never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\), even a final check's server\./);
     assert.doesNotMatch(note, /run the tests at most once/);
     assert.doesNotMatch(note, /message unchanged as brief/);
-    assert.match(note, /@前端, @后端, or @Frontend.*in one or two sentences to state the task and end the turn immediately\./);
-    assert.match(note, /Do not report to the owner in the third person that you launched a role, and do not repeat model names, effort, or fast settings\./);
+    assert.match(note, /\(e\.g\. @前端, @Frontend\) with its task in one or two sentences, then end the turn at once\./);
+    assert.match(note, /no changed files, retold handbacks, launches or model settings;/);
     assert.doesNotMatch(note, /tell the owner what you launched/);
-    assert.match(note, /Delegate multistep investigations and long commands to roles\./);
-    assert.match(note, /Never wait or poll just to keep a turn open\./);
-    assert.match(note, /Ask implementation roles for simple functional checks only\. When every role has handed back/);
-    assert.match(note, /Send only blocking problems back to the builder; list non-blocking suggestions as open items for the owner\./);
+    assert.match(note, /Delegate multistep investigations and long commands; /);
+    assert.match(note, /never wait or poll just to keep a turn open\./);
+    assert.match(note, /Ask implementation roles for simple functional checks only\. Once every role has handed back/);
+    assert.match(note, /Return only blocking problems to the builder; list other suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
   for (const note of [launchNote({ conductor: true }), modeNote(true)]) {

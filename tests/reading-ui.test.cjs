@@ -861,3 +861,24 @@ test('Antigravity replies use the Antigravity mark', () => {
   const markup = renderToStaticMarkup(React.createElement(AgentMark, { agent: 'agy' }));
   assert.match(markup, /agent-brand-agy/);
 });
+
+test('a long reply reads at a comfortable measure, its headings by size and space, and wide content scrolls inside the reply', () => {
+  const css = readCss('src/features/reading/reading.css');
+  for (const view of ['.reading-view', '.conversation-feed']) assert.equal(css.rule(view)['--reading-max'], '800px', `${view} caps the column`);
+  const heading = css.rule('.reading-markdown :is(h1, h2, h3, h4, h5, h6)');
+  assert.deepEqual([heading.border, heading.padding], ['0', '0'], 'a heading has no left line: that is the quote\'s mark');
+  assert.match(css.rule('.reading-markdown blockquote')['border-left'], /^2px solid/);
+  const sizes = ['h1', 'h2', 'h3'].map(level => parseFloat(css.rule(`.reading-markdown ${level}`)['font-size']));
+  assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > parseFloat(heading['font-size']), `h1 > h2 > h3 > h4-h6: ${sizes}`);
+  assertRule(css, '.reading-markdown p', { margin: '10px 0' });
+  assertRule(css, '.reading-markdown li > :is(ul, ol)', { margin: '4px 0' }, 'a nested list stays close to its item');
+  assertRule(css, '.reading-markdown :not(pre) > code', { color: 'inherit', padding: '0 .3em' }, 'inline code is a quiet tint in the words\' ink');
+  assertRule(css, '.reading-markdown a', { 'overflow-wrap': 'anywhere' });
+  assertRule(css, '.reading-markdown', { 'overflow-wrap': 'anywhere', 'min-width': '0' });
+  assertRule(css, '.reading-markdown table', { display: 'block', 'max-width': '100%', 'overflow-x': 'auto' });
+  assertRule(css, '.reading-code pre', { 'overflow-x': 'auto' });
+  assertRule(css, '.reading-markdown .reading-math-display', { 'max-width': '100%', 'overflow-x': 'auto' });
+  const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
+  const url = 'https://example.com/' + 'a'.repeat(200) + '?q=1&r=2';
+  assert.match(readingMarked.parse(url), new RegExp(`href="${url.replace(/[?&]/g, match => match === '&' ? '&amp;' : '\\?')}"`), 'a bare address keeps its whole href');
+});

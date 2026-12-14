@@ -1,14 +1,15 @@
 /* The reading view: the agent's conversation laid out as a document over the terminal it belongs to. */
 /* The reading view's text is this share of the size each rule names (font sizes here and in the other reading styles). */
 :root { --reading-text: 1; }
-.conversation-feed { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-max: 960px; --reading-inset: calc(var(--step-node) + 16px); display: flex; flex-direction: column;
+.conversation-feed { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-max: 800px; --reading-inset: calc(var(--step-node) + 16px); display: flex; flex-direction: column;
   gap: var(--step-space); min-width: 0; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); }
 /* The scroll keeps a scrollbar's width (--reading-gutter, the app's 6px bar) free on both sides, so the centred column and the message box under it share
    one centre and one pair of edges whether or not the conversation scrolls. What stands under the column (the composer, its quote, notices, attachments)
    spans the whole column: it starts on the avatars' edge and ends on the column's own right edge, where your messages and the report cards end, so it
-   stands equally far from both sides of the panel. */
+   stands equally far from both sides of the panel. The column is at most 800px: the reply text inside it keeps about 55 Chinese characters a line,
+   a measure the eye scans without losing its place (at 960px a wide window ran near 70). */
 .reading-view { --reading-em: calc(var(--fs-ui) * var(--reading-text)); --reading-left: calc(24px + var(--reading-em)); --reading-right: calc(24px + var(--reading-em)); --reading-gutter: 6px;
-  --reading-inset: calc(var(--step-node) + 16px); --reading-max: 960px; --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
+  --reading-inset: calc(var(--step-node) + 16px); --reading-max: 800px; --reading-pad-left: max(var(--reading-left), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter));
   --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
@@ -48,34 +49,43 @@
 }
 .reading-math-display > .katex-display { width: max-content; min-width: 100%; margin: 0; }
 .reading-markdown > :first-child { margin-top: 0; }.reading-markdown > :last-child { margin-bottom: 0; }
-.reading-markdown p { margin: 6px 0; }
-.reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 14px 0 6px; padding: 2px 0 2px 10px; border-left: 2px solid var(--border); font-size: calc(var(--fs-body) * var(--reading-text));
-  font-weight: var(--fw-strong); line-height: 1.5; color: var(--text-1); }
-.reading-markdown h1 { font-size: calc(var(--fs-body) * var(--reading-text)); }.reading-markdown h2 { font-size: calc(var(--fs-body) * var(--reading-text)); }
-.reading-markdown ul, .reading-markdown ol { margin: 6px 0; padding-left: 22px; }
-.reading-markdown li { margin: 3px 0; }
+/* Paragraphs, lists and their items stand apart by space, so a long reply reads in blocks; a nested list stays close to its item. */
+.reading-markdown p { margin: 10px 0; }
+/* Headings are told by size, weight and the space above them, never a left line (that is the quote's mark). The sizes are shares of the text around
+   them, so they follow the reading size and a project in focus. */
+.reading-markdown :is(h1, h2, h3, h4, h5, h6) { margin: 18px 0 6px; padding: 0; border: 0; font-size: 1em; font-weight: var(--fw-strong); line-height: 1.4; color: var(--text-1); }
+.reading-markdown h1 { margin-top: 24px; margin-bottom: 10px; font-size: 1.38em; }
+.reading-markdown h2 { margin-top: 22px; margin-bottom: 8px; font-size: 1.22em; }
+.reading-markdown h3 { font-size: 1.08em; }
+.reading-markdown :is(h5, h6) { color: var(--text-2); }
+.reading-markdown ul, .reading-markdown ol { margin: 10px 0; padding-left: 22px; }
+.reading-markdown li { margin: 6px 0; }
+.reading-markdown li > :is(ul, ol) { margin: 4px 0; }
+.reading-markdown li > p { margin: 4px 0; }
 .reading-markdown ul > li { list-style: none; position: relative; }
 .reading-markdown ul > li::before { content: ''; position: absolute; left: -15px; top: .72em; width: 7px; height: 7px; border-radius: 50%; background: var(--list-marker, var(--usage)); }
 .reading-markdown ul ul > li::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--list-marker, var(--usage)); }
 .reading-markdown ol > li::marker { color: var(--list-number, var(--usage)); font-weight: var(--fw-strong); }
-.reading-markdown :not(pre) > code { padding: 1px 6px; border-radius: var(--radius-control); background: var(--bg-input); color: var(--text-1); font: var(--fw-regular) .88em var(--font-mono);
+/* Inline code is a quiet tint in the ink of the words around it: a thin pad and a small radius, so a line full of names and paths still reads as a sentence. */
+.reading-markdown :not(pre) > code { padding: 0 .3em; border-radius: 4px; background: var(--bg-input); color: inherit; font: var(--fw-regular) .86em var(--font-mono);
   white-space: break-spaces; }
 .reading-markdown strong { color: var(--text-1); font-weight: var(--fw-strong); }
-.reading-markdown a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+/* A long bare address breaks anywhere, in a table cell too, so it never widens the reply or a column; its href stays whole. */
+.reading-markdown a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; overflow-wrap: anywhere; }
 /* A link's focus ring is the app's own and shows for the keyboard only (the browser's default is an orange ring). */
 .reading-markdown a:focus { outline: none; }
 .reading-markdown a:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; border-radius: 4px; }
 :is(.reading-view, .conversation-feed) [data-reading-path] { user-select: text; }
 :is(.reading-view, .conversation-feed)[data-reveal-modifier] [data-reading-path]:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
-.reading-markdown blockquote { margin: 8px 0; padding: 2px 12px; border-left: 2px solid var(--border); color: var(--text-2); }
-.reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 12px 0; }
+.reading-markdown blockquote { margin: 12px 0; padding: 2px 12px; border-left: 2px solid var(--border); color: var(--text-2); }
+.reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 16px 0; }
 /* A table reads at the size of the text around it: smaller, its cells were too small to read. */
-.reading-markdown table { border-collapse: collapse; margin: 8px 0; font-size: inherit; display: block; overflow-x: auto; }
+.reading-markdown table { border-collapse: collapse; margin: 12px 0; font-size: inherit; display: block; max-width: 100%; overflow-x: auto; }
 /* A cell breaks only between words: the answer's overflow-wrap: anywhere let the table squeeze a column below its longest word ("Runnin / g").
    A column is at least its longest word and four characters wide (a Chinese label column was one character a line on a narrow card), long cells
    still wrap, and a table wider than the reply scrolls sideways. */
 .reading-markdown :is(th, td) { min-width: 4em; padding: 4px 8px; border: 1px solid var(--border); overflow-wrap: break-word; }.reading-markdown th { background: var(--bg-input); text-align: left; }
-.reading-code { margin: 8px 0; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app); overflow: hidden; }
+.reading-code { margin: 12px 0; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app); overflow: hidden; }
 .reading-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2);
   background: var(--bg-input); }
 .reading-code-bar button { padding: 2px 9px; border: 0; border-radius: var(--radius-control); background: var(--bg-hover); color: var(--text-1);

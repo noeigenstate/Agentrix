@@ -84,7 +84,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
   for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /not layer by layer/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
     /start_role is the only way to get a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
-    /Ask the owner only about irreversible or outward-facing actions/, /without listing changed files/]) assert.match(launch.note, rule);
+    /Ask the owner only about irreversible or outward-facing actions/, /no changed files, retold handbacks/]) assert.match(launch.note, rule);
 });
 
 test('a running conductor hears the seats of each change, the rules with its first role, and works alone again when they go', t => {
@@ -160,14 +160,14 @@ test('a conductor with roles does a small safe task itself first and gives parts
     assert.equal(note.match(/atomic writes/g).length, 1, name);
     assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: this change and those risks only/, name);
     assert.doesNotMatch(note, /cross-module|clearly larger/, name);
-    assert.match(note, /End only processes you started, by the process id you noted, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
+    assert.match(note, /End only processes you started, by their noted process id, never by program name \(Agentrix refuses taskkill \/IM, pkill, killall\)/, name);
   }
   assert.match(notes.ssh, /frontend = 前端 \(scoped writes\): Implement scoped UI/, 'a small SSH team keeps its duties');
   const solo = launchNote({ conductor: true, roles: [] });
   assert.doesNotMatch(solo, /Do a task yourself|Pass a task through/, 'a solo conductor keeps its own sentence');
 });
 
-test('a conductor starts dependent parts in one batch, ends with one whole-tests command and a short report, within 113% of its earlier length', () => {
+test('a conductor starts dependent parts in one batch, ends with one whole-tests command and a scannable report, within 113% of its earlier length', () => {
   // Rule lengths before the by-size split, shared text, dependent-part rules, short report and no-confer rule were added (no team table,
   // no guide path).
   const before = { native: 4479, terminal: 4034, ssh: 3896 };
@@ -180,12 +180,15 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
     assert.equal(/export names in shared/.test(note), name === 'native', name);
     assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one independent check/, name);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\./, name);
-    assert.match(note, /tell the owner only the outcome, what was verified and what they must know, without listing changed files or retelling handbacks, /, name);
-    assert.match(note, /retelling handbacks, short when all went well; a passed-through run has already answered the owner\./, name);
+    assert.match(note, /Progress posts: only news and what you await; tests passed with a release pending is still releasing\. /, name);
+    assert.match(note, /Final report: failures, blocks and owner tasks first with next steps, then real state, scope, visible change and where to act; /, name);
+    assert.match(note, /one point per paragraph, short flat lines, bold only key points, links named by target \(new\/old version\) not bare URLs; /, name);
+    assert.match(note, /details last, keeping asked-for lists and risks; no changed files, retold handbacks, launches or model settings; /, name);
+    assert.match(note, /model settings; short when all went well; a passed-through run has already answered the owner\.$/, name);
     assert.doesNotMatch(note, /what was done, by whom/, name);
     assert.match(note, /Roles never confer, so all design is yours: fill a refusal's missing interface or scope; /, name);
     assert.match(note, /missing interface or scope; return changes or new files beyond the brief\. /, name);
-    for (const kept of [/End only processes you started, by the process id you noted, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
+    for (const kept of [/End only processes you started, by their noted process id, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
       /\(3\) no risk: auth, permissions, security;/]) assert.match(note, kept, name);
   }
 });

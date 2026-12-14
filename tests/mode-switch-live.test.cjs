@@ -129,7 +129,7 @@ test('the host stops the turn and applies the mode before the note, and the note
   assert.deepEqual(order, ['apply:t', 'applied', 'note', 'send']);
   assert.deepEqual([deps.sent.id, deps.sent.runtimeSessionId, deps.sent.source, deps.sent.message.clientMessageId], ['t', 'runtime', 'system', 'note-id']);
   assert.match(deps.sent.message.text, /conductor mode/);
-  assert.match(deps.sent.message.text, /own sub-agent tools are off in this mode: start_role is the only way/);
+  assert.match(deps.sent.message.text, /own sub-agents are off: start_role is the only way/);
   assert.match(deps.sent.message.text, /stopped your running turn to apply this: carry that work on in this mode/);
   assert.doesNotMatch(modeNote(true, 'guide.md'), /stopped your running turn/, 'an idle session is told the mode alone');
   assert.match(modeNote(false, null, false, true), /native mode.*stopped your running turn/);
