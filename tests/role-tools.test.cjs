@@ -1213,3 +1213,24 @@ test('stop_role reads the actual result when the worker is closing its inbox', a
   assert.match(stopped.stop, /no stop was sent/);
   assert.deepEqual(await inbox.take(false), []);
 });
+
+test('role_result of a run whose start failed gives its helper exit and log tail, from its failed start or its folder\'s helper.log', async t => {
+  const { env, folder } = session(t, 'conductor');
+  const { dispatchEvent } = require('../integration/dispatch.cjs'), secret = 'sk-ant-api03-' + 'Z'.repeat(24);
+  const failed = dispatchEvent('start-failed', 'run-early', { code: 'timeout', message: 'admission not confirmed', exitSignal: 'SIGTERM',
+    helperLogTail: ['boot', 'stuck'] });
+  const ends = { 'run-early': [failed, endEvent('run-early', 'unconfirmed', { exitCode: 1 })], 'run-crash': endEvent('run-crash', 'error', { exitCode: 1 }) };
+  const fake = engine(args => {
+    if (!args.includes('--detach')) return ends[args[1]];
+    const id = args.includes('Early') ? 'run-early' : 'run-crash';
+    if (id === 'run-crash') fs.writeFileSync(path.join(path.dirname(args[args.indexOf('--out') + 1]), 'helper.log'), `start\ncrash ${secret}\n`, { mode: 0o600 });
+    return startEvent(id);
+  });
+  const { tools } = createRoleTools({ env, cwd: folder, engine: fake.run });
+  await tools.start_role({ seat: 'reviewer', title: 'Early', brief: 'Inspect', readOnly: true });
+  await tools.start_role({ seat: 'reviewer', title: 'Crash', brief: 'Inspect', readOnly: true });
+  const early = await tools.role_result({ id: 'run-early' });
+  assert.deepEqual([early.reason, early.helperExitCode, early.helperExitSignal, early.helperLogTail], ['unconfirmed', null, 'SIGTERM', ['boot', 'stuck']]);
+  const crash = await tools.role_result({ id: 'run-crash' });
+  assert.deepEqual([crash.helperExitCode, crash.helperLogTail], [null, ['start', 'crash <secret>']]);
+});

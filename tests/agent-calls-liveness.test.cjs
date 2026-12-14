@@ -1,4 +1,4 @@
-const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+const { createDispatchIntake, readRoleReceipt } = require('../electron/features/agents/dispatch-intake.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
@@ -211,4 +211,51 @@ test('over SSH a role card asks the server for its helper and receipt, and ends 
   const crashed = tracker(t, { local: false, now: () => now, remoteDispatch: async () => ({ alive: false, receipt: null }) });
   crashed.calls.dispatch({ ...declared, at: now }); await crashed.poll(); now += 6000; await crashed.poll();
   assert.deepEqual(crashed.calls.snapshot()[0].items[0].failure, { reason: 'killed', exitCode: null, detail: '角色进程在启动确认前意外退出。' });
+});
+
+test('an admitted role whose helper died before it began ends once, though its receipt holds only an empty activity record', async t => {
+  let now = 100, alive = false;
+  const declared = { type: 'dispatch-declared', id: start().id, helperPid: 123, agent: 'agy', role: '后端', title: 'Synthetic backend', cwd: '/synthetic',
+    requested: { model: 'gemini-test', effort: null, fast: null }, at: now };
+  const receipt = { id: start().id, createdAt: now, admitted: true, activity: {} };
+  const f = tracker(t, { now: () => now, dispatchAlive: async () => alive, readDispatchReceipt: async () => receipt });
+  f.calls.dispatch(declared); await f.poll(); now += 1050; await f.poll(); await f.poll();
+  assert.equal(activeCount(f.calls), 0);
+  assert.equal(f.calls.snapshot()[0].items[0].failure.reason, 'unconfirmed');
+  assert.equal(f.ended.length, 1);
+  // A confirmed run whose helper lives is never ended, with or without recorded activity.
+  alive = true; Object.assign(receipt, { started: { type: 'started' } });
+  const live = tracker(t, { now: () => now, dispatchAlive: async () => alive, readDispatchReceipt: async () => receipt });
+  live.calls.dispatch(start(123)); await live.poll(); now += 5000; await live.poll();
+  assert.equal(activeCount(live.calls), 1); assert.equal(live.ended.length, 0);
+});
+
+test('on Windows a team-board registration whose drive letter differs only in case still proves the helper dead or alive', { skip: process.platform !== 'win32' }, async t => {
+  for (const [pidAlive, active] of [[false, 0], [true, 1]]) {
+    let now = 100;
+    const s = { terminalId: 't', recordRun() {} }, project = { kind: 'local', path: 'C:\\repo' };
+    const context = { AgentCalls: class extends AgentCalls { static alive() { return pidAlive; } }, path, os: { homedir: () => 'C:\\home' },
+      sessions: new Map([['t', s]]), scheduleState() {}, send() {},
+      loadTeamLocator: () => ({ locateTeam: async () => ({ status: 'found', team: { board: 'C:\\repo\\board' } }) }),
+      fs: { lstatSync: () => ({ size: 100, isFile: () => true }), readFileSync: () => JSON.stringify({ id: start().id, pid: 123, cwd: 'c:\\repo' }) } };
+    Object.assign(context, createDispatchIntake(context));
+    const calls = context.callsOf(s, project); calls.feeds.readDispatch = async () => {}; t.after(() => calls.dispose());
+    calls.now = () => now;
+    calls.dispatch({ ...start(123), cwd: 'C:\\repo' }); calls.refresh(start().id); await calls.work;
+    now += 1050; calls.refresh(start().id); await calls.work;
+    assert.equal(activeCount(calls), active);
+  }
+});
+
+test('the pane\'s read reconciles an admitted, unbegun run only once its helper is gone', async t => {
+  const child = spawn(process.execPath, ['-e', ''], { windowsHide: true, stdio: 'ignore' }); await once(child, 'close');
+  const reconciled = [];
+  const read = receipt => readRoleReceipt({ locateTeam: async () => ({ status: 'found', team: {} }), dispatch: {
+    detachedRuns: () => ({ read: () => receipt, isEnded: () => false }),
+    readDetachedRun: (_runs, id) => { reconciled.push(id); return { ...receipt, ended: { agent: 'agy', reason: 'lost' } }; } } },
+  '/synthetic', start().id, path.join('/runtime', 'pane.json'));
+  assert.equal((await read({ admitted: true, activity: {}, helperPid: child.pid })).ended.reason, 'lost');
+  const live = { admitted: true, activity: {}, helperPid: process.pid };
+  assert.equal(await read(live), live);
+  assert.equal(reconciled.length, 1);
 });

@@ -19,6 +19,8 @@ const terminalCalls = new WeakMap();
 const text = value => typeof value === 'string' ? value : '';
 const short = value => text(value).replace(/\s+/g, ' ').trim().slice(0, 240);
 const enabled = value => value === true || value === 'true';
+// A detached receipt starts with an empty activity record: only a recorded fact is activity.
+const hasActivity = activity => !!activity && Object.values(activity).some(value => value != null);
 // A record that delivers or queues Claude Code's <task-notification> for a finished background task or sub-agent.
 function taskNotificationRecord(record) {
   if (record.type === 'queue-operation') return ['enqueue', 'remove'].includes(record.operation);
@@ -860,8 +862,10 @@ class AgentCalls {
         if (receipt?.activity) this.observeDispatchActivity(call, receipt, alive);
         // A receipt is settled without an end when its helper was stopped before it confirmed its start (it never sends its end):
         // the run did not start.
-        const unconfirmed = !receipt?.ended && receipt?.settled === true && !!receipt.startFailed;
-        if ((!receipt?.activity || receipt.ended || unconfirmed) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
+        // So is one whose helper died after admission but before the run began, never having confirmed its start to the pane.
+        const unconfirmed = !receipt?.ended && (receipt?.settled === true && !!receipt.startFailed
+          || !!receipt && !receipt.started && call.starting === true);
+        if ((!hasActivity(receipt?.activity) || receipt.ended || unconfirmed) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
           await this.endLostDispatch(id, call, unconfirmed);
         }
         await this.feeds.readDispatch(call);

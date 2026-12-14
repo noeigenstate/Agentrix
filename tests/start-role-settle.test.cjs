@@ -485,3 +485,55 @@ test('a decision held while the pane had no session goes at the next look once i
   assert.match(lead.sent[0], new RegExp(c));
   assert.equal(lead.checks.size, 1);
 });
+
+// A helper that began its run ('begun') and then was stopped at the admission limit or crashed told the app nothing: the launcher
+// still settles it, sends its end once, and says why from the helper's own log, scrubbed, in one line of at most 300 characters.
+test('a begun helper stopped or crashed before admission is reported once, with its scrubbed helper.log tail', async t => {
+  const { readHelperLogTail } = require('../electron/features/agents/start-failure.cjs');
+  const secret = 'sk-ant-api03-' + 'Q'.repeat(24), envKey = 'synthetic-env-secret-0123456789', home = os.userInfo().homedir;
+  for (const [name, exits, code, how] of [['stopped', 'on-kill', 'timeout', 'signal SIGTERM'], ['crashed', true, 'helper-exit', 'exit 3']]) {
+    const root = folder(t, 'agx-helper-log-'), artifacts = path.join(root, 'role'), bootstrap = path.join(root, 'runtime-a', 'pane.json');
+    fs.mkdirSync(artifacts, { mode: 0o700 }); fs.mkdirSync(path.dirname(bootstrap), { mode: 0o700 });
+    fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: `agentrix-test-${randomUUID()}`, projectId: 'pane', sessionKey: randomUUID() }), { mode: 0o600 });
+    const store = new DetachedRuns(root), log = path.join(artifacts, 'helper.log');
+    let id;
+    const result = await startDetached(['claude', '--detach', '--role', 'exec', '--title', 'Synthetic', '--model', 'sonnet', '--effort', 'high',
+      '--permission', 'acceptEdits', '--cwd', root, '--brief', 'brief.md', '--out', 'answer.md', '--allow', 'src/**'], {
+      store, timeout: 300, roleArtifacts: { folder: artifacts }, env: { AGENTRIX_BOOTSTRAP: bootstrap, ANTHROPIC_API_KEY: envKey },
+      stdout: { write() {} }, onLaunched: () => {},
+      launch: (_file, args) => {
+        id = path.basename(args.at(-1), '.json');
+        const child = new EventEmitter();
+        child.unref = () => {};
+        child.kill = () => { if (exits === 'on-kill') queueMicrotask(() => child.emit('exit', null, 'SIGTERM')); };
+        queueMicrotask(async () => {
+          await store.update(id, { helperPid: 4242, lease: { port: 1, token: randomUUID() } });
+          assert.equal(store.decide(id, 'begun'), true, `${name}: the helper began its run`);
+          fs.appendFileSync(log, Array.from({ length: 30 }, (_, i) => `line ${i}\x1b[31m red\x1b[0m`).join('\n')
+            + `\nkey ${secret} sessionKey=abc123def456 controlCapability: cap-0123456789 at ${home}\nenv ${envKey}\n`);
+          child.emit('spawn');
+          if (exits === true) child.emit('exit', 3, null);
+        });
+        return child;
+      },
+    });
+    assert.equal(result, 1, name);
+    const receipt = store.read(id, { fresh: true }), frames = outboxFrames(bootstrap, id);
+    assert.equal(receipt.helperLog, log, `${name}: the helper's output went to the role's helper.log`);
+    assert.equal(receipt.settled, true, name);
+    assert.equal(receipt.startFailed.code, code, name);
+    assert.deepEqual(frames.map(frame => [frame.type, frame.reason]), [['dispatch-start', undefined], ['dispatch-end', 'unconfirmed']], `${name}: one end`);
+    const { detail } = frames[1];
+    assert.ok(detail.length <= 300 && !/[\r\n]/.test(detail) && detail.includes(how) && detail.includes('helper.log: env <secret>'), `${name}: ${detail}`);
+    const tail = receipt.startFailed.helperLogTail, text = JSON.stringify([receipt, frames]);
+    assert.equal(tail.length, 20, name); assert.deepEqual(receipt.helperLogTail, tail);
+    assert.equal(tail[0], 'line 12 red', `${name}: escapes removed`);
+    for (const plain of [secret, envKey, 'abc123def456', 'cap-0123456789', home]) assert.ok(!text.includes(plain), `${name}: ${plain} leaked`);
+  }
+  // A log read from its end drops the half line its window starts in, and keeps 4000 characters at most.
+  const root = folder(t, 'agx-helper-tail-'), big = path.join(root, 'helper.log');
+  fs.writeFileSync(big, 'x'.repeat(40000) + '\n' + 'y'.repeat(5000) + '\nlast\n', { mode: 0o600 });
+  const tail = readHelperLogTail(big);
+  assert.equal(tail.at(-1), 'last');
+  assert.ok(tail.join('').length <= 4000 && !tail.some(value => value.startsWith('x')));
+});

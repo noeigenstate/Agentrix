@@ -139,7 +139,8 @@ function readLeadRuns(file, projectId, sign) {
 function validLeadRun(run, tempRoot) {
   const { artifacts, out, cwd, seat, title, agent, allow, readOnly, calledAt, observedStartAt, observedEndAt, endedAt, end } = run;
   const folder = artifacts?.folder;
-  if (typeof folder !== 'string' || path.relative(tempRoot, path.dirname(folder)) || out !== path.join(folder, 'answer.md') || !runId(artifacts.token)
+  // Role folders are made under the temp root's real path; the root may be a junction, a link or a short name.
+  if (typeof folder !== 'string' || path.relative(physicalDirectory(tempRoot), path.dirname(folder)) || out !== path.join(folder, 'answer.md') || !runId(artifacts.token)
     || typeof cwd !== 'string' || !path.isAbsolute(cwd) || cwd.includes('\0') || !validSeat(seat) || typeof title !== 'string'
     || !workerOf(agent) || !Array.isArray(allow) || !allow.every(glob => typeof glob === 'string') || typeof readOnly !== 'boolean'
     || [calledAt, observedStartAt].some(at => timestamp(at) === undefined) || endedAt !== undefined && timestamp(endedAt) === undefined

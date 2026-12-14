@@ -625,7 +625,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "404a55ab8274d5fd1c11abb2f26b6ff468cd90c5415d601b41eb6eb917996d3b",
+      "digest": "afec3f79005602f42450566d0b4496d0ab70d73094042bb31d217978f50f19e0",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -715,7 +715,7 @@
       "reason": "Intercept resolves the helper, lead reader and terminal facets in source, packaged and SSH layouts. Packaged and SSH copies use the generated launcher envelope."
     },
     "integration/role-tools.cjs": {
-      "digest": "4490f6eb53735a2e4bd5ab8186fedaf6f25340e7b083359ac3980d4426947101",
+      "digest": "553d2b3034a23c0c09377c92e126975f53955b39062bdb5046aa6ceb68f1f0b8",
       "targets": [
         "electron/boundaries.cjs",
         "electron/features/agents/dispatch-scope.cjs",

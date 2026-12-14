@@ -37,7 +37,7 @@ const { reportRules, briefLanguage } = require(path.join(runtime, 'features/agen
 const ownerMentionCjs = path.join(runtime, 'features/agents/owner-mention.cjs');
 const { detectOwnerMention } = require(bundled || fs.existsSync(ownerMentionCjs) ? ownerMentionCjs : path.join(runtime, 'features/agents/owner-mention.mjs'));
 const { commandPhrase } = require(path.join(runtime, 'command-phrase.cjs'));
-const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
+const { diagnosticLine, deniedAction, startupDetail, stderrCollector, stderrTail, readHelperLogTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const outboxFile = path.join(__dirname, !bundled && fs.existsSync(path.join(__dirname, 'dispatch-outbox.cjs')) ? 'dispatch-outbox.cjs' : 'electron/dispatch-outbox.cjs');
 const { BOOTSTRAP_LIMIT, PIPE_WAKE_TIMEOUT_MS, eventSink, DetachedRuns } = require(outboxFile);
 const { processAlive, runLiveness } = require(path.join(runtime, 'features/team/run-liveness.cjs'));
@@ -1344,24 +1344,29 @@ async function reconcileDetachedRun(store, entry, { read, env, emit, alive = hel
   // Judged on an older copy: the next look judges the receipt as it is now.
   if (latest.helperPid !== helperPid || !registered && (latest.admitted || latest.started)) return latest;
   const endedAt = Date.now();
+  const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
+  const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
+  // A helper gone before its worker was confirmed leaves its log's account as a failed start, whoever settles its run; an app
+  // restart that interrupted it is its account.
+  const exit = live === false && !restarted && !(latest.started || legacyLine(latest, 'started') || latest.startFailed)
+    && helperExit('helper ended before confirmation', null, latest, store, env);
+  const lostStart = exit && { ...exit.receipt, ...receiptEvent('startFailed', { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }) };
   // It ends as a failed start only when its fate is settled, by this look or by a settler that died before writing the end: a
   // helper that began it keeps it.
   if (unbegun && store.decide(id, 'settled')) {
-    const failure = live === false ? startFailed(id, 'helper-exit', 'helper ended before confirmation')
-      : startFailed(id, 'timeout', `run not begun within ${HELPER_START_WINDOW / 1000} s`);
-    const settled = await store.update(id, { settled: true, exitCode: 1, endedAt, ...receiptEvent('startFailed', failure) }, { unlessEnded: true });
+    const failure = lostStart?.startFailed ?? startFailed(id, live === false ? 'helper-exit' : 'timeout', live === false
+      ? 'helper ended before confirmation' : `run not begun within ${HELPER_START_WINDOW / 1000} s`);
+    const settled = await store.update(id, { settled: true, exitCode: 1, endedAt, ...lostStart, ...receiptEvent('startFailed', failure) }, { unlessEnded: true });
     // Its memory run ends as the launcher's own settlement ends it (startDetached).
     if (settled?.startFailed === failure) settleDetachedMemory(latest, live === false ? 'lost' : 'unconfirmed', env, emit);
     return settled ?? latest;
   }
   if (live !== false) return entry;
-  const currentRuntime = env?.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
-  const restarted = latest.launchRuntime && currentRuntime && currentRuntime !== latest.launchRuntime;
   const reason = restarted ? 'restart-interrupted' : 'lost';
   const ended = detachedEnd(id, { reason, out: latest.out, detail: restarted ? '应用重启时中断' : 'The registered worker is gone.',
     warnings: [{ code: 'helper_lost' }] });
   const recovered = await store.update(id, { ...receiptEvent('ended', ended), endedAt, activityAt: endedAt, exitCode: 1, settled: true,
-    ...receiptEvent('waiting', null) }, { unlessEnded: true });
+    ...receiptEvent('waiting', null), ...lostStart }, { unlessEnded: true });
   if (recovered?.ended === ended) settleDetachedMemory(latest, reason, env, emit);
   return recovered ?? latest;
 }
@@ -1413,6 +1418,18 @@ const releaseWriter = (team, id) => team?.locked(() => {
   if (team.live().some(r => r.id === id && r.pid === process.pid)) team.release(id);
 }).catch(() => {});
 
+// Why a helper stopped before its run was admitted: its exit and its log's last line as one scrubbed message of at most 300
+// characters, with the exit and the log's last lines for the event (`fields`) and the receipt.
+function helperExit(message, exit, entry, store, env) {
+  const tail = readHelperLogTail(entry?.helperLog ?? store.file(entry.id) + '.log', { env });
+  const code = Number.isInteger(exit?.code) ? exit.code : null, signal = typeof exit?.signal === 'string' ? exit.signal : null;
+  const how = signal ? ` (signal ${signal})` : code !== null ? ` (exit ${code})` : '';
+  const last = tail.at(-1);
+  const receipt = { ...(signal && { exitSignal: signal }), ...(tail.length && { helperLogTail: tail }) };
+  return { message: oneLine(message + how + (last ? ' · helper.log: ' + last : '')).slice(0, 300), receipt,
+    fields: { ...(code !== null && { exitCode: code }), ...receipt } };
+}
+
 // A helper that died before its run began sent nothing; a caller gone at launch has its start and end sent here.
 function reportSilentStart(env, id, o, reason, exitCode) {
   if (!env.AGENTRIX_BOOTSTRAP) return;
@@ -1436,7 +1453,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   const seatSnapshot = argv.includes('--seat') ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   const launchSnapshot = argv.includes('--seat') ? parseSeatMap(env.AGENTRIX_SEATS) ?? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   env = { ...env, AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
-  let id, options, file, descriptor, team = null, reserved = false;
+  let id, options, file, helperLog, descriptor, team = null, reserved = false;
   try {
     options = argumentsOf(argv, env, seatSnapshot);
     id = options.runId || randomUUID();
@@ -1448,10 +1465,12 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     const saved = argv.filter((arg, i) => arg !== '--detach' && arg !== '--reserve-writer' && arg !== '--run-id' && argv[i - 1] !== '--run-id');
     saved[saved.indexOf('--cwd') + 1] = options.cwd;
     const launchRuntime = !isSshDispatch(env) && env.AGENTRIX_BOOTSTRAP && path.basename(path.dirname(env.AGENTRIX_BOOTSTRAP));
+    // The helper's own output goes beside the role's files, where its result is read; a run without them keeps it beside the receipt.
+    helperLog = roleArtifacts?.folder ? path.join(roleArtifacts.folder, 'helper.log') : file + '.log';
     try {
       // `fenced`: the helper this launches (this same file) keeps the run's fate (DetachedRuns.decide).
       store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts, fenced: true,
-        ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
+        helperLog, ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
     } catch (e) { throw e.code === 'EEXIST' ? Object.assign(new Error(`Run id already exists: ${id}`), { code: 'EEXIST' }) : e; }
     if (team) {
       const blockedBy = await reserveWriter(team, options, id);
@@ -1464,7 +1483,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     }
     await beforeLaunch?.(id, options);
     try { store.prune(); } catch { /* Old receipt cleanup never prevents a new launch. */ }
-    descriptor = fs.openSync(file + '.log', 'ax', 0o600);
+    descriptor = fs.openSync(helperLog, 'ax', 0o600);
   } catch (error) {
     if (reserved) await releaseWriter(team, id);
     if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
@@ -1475,8 +1494,12 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   const exited = new Promise(resolve => { exit = resolve; }), controller = new AbortController();
   try {
     // The child registers the run before launching the model.
-    const script = 'require(process.argv[1]).runDetached(process.argv[2], { pinnedSeats: true }).then(code => { process.exitCode = code; })'
-      + '.catch(error => { console.error(error.message); process.exitCode = 1; });';
+    // Whatever stops it before its run reports, it says in its log: the stack and the code, never only a message.
+    const script = 'const report = error => console.error((error?.stack || error?.message || String(error)) + (error?.code ? ` (code ${error.code})` : \'\'));'
+      + 'process.on(\'uncaughtException\', error => { report(error); process.exit(1); });'
+      + 'process.on(\'unhandledRejection\', error => { report(error); process.exit(1); });'
+      + 'require(process.argv[1]).runDetached(process.argv[2], { pinnedSeats: true }).then(code => { process.exitCode = code; })'
+      + '.catch(error => { report(error); process.exitCode = 1; });';
     child = launch(process.execPath, ['-e', script, __filename, file], {
       cwd: options.cwd, env, detached: true, windowsHide: true, stdio: ['ignore', descriptor, descriptor],
     });
@@ -1512,11 +1535,14 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   let current = entry || read(id);
   if (failure && !current?.settled) {
     // Use a fresh receipt before settling an exited helper.
-    const crash = startFailed(id, 'helper-exit', 'helper ended before confirmation'), mine = !!onLaunched && store.decide(id, 'settled');
-    const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: failure.code || 1, endedAt: Date.now(), ...receiptEvent('startFailed', crash) });
+    const exit = helperExit('helper ended before confirmation', failure, { id, helperLog }, store, env);
+    const crash = { ...startFailed(id, 'helper-exit', exit.message), ...exit.fields }, mine = !!onLaunched && store.decide(id, 'settled');
+    const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: failure.code || 1, endedAt: Date.now(), ...exit.receipt,
+      ...receiptEvent('startFailed', crash) });
     current = settled.current || current;
     settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'lost', env, emit);
-    if (mine && settled.tell) reportSilentStart(env, id, options, crash.message, failure.code ?? null);
+    // A helper that began its run ('begun') but died before admitting it told the app nothing either: its exit is the evidence.
+    if ((mine || onLaunched && !current?.admitted) && settled.tell) reportSilentStart(env, id, options, crash.message, failure.code ?? null);
   }
   if (current?.started || legacyLine(current, 'started') || current?.settled || failure) {
     return done(detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait));
@@ -1526,14 +1552,17 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     let settleTimer;
     const stopped = await Promise.race([exited, new Promise(resolve => { settleTimer = setTimeout(resolve, EXIT_SETTLE); })]);
     clearTimeout(settleTimer);
-    const failure = startFailed(id, 'timeout', `admission not confirmed within ${timeout / 1000} s`);
+    const exit = helperExit(`admission not confirmed within ${timeout / 1000} s`, stopped, { id, helperLog }, store, env);
+    const failure = { ...startFailed(id, 'timeout', exit.message), ...exit.fields };
     // A caller gone at launch has the run ended if its helper has not begun it, stopped or not: that helper can no longer begin it.
     const mine = !!onLaunched && store.decide(id, 'settled');
     if (stopped || mine) {
-      const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: 1, endedAt: Date.now(), ...receiptEvent('startFailed', failure) });
+      const settled = await settleUnbegun(store, read, id, { settled: true, exitCode: 1, endedAt: Date.now(), ...exit.receipt,
+        ...receiptEvent('startFailed', failure) });
       current = settled.current || current;
       settleDetachedMemory(current ?? { id, cwd: options.cwd }, 'unconfirmed', env, emit);
-      if (mine && settled.tell) reportSilentStart(env, id, options, failure.message, null);
+      // A stopped helper that had begun its run ('begun') told the app nothing: the end is sent once, by the write that settled it.
+      if (onLaunched && settled.tell) reportSilentStart(env, id, options, failure.message, null);
       if (current?.started || current?.ended || legacyLine(current, 'started')) return done(detachedLaunchState(current, emit, onTiming, store, announcedWait));
     } else {
       // Without evidence of exit the caller must retain the worker's worktree.
@@ -2527,7 +2556,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
-    detached?.admitted(Boolean(taskId));
+    await detached?.admitted(Boolean(taskId));
     async function openControl() {
       if (controlOpening || ending) return;
       controlOpening = true; controlAttemptAt = Date.now();
@@ -2544,8 +2573,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         projectId: bootstrap.projectId, sessionKey: bootstrap.sessionKey, capability: bootstrap.controlCapability,
         cwd: options.cwd, agent: options.agent, allow: options.allow,
         readOnly: options.readOnly,
-        // Over SSH registration crosses the network both ways and waits for the run's declaration to arrive first.
-        ...(isSshDispatch(env) && { timeout: 10000 }),
+        // Over SSH registration crosses the network both ways and waits for the run's declaration to arrive first; on this computer
+        // several roles starting at once share main's event loop.
+        timeout: isSshDispatch(env) ? 10000 : 5000,
         onControl: async messageId => { await readInbox(); return controlReceipts.get(messageId) || inbox?.receipt(messageId) || 'queued'; },
         onEvent: event => acceptNative(event) });
         if (ending) client.close(); else { controlClient = client; controlFailure = null; }
@@ -2965,6 +2995,13 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           // Main's broker owns this process. It supplies execution evidence in the streamed events.
           child = { pid: 'broker', exitCode: null };
           if (!started) workerStartedAt = Date.now();
+          // A broker that never reports the session ends the start as a CLI's would: stopped, and its channel closed so its reply ends the run.
+          if (!started) startTimer = setTimeout(() => {
+            failed(`session not reported within ${startTimeout / 1000} s`, null, 'timeout');
+            stop('SIGTERM', false);
+            const client = controlClient;
+            setTimeout(() => client?.close(), EXIT_SETTLE).unref?.();
+          }, startTimeout);
           const segmentImages = resumeSession ? resumeImages : initialRoomImages;
           const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
           // A Claude role takes the part every role of the turn shares as its system prompt's addition, which its prompt cache keeps.
@@ -2995,6 +3032,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             const failed = { code: 1, killedBy: segmentStopped || killed ? 'SIGTERM' : null };
             settleNative?.(failed); return failed;
           });
+          void remote.then(() => clearTimeout(startTimer));
           result = await Promise.race([completion, remote]);
           activeRuntime.finished = remote;
         }

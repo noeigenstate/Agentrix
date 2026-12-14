@@ -1,3 +1,4 @@
+const fs = require('node:fs');
 const os = require('node:os');
 const { commandPhrase } = require('../../command-phrase.cjs');
 const { scrubText } = require('./skill-privacy.cjs');
@@ -8,6 +9,8 @@ const SECRETS = [
   [/\b(Basic[ \t]+)[A-Za-z0-9+/._~-]{8,}=*/g, '$1<secret>'],
   [/\b((?:x-api-key|api-key|x-auth-token)[ \t]*[:=][ \t]*)[^\s,;]+/gi, '$1<secret>'],
   [/([?&;](?:key|api[_-]?key|access[_-]?token|token|auth|sig|signature|secret|password|code)=)[^&\s#"'<>]+/gi, '$1<secret>'],
+  // The pane's bootstrap credentials, should a helper print them.
+  [/\b((?:sessionKey|controlCapability|capability)["']?[ \t]*[:=][ \t]*["']?)[^\s,;"'}]+/gi, '$1<secret>'],
 ];
 const local = (() => {
   try { const { username, homedir } = os.userInfo(); return { users: [username], homes: [homedir] }; }
@@ -57,15 +60,40 @@ function diagnosticLine(value, { limit = 160, mask } = {}) {
   return typeof value === 'string' ? clip(line(redactor([], mask)(value)), limit) : '';
 }
 
+// The values of the environment's credential variables, masked wherever they appear.
+const envMask = env => text => Object.entries(env).reduce((value, [name, secret]) =>
+  /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)/i.test(name) && typeof secret === 'string' && secret.length >= 8
+    ? value.replaceAll(secret, '<secret>') : value, text);
+
 function deniedAction(intent, env = process.env) {
   // Keep command arguments and tool inputs such as file contents out of the run record.
   const tool = /^[A-Za-z][\w-]{0,79}$/.test(intent.toolName) ? intent.toolName : 'Tool';
   if (intent.command) return tool + ': ' + commandPhrase(intent.command).phrase;
-  const mask = text => Object.entries(env).reduce((value, [name, secret]) =>
-    /(?:^|_)(?:KEY|TOKEN|SECRET|PASSWORD|CREDENTIALS?|AUTH)(?:_|$)/i.test(name) && typeof secret === 'string' && secret.length >= 8
-      ? value.replaceAll(secret, '<secret>') : value, text);
+  const mask = envMask(env);
   const target = diagnosticLine(intent.paths?.[0], { limit: 160 - tool.length - 2, mask });
   return target ? tool + ': ' + target : tool;
 }
 
-module.exports = { startupDetail, stderrTail, stderrCollector, diagnosticLine, deniedAction };
+// The last lines of a helper's log, redacted, for a start that failed before it could say why. Only this user's own regular
+// file is read (no link; on POSIX no other reader or writer), and only its last maxReadBytes: a window cut mid-line drops that
+// line's remainder. The whole window is redacted before it is split, so a secret spread over lines is still recognized.
+function readHelperLogTail(file, { maxLines = 20, maxReadBytes = 32768, maxChars = 4000, env = process.env, hosts = [] } = {}) {
+  let descriptor;
+  try {
+    const stat = fs.lstatSync(file);
+    if (!stat.isFile() || stat.isSymbolicLink()) return [];
+    if (process.platform !== 'win32' && (stat.mode & 0o077 || process.getuid && stat.uid !== process.getuid())) return [];
+    descriptor = fs.openSync(file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+    const size = fs.fstatSync(descriptor).size, length = Math.min(size, maxReadBytes), buffer = Buffer.alloc(length);
+    fs.readSync(descriptor, buffer, 0, length, size - length);
+    let text = buffer.toString('utf8');
+    if (length < size) { const cut = text.indexOf('\n'); text = cut < 0 ? '' : text.slice(cut + 1); }
+    const lines = redactor(hosts, envMask(env))(text).split(/\r?\n/).map(line).filter(Boolean).slice(-maxLines).map(value => clip(value, maxChars, true));
+    let total = lines.reduce((sum, value) => sum + value.length, 0);
+    while (total > maxChars) total -= lines.shift().length;
+    return lines;
+  } catch { return []; }
+  finally { if (descriptor !== undefined) fs.closeSync(descriptor); }
+}
+
+module.exports = { startupDetail, stderrTail, stderrCollector, diagnosticLine, deniedAction, readHelperLogTail };

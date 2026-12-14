@@ -791,3 +791,33 @@ test('a run whose helper never began its run, read after the app restarted, ends
   assert.equal(store.read(stale).settled, true);
   assert.equal(store.read(fresh).settled, undefined);
 });
+
+// A broker that never reports the role's session cannot hold the helper: at the start limit the run is stopped, its channel closed
+// (which ends the broker request) and it ends as an unconfirmed start.
+test('a broker run that never reports its session is stopped at the start limit and ends unconfirmed', async t => {
+  const store = receipts(t), bootstrap = path.join(store.directory, 'bootstrap.json'), brief = path.join(store.directory, 'brief.md');
+  fs.writeFileSync(brief, 'Synthetic silent broker');
+  fs.writeFileSync(bootstrap, JSON.stringify({ controlAddress: 'synthetic', controlCapability: 'synthetic', projectId: 'fixture', sessionKey: 'fixture' }));
+  const methods = [], pending = new Set();
+  let closed = false;
+  const dispatch = loadWithStubs(require.resolve('../integration/dispatch.cjs'), (name, load) => {
+    if (!name.endsWith('dispatch-control.cjs')) return load(name);
+    return { connectDispatchControl: async ({ timeout }) => {
+      assert.equal(timeout, 5000, 'a local registration waits 5 s');
+      return { close() { closed = true; for (const reject of pending) reject(Object.assign(new Error('control_disconnected'), { uncertain: true })); },
+        request(method) { methods.push(method); return new Promise((_resolve, reject) => pending.add(reject)); } };
+    } };
+  });
+  const events = [];
+  const code = await dispatch.run(['claude', '--role', 'review', '--title', 'Synthetic silent broker', '--model', 'sonnet', '--effort', 'high',
+    '--permission', 'plan', '--cwd', store.directory, '--brief', brief, '--out', path.join(store.directory, 'answer.md')], {
+    env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null, onEvent: event => events.push(event), startTimeout: 100,
+    resolveExecutable: () => assert.fail('the fixture broker needs no CLI'),
+  });
+  assert.equal(code, 1);
+  assert.equal(closed, true);
+  assert.deepEqual(methods.slice(0, 2), ['claude-sdk.run', 'control.deliver'], 'the run is asked to stop');
+  assert.deepEqual(events.filter(event => event.type === 'dispatch.start-failed').map(event => [event.code, event.message]),
+    [['timeout', 'session not reported within 0.1 s']]);
+  assert.equal(events.find(event => event.type === 'dispatch.ended')?.reason, 'unconfirmed');
+});

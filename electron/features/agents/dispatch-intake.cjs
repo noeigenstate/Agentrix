@@ -1,7 +1,7 @@
 const { acceptDispatch, dispatchDirectory, dispatchKeyId, roomMessageOf } = require('./dispatch-events.cjs');
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
-const { runLiveness } = require('../team/run-liveness.cjs');
+const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -24,6 +24,9 @@ const BROKER_LAUNCH_TTL_MS = 120_000;
 const BROKER_INTERVENE_TTL_MS = 10 * 60_000;
 
 const codedError = (code, message) => Object.assign(new Error(message), { code });
+// Windows paths differ only in case for the same folder (c:\repo and C:\repo).
+const samePath = (a, b) => process.platform === 'win32'
+  ? path.resolve(a).toLowerCase() === path.resolve(b).toLowerCase() : path.resolve(a) === path.resolve(b);
 
 function imageMagicMatches(subtype, data) {
   if (subtype === 'png') {
@@ -188,7 +191,9 @@ async function readRoleReceipt({ locateTeam, dispatch }, cwd, id, bootstrap) {
   const runs = dispatch.detachedRuns(cwd, false, location.team), receipt = runs.read(id);
   if (!bootstrap || !receipt || runs.isEnded(receipt)) return receipt;
   const elsewhere = receipt.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap));
-  if (!elsewhere && (receipt.admitted || receipt.started)) return receipt;
+  // An admitted run stays the app's to follow while its helper lives; once that helper is gone before the run began, the
+  // reconciliation's end is read back.
+  if (!elsewhere && (receipt.started || receipt.admitted && processAlive(receipt.helperPid) !== false)) return receipt;
   return dispatch.readDetachedRun(runs, id, { env: { ...process.env, AGENTRIX_BOOTSTRAP: bootstrap } });
 }
 
@@ -472,7 +477,7 @@ function createDispatchIntake(deps) {
           if (location?.status === 'outside_git') return AgentCalls.alive(call.helperPid);
           if (!/^[a-f\d-]{36}$/i.test(call.key)) return null;
           return runLiveness(location?.team?.board, call.key, { files, isAlive: AgentCalls.alive,
-            validate: entry => typeof entry.cwd === 'string' && path.resolve(entry.cwd) === path.resolve(call.cwd) });
+            validate: entry => typeof entry.cwd === 'string' && samePath(entry.cwd, call.cwd) });
         },
         // Over SSH the server reads the helper and its receipt; the pane's own check brings its end.
         remoteDispatch: project.kind === 'ssh' ? call => {

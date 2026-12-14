@@ -3666,5 +3666,9 @@
   "移除桌面通知": "Desktop notifications removed",
   "不再弹出系统桌面通知和提示音，设置里的「提醒」分类随之去掉；做完后卡片照常亮起白色呼吸光。": "System desktop notifications and their sound are gone, along with the Notifications category in Settings; finished cards still glow white as before.",
   "汇报更精简": "Shorter final reports",
-  "总指挥收尾汇报只说一次用户可见的变化，省去重复概述和已报过的测试过程，直接给结论和入口。": "Final reports now state each visible change once in plain words, skipping repeated summaries and already-reported test steps."
+  "总指挥收尾汇报只说一次用户可见的变化，省去重复概述和已报过的测试过程，直接给结论和入口。": "Final reports now state each visible change once in plain words, skipping repeated summaries and already-reported test steps.",
+  "子角色防卡死": "Sub-role startup fixes",
+  "修复子角色启动卡在未确认不结束、并发注册超时及 Windows 路径大小写问题，并将助手报错日志脱敏带回便于排错。": "Fixed sub-roles getting stuck as unconfirmed, concurrent registration timeouts and Windows path-case checks, with redacted helper logs returned on failure.",
+  "交互更灵动": "Smoother UI motion",
+  "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。": "Added subtle animations for sent bubbles, new replies, request cards, dialogs, menus and button presses while keeping history still and honoring the animation setting."
 }

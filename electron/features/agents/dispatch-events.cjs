@@ -333,7 +333,7 @@ const WIRE_FIELDS = Object.freeze({
   dispatch: Object.freeze({
     'dispatch.started': dispatchFields('agent model effort fast routing pid session', 'fallback autoAllowedTests autoTestsSkipped effective modelSource taskId'),
     'dispatch.waiting': dispatchFields('kind message'),
-    'dispatch.start-failed': dispatchFields('code message'),
+    'dispatch.start-failed': dispatchFields('code message', 'exitCode exitSignal helperLogTail'),
     'dispatch.ended': dispatchFields('agent model effort fast exitCode reason rate scope refused needsDecision result routing',
       'interventions stops treeStopFailure warnings fallback stoppedBy detail audit'),
     'dispatch.running': dispatchFields('seconds lastActivityAt', 'waiting'),
@@ -377,7 +377,7 @@ const WIRE_FIELDS = Object.freeze({
   files: Object.freeze({
     'agentrix.detached-run': fileFields('id argv source cwd out createdAt',
       'roleFallback roleArtifacts helperPid helperStartedAt lease admitted activityAt startedAt confirmedAt endedAt settled exitCode refused routing needsDecision'
-      + ' launchRuntime fenced started waiting startFailed ended startedLine waitingLine failedLine endedLine', 2),
+      + ' launchRuntime fenced started waiting startFailed ended startedLine waitingLine failedLine endedLine helperLog exitSignal helperLogTail', 2),
     'agentrix.bootstrap': fileFields('projectId projectPath sessionKey pipeName', 'roleProjectPath controlAddress controlCapability shims nodePath claudeEnvFile'),
     'agentrix.background-policy': fileFields('claudeBackgroundTasks'),
     'agentrix.seat-map': fileFields('seats'),

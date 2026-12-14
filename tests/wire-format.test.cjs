@@ -168,6 +168,9 @@ test('the wire field tables declare the envelope, payload and optional keys', ()
     assert.ok(Object.hasOwn(WIRE_FIELDS.journal, type));
   }
   assert.equal(WIRE_FIELDS.files['agentrix.detached-run'].version, 2);
+  // A helper that failed before its run was admitted keeps its exit and its scrubbed log tail in the receipt and its failed start.
+  for (const key of ['helperLog', 'exitSignal', 'helperLogTail']) assert.ok(WIRE_FIELDS.files['agentrix.detached-run'].optional.includes(key), key);
+  assert.deepEqual(WIRE_FIELDS.dispatch['dispatch.start-failed'].optional, ['exitCode', 'exitSignal', 'helperLogTail']);
 });
 
 test('dispatch-start taskId and dispatch-end stoppedBy are optional and validated', () => {

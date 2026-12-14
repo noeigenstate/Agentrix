@@ -20,6 +20,7 @@ const { launchSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
+const { readHelperLogTail } = require(path.join(runtime, 'features/agents/start-failure.cjs'));
 const { runId } = require(path.join(runtime, 'features/team/inbox.cjs'));
 const { projectTeam, roomToolCatalog, openRoomRoleServer, callRoomRole } = require(path.join(runtime, 'features/team/team.cjs'));
 const REVIEWING = /^(reviewer|qa|security|a11y)(\/|$)/;
@@ -608,6 +609,11 @@ function mergeRouting(current, incoming) {
   return { ...current, ...observed, source: 'observed', observed, verdict: incoming.verdict ?? current.verdict ?? null };
 }
 
+// What a failed start's event says of its helper: how it exited and its log's last lines, already scrubbed by the helper.
+const helperFacts = event => ({ ...(Number.isInteger(event?.exitCode) && { helperExitCode: event.exitCode }),
+  ...(typeof event?.exitSignal === 'string' && { helperExitSignal: event.exitSignal }),
+  ...(Array.isArray(event?.helperLogTail) && { helperLogTail: event.helperLogTail.filter(line => typeof line === 'string').slice(-20) }) });
+
 // A start that returned at launch takes its routing and task, or its failure as its end.
 async function settleLaunch(run, { events = [], timing = new Map(), error }, choice, registry) {
   const started = events.find(event => event.type === 'dispatch.started');
@@ -616,7 +622,7 @@ async function settleLaunch(run, { events = [], timing = new Map(), error }, cho
   if (run.end || !started && !failure) return;
   const status = started && timing.get(started.id);
   Object.assign(run, { activity: null, ...(failure ? { end: failure.type ? renderDispatchLine(failure) : failure.message, observedEndAt: Date.now(),
-    detail: failure.message, reason: failure.code === 'timeout' ? 'unconfirmed' : 'error' } : { routing: mergeRouting(buildStartRouting(started, choice), status?.routing),
+    detail: failure.message, reason: failure.code === 'timeout' ? 'unconfirmed' : 'error', startFailed: true, ...helperFacts(failure) } : { routing: mergeRouting(buildStartRouting(started, choice), status?.routing),
     startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), ...(started.taskId && { taskId: started.taskId }) }) });
   await registry?.save([run]);
 }
@@ -820,6 +826,14 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   };
   // A lost run has its own wording in its end line; every other end says whether the role handed back.
   const ended = run => run.lost ? {} : { outcome: roleOutcome(run), ...(run.reason === 'no-result' && { failed: true, lastWords: run.detail ?? null }) };
+  // A run that ended without an answer because its start or its helper failed: how the helper exited and its log's last 20 lines,
+  // from its failed start's event, else read from its folder's helper.log and scrubbed.
+  const helperDiagnostics = run => {
+    if (!run.end || !(run.reason === 'unconfirmed' || run.startFailed || run.reason === 'error')) return {};
+    const tail = run.helperLogTail?.length ? run.helperLogTail
+      : run.artifacts?.folder ? readHelperLogTail(path.join(run.artifacts.folder, 'helper.log'), { env }) : [];
+    return { helperExitCode: run.helperExitCode ?? null, ...(run.helperExitSignal && { helperExitSignal: run.helperExitSignal }), helperLogTail: tail.slice(-20) };
+  };
   const describe = run => {
     const end = run.endedAt ?? run.observedEndAt;
     return { id: run.id, seat: run.seat, title: run.title, state: run.end ? 'ended' : 'running', ...(run.taskId && { task_id: run.taskId }),
@@ -902,6 +916,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (validRefusals(status?.refused) && status.refused.length >= (run.refused?.length ?? 0)) run.refused = status.refused;
       const relevant = events.filter(event => event.id === run.id);
       const end = relevant.find(event => event.type === 'dispatch.ended');
+      const failure = relevant.find(event => event.type === 'dispatch.start-failed');
+      if (failure) Object.assign(run, { startFailed: true, ...helperFacts(failure) });
       if (end) {
         const legacy = end.result.source === 'legacy';
         Object.assign(run, { end: renderDispatchLine(end), endedAt: timestamp(status?.endedAt), observedEndAt: Date.now(),
@@ -931,7 +947,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     const failure = own.find(event => event.type === 'dispatch.start-failed'), end = own.find(event => event.type === 'dispatch.ended');
     if (!failure && !end && !own.some(event => event.type === 'dispatch.running')) throw new Error(`No role run ${id} on this server.`);
     const answer = end?.result?.out ? await readRoleAnswer(end.result.out) : null;
-    return { id, state: end ? 'ended' : 'running', ...(failure && { startFailed: renderDispatchLine(failure) }),
+    const facts = failure && helperFacts(failure);
+    return { id, state: end ? 'ended' : 'running', ...(failure && { startFailed: renderDispatchLine(failure),
+      helperExitCode: facts.helperExitCode ?? end?.exitCode ?? null, ...(facts.helperExitSignal && { helperExitSignal: facts.helperExitSignal }),
+      helperLogTail: facts.helperLogTail ?? [] }),
       ...(end && { end: renderDispatchLine(end), reason: end.reason, ...(end.detail && { detail: end.detail }) }), answer };
   }
 
@@ -1118,7 +1137,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         if (stored?.state === 'ended') {
           recordResultRead(id, { found: true, source: 'memory', empty: isEmptyAnswer(stored.answer) });
           // The run's own end keeps why it failed to start when project memory has no reason.
-          return stored.detail || !run.detail ? stored : { ...stored, detail: run.detail };
+          return { ...stored, ...(!stored.detail && run.detail && { detail: run.detail }), ...helperDiagnostics(run) };
         }
         const elapsed = now() - (run.endedAt ?? run.observedEndAt);
         const missing = !fs.existsSync(run.artifacts.folder);
@@ -1130,7 +1149,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         }
       }
       recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running', empty: true });
-      return { ...status, answer };
+      return { ...status, answer, ...helperDiagnostics(run) };
     },
     async stop_role({ id }) {
       if (localLead) await loadRuns();
