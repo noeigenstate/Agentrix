@@ -3674,5 +3674,9 @@
   "大项目防卡死": "Large-repo fast start",
   "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。": "Sub-role startup now skips .agentrix and caps file hashing so large repositories do not time out at 60 seconds, with timestamped stage logs in helper.log.",
   "派遣同角色": "Dispatch same role",
-  "草稿 · 已派遣 {seat}": "Draft · dispatched {seat}"
+  "草稿 · 已派遣 {seat}": "Draft · dispatched {seat}",
+  "单角色单任务与即时补派": "One task per role & fast refill",
+  "每个角色同一时间只执行一个任务，避免同席位排队卡顿；任意角色完工后约 1.5 秒即唤醒总指挥，及时把后续任务派给空闲角色。": "Each role now handles one task at a time to prevent same-seat queueing; when any role finishes, the orchestrator wakes in about 1.5 seconds to assign the next task to idle roles.",
+  "一键派遣同角色": "One-click dispatch same role",
+  "团队与角色库卡片去掉「复制后自定义」和「复制并替换」，改为一键「派遣同角色」，直接生成带序号的同类副本用于多路并行。": "Replaced the duplicate buttons on team and role library cards with a single “Dispatch same role” action that immediately adds a numbered copy for parallel work."
 }

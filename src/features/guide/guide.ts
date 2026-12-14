@@ -3,7 +3,9 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "大项目防卡死", text: "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。", group: "new", highlight: true },
+  { title: "单角色单任务与即时补派", text: "每个角色同一时间只执行一个任务，避免同席位排队卡顿；任意角色完工后约 1.5 秒即唤醒总指挥，及时把后续任务派给空闲角色。", group: "new", highlight: true },
+  { title: "一键派遣同角色", text: "团队与角色库卡片去掉「复制后自定义」和「复制并替换」，改为一键「派遣同角色」，直接生成带序号的同类副本用于多路并行。", group: "new", highlight: true },
+  { title: "大项目防卡死", text: "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。" },
   { title: "子角色防卡死", text: "修复子角色启动卡在未确认不结束、并发注册超时及 Windows 路径大小写问题，并将助手报错日志脱敏带回便于排错。" },
   { title: "交互更灵动", text: "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。" },
   { title: "汇报更精简", text: "总指挥收尾汇报只说一次用户可见的变化，省去重复概述和已报过的测试过程，直接给结论和入口。" },
