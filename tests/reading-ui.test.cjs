@@ -864,7 +864,7 @@ test('Antigravity replies use the Antigravity mark', () => {
 
 test('a long reply reads at a comfortable measure, its headings by size and space, and wide content scrolls inside the reply', () => {
   const css = readCss('src/features/reading/reading.css');
-  for (const view of ['.reading-view', '.conversation-feed']) assert.equal(css.rule(view)['--reading-max'], '800px', `${view} caps the column`);
+  for (const view of ['.reading-view', '.conversation-feed']) assert.equal(css.rule(view)['--reading-max'], 'clamp(800px, 84%, 1200px)', `${view} widens the column with the panel between 800px and 1200px`);
   const heading = css.rule('.reading-markdown :is(h1, h2, h3, h4, h5, h6)');
   assert.deepEqual([heading.border, heading.padding], ['0', '0'], 'a heading has no left line: that is the quote\'s mark');
   assert.match(css.rule('.reading-markdown blockquote')['border-left'], /^2px solid/);

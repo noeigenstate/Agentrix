@@ -193,7 +193,7 @@ test('search, memory_get and file history read evidence records only and know no
 
 test('code fingerprints skip the .agentrix folder and stop at a time or size budget', t => {
   const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-memory-fingerprint-')));
-  t.after(() => fs.rmSync(cwd, { recursive: true, force: true, maxRetries: 3 }));
+  t.after(() => fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 3 }));
   const git = (...args) => execFileSync('git', args, { cwd, stdio: 'ignore', windowsHide: true });
   git('init', '-q');
   fs.writeFileSync(path.join(cwd, 'a.js'), 'one\n');
@@ -205,4 +205,72 @@ test('code fingerprints skip the .agentrix folder and stop at a time or size bud
   assert.equal(codeFingerprint(cwd, undefined, { maxBytes: 3 }), null);
   assert.equal(codeFingerprint(cwd, undefined, { maxMs: -1 }), null);
   assert.equal(codeFingerprint(cwd, undefined, { maxBytes: 4, maxMs: 60_000 }), before);
+});
+
+function fingerprintRepo(t, prefix) {
+  const cwd = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), prefix)));
+  t.after(() => fs.promises.rm(cwd, { recursive: true, force: true, maxRetries: 3 }));
+  execFileSync('git', ['init', '-q'], { cwd, stdio: 'ignore', windowsHide: true });
+  return cwd;
+}
+
+test('every Git call of a bounded code fingerprint ends within the time its budget has left', t => {
+  const childProcess = require('node:child_process'), real = childProcess.execFileSync, timeouts = [];
+  t.mock.method(childProcess, 'execFileSync', (file, args, options) => {
+    if (file === 'git') timeouts.push(options.timeout);
+    return real(file, args, options);
+  });
+  const modulePath = require.resolve('../electron/features/memory/query.cjs'), loaded = require.cache[modulePath];
+  delete require.cache[modulePath];
+  t.after(() => { require.cache[modulePath] = loaded; });
+  const query = require(modulePath), cwd = fingerprintRepo(t, 'agx-fingerprint-git-');
+  fs.writeFileSync(path.join(cwd, 'a.js'), 'one\n');
+  assert.match(query.codeFingerprint(cwd, undefined, { maxMs: 60_000 }), /^sha256-v1:/);
+  assert.ok(timeouts.length >= 2 && timeouts.every(ms => Number.isInteger(ms) && ms > 0 && ms <= 60_000), String(timeouts));
+  timeouts.length = 0;
+  query.codeFingerprint(cwd);
+  assert.deepEqual(timeouts, [undefined, undefined], 'an unbounded fingerprint leaves Git unbounded');
+});
+
+test('a fingerprint reads again only files whose stat changed and always equals a fresh reading', t => {
+  const cwd = fingerprintRepo(t, 'agx-fingerprint-cache-'), past = Date.now() / 1000 - 3600, now = Date.now;
+  // Read an hour later, so neither the restored mtime nor the ctime the writes just set is within the racy window.
+  t.mock.method(Date, 'now', () => now() + 3_600_000);
+  const write = (name, text) => { fs.writeFileSync(path.join(cwd, name), text); fs.utimesSync(path.join(cwd, name), past, past); };
+  write('a.js', 'one\n'); write('b.js', 'two\n');
+  // A copy is read in full: its root is new to the cache and its files were just written.
+  const fresh = () => {
+    const copy = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-fingerprint-copy-'));
+    try { fs.cpSync(cwd, copy, { recursive: true }); return codeFingerprint(copy); } finally { fs.rmSync(copy, { recursive: true, force: true }); }
+  };
+  const first = codeFingerprint(cwd), reads = [], readFile = fs.readFileSync;
+  t.mock.method(fs, 'readFileSync', (file, ...rest) => { reads.push(String(file)); return readFile(file, ...rest); });
+  assert.equal(codeFingerprint(cwd), first);
+  assert.deepEqual(reads.filter(file => file.startsWith(cwd)), [], 'an unchanged tree reads no file');
+  write('a.js', 'ONE\n');
+  const changed = codeFingerprint(cwd);
+  assert.notEqual(changed, first, 'same size and restored mtime still change the state');
+  assert.equal(changed, fresh());
+  fs.rmSync(path.join(cwd, 'b.js')); write('c.js', 'three\n');
+  assert.equal(codeFingerprint(cwd), fresh());
+});
+
+test('a fingerprint reads a file again when its ctime is racy or its stat mode changed', t => {
+  const cwd = fingerprintRepo(t, 'agx-fingerprint-edges-'), file = path.join(cwd, 'a.js'), past = Date.now() / 1000 - 3600;
+  fs.writeFileSync(file, 'one\n'); fs.utimesSync(file, past, past);
+  const reads = [], readFile = fs.readFileSync, lstat = fs.lstatSync, now = Date.now;
+  t.mock.method(fs, 'readFileSync', (name, ...rest) => { reads.push(String(name)); return readFile(name, ...rest); });
+  codeFingerprint(cwd); reads.length = 0;
+  codeFingerprint(cwd);
+  assert.deepEqual(reads.filter(name => name === file), [file], 'an old mtime with a ctime set just now is not reused');
+  t.mock.method(Date, 'now', () => now() + 3_600_000);
+  codeFingerprint(cwd); reads.length = 0;
+  codeFingerprint(cwd);
+  assert.deepEqual(reads.filter(name => name === file), [], 'once both times are old the digest is reused');
+  t.mock.method(fs, 'lstatSync', (name, ...rest) => {
+    const stat = lstat(name, ...rest);
+    return String(name) === file ? Object.assign(Object.create(Object.getPrototypeOf(stat)), stat, { mode: stat.mode ^ 0o200n }) : stat;
+  });
+  codeFingerprint(cwd);
+  assert.deepEqual(reads.filter(name => name === file), [file], 'a changed mode alone reads the file again');
 });

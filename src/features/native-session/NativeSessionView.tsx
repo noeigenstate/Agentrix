@@ -395,7 +395,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useEffect(() => wakeAt(recovers, () => wake(count => count + 1)), [recovers, woken]);
   // The notice's sentence is said once: when the turn's own line, the result card or the agent's reply to the last message already says it, the notice adds only when
   // it recovers and the console button.
-  const lastUser = entries.map(entry => entry.role).lastIndexOf('user'), replies = entries.slice(lastUser + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []);
+  const replies = useMemo(() => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []), [entries]);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
   const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, working, waiting,

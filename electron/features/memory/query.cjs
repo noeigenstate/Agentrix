@@ -323,9 +323,12 @@ function fileHistory(db, args = {}) {
   return result;
 }
 
-function fingerprintGit(cwd, args) {
+// The time a bounded budget has left for one Git call. A Git call that outlasts it ends, so maxMs bounds Git too.
+const gitTimeout = budget => Number.isFinite(budget?.maxMs) ? Math.max(1, Math.ceil(budget.maxMs - (Date.now() - budget.startedAt))) : undefined;
+
+function fingerprintGit(cwd, args, budget) {
   return execFileSync('git', args, {
-    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024,
+    cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: gitTimeout(budget),
     env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
   });
 }
@@ -339,9 +342,9 @@ function gitNames(buffer) {
 // Agentrix's own project folder (memory database, write queue) is never code.
 const isInternalPath = file => file === '.agentrix' || file.startsWith('.agentrix/');
 
-function fingerprintFiles(root) {
+function fingerprintFiles(root, budget) {
   const files = new Map();
-  const records = gitNames(fingerprintGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z']));
+  const records = gitNames(fingerprintGit(root, ['ls-files', '-t', '--stage', '--cached', '--others', '--exclude-standard', '-z'], budget));
   for (const record of records) {
     if (record.startsWith('? ')) {
       const file = record.slice(2).replace(/\/$/, '');
@@ -375,6 +378,29 @@ function spendBudget(budget, bytes) {
   if (budget.bytes > budget.maxBytes || Date.now() - budget.startedAt > budget.maxMs) throw new Error('Code state budget exceeded');
 }
 
+const sameStat = (a, b) => a.dev === b.dev && a.ino === b.ino && a.mode === b.mode && a.size === b.size
+  && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs;
+
+// The digest of each regular file read in the last fingerprint of a tree, reused while the file's identity, size, times
+// and Git mode are unchanged. A file modified within RACY_NS of its read can change again in the same clock tick without
+// changing its times, so it is never reused (Git's racy-clean rule). Every file is still listed, checked and charged.
+const RACY_NS = 2_000_000_000n, FINGERPRINT_TREES = 8;
+const fileDigests = new Map();
+
+function fingerprintFile(absolute, stat, indexed, budget) {
+  spendBudget(budget, Number(stat.size));
+  const known = budget.known.get(absolute);
+  if (known && known.mode === indexed.mode && sameStat(known.stat, stat)) {
+    budget.seen.set(absolute, known);
+    return known.part;
+  }
+  const readAt = BigInt(Date.now()) * 1_000_000n;
+  const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
+  const part = [executable ? 'executable' : 'regular', digestFile(absolute, stat)];
+  if (stat.mtimeNs < readAt - RACY_NS && stat.ctimeNs < readAt - RACY_NS) budget.seen.set(absolute, { mode: indexed.mode, stat, part });
+  return part;
+}
+
 function fingerprintItem(root, file, indexed, budget) {
   const absolute = path.join(root, file);
   const stat = fs.lstatSync(absolute, { bigint: true, throwIfNoEntry: false });
@@ -382,26 +408,20 @@ function fingerprintItem(root, file, indexed, budget) {
   let part;
   if (stat.isDirectory()) part = fingerprintDirectory(absolute, indexed, budget);
   else if (stat.isSymbolicLink()) part = ['symlink', fs.readlinkSync(absolute, { encoding: 'buffer' }).toString('hex')];
-  else if (stat.isFile()) {
-    spendBudget(budget, Number(stat.size));
-    const executable = process.platform === 'win32' ? indexed.mode === '100755' : (stat.mode & 0o111n) !== 0n;
-    part = [executable ? 'executable' : 'regular', digestFile(absolute, stat)];
-  } else throw new Error('Unsupported working-tree entry');
-  const after = fs.lstatSync(absolute, { bigint: true });
-  if (after.dev !== stat.dev || after.ino !== stat.ino || after.size !== stat.size || after.mtimeNs !== stat.mtimeNs || after.ctimeNs !== stat.ctimeNs) {
-    throw new Error('A file changed while reading the code state');
-  }
+  else if (stat.isFile()) part = fingerprintFile(absolute, stat, indexed, budget);
+  else throw new Error('Unsupported working-tree entry');
+  if (!sameStat(fs.lstatSync(absolute, { bigint: true }), stat)) throw new Error('A file changed while reading the code state');
   return part;
 }
 
-const gitRootOf = cwd => fingerprintGit(cwd, ['rev-parse', '--show-toplevel']).toString('utf8').replace(/\r?\n$/, '');
+const gitRootOf = (cwd, budget) => fingerprintGit(cwd, ['rev-parse', '--show-toplevel'], budget).toString('utf8').replace(/\r?\n$/, '');
 
 function fingerprintDirectory(absolute, indexed, budget) {
   const submodule = indexed.mode === '160000';
   if (indexed.mode && !submodule) throw new Error('Unsupported working-tree entry');
   const checkout = fs.lstatSync(path.join(absolute, '.git'), { throwIfNoEntry: false });
   if (!checkout && submodule) return ['submodule', 'gitlink:' + indexed.object];
-  const root = checkout && gitRootOf(absolute);
+  const root = checkout && gitRootOf(absolute, budget);
   if (!root || path.relative(fs.realpathSync.native(absolute), fs.realpathSync.native(root))) {
     throw new Error('Unsupported working-tree directory');
   }
@@ -409,7 +429,7 @@ function fingerprintDirectory(absolute, indexed, budget) {
 }
 
 function treeFingerprint(root, budget) {
-  const files = fingerprintFiles(root);
+  const files = fingerprintFiles(root, budget);
   const digest = createHash('sha256');
   for (const file of [...files.keys()].sort()) {
     spendBudget(budget, 0);
@@ -422,7 +442,15 @@ function treeFingerprint(root, budget) {
 function codeFingerprint(cwd, gitRoot, { maxMs = Infinity, maxBytes = Infinity } = {}) {
   try {
     if (!cwd || /^ssh:\/\//.test(cwd)) return null;
-    return treeFingerprint(gitRoot ?? gitRootOf(cwd), { maxMs, maxBytes, bytes: 0, startedAt: Date.now() });
+    const budget = { maxMs, maxBytes, bytes: 0, startedAt: Date.now(), seen: new Map() };
+    const root = gitRoot ?? gitRootOf(cwd, budget);
+    budget.known = fileDigests.get(root) ?? new Map();
+    const fingerprint = treeFingerprint(root, budget);
+    // Only the files of this tree as it is now are kept; the least recently read trees go first.
+    fileDigests.delete(root);
+    fileDigests.set(root, budget.seen);
+    if (fileDigests.size > FINGERPRINT_TREES) fileDigests.delete(fileDigests.keys().next().value);
+    return fingerprint;
   } catch { return null; }
 }
 

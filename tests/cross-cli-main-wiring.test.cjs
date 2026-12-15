@@ -210,7 +210,8 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
   let router;
   const routing = host.routing = new RoutingStore({ dataDir: root, guideFile: path.resolve(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project], getAgents: host.agents.getState, changed: presentation.refreshRoutingNotes, report: assert.fail });
-  const save = (seat, enabled = true, roles = { developer: { enabled: true } }) => {
+  // One task per seat, so the tests that keep several roles open at once start them on different seats.
+  const save = (seat, enabled = true, roles = { developer: { enabled: true }, qa: { enabled: true }, researcher: { enabled: true }, designer: { enabled: true } }) => {
     const current = routing.seatsInfo(project.id);
     const config = { conductor: enabled, roles: { ...roles, orchestrator: seat } };
     assert.deepEqual(routing.setRouting('project', project.id, config, current.routing.digest ?? null), { ok: true });
@@ -252,9 +253,9 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
   });
 }
 
-async function startRole(f, title = 'Build a fixture') {
+async function startRole(f, title = 'Build a fixture', seat = 'developer') {
   const active = f.active(), tools = f.roleTools(active.bootstrapFile);
-  const role = await tools.start_role({ seat: 'developer', title, brief: 'Fixture work.', allow: ['src/**'] });
+  const role = await tools.start_role({ seat, title, brief: 'Fixture work.', allow: ['src/**'] });
   active.calls ??= { calls: new Map(), endSession() {}, dispose() {} };
   active.calls.calls.set(role.id, { key: role.id, id: 'dispatch:' + role.id, dispatch: true, roleSeat: role.seat, title });
   return { ...role, tools };
@@ -324,19 +325,21 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.host.rooms.flush();
     await f.memory.flush();
     const restartedMemory = createMainMemory({ userData: f.root, report: assert.fail });
-    t.after(() => restartedMemory.flush());
     const reopened = roomReader(f, { ...f.host, sessions: new Map() }, restartedMemory);
     const entries = [], seams = [];
     let cursor = null;
-    do {
-      const page = await reopened.history('project', 'pane', cursor, 2);
-      assert.equal(page.timelineAvailable, true);
-      assert.equal(page.activeSegment.agent, 'agy');
-      assert.ok(page.segments.flatMap(group => group.entries).length <= 2);
-      entries.unshift(...page.segments.flatMap(group => group.entries));
-      seams.push(...page.segments.map(group => group.switchAfter).filter(Boolean));
-      cursor = page.nextCursor;
-    } while (cursor);
+    // Direct reads keep a shared connection open until flush, so it is released before the fixture removes the folder.
+    try {
+      do {
+        const page = await reopened.history('project', 'pane', cursor, 2);
+        assert.equal(page.timelineAvailable, true);
+        assert.equal(page.activeSegment.agent, 'agy');
+        assert.ok(page.segments.flatMap(group => group.entries).length <= 2);
+        entries.unshift(...page.segments.flatMap(group => group.entries));
+        seams.push(...page.segments.map(group => group.switchAfter).filter(Boolean));
+        cursor = page.nextCursor;
+      } while (cursor);
+    } finally { await restartedMemory.flush(); }
     assert.equal(seams.length, 1);
     assert.equal(new Set(entries.map(entry => entry.id)).size, entries.length);
     assert.deepEqual(entries.filter(entry => entry.speaker.kind === 'owner').map(entry => entry.blocks[0].text), ['Owner prompt 0', 'Owner prompt 1', 'Owner prompt 2']);
@@ -422,7 +425,7 @@ if (process.argv[2] === 'lead-role-peer') {
 
   test('the handoff contains inherited roles, Git totals and the whole owner and reply pair', limits, async t => {
     const f = await fixture(t), role = await startRole(f);
-    const running = await startRole(f, 'Running fixture'), unread = await startRole(f, 'Unread fixture'), read = await startRole(f, 'Read fixture');
+    const running = await startRole(f, 'Running fixture', 'qa'), unread = await startRole(f, 'Unread fixture', 'researcher'), read = await startRole(f, 'Read fixture', 'designer');
     for (const finished of [unread, read]) {
       f.finishRole(finished.id);
       f.active().calls.calls.get(finished.id).done = true;
@@ -632,7 +635,7 @@ if (process.argv[2] === 'lead-role-peer') {
   });
 
   test('a signed role ending after the handoff was written is merged before the new lead takes input', limits, async t => {
-    const f = await fixture(t), role = await startRole(f), other = await startRole(f, 'Still working');
+    const f = await fixture(t), role = await startRole(f), other = await startRole(f, 'Still working', 'qa');
     f.beforeActivateNative = async spec => {
       const original = fs.readFileSync(spec.handoffFile, 'utf8');
       assert.ok(original.includes(`${role.id} | developer | Build a fixture | running`));
@@ -642,7 +645,7 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.switchToAgy();
     const text = f.getHandoff();
     assert.ok(text.includes(`${role.id} | developer | Build a fixture | ended, result not read yet`));
-    assert.ok(text.includes(`${other.id} | developer | Still working | running`));
+    assert.ok(text.includes(`${other.id} | qa | Still working | running`));
     assert.equal(text.split(role.id).length, 2);
     assert.ok(Buffer.byteLength(text) <= 32 * 1024);
     assert.deepEqual(f.runtimes.flatMap(record => record.sent), []);

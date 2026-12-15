@@ -80,7 +80,8 @@ async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, s
     if (process.platform !== 'win32' && child.pid && (child.exitCode != null || child.signalCode != null)) {
       try { process.kill(-child.pid, 'SIGKILL'); } catch {}
     }
-    await stopChild(child);
+    // The reading is already made: a stop that fails does not replace it.
+    try { await stopChild(child); } catch {}
   }
 }
 

@@ -85,6 +85,7 @@ test('memory MCP with same-signature stand-ins binds role writes and never opens
 
 test('release regression: start_role forwards optional dependencies and includes the task title in its receipt', async t => {
   const { cwd, root, env } = fixture(t);
+  fs.writeFileSync(env.AGENTRIX_BOOTSTRAP + '.seats', JSON.stringify({ developer: { model: 'sonnet', effort: 'high' }, reviewer: { model: 'sonnet', effort: 'high' } }));
   const id = randomUUID(), task = randomUUID(), parent = randomUUID(), needed = randomUUID(), calls = [];
   const { tools } = createRoleTools({ cwd, env, tempRoot: root, engine: async (args, { onEvent }) => {
     calls.push(args);
@@ -99,7 +100,8 @@ test('release regression: start_role forwards optional dependencies and includes
   assert.equal(receipt.title, role.title);
   assert.equal(calls[0][calls[0].indexOf('--task-id') + 1], task);
   assert.equal(calls[0][calls[0].indexOf('--depends-on') + 1], needed);
-  await tools.start_role({ ...role, parent_task_id: parent });
+  // One task per seat: the developer run above is still open, so the child task goes to another seat.
+  await tools.start_role({ ...role, seat: 'reviewer', parent_task_id: parent });
   assert.equal(calls[1][calls[1].indexOf('--parent-task-id') + 1], parent);
 });
 

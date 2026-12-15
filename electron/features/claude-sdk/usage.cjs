@@ -21,16 +21,43 @@ function validUsage(value) {
     Object.values(value.days).every(value => count(value) !== null) &&
     Object.values(value.sessions).every(value => object(value) && count(value.cost) !== null && Array.isArray(value.seen));
 }
-function createUsage({ file, now = Date.now, warn = console.warn }) {
-  const stored = readJson(file, { version: 1, days: {}, sessions: {}, unknownDays: [] }, { validate: validUsage });
-  // Retired holds are ignored on read and disappear on the next spend write.
-  let data = { version: 1, days: stored.days, sessions: stored.sessions, unknownDays: stored.unknownDays || [] };
-  const commit = next => {
-    data = next;
-    try { writeJson(file, next); }
-    catch (error) { warn(`Agentrix: the API usage ledger could not be saved (${error?.code || 'error'}); it is saved with the next change.`); }
+// Writes a file at most once a delay: the first change is written at once, later ones within the delay together when it
+// ends. A failed write keeps the change for the next one; flush() writes what is waiting now, and so does the process's exit.
+const waiting = new Set();
+let exitHooked = false;
+function batchedWrite(write, { delayMs = 1000, timers = globalThis, warn = () => {} } = {}) {
+  let timer = null, dirty = false;
+  const save = () => {
+    dirty = false;
+    try { write(); return true; } catch (error) { dirty = true; warn(error); return false; }
+  };
+  const settle = () => { timer = null; waiting.delete(flush); };
+  function flush() {
+    if (timer) timers.clearTimeout(timer);
+    settle();
+    if (dirty) save();
+  }
+  const arm = () => {
+    timer = timers.setTimeout(() => { settle(); if (dirty && save()) arm(); }, delayMs);
+    timer?.unref?.();
+    waiting.add(flush);
+    if (!exitHooked) { exitHooked = true; process.on('exit', () => { for (const pending of [...waiting]) pending(); }); }
   };
   return {
+    change() { dirty = true; if (!timer && save()) arm(); },
+    flush,
+  };
+}
+const SESSIONS = 5000;
+function createUsage({ file, now = Date.now, warn = console.warn, timers, delayMs }) {
+  const stored = readJson(file, { version: 1, days: {}, sessions: {}, unknownDays: [] }, { validate: validUsage });
+  // Retired holds are ignored on read and disappear on the next spend write.
+  const data = { version: 1, days: stored.days, sessions: stored.sessions, unknownDays: stored.unknownDays || [] };
+  let sessionCount = Object.keys(data.sessions).length;
+  const writer = batchedWrite(() => writeJson(file, data), { timers, delayMs,
+    warn: error => warn(`Agentrix: the API usage ledger could not be saved (${error?.code || 'error'}); it is saved with the next change.`) });
+  return {
+    flush: writer.flush,
     record(sessionId, result, { replay = false, resume = false, rejected = false } = {}) {
       const snapshot = snapshotOf(result);
       if (replay || !sessionId) return { snapshot, deltaUsdMicros: null };
@@ -44,17 +71,21 @@ function createUsage({ file, now = Date.now, warn = console.warn }) {
       const baseline = previous?.cost ?? (resume ? null : 0);
       const regression = baseline !== null && snapshot.costUsdMicros < baseline;
       const delta = baseline === null ? null : regression ? snapshot.costUsdMicros : snapshot.costUsdMicros - baseline;
-      const at = now(), epoch = (previous?.epoch || 0) + (regression ? 1 : 0), next = structuredClone(data), day = localDay(at);
-      next.sessions[sessionId] = { cost: snapshot.costUsdMicros, epoch,
+      const at = now(), epoch = (previous?.epoch || 0) + (regression ? 1 : 0), day = localDay(at);
+      data.sessions[sessionId] = { cost: snapshot.costUsdMicros, epoch,
         seen: [...(previous?.seen || []), ...(resultId ? [resultId] : [])].slice(-256), at };
+      if (!previous) sessionCount++;
       if (delta === null) {
         // An imported transcript anchors history without charging it locally.
-        if (!next.unknownDays.includes(day)) next.unknownDays.push(day);
-      } else next.days[day] = (next.days[day] || 0) + delta;
+        if (!data.unknownDays.includes(day)) data.unknownDays.push(day);
+      } else data.days[day] = (data.days[day] || 0) + delta;
       const cutoff = localDay(at - 732 * 86400000);
-      for (const date of Object.keys(next.days)) if (date < cutoff) delete next.days[date];
-      next.sessions = Object.fromEntries(Object.entries(next.sessions).sort((a, b) => b[1].at - a[1].at).slice(0, 5000));
-      commit(next);
+      for (const date of Object.keys(data.days)) if (date < cutoff) delete data.days[date];
+      if (sessionCount > SESSIONS) {
+        data.sessions = Object.fromEntries(Object.entries(data.sessions).sort((a, b) => b[1].at - a[1].at).slice(0, SESSIONS));
+        sessionCount = SESSIONS;
+      }
+      writer.change();
       return { snapshot, deltaUsdMicros: delta, usageRecordId: `${sessionId}:${epoch}:${resultId || snapshot.costUsdMicros}` };
     },
     summary() {
@@ -67,4 +98,4 @@ function createUsage({ file, now = Date.now, warn = console.warn }) {
     baseline: id => data.sessions[id]?.cost ?? null,
   };
 }
-module.exports = { createUsage, snapshotOf };
+module.exports = { createUsage, snapshotOf, batchedWrite };

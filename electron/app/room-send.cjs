@@ -166,12 +166,13 @@ function memberOf(room, role) {
 
 function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true,
   authorize = () => true, awaitStart = () => true, completeTargets = () => {}, previewImage = src => src, now = Date.now,
-  pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null,
+  pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, roomClosed,
   translate = defaultTranslate }) {
   const resuming = new Set(), sending = new Map();
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
   const deliver = createRoomDelivery({ intervene, launch, authorize, awaitStart, uploadRemoteImages, now, translate });
-  const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, now, scheduleTimer, publish: completeTargets, report, translate,
+  const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
+    report, translate,
     validate: ({ entry, images }) => checkSend({ text: entry.blocks[0].text, images, targets: entry.deliveries.map(item => item.target) }),
     async retry(room, item, { entry, images }, claim) {
       const prior = targetRun(room, item.target);
@@ -197,7 +198,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     },
   });
   async function getScope(projectId, terminalId) {
-    if (!token(projectId) || !token(terminalId)) throw new Error('无效的房间请求。');
+    if (!token(projectId) || !token(terminalId)) throw Object.assign(new Error('无效的房间请求。'), { roomClosed: true });
     return scope(projectId, terminalId);
   }
 
@@ -286,7 +287,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       checkSendImages(checked.images, room.project.kind === 'ssh');
       return send({ ...room, terminalId }, checked);
     },
-    stopAndResume, refreshRoom: pending.refreshRoom,
+    stopAndResume, refreshRoom: pending.refreshRoom, forgetTerminal: pending.forgetTerminal, dispose: pending.dispose,
     async withdraw(projectId, terminalId, messageId, target) {
       if (!token(messageId) || !target || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId)) throw new Error('无效的撤回请求。');
       await pending.withdraw(projectId, terminalId, messageId, target);

@@ -49,14 +49,19 @@ const safeDimensions = size => size && size.every(side => side > 0 && side <= 16
 // The limit applies to base64 pixels, as it does in the transcript parser; MIME prefixes do not consume it.
 const payloadSize = url => url.length - url.indexOf(',') - 1;
 
+// A recent file's fingerprint: its first and last 64 KiB, so a check reads at most 128 KiB however large the picture. A
+// rewrite in the racy window changes the ends (a picture still being written lacks its tail), or its inode or ctime.
 function fileHash(file, size) {
   const fd = fs.openSync(file, 'r');
   try {
     const hash = createHash('sha256'), buffer = Buffer.alloc(Math.min(size, HEADER_LIMIT));
-    for (let at = 0; at < size;) {
-      const read = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - at), at);
-      if (!read) throw new Error('Picture changed while hashing');
-      hash.update(buffer.subarray(0, read)); at += read;
+    const tail = Math.max(HEADER_LIMIT, size - HEADER_LIMIT);
+    for (const start of tail < size ? [0, tail] : [0]) {
+      for (let at = start, end = Math.min(size, start + HEADER_LIMIT); at < end;) {
+        const read = fs.readSync(fd, buffer, 0, end - at, at);
+        if (!read) throw new Error('Picture changed while hashing');
+        hash.update(buffer.subarray(0, read)); at += read;
+      }
     }
     if (fs.fstatSync(fd).size !== size) throw new Error('Picture changed while hashing');
     return hash.digest('hex');
@@ -85,7 +90,7 @@ class PictureThumbnails {
       const stat = fs.statSync(file, { throwIfNoEntry: false });
       if (!stat?.isFile()) return values.unavailable;
       if (stat.size > FILE_LIMIT) return values.omitted;
-      const key = `file:${file}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
+      const key = `file:${file}:${stat.ino}:${stat.size}:${stat.mtimeMs}:${stat.ctimeMs}`;
       const cached = this.cache.get(key);
       if (cached && (!cached.hash || cached.hash === fileHash(file, stat.size))) {
         // Verified once the timestamp is outside the racy window: any later rewrite changes the key.

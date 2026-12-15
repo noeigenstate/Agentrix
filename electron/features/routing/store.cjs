@@ -20,6 +20,8 @@ const { pruneGuides } = require('./guide-cleanup.cjs');
 
 // Closing a store's watchers does not end its running conversations.
 const liveSessionSnapshots = new Map();
+// Launch snapshots a store keeps between publishes, oldest dropped first.
+const MAX_LAUNCHES = 32;
 const digest = value => createHash('sha256').update(value).digest('hex');
 const isRecord = value => Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 const configDigest = config => digest('agentrix-routing-config-v2\n' + canonicalJSON(config).json);
@@ -342,6 +344,7 @@ class RoutingStore {
       if (packed) routing.v2 = packed; else delete routing.v2;
     }
     for (const id of this.projectPaths.keys()) if (!projects.has(id)) this.projectPaths.delete(id);
+    this.forgetSessions(projectId => !projects.has(projectId));
     return modified;
   }
 
@@ -761,11 +764,11 @@ class RoutingStore {
     }
     const seats = this.seatsInfo(project.id), conductor = seats?.conductor === true;
     const weights = conductor ? String(this.routingNote() || '').slice(0, 8192) : '';
-    const key = JSON.stringify([project.id, remote, sessionId, agent, conductor, weights, seats?.effective, seats?.roles, seats?.catalog]);
+    const key = digest(JSON.stringify([project.id, remote, sessionId, agent, conductor, weights, seats?.effective, seats?.roles, seats?.catalog]));
     const frozen = this.sessionSnapshot(project.id, sessionId);
-    const snapshot = frozen || this.launches.get(key) || this.launchSnapshot(remote, seats, agent, weights);
+    const snapshot = frozen || this.launches.get(key)?.snapshot || this.launchSnapshot(remote, seats, agent, weights);
     const guide = !conductor ? null : snapshot.guide || this.launchSnapshot(remote, seats, agent, weights).guide;
-    if (!frozen) this.launches.set(key, snapshot);
+    if (!frozen) this.rememberLaunch(key, project.id, sessionId, snapshot);
     if (sessionId && started) {
       if (!frozen) this.freezeLaunch(project.id, sessionId, snapshot);
       if (guide && !remote) this.sessionSnapshot(project.id, sessionId).files.add(guide.path);
@@ -792,12 +795,26 @@ class RoutingStore {
     liveSessionSnapshots.set(this.sessionKey(projectId, sessionId), { ...structuredClone(snapshot), files });
   }
 
+  rememberLaunch(key, projectId, sessionId, snapshot) {
+    this.launches.delete(key);
+    this.launches.set(key, { projectId, sessionId, snapshot });
+    if (this.launches.size > MAX_LAUNCHES) this.launches.delete(this.launches.keys().next().value);
+  }
+
   endSession(projectId, sessionId) {
     if (!sessionId) return;
     liveSessionSnapshots.delete(this.sessionKey(projectId, sessionId));
-    for (const key of this.launches.keys()) {
-      const [project, , session] = JSON.parse(key);
-      if (project === projectId && session === sessionId) this.launches.delete(key);
+    for (const [key, launch] of this.launches) {
+      if (launch.projectId === projectId && launch.sessionId === sessionId) this.launches.delete(key);
+    }
+  }
+
+  // Drops the frozen sessions of this store's data folder whose project `gone` names: a removed project runs none.
+  forgetSessions(gone) {
+    const owner = canonical(this.dataDir);
+    for (const key of liveSessionSnapshots.keys()) {
+      const [dir, projectId] = JSON.parse(key);
+      if (dir === owner && gone(projectId)) liveSessionSnapshots.delete(key);
     }
   }
 
@@ -874,6 +891,7 @@ class RoutingStore {
 
   close() {
     this.closed = true;
+    this.launches.clear();
     for (const watcher of this.routingWatchers.values()) watcher.stop();
     this.routingWatchers.clear();
   }

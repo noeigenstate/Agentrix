@@ -1,4 +1,5 @@
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { execFile } = require('node:child_process');
@@ -103,7 +104,13 @@ async function requireIsolation(options = {}) {
   });
 }
 
-function register(runId, directory) { runs.set(runId, directory); }
+// A closed session removes its private directory, and release of a missing directory has nothing to do: forget those
+// runs here so the map holds only runs whose ACL records can still exist.
+function register(runId, directory) {
+  for (const [id, folder] of runs) if (!existsSync(folder)) runs.delete(id);
+  runs.set(runId, directory);
+}
+const registered = () => [...runs.keys()];
 
 async function markedPids(runId, job) {
   const { stdout } = await native(['list', runId, ...(job ? [job] : [])]);
@@ -162,5 +169,5 @@ async function runtimeRoots({ nodePath, env, command, protectedPaths = [] }) {
   return [...new Set(roots)];
 }
 
-module.exports = { initialize, hostState, requireIsolation, register, markedPids, killMarked, release, resolveExecutable, runtimeRoots, contained,
+module.exports = { initialize, hostState, requireIsolation, register, registered, markedPids, killMarked, release, resolveExecutable, runtimeRoots, contained,
   get executable() { return executable; } };

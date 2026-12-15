@@ -14,9 +14,17 @@ function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t,
     let resolve;
     const promise = new Promise(done => { resolve = done; });
     const timer = setTimeout(() => { if (editorCloseRequest?.id === id) { editorCloseRequest = null; resolve(false); } }, 60000);
+    timer.unref?.();
     editorCloseRequest = { id, promise, resolve: accepted => { clearTimeout(timer); editorCloseRequest = null; resolve(accepted); } };
     send('editor:request-close', id);
     return promise;
+  }
+
+  // A crashed or reloaded page has no editor left: nothing unsaved remains, and a close it was asked about may go ahead.
+  function resetEditor() {
+    editorDirty = false;
+    editorFile = null;
+    editorCloseRequest?.resolve(true);
   }
 
   function affectsEditor(id, paths, local = false) {
@@ -38,7 +46,7 @@ function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t,
     listen('editor:dirty', (value, id, filename) => { editorDirty = value === true; editorFile = editorDirty && typeof id === 'string' && typeof filename === 'string' ? { id, path: filename } : null; });
     listen('editor:close-result', (id, accepted) => { if (editorCloseRequest?.id === id) editorCloseRequest.resolve(accepted === true); });
   }
-  return { allowEditorClose, affectsEditor, getEditorFile: () => editorFile, registerEditorIpc };
+  return { allowEditorClose, affectsEditor, getEditorFile: () => editorFile, registerEditorIpc, resetEditor };
 }
 
 module.exports = { createEditorGuard, editorPath };

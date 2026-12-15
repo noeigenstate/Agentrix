@@ -95,6 +95,36 @@ test('all source references finish before models start and lanes overlap with st
   assert.ok(experiment.runs.every(run => run.score === 1));
 });
 
+test('a fetched source guards its cache only after fetch fills it; a source without fetch is guarded first', async t => {
+  const history = fakeProvider('history'), oss = fakeProvider('oss'), order = [], ossFetch = oss.fetch;
+  delete history.fetch;
+  history.guard = async () => { order.push('history guard'); return { protectedPaths: [], async check() {} }; };
+  oss.fetch = async (...args) => { order.push('oss fetch'); return ossFetch(...args); };
+  oss.guard = async () => {
+    // Like the oss and aa caches, this guard verifies at once and fails while the cache is cold.
+    if (!order.includes('oss fetch')) throw Object.assign(new Error('cold cache'), { fatal: true });
+    order.push('oss guard'); return { protectedPaths: [], async check() {} };
+  };
+  const f = await fixture(t, [history, oss]);
+  await f.engine.start(f.input); await f.engine.active.done;
+  assert.deepEqual(order, ['history guard', 'oss fetch', 'oss guard']);
+  assert.equal((await f.engine.list())[0].state, 'done');
+});
+
+test('quitting waits for a startup cleanup that is still running', async t => {
+  const root = await temporary(t), gate = deferred();
+  const engine = new LabEngine({ userData: root, getProjects: () => [], providers: [fakeProvider('oss')], prices: { models: {} },
+    sourceTools: { ...tools, docker: { async sweep() {}, async remove() {} } }, recovery: () => gate.promise });
+  await engine.ready;
+  const wait = engine.waitForQuit();
+  assert.ok(wait instanceof Promise, 'quit must wait for the cleanup task');
+  let settled = false; void wait.then(() => { settled = true; });
+  for (let n = 0; n < 5 && !settled; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.equal(settled, false);
+  gate.resolve([]); await wait;
+  assert.equal(engine.cleanupTask, null);
+});
+
 test('budget slices follow source estimates, sum to the budget and never rebalance', async t => {
   const providers = [fakeProvider('oss', { cost: 0.5 }), fakeProvider('aa', { cost: 1.5 })], ceilings = [];
   const f = await fixture(t, providers, { runner: async options => {
@@ -261,6 +291,31 @@ test('downloads verify hashes atomically, restrict every redirect and enforce si
   assert.equal(calls.length, 4); assert.deepEqual(await fs.readdir(root), ['payload']);
 });
 
+function trickleGet(chunks, stall) {
+  return (_url, _options, callback) => {
+    const request = new EventEmitter(); request.destroy = error => request.emit('error', error);
+    const reply = new Readable({ read() {} }); reply.statusCode = 200; reply.headers = {};
+    let sent = 0;
+    const timer = setInterval(() => {
+      if (sent < chunks) { reply.push(Buffer.from('x')); sent++; }
+      else { clearInterval(timer); if (!stall) reply.push(null); }
+    }, 10);
+    reply.once('close', () => clearInterval(timer));
+    queueMicrotask(() => callback(reply));
+    return request;
+  };
+}
+
+test('downloads bound idle time, not total time: a long steady body completes and a stalled body fails', { timeout: 5000 }, async t => {
+  const root = await temporary(t), target = path.join(root, 'payload'), idleMs = 250;
+  const sha256 = createHash('sha256').update('x'.repeat(40)).digest('hex'), options = { hosts: ['allowed.invalid'], sha256 };
+  const steady = tools.createTools({ idleMs, get: trickleGet(40) });
+  assert.deepEqual(await steady.download('https://allowed.invalid/code', target, options), { bytes: 40 });
+  const stalled = tools.createTools({ idleMs, get: trickleGet(3, true) });
+  await assert.rejects(stalled.download('https://allowed.invalid/code', target, options), /下载超时/);
+  assert.deepEqual(await fs.readdir(root), ['payload']);
+});
+
 test('pinned Git downloads keep protocol restrictions, isolated homes and disabled credentials', async t => {
   const root = await temporary(t), calls = [], commit = 'a'.repeat(40);
   const host = tools.createTools({ command: async (file, args, options) => {
@@ -320,6 +375,7 @@ test('Docker uses pinned images without mounts, bounds exec, preserves task exit
 
 test('generic references and the runner use the provider context and bind the broker to its container', async t => {
   const root = await temporary(t), id = randomUUID(), controller = new AbortController(), events = [];
+  const brokerSignal = new AbortController().signal;
   const provider = fakeProvider('aa', {
     prepare: async (_task, _scope, ctx) => {
       const cwd = path.join(ctx.workspaceRoot, 'task'); await fs.mkdir(cwd);
@@ -332,7 +388,10 @@ test('generic references and the runner use the provider context and bind the br
     },
   });
   const scopedTools = { ...tools, docker: {
-    async exec(container, argv) { events.push(['exec', container, argv]); return { code: 0, stdout: 'container', stderr: '' }; },
+    async exec(container, argv, options) {
+      events.push(['exec', container, argv]); assert.equal(options.signal, brokerSignal);
+      return { code: 0, stdout: 'container', stderr: '' };
+    },
     async remove(container) { events.push(['remove', container]); },
   } };
   const context = { tools: scopedTools, getProjects: () => [], credential: () => null, platform: process.platform,
@@ -342,7 +401,7 @@ test('generic references and the runner use the provider context and bind the br
     async start() { await fs.mkdir(this.control, { recursive: true }); },
     async broker(handler) { this.handler = handler; events.push('broker'); },
     async root(args, options) {
-      await this.handler({ argv: ['pwd'], timeoutMs: 1000 }); this.modelStarted = true;
+      await this.handler({ argv: ['pwd'], timeoutMs: 1000 }, { signal: brokerSignal }); this.modelStarted = true;
       await fs.writeFile(args[args.indexOf('--out') + 1], 'fixture answer');
       const { ended } = require('./helpers/dispatch-events.cjs');
       const event = ended('fixture', 'exit', { agent: 'claude', model: 'claude-sonnet-5-5' });
@@ -469,17 +528,20 @@ test('the history provider conforms and restores its real Node tests over an iso
   assert.ok(runCtx.session.calls.every(call => call.network === false));
 });
 
-test('Docker exec timeouts reap the container and recovery verifies its lab label before removal', async () => {
-  const id = 'e'.repeat(64), calls = [], installId = randomUUID();
-  const host = tools.createTools({ installId, command: async (_file, args) => {
+test('a timed-out or cancelled Docker exec ends only that exec and recovery verifies its lab label before removal', async () => {
+  const id = 'e'.repeat(64), calls = [], installId = randomUUID(), signal = new AbortController().signal;
+  let execSignal;
+  const host = tools.createTools({ installId, command: async (_file, args, options) => {
     calls.push(args);
-    if (args[0] === 'exec') throw new Error('timeout');
+    if (args[0] === 'exec') { execSignal = options.signal; throw new Error('timeout'); }
     return { code: 0, stdout: args[0] === 'create' ? id : '', stderr: '' };
   } });
   const run = host.docker.forRun(randomUUID());
   await run.create({ image: 'fixture/task', digest: 'sha256:' + 'f'.repeat(64), workdir: '/app', network: 'none' });
-  await assert.rejects(host.docker.exec(id, ['sleep', '999']), error => error.infrastructure === true);
-  assert.deepEqual(calls.at(-1), ['rm', '--force', id]);
+  await assert.rejects(host.docker.exec(id, ['sleep', '999'], { signal }), error => error.infrastructure === true);
+  assert.equal(execSignal, signal); assert.equal(calls.at(-1)[0], 'exec');
+  assert.equal(calls.some(args => args[0] === 'rm'), false, 'the task container outlives one failed command');
+  await run.remove(id); assert.deepEqual(calls.at(-1), ['rm', '--force', id]);
   const removedCalls = calls.length; await host.docker.remove(id); assert.equal(calls.length, removedCalls);
   await run.close();
   const recovered = tools.createTools({ installId, command: async (_file, args) => {

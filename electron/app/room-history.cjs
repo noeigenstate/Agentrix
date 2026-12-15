@@ -110,9 +110,11 @@ function activeFor(room, live, saved, legacyAgent) {
 }
 
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
-  publish = () => {} }) {
+  publish = () => {}, loaded = () => true }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
   function historyScope(projectId, terminalId) {
+    // Before the workspace is read at startup no pane is known yet: that is not a closed pane, and nothing of it may be dropped.
+    if (!loaded()) throw Object.assign(new Error('工作区尚未加载。'), { notReady: true });
     const found = findTerminal(terminalId);
     if (found?.project?.id !== projectId) throw new Error('项目或窗格已关闭。');
     const room = journal.room(projectId, terminalId);

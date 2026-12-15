@@ -1,16 +1,28 @@
+const fs = require('node:fs');
 const { readJson, writeJson } = require('../native-session/storage.cjs');
 const { agentEnvironment } = require('../agent-projection/env.cjs');
 function createCredentials({ file, safeStorage, platform = process.platform, onChange = () => {} }) {
   function secure() {
     if (!safeStorage?.isEncryptionAvailable() || platform === 'linux' && safeStorage.getSelectedStorageBackend?.() === 'basic_text') throw new Error('系统安全存储不可用。');
   }
+  // status() is asked on every refresh and send: the file is read again only when its time, size or identity changed.
+  const stampOf = () => {
+    const stat = fs.statSync(file, { throwIfNoEntry: false });
+    return stat ? `${stat.mtimeMs}:${stat.size}:${stat.ino}` : 'none';
+  };
+  let known = null;
+  const write = (value, saved) => { writeJson(file, value); known = { stamp: stampOf(), saved }; onChange(); return { saved }; };
   return {
-    status: () => ({ saved: typeof readJson(file, {}).encrypted === 'string' }),
+    status() {
+      const stamp = stampOf();
+      if (known?.stamp !== stamp) known = { stamp, saved: typeof readJson(file, {}).encrypted === 'string' };
+      return { saved: known.saved };
+    },
     save(key) {
       if (typeof key !== 'string' || !/^sk-ant-(?!admin)[\w-]{16,500}$/.test(key)) throw new Error('请输入有效的 Anthropic API 密钥。');
-      secure(); writeJson(file, { version: 1, encrypted: safeStorage.encryptString(key).toString('base64') }); onChange(); return { saved: true };
+      secure(); return write({ version: 1, encrypted: safeStorage.encryptString(key).toString('base64') }, true);
     },
-    clear() { writeJson(file, { version: 1 }); onChange(); return { saved: false }; },
+    clear() { return write({ version: 1 }, false); },
     read() {
       const { encrypted } = readJson(file, {}); if (!encrypted) return null;
       secure();

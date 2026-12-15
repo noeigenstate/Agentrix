@@ -7,11 +7,16 @@ let options, outcome;
 before(async () => { ({ options, outcome } = await import('../scripts/ui-acceptance.mjs')); });
 
 test('a release can inspect all changed views or a named subset in order', () => {
-  assert.deepEqual(options([]).names, ['mentions', 'directory', 'member-window', 'stuck', 'memory', 'results', 'routing', 'picture-mention', 'receipts', 'native-notice', 'wake', 'narrow-report', 'other-windows']);
+  assert.deepEqual(options([]).names, ['mentions', 'directory', 'member-window', 'stuck', 'memory', 'results', 'routing', 'picture-mention', 'receipts', 'native-notice', 'wake', 'narrow-report', 'other-windows', 'reading-width']);
   const exe = 'packaged app';
   assert.deepEqual(options(['--executable', exe, 'stuck', 'mentions', 'stuck']), { executable: exe, names: ['stuck', 'mentions'] });
   assert.throws(() => options(['toString']), /未知界面/);
   assert.throws(() => options(['--executable']));
+});
+
+test('the conversation column is 800px up to a panel of about 950px, then 84% of it up to 1200px, inside the panel margins', async () => {
+  const { columnWidth } = await import('../scripts/ui-acceptance-views.mjs');
+  assert.deepEqual([800, 900, 1200, 1600, 2560].map(panel => Math.round(columnWidth(panel, 38))), [712, 800, 1008, 1200, 1200]);
 });
 
 test('missing evidence and failed setup cannot approve a view', () => {

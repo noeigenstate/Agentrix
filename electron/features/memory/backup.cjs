@@ -426,7 +426,7 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
       handle.on?.('error', () => {
         handle.close();
         if (watchers.get(id) === handle) watchers.delete(id);
-        if (!stopped && projects.has(id)) { fallbackIds.add(id); syncFallback(); }
+        if (!stopped && projects.get(id) === state) { fallbackIds.add(id); syncFallback(); }
       });
       watchers.set(id, handle);
       fallbackIds.delete(id);
@@ -437,7 +437,7 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
     }
   }
   function check(id, state, since = state.checkedAt) {
-    if (stopped || state.checkedAt == null || state.loading || state.job) return;
+    if (stopped || projects.get(id) !== state || state.checkedAt == null || state.loading || state.job) return;
     try {
       const db = getDb(id);
       if (isUnavailable(db)) return;
@@ -462,6 +462,13 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
           check(id, state);
         });
       return state.loading;
+    },
+    // A released project's watch ends here; a later start attaches a new one.
+    forget(id) {
+      watchers.get(id)?.close();
+      watchers.delete(id);
+      fallbackIds.delete(id);
+      syncFallback();
     },
     dispose() {
       stopped = true;
@@ -489,7 +496,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
   function schedule(id, state) {
     clearTimeout(state.timer);
     state.timer = null;
-    if (disposed || flushing || state.job || state.since == null) return;
+    if (disposed || projects.get(id) !== state || flushing || state.job || state.since == null) return;
     const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)));
     state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
@@ -542,6 +549,18 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
         flushing = false;
         for (const [id, state] of projects) schedule(id, state);
       }
+    },
+    // Ends one project's watch after its running export and its pending one, as an exit does for every project. A later
+    // watch of the same project finds what changed since the last export from the export's own write number.
+    async release(id) {
+      const state = projects.get(id);
+      if (!state) { watcher.forget(id); return; }
+      await state.loading;
+      await state.job;
+      if (state.since != null && !disposed) await flush(id, state);
+      clearTimeout(state.timer);
+      watcher.forget(id);
+      if (projects.get(id) === state) projects.delete(id);
     },
     dispose() {
       disposed = true;

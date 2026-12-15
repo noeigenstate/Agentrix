@@ -5,6 +5,7 @@
 // at once, with what waited before it.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
+import { onWorkspaceGone, projectGone, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { nativeBridge } from './native-bridge.ts';
 import { type NativeHistory, type NativeModel, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
 
@@ -23,7 +24,8 @@ const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed
 // A switch moving changes how many sessions Settings says are waiting.
 const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed', 'turn.completed', 'switch.updated']);
 
-let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
+let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null;
+let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
 const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), takenHandoffs = new Map<string, number>();
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
@@ -45,7 +47,7 @@ function publish(terminalId: string, entry: NativeEntry) {
 function bump() { usageRevision += 1; listeners.forEach(listener => listener()); }
 // One project's numbers changed in main: only that project's usage card reads again.
 function bumpProject(change: { projectId?: unknown } | null | undefined) {
-  if (typeof change?.projectId !== 'string') return;
+  if (typeof change?.projectId !== 'string' || projectGone(change.projectId)) return;
   projectRevisions.set(change.projectId, (projectRevisions.get(change.projectId) ?? 0) + 1);
   listeners.forEach(listener => listener());
 }
@@ -76,7 +78,8 @@ async function load(terminalId: string) {
   const early = takeBatch(terminalId);
   if (early.length) waiting.set(terminalId, [...early, ...waiting.get(terminalId) ?? []]);
   const result = await bridge.snapshot(terminalId).catch(() => null);
-  loading.delete(terminalId);
+  // A terminal forgotten meanwhile (closed, its project removed) takes no entry back.
+  if (!loading.delete(terminalId)) return;
   const known = entries.get(terminalId), asked = waiting.get(terminalId) ?? [];
   waiting.delete(terminalId);
   const snapshot = result?.ok && result.value ? fromSnapshot(result.value) : null;
@@ -95,6 +98,8 @@ const newHandoff = (terminalId: string, handoff: NativeHandoff | undefined) => (
 function onEvent(event: AgentEvent) {
   const terminalId = event.terminalId, known = entries.get(terminalId);
   if (!event.replay && USAGE_EVENTS.has(event.type)) bump();
+  // A terminal closed or removed keeps no entry: its late events are dropped until the workspace shows it again.
+  if (terminalGone(terminalId)) return;
   const rebound = leadBindingChanged(event);
   if (!known || loading.has(terminalId) || rebound) {
     // A committed lead already has a complete new binding and the owner's draft in its snapshot.
@@ -128,6 +133,7 @@ function flush(terminalId: string) {
 function listen() {
   if (!stopListening) stopListening = nativeBridge()?.onEvent(onEvent) ?? null;
   if (!stopUsageListening) stopUsageListening = nativeBridge()?.onUsageChanged?.(bumpProject) ?? null;
+  stopForgetting ??= onWorkspaceGone(forget);
 }
 
 function subscribe(listener: () => void) {
@@ -239,9 +245,26 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
   return handoff.draft;
 }
 
+// Terminals the workspace no longer has (closed, or their project removed), and removed projects: their sessions, main's word on them, the drafts
+// they took, their timers and the projects' usage revisions go, so a long-lived window holds only what it still shows.
+function forget({ terminalIds, projectIds }: Gone) {
+  const closed = new Set(terminalIds);
+  for (const id of closed) {
+    takeBatch(id); clearTimeout(resyncing.get(id));
+    for (const held of [resyncing, waiting, mainSessions, takenHandoffs, historyAsks]) held.delete(id);
+    loading.delete(id);
+  }
+  for (const id of projectIds) projectRevisions.delete(id);
+  const kept = new Map([...entries].filter(([id]) => !closed.has(id)));
+  const switches = new Set([...dismissedSwitches].filter(key => !closed.has(key.slice(0, key.lastIndexOf('/')))));
+  if (kept.size === entries.size && switches.size === dismissedSwitches.size) return;
+  entries = kept; dismissedSwitches = switches;
+  listeners.forEach(listener => listener());
+}
+
 // Tests: forget everything and stop listening.
 export function disposeNativeStore() {
-  stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null;
+  stopListening?.(); stopListening = null; stopUsageListening?.(); stopUsageListening = null; stopForgetting?.(); stopForgetting = null;
   for (const timer of resyncing.values()) clearTimeout(timer);
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();

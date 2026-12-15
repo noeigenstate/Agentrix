@@ -57,9 +57,12 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
   contents.session.setPermissionCheckHandler((source, permission, _origin, details) => allowPlayerFullscreen(source, permission, details) || permission === 'media' && isAppFrame(source, details) && details.mediaType === 'audio');
 }
 
-function registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure }) {
+function registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset = () => {} }) {
   let attempts = 0, lastCrash = 0, timer, stopped = false;
+  // A new page starts without the old one's editor, terminal focus or file tree; main forgets what the old one told it.
+  window.webContents.on('did-navigate', () => onRendererReset());
   window.webContents.on('render-process-gone', (_event, details) => {
+    onRendererReset();
     console.error(`Window renderer gone: ${JSON.stringify({ reason: details.reason, exitCode: details.exitCode, terminalRenderer: getSettings().terminalRenderer })}`);
     if (isQuitting() || window.isDestroyed() || details.reason === 'clean-exit' || stopped || timer) return;
     const now = Date.now();
@@ -79,7 +82,7 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
 }
 
 function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, requestQuit, report, send, updateIndicators, clearAttention,
-  showRendererFailure, platform = process.platform }) {
+  showRendererFailure, onRendererReset, platform = process.platform }) {
   // Native fullscreen can temporarily mark a visible window as occluded.
   // Keep its live terminals and zoom painting; throttle only after hiding it.
   for (const event of ['hide', 'minimize']) window.on(event, () => window.webContents.setBackgroundThrottling(true));
@@ -92,7 +95,7 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
     updateIndicators();
     send('window:fullscreen-changed', fullscreen);
   });
-  registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure });
+  registerRendererRecovery({ window, getSettings, isQuitting, showRendererFailure, onRendererReset });
   window.on('close', event => {
     if (isQuitting()) return;
     event.preventDefault();

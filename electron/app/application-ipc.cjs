@@ -47,7 +47,7 @@ function registerApplicationIpc(host) {
   registerGitIpc({ handle, findProject, projectGit,
     setBranch: (id, branch) => { setBranch(id, branch); if (branch) host.syncProjectCommits?.(store.findTerminal(id)?.project); },
     affectsEditor, allowEditorClose, getWindow: () => host.window, dialog, t });
-  registerVoiceIpc({ handle, voiceManager, findProject, getSettings: () => store.settings, send });
+  host.voiceSegments = registerVoiceIpc({ handle, voiceManager, findProject, getSettings: () => store.settings, send })?.segments;
   registerEditorIpc({ handle, listen });
   registerReadingIpc(host, handle);
   registerNativeIpc({ handle });
@@ -69,14 +69,17 @@ function registerTitlebarState(host, listen) {
   if ((host.process || process).platform === 'darwin') listen('titlebar:state', state => host.macTitlebar?.update(state));
 }
 
-function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions }, id) {
+function removeProject({ projectAccounts, codexAccounts, clearDispatchAccount, store, ciWatch, sessions, nativeSessions, releaseProjectMemory }, id) {
+  const leaving = store.projects?.find(project => project.id === id);
   ciWatch?.cancelProject(id);
-  ownerDecisionsOf(sessions)?.clearProject(store.projects?.find(project => project.id === id), true);
+  ownerDecisionsOf(sessions)?.clearProject(leaving, true);
   projectAccounts.close(id);
   codexAccounts.closeProject(id);
   clearDispatchAccount(id);
   nativeSessions?.forgetProject?.(id);
   store.remove(id);
+  // The memory thread lets go of the project's database connections and file watches; opening the project again opens them anew.
+  if (leaving) void releaseProjectMemory?.(leaving);
 }
 
 function registerAppWorkspace(host, handle) {

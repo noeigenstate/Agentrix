@@ -519,10 +519,14 @@ class VoiceManager {
     if (this.closed) return Promise.reject(new Error('识别已取消。'));
     const id = ++this.sequence;
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => { this.requests.delete(id); reject(new Error('识别超时，请缩短录音后重试。')); }, 2 * 60 * 1000);
+      // A worker silent this long is stuck: it is let go, so the next recognition starts a fresh one.
+      const timer = setTimeout(() => { this.requests.delete(id); this.releaseWorker(); reject(new Error('识别超时，请缩短录音后重试。')); }, 2 * 60 * 1000);
+      timer.unref?.();
       this.requests.set(id, { resolve: value => { clearTimeout(timer); resolve(value); }, reject: error => { clearTimeout(timer); reject(error); } });
-      const worker = this.engine();
-      worker.postMessage({ id, samples, ...(hotwords && this.workerModel === 'qwen3' ? { hotwords } : {}) }, [samples.buffer]);
+      try {
+        const worker = this.engine();
+        worker.postMessage({ id, samples, ...(hotwords && this.workerModel === 'qwen3' ? { hotwords } : {}) }, [samples.buffer]);
+      } catch (error) { this.requests.get(id)?.reject(error); this.requests.delete(id); }
     });
   }
   // Shutdown: stop any download and fail pending recognitions before the worker goes away; resolves once every

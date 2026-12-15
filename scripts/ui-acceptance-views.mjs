@@ -1,5 +1,4 @@
 import fs from 'node:fs/promises';
-import { codexPanelEvents, openCodexPanel } from './native-session-smoke.mjs';
 import { members, narrow, nativeNotice, note, pictureFile, receipts, refusals, report, wake } from '../tests/fixtures/ui-acceptance.mjs';
 
 const field = (name, selector, extra) => ({ name, selector, ...extra });
@@ -8,6 +7,9 @@ const button = (name, selector) => field(name, selector, { text: true, button: t
 const check = (name, pass, detail = '') => ({ name, pass, detail });
 const cardFor = (page, name) => page.locator('.team-member-main').filter({ has: page.getByText(name, { exact: true }) });
 const markFor = status => status === 'idle' || status === 'unread' ? 'online' : status;
+// A role's card and window read its calls, which carry no owner wait since f5e2b91c retired it: a waiting role reads as working there (blue).
+// Only the @ list, from main's room members, still marks it amber.
+const cardStatus = status => status === 'awaiting' ? 'working' : status;
 const colorFor = { online: '--success', working: '--running', awaiting: '--warning', stuck: '--danger' };
 
 // pseudo: the colour of the element's ::before (a dot drawn before its words) in place of its own.
@@ -23,6 +25,12 @@ async function colorCheck(target, name, token, property = 'backgroundColor', pse
 }
 
 // Words that never arrived (layout B): the quiet grey, with the warning colour only on the dot before them.
+// A small label on its own light ground: a background that is neither transparent nor the conversation's own.
+const tinted = async (target, name) => {
+  const [own, view] = await target.evaluate(el => [getComputedStyle(el).backgroundColor, getComputedStyle(el.closest('.reading-view')).backgroundColor]);
+  return check(name, own !== 'rgba(0, 0, 0, 0)' && own !== view, own + ' / ' + view);
+};
+
 const quietWarning = target => Promise.all([colorCheck(target, '未送达的话为灰字', '--text-2', 'color'),
   colorCheck(target, '未送达前的点为警示色', '--warning', 'backgroundColor', '::before')]);
 
@@ -45,8 +53,8 @@ async function directory({ app, page, shot }) {
   // Finish one call after the team is visible to reproduce a genuinely unread reply.
   await page.locator('.team-directory-list').waitFor();
   await app.evaluate(() => globalThis.uiAcceptanceUnread());
-  for (const [seat, name, status, word] of members) {
-    const card = cardFor(page, name), mark = '.team-member-dot, .team-member-clock';
+  for (const [seat, name, listed, word] of members) {
+    const card = cardFor(page, name), mark = '.team-member-dot, .team-member-clock', status = cardStatus(listed);
     await card.scrollIntoViewIfNeeded();
     const extra = await card.evaluate((el, [status, word]) => {
       const li = el.closest('li'), preview = el.querySelector('.team-member-preview');
@@ -70,7 +78,7 @@ async function memberWindow({ app, page, shot }) {
     } else await cardFor(page, name).click();
     const head = page.locator('.member-window-head'), mark = '.member-window-avatar .member-window-dot, .member-window-clock';
     await head.getByText(name, { exact: true }).waitFor();
-    const state = markFor(status), extra = [check('标题栏状态', await head.locator('.member-window-avatar.is-' + state).count() === 1)];
+    const state = markFor(cardStatus(status)), extra = [check('标题栏状态', await head.locator('.member-window-avatar.is-' + state).count() === 1)];
     if (state !== 'offline') extra.push(await colorCheck(head.locator(mark), '标题栏状态点颜色', colorFor[state]));
     await shot(seat, head, [field('状态标记', mark), label('名字', '.member-window-who b'), label('状态说明', '.member-window-status'), field('操作按钮', '.member-window-actions')], extra);
     await head.locator('[data-close]').click();
@@ -158,14 +166,14 @@ async function results({ page, shot }) {
   // The member list arrives a moment after the reload; the whole-window shots show it.
   await page.locator('.team-member-main').first().waitFor();
   const opening = page.locator('[data-room-entry="run:report"] .room-report-lead');
-  await opening.scrollIntoViewIfNeeded();
-  await shot('opening', opening, [label('结论', '.room-report-lead')], [
+  await wheelIntoView(page, opening);
+  await shot('opening', opening, [label('结论', '')], [
     check('结论旁没有通过和失败次数', await page.locator('[data-room-entry="run:report"] .room-checks').count() === 0),
   ]);
   const item = page.locator('[data-room-entry="run:report"]'), body = item.locator('.room-report');
   const points = body.locator('.room-report-points > .room-report-unit');
-  await body.scrollIntoViewIfNeeded();
   const lead = body.locator('.room-report-lead');
+  await wheelIntoView(page, lead);
   await shot('long', body, [label('结论', '.room-report-lead'), label('第一条', '.room-report-points > .room-report-unit:first-child')], [
     check('结论加大半粗', await lead.evaluate(el => +getComputedStyle(el).fontWeight === 600 && parseFloat(getComputedStyle(el).fontSize) === 18)),
     check('汇报在浅底卡片里', await item.locator('.reading-step.is-report > .reading-step-body').evaluate(el => getComputedStyle(el).backgroundColor !== 'rgba(0, 0, 0, 0)')),
@@ -404,17 +412,10 @@ async function standsAbove(page, input) {
   return check('提示在输入框上方并留出间距', gap >= 8 && toast.top >= 0 && toast.bottom <= height, '间距 ' + gap.toFixed(1) + ' 像素');
 }
 
-// An error from main while a native session is open: the app's message stands above the box, also after the box grows to four lines.
-// The native session is opened by the session events main sends; this terminal stays native until the next reload.
+// An error from main while the lead's native session is open (the fixture's lead is one): the app's message stands above the box, also after the box
+// grows to four lines.
 async function nativeNoticeView({ app, page, shot }) {
-  const { value } = await page.evaluate(() => window.agentrix.getState()), project = value.projects[0], terminalId = project.terminals[0].id;
-  const emit = events => app.evaluate(({ BrowserWindow }, list) => { for (const item of list) BrowserWindow.getAllWindows()[0].webContents.send('native:event', item); }, events);
-  await app.evaluate(() => globalThis.uiAcceptanceNative(true));
-  try { await nativeNoticeShots(page, app, shot, emit, project.id, terminalId); } finally { await app.evaluate(() => globalThis.uiAcceptanceNative(false)); }
-}
-
-async function nativeNoticeShots(page, app, shot, emit, projectId, terminalId) {
-  await openCodexPanel(emit, codexPanelEvents(projectId, terminalId));
+  const { value } = await page.evaluate(() => window.agentrix.getState()), terminalId = value.projects[0].terminals[0].id;
   const input = '[data-terminal-id="' + terminalId + '"] .reading-view[data-native-session] .reading-composer', box = page.locator(input + ' textarea');
   await box.waitFor({ timeout: 15000 });
   await app.evaluate(({ BrowserWindow }, text) => BrowserWindow.getAllWindows()[0].webContents.send('app:error', text), nativeNotice.error);
@@ -459,5 +460,75 @@ async function otherWindows({ page, shot }) {
   await shot('team', team, [], [await fits('团队与模型', team)]);
 }
 
+// The text column's width the conversation is drawn at in a panel this wide: 800px up to about 950px, then 84% of the panel, at most 1200px, and never
+// past the panel's own side margins (left, the space beside the column on each side).
+export const columnWidth = (panel, left, gutter = 6) => Math.min(panel - 2 * gutter - 2 * left, Math.min(1200, Math.max(800, panel * 0.84)));
+
+// Resize the app's window to this content size and wait until the page has it (a display smaller than asked keeps what it can give).
+async function resizeTo(app, page, width, height) {
+  await app.evaluate(({ BrowserWindow }, [width, height]) => { const win = BrowserWindow.getAllWindows()[0]; win.unmaximize(); win.setContentSize(width, height); }, [width, height]);
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await page.waitForTimeout(400);
+}
+
+// The room's conversation at one window width: the column follows columnWidth, the message box spans it and stands equally far from both sides of the
+// panel, your message and the report card end where the box ends, and nothing runs out of the panel sideways.
+async function columnAt(page, shot, state) {
+  const panel = page.locator('.reading-view').filter({ has: page.locator('[data-room-entry="run:report"]') });
+  // The panel settles after the pane's toggle or a resize: wait until its width holds for 300ms.
+  for (let i = 0; i < 20 && !await panel.evaluate(el => new Promise(resolve => { const w = el.getBoundingClientRect().width; setTimeout(() => resolve(el.getBoundingClientRect().width === w), 300); })); i++);
+  const m = await panel.evaluate(view => {
+    const box = selector => view.querySelector(selector).getBoundingClientRect(), probe = Object.assign(document.createElement('div'), { style: 'position:absolute;width:var(--reading-left)' });
+    view.append(probe);
+    const left = probe.getBoundingClientRect().width;
+    probe.remove();
+    const p = view.getBoundingClientRect(), content = box('.reading-content'), composer = box('.reading-composer');
+    return { panel: p.width, left, column: content.width, contentLeft: content.left, contentRight: content.right, composerLeft: composer.left, composerRight: composer.right,
+      gapLeft: composer.left - p.left, gapRight: p.right - composer.right, card: box('.reading-step.is-report > .reading-step-body').right, bubble: box('.reading-user').right,
+      window: innerWidth, page: document.documentElement.scrollWidth,
+      pane: !!document.querySelector('.activity-pane')?.checkVisibility(), toast: [...document.querySelectorAll('.error-toast')].map(el => el.textContent).join('、') };
+  });
+  const expected = columnWidth(m.panel, m.left), out = await sideways(panel), near = (a, b) => Math.abs(a - b) <= 1, px = n => n.toFixed(1);
+  const row = await shot(state, panel, [field('输入框', '.reading-composer'), field('发送按钮', '.reading-send')], [
+    check('文字栏宽度符合规则', near(m.column, expected), '面板 ' + px(m.panel) + ' · 文字栏 ' + px(m.column) + ' · 应为 ' + px(expected)),
+    check('输入框左右边缘与文字栏对齐', near(m.composerLeft, m.contentLeft) && near(m.composerRight, m.contentRight),
+      [m.composerLeft, m.contentLeft, m.composerRight, m.contentRight].map(px).join(' / ')),
+    check('输入框到面板两边距离相等', near(m.gapLeft, m.gapRight), px(m.gapLeft) + ' / ' + px(m.gapRight)),
+    check('汇报卡片、你的消息右边缘与输入框对齐', near(m.card, m.composerRight) && near(m.bubble, m.composerRight), [m.composerRight, m.card, m.bubble].map(px).join(' / ')),
+    check('没有内容横向超出', !out.length && m.page <= m.window, [...new Set(out)].join('、') + (m.page > m.window ? ' 页面宽 ' + m.page : '')),
+    check('没有报错提示', !m.toast, m.toast),
+  ]);
+  row.viewport = await page.evaluate(() => [innerWidth, innerHeight]);
+  row.panel = m.panel;
+  return { row, pane: m.pane };
+}
+
+// The column at the window's width with the activity pane hidden and shown (its toggle in the title bar). A 1024 wide window is measured as it is; any
+// other run widens the window to about 1600 and then 2560 (or the most the display gives) and puts the window back afterwards.
+async function readingWidth({ app, page, shot }) {
+  await page.locator('[data-room-entry="run:report"]').waitFor();
+  const before = await app.evaluate(({ BrowserWindow }) => { const win = BrowserWindow.getAllWindows()[0]; return { bounds: win.getBounds(), maximized: win.isMaximized() }; });
+  const small = await page.evaluate(() => innerWidth === 1024), toggle = page.locator('.activity-toggle');
+  const shown = () => page.locator('.focus-mode .project-panel.has-activity').count().then(Boolean);
+  const setPane = async open => {
+    if (await shown() !== open) await toggle.click();
+    await page.waitForFunction(open => !!document.querySelector('.focus-mode .project-panel.has-activity') === open, open);
+  };
+  try {
+    for (const width of small ? [1024] : [1600, 2560]) {
+      if (!small) await resizeTo(app, page, width, 900);
+      for (const open of [false, true]) {
+        await setPane(open);
+        const { row, pane } = await columnAt(page, shot, 'w' + width + (open ? '-pane' : ''));
+        row.checks.push(check('窗口宽 ' + width, Math.abs(row.viewport[0] - width) <= 1, row.viewport.join('×')), check(open ? '活动栏显示' : '活动栏隐藏', pane === open));
+        if (open) row.checks.push(check('额度卡片显示', await page.locator('.activity-pane .activity-card').first().isVisible()));
+      }
+    }
+  } finally {
+    await setPane(false).catch(() => {});
+    if (!small) await app.evaluate(({ BrowserWindow }, { bounds, maximized }) => { const win = BrowserWindow.getAllWindows()[0]; win.setBounds(bounds); if (maximized) win.maximize(); }, before);
+  }
+}
+
 export const views = { mentions, directory, 'member-window': memberWindow, stuck, memory, results, routing, 'picture-mention': pictureMention, receipts: receiptsView,
-  'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport, 'other-windows': otherWindows };
+  'native-notice': nativeNoticeView, wake: wakeView, 'narrow-report': narrowReport, 'other-windows': otherWindows, 'reading-width': readingWidth };

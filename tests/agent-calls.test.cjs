@@ -85,6 +85,19 @@ test('display retirement waits for a live process and never repeats completion o
   assert.equal(calls.calls.get('retained-live-helper').reviewed, undefined);
 });
 
+test('a helper still alive after its end is asked less and less often and its row retires at the ten-minute limit', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let asked = 0, completions = 0;
+  const calls = new AgentCalls({ dispatchAlive: () => { asked++; return true; }, finished: () => completions++ }); t.after(() => calls.reset());
+  finishDispatch(calls, 'lingering-helper', 'exit', 0);
+  t.mock.timers.tick(3000); t.mock.timers.tick(999); assert.equal(asked, 1);
+  t.mock.timers.tick(1); t.mock.timers.tick(2000); assert.equal(asked, 3, 'the second wait doubles the first');
+  for (let second = 0; second < 600; second++) t.mock.timers.tick(1000);
+  assert.equal(calls.calls.get('lingering-helper').hidden, true, 'taken as gone at the limit');
+  assert.equal(asked, 25, 'waits double up to thirty seconds');
+  t.mock.timers.tick(600_000); assert.equal(asked, 25); assert.equal(completions, 1);
+});
+
 test('background Agent completion retires its display without deleting its receipt', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const calls = new AgentCalls({ local: false }); t.after(() => calls.reset());

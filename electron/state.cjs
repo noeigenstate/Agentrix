@@ -444,8 +444,10 @@ class WorkspaceStore {
   }
 
   acknowledge(id) {
+    // Viewing a project already read writes nothing: each save rewrites the whole workspace, project pictures included.
     const project = this.projects.find(p => p.id === id);
-    if (project) project.unread = 0;
+    if (!project?.unread) return;
+    project.unread = 0;
     this.save();
   }
 

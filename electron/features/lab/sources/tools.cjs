@@ -89,7 +89,14 @@ function allowedUrl(value, hosts) {
   return url;
 }
 
-function createTools({ command = hostCommand, get = https.get, now = () => new Date().toISOString(), installId } = {}) {
+// The response body as chunks: a stalled body fails after idleMs without data, however long the whole download takes.
+async function* body(reply, idleMs) {
+  const timer = setTimeout(() => reply.destroy(infrastructure('实验下载超时。')), idleMs);
+  try { for await (const chunk of reply) { timer.refresh(); yield chunk; } }
+  finally { clearTimeout(timer); }
+}
+
+function createTools({ command = hostCommand, get = https.get, now = () => new Date().toISOString(), installId, idleMs = 30000 } = {}) {
   const fetches = new Map(), containers = new Map(), removed = new Set(), live = new Set();
   const environment = async operation => {
     const home = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-lab-tool-'));
@@ -100,10 +107,11 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
   const response = async (url, { hosts, signal, headers = {}, redirects = 4 } = {}) => {
     for (let count = 0; ; count++) {
       aborted(signal); url = allowedUrl(url, hosts);
+      // This timer covers only connecting and the response head; body() bounds the body by idle time.
       const reply = await new Promise((resolve, reject) => {
-        const request = get(url, { signal, headers }, reply => { reply.on('error', () => {}); resolve(reply); });
-        const timer = setTimeout(() => request.destroy(infrastructure('实验下载超时。')), 30000);
-        request.once('close', () => clearTimeout(timer));
+        let timer;
+        const request = get(url, { signal, headers }, reply => { clearTimeout(timer); reply.on('error', () => {}); resolve(reply); });
+        timer = setTimeout(() => request.destroy(infrastructure('实验下载超时。')), idleMs);
         request.once('error', () => { clearTimeout(timer); reject(infrastructure('实验下载失败。')); });
       });
       if ([301, 302, 303, 307, 308].includes(reply.statusCode)) {
@@ -130,7 +138,7 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
       if (Number(reply.headers['content-length']) > maxBytes) throw infrastructure('实验下载超过大小限制。');
       handle = await fs.open(temporary, 'wx', 0o600);
       const hash = createHash('sha256'); let bytes = 0;
-      for await (const chunk of reply) {
+      for await (const chunk of body(reply, idleMs)) {
         aborted(signal); bytes += chunk.length;
         if (bytes > maxBytes) throw infrastructure('实验下载超过大小限制。');
         hash.update(chunk); await handle.write(chunk);
@@ -174,7 +182,7 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
         const reply = await response('https://artificialanalysis.ai/api/v2/language/models?page=' + page,
           { hosts: ['artificialanalysis.ai'], signal, headers: { 'x-api-key': key }, redirects: 0 });
         const chunks = []; let size = 0;
-        for await (const chunk of reply) {
+        for await (const chunk of body(reply, idleMs)) {
           size += chunk.length;
           if (size > 4 * 1024 * 1024) { reply.destroy(); throw new Error(); }
           chunks.push(chunk);
@@ -278,15 +286,16 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
         await dockerCommand(['rm', '--force', id || name]).catch(() => {}); if (id) containers.delete(id); throw error;
       }
     },
-    async exec(id, argv, { timeoutMs = 120000, stdin = '' } = {}) {
+    // A failed, timed-out or cancelled command ends only its own exec; the task container stays for the run.
+    async exec(id, argv, { timeoutMs = 120000, stdin = '', signal } = {}) {
       containerId(id);
       if (!Array.isArray(argv) || !argv.length || argv.length > 128 ||
         argv.some(arg => typeof arg !== 'string' || arg.length > 8192 || arg.includes('\0')) ||
         typeof stdin !== 'string' || Buffer.byteLength(stdin) > 256 * 1024 ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 20 * 60000) throw infrastructure('无效的容器命令。');
       let result;
-      try { result = await environment(async env => command('docker', ['exec', '-i', id, ...argv], { env, timeoutMs, stdin })); }
-      catch { await docker.remove(id, containers.get(id)).catch(() => {}); throw infrastructure('Docker 操作失败。'); }
+      try { result = await environment(async env => command('docker', ['exec', '-i', id, ...argv], { env, timeoutMs, stdin, signal })); }
+      catch { throw infrastructure('Docker 操作失败。'); }
       if (result.code === null || /Error response from daemon|Cannot connect to the Docker daemon|OCI runtime exec failed/i.test(result.stderr)) {
         throw infrastructure('Docker 操作失败。');
       }

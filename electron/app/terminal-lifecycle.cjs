@@ -262,6 +262,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (!preserveSwitch && !preserveCalls) {
     deps.rooms?.forgetTerminal?.(id);
     deps.roomHost?.forgetTerminal?.(id);
+    deps.forgetRoleNotices?.(id);
     ownerDecisionsOf(deps.sessions)?.clear(id, { forget: true });
     deps.discardRoleEnds?.(id);
     deps.ciWatch?.cancelTerminal(id);

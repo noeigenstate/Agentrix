@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowDown, ArrowUp, X } from '@phosphor-icons/react';
 import type { GitDiff } from '../../shared/types';
-import { findMatches, matchFrom, stepMatch, type Match } from './editor-find';
+import { findMatches, lineAt, matchFrom, stepMatch, type Match } from './editor-find';
 import { findConflicts, lineMarks, type Conflict } from '../git/editor-git';
 export { findConflicts, resolveConflict, type Conflict } from '../git/editor-git';
 import { t } from '../../shared/i18n';
@@ -19,7 +19,7 @@ function useEditorView(editor: RefObject<HTMLTextAreaElement | null>): EditorVie
     const node = editor.current; if (!node) return;
     const measure = () => { const style = getComputedStyle(node); setView({ top: node.scrollTop, left: node.scrollLeft, height: node.clientHeight, line: parseFloat(style.lineHeight) || 24, padding: parseFloat(style.paddingTop) || 0, paddingLeft: parseFloat(style.paddingLeft) || 0 }); };
     const scroll = () => setView(value => ({ ...value, top: node.scrollTop, left: node.scrollLeft }));
-    const select = () => { if (document.activeElement === node) setCaret(node.value.slice(0, node.selectionStart).split('\n').length - 1); };
+    const select = () => { if (document.activeElement === node) setCaret(lineAt(node.value, node.selectionStart)); };
     measure(); select();
     const resize = new ResizeObserver(measure); resize.observe(node);
     node.addEventListener('scroll', scroll); node.addEventListener('focus', select); document.addEventListener('selectionchange', select);
@@ -34,7 +34,7 @@ const visibleRows = (view: EditorView, count: number) => {
 };
 
 function EditorGutter({ view, text, diff }: { view: EditorView; text: string; diff: GitDiff | null }) {
-  const count = useMemo(() => { let lines = 1; for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) lines++; return lines; }, [text]);
+  const count = useMemo(() => lineAt(text, text.length) + 1, [text]);
   const marks = useMemo(() => lineMarks(diff, count), [diff, count]);
   const { first, last } = visibleRows(view, count);
   return <div className="editor-gutter" aria-hidden="true" style={{ width: `calc(${Math.max(2, String(count).length)}ch + 30px)` }}>

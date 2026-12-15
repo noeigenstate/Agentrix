@@ -9,6 +9,7 @@ import { fileIcon, folderIcon } from './file-icons';
 import { isCache, isQuiet } from './entry-noise';
 import { useExplorerFileActions } from './ExplorerFileActions';
 import { useTreeReveal } from './tree-reveal.ts';
+import { foregroundPoll, listingKey } from './explorer-poll.ts';
 import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
 import { gitDecorations, gitMark, type GitDecoration } from '../git/git-status';
 import { useGitStatus } from '../git/useGitStatus';
@@ -64,6 +65,8 @@ type NodeProps = {
   selected: Set<string>; choose: (entry: FileEntry, event: MouseEvent) => boolean; contextMenu: (entry: FileEntry, event: MouseEvent) => void;
   decorations: Map<string, GitDecoration>;
   reveal: Reveal | null; onRevealed: () => void;
+  // A read found this open folder's listing changed since its last read.
+  onListingChanged: () => void;
 };
 
 function TreeNode(props: NodeProps) {
@@ -80,6 +83,7 @@ function TreeNode(props: NodeProps) {
   const lastRevision = useRef(revision), currentRevision = useRef(revision);
   currentRevision.current = revision;
   const [listedAt, setListedAt] = useState(-1);
+  const listed = useRef<string | null>(null);
   const row = useRef<HTMLButtonElement>(null);
   const revealed = reveal?.path === entry.path;
   const seeking = !!reveal && !reveal.found && open && parentOf(reveal.path) === entry.path && !!listing && listedAt >= reveal.revision
@@ -108,7 +112,11 @@ function TreeNode(props: NodeProps) {
           if (result.nextOffset !== null && result.nextOffset <= offset) throw new Error(t('目录分页未前进，请刷新重试。'));
           offset = result.nextOffset;
         }
-        if (active && result) { setListing({ ...result, entries }); setListedAt(asked); setError(''); }
+        if (active && result) {
+          const key = listingKey(entries);
+          if (listed.current !== null && listed.current !== key) props.onListingChanged();
+          listed.current = key; setListing({ ...result, entries }); setListedAt(asked); setError('');
+        }
       } catch (err) { if (active) setError(String(err instanceof Error ? err.message : err)); }
       finally {
         running = false;
@@ -183,15 +191,21 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     catch (err) { setFolderError(String(err instanceof Error ? err.message : err)); }
   };
   const expanded = new Set(expandedPaths);
-  const files = useExplorerFileActions(project, directory => { setRevision(value => value + 1); if (directory !== undefined) onExpandedChange([...new Set([...expandedPaths, directory])]); }, onSelectFile, onFilesRemoved, onPathRenamed);
-  useEffect(() => { if (changeRevision) { setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
+  // Read again while the window is in front, more slowly while the Git status and the open folders' listings stay the same; a change in either, or the
+  // owner's own, brings the pace back.
+  const poll = useRef<ReturnType<typeof foregroundPoll> | null>(null), seen = useMemo(() => JSON.stringify(git.status), [git.status]);
+  const active = () => poll.current?.restart();
   useEffect(() => {
-    const refresh = () => setRevision(value => value + 1);
-    const timer = setInterval(() => { if (document.hasFocus() && document.visibilityState === 'visible') refresh(); }, 3000);
-    window.addEventListener('focus', refresh);
-    refresh();
-    return () => { clearInterval(timer); window.removeEventListener('focus', refresh); };
+    const running = foregroundPoll(() => setRevision(value => value + 1));
+    poll.current = running;
+    return () => { running.dispose(); poll.current = null; };
   }, [project.id]);
+  useEffect(() => { active(); }, [seen]);
+  const files = useExplorerFileActions(project, directory => {
+    active(); setRevision(value => value + 1);
+    if (directory !== undefined) onExpandedChange([...new Set([...expandedPaths, directory])]);
+  }, onSelectFile, onFilesRemoved, onPathRenamed);
+  useEffect(() => { if (changeRevision) { active(); setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
   useEffect(() => {
     if (!moreOpen) return;
     const dismiss = (event: Event) => { if (event.type === 'pointerdown' ? !more.current?.contains(event.target as Node) : (event as globalThis.KeyboardEvent).key === 'Escape') setMoreOpen(false); };
@@ -247,7 +261,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
       <div ref={files.tree} className="file-tree" hidden={!filesOpen} role="tree" tabIndex={0} aria-multiselectable="true" aria-label={t('{name} 的文件目录', { name: project.name })} onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
         onFocusCapture={() => window.agentrix.fileTreeFocus(project.id, true)} onBlurCapture={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
         <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
-          reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} />
+          reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} onListingChanged={active} />
       </div>
       {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
       {gitOpen && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}

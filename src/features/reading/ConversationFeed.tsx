@@ -6,7 +6,7 @@ import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs'
 import { t } from '../../shared/i18n';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { speakerOf } from '../../shared/speaker.ts';
-import { recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
+import { keepRuns, recordedStep, roleLines, roleOf, roleRuns, type RoleRuns } from '../../shared/role-steps.ts';
 import { cliMemoryFile, memoryLine, memoryOf } from '../../shared/memory-steps.ts';
 import { useSeatNames, useTeam } from '../../shared/useSeatNames.ts';
 import { actionText, stepVerb } from '../agents/action-text';
@@ -500,7 +500,9 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
   // The working line stays under what the room said: with the room's items under the newest turn, it is drawn after them in that turn's name.
   const statusBelow = !!decorations?.status && placed.below > 0;
   // The role calls' names and tasks come from the whole conversation: a stop or a wait names only a run id that an earlier call told.
-  const runs = useMemo(() => roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])), [entries]);
+  // A new reading that names the same runs keeps the one before, so a streamed piece does not redraw every turn that draws a role call.
+  const ran = useRef(NO_RUNS);
+  const runs = useMemo(() => (ran.current = keepRuns(ran.current, roleRuns(entries.flatMap(entry => entry.tool ? [entry.tool] : [])))), [entries]);
   // The newest round is the one after your last message; earlier ones keep their words but speak more quietly.
   const last = grouped.at(-1);
   let latestUser = -1, latestAgent = -1;

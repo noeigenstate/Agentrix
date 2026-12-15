@@ -32,6 +32,8 @@ const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
 // An SSH role card asks the server about its helper this often, and ends only after it has been gone this long.
 const REMOTE_DISPATCH_POLL = 3000, REMOTE_DISPATCH_GONE = 5000;
 const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
+// After its end a role's row waits for its helper to exit: asked after 1 s, then each wait doubles up to 30 s, 10 min in all.
+const HELPER_EXIT_POLL = 1000, HELPER_EXIT_POLL_MAX = 30_000, HELPER_EXIT_LIMIT = 10 * 60_000;
 const FINISHED_ID_LIMIT = 4096, META_CACHE_LIMIT = 1024, POLL_CACHE_LIMIT = 1024;
 const rememberFinished = (set, id) => {
   set.add(id);
@@ -506,9 +508,15 @@ class AgentCalls {
     return true;
   }
   hideAfterEnd(call) {
+    let wait = HELPER_EXIT_POLL, waited = 0;
     const hide = alive => {
       if (this.calls.get(call.key) !== call || call.reviewed || call.hidden) return;
-      if (alive === true) { call.expiry = setTimeout(check, 1000); call.expiry.unref?.(); return; }
+      // A helper still finishing after its end is asked less and less often, and is taken as gone at the limit.
+      if (alive === true && waited < HELPER_EXIT_LIMIT) {
+        call.expiry = setTimeout(check, wait); call.expiry.unref?.();
+        waited += wait; wait = Math.min(wait * 2, HELPER_EXIT_POLL_MAX);
+        return;
+      }
       // Display retirement never acknowledges a failure or removes its receipt, feed or accounting.
       call.hidden = true; this.changed();
     };

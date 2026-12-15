@@ -1,6 +1,6 @@
 // What a pane's history draws, so its live items leave those entries to it: one thing said is drawn once, in its own segment above the switch line.
 // Main names a record of the room by its message as `<segment>:room:<message>` and a live entry by the message alone; both are the same entry (roomKey).
-import { paneKey, roomKey } from './room-live';
+import { paneKey, paneTerminal, roomKey } from './room-live';
 
 export { roomKey };
 
@@ -13,6 +13,14 @@ export function showInHistory(projectId: string, terminalId: string, ids: readon
   const key = paneKey(projectId, terminalId), next = new Set(ids.map(roomKey)), before = shown.get(key) ?? EMPTY;
   if (next.size === before.size && [...next].every(id => before.has(id))) return;
   shown = new Map(shown).set(key, next);
+  listeners.forEach(listener => listener());
+}
+
+// The panes of terminals that are gone: what their history drew is forgotten with them.
+export function forgetShown(terminalIds: ReadonlySet<string>) {
+  const kept = new Map([...shown].filter(([key]) => !terminalIds.has(paneTerminal(key))));
+  if (kept.size === shown.size) return;
+  shown = kept;
   listeners.forEach(listener => listener());
 }
 

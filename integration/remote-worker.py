@@ -36,8 +36,11 @@ DISPATCH_MODULE_BYTES = 960 * 1024
 AGY_USAGE_SECONDS = 10
 # How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
 CHANNEL_HANGUP_SECONDS = 5
+TERMINAL_HANGUP_SECONDS = 1
 ROUTING_GUIDE_BYTES = 512 * 1024
 DISPATCH_COMPANIONS = frozenset(("role-tools.cjs", "role-artifacts.cjs"))
+# A detached run's receipt or board entry is read up to the size integration/dispatch-outbox.cjs accepts.
+RUN_FILE_LIMIT = 1024 * 1024
 DISPATCH_ID = re.compile(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}", re.I)
 # One reply line stays under the desktop's 2 MiB limit once in base64.
 AGY_TRANSCRIPT_TAIL = 1024 * 1024
@@ -66,6 +69,9 @@ ROOM_IMAGE_QUOTA_FILES = 64
 ROOM_IMAGE_QUOTA_BYTES = 32 * 1024 * 1024
 ROOM_IMAGE_TTL_SECONDS = 5 * 60
 ROOM_IMAGE_ORPHAN_SECONDS = 24 * 60 * 60
+# Open file transfers of one channel: the desktop sends one at a time and cancels a failed one; one left idle this long is dropped.
+UPLOAD_LIMIT = 16
+UPLOAD_IDLE_SECONDS = 15 * 60
 ROOM_IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 ROOM_IMAGE_NAME = re.compile(r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(png|jpg|webp)", re.I)
 VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?")
@@ -482,7 +488,27 @@ def end_tree(leader):
         try: os.kill(pid, signal.SIGKILL)
         except OSError: pass
 
-NATIVE_PROCESS = {"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, CLAUDE_PROCESS_LIMIT), "shell": ("shell", True, 4)}
+def end_child(child, grace=3):
+    """Ends a child the worker started in a session of its own with its whole tree, then reaps it; a pipe that something which
+    left the tree still holds is waited on for `grace` seconds at most."""
+    if os.name == "posix": end_tree(child.pid)
+    else:
+        try: child.kill()
+        except OSError: pass
+    try: child.communicate(timeout=grace)
+    except subprocess.TimeoutExpired: child.wait()
+
+def run_session(argv, timeout, **options):
+    """subprocess.run in a session of its own whose whole tree ends when the time runs out: subprocess.run kills its first
+    process alone, and what a login shell started (curl, a startup file's commands) would live on."""
+    child = subprocess.Popen(argv, start_new_session=os.name == "posix", **options)
+    try: stdout, stderr = child.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        end_child(child)
+        raise
+    return subprocess.CompletedProcess(argv, child.returncode, stdout, stderr)
+
+NATIVE_PROCESS ={"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude": ("Claude Code", True, CLAUDE_PROCESS_LIMIT), "shell": ("shell", True, 4)}
 # A role helper's connection to the desktop's role control, carried over the channel: its first line (the registration) at most,
 # and how many at once.
 CONTROL_REGISTER_BYTES = 65536
@@ -543,7 +569,7 @@ def network_probe(env):
         line = " ".join(re.sub(r"[\x00-\x1f\x7f]", " ", re.sub(r"//[^/@\s]*@", "//", detail)).split())[:200]
         return {"reachable": reason == "ok", "reason": reason, "detail": line}
     try:
-        result = subprocess.run(["/bin/bash", "-lic", NETWORK_PROBE], env=dict(env), stdin=subprocess.DEVNULL, start_new_session=True,
+        result = run_session(["/bin/bash", "-lic", NETWORK_PROBE], env=dict(env), stdin=subprocess.DEVNULL,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=20)
     except subprocess.TimeoutExpired: return answer("timeout")
     except OSError as error: return answer("unreachable", str(error))
@@ -564,9 +590,8 @@ def login_tools(env):
     # "#!/usr/bin/env node" script whose node is on that PATH only, so the app-server must start with it too.
     # Bytes, not text: without LANG, Python 3.6 decodes as ASCII and one Chinese character a startup file prints would
     # fail. os.fsdecode hands the names to Popen, which encodes them back to the same bytes under any locale.
-    result = subprocess.run(["/bin/bash", "-lic", TOOL_LOOKUP], env=dict(env),
-        stdin=subprocess.DEVNULL, start_new_session=True,
-        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
+    result = run_session(["/bin/bash", "-lic", TOOL_LOOKUP], env=dict(env),
+        stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=15)
     keys = (b"AGENTRIX_LOOKUP_VERSION", b"AGENTRIX_CODEX", b"AGENTRIX_AGY", b"AGENTRIX_CLAUDE", b"AGENTRIX_NODE", b"AGENTRIX_PATH")
     found = {}
     for line in result.stdout.splitlines():
@@ -1180,11 +1205,21 @@ class Worker:
         if type(size) is not int or size < 0 or size > 9007199254740991: raise ValueError("无效的文件大小。")
         parent = self.resolve(relative)
         name = self.unique_name(parent, self.name(name))
+        self.admit_upload()
         descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=parent)
         identity = os.urandom(16).hex()
         with self.lock:
-            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": os.path.join(parent, name), "size": size, "written": 0}
+            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": os.path.join(parent, name), "size": size, "written": 0,
+                                      "touched": time.monotonic()}
         return {"id": identity}
+
+    def admit_upload(self):
+        """Cancels the transfers left idle past UPLOAD_IDLE_SECONDS, then refuses a new one past UPLOAD_LIMIT open."""
+        now = time.monotonic()
+        with self.lock: idle = [identity for identity, item in self.uploads.items() if now - item["touched"] > UPLOAD_IDLE_SECONDS]
+        for identity in idle: self.cancel_upload(identity)
+        with self.lock: full = len(self.uploads) >= UPLOAD_LIMIT
+        if full: raise ValueError("同时进行的上传过多，请稍后再试。")
 
     # A picture pasted for the agent here: the CLI on this machine cannot read the other computer's clipboard (no
     # display to reach), so the picture comes over as a file in this machine's temporary folder, and its absolute path
@@ -1202,10 +1237,12 @@ class Worker:
                 if os.lstat(existing).st_mtime < cutoff: os.unlink(existing)
             except OSError: pass
         target = os.path.join(folder, time.strftime("%Y%m%d-%H%M%S-") + os.urandom(4).hex() + "." + extension)
+        self.admit_upload()
         descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=folder)
         identity = os.urandom(16).hex()
         with self.lock:
-            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size, "written": 0, "absolute": True}
+            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size, "written": 0, "absolute": True,
+                                      "touched": time.monotonic()}
         return {"id": identity}
 
     def _prune_room_images(self, folder, now):
@@ -1263,6 +1300,7 @@ class Worker:
             self.uploads[identity] = {
                 "file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size,
                 "written": 0, "room_image": True, "image_id": image_id, "extension": extension, "mime": ROOM_IMAGE_MIMES[extension],
+                "touched": time.monotonic(),
             }
         return {"id": identity}
 
@@ -1270,7 +1308,7 @@ class Worker:
         with self.lock: upload = self.uploads[identity]
         chunk = base64.b64decode(data, validate=True)
         if offset != upload["written"] or len(chunk) > MAX_READ or upload["written"] + len(chunk) > upload["size"]: raise ValueError("上传数据位置不正确。")
-        upload["file"].write(chunk); upload["written"] += len(chunk)
+        upload["file"].write(chunk); upload["written"] += len(chunk); upload["touched"] = time.monotonic()
         return True
 
     def _finish_room_image(self, identity, upload):
@@ -1291,13 +1329,15 @@ class Worker:
     def finish_upload(self, identity):
         with self.lock: upload = self.uploads[identity]
         if upload["written"] != upload["size"]: raise ValueError("文件尚未完整上传。")
-        upload["file"].flush(); os.fsync(upload["file"].fileno()); upload["file"].close()
-        if upload.get("room_image"): return self._finish_room_image(identity, upload)
-        # A hard link installs a completed file atomically without overwriting
-        # anything created by another process during the transfer.
-        os.link(upload["temporary"], upload["target"])
-        os.unlink(upload["temporary"])
-        with self.lock: self.uploads.pop(identity, None)
+        try:
+            upload["file"].flush(); os.fsync(upload["file"].fileno()); upload["file"].close()
+            if upload.get("room_image"): return self._finish_room_image(identity, upload)
+            # A hard link installs a completed file atomically without overwriting
+            # anything created by another process during the transfer.
+            os.link(upload["temporary"], upload["target"])
+        finally:
+            # A transfer that could not be installed is ended too: nothing else would remove its temporary file.
+            self.cancel_upload(identity)
         if upload.get("absolute"): return {"path": upload["target"]}
         return {"path": os.path.relpath(upload["target"], self.root).replace(os.sep, "/")}
 
@@ -1754,8 +1794,8 @@ class Worker:
         def read(directory, format=None):
             if not directory or os.path.islink(directory): return None
             try:
-                with open_regular(os.path.join(directory, run_id + ".json")) as file: text = file.read(256 * 1024 + 1)
-                if len(text) > 256 * 1024: return False
+                with open_regular(os.path.join(directory, run_id + ".json")) as file: text = file.read(RUN_FILE_LIMIT + 1)
+                if len(text) > RUN_FILE_LIMIT: return False
                 value = read_wire_envelope(text.decode("utf-8"), format, versions=(1, 2))["value"] if format else json.loads(text.decode("utf-8"))
                 return value if isinstance(value, dict) and value.get("id") == run_id else False
             except FileNotFoundError: return None
@@ -1795,10 +1835,10 @@ class Worker:
         env = dict(getattr(self, "agent_env", {}), **server["env"])
         if self.root: env.setdefault("AGENTRIX_STANDALONE_TEAM_ROOT", self.root)
         child = subprocess.Popen([server["command"], server["args"][0], "stop", run_id, "--events", "jsonl", "--reason", "owner", "--cwd", folder],
-            env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            env=env, cwd=folder, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
         try: stdout, _ = child.communicate(timeout=12)
         except subprocess.TimeoutExpired:
-            child.kill(); child.communicate()
+            end_child(child)
             return {"status": "unknown"}
         codes = set()
         for line in stdout.decode("utf-8", "replace").splitlines()[-64:]:
@@ -1828,6 +1868,7 @@ class Worker:
             session = started.get("session") if isinstance(started, dict) else None
             if isinstance(session, str) and 0 < len(session) <= 160 and not CONTROL_CHAR.search(session):
                 kept["startedSession"] = session
+            if receipt.get("settled") is True or receipt.get("ended"): self.forget_launched_run(run_id)
         return {"alive": alive, "receipt": kept or None}
 
     def session_mode(self):
@@ -2261,6 +2302,7 @@ class Worker:
         if stopping or not server: return {"status": "failed", "code": "worker_unavailable", "reason": "Dispatch helper is unavailable on this server."}
         parsed, error = self._validate_launch(request)
         if error: return error
+        self.prune_launched_runs()
         resolved_images = None
         if parsed["image_ids"]:
             resolved_images, img_error = self._resolve_room_images(parsed["image_ids"])
@@ -2326,17 +2368,40 @@ class Worker:
             return {"status": "failed", "code": "worker_unavailable", "reason": "Remote terminal is closed."}
         return reply
 
+    def launched_receipt(self, run_id, folder):
+        """The run's receipt and board entry, or (None, None) when they cannot be read."""
+        if not folder: return None, None
+        try: return self.read_dispatch_run_files(run_id, folder)
+        except (OSError, ValueError): return None, None
+
+    def forget_launched_run(self, run_id):
+        """Drops a settled run this channel launched, with its brief and answer folder."""
+        with self.lock:
+            if run_id in self.dispatch_launchers or self.launched_runs.pop(run_id, None) is None: return
+        if self.temp and DISPATCH_ID.fullmatch(run_id): shutil.rmtree(os.path.join(self.temp, "room-runs", run_id), ignore_errors=True)
+
+    def prune_launched_runs(self):
+        """Forgets the runs this channel launched whose receipt has settled, so neither the record nor its folder lasts as long
+        as the channel."""
+        with self.lock: launched = [(run_id, entry) for run_id, entry in self.launched_runs.items() if run_id not in self.dispatch_launchers]
+        for run_id, entry in launched:
+            receipt, _ = self.launched_receipt(run_id, entry.get("cwd"))
+            if isinstance(receipt, dict) and (receipt.get("settled") is True or receipt.get("ended")): self.forget_launched_run(run_id)
+
     def live_launched_pids(self, launched):
+        """The helpers of launched runs whose receipt is there and unsettled, or, without a readable receipt, whose board entry
+        names a live helper. With neither, the run leaves no pid: a pid kept from the launch may by now name an unrelated process."""
         pids = []
         for run_id, entry in launched:
-            folder, recorded = entry.get("cwd"), entry.get("pid")
-            pid = recorded
-            if folder:
-                try: receipt, board = self.read_dispatch_run_files(run_id, folder)
-                except (OSError, ValueError): receipt, board = None, None
-                if isinstance(receipt, dict) and (receipt.get("settled") is True or receipt.get("ended")): continue
-                if isinstance(board, dict) and type(board.get("pid")) is int and board["pid"] > 0: pid = board["pid"]
-                elif isinstance(receipt, dict) and type(receipt.get("helperPid")) is int and receipt["helperPid"] > 0: pid = receipt["helperPid"]
+            receipt, board = self.launched_receipt(run_id, entry.get("cwd"))
+            board_pid = board.get("pid") if isinstance(board, dict) and type(board.get("pid")) is int and board["pid"] > 0 else None
+            if not isinstance(receipt, dict):
+                if board_pid and process_alive(board_pid): pids.append(board_pid)
+                continue
+            if receipt.get("settled") is True or receipt.get("ended"): continue
+            pid = entry.get("pid")
+            if board_pid: pid = board_pid
+            elif type(receipt.get("helperPid")) is int and receipt["helperPid"] > 0: pid = receipt["helperPid"]
             if type(pid) is int and pid > 0: pids.append(pid)
         return pids
 
@@ -2389,16 +2454,14 @@ class Worker:
               .then(({ limits, code }) => process.stdout.write(JSON.stringify(limits.length ? limits : { reason: code || 'unread' })),
                 () => process.exitCode = 1);"""
         child = subprocess.Popen([server["command"], "-e", script, module, str(AGY_USAGE_SECONDS)], env=dict(self.agent_env, PATH=server["env"]["PATH"]),
-            cwd=self.coding_root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
+            cwd=self.coding_root, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, start_new_session=os.name == "posix")
         try:
             stdout, _ = child.communicate(timeout=12)
             return json.loads(stdout.decode("utf-8")) if not child.returncode and not self.stopping and len(stdout) <= 16384 else None
         except subprocess.TimeoutExpired:
             child.terminate()
             try: child.communicate(timeout=3)
-            except subprocess.TimeoutExpired:
-                child.kill()
-                child.communicate()
+            except subprocess.TimeoutExpired: end_child(child)
             return None
         except (ValueError, UnicodeError):
             return None
@@ -2625,6 +2688,29 @@ class Worker:
                 written = os.write(self.master, data)
                 data = data[written:]
 
+    def reap_terminal(self, seconds):
+        """Reaps the terminal's shell once it has ended, waiting up to `seconds`: True once it is collected or gone."""
+        deadline = time.monotonic() + seconds
+        while True:
+            try:
+                if os.waitpid(self.child, os.WNOHANG)[0] != 0: return True
+            except ChildProcessError: return True
+            except OSError: return False
+            if time.monotonic() >= deadline: return False
+            time.sleep(0.05)
+
+    def end_terminal(self):
+        """Hangs up the terminal's shell as a closed terminal is and reaps it; a shell still there after TERMINAL_HANGUP_SECONDS
+        is killed alone. Only the shell: what the user started with nohup, setsid or disown to outlive the terminal goes on, as
+        it does over a plain SSH terminal. terminal_loop does not wait for the shell once the channel is stopping."""
+        try: os.killpg(self.child, signal.SIGHUP)
+        except OSError: pass
+        if self.reap_terminal(TERMINAL_HANGUP_SECONDS): return
+        # Not reaped yet, so the pid still names the shell (or its zombie) and nothing else.
+        try: os.kill(self.child, signal.SIGKILL)
+        except OSError: pass
+        self.reap_terminal(3)
+
     def stop(self):
         with self.lock:
             if self.stopping: return
@@ -2653,9 +2739,7 @@ class Worker:
         if self.master is not None:
             try: os.close(self.master)
             except OSError: pass
-        if self.child:
-            try: os.killpg(self.child, signal.SIGHUP)
-            except OSError: pass
+        if self.child: self.end_terminal()
         if hasattr(self, "listener"): self.listener.close()
         if self.control_listener is not None: self.control_listener.close()
         for carried in list(self.controls.values()): carried.put(None)
@@ -2787,7 +2871,13 @@ class Channel:
         self.typing.shutdown(wait=False)
 
 def serve(read_line, write, channels):
-    """Runs the channels the lines read open ("open"), feed and close ("shutdown") until the input ends."""
+    """Runs the channels the lines read open ("open"), feed and close ("shutdown") until the input ends. A channel closes in a
+    thread of its own: its hang-up waits seconds, and every other terminal's keys and requests go on meanwhile."""
+    closing = []
+    def close_later(channel):
+        closer = threading.Thread(target=channel.close, daemon=True)
+        closer.start()
+        closing[:] = [thread for thread in closing if thread.is_alive()] + [closer]
     try:
         while True:
             line = read_line(MAX_OPEN_MESSAGE + 1)
@@ -2813,16 +2903,18 @@ def serve(read_line, write, channels):
                         # Its folder and Git are read in a thread of its own, so other terminals' keys go on meanwhile.
                         threading.Thread(target=channel.open, args=(message,), daemon=True).start()
                 elif channel is None: continue
-                elif op == "shutdown": channels.pop(name).close()
+                elif op == "shutdown": close_later(channels.pop(name))
                 else: channel.receive(message, len(line))
             except Exception as error:
                 # Unidentifiable garbage is discarded. An unscoped error would disconnect every terminal on this host.
                 if name is not None:
                     channel = channels.pop(name, None)
-                    if channel: channel.close()
+                    if channel: close_later(channel)
                     write({"type": "error", "channel": name, "error": str(error)[:1000]})
     finally:
+        # The input ended: the process ends after this, so every channel's close is finished first.
         for channel in list(channels.values()): channel.close()
+        for closer in closing: closer.join()
 
 def main():
     output_lock = threading.Lock()
@@ -2831,10 +2923,19 @@ def main():
             sys.stdout.write(PREFIX + json.dumps(message, ensure_ascii=True, separators=(",", ":")) + "\n")
             sys.stdout.flush()
     channels = {}
-    def shutdown(*_):
+    for event in (signal.SIGTERM, signal.SIGHUP): signal.signal(event, shutdown_handler(channels))
+    serve(sys.stdin.buffer.readline, write, channels)
+
+def shutdown_handler(channels):
+    """The handler of SIGTERM and SIGHUP: it wakes a thread that stops every channel and ends the process. The handler runs on
+    the main thread between any two of its steps, possibly inside a lock that is not reentrant (REFERENCE_STATE_LOCK, held by
+    install_guide): stopping there would wait on that lock for ever."""
+    requested = threading.Event()
+    def stop_all():
+        requested.wait()
         for channel in list(channels.values()): channel.worker.stop()
         os._exit(0)
-    for event in (signal.SIGTERM, signal.SIGHUP): signal.signal(event, shutdown)
-    serve(sys.stdin.buffer.readline, write, channels)
+    threading.Thread(target=stop_all, daemon=True).start()
+    return lambda *_: requested.set()
 
 if __name__ == "__main__": main()

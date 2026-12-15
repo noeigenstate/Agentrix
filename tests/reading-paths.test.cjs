@@ -82,6 +82,28 @@ test('an in-flight long parse never shows results for the wrong break mode', asy
   assert.equal(h.render('useLongMarkdown', text, false, false).result, 'hard result');
 });
 
+test('a streamed version a longer one replaced leaves the parse cache; a change of break mode alone keeps it', async t => {
+  const pending = [], forgotten = [], first = 'long '.repeat(1000), longer = `${first}more`;
+  let asked = null, changed = null;
+  const h = hookHarness('src/features/reading/useLongMarkdown.ts', { './markdown-parse.ts': {
+    parsedMarkdown: () => undefined, forgetMarkdown: (value, softBreaks) => forgotten.push([value, softBreaks]),
+    parseMarkdown: (value, softBreaks) => new Promise(resolve => { pending.push({ value, softBreaks, resolve }); asked?.(); }),
+  } }, {}, () => changed?.());
+  t.after(() => h.dispose());
+  // The pump asks for its next parse once it has dealt with the one that came back.
+  const answer = (index, html) => { const next = new Promise(resolve => { asked = resolve; }); pending[index].resolve(html); return next; };
+  h.render('useLongMarkdown', first, false);
+  h.render('useLongMarkdown', longer, false);
+  await answer(0, 'first html');
+  assert.deepEqual(forgotten, [[first, false]]);
+  h.render('useLongMarkdown', longer, false, true);
+  await answer(1, 'longer html');
+  assert.deepEqual(forgotten, [[first, false]], 'the same text in the other mode is kept');
+  const shown = new Promise(resolve => { changed = resolve; });
+  pending[2].resolve('soft html'); await shown;
+  assert.equal(h.render('useLongMarkdown', longer, false, true).result, 'soft html');
+});
+
 test('reading path spans retain all text for selection/copy and escape agent output', () => {
   const { PathText } = load('PathText.tsx');
   const text = '请查看src/App.tsx:142，再看 `C:\\项目\\guide-whats-new.png`。<script>alert(1)</script>';

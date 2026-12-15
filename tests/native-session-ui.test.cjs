@@ -52,7 +52,9 @@ const load = makeLoader({
 });
 const routingCommand = load('shared/routing-command.ts');
 const previousDocument = Object.getOwnPropertyDescriptor(globalThis, 'document');
-before(() => { Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {}, lang: '' }, getElementById: () => null } }); load('shared/i18n.ts').applyLanguage('zh'); });
+before(() => { Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {}, lang: '' }, getElementById: () => null,
+  // The usage card pauses its minute's read while the page is hidden.
+  visibilityState: 'visible', addEventListener() {}, removeEventListener() {} } }); load('shared/i18n.ts').applyLanguage('zh'); });
 after(() => { if (previousDocument) Object.defineProperty(globalThis, 'document', previousDocument); else delete globalThis.document; });
 
 const settle = async () => { for (let round = 0; round < 6; round++) await new Promise(resolve => setImmediate(resolve)); };

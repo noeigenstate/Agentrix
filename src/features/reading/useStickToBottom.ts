@@ -24,6 +24,15 @@ export function countNewEntries(previous: ReadonlySet<string>, entries: readonly
   return arrived;
 }
 
+// The ids of the entries shown now, kept in place from those before: a streamed piece adds nothing and a new message or an earlier page adds only
+// its own, so a long conversation is not copied on every change. A list that lost an entry, or had one in the middle replaced, is read whole.
+export function seeEntries(seen: Set<string>, entries: readonly { id: string }[]): Set<string> {
+  for (let index = entries.length - 1; index >= 0 && !seen.has(entries[index].id); index--) seen.add(entries[index].id);
+  for (let index = 0; index < entries.length && !seen.has(entries[index].id); index++) seen.add(entries[index].id);
+  // The same count can still hide a swap ([a, b, c] to [a, x, c]): the members are looked up, without a copy, before the set is kept.
+  return seen.size === entries.length && entries.every(entry => seen.has(entry.id)) ? seen : new Set(entries.map(entry => entry.id));
+}
+
 // Explicit 'instant' also overrides a stylesheet's scroll-behavior: smooth.
 export function scrollToLatest(node: HTMLElement, behavior: ScrollBehavior = 'instant') {
   node.scrollTo({ top: node.scrollHeight, behavior });
@@ -148,7 +157,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   // before it is revealed, so a change to the list never forces a layout of its own.
   useLayoutEffect(() => {
     const first = !seen.current.size, arrived = countNewEntries(seen.current, entries);
-    seen.current = new Set(entries.map(entry => entry.id));
+    seen.current = seeEntries(seen.current, entries);
     if (!current.current.stuck && arrived) update({ stuck: false, unseen: current.current.unseen + arrived });
     if (first) pin();
     if (entries.length) setReadyFor(() => conversation);

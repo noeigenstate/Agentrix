@@ -20,6 +20,18 @@ const windows = { timeout: 45000, skip: process.platform !== 'win32' ? 'Windows 
   process.env.AGENTRIX_LAB_TEST_PREPARE_HOST !== '1' ? 'Windows sandbox tests require explicit AGENTRIX_LAB_TEST_PREPARE_HOST=1 consent on the elevated CI runner.' :
     process.env.CI !== 'true' ? 'Real Windows LPAC and Job tests run only on the elevated CI runner.' : false };
 
+test('the run registry forgets runs whose private directory a closed session removed', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'lab-win32-registry-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const [live, closed, next] = [randomUUID(), randomUUID(), randomUUID()];
+  await fs.mkdir(path.join(root, live)); await fs.mkdir(path.join(root, closed));
+  backend.register(live, path.join(root, live)); backend.register(closed, path.join(root, closed));
+  await fs.rm(path.join(root, closed), { recursive: true });
+  backend.register(next, path.join(root, live));
+  const registered = backend.registered();
+  assert.ok(registered.includes(live) && registered.includes(next)); assert.equal(registered.includes(closed), false);
+});
+
 function preparationScripts(outer) {
   const args = Buffer.from(/FromBase64String\('([A-Za-z0-9+/=]+)'\)/.exec(outer)[1], 'base64').toString();
   const loader = Buffer.from(/-EncodedCommand ([A-Za-z0-9+/=]+)/.exec(args)[1], 'base64').toString('utf16le');

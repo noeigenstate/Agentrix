@@ -232,7 +232,7 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
     const title = `${role.name} · 回答主人`;
     const env = { ...process.env, ...session.nativeSpec?.env, ...session.usageEnv, AGENTRIX_BOOTSTRAP: session.bootstrapFile,
       ELECTRON_RUN_AS_NODE: '1', AGENTRIX_ROOM_OWNER_MESSAGE_ID: messageId };
-    let binding, result, team;
+    let binding, result, team, admitted = false;
     try {
       if (images.length) await fs.writeFile(path.join(artifacts.folder, 'room-images.json'), JSON.stringify(images), { flag: 'wx', mode: 0o600 });
       await fs.writeFile(brief, `${text}\n\n${ownerInstructions(readOnly)}`
@@ -256,6 +256,7 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
             if (!readOnly && options?.roleAccess && options.roleAccess !== 'all') throw new Error('角色权限已变化，请重新发送。');
             if (!readOnly) await reserveWriter(team, room, binding, role);
             if (!await admit(room, binding)) throw new Error('项目记录暂时无法保存投递凭据。');
+            admitted = true;
             await registry.save([binding]);
           } catch (error) {
             await store.update(binding.id, { settled: true, exitCode: 1 }).catch(report);
@@ -274,9 +275,11 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
       if (error.blockedBy) return { blockedBy: error.blockedBy };
       throw error;
     } finally {
-      if (team && binding && !result) await team.locked(() => {
+      // A run that never started leaves no roster line, writer hold or open artifacts, and the start's own error is the one reported.
+      if (admitted && !result) await Promise.resolve().then(() => unadmit?.(room, binding)).catch(report);
+      if (team && binding && !result) await Promise.resolve().then(() => team.locked(() => {
         if (team.live().some(row => row.id === binding.id && row.pid === process.pid)) team.release(binding.id);
-      });
+      })).catch(report);
       if (!result) await stampRoleArtifacts(artifacts, 'ended').catch(report);
     }
   };

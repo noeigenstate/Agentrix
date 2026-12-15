@@ -77,6 +77,8 @@ function supersededReply(commit, initial) {
 function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   setTimeout: setTimer = globalThis.setTimeout, clearTimeout: clearTimer = globalThis.clearTimeout }) {
   const watches = new Map();
+  // Watches still waiting for their first CI read: closing their pane or project meanwhile marks them cancelled.
+  const starting = new Set();
   let disposed = false;
 
   const clearEntry = entry => {
@@ -181,10 +183,14 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
       if (existing?.active) return watchReply(existing, true);
     }
     const cappedLimit = clampLimit(limit), cappedTimeout = clampTimeout(timeoutSeconds);
+    const start = { terminalId, projectId: project?.id, cancelled: false };
     let initial;
+    starting.add(start);
     try { initial = await syncCi({ project, cwd, sha: normalized ?? commitSha, limit: cappedLimit, details: true }); }
     catch { return unavailable('github_ci_unavailable'); }
+    finally { starting.delete(start); }
     if (disposed) return { available: false, reason: 'ci_watch_disposed' };
+    if (start.cancelled) return { available: false, reason: 'ci_watch_cancelled' };
     if (!observed(initial) && initial?.superseded !== true) {
       return unavailable(initial?.reason || 'github_ci_unavailable');
     }
@@ -242,10 +248,12 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   }
 
   function cancelTerminal(terminalId) {
+    for (const start of starting) if (start.terminalId === terminalId) start.cancelled = true;
     return cancel({ terminalId }).count;
   }
 
   function cancelProject(projectId) {
+    for (const start of starting) if (start.projectId === projectId) start.cancelled = true;
     let count = 0;
     for (const entry of [...watches.values()]) {
       if (!entry.active || entry.project?.id !== projectId) continue;

@@ -37,7 +37,7 @@ async function waitWithin(task, milliseconds) {
 function createClaudeSession(spec, emit, dependencies) {
   // `executableVersion(file)`: what the check that resolved this computer's CLI read of its version (executable.cjs checkedVersion).
   const { loadSdk, resolveExecutable, executableVersion = checkedVersion, credentials, usage, now = Date.now, audit, runCommand = runShell,
-    onCost = () => {}, observe = () => {}, onSession = () => {} } = dependencies;
+    onCost = () => {}, observe = () => {}, onSession = () => {}, shellStopTimeoutMs = 3000 } = dependencies;
   // What this session saw of its route, told to the resolver with the generation its query began in.
   const billingOf = run => run.key ? 'api' : 'subscription';
   // What a query saw is told with the route it ran on: the saved key's refusal moves sessions to the sign-in, the sign-in's stops them.
@@ -65,10 +65,11 @@ function createClaudeSession(spec, emit, dependencies) {
   const permissionsOf = () => ownerPermissions(dependencies.permissions?.() ?? spec.permissions);
   const remoteAbort = new AbortController();
   const shellControllers = new Set();
+  // A stopped command whose end never arrives (a server that lost the close) must not hold up the query and the channel behind it.
   async function stopShells(foregroundOnly = false) {
     const jobs = [...shellControllers].filter(job => !foregroundOnly || !job.returned);
     for (const job of jobs) job.abort.abort();
-    await Promise.allSettled(jobs.map(async job => { try { await job.task; } finally { await job.closed; } }));
+    await waitWithin(Promise.allSettled(jobs.map(async job => { try { await job.task; } finally { await job.closed; } })), shellStopTimeoutMs);
     for (const job of jobs) shellControllers.delete(job);
   }
   const shells = new Map();
@@ -82,10 +83,11 @@ function createClaudeSession(spec, emit, dependencies) {
   let replaying = false;
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
-    const cleaned = JSON.parse(clean(JSON.stringify(payload)));
+    // Only a session that holds a secret has one to mask: without one the payload goes on as it is, never changed here.
+    let cleaned = secrets.size ? JSON.parse(clean(JSON.stringify(payload))) : payload;
     if (type === 'item.upsert' && cleaned.kind === 'user-message' && cleaned.content && !cleaned.content.internal
       && internalIds.has(cleaned.content.clientMessageId || extra?.itemId)) {
-      cleaned.content = { ...cleaned.content, internal: true };
+      cleaned = { ...cleaned, content: { ...cleaned.content, internal: true } };
     }
     return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
@@ -653,8 +655,11 @@ function createClaudeSession(spec, emit, dependencies) {
     } catch (error) { error.message = clean(error.message); throw error; }
   }
   async function applyRouting({ model, effort, fast }) {
+    // A query being prepared took its options from the seat before this one: it is set once ready. A ready query takes control
+    // requests before its first reply (as followPermissions sets its mode), so the seat reaches it whether or not it has replied.
+    if (preparing) await preparing.catch(() => {});
     const run = active;
-    if (run?.initialized && !run.closing) {
+    if (run && !run.closing) {
       try {
         await run.query.setModel(model || undefined);
         await run.query.applyFlagSettings({ effortLevel: effort || null, fastMode: fast === true });
@@ -735,6 +740,8 @@ function createClaudeSession(spec, emit, dependencies) {
       return { exitCode: result.exitCode };
     }).catch(error => { if (job.returned) throw rejected(error); card('failed'); throw error; }).finally(() => {
       shells.get(clientMessageId).settled = true;
+      // A command that never started has nothing left to stop: only a returned one stays until its process has closed.
+      if (!job.returned) shellControllers.delete(job);
       if (!sent.has(clientMessageId)) delete shells.get(clientMessageId)?.reject;
       if (shellAbort === abort) shellAbort = null;
       if (!closed && !stopping && !active?.busy) setState('idle');

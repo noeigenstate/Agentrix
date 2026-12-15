@@ -121,6 +121,16 @@ test('viewing a round clears unread without introducing a manual completion flag
   assert.equal('done' in new WorkspaceStore(file).projects[0], false);
 });
 
+test('viewing a project already read, or an unknown one, rewrites nothing', t => {
+  const { store, project } = fixture(t);
+  const save = t.mock.method(store, 'save');
+  store.acknowledge(project.id); store.acknowledge('missing');
+  assert.equal(save.mock.callCount(), 0);
+  store.expectCompletion(project.id); store.complete(project.id, 'turn'); store.acknowledge(project.id);
+  assert.equal(project.unread, 0);
+  assert.equal(save.mock.callCount(), 3);
+});
+
 test('a genuinely new round can make a previously viewed round need attention', t => {
   const { store, project } = fixture(t);
   store.expectCompletion(project.id); store.complete(project.id, 'previous-turn'); store.acknowledge(project.id);

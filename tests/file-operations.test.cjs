@@ -115,6 +115,50 @@ test('SSH copy isolates equal basenames, preserves folder contents and pastes bo
   assert.equal(await fs.readFile(path.join(project.path, 'assets - 副本/child.txt'), 'utf8'), 'RIGHT');
 });
 
+test('SSH copy keeps the previous committed download until the next commit; nothing else is touched', async t => {
+  const { service, getClipboard } = await fixture(t);
+  const cache = service.cacheRoot, ssh = { id: 'remote', kind: 'ssh' }, batch = () => path.basename(path.dirname(path.dirname(getClipboard()[0])));
+  for (const name of ['clipboard-old', 'other']) await fs.mkdir(path.join(cache, name), { recursive: true });
+  await fs.writeFile(path.join(cache, 'clipboard-file'), 'KEEP');
+  remoteFiles(service, { 'a.txt': 'A', 'b.txt': 'B', 'c.txt': 'C' });
+  await service.copy(ssh, ['a.txt']);
+  const first = batch(), firstFile = getClipboard()[0];
+  assert.deepEqual((await fs.readdir(cache)).sort(), ['clipboard-file', first, 'other'].sort());
+  await service.copy(ssh, ['b.txt']);
+  const second = batch();
+  assert.equal(await fs.readFile(firstFile, 'utf8'), 'A', 'another program may still be pasting the previous copy');
+  await service.copy(ssh, ['c.txt']);
+  assert.deepEqual((await fs.readdir(cache)).sort(), ['clipboard-file', second, batch(), 'other'].sort());
+  assert.equal(await fs.readFile(getClipboard()[0], 'utf8'), 'C');
+});
+
+// A committed download from an earlier run that the clipboard still holds; older than anything a new run writes.
+async function heldDownload(directory) {
+  const cache = path.join(directory, 'restart-cache'), held = path.join(cache, 'clipboard-held');
+  await fs.mkdir(path.join(held, '0'), { recursive: true });
+  await fs.writeFile(path.join(held, '0', 'a.txt'), 'A');
+  await fs.writeFile(path.join(held, '.agentrix-committed'), '');
+  await fs.utimes(held, new Date(0), new Date(0));
+  return { cache, held };
+}
+
+test('after a restart a download in progress neither displaces nor removes the clipboard\'s committed download', async t => {
+  const { cache, held } = await heldDownload((await fixture(t)).directory);
+  const service = new FileOperations({ cacheRoot: cache, clipboard: async () => assert.fail('cancelled before commit') });
+  remoteFiles(service, { 'b.txt': 'B' }, async () => { await service.cleanupCache(); service.cancel(); });
+  await assert.rejects(service.copy({ id: 'remote', kind: 'ssh' }, ['b.txt']), /取消/);
+  assert.deepEqual(await fs.readdir(cache), ['clipboard-held']);
+  assert.equal(await fs.readFile(path.join(held, '0', 'a.txt'), 'utf8'), 'A');
+});
+
+test('startup keeps the newest committed download, not a newer one a crash left half done', async t => {
+  const { cache } = await heldDownload((await fixture(t)).directory);
+  await fs.mkdir(path.join(cache, 'clipboard-crashed', '0'), { recursive: true });
+  await fs.writeFile(path.join(cache, 'clipboard-crashed', '0', 'part.bin'), 'PART');
+  await new FileOperations({ cacheRoot: cache }).cleanupCache();
+  assert.deepEqual(await fs.readdir(cache), ['clipboard-held']);
+});
+
 test('SSH copy removes the full staging batch on failure, cancellation, supersession and clipboard failure', async t => {
   for (const failure of ['read', 'cancel', 'superseded', 'clipboard', 'link', 'nested-link']) {
     const { service } = await fixture(t);

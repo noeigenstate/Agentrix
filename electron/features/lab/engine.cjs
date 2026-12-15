@@ -338,10 +338,9 @@ class LabEngine {
     if (this.experiments.length >= MAX_EXPERIMENTS) throw new Error('实验记录已满，请先删除旧实验。');
     const { input, lanes } = await this.canonical(value, false, signal), id = randomUUID(), createdAt = this.now();
     if (docker && (!this.installConfigured || this.containerFailure)) throw new Error(this.t('Docker 操作失败。'));
-    for (const lane of lanes) {
-      lane.guard = await lane.provider.guard(lane.scope, lane.ctx);
-    }
-    await this.dataDirectory(lanes.flatMap(lane => lane.guard.protectedPaths));
+    // A fetched source's guard verifies its cache at once, so it is built only after fetch fills that cache.
+    for (const lane of lanes) if (!lane.provider.fetch) lane.guard = await lane.provider.guard(lane.scope, lane.ctx);
+    await this.dataDirectory(lanes.flatMap(lane => lane.guard?.protectedPaths || []));
     await fs.mkdir(this.store.directory, { recursive: true, mode: 0o700 });
     const { estimates, estimate } = await this.estimates(input, lanes), history = lanes.find(lane => lane.provider.id === 'history');
     let assigned = 0;
@@ -379,7 +378,9 @@ class LabEngine {
         experiment.lanes[index].manifest = structuredClone(lane.info.manifest);
         experiment.lanes[index].published = structuredClone(lane.info.published);
         if (lane.provider.id === 'aa' && !this.key) experiment.lanes[index].published = null;
-        await lane.guard.check();
+        if (lane.guard) return lane.guard.check();
+        lane.guard = await lane.provider.guard(lane.scope, lane.ctx);
+        await this.dataDirectory(lane.guard.protectedPaths);
       })));
       this.preflightResults(preparation, lanes); await pruneCache(cache, { inUse });
       experiment.tasks = lanes.flatMap(lane => lane.tasks); await this.store.save(experiment); aborted(signal);
@@ -499,7 +500,7 @@ class LabEngine {
   waitForQuit() {
     if (this.quitWaited) return null;
     this.quitWaited = true; this.close();
-    const work = [this.active?.done, this.startDone].filter(Boolean);
+    const work = [this.active?.done, this.startDone, this.cleanupTask].filter(Boolean);
     return work.length ? Promise.allSettled(work) : null;
   }
 }

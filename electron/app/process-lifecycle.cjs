@@ -37,6 +37,7 @@ function quitSteps(host) {
     attentionTimer, voiceManager, fileOperations, routing, nativeSessions, claudeRuntime, updateManager, projectAccounts,
     codexAccounts, claudeAccounts, stateTimer, sessions, disposeTerminal,
     sshAuth, eventServer, dispatchControl, tray, cleanupAskpass, runtimeDir, fs, path, dashboard } = host;
+  const quitTimeout = host.quitTimeout ?? QUIT_TIMEOUT;
   const drains = [];
   const run = operation => {
     try {
@@ -53,39 +54,56 @@ function quitSteps(host) {
   run(() => dashboardWindow?.dispose());
   run(() => labWindow?.dispose());
   clearTimeout(attentionTimer);
+  run(() => host.clearTimers?.());
   run(() => voiceManager?.close());
+  run(() => host.voiceSegments?.close?.());
   run(() => fileOperations?.cancel());
+  run(() => fileOperations?.cleanupCache?.());
   run(() => routing?.close());
   host.quitting = true;
   const nativeDrain = run(() => nativeSessions?.close());
   run(() => claudeRuntime?.close());
   run(() => updateManager?.dispose());
+  run(() => host.cliUpdates?.dispose?.());
+  run(() => host.disposeSessionFiles?.());
+  run(() => host.roomHost?.dispose?.());
   run(() => projectAccounts.close());
   run(() => codexAccounts.dispose());
   run(() => claudeAccounts.dispose());
   clearTimeout(stateTimer);
+  host.stateTimer = null;
   for (const id of sessions.keys()) run(() => disposeTerminal(id, { preserveNative: !!nativeSessions }));
-  run(() => host.flushRestore?.());
+  // Native sessions still finishing use the control channel, SSH links and runtime folder: those wait for them, within the budget.
+  const closed = nativeDrain && nativeClosed(nativeDrain, quitTimeout);
+  const afterNative = operation => run(closed ? () => closed.then(operation) : operation);
+  afterNative(() => host.flushRestore?.());
   if (host.flushRooms) run(() => nativeDrain ? nativeDrain.then(host.flushRooms) : host.flushRooms());
   run(() => sshAuth?.close());
   run(() => eventServer?.close());
-  run(() => dispatchControl?.close());
+  afterNative(() => dispatchControl?.close());
+  afterNative(() => host.closeRemoteLinks?.());
   run(() => tray?.destroy());
   run(cleanupAskpass);
-  if (runtimeDir) run(() => removeRuntimeFolder(host, fs.realpathSync(app.getPath('userData')),
+  if (runtimeDir) afterNative(() => removeRuntimeFolder(host, fs.realpathSync(app.getPath('userData')),
     path.join(fs.realpathSync(path.dirname(runtimeDir)), path.basename(runtimeDir))));
   run(() => dashboard.waitForQuit());
   run(() => labWindow?.waitForQuit());
-  if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, host.quitTimeout ?? QUIT_TIMEOUT));
+  if (host.flushMemory) run(() => flushMemoryOnQuit(host.flushMemory, nativeDrain, quitTimeout));
   return drains;
+}
+
+const closeBudget = quitTimeout => Math.max(0, quitTimeout - MEMORY_FLUSH_MS - 50);
+
+// Native sessions closed, or the time left before the memory flush has run out.
+async function nativeClosed(nativeDrain, quitTimeout) {
+  let timer;
+  try { await Promise.race([nativeDrain, new Promise(resolve => { timer = setTimeout(resolve, closeBudget(quitTimeout)); })]); }
+  finally { clearTimeout(timer); }
 }
 
 async function flushMemoryOnQuit(flush, nativeDrain, quitTimeout) {
   const deadline = Date.now() + quitTimeout;
-  const closeBudget = Math.max(0, quitTimeout - MEMORY_FLUSH_MS - 50);
-  let timer;
-  try { await Promise.race([nativeDrain, new Promise(resolve => { timer = setTimeout(resolve, closeBudget); })]); }
-  finally { clearTimeout(timer); }
+  await nativeClosed(nativeDrain, quitTimeout);
   await flush(Math.min(MEMORY_FLUSH_MS, Math.max(1, deadline - Date.now())));
 }
 

@@ -390,7 +390,7 @@ function createAgyRuntime({ dataDir, clientVersion, now = Date.now, report, remo
     models: (spec, { signal } = {}) => {
       const { cwd, env = process.env, rpcTimeoutMs } = spec;
       return probeModels(connect, spec.kind === 'ssh' ? { spec, signal, clientVersion, rpcTimeoutMs, report }
-        : { cwd: path.resolve(cwd), env, profile: agyProfileDir({ dataDir, env }), clientVersion, rpcTimeoutMs, report });
+        : { cwd: path.resolve(cwd), env, profile: agyProfileDir({ dataDir, env }), signal, clientVersion, rpcTimeoutMs, report });
     },
   };
 }

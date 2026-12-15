@@ -95,11 +95,22 @@ const endOf = (payload: Payload): TurnEnd => ({
   costEstimated: typeof payload.costEstimated === 'boolean' ? payload.costEstimated : null, tokens: tokensOf(payload.tokens),
 });
 
+// A fold copies the model's lists and maps only on their first change (`own`), so a batch of deltas to one item leaves the order, requests and
+// receipts shared with the model before and a long session's batch no longer copies all of them. The copies one fold made are its own to change.
+type Owned = 'items' | 'order' | 'requests' | 'receipts' | 'refused';
+let owned = new WeakSet<object>();
+function own<K extends Owned>(draft: NativeModel, key: K): NativeModel[K] {
+  if (owned.has(draft[key])) return draft[key];
+  const value = draft[key], copy = (Array.isArray(value) ? [...value] : { ...value }) as NativeModel[K];
+  owned.add(copy);
+  return (draft[key] = copy);
+}
+
 function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem | null {
   const id = event.itemId;
   if (!id) return null;
   const known = draft.items[id];
-  if (!known) draft.order.push(id);
+  if (!known) own(draft, 'order').push(id);
   return known ?? { id, kind, status: null, content: {}, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' } };
 }
 
@@ -113,7 +124,7 @@ function upsert(draft: NativeModel, event: AgentEvent, payload: Payload) {
   // The time the record itself gives (a replayed item's own) is the item's; an item first heard as a delta had only the time it was heard.
   const merged = { ...base.content, ...content };
   if (filled(content.text) && content.discarded !== true) delete merged.discarded;
-  draft.items[base.id] = { ...base, kind: text(payload.kind) ?? base.kind, status: text(payload.status) ?? base.status, at: event.occurredAtMs ?? base.at, content: merged, deltas };
+  own(draft, 'items')[base.id] = { ...base, kind: text(payload.kind) ?? base.kind, status: text(payload.status) ?? base.status, at: event.occurredAtMs ?? base.at, content: merged, deltas };
 }
 
 function delta(draft: NativeModel, event: AgentEvent, payload: Payload) {
@@ -121,14 +132,16 @@ function delta(draft: NativeModel, event: AgentEvent, payload: Payload) {
   if (channel === 'reasoning-summary') return;
   const base = touch(draft, event, DELTA_KIND[channel] ?? 'other');
   if (!base || base.content.discarded === true) return;
-  if (channel === 'output' || channel === 'plan' || channel === 'text') draft.items[base.id] = { ...base, deltas: { ...base.deltas, [channel]: base.deltas[channel] + piece } };
+  if (channel === 'output' || channel === 'plan' || channel === 'text') own(draft, 'items')[base.id] = { ...base, deltas: { ...base.deltas, [channel]: base.deltas[channel] + piece } };
 }
 
 // A line of the conversation that is no item of the provider's: it stands where the event came, named by its sequence so a replay makes the same line.
 function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payload) {
   const id = `notice:${event.sequence}`;
-  draft.order.push(id);
-  draft.items[id] = { id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' } };
+  own(draft, 'order').push(id);
+  own(draft, 'items')[id] = {
+    id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' },
+  };
 }
 
 // What a routing update tells the owner. A model fallback without main's sentence says nothing.
@@ -160,14 +173,14 @@ function handle(draft: NativeModel, event: AgentEvent) {
     case 'item.delta': delta(draft, event, payload); break;
     case 'request.opened': {
       const id = text(payload.requestId);
-      if (id && !draft.requests.some(request => request.id === id)) draft.requests.push({
+      if (id && !draft.requests.some(request => request.id === id)) own(draft, 'requests').push({
         id, kind: text(payload.kind) ?? 'tool', blocking: payload.blocking !== false, title: text(payload.title) ?? '', preview: text(payload.preview) ?? '',
         questions: objects(payload.questions), at: event.occurredAtMs ?? event.receivedAtMs,
       });
       break;
     }
     case 'request.resolved': draft.requests = draft.requests.filter(request => request.id !== text(payload.requestId)); break;
-    case 'input.receipt': { const id = text(payload.clientMessageId), status = text(payload.status); if (id && status) draft.receipts[id] = status; break; }
+    case 'input.receipt': { const id = text(payload.clientMessageId), status = text(payload.status); if (id && status) own(draft, 'receipts')[id] = status; break; }
     case 'path.changed': draft.path = { previous: text(payload.previous), selected: text(payload.selected) ?? 'unknown', reason: text(payload.reason), at: event.occurredAtMs ?? event.receivedAtMs }; break;
     case 'switch.updated': draft.switchState = event.payload; break;
     case 'mode.updated': draft.modeChange = event.payload.phase === 'stable' ? null : event.payload; break;
@@ -207,13 +220,14 @@ function handle(draft: NativeModel, event: AgentEvent) {
 // per such identity), a sequence at or below the last is a repeat, and a gap stops the fold and asks for a snapshot, which covers the
 // rest. `strict: false` is the snapshot's own events, which may be compacted.
 export function applyEvents(model: NativeModel, events: AgentEvent[], strict = true): { model: NativeModel; resync: boolean } {
-  const draft: NativeModel = { ...model, items: { ...model.items }, order: [...model.order], requests: [...model.requests], receipts: { ...model.receipts }, refused: [...model.refused] };
+  const draft: NativeModel = { ...model };
   let resync = false;
+  owned = new WeakSet();
   for (const event of events) {
     const identity = `${event.runtimeSessionId}/${event.connectionEpoch}`;
     if (!draft.identity) draft.identity = { runtimeSessionId: event.runtimeSessionId, epoch: event.connectionEpoch, provider: event.provider, transport: event.transport };
     else if (draft.identity.runtimeSessionId !== event.runtimeSessionId || draft.identity.epoch !== event.connectionEpoch) {
-      if (!draft.refused.includes(identity)) { draft.refused.push(identity); resync = true; }
+      if (!draft.refused.includes(identity)) { own(draft, 'refused').push(identity); resync = true; }
       continue;
     }
     if (draft.lastSequence !== null && event.sequence <= draft.lastSequence) continue;
@@ -243,6 +257,7 @@ export function prependHistoryEvents(model: NativeModel, page: NativeHistoryPage
   const id = model.identity?.runtimeSessionId;
   if (!id || page.runtimeSessionId !== id) return model;
   const draft = emptyModel();
+  owned = new WeakSet();
   for (const event of [...page.events].sort((a, b) => a.sequence - b.sequence)) if (event.runtimeSessionId === id) handle(draft, event);
   return withEarlier(model, draft, { hasEarlier: page.hasEarlier && page.historyCursor !== null, cursor: page.historyCursor, loading: false, error: null });
 }

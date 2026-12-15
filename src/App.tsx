@@ -10,6 +10,7 @@ import { AddProjectDialog } from './features/workspace/AddProjectDialog';
 import { SSHAuthDialog } from './features/ssh/SSHAuthDialog';
 import { useProjectReorder } from './features/workspace/useProjectReorder';
 import { pruneSplits } from './features/agents/subagent-splits';
+import { workspaceShown } from './shared/workspace-gone.ts';
 import { useProjectFocusMotion } from './features/workspace/useProjectFocusMotion';
 import { useWorkspaceAppearance } from './features/workspace/useWorkspaceAppearance';
 import { VoiceOverlay } from './features/voice/VoiceButton';
@@ -155,6 +156,8 @@ export function App() {
   useEffect(() => {
     if (!workspace) return;
     pruneSplits(new Set(workspace.projects.flatMap(project => project.terminals.map(terminal => terminal.id))));
+    // A terminal closed or a project removed: the stores that keep its session and room let them go.
+    workspaceShown(workspace.projects);
   }, [workspace]);
 
   // Project order for next/previous (set each render), and the current card even if focus fails.

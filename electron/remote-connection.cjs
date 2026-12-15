@@ -12,6 +12,8 @@ const { sshArguments, readSSHSettings } = require('./ssh-config.cjs');
 // (integration/remote-worker.py) and each terminal is a channel of it, with its own folder, shell and requests. A
 // terminal after the first opens without another handshake, login or password.
 const links = new Map();
+// Every ssh process a link started that has not exited yet, closed links included: quitting ends them all.
+const children = new Set();
 // The worker's failure codes that say why a CLI cannot start on the server, kept on the request's error.
 const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated',
   'claude_transcript_missing']);
@@ -29,7 +31,9 @@ class RemoteLink {
     env.AGENTRIX_ASKPASS_SCRIPT = path.join(integrationDir, 'ssh-askpass.cjs');
     // Never inherit a different application's askpass implementation.
     delete env.ELECTRON_RUN_AS_NODE;
-    this.child = spawn(sshPath || readSSHSettings().sshPath, sshArguments(ssh), { env, cwd: os.homedir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = this.child = spawn(sshPath || readSSHSettings().sshPath, sshArguments(ssh), { env, cwd: os.homedir(), windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
+    children.add(child);
+    child.once('close', () => children.delete(child));
     this.child.on('error', error => this.fail(new Error(`无法启动 SSH：${error.message}`)));
     this.child.stdout.on('data', data => this.receive(this.decoder.write(data)));
     this.child.stderr.on('data', data => {
@@ -92,6 +96,20 @@ class RemoteLink {
     const timer = setTimeout(() => { if (child.exitCode === null) child.kill(); }, 1000);
     timer.unref?.(); child.once('close', () => clearTimeout(timer));
   }
+}
+
+// Closes every link. `force` (the app quitting) also ends at once each ssh process they started, which a close otherwise
+// gives a second to exit on its own; it acts on the processes kept here only. Returns how many processes it ended.
+function closeAllLinks({ force = false } = {}) {
+  for (const link of [...links.values()]) link.close();
+  if (!force) return 0;
+  let ended = 0;
+  for (const child of children) {
+    children.delete(child);
+    if (child.exitCode !== null || child.signalCode !== null) continue;
+    try { child.kill(); ended++; } catch { /* already gone */ }
+  }
+  return ended;
 }
 
 function linkFor(ssh, options) {
@@ -223,4 +241,4 @@ class RemoteConnection {
   kill() { this.close(); }
 }
 
-module.exports = { RemoteConnection };
+module.exports = { RemoteConnection, closeAllLinks };

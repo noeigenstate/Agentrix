@@ -63,6 +63,28 @@ test('recent equal-stat rewrites revalidate the full file and keep cache account
   assert.equal(thumbnails.bytes, 'data:image/png;base64,VERSION4'.length);
 });
 
+test('a recent large picture is checked by its ends only, and a missing tail is still caught', t => {
+  const prefix = path.join(os.tmpdir(), 'agentrix-thumbnail-large-'), root = fs.mkdtempSync(prefix), file = path.join(root, 'image.png');
+  t.after(() => { assert.ok(path.resolve(root).startsWith(prefix)); fs.rmSync(root, { recursive: true, force: true }); });
+  fs.writeFileSync(file, Buffer.concat([image(8), Buffer.alloc(8 * 1024 * 1024, 1)]));
+  const now = fs.statSync(file).mtimeMs + 100, read = fs.readSync;
+  t.mock.method(Date, 'now', () => now);
+  let bytes = 0;
+  t.mock.method(fs, 'readSync', (...args) => { bytes += args[3]; return read(...args); });
+  let calls = 0;
+  const thumbnails = new PictureThumbnails(() => {
+    // The writer finishes the tail while the first version decodes.
+    if (++calls === 1) { const fd = fs.openSync(file, 'r+'); fs.writeSync(fd, Buffer.from([9]), 0, 1, 8 * 1024 * 1024 + 20); fs.closeSync(fd); }
+    return `data:image/png;base64,VERSION${calls}`;
+  });
+  assert.equal(thumbnails.file(file), values.unavailable);
+  assert.equal(thumbnails.cache.size, 0);
+  bytes = 0;
+  assert.equal(thumbnails.file(file), 'data:image/png;base64,VERSION2');
+  assert.equal(thumbnails.file(file), 'data:image/png;base64,VERSION2');
+  assert.ok(bytes <= 5 * 128 * 1024, `bounded reads, got ${bytes}`);
+});
+
 test('older equal-stat thumbnails trust stat without rehashing', t => {
   const prefix = path.join(os.tmpdir(), 'agentrix-thumbnail-old-'), root = fs.mkdtempSync(prefix), file = path.join(root, 'image.png');
   t.after(() => { assert.ok(path.resolve(root).startsWith(prefix)); fs.rmSync(root, { recursive: true, force: true }); });

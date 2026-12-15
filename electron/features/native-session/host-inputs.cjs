@@ -125,7 +125,10 @@ function createHostInputs(deps) {
     if (validateOnly) return;
     if (old?.nativeStructured && old.status !== 'exited') return old.nativeSpec;
     if (old?.cliActive && old.status !== 'exited') throw new Error('请先停止当前会话。');
+    const stale = nativeSpecs.get(id);
     if (old) deps.disposeTerminal(id, { preserveNative: !!old.nativeStructured, preserveCalls: true });
+    // A spec whose start failed before the pane took it up froze a launch that no pane ends.
+    if (stale?.sessionId && stale.sessionId !== old?.sessionId) routing?.endSession?.(stale.projectId, stale.sessionId);
     const { nativePolicy } = adapterOf(agent);
     const saved = store.findTerminal(id).record.restore;
     const cwd = launch?.cwd || (resume ? saved?.cwd || project.path : project.path);
@@ -140,34 +143,40 @@ function createHostInputs(deps) {
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
     if (modelOptions && savedThread && providerSessionId === savedThread) Object.assign(runOptions, saved.nativeModelOptions);
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
-    if (project.kind === 'ssh') {
-      const launchInfo = routing?.launch?.(project, true, sessionId, { agent, started: true });
-      const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
-        sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
-        providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
+    // A launch is frozen for the session as the spec is made: a spec that fails to be made ends it again.
+    try {
+      if (project.kind === 'ssh') {
+        const launchInfo = routing?.launch?.(project, true, sessionId, { agent, started: true });
+        const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
+          sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
+          providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
+        nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
+        nativeSpecs.set(id, spec); return spec;
+      }
+      // The outbox is beside this file and outlives a host process restart.
+      const bootstrapFile = path.join(deps.runtimeDir, `${id}.json`);
+      const conductor = seats?.conductor === true;
+      const launchInfo = routing?.launch?.(project, false, sessionId, { agent, started: true });
+      const dispatchSnapshot = deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: project.path,
+        sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
+        lead: nativePolicy.bootstrapLead ? lead : undefined, dispatchSeats: launchInfo?.agentSeats ?? null, conductor });
+      // The owner's own ! commands run without the shims: a typed claude or codex is the real CLI.
+      const env = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { agent });
+      const shellEnv = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { planner: false });
+      const context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), path.join(project.path, 'skills'), launchInfo);
+      const spec = { agent, owner: 'gui', projectId: project.id, terminalId: id, cwd, env, shellEnv, context,
+        sessionId, sessionKey, bootstrapFile, controlCapability, ...runOptions, memorySeat: leadMemorySeat(launchInfo), seatsMap: launchInfo?.agentSeats, providerSessionId,
+        roleServer: roleServer(env, agent), ...(launchModelOptions && { launchModelOptions }) };
+      const encodeSeats = seats => JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: seats ?? null });
+      env.AGENTRIX_SEATS = nativePolicy.envSeats?.(dispatchSnapshot ?? encodeSeats(null)) ?? encodeSeats(spec.seatsMap);
       nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
+      const running = s => s.cliActive && [s.claudeSessionId, s.reportedThreadId].includes(spec.providerSessionId);
+      if (spec.providerSessionId && [...sessions.values()].some(running)) throw new Error('该会话正在其他终端运行。');
       nativeSpecs.set(id, spec); return spec;
+    } catch (error) {
+      routing?.endSession?.(project.id, sessionId);
+      throw error;
     }
-    // The outbox is beside this file and outlives a host process restart.
-    const bootstrapFile = path.join(deps.runtimeDir, `${id}.json`);
-    const conductor = seats?.conductor === true;
-    const launchInfo = routing?.launch?.(project, false, sessionId, { agent, started: true });
-    const dispatchSnapshot = deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: project.path,
-      sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
-      lead: nativePolicy.bootstrapLead ? lead : undefined, dispatchSeats: launchInfo?.agentSeats ?? null, conductor });
-    // The owner's own ! commands run without the shims: a typed claude or codex is the real CLI.
-    const env = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { agent });
-    const shellEnv = deps.nativeEnvironment(bootstrapFile, launch?.codexHome, { planner: false });
-    const context = deps.startupNote(deps.READING_NOTE, deps.handoffFile(id), path.join(project.path, 'skills'), launchInfo);
-    const spec = { agent, owner: 'gui', projectId: project.id, terminalId: id, cwd, env, shellEnv, context,
-      sessionId, sessionKey, bootstrapFile, controlCapability, ...runOptions, memorySeat: leadMemorySeat(launchInfo), seatsMap: launchInfo?.agentSeats, providerSessionId,
-      roleServer: roleServer(env, agent), ...(launchModelOptions && { launchModelOptions }) };
-    const encodeSeats = seats => JSON.stringify({ format: 'agentrix.seat-map', version: 1, seats: seats ?? null });
-    env.AGENTRIX_SEATS = nativePolicy.envSeats?.(dispatchSnapshot ?? encodeSeats(null)) ?? encodeSeats(spec.seatsMap);
-    nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
-    const running = s => s.cliActive && [s.claudeSessionId, s.reportedThreadId].includes(spec.providerSessionId);
-    if (spec.providerSessionId && [...sessions.values()].some(running)) throw new Error('该会话正在其他终端运行。');
-    nativeSpecs.set(id, spec); return spec;
   }
 
   // The conductor's role tools, served by the worker engine over MCP stdio. Every lead has them and they refuse in native

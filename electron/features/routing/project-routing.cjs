@@ -59,7 +59,8 @@ function hasDuplicateKeys(json) {
   return false;
 }
 
-function parseRouting(bytes, entry, catalog, defaults, { rejectIgnored = false } = {}) {
+// The part of a parse that depends on the bytes alone: an invalid result, or the document with its digest and text.
+function decodeRouting(bytes) {
   let raw, document;
   try { raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes); }
   catch { return invalid('bad-utf8', hash('raw\0', bytes)); }
@@ -72,8 +73,19 @@ function parseRouting(bytes, entry, catalog, defaults, { rejectIgnored = false }
   if (document?.format !== FORMAT) return invalid('bad-format', digest, raw);
   if (Number.isInteger(document.version) && document.version > VERSION) return invalid('newer-version', digest, raw);
   if (document.version !== 1 && document.version !== VERSION) return invalid('bad-format', digest, raw);
+  return { digest, raw, document };
+}
+
+function parseRouting(bytes, entry, catalog, defaults, options) {
+  return checkRouting(decodeRouting(bytes), entry, catalog, defaults, options);
+}
+
+// The decoded part is shared with the read cache: the caller gets its own copy of everything it can change.
+function checkRouting(decoded, entry, catalog, defaults, { rejectIgnored = false } = {}) {
+  if (decoded.error) return structuredClone(decoded);
+  const { digest, raw } = decoded;
   // Digest the entire legacy document before discarding obsolete configuration.
-  const { format, version, operations, ...body } = document;
+  const { format, version, operations, ...body } = structuredClone(decoded.document);
   try {
     const cleaned = cleanConfig(body, entry, catalog, { stored: true, file: true, rejectIgnored });
     const config = version === 1 ? expandV1Team(cleaned.config) : cleaned.config;
@@ -87,7 +99,8 @@ function parseRouting(bytes, entry, catalog, defaults, { rejectIgnored = false }
   }
 }
 
-const stat = file => fs.lstatSync(file, { throwIfNoEntry: false });
+// Nanosecond (bigint) stats: two writes within one millisecond still differ in their times.
+const stat = file => fs.lstatSync(file, { bigint: true, throwIfNoEntry: false });
 const sameNode = (left, right) => left && right && left.dev === right.dev && left.ino === right.ino;
 const nodeError = (code, info) => invalid(code, hash('link\0', [code, info?.mode, info?.size, info?.mtimeMs].join(':')));
 
@@ -106,38 +119,68 @@ function routingWatch(root) {
   try {
     const target = locate(fs.realpathSync.native(root)), info = target.info;
     return { folder: target.dir ? target.folder : target.watch ?? null,
-      signature: target.error?.digest ?? (info ? [info.dev, info.ino, info.size, info.mtimeMs, info.ctimeMs].join(':') : '') };
+      signature: target.error?.digest ?? (info ? [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs].join(':') : '') };
   } catch {
     return { folder: null, signature: 'unreadable' };
   }
 }
 
+// The decoded file of each project root, kept while the file's and its folder's stat signature stay the same. A file
+// changed within RACY_NS of its read can change again in the same clock tick without changing its stat, so it is not
+// kept (Git's racy-clean rule) and is read again next time.
+const MAX_CACHED_READS = 32, RACY_NS = 2_000_000_000n;
+const readCache = new Map();
+const signatureOf = (info, dir) => [info.dev, info.ino, info.size, info.mtimeNs, info.ctimeNs, dir.dev, dir.ino].join(':');
+const settled = (info, readAt) => info.mtimeNs < readAt - RACY_NS && info.ctimeNs < readAt - RACY_NS;
+
 function readRouting(root, ...context) {
-  try { return readAtRoot(fs.realpathSync.native(root), ...context); }
+  try { return readAtRoot(fs.realpathSync.native(root), context, readCache); }
   catch (error) { return error.code === 'ENOENT' ? { digest: null } : nodeError('not-file'); }
 }
 
-function readAtRoot(root, entry, catalog, defaults) {
+function cacheRead(cache, root, signature, decoded) {
+  cache.delete(root);
+  cache.set(root, { signature, decoded });
+  if (cache.size > MAX_CACHED_READS) cache.delete(cache.keys().next().value);
+}
+
+// The file's bytes, read up to one byte past the limit so an oversized file is seen; the buffer grows with what is there.
+function readBytes(handle, size) {
+  let buffer = Buffer.alloc(Math.min(size, MAX_BYTES) + 1), length = 0;
+  for (;;) {
+    if (length === buffer.length) {
+      if (buffer.length > MAX_BYTES) break;
+      const bigger = Buffer.alloc(Math.min(buffer.length * 2, MAX_BYTES + 1));
+      buffer.copy(bigger);
+      buffer = bigger;
+    }
+    const read = fs.readSync(handle, buffer, length, buffer.length - length, length);
+    if (!read) break;
+    length += read;
+  }
+  return buffer.subarray(0, length);
+}
+
+// `cache` is given by readRouting only: a write's own conflict checks always read the file.
+function readAtRoot(root, [entry, catalog, defaults], cache = null) {
   let handle;
   try {
     const target = locate(root);
     if (target.error) return target.error;
-    if (!target.info) return { digest: null };
+    if (!target.info) { cache?.delete(root); return { digest: null }; }
+    const signature = signatureOf(target.info, target.dir), cached = cache?.get(root);
+    if (cached?.signature === signature) return checkRouting(cached.decoded, entry, catalog, defaults);
     handle = fs.openSync(target.file, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW || 0) | (fs.constants.O_NONBLOCK || 0));
-    const opened = fs.fstatSync(handle), current = locate(root);
+    const opened = fs.fstatSync(handle, { bigint: true }), current = locate(root), readAt = BigInt(Date.now()) * 1_000_000n;
     if (!opened.isFile() || current.error || !sameNode(opened, current.info) || !sameNode(target.dir, current.dir)) {
       return current.error || nodeError('not-file', opened);
     }
-    const buffer = Buffer.alloc(MAX_BYTES + 1);
-    let length = 0;
-    while (length < buffer.length) {
-      const read = fs.readSync(handle, buffer, length, buffer.length - length, length);
-      if (!read) break;
-      length += read;
-    }
-    const bytes = buffer.subarray(0, length), after = fs.fstatSync(handle);
-    if (length > MAX_BYTES || after.size > MAX_BYTES) return invalid('too-large', hash('big\0', after.size + ':' + after.mtimeMs + ':', bytes));
-    return parseRouting(bytes, entry, catalog, defaults);
+    const bytes = readBytes(handle, Number(opened.size)), length = bytes.length, after = fs.fstatSync(handle, { bigint: true });
+    const decoded = length > MAX_BYTES || after.size > MAX_BYTES
+      ? invalid('too-large', hash('big\0', after.size + ':' + after.mtimeMs + ':', bytes)) : decodeRouting(bytes);
+    // A file that changed while it was read, or so recently that it can still change unseen, is read again next time.
+    if (cache && signatureOf(after, target.dir) === signature && settled(after, readAt)) cacheRead(cache, root, signature, decoded);
+    return checkRouting(decoded, entry, catalog, defaults);
   } catch (error) {
     return error.code === 'ELOOP' ? nodeError('link') : nodeError('not-file');
   } finally {
@@ -160,7 +203,7 @@ function removeStaleTemps(target) {
 }
 
 function writeRouting(root, config, base, context, beforeRename) {
-  const read = () => readAtRoot(root, ...context);
+  const read = () => readAtRoot(root, context);
   const text = serializeRouting(config), bytes = Buffer.from(text);
   if (bytes.length > MAX_BYTES) return refusal('too-large');
   const { digest, error, config: cleaned } = parseRouting(bytes, ...context, { rejectIgnored: true });

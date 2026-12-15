@@ -204,6 +204,29 @@ test('a cancelled session drops pending and late segments, and invalid requests 
   segments.close(); assert.equal(segments.size, 0);
 });
 
+test('closing the segments ends open sessions as cancelled, so their queued work is skipped', async () => {
+  const calls = recognitions();
+  const segments = createVoiceSegments({ recognize: (audio, options, skip) => calls.take(String(audio), { ...options, skip }) });
+  const running = segments.segment('s5', 0, 'a');
+  const { skip } = await calls.called('a');
+  segments.close(); assert.equal(segments.size, 0); assert.equal(skip(), true);
+  calls.answer('a', '丢弃'); assert.deepEqual(await running, { sessionId: 's5', seq: 0, text: '' });
+});
+
+test('a recognition the worker cannot take or never answers leaves no timer or entry, and a stuck worker is let go', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const voice = new VoiceManager({ directory: os.tmpdir() });
+  t.after(() => voice.close());
+  voice.engine = () => { throw new Error('no worker'); };
+  await assert.rejects(voice.decode(new Float32Array(4)), /no worker/); assert.equal(voice.requests.size, 0);
+  let terminated = 0;
+  voice.engine = () => (voice.worker = { postMessage() {}, terminate() { terminated++; } });
+  const stuck = voice.decode(new Float32Array(4));
+  t.mock.timers.tick(2 * 60 * 1000);
+  await assert.rejects(stuck, /识别超时/);
+  assert.deepEqual([terminated, voice.requests.size, voice.worker], [1, 0, null]);
+});
+
 test('a session left unfinished is forgotten after its time to live', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const segments = createVoiceSegments({ recognize: () => new Promise(() => {}), ttl: 1000 });

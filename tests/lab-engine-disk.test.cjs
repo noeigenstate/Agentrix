@@ -8,7 +8,7 @@ const path = require('node:path');
 const os = require('node:os');
 const { copyDependencies, cleanupWorktrees } = require('../electron/features/lab/workspace.cjs');
 const { removePath } = require('../electron/features/lab/disk.cjs');
-const { pruneCache } = require('../electron/features/lab/disk.cjs');
+const { pruneCache, fs: diskFs } = require('../electron/features/lab/disk.cjs');
 const { recoverRuns } = require('../electron/features/lab/session.cjs');
 const { randomUUID } = require('node:crypto');
 
@@ -148,4 +148,38 @@ test('cache eviction removes the oldest whole entry, preserves active hashes and
   assert.equal(await fs.readFile(path.join(active, 'wheel'), 'utf8'), '1234567890');
   assert.equal(await fs.readFile(path.join(owner, 'keep'), 'utf8'), 'owner data');
   await assert.rejects(pruneCache(cache, { limitBytes: 1, inUse: [active] }), error => error.infrastructure === true);
+});
+
+test('cache measurement handles a directory too large to spread with bounded concurrent file operations', async t => {
+  const root = await temporary(t), cache = path.join(root, 'cache'), huge = path.join(cache, 'oss/pip/huge');
+  await fs.mkdir(huge, { recursive: true });
+  // More entries than a spread call accepts; plain patches, because t.mock would record every one of these calls.
+  const names = Array.from({ length: 150000 }, (_, index) => 'f' + index), prefix = huge + path.sep;
+  const { readdir, lstat } = diskFs, file = { size: 1, mtimeMs: 1, isDirectory: () => false, isSymbolicLink: () => false };
+  let active = 0, peak = 0;
+  t.after(() => Object.assign(diskFs, { readdir, lstat }));
+  diskFs.readdir = (folder, ...rest) => folder === huge ? Promise.resolve(names) : readdir.call(diskFs, folder, ...rest);
+  diskFs.lstat = async (target, ...rest) => {
+    if (!target.startsWith(prefix)) return lstat.call(diskFs, target, ...rest);
+    peak = Math.max(peak, ++active); await Promise.resolve(); active--;
+    return file;
+  };
+  assert.equal(await pruneCache(cache, { limitBytes: 10 ** 9 }), names.length);
+  assert.ok(peak <= 32, 'peak concurrent lstat ' + peak);
+});
+
+test('concurrent cache prunes share scans that start after their calls', async t => {
+  const root = await temporary(t), cache = path.join(root, 'cache'), entry = path.join(cache, 'aa/tasks/one');
+  await fs.mkdir(entry, { recursive: true }); await fs.writeFile(path.join(entry, 'task'), '1234567890');
+  const { readdir } = diskFs;
+  let scans = 0, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  t.mock.method(diskFs, 'readdir', async (file, ...rest) => {
+    if (file === cache && ++scans === 1) await gate;
+    return readdir.call(diskFs, file, ...rest);
+  });
+  const prunes = Array.from({ length: 5 }, () => pruneCache(cache));
+  await fs.writeFile(path.join(entry, 'late'), '12345'); release();
+  assert.deepEqual(await Promise.all(prunes), [15, 15, 15, 15, 15]);
+  assert.equal(scans, 2, 'one running scan and one shared follow-up');
 });

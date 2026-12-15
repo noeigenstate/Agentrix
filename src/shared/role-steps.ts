@@ -98,6 +98,9 @@ export function roleRuns(tools: readonly AgentActionBrief[]): RoleRuns {
   }
   return runs;
 }
+// The runs read before when the new reading names the same runs with the same seats and titles: a view that compares them by identity (a memo) is left alone.
+export const keepRuns = (before: RoleRuns, after: RoleRuns): RoleRuns => before.size === after.size
+  && [...after].every(([id, run]) => { const was = before.get(id); return !!was && was.seat === run.seat && was.title === run.title; }) ? before : after;
 
 // The team's role names by seat id, from the routing the project shows. A role without a name is left out, so it reads 角色.
 export function seatNames(info: Pick<SeatsInfo, 'roles' | 'currentRoles'> | null): SeatNames {

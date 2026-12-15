@@ -74,6 +74,19 @@ for (const [name, rows] of [['absent', ''], ['zombie', '12345 1 12345 Z\n12346 1
   });
 }
 
+test('a reap that fails after the child closed is reported once and never as an unhandled rejection', { timeout: 5000 }, async t => {
+  const unhandled = [], record = error => unhandled.push(error);
+  process.on('unhandledRejection', record); t.after(() => process.off('unhandledRejection', record));
+  // The child closes during the reap; a member that never exits then fails the reap after close has won the wait.
+  const fixture = processHarness({ closeOnDestroy: true, snapshot: scan => {
+    if (scan === 2) { fixture.child.stdout.destroy(); fixture.child.stderr.destroy(); }
+    return '12346 12345 12345 S\n';
+  } });
+  await assert.rejects(fixture.api.command('synthetic', [], { ipc: true, timeoutMs: 20 }), /cleanup failed/);
+  for (let n = 0; n < 5 && !unhandled.length; n++) await new Promise(resolve => setTimeout(resolve, 5));
+  assert.deepEqual(unhandled, []);
+});
+
 test('EPERM on a retired group after normal completion is verified rather than replacing the result', { timeout: 3000 }, async () => {
   const fixture = processHarness({ signal: groupDenied, completes: true });
   assert.equal((await fixture.api.command('synthetic', [], { ipc: true, timeoutMs: 500 })).code, 0);

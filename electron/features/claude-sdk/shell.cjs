@@ -5,22 +5,42 @@ const { spawn, execFile } = childProcess;
 const { randomUUID } = require('node:crypto');
 const { StringDecoder } = require('node:string_decoder');
 
-function shellExecutable(env, { platform = process.platform } = {}) {
-  if (platform !== 'win32') return '/bin/bash';
-  if (env.CLAUDE_CODE_GIT_BASH_PATH) return env.CLAUDE_CODE_GIT_BASH_PATH;
-  // Use Git's Bash, as the installed CLI does on Windows; do not silently change shell syntax to cmd.
-  try {
-    const directory = childProcess.execFileSync('git', ['--exec-path'], { env, windowsHide: true, encoding: 'utf8', timeout: 2000 }).trim();
-    const executable = path.resolve(directory, '../../../bin/bash.exe');
-    if (directory && fs.existsSync(executable)) return executable;
-  } catch {}
-  const folders = Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1]?.split(';') || [];
-  for (const folder of folders) {
+// The Bash each Windows PATH leads to, found once: the Git probe and the folder scan are not repeated for every command.
+const bashFound = new Map();
+const pathOf = env => Object.entries(env).find(([name]) => name.toUpperCase() === 'PATH')?.[1] ?? '';
+const gitProbe = env => ({ env, windowsHide: true, encoding: 'utf8', timeout: 2000 });
+// Git's Bash beside the folder `git --exec-path` named, or beside a git.exe on PATH.
+function bashBeside(env, directory) {
+  const executable = directory && path.resolve(directory, '../../../bin/bash.exe');
+  if (executable && fs.existsSync(executable)) return executable;
+  for (const folder of pathOf(env).split(';')) {
     if (!folder || !fs.existsSync(path.join(folder, 'git.exe'))) continue;
     const bash = [path.join(folder, 'bash.exe'), path.resolve(folder, '../bin/bash.exe'), path.resolve(folder, '../../bin/bash.exe')].find(file => fs.existsSync(file));
     if (bash) return bash;
   }
   throw new Error('找不到命令使用的 Bash。');
+}
+function shellExecutable(env, { platform = process.platform } = {}) {
+  if (platform !== 'win32') return '/bin/bash';
+  if (env.CLAUDE_CODE_GIT_BASH_PATH) return env.CLAUDE_CODE_GIT_BASH_PATH;
+  // Use Git's Bash, as the installed CLI does on Windows; do not silently change shell syntax to cmd.
+  const key = pathOf(env);
+  if (!bashFound.has(key)) {
+    let directory = '';
+    try { directory = childProcess.execFileSync('git', ['--exec-path'], gitProbe(env)).trim(); } catch {}
+    bashFound.set(key, bashBeside(env, directory));
+  }
+  return bashFound.get(key);
+}
+// shellExecutable for a command the main process runs: the first Git probe of a PATH is a child it waits for, not one it blocks on.
+async function shellFile(env) {
+  const key = pathOf(env);
+  if (process.platform !== 'win32' || env.CLAUDE_CODE_GIT_BASH_PATH || bashFound.has(key)) return shellExecutable(env);
+  const directory = await new Promise(resolve => {
+    childProcess.execFile('git', ['--exec-path'], gitProbe(env), (error, stdout) => resolve(error ? '' : String(stdout).trim()));
+  });
+  if (!bashFound.has(key)) bashFound.set(key, bashBeside(env, directory));
+  return bashFound.get(key);
 }
 
 const OUTPUT_LIMIT = 30000, TRUNCATED = '\n[输出已截断]';
@@ -46,8 +66,12 @@ function outputBuffer(output) {
   };
 }
 
-function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
+function runShell({ env, ...options }) {
   const safe = Object.fromEntries(Object.entries(env).filter(([key]) => !/^(?:ANTHROPIC_|OPENAI_|CLAUDE_CODE_(?:OAUTH|API_KEY|AUTH|SESSION_ACCESS_TOKEN)|CLAUDE_(?:OAUTH|API_KEY|AUTH)|CODEX_(?:API_KEY|AUTH|ACCESS_TOKEN)|AWS_(?:ACCESS_KEY_ID$|ACCESS_KEY$|SECRET_ACCESS_KEY$|SESSION_TOKEN$|SECURITY_TOKEN$|WEB_IDENTITY_TOKEN_FILE$|CONTAINER_AUTHORIZATION_TOKEN(?:_FILE)?$|BEARER_TOKEN_BEDROCK$)|AZURE_|GOOGLE_APPLICATION_CREDENTIALS$)|(?:^|_)(?:API_KEY|API_TOKEN|AUTH_TOKEN|ACCESS_TOKEN|SECRET_ACCESS_KEY)$/i.test(key)));
+  return shellFile(safe).then(file => spawnShell(file, safe, options));
+}
+
+function spawnShell(file, safe, { cwd, command, signal, output, timeout = 120000 }) {
   return new Promise((resolve, reject) => {
     // Keep the parent alive while background jobs own the pipes. Cancellation can then
     // reap its whole Windows tree even after the submitted command itself has returned.
@@ -55,17 +79,17 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
     const receipt = path.join(directory, 'exit').replaceAll('\\', '/');
     const quoted = "'" + receipt.replaceAll("'", "'\\''") + "'";
     let finishClose; const closed = new Promise(resolve => { finishClose = resolve; });
-    let child, stopped = false, settled = false, drain, timer, poll;
+    let child, stopped = false, settled = false, polling = true, drain, timer;
     const buffer = outputBuffer(output);
     const cleanup = () => {
-      clearTimeout(timer); clearTimeout(drain); clearInterval(poll);
+      polling = false; clearTimeout(timer); clearTimeout(drain);
       signal.removeEventListener('abort', stop);
       try { fs.rmSync(directory, { recursive: true, force: true, maxRetries: 2, retryDelay: 20 }); } catch {}
       finishClose();
     };
     const result = code => {
       if (settled) return;
-      settled = true; clearTimeout(timer); clearTimeout(drain); clearInterval(poll);
+      settled = true; polling = false; clearTimeout(timer); clearTimeout(drain);
       resolve({ ...buffer.result(stopped ? null : code), closed });
     };
     const stop = () => {
@@ -81,7 +105,7 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
       }
     };
     try {
-      child = spawn(shellExecutable(safe), ['-c', command + '\n__agentrix_exit=$?\nprintf "%s" "$__agentrix_exit" > ' + quoted + '\nwait\nexit "$__agentrix_exit"'],
+      child = spawn(file, ['-c', command + '\n__agentrix_exit=$?\nprintf "%s" "$__agentrix_exit" > ' + quoted + '\nwait\nexit "$__agentrix_exit"'],
         { cwd, env: safe, windowsHide: true, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
     } catch (error) { cleanup(); reject(error); return; }
     timer = setTimeout(stop, timeout); timer.unref?.();
@@ -89,14 +113,18 @@ function runShell({ cwd, env, command, signal, output, timeout = 120000 }) {
     const append = (field, value) => { if (!settled) buffer.append(field, value.toString()); };
     child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
     child.stdout.on('data', value => append('stdout', value)); child.stderr.on('data', value => append('stderr', value));
-    poll = setInterval(() => {
-      let code; try { code = fs.readFileSync(receipt, 'utf8'); } catch { return; }
-      if (!/^-?\d+$/.test(code) || drain) return;
-      // Finite commands usually close immediately. Services return after a bounded drain,
-      // while the owned parent remains cancellable until session close.
-      drain = setTimeout(() => result(Number(code)), 100);
-    }, 20); poll.unref?.();
-    child.once('error', error => { cleanup(); reject(error); });
+    // The receipt is read without holding the main process, one read at a time, until the command has returned.
+    void (async () => {
+      while (polling && !drain) {
+        const code = await fs.promises.readFile(receipt, 'utf8').catch(() => null);
+        if (!polling || drain) return;
+        // Finite commands usually close immediately. Services return after a bounded drain,
+        // while the owned parent remains cancellable until session close.
+        if (/^-?\d+$/.test(code ?? '')) { drain = setTimeout(() => result(Number(code)), 100); return; }
+        await new Promise(next => setTimeout(next, 20).unref?.());
+      }
+    })();
+    child.once('error', error => { bashFound.delete(pathOf(safe)); cleanup(); reject(error); });
     child.once('close', code => { result(code); cleanup(); });
   });
 }
@@ -109,7 +137,8 @@ function remoteShell(connection) {
     const processId = randomUUID(), buffer = outputBuffer(output), decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
     let settled = false, stopped = false, exited = false, drain, timer, finishClose;
     const closed = new Promise(done => { finishClose = done; });
-    const close = () => connection.request('shell-close', { processId }).catch(() => {});
+    // A close the server did not take leaves no one to send its shell-exit: the process is over as far as this side can tell.
+    const close = () => connection.request('shell-close', { processId }).catch(() => { if (!exited) ended(null); });
     const result = code => {
       if (settled) return;
       settled = true; clearTimeout(timer); clearTimeout(drain);

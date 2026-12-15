@@ -92,10 +92,11 @@ function createRoleDelivery(deps) {
     stuck: (id, runId) => roleStuck(deps, id, runId),
     bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
     // A local batch's one check; role-batches.cjs never asks it for an SSH project. Once a repo's test script times out, skip it for this session.
-    runBatchCheck: deps.runBatchCheck === undefined ? async cwd => {
+    runBatchCheck: deps.runBatchCheck === undefined ? async (cwd, members, signal) => {
       if (slowCheckCwds.has(cwd)) return null;
-      const result = await runProjectCheck(cwd);
-      if (result && result.exitCode === null) {
+      const result = await runProjectCheck(cwd, { signal });
+      // A check stopped because its pane closed says nothing about how long the repo's tests take.
+      if (result && result.exitCode === null && !signal?.aborted) {
         if (slowCheckCwds.size >= SLOW_CHECK_LIMIT) slowCheckCwds.delete(slowCheckCwds.values().next().value);
         slowCheckCwds.add(cwd);
       }
@@ -301,8 +302,10 @@ async function initializeNativeSessions(deps) {
   const codexFactory = createCodexProvider(deps, createCodexRuntime);
   const codex = { create(spec, emit) {
     const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close, bindRemote = runtime.bindHost;
-    let accountBinding, accountWatch;
+    let accountBinding, accountWatch, closed = false;
+    // A runtime closed before its start returned or its bind came (a commit's bind follows an await) watches no account.
     const bindAccount = () => {
+      if (closed) return;
       const host = deps.sessions.get(spec.terminalId);
       if (spec.switchStaged && host?.nativeRuntimeSessionId !== spec.runtimeSessionId) return;
       if (host) host.nativeReadConnection = () => runtime.readAccount();
@@ -319,7 +322,11 @@ async function initializeNativeSessions(deps) {
     };
     runtime.bindHost = () => { bindRemote?.(); bindAccount(); };
     runtime.start = value => attach(start, value); runtime.resume = value => attach(resume, value);
-    runtime.close = async () => { accountWatch?.dispose(); accountBinding?.dispose(); await close(); };
+    runtime.close = async () => {
+      closed = true;
+      accountWatch?.dispose(); accountBinding?.dispose(); accountWatch = accountBinding = null;
+      await close();
+    };
     return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
       { family: 'codex', local: spec.kind !== 'ssh', runtimes: deps.seatModelRuntimes.codex });
   } };
@@ -408,10 +415,13 @@ function registerUnavailableNative(deps, handle) {
 // again then (runtime.bindHost).
 // The SSH channels of leads staged to take over, by runtime session.
 const takeovers = new Map();
-// The switch handoff this computer wrote, sent to the server's handoff file the taking-over lead's note names.
+const pruneTakeovers = () => { for (const [id, open] of takeovers) if (open.closed) takeovers.delete(id); };
+// The switch handoff this computer wrote, sent to the server's handoff file the taking-over lead's note names. A commit the busy
+// source lead put off sends it again with the same warm channel, so the channel stays held until it closes.
 async function sendSwitchHandoff(spec, file) {
+  pruneTakeovers();
   const remote = takeovers.get(spec.runtimeSessionId);
-  if (!remote || remote.closed) throw new Error('switch_target_exited');
+  if (!remote) throw new Error('switch_target_exited');
   await remote.request('write-handoff', { text: fs.readFileSync(file, 'utf8') });
 }
 
@@ -430,7 +440,7 @@ async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spa
       deps.path.posix.join(project.path, 'skills'), launch, '{AGENTRIX_DISPATCH}', spec.takeover) });
   // A lead taking over from another CLI reads the switch handoff at its note's path on the server, sent there at the commit.
   if (!readOnly && spec.takeover && spec.runtimeSessionId) {
-    for (const [id, open] of takeovers) if (open.closed) takeovers.delete(id);
+    pruneTakeovers();
     takeovers.set(spec.runtimeSessionId, remote);
   }
   const cancel = () => remote.close();

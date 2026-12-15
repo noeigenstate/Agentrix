@@ -37,3 +37,5 @@ export function parseMarkdown(text: string, softBreaks = false): Promise<string 
   return new Promise(done => { queue.push({ id: ++sequence, text, softBreaks, done }); start(); });
 }
 export const parsedMarkdown = (text: string, softBreaks = false) => results.get(cacheKey(text, softBreaks));
+// A version of a streaming answer that a longer one replaced is never shown again; kept, each such prefix would hold a slot of the cache.
+export const forgetMarkdown = (text: string, softBreaks = false) => { results.delete(cacheKey(text, softBreaks)); };

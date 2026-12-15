@@ -6,7 +6,7 @@ const { installWrappers } = require('./wrappers.cjs');
 const timeout = ctx => Math.max(1, Math.min(ctx.testTimeoutMs || 120000, 20 * 60000));
 async function execute(ctx, id, argv) {
   ctx.signal?.throwIfAborted();
-  const result = await ctx.tools.docker.exec(id, argv, { timeoutMs: timeout(ctx) });
+  const result = await ctx.tools.docker.exec(id, argv, { timeoutMs: timeout(ctx), signal: ctx.signal });
   ctx.signal?.throwIfAborted();
   if (!result || !Number.isInteger(result.code)) throw failure('AA 容器命令无法执行。', { infrastructure: true });
   return result;
@@ -60,9 +60,8 @@ const STAGE = [
   'else cp -p -- "$src" "$stage"; fi',
 ].join('\n');
 
-async function collect(ctx, task, id) {
+async function collect(ctx, task, id, transfer) {
   for (const command of task.collect) await checked(ctx, id, ['/bin/sh', '-c', command]);
-  const transfer = path.join(ctx.artifactDirectory, 'transfer-' + randomUUID());
   await fs.mkdir(transfer, { recursive: true, mode: 0o700 });
   const staging = '/tmp/agentrix-artifacts-' + randomUUID(), outputs = [];
   await checked(ctx, id, ['mkdir', '-p', staging]);
@@ -98,8 +97,13 @@ function reward(data, json) {
 
 function createRuntime(cache) {
   const running = new WeakMap();
+  // The host copy of the outputs (up to 5 GB) lives only until the verifier has them.
   async function gradeContainer(task, ctx, id) {
-    const outputs = await collect(ctx, task, id);
+    const transfer = path.join(ctx.artifactDirectory, 'transfer-' + randomUUID());
+    try { return await verify(task, ctx, await collect(ctx, task, id, transfer)); }
+    finally { await fs.rm(transfer, { recursive: true, force: true, maxRetries: 8, retryDelay: 75 }); }
+  }
+  function verify(task, ctx, outputs) {
     ctx = { ...ctx, testTimeoutMs: Math.min(timeout(ctx), task.verifierTimeoutSec * 1000) };
     return withContainer(ctx, task.verifier, async verifier => {
       await checked(ctx, verifier, ['mkdir', '-p', '/logs/verifier', '/tests']);

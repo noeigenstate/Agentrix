@@ -377,6 +377,24 @@ test('the graphics backend follows the platform and the Vulkan loader, and the s
   assert.deepEqual(await listDevices('llama-server', 'vulkan', { run: run('', new Error('crash')) }), []);
 });
 
+test('a role started twice at once runs one server, and close stops what is starting and refuses new starts', async () => {
+  const { EventEmitter } = require('node:events');
+  let pid = 5000;
+  const spawned = [], killed = [];
+  const spawn = () => { const child = Object.assign(new EventEmitter(), { pid: ++pid, stderr: new EventEmitter() }); spawned.push(child.pid); return child; };
+  const runtime = llama.createLlamaRuntime({ binary: () => 'llama-server', spawn, kill: async id => { killed.push(id); }, fetch: async () => new Response('{}') });
+  const files = { model: 's.gguf', mmproj: 'p.gguf', gpu: true };
+  await Promise.all([runtime.ensure('stt', files), runtime.ensure('stt', files)]);
+  assert.equal(spawned.length, 1, 'concurrent starts of the same role share one server');
+  const starting = runtime.ensure('corrector', { model: 'c.gguf', gpu: true }).catch(error => error);
+  await runtime.close();
+  await starting;
+  assert.deepEqual(killed.sort(), spawned.sort(), 'every server started is stopped by close');
+  assert.ok(spawned.every(id => !llama.live.has(id)));
+  await assert.rejects(runtime.ensure('stt', files), /closed/);
+  assert.equal(runtime.size, 0);
+});
+
 test('llama-server listens on 127.0.0.1 with a fresh key, the corrector gets its fixed flags, and stopping kills by PID', async () => {
   const corrector = llama.serverArgs('corrector', { model: 'c.gguf', gpu: true }, 120);
   assert.deepEqual(corrector.slice(4), ['--reasoning-budget', '0', '--cache-prompt', '-c', '1024', '-np', '1', '--sleep-idle-seconds', '120']);

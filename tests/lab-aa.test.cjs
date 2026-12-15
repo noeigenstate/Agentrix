@@ -314,6 +314,21 @@ test('prepare exposes only broker clients; grading transfers output into a separ
   assert.ok(f.docker.calls.filter(call => call[0] === 'create').every(call => call[1].network === 'none' && !('mount' in call[1])));
 });
 
+test('grading removes its host transfer copy after success and failure and gives every exec the run signal', async t => {
+  const f = await fixture(t), task = await f.fetch();
+  const transfers = async () => (await fs.readdir(f.runCtx.artifactDirectory)).filter(name => name.startsWith('transfer-'));
+  const workspace = await f.provider.prepare(task, f.canonical.scope, f.runCtx);
+  f.docker.containers.get(workspace.container.id).files.set('/app/output.txt', Buffer.from(fixtureData.expected));
+  assert.equal((await f.provider.grade(task, f.canonical.scope, f.runCtx)).passed, true);
+  assert.deepEqual(await transfers(), []);
+  assert.ok(f.docker.calls.filter(call => call[0] === 'exec').every(call => call[3].signal === f.runCtx.signal));
+  const failing = { ...f.runCtx }, again = await f.provider.prepare(task, f.canonical.scope, failing);
+  f.docker.containers.get(again.container.id).files.set('/app/output.txt', Buffer.from(fixtureData.expected));
+  t.mock.method(f.docker, 'copyFrom', async () => { throw new Error('fixture copy failure'); });
+  await assert.rejects(f.provider.grade(task, f.canonical.scope, failing), /fixture copy failure/);
+  assert.deepEqual(await transfers(), []);
+});
+
 test('missing submissions are graded as failed, with unknown test counts preserved', async t => {
   const f = await fixture(t), task = await f.fetch();
   await f.provider.prepare(task, f.canonical.scope, f.runCtx);

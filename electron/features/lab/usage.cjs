@@ -16,7 +16,7 @@ class LabUsage {
     Object.assign(this, { directory, privateDirectory, socketDirectory, runId, prices, changed, onCost });
     this.projectId = 'lab:' + (runId || project.id);
     this.key = randomBytes(32).toString('hex');
-    this.calls = new Map(); this.sockets = new Set(); this.events = [];
+    this.calls = new Map(); this.sockets = new Set(); this.recorded = false;
     this.pending = Promise.resolve(); this.closed = false;
   }
   async start() {
@@ -62,7 +62,7 @@ class LabUsage {
       previous?.startedAt != null && event.type === 'dispatch-start') return;
     const { sessionKey, projectId, pipeName, ...data } = event;
     const record = { ...data, source: 'lab' }, call = { ...previous, ...record };
-    this.calls.set(event.id, call); this.events.push(record);
+    this.calls.set(event.id, call); this.recorded = true;
     this.pending = this.pending.then(() => fs.appendFile(
       path.join(this.directory, 'events.jsonl'), JSON.stringify(record) + '\n', { mode: 0o600 },
     )).catch(error => { this.writeError ||= error; });
@@ -91,7 +91,7 @@ class LabUsage {
     await this.channel?.close();
     await this.pending;
     if (this.writeError) throw this.writeError;
-    if (!this.events.length) await fs.writeFile(path.join(this.directory, 'events.jsonl'), '', { mode: 0o600 });
+    if (!this.recorded) await fs.writeFile(path.join(this.directory, 'events.jsonl'), '', { mode: 0o600 });
     if (this.bootstrap) await fs.rm(this.bootstrap, { force: true });
   }
 }

@@ -146,20 +146,35 @@ class LlamaServer {
 }
 
 // The two servers, by role. ensure(role, files) starts the role's server, or restarts it when its files or device changed.
+// A role's ensure and stop run one after another, so two callers never both start a server; after close() none starts.
 function createLlamaRuntime({ binary, spawn, fetch, platform, startTimeout, kill, sleepSeconds } = {}) {
-  const servers = new Map();
-  async function stop(role) { const entry = servers.get(role); servers.delete(role); await entry?.server.stop(); }
-  async function ensure(role, files) {
-    const key = JSON.stringify([files.model, files.mmproj || null, !!files.gpu]);
-    const current = servers.get(role);
-    if (current?.key === key && !current.server.exited) return current.server.start();
-    await stop(role);
-    const server = new LlamaServer({ binary: binary(), args: serverArgs(role, files, sleepSeconds), spawn, fetch, platform, startTimeout, kill });
-    servers.set(role, { key, server });
-    try { return await server.start(); }
-    catch (error) { if (servers.get(role)?.server === server) servers.delete(role); throw error; }
+  const servers = new Map(), queues = new Map();
+  let closed = false;
+  function serial(role, task) {
+    const run = (queues.get(role) || Promise.resolve()).then(task);
+    queues.set(role, run.catch(() => {}));
+    return run;
   }
-  return { ensure, stop, close: () => Promise.all([...servers.keys()].map(stop)), get size() { return servers.size; } };
+  async function halt(role) { const entry = servers.get(role); servers.delete(role); await entry?.server.stop(); }
+  const stop = role => serial(role, () => halt(role));
+  async function ensure(role, files) {
+    if (closed) throw new Error('llama-server runtime closed.');
+    const key = JSON.stringify([files.model, files.mmproj || null, !!files.gpu]);
+    // Only the choice is queued; the start runs outside it, so a stop or close during a slow start is not held up.
+    const server = await serial(role, async () => {
+      const current = servers.get(role);
+      if (current?.key === key && !current.server.exited) return current.server;
+      await halt(role);
+      if (closed) throw new Error('llama-server runtime closed.');
+      const next = new LlamaServer({ binary: binary(), args: serverArgs(role, files, sleepSeconds), spawn, fetch, platform, startTimeout, kill });
+      servers.set(role, { key, server: next });
+      next.start().catch(() => { if (servers.get(role)?.server === next) servers.delete(role); });
+      return next;
+    });
+    return server.start();
+  }
+  function close() { closed = true; return Promise.all([...queues.keys()].map(stop)); }
+  return { ensure, stop, close, get size() { return servers.size; } };
 }
 
 module.exports = { manifest, runtimeAsset, modelAssets, modelFolder, serverBinary, runtimePresent, installRuntime, killPid, serverArgs, LlamaServer,

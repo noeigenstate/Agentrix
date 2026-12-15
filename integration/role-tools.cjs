@@ -991,10 +991,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     } finally { controller?.abort(); }
   }
 
-  // start_role, or a role of start_roles (`group`: the call's preface and launch wait).
+  // start_role, or a role of start_roles (`group`: the call's preface and launch wait). `signal` ends only the launch wait.
   async function startRole({ seat, title, brief, readOnly = false, allow = [], autoAllowTests = true, cwd: folder, worktree, from, small = false, toOwner = false,
     ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
-    effort, ownerSections } = {}, group = null) {
+    effort, ownerSections } = {}, group = null, signal) {
     bindConversation();
     const launchRuns = runs, launchRegistry = registry;
     const calledAt = Date.now();
@@ -1017,7 +1017,9 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const work = checkout?.cwd ?? (folder || cwd);
       const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
       const artifacts = await createRoleArtifacts(tempRoot), out = path.join(artifacts.folder, 'answer.md');
-      const files = writeStartFiles(artifacts.folder, owner, await preface.text(owner.ownerWords));
+      let files;
+      try { files = writeStartFiles(artifacts.folder, owner, await preface.text(owner.ownerWords)); }
+      catch (error) { fs.rmSync(artifacts.folder, { recursive: true, force: true }); throw error; }
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
       const register = (runId, extra) => {
         trackedId = claim.id = runId;
@@ -1031,7 +1033,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
         ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []), ...(effort ? ['--effort-cap', effort] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
-        roleArtifacts: artifacts,
+        roleArtifacts: artifacts, signal,
         beforeLaunch: async runId => { const run = register(runId); await launchRegistry?.save([run]); },
         ...(launched && { onLaunched: launched.resolve }),
         onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
@@ -1079,10 +1081,10 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     async suggest_scope(args = {}) {
       return runSuggestScope(args, { cwd, env, ssh, openMemory });
     },
-    start_role: args => startRole(args),
+    start_role: (args, signal) => startRole(args, null, signal),
     // Every role after the first of its CLI waits the same 1200 ms, about the time that one takes to write the prompt cache
     // they read; adding the wait per role made the second and third start before it and the later ones wait for nothing.
-    async start_roles({ roles, shared, ownerMessage = false } = {}) {
+    async start_roles({ roles, shared, ownerMessage = false } = {}, signal) {
       const { items } = START_ROLES.properties.roles;
       if (!Array.isArray(roles) || !roles.length || roles.length > 20) throw new Error('roles must list 1 to 20 roles.');
       if (shared !== undefined && typeof shared !== 'string') throw new Error('shared must be a string.');
@@ -1090,7 +1092,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       const preface = roundPreface(ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null, shared);
       const seen = new Set(), stagger = agent => seen.has(agent) ? 1200 : (seen.add(agent), 0);
       const results = await Promise.allSettled(roles.map(role => validInput(role, items)
-        ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }) : Promise.reject(new Error('Invalid role fields.'))));
+        ? startRole({ ...role, toOwner: false, shared, ownerMessage }, { preface, stagger }, signal) : Promise.reject(new Error('Invalid role fields.'))));
       preface.commit(results.some(result => result.status === 'fulfilled'));
       const started = [], failed = [];
       results.forEach((result, index) => result.status === 'fulfilled' ? started.push(result.value)

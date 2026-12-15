@@ -49,6 +49,7 @@ export type TalkMessage = { key: string; at: number | null; speaker: RoomAgentSp
   toTask: string | null; mentionsOwner: boolean };
 
 export const paneKey = (projectId: string, terminalId: string) => JSON.stringify([projectId, terminalId]);
+export const paneTerminal = (key: string): string => JSON.parse(key)[1];
 // Main names a record of the room by its message as `<segment>:room:<message>` and a live entry by the message alone; both are the same entry.
 export const roomKey = (id: string) => { const at = id.lastIndexOf(':room:'); return at < 0 ? id : id.slice(at + ':room:'.length); };
 const usable = (entry: unknown): entry is LiveEntry => !!entry && typeof (entry as LiveEntry).id === 'string' && Array.isArray((entry as LiveEntry).blocks)

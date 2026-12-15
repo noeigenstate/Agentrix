@@ -246,3 +246,75 @@ test('a signed event that fails its checks never holds back the run: a bad optio
   assert.equal(outbox.acknowledged(), 5);
   assert.deepEqual(outbox.pending(), []);
 });
+
+test('a run that ended and was delivered leaves the inbox state, its folder is skipped by the sweep, and a late frame still finds it', async t => {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const fsp = require('node:fs/promises');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-settled-')), id = randomUUID(), applied = [];
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const channel = { directory: root, projectId: 'pane', sessionKey: 'synthetic-key', recover: true };
+  const outbox = new DispatchOutbox({ ...channel, id });
+  outbox.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Task',
+    cwd: root, worktree: root, requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: 1000 });
+  const end = outbox.append({ type: 'dispatch-end', id, model: 'opus', effort: 'high', fast: false, reason: 'exit', exitCode: 0,
+    endedAt: 1001, outputTokens: null, activeMs: null });
+  const inbox = new DispatchInbox({ ...channel, received: () => true, apply: event => applied.push(event.type) });
+  t.after(() => inbox.dispose());
+  await inbox.sweep();
+  assert.deepEqual(applied, ['dispatch-declared', 'dispatch-end']);
+  assert.equal(fs.existsSync(path.join(root, id, 'delivered.json')), true);
+  assert.deepEqual([inbox.runs.size, [...inbox.settled.keys()]], [0, [id]]);
+  const reads = [];
+  for (const name of ['lstat', 'readdir', 'open']) t.mock.method(fsp, name, function (...args) { reads.push(String(args[0])); return this[name].mock.original.apply(this, args); });
+  await inbox.sweep();
+  assert.deepEqual(reads.filter(file => file.includes(id)), [], 'the periodic sweep reads nothing of a settled run');
+  assert.equal((await inbox.accept(end)).seq, end.seq, 'a repeated end is acknowledged as before');
+  assert.deepEqual(applied, ['dispatch-declared', 'dispatch-end']);
+  fs.rmSync(path.join(root, id), { recursive: true });
+  await inbox.sweep();
+  assert.deepEqual([inbox.runs.size, inbox.settled.size], [1, 0], 'a settled entry goes with its folder');
+});
+
+test('the helper takes a sequence only once its frame is on disk, so the inbox never waits for a missing one', async t => {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-gapless-')), id = randomUUID(), applied = [];
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const outbox = new DispatchOutbox({ directory: root, id, projectId: 'terminal', sessionKey: 'synthetic-key' });
+  const declared = { type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Task',
+    cwd: root, worktree: root, requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: 1000 };
+  fs.mkdirSync(path.join(root, id, '1.json'));
+  assert.throws(() => outbox.append(declared), 'a frame that cannot be published fails its append');
+  fs.rmdirSync(path.join(root, id, '1.json'));
+  const frames = [outbox.append(declared), outbox.append({ type: 'dispatch-end', id, model: 'opus', effort: 'high', fast: false,
+    reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null })];
+  assert.deepEqual(frames.map(frame => frame.seq), [1, 2]);
+  const inbox = new DispatchInbox({ directory: root, projectId: 'terminal', sessionKey: 'synthetic-key', apply: event => applied.push(event.seq) });
+  t.after(() => inbox.dispose());
+  await inbox.sweep();
+  assert.deepEqual(applied, [1, 2]);
+  assert.deepEqual(outbox.pending(), []);
+});
+
+test('the ends held for a removed terminal are never told to a session that later takes its place', async t => {
+  const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+  const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+  const calls = new AgentCalls({ local: false }), told = [], sessions = new Map();
+  t.after(() => calls.dispose());
+  const intake = createDispatchIntake({ sessions, callsOf: () => calls, roleEnded: (s, project, event) => told.push(event.id),
+    broadcast() {}, send() {}, rememberClaudeSource() {}, report: error => { throw error; } });
+  t.after(() => intake.disposeDispatchInbox());
+  const project = { id: 'project', kind: 'ssh' }, id = randomUUID();
+  const lead = { terminalId: 'terminal', sessionKey: 'synthetic-key', agent: 'claude', remoteConnection: { exited: true, onExit() {} } };
+  intake.acceptDispatchEvent(lead, project, { type: 'dispatch-declared', id, projectId: 'terminal', sessionKey: 'synthetic-key',
+    helperPid: 7, agent: 'claude', role: '执行', title: 'Task', cwd: '/srv/project', worktree: '/srv/project',
+    requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: 1000 });
+  assert.equal(calls.byId(`dispatch:${id}`).done, true, 'the run ended with its channel');
+  intake.disposeDispatchInbox('terminal');
+  const next = { terminalId: 'terminal', sessionKey: 'next-key', agent: 'claude', nativeStructured: true, nativeRuntimeSessionId: 'next' };
+  sessions.set('terminal', next);
+  intake.bindDispatchInbox(next, project);
+  await new Promise(queueMicrotask);
+  assert.deepEqual(told, []);
+});

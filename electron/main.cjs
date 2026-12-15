@@ -71,7 +71,7 @@ const { writeSeatMap } = require('./features/agents/call-seat.cjs');
 const { createDispatchIntake, reportDispatchRefusal, readRoleReceipt: readDispatchReceipt } = require('./features/agents/dispatch-intake.cjs');
 const { readClaudeAccountCache } = require('./features/agents/agent-usage.cjs');
 const { AgentCalls } = require('./features/agents/agent-calls.cjs');
-const { sameDirectory } = require('./session-files.cjs');
+const { sameDirectory, disposeAll: disposeSessionFiles } = require('./session-files.cjs');
 const { DashboardRecords, quotaScope } = require('./features/dashboard/records.cjs');
 const { createDashboard } = require('./features/dashboard/index.cjs');
 const { createLab } = require('./features/lab/index.cjs');
@@ -105,7 +105,8 @@ const { createGeneratedImages, remoteImage } = require('./features/generated-ima
 const { UpdateManager, isInstalledBuild, distributionOf } = require('./updates.cjs');
 const { getSSHInfo } = require('./ssh-config.cjs');
 const { SSHAuthServer } = require('./ssh-auth.cjs');
-const { RemoteConnection } = require('./remote-connection.cjs');
+const remoteConnection = require('./remote-connection.cjs');
+const { RemoteConnection } = remoteConnection;
 const { FileOperations } = require('./file-operations.cjs');
 const { ClipboardWrites } = require('./clipboard-writes.cjs');
 const { VoiceManager } = require('./voice.cjs');
@@ -148,7 +149,7 @@ const memberAvailability = createMemberAvailability({
 const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
-  findTerminal: id => store?.findTerminal(id), getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });
+  findTerminal: id => store?.findTerminal(id), loaded: () => !!store, getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
@@ -214,7 +215,7 @@ const { inspectClaude, checkClaude, checkCodex, checkManualInstalls } = createCl
   adapters, inspectClaudeExecutable, claudeState, codexState, codexLocator, get claudeLocator() { return claudeLocator; },
   get agents() { return agents; }, get claudeRuntime() { return claudeRuntime; },
 });
-const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
+const { allowEditorClose, affectsEditor, getEditorFile, registerEditorIpc, resetEditor } = createEditorGuard({ getWindow: () => window, showWindow, send, randomUUID, dialog, t });
 const { confirmTerminalClose, requestQuit, liveTerminalCount } = createCloseGuards({ app, dialog, getWindow: () => window,
   sessions, findProject, allowEditorClose, t, setQuitting: value => { quitting = value; } });
 // The modules carved out of main read the app shell through `host` on every call, the way main's own functions read
@@ -333,7 +334,7 @@ function send(channel, ...args) {
   memberAvailability.observeWindowMessage(channel);
   if (window && !window.isDestroyed()) window.webContents.send(channel, ...args);
 }
-let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '';
+let presenceTimer, presenceDeadlineTimer, presenceDeadline = Infinity, leadPresence = '', voicePrepareTimer, voiceSegments;
 function refreshMemberPresence() {
   if (!window || quitting || presenceTimer) return;
   presenceTimer = setTimeout(() => {
@@ -388,7 +389,7 @@ function broadcast() {
   updateIndicators();
   send('workspace:changed', publicState());
 }
-function scheduleState() { if (!stateTimer) stateTimer = setTimeout(() => { stateTimer = null; broadcast(); }, 700); }
+function scheduleState() { if (!quitting && !stateTimer) stateTimer = setTimeout(() => { stateTimer = null; broadcast(); }, 700); }
 function report(error) { send('app:error', String(error?.message || error)); }
 
 function publicState() {
@@ -489,7 +490,7 @@ if (!app.requestSingleInstanceLock()) {
     voiceManager = new VoiceManager({ directory: voiceDirectory, model: store.settings.voiceModel, fetcher: (url, options) => electronNet.fetch(url, options), changed: state => send('voice:state', state) });
     // Download the offline model in the background after installation so dictation works on first use.
     // Waits for startup and session restore first; isolated test profiles skip the 239 MB download.
-    if (!process.env.AGENTRIX_DATA_DIR) setTimeout(() => { if (!quitting) voiceManager.prepare().catch(() => {}); }, 8000);
+    if (!process.env.AGENTRIX_DATA_DIR) voicePrepareTimer = setTimeout(() => { if (!quitting) voiceManager.prepare().catch(() => {}); }, 8000);
     fileOperations = new FileOperations({ integrationDir, cacheRoot: path.join(app.getPath('userData'), 'file-clipboard'), remote: remoteFor, clipboardWrites,
       trash: filename => shell.trashItem(filename),
       confirmDelete: async (project, paths) => (await dialog.showMessageBox(window, { type: 'question', title: t('删除文件'), message: t('删除 {count} 个文件或文件夹？', { count: paths.length }),
@@ -531,11 +532,11 @@ if (!app.requestSingleInstanceLock()) {
       saveTarget, adapterOf, folderHistory, registerTerminalIpc, nativeSpecs,
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,
-      registerMemoryIpc, openProjectMemory: memory.openProjectMemory, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
+      registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
       get window() { return window; }, get macTitlebar() { return macTitlebar; }, get nativeSessions() { return nativeSessions; },
       get attentionTimer() { return attentionTimer; }, set attentionTimer(value) { attentionTimer = value; },
       get quitting() { return quitting; }, set quitting(value) { quitting = value; },
-      set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; },
+      set updatesIpc(value) { updatesIpc = value; }, set filesIpc(value) { filesIpc = value; }, set voiceSegments(value) { voiceSegments = value; },
       get activeTerminal() { return activeTerminal; }, set activeTerminal(value) { activeTerminal = value; },
       get activeFileTree() { return activeFileTree; }, set activeFileTree(value) { activeFileTree = value; },
     });
@@ -544,6 +545,7 @@ if (!app.requestSingleInstanceLock()) {
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
+      resetRenderer: () => { activeTerminal = null; activeFileTree = null; resetEditor(); },
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },
@@ -581,11 +583,15 @@ registerQuit({
   flushRestore: () => store?.flushRestore(),
   flushRooms: rooms.flush,
   flushMemory: memory.flush,
+  cliUpdates, disposeSessionFiles, roomHost,
+  closeRemoteLinks: () => remoteConnection.closeAllLinks?.({ force: true }),
+  clearTimers: () => { for (const timer of [presenceTimer, presenceDeadlineTimer, voicePrepareTimer]) clearTimeout(timer); },
   get quitting() { return quitting; }, set quitting(value) { quitting = value; },
   get window() { return window; }, get dashboardWindow() { return dashboardWindow; }, get labWindow() { return labWindow; },
   get attentionTimer() { return attentionTimer; }, get voiceManager() { return voiceManager; }, get fileOperations() { return fileOperations; },
   get routing() { return routing; }, get nativeSessions() { return nativeSessions; }, get claudeRuntime() { return claudeRuntime; },
-  get updateManager() { return updateManager; }, get stateTimer() { return stateTimer; },
+  get updateManager() { return updateManager; }, get stateTimer() { return stateTimer; }, set stateTimer(value) { stateTimer = value; },
+  get voiceSegments() { return voiceSegments; },
   get sshAuth() { return sshAuth; }, get eventServer() { return eventServer; },
   get dispatchControl() { return dispatchControl; }, get tray() { return tray; }, get runtimeDir() { return runtimeDir; },
 });

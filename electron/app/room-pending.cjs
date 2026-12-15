@@ -8,10 +8,11 @@ const sameTarget = (a, b) => a?.seat === b?.seat && a?.runId === b?.runId;
 const messageId = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i;
 
 // Keep full-sized attachments private until the last waiting recipient has been resolved.
-function createRoomPending({ directory, scope, retry, publish, validate, report = () => {}, now = Date.now, scheduleTimer = setTimeout,
-  translate = text => text }) {
+// A pane or project that is gone (`roomClosed` on scope's error) ends its mail: only that message's own file is removed.
+function createRoomPending({ directory, scope, retry, publish, validate, closed = () => false, report = () => {}, now = Date.now,
+  scheduleTimer = setTimeout, cancelTimer = clearTimeout, translate = text => text }) {
   const records = new Map(), operations = new Map();
-  let timer;
+  let timer, disposed = false;
   async function persist(record) {
     if (directory) {
       await fs.mkdir(directory, { recursive: true, mode: 0o700 });
@@ -29,7 +30,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
     return next;
   }
   function schedule() {
-    if (timer || !records.size || !directory) return;
+    if (disposed || timer || !records.size || !directory) return;
     timer = scheduleTimer(() => {
       timer = null;
       void Promise.allSettled([...records.keys()].map(id => refresh(id).catch(report))).finally(schedule);
@@ -53,11 +54,14 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
   })();
   ready.catch(report);
 
+  async function discard(id) {
+    records.delete(id);
+    if (directory) await fs.rm(path.join(directory, id + '.json'), { force: true });
+  }
   async function finish(room, record) {
     await publish(room, record.entry, record.entry.deliveries);
     if (record.entry.deliveries.some(pendingDelivery)) return;
-    if (directory) await fs.rm(path.join(directory, record.entry.id + '.json'), { force: true });
-    records.delete(record.entry.id);
+    await discard(record.entry.id);
   }
   async function change(record, index, delivery, inFlight = null) {
     const group = record.groups?.[index];
@@ -71,7 +75,14 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
     return serialized(id, async () => {
       let record = records.get(id);
       if (!record) return;
-      const room = await scope(record.projectId, record.entry.roomId);
+      let room;
+      try { room = await scope(record.projectId, record.entry.roomId); }
+      catch (error) {
+        // The workspace is still loading (a slow start): the mail waits for the next look.
+        if (error?.notReady === true) return;
+        if (error?.roomClosed !== true) throw error;
+        return discard(id);
+      }
       let dirty = false;
       if (Number.isInteger(record.inFlight)) {
         const i = record.inFlight, item = record.entry.deliveries[i];
@@ -83,6 +94,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
         if (!pendingDelivery(item)) continue;
         let delivery;
         if (item.status === 'waiting' && item.expiresAt <= now()) delivery = { status: 'failed', reason: translate('等了 24 小时仍未上线') };
+        else if (item.status === 'queued' && record.entry.at + OFFLINE_TTL <= now()) delivery = { status: 'failed', reason: translate('排队 24 小时仍未送出') };
         else if (!room.segmentId) continue;
         else if (!(room.segmentIds ?? [room.segmentId]).includes(record.entry.segmentId)) {
           delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
@@ -124,6 +136,22 @@ function createRoomPending({ directory, scope, retry, publish, validate, report 
         const next = await change(record, i, { target, runId: null, status: 'withdrawn' });
         await finish(room, next);
       });
+    },
+    // Checked once the caller has removed the pane. The app also forgets every pane as it quits: that mail stays for the next start.
+    async forgetTerminal(terminalId) {
+      const ids = [...records].filter(([, record]) => record.entry.roomId === terminalId).map(([id]) => id);
+      if (!ids.length) return;
+      await new Promise(resolve => setImmediate(resolve));
+      await Promise.all(ids.map(id => serialized(id, async () => {
+        const record = records.get(id);
+        if (record && !disposed && closed(record.projectId, terminalId)) await discard(id);
+      }).catch(report)));
+    },
+    dispose() {
+      disposed = true;
+      if (timer) cancelTimer(timer);
+      timer = null;
+      records.clear();
     },
   };
 }

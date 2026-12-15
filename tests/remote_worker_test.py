@@ -107,11 +107,12 @@ class RemoteFilesTest(unittest.TestCase):
         self.install_agy_usage_helper(node, {"features/agy-acp/usage-reader.cjs": "// fixture module"})
         child = mock.Mock()
         child.communicate.side_effect = [subprocess.TimeoutExpired(str(node), 12), subprocess.TimeoutExpired(str(node), 3), (b"", None)]
-        with mock.patch.object(remote.subprocess, "Popen", return_value=child):
+        with mock.patch.object(remote.subprocess, "Popen", return_value=child) as launch:
             self.assertIsNone(self.worker.agy_usage())
+        self.assertEqual(launch.call_args[1]["start_new_session"], os.name == "posix", "its whole tree is ended as one session")
         child.terminate.assert_called_once_with()
         child.kill.assert_called_once_with()
-        self.assertEqual(child.communicate.call_args_list, [mock.call(timeout=12), mock.call(timeout=3), mock.call()])
+        self.assertEqual(child.communicate.call_args_list, [mock.call(timeout=12), mock.call(timeout=3), mock.call(timeout=3)])
 
     def test_agy_usage_without_a_dispatch_service_starts_no_process(self):
         self.assertIsNone(self.worker.dispatch_server)
@@ -760,19 +761,18 @@ class RemoteFilesTest(unittest.TestCase):
         found = lambda stdout, stderr=b"", code=0: mock.Mock(stdout=stdout, stderr=stderr, returncode=code)
         output = b"startup noise\nAGENTRIX_PATH=/not/this\n" + os.fsencode(executable) + b"\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=" \
             + os.fsencode(executable) + b"\nAGENTRIX_PATH=/home/u/.nvm/bin:/usr/bin\nbye\n"
-        with mock.patch.object(remote.subprocess, "run", return_value=found(output)) as run:
+        with mock.patch.object(remote, "run_session", return_value=found(output)) as run:
             self.assertEqual(remote.resolve_codex(dict(os.environ, GIT_CEILING_DIRECTORIES=self.temp.name)), (executable, {"PATH": "/home/u/.nvm/bin:/usr/bin"}))
             self.assertEqual(run.call_args[0][0][:2], ["/bin/bash", "-lic"])
             self.assertIn("type -P codex", run.call_args[0][0][2])
             self.assertIs(run.call_args[1]["stdin"], subprocess.DEVNULL)
-            self.assertTrue(run.call_args[1]["start_new_session"])
             self.assertNotIn("universal_newlines", run.call_args[1], "bytes: a session without LANG decodes text as ASCII on 3.6")
         # A bare path printed by a startup file is not the lookup's answer.
-        with mock.patch.object(remote.subprocess, "run", return_value=found(os.fsencode(executable) + b"\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=\nAGENTRIX_PATH=/usr/bin\n")):
+        with mock.patch.object(remote, "run_session", return_value=found(os.fsencode(executable) + b"\nAGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=\nAGENTRIX_PATH=/usr/bin\n")):
             with self.assertRaisesRegex(ValueError, "type -P codex") as failure: remote.resolve_codex({})
             self.assertEqual(failure.exception.code, "codex_cli_required")
         # A startup file that runs exec or exit ends the shell before the lookup: its exit and last words, not "install Codex".
-        with mock.patch.object(remote.subprocess, "run", return_value=found(b"", "bash: no job control\n欢迎\nexec: zsh: not found\n".encode("utf-8"), 127)):
+        with mock.patch.object(remote, "run_session", return_value=found(b"", "bash: no job control\n欢迎\nexec: zsh: not found\n".encode("utf-8"), 127)):
             with self.assertRaisesRegex(ValueError, r"没有执行到 Codex 查找（退出码 127）.*exec: zsh: not found$") as failure: remote.resolve_codex({})
             self.assertIsNone(getattr(failure.exception, "code", None))
 
@@ -781,7 +781,7 @@ class RemoteFilesTest(unittest.TestCase):
         login_path = "/home/用户/工具/bin:/usr/bin".encode("utf-8")
         output = "欢迎回来，今天是星期三\n".encode("utf-8") + b"AGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=" \
             + os.fsencode(executable) + b"\nAGENTRIX_PATH=" + login_path + b"\n"
-        with mock.patch.object(remote.subprocess, "run", return_value=mock.Mock(stdout=output, stderr="提示\n".encode("utf-8"), returncode=0)):
+        with mock.patch.object(remote, "run_session", return_value=mock.Mock(stdout=output, stderr="提示\n".encode("utf-8"), returncode=0)):
             file, login = remote.resolve_codex({})
         self.assertEqual(file, executable)
         self.assertEqual(os.fsencode(login["PATH"]), login_path, "Popen encodes the PATH back to the bytes the login shell printed")
@@ -899,11 +899,12 @@ class RemoteFilesTest(unittest.TestCase):
         node.chmod(0o700)
         lookup = "AGENTRIX_LOOKUP_VERSION=1\nAGENTRIX_CODEX=\nAGENTRIX_NODE=%s\nAGENTRIX_PATH=%s\n" % (node, node.parent)
         results = [subprocess.CompletedProcess([], 0, lookup.encode(), b""), subprocess.CompletedProcess([], 0)]
-        with mock.patch.object(remote.subprocess, "run", side_effect=results) as run, mock.patch.object(remote.shutil, "which", return_value=None):
+        with mock.patch.object(remote, "run_session", return_value=results[0]) as login, mock.patch.object(remote.subprocess, "run", return_value=results[1]) as run, \
+                mock.patch.object(remote.shutil, "which", return_value=None):
             with mock.patch.object(self.worker, "git_version", return_value=(2, 43, 0)) as git:
                 self.assertEqual(self.worker.dispatch_requirements(), (str(node), str(node.parent)))
-                self.assertEqual(run.call_args_list[0][0][0][:2], ["/bin/bash", "-lic"])
-                self.assertEqual(run.call_args_list[1][0][0][0], str(node))
+                self.assertEqual(login.call_args[0][0][:2], ["/bin/bash", "-lic"])
+                self.assertEqual(run.call_args[0][0][0], str(node))
                 git.assert_called_once_with(str(node.parent))
         tools = {"AGENTRIX_NODE": str(node), "AGENTRIX_PATH": str(node.parent)}
         with mock.patch.object(remote, "login_tools", return_value={}), self.assertRaisesRegex(ValueError, "Node.js was not found"):
@@ -1517,6 +1518,9 @@ class RemoteFilesTest(unittest.TestCase):
             send({"op": "directory", "channel": 1, "id": 8, "path": ""})
             send({"op": "directory", "channel": 2, "id": 9, "path": ""})
             self.assertEqual(wait(lambda m: m["type"] == "response" and m["id"] == 9)["channel"], 2)
+            for _ in range(250):
+                if first.stopping: break
+                time.sleep(0.02)
             self.assertTrue(first.stopping)
             self.assertFalse([m for m in written if m.get("id") == 8])
             # A partial oversized open is drained, and malformed opens affect only their named channel.
@@ -1545,7 +1549,7 @@ class RemoteNetworkProbeTest(unittest.TestCase):
     """curl -I www.google.com in the host's login shell, with the subprocess stood in for: the check runs nowhere here."""
     def probe(self, stdout=b"", returncode=0, error=None):
         ran = mock.Mock(stdout=stdout, stderr=b"", returncode=returncode)
-        with mock.patch.object(remote.subprocess, "run", return_value=ran, side_effect=error) as run:
+        with mock.patch.object(remote, "run_session", return_value=ran, side_effect=error) as run:
             answer = remote.network_probe({"HOME": "/home/agent"})
         (command,), options = run.call_args
         self.assertEqual(command[:2], ["/bin/bash", "-lic"])
@@ -1579,7 +1583,7 @@ class RemoteNetworkProbeTest(unittest.TestCase):
         messages = []
         channel = remote.Channel(1, messages.append)
         self.addCleanup(channel.close)
-        with mock.patch.object(remote.subprocess, "run", side_effect=remote.subprocess.TimeoutExpired(["/bin/bash"], 20)):
+        with mock.patch.object(remote, "run_session", side_effect=remote.subprocess.TimeoutExpired(["/bin/bash"], 20)):
             channel.dispatch({"op": "network-probe", "id": 4})
         self.assertEqual(messages[-1], {"channel": 1, "type": "response", "id": 4, "ok": True,
                                         "value": {"reachable": False, "reason": "timeout", "detail": ""}})
@@ -1728,6 +1732,128 @@ def newer_python(source):
                 if isinstance(part, ast.Subscript) and getattr(part.value, "id", None) in GENERIC_TYPES: add(part, "%s[...] annotation" % part.value.id)
                 elif isinstance(part, ast.BinOp) and isinstance(part.op, ast.BitOr): add(part, "X | Y annotation")
     return sorted(found)
+
+
+class RemoteWorkerCleanupTest(unittest.TestCase):
+    """What a channel started ends with it, and nothing else: POSIX calls are stood in for, so these run on any computer."""
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="worker-cleanup-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = os.path.realpath(self.temp.name)
+        self.worker = remote.Worker(lambda _: None)
+        self.worker.temp, self.worker.root = self.temp.name, self.root
+
+    def test_a_missing_receipt_names_no_pid_and_a_settled_run_is_forgotten_with_its_folder(self):
+        live, gone, done = (str(uuid.uuid4()) for _ in range(3))
+        files = {live: ({"helperPid": 700}, None), gone: (None, None), done: ({"settled": True, "helperPid": 900}, None)}
+        launched = {run: {"cwd": self.root, "pid": 100 + index} for index, run in enumerate(files)}
+        for run in launched:
+            folder = Path(self.temp.name, "room-runs", run)
+            folder.mkdir(parents=True)
+            (folder / "answer.md.log").write_text("log", encoding="utf-8")
+        self.worker.launched_runs.update(launched)
+        with mock.patch.object(self.worker, "read_dispatch_run_files", side_effect=lambda run, _folder: files[run]):
+            self.assertEqual(self.worker.live_launched_pids(list(launched.items())), [700], "a cleared receipt's old pid is never signalled")
+            self.worker.prune_launched_runs()
+            self.assertEqual(set(self.worker.launched_runs), {live, gone})
+            self.assertFalse(Path(self.temp.name, "room-runs", done).exists())
+            files[live] = ({"settled": True, "helperPid": 700}, None)
+            self.assertEqual(self.worker.dispatch_run(live, self.root)["receipt"], {"settled": True})
+        self.assertEqual(set(self.worker.launched_runs), {gone})
+        self.assertFalse(Path(self.temp.name, "room-runs", live).exists())
+        self.assertTrue(Path(self.temp.name, "room-runs", gone).exists())
+
+    def test_closing_a_terminal_hangs_up_and_reaps_only_its_shell(self):
+        self.worker.child = 4321
+        for hangs_up in (True, False):
+            calls, killed = [], []
+            def waitpid(pid, _flags):
+                calls.append(("waitpid", pid))
+                return (pid, 0) if hangs_up or killed else (0, 0)
+            with contextlib.ExitStack() as stack:
+                stack.enter_context(mock.patch.object(remote.os, "WNOHANG", 1, create=True))
+                for name, value in dict(SIGHUP=1, SIGKILL=9).items(): stack.enter_context(mock.patch.object(remote.signal, name, value, create=True))
+                stack.enter_context(mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: calls.append(("killpg", pid, sig))))
+                stack.enter_context(mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: killed.append(pid) or calls.append(("kill", pid, sig))))
+                stack.enter_context(mock.patch.object(remote.os, "waitpid", side_effect=waitpid))
+                stack.enter_context(mock.patch.object(remote, "end_tree", side_effect=AssertionError("the session is not ended")))
+                stack.enter_context(mock.patch.object(remote, "TERMINAL_HANGUP_SECONDS", 0.1))
+                self.worker.end_terminal()
+            # A hang-up to the shell's group alone; a shell that ignores it is killed alone, never the session, then reaped.
+            self.assertEqual(calls[0], ("killpg", 4321, 1), calls)
+            self.assertNotIn(("killpg", 4321, 9), calls)
+            self.assertEqual(calls[-1], ("waitpid", 4321), calls)
+            self.assertEqual(killed, [] if hangs_up else [4321], calls)
+        with mock.patch.object(self.worker, "end_terminal") as end:
+            self.worker.stop()
+        end.assert_called_once_with()
+
+    def test_a_closing_channel_does_not_hold_up_the_other_terminals(self):
+        released, received, closed, lines = threading.Event(), queue.Queue(), [], queue.Queue()
+        class Channel:
+            def __init__(self, name, _write): self.name = name
+            def open(self, _message): pass
+            def receive(self, message, _size): received.put((self.name, message["op"]))
+            def close(self):
+                if self.name == 1: released.wait(10)
+                closed.append(self.name)
+        for message in ({"channel": 1, "op": "open"}, {"channel": 2, "op": "open"}, {"channel": 1, "op": "shutdown"}, {"channel": 2, "op": "input"}):
+            lines.put((json.dumps(message) + "\n").encode())
+        with mock.patch.object(remote, "Channel", Channel):
+            server = threading.Thread(target=remote.serve, args=(lambda _size: lines.get(), lambda _message: None, {}), daemon=True)
+            server.start()
+            self.assertEqual(received.get(timeout=5), (2, "input"), "channel 2's keys arrive while channel 1 is closing")
+            lines.put(b"")
+            server.join(0.3)
+            self.assertTrue(server.is_alive(), "the input's end waits for a close in progress")
+            released.set()
+            server.join(5)
+        self.assertFalse(server.is_alive())
+        self.assertEqual(sorted(closed), [1, 2])
+
+    def test_a_signal_only_wakes_the_thread_that_stops_the_channels(self):
+        stopped, exited = queue.Queue(), threading.Event()
+        worker = mock.Mock()
+        worker.stop.side_effect = lambda: stopped.put(threading.current_thread())
+        with mock.patch.object(remote.os, "_exit", side_effect=lambda _code: exited.set()):
+            handler = remote.shutdown_handler({1: mock.Mock(worker=worker)})
+            # The signal may come while the main thread holds this lock (install_guide), which stop() takes too.
+            with remote.REFERENCE_STATE_LOCK: handler(15, None)
+            self.assertIsNot(stopped.get(timeout=5), threading.current_thread())
+            self.assertTrue(exited.wait(5))
+
+    def test_a_timed_out_helper_ends_with_its_whole_session(self):
+        child = mock.Mock(pid=4500)
+        timeout = lambda: [subprocess.TimeoutExpired(["x"], 1), (b"", b"")]
+        self.worker.dispatch_server = {"command": "/bin/node", "args": ["/h/dispatch.cjs"], "env": {}}
+        with mock.patch.object(remote.os, "name", "posix"), mock.patch.object(remote.subprocess, "Popen", return_value=child) as launch, \
+                mock.patch.object(remote, "end_tree") as end:
+            child.communicate.side_effect = timeout()
+            with self.assertRaises(subprocess.TimeoutExpired): remote.login_tools({})
+            child.communicate.side_effect = timeout()
+            self.assertEqual(remote.network_probe({})["reason"], "timeout")
+            child.communicate.side_effect = timeout()
+            self.assertEqual(self.worker.dispatch_stop(str(uuid.uuid4()), self.root), {"status": "unknown"})
+        self.assertEqual([call[1]["start_new_session"] for call in launch.call_args_list], [True] * 3)
+        self.assertEqual(end.call_args_list, [mock.call(4500)] * 3)
+
+    def test_an_upload_that_cannot_be_installed_leaves_nothing_and_open_uploads_are_bounded(self):
+        self.worker.initialize({"path": self.root, "token": "t", "projectId": "p"})
+        transfer = self.worker.start_upload("", "a.txt", 3)["id"]
+        self.worker.upload_chunk(transfer, 0, base64.b64encode(b"abc").decode())
+        with mock.patch.object(remote.os, "link", side_effect=FileExistsError("taken")), self.assertRaises(FileExistsError):
+            self.worker.finish_upload(transfer)
+        self.assertEqual((self.worker.uploads, os.listdir(self.root)), ({}, []))
+        with mock.patch.object(remote, "UPLOAD_LIMIT", 2):
+            first = self.worker.start_upload("", "b.txt", 1)["id"]
+            self.worker.start_upload("", "c.txt", 1)
+            with self.assertRaisesRegex(ValueError, "上传过多"): self.worker.start_upload("", "d.txt", 1)
+            self.worker.uploads[first]["touched"] -= remote.UPLOAD_IDLE_SECONDS + 1
+            self.worker.start_upload("", "e.txt", 1)
+        self.assertNotIn(first, self.worker.uploads)
+        self.assertEqual(len(self.worker.uploads), 2)
+        for identity in list(self.worker.uploads): self.worker.cancel_upload(identity)
+        self.assertEqual(os.listdir(self.root), [])
 
 
 class RemoteWorkerPython36Test(unittest.TestCase):

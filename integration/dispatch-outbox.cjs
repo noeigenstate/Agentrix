@@ -7,9 +7,16 @@ const { randomBytes } = require('node:crypto');
 const runtime = [__dirname, path.join(__dirname, 'electron'), path.join(__dirname, '../electron')]
   .find(folder => fs.existsSync(path.join(folder, 'features/agents/dispatch-events.cjs'))) ?? __dirname;
 const { dispatchDirectory, dispatchFrame, verifyDispatchFrame, readEnvelope, WIRE_FIELDS } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
+const { processAlive } = require(path.join(runtime, 'features/team/run-liveness.cjs'));
 const receiptFormat = 'agentrix.detached-run';
 const receiptVersion = WIRE_FIELDS.files[receiptFormat].version;
 const receiptTypes = { started: 'dispatch.started', waiting: 'dispatch.waiting', startFailed: 'dispatch.start-failed', ended: 'dispatch.ended' };
+// Frequent progress frames: each replaces the last, so its file is not flushed and a queued wake gives way to a newer one.
+const PROGRESS_FRAMES = ['dispatch-rate', 'dispatch-routing', 'dispatch-account', 'dispatch-steps'];
+const WAKE_QUEUE_LIMIT = 64, REPLAY_LIMIT = 256, RECEIPT_DAYS = 7 * 86400000;
+// The fields a progress frame's own check reads: its shrunk restore copy still applies as a fact already reported.
+const PROGRESS_FIELDS = { 'dispatch-rate': ['outputTokens', 'activeMs'], 'dispatch-routing': ['model', 'effort', 'fast'],
+  'dispatch-account': ['connection', 'limits'], 'dispatch-steps': ['at', 'steps'] };
 
 class DispatchOutbox {
   constructor({ directory, id, projectId, sessionKey, wake = () => {}, recover = false }) {
@@ -29,11 +36,11 @@ class DispatchOutbox {
     const frame = dispatchFrame(event, { projectId: this.projectId, sessionKey: this.sessionKey, seq: this.seq + 1 });
     const bytes = JSON.stringify(frame);
     if (Buffer.byteLength(bytes) > 16384) throw new Error('dispatch.oversize_event');
-    // The file is complete and flushed before a wake. A lost pipe write never deletes an event.
+    // The file is complete (and, unless a progress frame, flushed) before a wake. A lost pipe write never deletes an event.
     const temporary = path.join(this.directory, `${frame.seq}.tmp`), destination = path.join(this.directory, `${frame.seq}.json`);
     const file = fs.openSync(temporary, 'wx', 0o600);
     try {
-      try { fs.writeFileSync(file, bytes); fs.fsyncSync(file); } finally { fs.closeSync(file); }
+      try { fs.writeFileSync(file, bytes); if (!PROGRESS_FRAMES.includes(frame.type)) fs.fsyncSync(file); } finally { fs.closeSync(file); }
       if (this.recover && ['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(frame.type)) {
         const checkpoint = path.join(this.directory, frame.type + '.json');
         const copy = checkpoint + '.tmp';
@@ -42,10 +49,22 @@ class DispatchOutbox {
         this.replay.set(frame.type + '.json', bytes);
       }
       fs.renameSync(temporary, destination); this.seq = frame.seq;
-      this.replay?.set(frame.seq + '.json', bytes);
+      if (this.replay) {
+        this.replay.set(frame.seq + '.json', bytes);
+        // Main unreachable for long: the restore copy keeps the newest frames whole and every older one in sequence, a
+        // progress frame shrunk to its checked fields, so a rebuilt folder holds back no later event.
+        if (frame.seq - this.ack > REPLAY_LIMIT) this.shrink(frame.seq - REPLAY_LIMIT);
+      }
     } finally { fs.rmSync(temporary, { force: true }); }
     try { this.wake(frame); } catch { /* Main's sweep reads the durable copy. */ }
     return frame;
+  }
+  shrink(seq) {
+    const name = seq + '.json', bytes = this.replay.get(name), frame = bytes && JSON.parse(bytes), fields = PROGRESS_FIELDS[frame?.type];
+    if (!fields) return;
+    const event = { type: frame.type, id: frame.id, ...Object.fromEntries(fields.map(key => [key, frame[key]])) };
+    if (event.steps) event.steps = event.steps.slice(-1);
+    this.replay.set(name, JSON.stringify(dispatchFrame(event, { projectId: this.projectId, sessionKey: this.sessionKey, seq })));
   }
   acknowledged() {
     try {
@@ -82,13 +101,11 @@ class DispatchOutbox {
 // Local terminal bootstraps include HTTP and command hook settings, plus their fast-mode copies.
 const BOOTSTRAP_LIMIT = 256 * 1024;
 
-// The planner is told once per helper process, on run()'s output, that Agentrix did not receive its events: the worker
-// runs on regardless.
-let undeliveredNoted = false;
 const PIPE_WAKE_TIMEOUT_MS = 2000;
-// Serialize sends to preserve start/rate/end order. No pipe callback delays the worker or its output.
+// Serialize sends to preserve start/rate/end order. No pipe callback delays the worker or its output. The planner is told
+// once per sink (one run), on run()'s output, that Agentrix did not receive its events: the worker runs on regardless.
 function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS, local = false) {
-  let bootstrap, outbox, channel, sending = false;
+  let bootstrap, outbox, channel, sending = false, undeliveredNoted = false;
   const queue = [];
   function refreshEndpoint() {
     if (!channel) return;
@@ -134,10 +151,10 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS, local =
         const directory = channel ? path.join(channel.root, 'events') : dispatchDirectory(outboxBootstrap);
         outbox = new DispatchOutbox({ directory, id: event.id, projectId: value.projectId, sessionKey: channel?.key ?? value.sessionKey, recover: !!channel,
           wake: frame => {
-            if (['dispatch-rate', 'dispatch-routing', 'dispatch-account'].includes(frame.type)) {
-              const index = queue.findIndex(value => value.type === frame.type);
-              if (index >= 0) queue.splice(index, 1);
-            }
+            // A wake only prompts main's sweep of the durable files: a dropped one loses no event.
+            const index = PROGRESS_FRAMES.includes(frame.type) ? queue.findIndex(value => value.type === frame.type) : -1;
+            if (index >= 0) queue.splice(index, 1);
+            else if (queue.length >= WAKE_QUEUE_LIMIT) queue.shift();
             queue.push(frame); drain();
           } });
         send.directory = outbox.directory;
@@ -170,7 +187,7 @@ class DetachedRuns {
     if (!/^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(id)) throw new Error('Expected a run id');
     return path.join(this.directory, id + '.json');
   }
-  read(id, { fresh = false } = {}) {
+  read(id, { fresh = false, keep = true } = {}) {
     try {
       const file = this.file(id), stat = fs.lstatSync(file);
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error('Unreadable detached run');
@@ -185,7 +202,8 @@ class DetachedRuns {
           throw new Error(`Invalid detached run event ${key}`);
         }
       }
-      this.cache.set(id, entry); return entry;
+      if (keep) this.cache.set(id, entry);
+      return entry;
     } catch (error) {
       if (error instanceof SyntaxError || ['ENOENT', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
         return (!fresh && this.cache.get(id)) || (error.code === 'ENOENT' && !fs.existsSync(this.file(id) + '.log') ? null : undefined);
@@ -275,18 +293,19 @@ class DetachedRuns {
   decided(id) {
     try { return fs.readFileSync(this.file(id) + '.fate', 'utf8') || null; } catch { return null; }
   }
-  prune(now = Date.now()) {
+  prune(now = Date.now(), alive = pid => Number.isSafeInteger(pid) && pid > 0 && processAlive(pid) !== false) {
     for (const name of fs.readdirSync(this.directory)) {
       if (/^[a-f\d-]{36}\.json(?:\.fate)?\.(?:[1-9]\d*|[a-f\d]{16})\.tmp$/i.test(name)) {
         const file = path.join(this.directory, name), stat = fs.lstatSync(file, { throwIfNoEntry: false });
-        if (stat?.isFile() && !stat.isSymbolicLink() && now - stat.mtimeMs >= 7 * 86400000) {
+        if (stat?.isFile() && !stat.isSymbolicLink() && now - stat.mtimeMs >= RECEIPT_DAYS) {
           try { fs.unlinkSync(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
         }
         continue;
       }
       if (!/^[a-f\d-]{36}\.json$/i.test(name)) continue;
-      const id = name.slice(0, -5), entry = this.read(id);
-      if (!entry?.settled || now - (entry.activityAt || entry.createdAt) < 7 * 86400000) continue;
+      // An old receipt no live helper holds is cleared even unsettled: its helper crashed or never started.
+      const id = name.slice(0, -5), entry = this.read(id, { fresh: true, keep: false });
+      if (!entry || now - (entry.activityAt || entry.createdAt) < RECEIPT_DAYS || !entry.settled && alive(entry.helperPid)) continue;
       for (const suffix of ['.log', '.announced', '.fate', '']) {
         try { fs.unlinkSync(this.file(id) + suffix); } catch (error) { if (error.code !== 'ENOENT') break; }
       }

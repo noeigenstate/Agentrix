@@ -121,6 +121,7 @@ function lastError(stderr, hosts) {
 }
 
 const occupied = new Map();
+const MAX_SCOPES = 64;
 function releaseTurnInputs(entries, retry) {
   for (const entry of entries) if (entry !== retry) delete entry.input;
   entries.clear();
@@ -149,7 +150,9 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
     const settle = () => { if (gone && treeStopped) { remove(); resolve(); } };
     const closed = () => { gone = true; settle(); };
     const exited = () => { release(); closed(); };
-    const timer = setTimeout(() => { remove(); reject(new Error('process_stop_timeout')); }, 3000);
+    // Past the deadline the stop is given up: our pipe ends go too, and the wait keeps no process alive.
+    const timer = setTimeout(() => { remove(); release(); reject(new Error('process_stop_timeout')); }, 3000);
+    timer.unref?.();
     child.once('close', closed);
     if (!child.remote) child.once('exit', exited);
     if (child.remote) { try { child.stdin.end(); } catch { } child.kill('SIGKILL'); }
@@ -162,7 +165,8 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
           }
           treeStopped = true; settle();
         });
-    } else {
+    } else if (!child.pid) child.kill('SIGKILL'); // No pid, no process group to stop: the child alone is asked to go, and no tree stop failed.
+    else {
       try { process.kill(-child.pid, 'SIGKILL'); }
       catch (error) { if (error.code !== 'ESRCH') onTreeStopFailure(error); child.kill('SIGKILL'); }
     }
@@ -174,7 +178,13 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
   appServerArgs = ['app-server', '--listen', 'stdio://'], onTreeStopFailure, stopChild = stopProcess, processGuard,
   onGuardUnavailable = reason => console.warn(`Codex thread started without the process-name stop guard: ${reason}`),
   guardCache = processGuard && (sharedGuardCache ||= createGuardCache()) } = {}) {
+  // Limits per account scope, or per session for one without a scope until it closes; the most recently written are kept.
   const scopes = new Map();
+  const keepScope = (scope, value) => {
+    scopes.delete(scope); scopes.set(scope, value);
+    if (scopes.size > MAX_SCOPES) scopes.delete(scopes.keys().next().value);
+    return value;
+  };
   async function readOnly(spec, { signal } = {}, read) {
     const abort = new AbortController(); let child, rpc;
     const cancel = () => { abort.abort(); rpc?.close(); };
@@ -364,7 +374,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (limited || previous?.notice && outcome.status === 'completed' && !outcome.error && !manualCommand) {
             const limit = limited ? restrictedLimits(previous, outcome.terminalReason === 'usageLimitExceeded' ? 'spend_limit' : 'rate_limited', scope, now())
               : mergeLimits(previous, { ordinaryUsageAllowed: true }, scope, now());
-            scopes.set(scope, limit); events.publish('limits.updated', limit);
+            events.publish('limits.updated', keepScope(scope, limit));
           }
           events.finishTurn(outcome.status, turn.items); events.publish('turn.completed', outcome);
           manualCommand = null; setState('idle');
@@ -377,8 +387,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           releaseTurnInputs(turnEntries, resetRetry?.entry);
         } else if (method === 'serverRequest/resolved') requests.resolved(params.requestId);
         else if (method === 'account/rateLimits/updated') {
-          const scope = spec.scopeId || spec.runtimeSessionId, value = mergeLimits(scopes.get(scope), params, scope, now());
-          scopes.set(scope, value); events.publish('limits.updated', value);
+          const scope = spec.scopeId || spec.runtimeSessionId;
+          events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), params, scope, now())));
           if (usageAtLimit(params)) void resetLimit(null, events.binding.turnId);
         } else if (method === 'account/updated') {
           ++accountGeneration;
@@ -421,8 +431,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           entry = candidate?.entry;
           lastReset = { turnId: retryTurnId, result };
           if (result.limits) {
-            const scope = spec.scopeId || spec.runtimeSessionId, value = mergeLimits(scopes.get(scope), result.limits, scope, now());
-            scopes.set(scope, value); events.publish('limits.updated', value);
+            const scope = spec.scopeId || spec.runtimeSessionId;
+            events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), result.limits, scope, now())));
           }
           let message = resetCreditMessage(result, translate);
           if (!message) return;
@@ -618,8 +628,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           // The reason is only added: working it out must never replace the error or skip the close below.
           try { if (!error.detail) await explainFailure(error, hosts); } catch { }
           if (error.code === -32601 || error.code === -32602) error.code = 'unsupported_codex_capabilities';
+          // A close that came while this start ran has said stopped: the start's failure does not follow it.
+          const stopped = closed;
           try { await close(); } catch {}
-          setState('failed', typeof error.code === 'string' ? error.code : error.message); throw error;
+          if (!stopped) setState('failed', typeof error.code === 'string' ? error.code : error.message);
+          throw error;
         }
       }
       const isVisiblePayload = payload => {
@@ -993,8 +1006,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (active) throw new Error('turn_active');
           reconnecting = reopening = true;
           try {
-            requests?.cancelAll(); rpc.close(); await stopChild(child, { onTreeStopFailure }); child.dispose?.();
-            child = null; rpc = null; permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
+            requests?.cancelAll(); rpc.close();
+            // A server that did not stop may still hold the thread: no second one opens it, and the session says it lost its connection.
+            try { await stopChild(child, { onTreeStopFailure }); }
+            catch (error) { if (!closed) setState('disconnected', 'process_stop_timeout'); throw error; }
+            finally { child.dispose?.(); child = null; rpc = null; }
+            permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
             events.forgetChildren();
             assertOpen();
             await open(true, { providerSessionId: events.binding.providerSessionId });
@@ -1017,16 +1034,19 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         try { await stopChild(child, { onTreeStopFailure }); }
         finally {
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
+          if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
           try { child?.dispose?.(); } finally { setState('stopped'); }
         }
       }
+      // The app-server's connection, which a failed mode switch leaves empty: then the session is unavailable, as for send().
+      function connected() { if (!rpc) throw new Error('session_unavailable'); return rpc; }
       function readLimits() {
         if (limitsRead) return limitsRead;
         const generation = accountGeneration;
         const task = (async () => {
-          const scope = spec.scopeId || spec.runtimeSessionId, result = await rpc.request('account/rateLimits/read', {});
+          const scope = spec.scopeId || spec.runtimeSessionId, result = await connected().request('account/rateLimits/read', {});
           if (closed || generation !== accountGeneration) throw new Error('account_changed');
-          const value = mergeLimits(scopes.get(scope), result, scope, now()); scopes.set(scope, value); events.publish('limits.updated', value); return value;
+          const value = keepScope(scope, mergeLimits(scopes.get(scope), result, scope, now())); events.publish('limits.updated', value); return value;
         })();
         limitsRead = task.finally(() => { if (generation === accountGeneration) limitsRead = null; }); return limitsRead;
       }
@@ -1093,8 +1113,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
           return !closed && !active && state === 'idle' && Array.isArray(page.data) && ['inProgress', 'interrupted'].includes(page.data[0]?.status);
         },
-        readUsage: () => rpc.request('account/usage/read', {}),
-        history: cursor => rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',
+        readUsage: async () => connected().request('account/usage/read', {}),
+        history: async cursor => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',
           itemsView: 'full' }, OPEN_DEADLINE),
         historyCursor: () => historyCursor, loadOlderHistory,
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },

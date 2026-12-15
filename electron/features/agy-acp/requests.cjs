@@ -110,7 +110,10 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
       throw errorWithCode('invalid_answer');
     },
     cancel: requestId => settle(requestId, 'deny', 'cancelled'),
-    clear: () => { for (const [id, task] of pending) if (!task.settling) settle(id, null, 'cancelled'); },
+    // Every request goes, each on its own: an answer that cannot be written keeps none of the others waiting and does not stop the turn's end or the close.
+    clear: () => {
+      for (const [id, task] of [...pending]) if (!task.settling) try { settle(id, null, 'cancelled'); } catch {}
+    },
     workerIntent: requestId => pending.get(requestId)?.intent,
     snapshot: () => [...pending.values()].map(task => task.payload),
   };

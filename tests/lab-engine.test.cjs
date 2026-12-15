@@ -622,6 +622,18 @@ test('metering accepts only authenticated run events and ignores duplicates, tex
   assert.equal(usage.calls.size, 1);
 });
 
+test('the meter keeps no copy of accepted events and still writes an empty journal for a run without calls', async t => {
+  const directory = await temporary(t), journal = path.join(directory, 'events.jsonl');
+  const quiet = new LabUsage({ directory, socketDirectory: directory, project: { id: 'p' }, prices });
+  await quiet.close();
+  assert.equal(await fs.readFile(journal, 'utf8'), '');
+  const usage = new LabUsage({ directory, socketDirectory: directory, project: { id: 'p' }, prices });
+  usage.accept({ projectId: usage.projectId, sessionKey: usage.key, type: 'dispatch-start', id: 'kept', model: 'gpt-6.1-sol' });
+  await usage.close();
+  assert.equal('events' in usage, false);
+  assert.match(await fs.readFile(journal, 'utf8'), /"id":"kept"/);
+});
+
 test('usage channels handle long profile paths and reject unauthenticated events', { timeout: 15000 * testScale }, async t => {
   const root = await temporary(t), directory = path.join(root, 'long-profile-'.repeat(12));
   await fs.mkdir(directory);

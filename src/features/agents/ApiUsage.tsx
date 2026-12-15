@@ -26,7 +26,7 @@ import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import './activity-pane.css';
 
-// Read again a minute after the last read (the month turns over, a limit recovers), and a second after an event says the numbers moved.
+// Read again a minute after the last read while the window is shown (the month turns over, a limit recovers), and a second after an event says the numbers moved.
 const REFRESH_MS = 60_000, REVISION_DELAY_MS = 1000;
 const AGENTS = adapters().filter(({ manifest }) => support(manifest, 'accountLimits').ok);
 type Installations = Partial<Pick<AgentsState, NativeAgent>>;
@@ -264,8 +264,20 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
       if (result.ok) { observe(key, bridge, result.value); setUsage(result.value); setError(null); } else setError(result.error);
     };
     state.read = () => void read();
-    const first = setTimeout(state.read, 0), again = setInterval(state.read, REFRESH_MS);
-    return () => { active = false; clearTimeout(first); clearInterval(again); if (state.timer) clearTimeout(state.timer); state.timer = null; state.read = () => {}; };
+    // The minute's read pauses while the window is hidden; coming back into view reads once and starts the minute again.
+    const shown = () => document.visibilityState !== 'hidden';
+    let again = shown() ? setInterval(state.read, REFRESH_MS) : undefined;
+    const onVisibility = () => {
+      clearInterval(again); again = undefined;
+      if (shown()) { state.read(); again = setInterval(state.read, REFRESH_MS); }
+    };
+    const first = setTimeout(state.read, 0);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      active = false; clearTimeout(first); clearInterval(again); document.removeEventListener('visibilitychange', onVisibility);
+      if (state.timer) clearTimeout(state.timer);
+      state.timer = null; state.read = () => {};
+    };
   }, [projectId]);
   // A change main reports reads at once, unless a read ran within the last second: then one read closes that window. The 60 s timer is not touched.
   useEffect(() => {

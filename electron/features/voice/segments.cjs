@@ -62,7 +62,8 @@ function createVoiceSegments({ recognize, finalize = asHeard, ttl = SESSION_TTL 
     return true;
   }
 
-  function close() { for (const sessionId of [...sessions.keys()]) drop(sessionId); }
+  // Shutdown: every session ends as cancelled, so its queued recognitions are skipped and its timer is cleared.
+  function close() { for (const [sessionId, session] of [...sessions]) { session.cancelled = true; drop(sessionId); } }
 
   return { segment, finish, cancel, close, get size() { return sessions.size; } };
 }

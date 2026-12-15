@@ -3,8 +3,18 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "单角色单任务与即时补派", text: "每个角色同一时间只执行一个任务，避免同席位排队卡顿；任意角色完工后约 1.5 秒即唤醒总指挥，及时把后续任务派给空闲角色。", group: "new", highlight: true },
-  { title: "一键派遣同角色", text: "团队与角色库卡片去掉「复制后自定义」和「复制并替换」，改为一键「派遣同角色」，直接生成带序号的同类副本用于多路并行。", group: "new", highlight: true },
+  { title: "对话区随窗口变宽", text: "窗口最大化或拉宽后，对话文字栏和输入框会跟着变宽，不再在两侧留下大片空白。", group: "new", highlight: true },
+  { title: "空闲更省资源", text: "没人操作时文件面板会逐步放慢刷新，窗口隐藏时暂停读取额度，后台不再反复读写同一批文件。", group: "new", highlight: true },
+  { title: "长对话更省内存", text: "关掉的终端会释放它的整段会话内容，长回答输出时不再累积中间版本，长时间使用内存不再持续上涨。", group: "new" },
+  { title: "关闭不留残余", text: "退出应用、关闭窗格或切换模式时，助手进程、远程连接和正在跑的自动检查会一并结束，不再残留在后台。", group: "new" },
+  { title: "退出与更新不卡", text: "窗口异常重载后，退出应用或安装更新不再白等 60 秒；退出时会先等会话收尾，再保存终端恢复数据。", group: "new" },
+  { title: "等你决定会闪", text: "有事项等你决定时，任务栏图标会闪烁提醒，之前这个提醒一直没有生效。", group: "new" },
+  { title: "留言不再误报", text: "关掉窗格或移除项目后，发给离线角色的待送留言会随之清掉，不再每隔几秒弹出一次报错。", group: "new" },
+  { title: "切模型即时生效", text: "Claude 会话刚启动时切换模型或思考强度，会等准备好后真正生效，不再出现界面已切换而实际没变。", group: "new" },
+  { title: "语音不占显存", text: "本地语音模型不会再被重复启动，识别卡住后会自动释放，不再长期占着显存。", group: "new" },
+  { title: "实验室首次可跑", text: "新环境第一次运行开源题库或终端基准实验不再直接失败，超过 30 秒的大文件下载也不再被中断。", group: "new" },
+  { title: "单角色单任务与即时补派", text: "每个角色同一时间只执行一个任务，避免同席位排队卡顿；任意角色完工后约 1.5 秒即唤醒总指挥，及时把后续任务派给空闲角色。" },
+  { title: "一键派遣同角色", text: "团队与角色库卡片去掉「复制后自定义」和「复制并替换」，改为一键「派遣同角色」，直接生成带序号的同类副本用于多路并行。" },
   { title: "大项目防卡死", text: "子角色启动不再全量扫描超大文件或项目记忆库，大项目并发启动不再卡死 60 秒，并附带分阶段启动日志方便排错。" },
   { title: "子角色防卡死", text: "修复子角色启动卡在未确认不结束、并发注册超时及 Windows 路径大小写问题，并将助手报错日志脱敏带回便于排错。" },
   { title: "交互更灵动", text: "发送气泡、新回复、审批卡片、弹窗菜单和按钮按压补齐克制流畅的动态效果，翻看历史保持静止，关闭动画时全部停止。" },

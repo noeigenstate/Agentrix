@@ -21,4 +21,11 @@ export function matchFrom(matches: readonly Match[], position: number): number {
   return index < 0 ? 0 : index;
 }
 
+// The line the position is on, counted from 0: the line breaks before it, counted without copying the text.
+export function lineAt(text: string, position: number) {
+  let line = 0;
+  for (let index = text.indexOf('\n'); index !== -1 && index < position; index = text.indexOf('\n', index + 1)) line++;
+  return line;
+}
+
 export const stepMatch = (index: number, count: number, direction: 1 | -1) => count ? (index + direction + count) % count : -1;

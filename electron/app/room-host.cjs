@@ -14,6 +14,9 @@ const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
 
 const accepted = result => result?.available === true || result?.spooled === true;
+// room-history.cjs's words for a pane or project that no longer exists: mail kept for it can never be delivered.
+const ROOM_CLOSED = '项目或窗格已关闭。';
+const isRoomClosed = error => error?.message === ROOM_CLOSED;
 const label = speaker => speaker.kind === 'owner' ? '主人' : speaker.seatName ?? speaker.seatId ?? '未知角色';
 const bounded = (map, key, value, limit) => {
   map.set(key, value);
@@ -341,15 +344,21 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       return ownerRuns.unadmit(room.project.kind, run.id);
     },
   });
+  function roomClosed(projectId, terminalId) {
+    try { history.context(projectId, terminalId); return false; }
+    catch (error) { return isRoomClosed(error); }
+  }
   async function scope(projectId, terminalId) {
-      const room = context(projectId, terminalId);
+      let room;
+      try { room = context(projectId, terminalId); }
+      catch (error) { throw isRoomClosed(error) ? Object.assign(error, { roomClosed: true }) : error; }
       const registered = await registeredRuns(room);
       const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
       const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forProject(room.project.kind), stored?.registered);
       return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
   }
   const api = createRoomSend({
-    scope, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
+    scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
     blockedWriter: async (room, prior) => {
       if (room.project.kind === 'ssh') {
         if (!remoteWriters) return { uncertain: true };
@@ -396,6 +405,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     for (const [id, msg] of messages) if (msg.terminalId === terminalId) messages.delete(id);
     clearBrokerImages?.({ terminalId });
     observations.forgetTerminal(terminalId);
+    void api.forgetTerminal(terminalId).catch(report);
   }
   return { ...api, ...observations, forgetTerminal,
     observe(project, session, call, event) {
@@ -467,7 +477,9 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
     const previous = known?.rows ?? Promise.resolve();
     if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && known.segmentId === row.segmentId) return;
     known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq };
-    const original = { ...room, segmentId: row.segmentId, lead: observations.get(call.key)?.lead ?? room.lead };
+    // Only what the run's room line is written with: the pane's session and roster are not kept past a restart or lead change.
+    const original = { project: room.project, terminalId: room.terminalId, segmentId: row.segmentId, cwd: room.cwd,
+      lead: observations.get(call.key)?.lead ?? room.lead };
     known.lead = original.lead;
     known.original = original;
     known.rows = previous.catch(report).then(async () => {
@@ -528,4 +540,4 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
   };
 }
 
-module.exports = { createRoomHost, confirmRoleStop, createSshRunStore, createOwnerRunRegistry };
+module.exports = { createRoomHost, createRoomObservations, confirmRoleStop, createSshRunStore, createOwnerRunRegistry };

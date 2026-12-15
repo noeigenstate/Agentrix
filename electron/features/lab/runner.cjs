@@ -160,8 +160,8 @@ async function runTask(options) {
       }
       await fs.writeFile(path.join(directory, 'container.json'), JSON.stringify(workspace.container), { mode: 0o600 });
       if (typeof session.broker !== 'function') throw Object.assign(new Error('容器命令通道不可用。'), { infrastructure: true });
-      await session.broker(request => source.context.tools.docker.exec(workspace.container.id, request.argv,
-        { stdin: request.stdin, timeoutMs: request.timeoutMs }));
+      await session.broker((request, { signal }) => source.context.tools.docker.exec(workspace.container.id, request.argv,
+        { stdin: request.stdin, timeoutMs: request.timeoutMs, signal }));
     }
     await pruneCache(path.join(socketDirectory, 'cache'), { inUse: options.cacheInUse || [source.context.cacheDirectory] });
     if (control.signal.aborted) { await removeContainer(); throw new Error('实验已停止。'); }

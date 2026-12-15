@@ -2,10 +2,14 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs'), path = require('node:path'), Module = require('node:module');
 const ts = require('typescript');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
 test('the activity usage card retains observations on remount, isolates projects and discards unmounted reads', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const page = Object.assign(new EventTarget(), { visibilityState: 'visible' });
+  stubGlobals(t, { window: {}, document: page });
+  const show = state => { page.visibilityState = state; page.dispatchEvent(new Event('visibilitychange')); };
   const requests = [];
   let bridge = { usage: project => new Promise(resolve => requests.push({ project, resolve })) }, hooks;
   const filename = path.join(__dirname, '../src/features/agents/ApiUsage.tsx'), mod = new Module(filename, module);
@@ -47,4 +51,12 @@ test('the activity usage card retains observations on remount, isolates projects
   for (let other = 0; other < 40; other++) { const pane = mount(`other-${other}`); t.mock.timers.tick(0); await flush(); pane.close(); }
   const recent = mount('other-39'); assert.equal(recent.values[0].project, 'other-39'); recent.close();
   const dropped = mount('other-0'); assert.equal(dropped.values[0], null, 'a project not read for many others is no longer held'); dropped.close();
+  // Hidden, the minute's read pauses; shown again, one read at once and the minute starts again.
+  let reads = 0;
+  bridge = { usage: async () => { reads++; return { ok: true, value: { agents: {} } }; } };
+  const pane = mount('seen'); t.mock.timers.tick(0); await flush();
+  show('hidden'); t.mock.timers.tick(180000); await flush(); assert.equal(reads, 1, 'no read while hidden');
+  show('visible'); await flush(); assert.equal(reads, 2, 'one read on return');
+  t.mock.timers.tick(60000); await flush(); assert.equal(reads, 3); pane.close();
+  show('hidden'); show('visible'); await flush(); assert.equal(reads, 3, 'a closed card stops listening');
 });

@@ -1448,12 +1448,12 @@ async function settleUnbegun(store, read, id, changes) {
   return { current, tell: written ? written.startFailed === changes.startFailed : !current?.settled };
 }
 
-async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming,
+async function startDetached(argv, { env = process.env, launch = spawn, store, timeout, source = 'dispatch', onTiming, signal,
   roleArtifacts, beforeLaunch, onLaunched, stdout, onEvent, jsonl, emit = dispatchOutput({ stdout, onEvent, jsonl }) } = {}) {
   const seatSnapshot = argv.includes('--seat') ? liveSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   const launchSnapshot = argv.includes('--seat') ? parseSeatMap(env.AGENTRIX_SEATS) ?? launchSeatMap(env.AGENTRIX_BOOTSTRAP) : null;
   env = { ...env, AGENTRIX_DISPATCH_PINNED_SEATS: JSON.stringify(seatSnapshot), AGENTRIX_SEATS: JSON.stringify(launchSnapshot) };
-  let id, options, file, helperLog, descriptor, team = null, reserved = false;
+  let id, options, file, helperLog, descriptor, team = null, reserved = false, created = false;
   try {
     options = argumentsOf(argv, env, seatSnapshot);
     id = options.runId || randomUUID();
@@ -1472,6 +1472,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
       store.create({ id, argv: saved, source, cwd: options.cwd, out: options.out, createdAt: Date.now(), activity: {}, roleArtifacts, fenced: true,
         helperLog, ...(/^runtime-[a-z\d]+$/i.test(launchRuntime) && { launchRuntime }) });
     } catch (e) { throw e.code === 'EEXIST' ? Object.assign(new Error(`Run id already exists: ${id}`), { code: 'EEXIST' }) : e; }
+    created = true;
     if (team) {
       const blockedBy = await reserveWriter(team, options, id);
       if (blockedBy) {
@@ -1486,6 +1487,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
     descriptor = fs.openSync(helperLog, 'ax', 0o600);
   } catch (error) {
     if (reserved) await releaseWriter(team, id);
+    // No helper will ever settle a receipt for a run that never launched.
+    if (created) { fs.rmSync(file, { force: true }); store.cache?.delete(id); }
     if (roleArtifacts) await require('./role-artifacts.cjs').stampRoleArtifacts(roleArtifacts, 'ended');
     throw error;
   }
@@ -1527,7 +1530,7 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
       emit(event, line);
     }
     return current?.started || legacyLine(current, 'started') || current?.settled ? current : undefined;
-  }, timeout, { signal: controller.signal });
+  }, timeout, { signal: signal ? AbortSignal.any([signal, controller.signal]) : controller.signal });
   let failure, entry;
   try {
     entry = await Promise.race([observed, exited.then(result => { failure = result; return null; })]);
@@ -1547,7 +1550,8 @@ async function startDetached(argv, { env = process.env, launch = spawn, store, t
   if (current?.started || legacyLine(current, 'started') || current?.settled || failure) {
     return done(detachedLaunchState(current ?? { id }, emit, onTiming, store, announcedWait));
   }
-  if (current && !current.admitted) {
+  // A caller that stopped waiting leaves the launched helper running.
+  if (current && !current.admitted && !signal?.aborted) {
     child.kill();
     let settleTimer;
     const stopped = await Promise.race([exited, new Promise(resolve => { settleTimer = setTimeout(resolve, EXIT_SETTLE); })]);
@@ -1588,9 +1592,9 @@ function stageLine(name, fields = {}) {
 async function runDetached(file, deps = {}) {
   // The helper's stderr is its helper.log: a start that hangs or fails shows the last stage it reached.
   const stage = (name, fields) => { try { (deps.helperLog ?? process.stderr).write(stageLine(name, fields)); } catch {} };
-  const store = new DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = store.read(id);
+  const store = new DetachedRuns(path.dirname(file)), id = path.basename(file, '.json'), entry = await store.readNow(id);
   stage('start', { agent: entry?.argv?.[0] });
-  if (entry.helperPid || entry.settled || !Array.isArray(entry.argv) || entry.argv.includes('--detach')) throw new Error('Invalid detached launch');
+  if (!entry || entry.helperPid || entry.settled || !Array.isArray(entry.argv) || entry.argv.includes('--detach')) throw new Error('Invalid detached launch');
   const env = { ...(deps.env || process.env) };
   if (deps.pinnedSeats) Object.defineProperty(env, PINNED_SEATS, { value: parseSeatMap(env.AGENTRIX_DISPATCH_PINNED_SEATS) });
   delete env.AGENTRIX_DISPATCH_PINNED_SEATS;
@@ -1652,7 +1656,8 @@ async function runDetached(file, deps = {}) {
       activity = { ...(reset ? {} : activity), ...evidence };
       if (evidence.turnStartedAt != null) { delete activity.turnEndedAt; delete activity.turnOutcome; }
       if (changed || reset) void flushActivity();
-      else activityTimer ??= setTimeout(flushActivity, 250);
+      // A message alone only moves lastMessageAt: it is written with the next change or within 2.5 s.
+      else activityTimer ??= setTimeout(flushActivity, 2500);
     },
     executionExited: () => { executionExited = true; },
     refusals: refused => receipt({ refused: [...refused] }),
@@ -1784,7 +1789,7 @@ async function run(argv, deps = {}) {
   if (argv[0] === 'wait' || argv.includes('--detach')) {
     try {
       if (argv[0] === 'wait') return await waitDetached(argumentsOf(argv), { env, emit, onTiming, untilAny, signal });
-      return await startDetached(argv, { env, emit, launch, source, onTiming, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched });
+      return await startDetached(argv, { env, emit, launch, source, onTiming, signal, roleArtifacts, beforeLaunch: deps.beforeLaunch, onLaunched: deps.onLaunched });
     } catch (error) { return fail(error.message); }
   }
   return runWorker(argv, deps, emit);
@@ -1940,6 +1945,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   // Keep reporting authority in the helper: the worker runs without it, and without the host's keys and tokens.
   let workerEnv = roleEnvironment(env);
   let finalize, options, worker, usesAppServer, child, log, startTimer, forceTimer, pollTimer, rateTimer, lastRate, sentRoute, endSent = false;
+  let finalizing = false, endSignaled = false, logFailed = null;
   let started = false, unconfirmed = false, killed = false, exited = false, spawnError = null, before = null, drain, failedDetail;
   let workerStartedAt;
   let team = null, registered = false, teamFinished = false, autoAllowedTests = [], autoTestsSkipped = null;
@@ -2100,9 +2106,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   const reported = () => ({ agent: options.agent, ...(unconfirmed ? declared() : output.routing()) });
   const ended = ({ exitCode, reason, rate = null, scope = scopeReport(false), bookkeeping, restore,
     resultSource = 'final-text', needsDecision = null, routing = null, treeStopFailure, stoppedBy, detail, audit }) => {
+    if (endSignaled) return;
     const warnings = [restore, bookkeeping].filter(Boolean);
     const result = { source: resultSource, out: options.out };
     const gitChange = beforeGit && compareGit(beforeGit, gitState(options.cwd));
+    endSignaled = true;
     signal('ended', { ...reported(), exitCode, reason, rate, scope, needsDecision, routing, result,
       refused: { count: refused.length, ...(refused.length && { first: refused[0] }) }, interventions, stops,
       ...(gitChange && { gitChange }), ...(treeStopFailure && { treeStopFailure }),
@@ -2290,11 +2298,15 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         try { victim.kill(kind); } catch (failure) { recordTreeStopFailure(failure); }
       }
       treeStop = new Promise(resolve => {
+        const finish = () => { clearTimeout(forceTimer); victim.off?.('exit', gone); resolve(); };
+        // The group's leader exiting is not enough: a child it leaves keeps the group until the SIGKILL.
+        const gone = () => { try { process.kill(-victim.pid, 0); } catch (error) { if (error.code === 'ESRCH') finish(); } };
         forceTimer = setTimeout(() => {
           try { process.kill(-victim.pid, 'SIGKILL'); }
           catch (error) { if (error.code !== 'ESRCH') recordTreeStopFailure(error); }
-          resolve();
+          finish();
         }, 1000);
+        if (victim.exitCode != null || victim.signalCode != null) gone(); else victim.once?.('exit', gone);
       });
     }
   };
@@ -2576,6 +2588,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     // The answer and its log are the owner's only, as every other file of the role's folder is.
     log = fs.createWriteStream(options.out + '.log', { mode: 0o600 });
     await new Promise((resolve, reject) => { log.once('open', resolve); log.once('error', reject); });
+    // A failed log write (full disk, removed folder) is noted, not thrown as an unhandled stream error that ends the helper.
+    log.on('error', error => { if (!logFailed) notice('runtime_failed', 'log: ' + oneLine((logFailed = error).message)); });
     await detached?.admitted(Boolean(taskId));
     stage('admitted', { ok: true, memory: Boolean(taskId) });
     async function openControl() {
@@ -2783,6 +2797,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       settleNative?.({ code: 0, outcome: 'completed', killedBy: null });
     }
     finalize = async result => {
+      finalizing = true;
       const { after, changed, outOfScope: observedOutOfScope } = inspectScope();
       const change = memoryRun && exclusiveScope()
         ? loadDispatchMemory().memoryChange(before, after, dirtyBytes, changed, options.allow, observedOutOfScope) : null;
@@ -3242,7 +3257,9 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       try { stop('SIGTERM', false); await treeStop; await activeRuntime?.finished; } catch {}
       if (inbox) try { await inbox.close(); await readInbox(); } catch {}
       if (!started) failed(error.message, 1, failCode || 'runtime');
-      try { return await finalize({ code: 1, killedBy: killed || segmentStopped ? 'SIGTERM' : null }); }
+      // A finalization that itself failed is not run again: its writes and its end are made once.
+      if (finalizing) notice('finalization_failed', oneLine(error.message));
+      else try { return await finalize({ code: 1, killedBy: killed || segmentStopped ? 'SIGTERM' : null }); }
       catch (failure) { notice('finalization_failed', oneLine(failure.message)); }
     }
     failed(error.message, 1, failCode || (options ? 'runtime' : 'admission'));
@@ -3263,7 +3280,6 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       endSent = true;
       ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure, stoppedBy: endStoppedBy });
     }
-    log?.destroy();
     return 1;
   } finally {
     ending = true;
@@ -3276,7 +3292,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     try { rejectDeferredControls(); } catch { notice('deferred_control_unavailable'); }
     clearTimeout(forceTimer);
     await rollout?.pending;
-    try { await activeRuntime?.close(); }
+    // A runtime that fails to close still has the run's seat released and its listeners removed below.
+    try { await activeRuntime?.close(); } catch (error) { notice('runtime_failed', oneLine(error?.message)); }
     finally {
       const exitUnconfirmed = (workerProcess?.pid && workerProcess.exitCode == null && workerProcess.signalCode == null && !exited)
         || (!workerProcess && treeStopError);
@@ -3290,6 +3307,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (detached && team) detached.releaseTeam = () => team.release(id);
     else team?.release(id);
     process.removeListener('SIGINT', onInterrupt); process.removeListener('SIGTERM', onTerminate); process.removeListener('SIGHUP', onHangup);
+    log?.destroy();
   }
 }
 

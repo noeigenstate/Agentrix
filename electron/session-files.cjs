@@ -149,6 +149,11 @@ class SessionFiles {
 }
 
 const listings = new Map();
+// At quit: every sessions folder watcher closes and no idle timer is left.
+function disposeAll() {
+  for (const listing of listings.values()) { clearTimeout(listing.idle); listing.unwatch(); }
+  listings.clear();
+}
 // Every rollout file under a sessions folder as { filename, name, modified }, in no particular order.
 function rolloutFiles(directory, fresh = false) {
   let listing = listings.get(directory);
@@ -259,5 +264,5 @@ function standaloneReceiptDirectory(cwd, options = {}) {
   return standaloneDirectory(cwd, ['detached'], { ...options, label: 'receipt' });
 }
 
-module.exports = { standaloneTeamDirectory, standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
+module.exports = { disposeAll, standaloneTeamDirectory, standaloneReceiptDirectory, SessionFiles, records, rolloutFiles, sessionMeta, nativeWatchPath, containedFile, sessionHeader, findRolloutSession,
   physicalDirectory, sameDirectory, expandShortPath, isOwnedDirectory };

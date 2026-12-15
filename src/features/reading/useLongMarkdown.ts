@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
-import { parseMarkdown, parsedMarkdown } from './markdown-parse.ts';
+import { forgetMarkdown, parseMarkdown, parsedMarkdown } from './markdown-parse.ts';
 
 export const QUICK = 4000;
 
@@ -20,8 +20,10 @@ export function useLongMarkdown(text: string, short: boolean, softBreaks = false
         const parsed = await parseMarkdown(value.text, value.softBreaks);
         if (!alive.current) break;
         setLong({ html: parsed, softBreaks: value.softBreaks });
-        if ((target.current.text === value.text && target.current.softBreaks === value.softBreaks) || target.current.text.length <= QUICK) break;
-        value = target.current;
+        const latest = target.current;
+        if ((latest.text === value.text && latest.softBreaks === value.softBreaks) || latest.text.length <= QUICK) break;
+        if (latest.text !== value.text) forgetMarkdown(value.text, value.softBreaks);
+        value = latest;
       }
       pumping.current = false;
     })();

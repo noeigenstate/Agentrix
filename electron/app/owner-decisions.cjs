@@ -29,7 +29,8 @@ function createOwnerDecisions(initialHost = null) {
   let notifyHost = null, broadcastHost = null;
   function bindHost(host) {
     if (!host) return;
-    if (host.window) notifyHost = host;
+    // Hosts read the window through a getter that is still empty when they bind, before the window opens.
+    if ('window' in host) notifyHost = host;
     if (host.broadcast || host.scheduleState) broadcastHost = host;
   }
   bindHost(initialHost);

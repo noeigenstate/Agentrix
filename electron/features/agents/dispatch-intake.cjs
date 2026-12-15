@@ -301,7 +301,8 @@ function createDispatchIntake(deps) {
           && !fs.lstatSync(parent).isSymbolicLink() && !fs.lstatSync(inbox.directory).isSymbolicLink()) fs.rmSync(folder, { recursive: true, force: true });
       } catch (error) { if (error.code !== 'ENOENT') inbox.refuse(null, 'dispatch.outbox_unreadable'); }
     }
-    if (terminalId === undefined) inboxes.clear(); else inboxes.delete(terminalId);
+    // A removed terminal's session never comes back to be told of the ends held for it.
+    if (terminalId === undefined) { inboxes.clear(); heldEnds.clear(); } else { inboxes.delete(terminalId); heldEnds.delete(terminalId); }
     brokerImages.clear(terminalId);
   }
 

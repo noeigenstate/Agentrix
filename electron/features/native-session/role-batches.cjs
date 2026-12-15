@@ -33,7 +33,10 @@ const HOLD_MS = 5 * 60_000;
 // behind it (Claude Code keeps the notice for its next turn, agy queues it, Codex steers it into the running turn).
 const UNSEALED_MS = HOLD_MS;
 const PASSED_LIMIT = 512;
+// What a batch check answers when its pane was discarded while it ran: the batch's notices are let go unsent.
+const PANE_GONE = Symbol('pane gone');
 const AUTO_CHECK_MS = 30_000;
+const TASKKILL_MS = 5000;
 const TAIL_BYTES = 600;
 
 const count = list => Array.isArray(list) ? list.length : list?.count ?? 0;
@@ -59,34 +62,42 @@ function testScript(cwd) {
   } catch { return null; }
 }
 
-// Stops the check's own process tree by its process id, never by program name.
+// Stops the check's own process tree by its process id, never by program name: taskkill from System32, never one found on PATH,
+// within its limit, and the child itself when taskkill fails. A child that has exited is left alone: its id may be another's now.
 function stopTree(child) {
   if (!child.pid) return;
-  if (process.platform === 'win32') execFile('taskkill', ['/pid', String(child.pid), '/t', '/f'], { windowsHide: true }, () => {});
-  else try { process.kill(-child.pid, 'SIGKILL'); } catch { child.kill('SIGKILL'); }
+  const kill = () => { if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL'); };
+  if (process.platform !== 'win32') { try { process.kill(-child.pid, 'SIGKILL'); } catch { kill(); } return; }
+  execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'],
+    { windowsHide: true, timeout: TASKKILL_MS }, error => { if (error) kill(); });
 }
 
-// `npm test` in `cwd` once, stopped after timeoutMs: { command, exitCode (null when stopped), ms, tail }, or null without a test script.
-function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now, env = process.env } = {}) {
-  if (!cwd || !testScript(cwd)) return Promise.resolve(null);
+// `npm test` in `cwd` once, stopped after timeoutMs or when `signal` aborts: { command, exitCode (null when stopped), ms, tail },
+// or null without a test script.
+function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now, env = process.env, signal } = {}) {
+  if (!cwd || signal?.aborted || !testScript(cwd)) return Promise.resolve(null);
   const started = now(), command = 'npm test';
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^AGENTRIX_/i.test(key)));
   return new Promise(resolve => {
-    let output = '', timedOut = false;
+    let output = '', stopped = null;
     // Windows starts npm's .cmd through its shell, given one command line.
     const windows = process.platform === 'win32';
     const child = spawn(windows ? command : 'npm', windows ? [] : ['test'], { cwd, env: childEnv, windowsHide: true,
       shell: windows, detached: !windows, stdio: ['ignore', 'pipe', 'pipe'] });
     const keep = chunk => { output = (output + chunk).slice(-8 * TAIL_BYTES); };
     child.stdout.on('data', keep); child.stderr.on('data', keep);
-    const timer = setTimeout(() => { timedOut = true; stopTree(child); }, timeoutMs);
+    const stop = note => { stopped ??= note; stopTree(child); };
+    const timer = setTimeout(() => stop(`Stopped after ${Math.round(timeoutMs / 1000)} s.`), timeoutMs);
     timer.unref?.();
+    const abort = () => stop('Stopped.');
+    signal?.addEventListener('abort', abort, { once: true });
     const finish = (exitCode, note = '') => {
       clearTimeout(timer);
+      signal?.removeEventListener('abort', abort);
       resolve({ command, exitCode, ms: Math.max(0, now() - started), tail: tailOf(output + note) });
     };
     child.on('error', error => finish(null, `\n${error.message}`));
-    child.on('close', code => finish(timedOut ? null : code, timedOut ? `\nStopped after ${Math.round(timeoutMs / 1000)} s.` : ''));
+    child.on('close', code => finish(stopped ? null : code, stopped ? `\n${stopped}` : ''));
   });
 }
 
@@ -121,11 +132,12 @@ function runningNote(running, stuck) {
 // deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId, bootstrap), readResult(terminalId, project, runId),
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
-// stop function. Optional runBatchCheck(cwd, members) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced against
-// autoCheckMs. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
+// stop function. Optional runBatchCheck(cwd, members, signal) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced
+// against autoCheckMs; `signal` aborts when the race is lost or the pane is discarded, and the check stops then. Optional hasActiveRoles(terminalId, finishedIds) says whether the pane runs a role other than those, and coalesceMs
 // replaces COALESCE_MS. send(terminalId, notice) delivers one end alone, or `{ project, batch, members, note }`.
 function createRoleBatches(deps, send) {
-  const panes = new Map(), passed = new Map(), batchHistory = new Map();
+  // checks: the abort controllers of each pane's checks still running.
+  const panes = new Map(), passed = new Map(), batchHistory = new Map(), checks = new Map();
   const coalesceMs = deps.coalesceMs ?? COALESCE_MS;
   const historyKey = entry => `${entry.terminalId}\n${entry.id}`;
   const pane = id => panes.get(id) ?? panes.set(id, new Map()).get(id);
@@ -171,9 +183,20 @@ function createRoleBatches(deps, send) {
     entry.stop = deps.every(() => check(entry).catch(deps.report), ms);
   }
 
+  // One look of a wait at a time: a call while one runs asks for one more look after it and shares its end, so a slow receipt
+  // read never piles up looks from the timer, the turn's end and the first hold.
+  function check(entry) {
+    if (entry.checking) { entry.again = true; return entry.checking; }
+    entry.checking = (async () => {
+      try { do { entry.again = false; await look(entry); } while (entry.again); }
+      finally { entry.checking = null; }
+    })();
+    return entry.checking;
+  }
+
   // The periodic look while ends wait or a member has not begun: a member that waits to start, one whose end the app never heard but
   // its receipt holds, and one its helper never began, which the read given the pane's bootstrap ends (dispatch-intake.cjs readRoleReceipt).
-  async function check(entry) {
+  async function look(entry) {
     if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return entry.stop?.();
     const bootstrap = deps.bootstrapOf(entry.terminalId);
     if (!bootstrap) return;
@@ -239,6 +262,8 @@ function createRoleBatches(deps, send) {
     if (history && whole) batchHistory.delete(historyKey(entry));
     const checked = history && whole ? autoCheck(entry.terminalId, project, batch, history) : Promise.resolve(null);
     const sending = checked.then(check => {
+      // The pane closed or restarted during the check: a pane restarted in place must not be woken by the old conversation's ends.
+      if (check === PANE_GONE) { for (const notice of notices) notice.release?.(false); return null; }
       const last = [note, check].filter(Boolean).join('\n\n') || null;
       return alone || notices.length === 1
         ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(last && !index && { note: last }) })))
@@ -274,11 +299,20 @@ function createRoleBatches(deps, send) {
     if (deps.hasActiveRoles?.(terminalId, batch.members.map(member => member.id))) return null;
     let timer;
     const limit = new Promise(resolve => { timer = setTimeout(resolve, deps.autoCheckMs ?? AUTO_CHECK_MS + 5_000, null); timer.unref?.(); });
+    const controller = new AbortController(), running = checks.get(terminalId) ?? checks.set(terminalId, new Set()).get(terminalId);
+    running.add(controller);
     try {
-      const result = await Promise.race([Promise.resolve().then(() => deps.runBatchCheck(changed[0].cwd, changed)), limit]);
+      const result = await Promise.race([Promise.resolve().then(() => deps.runBatchCheck(changed[0].cwd, changed, controller.signal)), limit]);
+      // Only a discarded pane aborts the signal before the cleanup below does.
+      if (controller.signal.aborted) return PANE_GONE;
       return result ? checkLine(result) : null;
-    } catch (error) { deps.report?.(error); return null; }
-    finally { clearTimeout(timer); }
+    } catch (error) { deps.report?.(error); return controller.signal.aborted ? PANE_GONE : null; }
+    finally {
+      // A check that lost the race to its limit is stopped; one that ended has already let its signal go.
+      clearTimeout(timer); controller.abort();
+      running.delete(controller);
+      if (!running.size && checks.get(terminalId) === running) checks.delete(terminalId);
+    }
   }
 
   function watchRest(entry, project, member) {
@@ -318,6 +352,8 @@ function createRoleBatches(deps, send) {
         entry.stop?.();
         for (const notice of entry.held.values()) notice.release?.(false);
       }
+      for (const controller of checks.get(terminalId) ?? []) controller.abort();
+      checks.delete(terminalId);
       panes.delete(terminalId);
       passed.delete(terminalId);
       for (const key of batchHistory.keys()) if (key.startsWith(`${terminalId}\n`)) batchHistory.delete(key);

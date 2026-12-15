@@ -4,8 +4,9 @@
 // roles' talk of a run from the same entries (useRunTalk). Nothing is kept in the browser.
 import { useEffect, useMemo, useSyncExternalStore } from 'react';
 import type { Result } from '../../shared/types';
-import { liveItems, mergePacket, paneKey, runTalk, type LiveEntry, type LiveItem, type RoomEntriesPacket, type TalkMessage } from './room-live';
-import { historyShown, roomKey, subscribeShown } from './room-shown';
+import { onWorkspaceGone, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
+import { liveItems, mergePacket, paneKey, paneTerminal, runTalk, type LiveEntry, type LiveItem, type RoomEntriesPacket, type TalkMessage } from './room-live';
+import { forgetShown, historyShown, roomKey, subscribeShown } from './room-shown';
 
 export type RoomLiveApi = {
   onEntries(listener: (packet: RoomEntriesPacket) => void): () => void;
@@ -19,7 +20,10 @@ let subscribed = false, forgetting = false;
 const asked = new Map<string, object>(), listeners = new Set<() => void>();
 const bridge = () => (window as { agentrix?: { room?: Partial<RoomLiveApi> } }).agentrix?.room;
 
+// A push for a terminal the workspace no longer has comes late: it takes no pane back until the workspace shows the terminal again.
 function accept(packet: unknown) {
+  const terminalId = (packet as { terminalId?: unknown } | null)?.terminalId;
+  if (typeof terminalId === 'string' && terminalGone(terminalId)) return;
   const next = mergePacket(panes, packet);
   if (next === panes) return;
   panes = next;
@@ -29,7 +33,7 @@ function accept(packet: unknown) {
 // The window's one subscription, then the pane's held entries once; a read that fails or a main without the call leaves the pane to what is pushed.
 function follow(projectId: string, terminalId: string) {
   const room = bridge();
-  if (!forgetting) { forgetting = true; window.addEventListener?.(NEW_CONVERSATION, forgotten); }
+  if (!forgetting) { forgetting = true; window.addEventListener?.(NEW_CONVERSATION, forgotten); onWorkspaceGone(closed); }
   if (!subscribed && typeof room?.onEntries === 'function') { subscribed = true; room.onEntries(accept); }
   const key = paneKey(projectId, terminalId);
   if (!subscribed || asked.has(key) || typeof room?.entries !== 'function') return;
@@ -50,6 +54,16 @@ const NEW_CONVERSATION = 'agentrix:new-conversation';
 function forgotten(event: Event) {
   const { projectId, terminalId } = (event as CustomEvent<{ projectId?: unknown; terminalId?: unknown }>).detail ?? {};
   if (typeof projectId === 'string' && typeof terminalId === 'string') forgetPane(projectId, terminalId);
+}
+
+// Terminals the workspace no longer has (closed, or their project removed): their panes go whole.
+function closed({ terminalIds }: Gone) {
+  const gone = new Set(terminalIds), kept = new Map([...panes].filter(([key]) => !gone.has(paneTerminal(key))));
+  for (const key of [...asked.keys()]) if (gone.has(paneTerminal(key))) asked.delete(key);
+  forgetShown(gone);
+  if (kept.size === panes.size) return;
+  panes = kept;
+  listeners.forEach(listener => listener());
 }
 
 function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }

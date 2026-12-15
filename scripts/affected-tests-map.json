@@ -355,6 +355,13 @@
     ],
     "tests/watch-folder.test.cjs": [
       "electron/BOUNDARY.md"
+    ],
+    "tests/remote-close-all.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md"
+    ],
+    "tests/remote-worker-live-pids.test.cjs": [
+      "electron/features/ssh/BOUNDARY.md",
+      "integration/BOUNDARY.md"
     ]
   },
   "helpers": {
@@ -525,7 +532,7 @@
   },
   "dynamicLoads": {
     "electron/app/room-host.cjs": {
-      "digest": "08c73ea20165cea9cc78383032696361a97e9e870cf28bb1f0333bdddee43127",
+      "digest": "381dd7315459f5285c1a121172919048cc7dadb46cca44f8d4a586a6cb731302",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -539,7 +546,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "5f8ec0aa31dbb8c94c65badc099a1d53f7a115c545e9f4223b0217f8189e996a",
+      "digest": "cc4625f5f23c4fe7965967f64d8ccdb7c1e2ca236f25fc2e1bce6de671ba4131",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -593,7 +600,7 @@
         "electron/features/lab/sandbox-win32.cjs"
       ],
       "reason": "Process inspection and termination use the Windows sandbox only on that platform.",
-      "digest": "480a9485c18387f864232cf252e7ad9f89fda4de71712eeddf386f3026512ff0"
+      "digest": "ad9a51d8bdf618a745fb230a6ba0c73dae31ae579630e785c6b8b08aa20e58cd"
     },
     "electron/features/claude-sdk/runtime.cjs": {
       "digest": "d7cd71fb870ef0459ba1077a65b7cda87ba713bd14b3d11d70729fad8ec68bf7",
@@ -606,7 +613,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "3eced70f04ccd4b17c339364ea0230a63f54b73acf840e55972e73b1104f2910",
+      "digest": "6c8f6f41b2af2ac2e2446576f3e473859c16fde49d6e6afffedc49d4ed530e14",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -625,7 +632,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "0fee2e494c3d22402d22b59632a11e3b52b580a270bbe3a84f6daa6885789766",
+      "digest": "638e41742d5879dd873a32674c77bf7fc075883ab983ba6aa39557020756a3b3",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -681,19 +688,20 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "ca9c1eb0b97ab210323f77e2a8bb5ae3458e12a8d2664ed927cda71c1905bbfb",
+      "digest": "7469596727273c25643eb31ae93f87c693014a28008165eca153415d47be8b74",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "e5bda550e875564d57e89640ea9bb0bc83e04359934f744304c39e60993660bb",
+      "digest": "5be46c3a63333b1c7b62aa341d1b65d798fe988b20cec56ee09242dc88436d89",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
-        "electron/features/agents/lead-runs.cjs"
+        "electron/features/agents/lead-runs.cjs",
+        "electron/features/team/run-liveness.cjs"
       ],
-      "reason": "Loads the dispatch wire from the installed helper runtime and the private conversation endpoint only on the desktop."
+      "reason": "Loads the dispatch wire and the run liveness check from the installed helper runtime, and the private conversation endpoint only on the desktop."
     },
     "electron/features/lab/session.cjs": {
       "digest": "e204ef3c546f45ec0e07f93c2406d519fe9d75b30be9b0e7a4a37522f8f656c4",

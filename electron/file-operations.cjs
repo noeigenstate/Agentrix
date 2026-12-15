@@ -41,11 +41,16 @@ async function unusedName(directory, name) {
   throw new Error('同名文件过多，请先重命名。');
 }
 
+// Written into a remote download as its files go on the clipboard; a download without it was never committed.
+const COMMITTED = '.agentrix-committed';
+
 class FileOperations {
   constructor({ integrationDir, cacheRoot, remote, trash, confirmDelete, progress = () => {}, clipboard, clipboardWrites = new ClipboardWrites() }) {
     Object.assign(this, { integrationDir, cacheRoot, remote, trash, confirmDelete, progress, clipboardWrites });
     this.clipboard = clipboard || ((action, paths) => fileClipboard(integrationDir, action, paths));
     this.move = (source, target) => process.platform === 'win32' ? fileClipboard(integrationDir, 'move', [source, target]) : fs.rename(source, target);
+    // Downloads left by an earlier run (one that ended without cleaning up) go at startup, before any new download starts.
+    this.startup = this.cleanupCache().catch(() => {});
   }
   async run(project, operation, callback) {
     if (this.busy) throw new Error('正在处理文件，请稍后再试。');
@@ -102,8 +107,9 @@ class FileOperations {
         if (project.kind !== 'ssh') {
           for (const relative of chosen) files.push(await entryPath(project, relative, true));
         } else {
+          await this.startup;
           await fs.mkdir(this.cacheRoot, { recursive: true });
-          destination = await fs.mkdtemp(path.join(this.cacheRoot, 'clipboard-'));
+          destination = this.staging = await fs.mkdtemp(path.join(this.cacheRoot, 'clipboard-'));
           const connection = this.remote(project.id); await connection.ready;
           for (const relative of chosen) {
             check();
@@ -115,14 +121,43 @@ class FileOperations {
             files.push(filename);
           }
         }
-        if (!await this.clipboardWrites.commit(revision, () => { check(); return this.clipboard('copy', files); })) return { count: 0, superseded: true };
-        // Committed FileDrop paths must remain available to the eventual paste.
-        destination = null;
+        const write = async () => {
+          if (destination) await fs.writeFile(path.join(destination, COMMITTED), '');
+          check(); return this.clipboard('copy', files);
+        };
+        if (!await this.clipboardWrites.commit(revision, write)) return { count: 0, superseded: true };
+        // Committed FileDrop paths must remain available to the eventual paste. The previous download stays until the next
+        // commit: another program may still be pasting it.
+        if (destination) {
+          [this.previousCache, this.clipboardCache] = [this.clipboardCache, destination];
+          destination = null;
+          await this.cleanupCache().catch(() => {});
+        }
         return { count: files.length };
       } finally {
+        this.staging = null;
         if (destination && path.dirname(path.resolve(destination)) === path.resolve(this.cacheRoot)) await fs.rm(destination, { recursive: true, force: true });
       }
     });
+  }
+  // Remote downloads other than the current and previous committed ones. The download in progress is never touched. After
+  // a restart the clipboard's download is unknown: the newest committed one is kept; an uncommitted one is a crash's rest.
+  async cleanupCache() {
+    if (!this.cacheRoot) return;
+    const root = path.resolve(this.cacheRoot);
+    let entries;
+    try { entries = await fs.readdir(root, { withFileTypes: true }); }
+    catch (error) { if (error.code === 'ENOENT') return; throw error; }
+    const staging = this.staging && path.resolve(this.staging);
+    const folders = entries.filter(entry => entry.isDirectory() && entry.name.startsWith('clipboard-')).map(entry => path.join(root, entry.name))
+      .filter(folder => path.dirname(path.resolve(folder)) === root && folder !== staging);
+    if (!this.clipboardCache) {
+      const commits = await Promise.all(folders.map(folder => fs.stat(path.join(folder, COMMITTED), { bigint: true }).then(info => info.mtimeNs, () => -1n)));
+      const newest = commits.reduce((best, time, index) => time >= 0n && (best < 0 || time > commits[best]) ? index : best, -1);
+      if (newest >= 0) this.clipboardCache = folders[newest];
+    }
+    const keep = [this.clipboardCache, this.previousCache].filter(Boolean).map(folder => path.resolve(folder));
+    await Promise.all(folders.filter(folder => !keep.includes(folder)).map(folder => fs.rm(folder, { recursive: true, force: true })));
   }
   async download(connection, relative, destination, update, check) {
     check();

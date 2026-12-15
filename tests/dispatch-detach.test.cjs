@@ -217,10 +217,10 @@ test('wait reads the receipt written while checking whether the helper exited', 
   assert.deepEqual(events, [ended]);
 });
 
-test('receipt pruning removes only old settled receipts and their launcher logs', t => {
+test('receipt pruning removes old receipts no live helper holds and their launcher logs', t => {
   const store = receipts(t), old = randomUUID(), running = randomUUID(), now = Date.now();
   store.create({ id: old, createdAt: now - 8 * 86400000, settled: true });
-  store.create({ id: running, createdAt: now - 8 * 86400000 });
+  store.create({ id: running, createdAt: now - 8 * 86400000, helperPid: process.pid });
   fs.writeFileSync(store.file(old) + '.log', 'old'); store.prune(now);
   assert.equal(fs.existsSync(store.file(old)), false); assert.equal(fs.existsSync(store.file(old) + '.log'), false);
   assert.equal(fs.existsSync(store.file(running)), true);

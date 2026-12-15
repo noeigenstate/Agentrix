@@ -28,11 +28,21 @@ const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, s
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
 // Resolves when the record's running turn or its session ends, and after `ms` in any case: a provider that never confirms a
-// stop must not hold whoever waits for it.
-const turnEnd = (record, ms = 30000) => new Promise(resolve => {
-  const timer = setTimeout(resolve, ms);
-  (record.turnEnds ||= []).push(() => { clearTimeout(timer); resolve(); });
-});
+// stop must not hold whoever waits for it. `settle` ends the wait early and takes it off the record.
+function turnEnd(record, ms = 30000) {
+  let settle;
+  const done = new Promise(resolve => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+    settle = () => {
+      clearTimeout(timer); resolve();
+      const at = record.turnEnds?.indexOf(settle) ?? -1;
+      if (at >= 0) record.turnEnds.splice(at, 1);
+    };
+  });
+  (record.turnEnds ||= []).push(settle);
+  return Object.assign(done, { settle });
+}
 const settleTurnEnds = record => { for (const settle of record.turnEnds?.splice(0) || []) settle(); };
 // Provider history replays without Agentrix's own sender flag. Only there are complete system envelopes recognised
 // by their text, matched strictly so owner prose is never hidden; role and CI notices have one reader in lead-runs.cjs.
@@ -201,6 +211,8 @@ function createRouter({
   const sessions = new Map(), busy = new Set(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
   // The pane's own start() in flight, settled once busy is released; a send that arrives meanwhile waits for it.
   const starting = new Map(), forgotten = new Map(), resolvingSpec = new Set();
+  // The record a pane's /new starts and has not taken yet: closing the pane or the router closes it too.
+  const conversations = new Map();
   const leadCandidates = new WeakSet(), restoredPanes = new Map(), emptySegments = new Map();
   const roomSegmentIdOf = record => record?.roomSegmentId ?? record?.spec.runtimeSessionId;
   const persistedProviderId = record => {
@@ -588,6 +600,8 @@ function createRouter({
   async function closeRecord(record) {
     record.releasing = true;
     endLeadTurn(record);
+    // A closed record forwards no more turn or state events, so nothing else ends a wait for its turn.
+    settleTurnEnds(record);
     record.closing ||= Promise.resolve().then(() => record.runtime.close()).finally(() => {
       releaseLock(record); record.closeSettled = true;
     });
@@ -982,7 +996,10 @@ function createRouter({
   const modeChanges = createModeChanges({
     live: record => sessions.get(record.spec.terminalId) === record && !record.releasing && !ended.has(record.runtime.snapshot().state),
     switchPhase: record => switches.state(record.spec.terminalId)?.phase,
-    async stopTurn(record) { const done = turnEnd(record); await record.runtime.interrupt(); await done; },
+    async stopTurn(record) {
+      const done = turnEnd(record);
+      try { await record.runtime.interrupt(); await done; } finally { done.settle(); }
+    },
     publish: (record, type, payload) => record.stream.publish(type, payload),
   });
   let reconcileQueued = null, retryRequested = false;
@@ -1114,19 +1131,23 @@ function createRouter({
       }
       busy.add(id);
       let next, finishPreparation;
+      // Closing the pane or the router closes the old record and the new one it starts (conversations): neither is taken after.
+      const live = () => { if (closed || previous.releasing || next?.releasing || sessions.get(id) !== previous) throw new Error('session_closed'); };
       try {
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
           handoffFile: undefined, takeover: undefined };
         const { newConversationIdentity, path } = previous.nativePolicy;
         finishPreparation = prepareConversation(spec, { newConversation: true });
-        if (refreshHandoff) await refreshHandoff(spec);
+        if (refreshHandoff) { await refreshHandoff(spec); live(); }
         next = makeRecord(spec, true);
+        conversations.set(id, next);
         const started = await next.runtime.start();
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
-        current(id, runtimeSessionId);
+        current(id, runtimeSessionId); live();
         const transition = { newConversation: true };
         const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
         await activateNative(spec, null, { newConversation: true });
+        live();
         sessions.set(id, next); switches.forget(id);
         onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
         commitRoom(captured, spec, transition, next);
@@ -1142,16 +1163,19 @@ function createRouter({
         next.buffered = [];
         const selected = wirePath(path);
         next.stream.publish('path.changed', { previous: selected, selected, reason: null });
-        if (previous.lock) occupied.delete(previous.lock);
+        releaseLock(previous);
         // The new binding is committed. A cleanup error must not tell the renderer
         // that its still-active old binding survived the transition.
-        try { await previous.runtime.close(); } catch { }
+        await closeRecord(previous).catch(() => {});
         return { runtimeSessionId: spec.runtimeSessionId };
       } catch (error) {
         if (next && sessions.get(id) !== next) await closeRecord(next).catch(() => {});
         throw error;
       }
-      finally { finishPreparation?.(!!next && sessions.get(id) === next); busy.delete(id); }
+      finally {
+        if (conversations.get(id) === next) conversations.delete(id);
+        finishPreparation?.(!!next && sessions.get(id) === next); busy.delete(id);
+      }
     },
     // The plan usage the pane's live session reads from its own CLI process, or null (claude-sdk session.cjs planUsage).
     async planUsage(id) { return await sessions.get(id)?.runtime.planUsage?.() ?? null; },
@@ -1367,9 +1391,10 @@ function createRouter({
       const record = sessions.get(id); sessions.delete(id);
       const prior = closing.get(id);
       const recordClose = record ? closeRecord(record) : null;
+      const conversationClose = !ownDispose && conversations.has(id) ? closeRecord(conversations.get(id)) : null;
       const task = (async () => {
         try {
-          await Promise.allSettled([prior, switchCleanup, pendingReconnect?.cancel(), recordClose]);
+          await Promise.allSettled([prior, switchCleanup, pendingReconnect?.cancel(), recordClose, conversationClose]);
           if (!ownDispose) {
             const lingering = sessions.get(id);
             if (lingering && (forgotten.get(id) || 0) === gen) {
@@ -1397,7 +1422,7 @@ function createRouter({
       await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
       modeChanges.close();
       await switches.close();
-      await Promise.allSettled([...sessions.values()].map(closeRecord)
+      await Promise.allSettled([...sessions.values(), ...conversations.values()].map(closeRecord)
         .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));
       sessions.clear(); closing.clear(); occupied.clear(); projectLimits.clear(); emptySegments.clear(); forgotten.clear();
     },

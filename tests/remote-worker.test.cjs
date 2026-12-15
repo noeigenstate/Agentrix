@@ -86,6 +86,46 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
+test('closing an SSH terminal reaps its shell and keeps the jobs started to outlive it', {
+  skip: process.platform === 'win32' && 'requires a POSIX pty and Bash',
+}, t => {
+  pythonProbe(t, String.raw`
+import os, pty, runpy, shutil, signal, sys, tempfile, time
+worker = runpy.run_path(sys.argv[1])['Worker']
+class Terminal: reap_terminal, end_terminal = worker.reap_terminal, worker.end_terminal
+def alive(pid):
+    try: os.kill(pid, 0); return True
+    except ProcessLookupError: return False
+def wait_for(ready):
+    deadline = time.monotonic() + 10
+    while (not ready() and time.monotonic() < deadline): time.sleep(0.05)
+    return ready()
+with tempfile.TemporaryDirectory(prefix='remote-hangup-') as directory:
+    for trap in ('', "trap '' HUP"):
+        marks = [os.path.join(directory, '%s-%d' % (name, len(trap))) for name in ('nohup', 'setsid', 'disown')]
+        rc = os.path.join(directory, 'rc')
+        # Each job answers SIGUSR1 by writing <mark>.ack; it keeps the default SIGHUP action it inherited.
+        job = "sh -c 'm=%s; ack() { : > $m.ack; }; trap ack USR1; echo $$ > $m; while :; do sleep 1; done' >/dev/null 2>&1"
+        with open(rc, 'w') as target:
+            target.write('\n'.join([trap, 'nohup ' + job % marks[0] + ' &', 'setsid ' + job % marks[1] + ' &', job % marks[2] + ' & disown', '']))
+        child, master = pty.fork()
+        if child == 0: os.execv(shutil.which('bash'), ['bash', '--noprofile', '--rcfile', rc, '-i'])
+        wait_for(lambda: all(os.path.exists(mark) and os.path.getsize(mark) for mark in marks))
+        jobs = [int(open(mark).read()) for mark in marks]
+        terminal = Terminal(); terminal.child = child
+        terminal.end_terminal()
+        os.close(master)
+        try: os.waitpid(child, os.WNOHANG); raise AssertionError('the shell was not reaped')
+        except ChildProcessError: pass
+        # Any hangup was raised before the shell was reaped. SIGHUP is the lowest pending signal, so a job it would
+        # kill never runs the later USR1 trap: an acknowledgment proves the job outlived the hangup.
+        for pid in jobs: os.kill(pid, signal.SIGUSR1)
+        assert wait_for(lambda: all(os.path.exists(mark + '.ack') for mark in marks)), (trap, jobs)
+        assert all(map(alive, jobs)), (trap, jobs)
+        for pid in jobs: os.kill(pid, signal.SIGKILL)
+`);
+});
+
 test('the SSH worker replaces a complete Claude lead seat and retains it after invalid updates', t => {
   pythonProbe(t, String.raw`
 import pathlib, runpy, sys, tempfile
@@ -137,7 +177,8 @@ worker = runpy.run_path(sys.argv[1])
 assert 'AGENTRIX_LOOKUP_VERSION=1' in worker['TOOL_LOOKUP']
 path = '/tools/测试=a=b'.encode('utf-8')
 output = b'login banner\nAGENTRIX_CODEX=\nAGENTRIX_AGY=' + path + b'/agy\nAGENTRIX_NODE=/bin/node\nAGENTRIX_PATH=' + path + b'\n'
-with patch.object(worker['subprocess'], 'run') as run:
+run = Mock()
+with patch.dict(worker['login_tools'].__globals__, run_session=run):
     run.return_value = Mock(stdout=output + b'AGENTRIX_LOOKUP_VERSION=1\n', stderr=b'', returncode=0)
     tools = worker['login_tools']({})
     assert tools['AGENTRIX_CODEX'] == '' and tools['AGENTRIX_NODE'] == '/bin/node'

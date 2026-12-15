@@ -77,6 +77,16 @@ async function routingFixture() {
     effective: team.defaults, installed: { claude: true, codex: true }, issues: [], catalogAt: { claude: null, codex: null } };
 }
 
+// One finished turn of the lead's native session, as main's snapshot gives it.
+function leadEvents(projectId, terminalId) {
+  const event = (sequence, type, payload, itemId = null) => ({ schemaVersion: 1, eventId: 'lead-' + sequence, sequence, connectionEpoch: 'fixture', provider: 'claude',
+    transport: 'claude-sdk', projectId, terminalId, runtimeSessionId: 'fixture-lead', providerSessionId: null, runId: null, turnId: 'turn-1', itemId, replay: true, type, payload });
+  return [event(1, 'session.state', { state: 'idle' }), event(2, 'turn.started', { origin: 'user', clientMessageId: 'c1' }),
+    event(3, 'item.upsert', { kind: 'user-message', status: 'completed', content: { text: '请检查窗口。', clientMessageId: 'c1' } }, 'u1'),
+    event(4, 'item.delta', { channel: 'text', text: '已派给测试核对窗口。' }, 'm1'),
+    event(5, 'turn.completed', { status: 'completed', error: null })];
+}
+
 export async function installFixture(app, page, projectId) {
   const { value: workspace } = await page.evaluate(() => window.agentrix.getState());
   const project = workspace.projects.find(row => row.id === projectId);
@@ -88,7 +98,8 @@ export async function installFixture(app, page, projectId) {
     awaiting: status === 'awaiting' ? 'owner' : null, stuck: status === 'stuck' ? { since: now - 300000, reason, runId: seat } : null,
   }));
   const call = { agent: 'codex', model: 'gpt-6.2-sol', items, count: items.length };
-  Object.assign(terminal, { agent: 'claude', status: 'running', cliActive: true, sessionId: 'fixture-lead', shellReady: true, ownerShell: false,
+  // The lead runs as a native session (no terminal session): its view draws the room, and main answers the session's snapshot with one finished turn.
+  Object.assign(terminal, { agent: 'claude', status: 'running', cliActive: true, sessionId: null, nativeRuntimeSessionId: 'fixture-lead', shellReady: true, ownerShell: false,
     agentStartedAt: now - 360000, cliState: { sessionId: 'fixture-lead', state: 'idle', phase: 'ready', revision: 1, updatedAt: now },
     agentUsage: { provider: null, context: null, round: null, total: null, limits: [], ...terminal.agentUsage, model: 'opus', calls: [call] } });
   const roomMembers = routing.roles.map(role => {
@@ -121,12 +132,18 @@ export async function installFixture(app, page, projectId) {
   await app.evaluate(({ ipcMain, BrowserWindow }, data) => {
     const wc = BrowserWindow.getAllWindows()[0].webContents, send = wc.send.bind(wc);
     // Startup and telemetry can publish another workspace snapshot. Keep the model stable across those events and reloads.
-    wc.send = (channel, ...args) => channel === 'workspace:changed' ? send(channel, data.workspace) : send(channel, ...args);
+    // The owner's own preferences (the activity pane's toggle) still pass through.
+    wc.send = (channel, ...args) => {
+      if (channel !== 'workspace:changed') return send(channel, ...args);
+      if (args[0]?.settings) data.workspace.settings = args[0].settings;
+      return send(channel, data.workspace);
+    };
     const answer = (channel, value) => {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, () => ({ ok: true, value }));
     };
     for (const channel of ['routing:seats', 'routing:refresh']) answer(channel, data.routing);
+    answer('native:snapshot', { lastSequence: data.lead.length, events: data.lead.map(event => ({ ...event, receivedAtMs: Date.now(), occurredAtMs: Date.now() })) });
     answer('workspace:state', data.workspace); answer('room:members', data.roomMembers); answer('room:entries', data.entries); answer('terminal:conversation', data.conversation);
     ipcMain.removeHandler('memory:run-view');
     ipcMain.handle('memory:run-view', (_event, _project, id) => ({ ok: true, value: data.runs.find(run => run.runId === id) ?? null }));
@@ -149,11 +166,6 @@ export async function installFixture(app, page, projectId) {
       data.workspace.projects[0].terminals[0].agentUsage.calls[0].items.find(item => item.state === 'done').endedAt = Date.now();
       send('workspace:changed', data.workspace);
     };
-    // The lead's pane without its terminal session shows the native session the session events open; false gives the session back.
-    globalThis.uiAcceptanceNative = native => {
-      data.workspace.projects[0].terminals[0].sessionId = native ? null : 'fixture-lead';
-      send('workspace:changed', data.workspace);
-    };
     // The stuck card opens its recovery dialog. The room's progress link opens the same member's window.
     globalThis.uiAcceptanceStuckRun = () => {
       const p = data.workspace.projects[0], original = data.entries[0], runId = 'architect', at = Date.now();
@@ -161,5 +173,5 @@ export async function installFixture(app, page, projectId) {
       const block = { ...original.blocks[0], runId, seat: runId, speaker, state: 'running', startedAt: at, endedAt: null, title: '核对卡住成员' };
       send('room:entries', { projectId: p.id, terminalId: p.terminals[0].id, entries: [{ ...original, id: 'fixture:room:dispatch:' + runId, speaker, at, blocks: [block] }] });
     };
-  }, { workspace, routing, roomMembers, entries, conversation, runs: items.map(runRecord), refusals });
+  }, { workspace, routing, roomMembers, entries, conversation, runs: items.map(runRecord), refusals, lead: leadEvents(projectId, terminal.id) });
 }

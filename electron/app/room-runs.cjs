@@ -53,17 +53,26 @@ async function registeredRuns(room) {
   return session?.bootstrapFile ? readLeadRoles(session.bootstrapFile, { terminalId, sessionKey: session.sessionKey }) : [];
 }
 
+// One dispatch event asks the lead's signed run list up to five questions in one synchronous turn: the file is read once for them.
+const turnLeadRoles = new WeakMap();
+function leadRolesNow(session) {
+  if (!session?.bootstrapFile) return [];
+  let runs = turnLeadRoles.get(session);
+  if (!runs) {
+    try { runs = readLeadRolesSync(session.bootstrapFile, session); } catch { runs = []; }
+    turnLeadRoles.set(session, runs);
+    queueMicrotask(() => turnLeadRoles.delete(session));
+  }
+  return runs;
+}
+
 function ownerRunBinding(session, id) {
-  if (!session?.bootstrapFile) return null;
-  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.ownerMessageId) ?? null; }
-  catch { return null; }
+  return leadRolesNow(session).find(run => run.id === id && run.ownerMessageId) ?? null;
 }
 
 // A run the lead passed through to answer the owner (start_role toOwner), by the lead's own signed record of it.
 function passThroughBinding(session, id) {
-  if (!session?.bootstrapFile) return null;
-  try { return readLeadRolesSync(session.bootstrapFile, session).find(run => run.id === id && run.origin === 'lead' && run.toOwner === true) ?? null; }
-  catch { return null; }
+  return leadRolesNow(session).find(run => run.id === id && run.origin === 'lead' && run.toOwner === true) ?? null;
 }
 
 function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {

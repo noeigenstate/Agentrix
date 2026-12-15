@@ -2,6 +2,8 @@
 // reach the outside network, or when the owner types `agentrix` there. Whenever the view does not open the pane is a terminal,
 // and one line of Agentrix's own says why; a conversation the pane saved waits in its restore record meanwhile.
 const PROBE = 'curl -I www.google.com';
+// How long Agentrix's line waits for an idle prompt before it is dropped.
+const SAY_LIMIT_MS = 10 * 60_000;
 const plain = text => String(text ?? '').replace(/[\x00-\x1f\x7f-\x9f]+/g, ' ').trim().slice(0, 200);
 
 const stays = (deps, why) => deps.t('{why}这里仍是终端，输入 agentrix 可进入 Agentrix 版面。', { why });
@@ -47,12 +49,29 @@ function createSshView(deps) {
   const live = (id, s) => deps.sessions.get(id) === s && s.status !== 'exited';
   // The timer a waiting line looks again on: the host's own (`deps.later`, which a test runs by hand), else the clock.
   const later = deps.later || ((look, ms) => { setTimeout(look, ms).unref?.(); });
+  const now = () => (deps.now ?? Date.now)();
+  // The lines each pane's terminal waits to show, on one timer: { s, texts, until }.
+  const waiting = new Map();
   // Agentrix's line waits for an idle prompt: after the shell's banner and first prompt, never into a line being typed or a
-  // command that runs.
+  // command that runs. It is dropped when the pane closes, the app quits or the prompt stays busy past SAY_LIMIT_MS.
   function say(id, s, text) {
-    if (!live(id, s)) return;
-    if (s.ready && !s.inputDirty) return void s.terminal.notice(text);
-    later(() => say(id, s, text), 500);
+    if (!live(id, s) || deps.quitting) return;
+    const queued = waiting.get(id);
+    if (queued?.s === s) return void queued.texts.push(text);
+    waiting.set(id, { s, texts: [text], until: now() + SAY_LIMIT_MS });
+    look(id);
+  }
+
+  function look(id) {
+    const queued = waiting.get(id), { s } = queued;
+    if (!live(id, s) || deps.quitting) return void waiting.delete(id);
+    if (s.ready && !s.inputDirty) {
+      waiting.delete(id);
+      for (const text of queued.texts) s.terminal.notice(text);
+      return;
+    }
+    if (now() >= queued.until) return void waiting.delete(id);
+    later(() => { if (waiting.get(id) === queued) look(id); }, 500);
   }
 
   // A view that did not start leaves a terminal: the one still there, or a new one that says why as it opens.
@@ -74,8 +93,9 @@ function createSshView(deps) {
   async function open(id, s, { agent, interrupted }) {
     const release = s.terminal.holdLink?.();
     let failure = null;
-    opening.add(id); deps.restorePlans.delete(id);
+    opening.add(id);
     try {
+      deps.restorePlans.delete(id);
       const opened = await deps.nativeSessions.start(id, { agent, resume: true });
       if (interrupted && deps.adapterOf(agent).nativePolicy?.canContinueInterrupted) {
         await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })).catch(deps.report);
@@ -83,10 +103,9 @@ function createSshView(deps) {
       // A conversation resumed on another CLI than the orchestrator seat's moves to it at idle with a handoff, as a local one does.
       const { project } = deps.store.findTerminal(id), seat = deps.routing?.seatsInfo?.(project.id)?.leadAgent;
       if (seat && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
-    } catch (error) { failure = error; }
-    opening.delete(id);
-    if (failure) back(id, s, failure);
-    release?.();
+    } catch (error) { failure = error; } finally { opening.delete(id); }
+    // The login is let go even when going back to a terminal fails.
+    try { if (failure) back(id, s, failure); } finally { release?.(); }
   }
 
   async function enter(id, s) {

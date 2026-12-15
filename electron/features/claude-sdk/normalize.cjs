@@ -1,3 +1,4 @@
+const { createHash } = require('node:crypto');
 const { claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
 const { claudeToolInterrupted, commandPhrase } = require('../../agent-actions.cjs');
 const LIMIT = 2000, PREVIEW = 65536;
@@ -6,6 +7,8 @@ function remember(map, key, value) {
   if (map.size > LIMIT) map.delete(map.keys().next().value);
 }
 const textOf = block => block.text ?? block.thinking ?? '';
+// What a seen record or final block is remembered by: its digest, so the text itself is not kept to recognise it again.
+const digest = text => createHash('sha256').update(text).digest('hex');
 // The exit status a foreground Bash result itself states, which the feed shows and the check observer rests on: 0 where
 // the result is no error, N where an error result opens with "Exit code N". Null where it states none: a refusal or a
 // timeout, a command asked into the background (input, the JSON of the call) or moved there by the CLI, and a non-zero
@@ -65,7 +68,7 @@ function createNormalizer(emit, clean = value => value, captureReply) {
     let state = messages.get(id);
     if (!state) { state = { id, slots: new Map(), finals: new Map(), next: 0 }; remember(messages, id, state); }
     for (const block of blocks) {
-      const body = textOf(block), shown = preview(body), key = `${block.type}|${block.id || ''}|${shown}`;
+      const body = textOf(block), shown = preview(body), key = digest(`${block.type}|${block.id || ''}|${shown}`);
       const slot = [...state.slots].find(([, candidate]) => !candidate.matched && candidate.type === block.type &&
         (block.type === 'tool_use' ? candidate.id === block.id : preview(candidate.text) === shown
           || candidate.text?.trim() && shown.startsWith(preview(candidate.text)) || block.type === 'thinking' && !body));
@@ -81,6 +84,8 @@ function createNormalizer(emit, clean = value => value, captureReply) {
         const itemId = `${id}:${index}`;
         if (block.type === 'text' && typeof body === 'string') capture?.(itemId, { text: body, final: true });
         const text = !body && block.type === 'thinking' ? preview(slot?.[1].text) : shown;
+        // A matched slot is never read again: the streamed text it held goes with the final.
+        if (slot) slot[1].text = '';
         if (text.trim()) publish('item.upsert', { kind: block.type === 'thinking' ? 'reasoning-summary' : 'agent-message', status: 'completed', content: { text } }, { itemId });
       } else if (block.type === 'tool_use') {
         const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.path;
@@ -139,7 +144,7 @@ function createNormalizer(emit, clean = value => value, captureReply) {
     if (!['assistant', 'user'].includes(message.type) || message.isMeta || message.is_meta || message.isCompactSummary) return;
     const id = message.message?.id || message.uuid;
     if (!id) return;
-    const signature = message.uuid || JSON.stringify([message.type, id, message.message?.content]);
+    const signature = message.uuid || digest(JSON.stringify([message.type, id, message.message?.content]));
     if (records.has(signature)) return;
     remember(records, signature, true);
     const content = message.message?.content;

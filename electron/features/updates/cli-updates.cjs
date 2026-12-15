@@ -82,9 +82,14 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
       .then(() => { checking = null; return changed(); });
     return checking;
   }
+  let startTimer = null;
   function start() {
-    if (!offline) setTimer(() => { void check(); }, CHECK_DELAY_MS).unref?.();
+    if (offline) return;
+    startTimer = setTimer(() => { startTimer = null; void check(); }, CHECK_DELAY_MS);
+    startTimer.unref?.();
   }
+  // At quit: the background check that has not started yet never starts.
+  function dispose() { clearTimeout(startTimer); startTimer = null; }
 
   const failureWords = ({ code, error, timeout, output, missing, held }, label) => {
     const said = `${error ?? ''}\n${output ?? ''}`;
@@ -177,7 +182,7 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
     } finally { updating = null; entry.updating = false; }
     return changed();
   }
-  return { state, check, start, update };
+  return { state, check, start, update, dispose };
 }
 
 function registerCliUpdatesIpc({ handle, cliUpdates }) {

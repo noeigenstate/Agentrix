@@ -3,7 +3,7 @@ const { createCredentials, apiEnvironment } = require('./credentials.cjs');
 const { createSdkLoader } = require('./runtime.cjs');
 const { resolveClaudeExecutable, inspectClaudeExecutable } = require('./executable.cjs');
 const { createConnectionTest, probeBillingIdentity, netRequest, listModels } = require('./connection.cjs');
-const { createUsage } = require('./usage.cjs');
+const { createUsage, batchedWrite } = require('./usage.cjs');
 const { CREDITS_LOW } = require('./identity.cjs');
 const { createClaudeSession } = require('./session.cjs');
 const { readJson, writeJson } = require('../native-session/storage.cjs');
@@ -23,19 +23,23 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
   // What the path is decided from: the key, its limits, billing per project, a card's own rate limit and the CLI.
   const resolver = createResolver({ keySaved: keyInUse, keyVersion: () => credentialVersion, inspectCli, now, timers });
   const credentials = createCredentials({ file: path.join(directory, 'credentials.json'), safeStorage, onChange: () => { credentialVersion++; resolver.reset(); } });
-  const usage = createUsage({ file: path.join(directory, 'usage.json'), now });
+  const usage = createUsage({ file: path.join(directory, 'usage.json'), now, timers });
   const ownerFile = path.join(directory, 'owner-sessions.json');
   const owners = readJson(ownerFile, []);
   const ownerSessions = new Map((Array.isArray(owners) ? owners.slice(-10000) : []).filter(row => row && typeof row.id === 'string' && /^[\w-]{1,100}$/.test(row.id) && typeof row.cwd === 'string').map(row => [row.id, row.cwd]));
   for (const [id, cwd] of ownerSessions) rememberClaudeSource(id, 'gui', cwd);
   // The API route's facts. A session already runs its Claude Code, so the CLI's fact is not one of them.
   const apiFacts = (projectId = '', card = null, options) => resolver.facts(projectId, card, options).filter(value => value.name !== 'cli');
-  let decisions = readJson(path.join(directory, 'policy-audit.json'), [], { validate: value => Array.isArray(value) && value.length <= 1000 });
+  const auditFile = path.join(directory, 'policy-audit.json');
+  const decisions = audit ? [] : readJson(auditFile, [], { validate: value => Array.isArray(value) && value.length <= 1000 });
+  // A role decides on every tool call: decisions gather in memory and reach the file at most once a second, and at once on close.
+  const auditWriter = batchedWrite(() => writeJson(auditFile, decisions), { timers });
   const recordDecision = audit || (decision => {
-    const next = [...decisions, { ...decision, at: now() }].slice(-1000);
-    decisions = next;
-    try { writeJson(path.join(directory, 'policy-audit.json'), next); } catch {}
+    decisions.push({ ...decision, at: now() });
+    if (decisions.length > 1000) decisions.splice(0, decisions.length - 1000);
+    auditWriter.change();
   });
+  const flush = () => { auditWriter.flush(); usage.flush(); };
   const runtimeApi = {
     credentials, usage, facts: resolver.facts, observeCli: resolver.observeCli, trackCli: resolver.trackCli,
     refreshAvailability: resolver.refresh, resetAvailability: resolver.reset, onAvailabilityChange: resolver.subscribe,
@@ -130,13 +134,17 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       const runtime = { ...session, start: open, resume: open,
         close() {
           return closing ||= (async () => {
-            try { await session.close(); } finally { release(); sessions.delete(runtime); }
+            try { await session.close(); } finally { release(); sessions.delete(runtime); flush(); }
           })();
         },
       };
       sessions.add(runtime); return runtime;
     },
-    async close() { resolver.close(); await Promise.allSettled([...sessions].map(session => session.close())); },
+    async close() {
+      resolver.close(); flush();
+      await Promise.allSettled([...sessions].map(session => session.close()));
+      flush();
+    },
   };
   return runtimeApi;
 }

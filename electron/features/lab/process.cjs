@@ -211,14 +211,16 @@ async function command(file, args, {
   const diagnostics = ipc && env.AGENTRIX_LAB_RUN ? windowsDiagnostics() : null;
   if (diagnostics) env.AGENTRIX_LAB_DIAGNOSTICS = '1';
   const output = log ? await fs.open(log, 'w', 0o600) : null;
-  let child, timer, stopping = null, failure = null, stdout = '', stderr = '', bytes = 0;
+  let child, timer, stopping = null, failure = null, stdout = '', stderr = '', bytes = 0, writes = Promise.resolve();
   const binary = [];
-  let rejectCleanup;
-  const cleanupFailure = new Promise((resolve, reject) => { rejectCleanup = reject; });
+  // A failed reap ends the wait for close. It resolves, never rejects: failure carries the error, and a rejection
+  // arriving after close won the race would have no handler.
+  let reapFailed;
+  const cleanupFailure = new Promise(resolve => { reapFailed = resolve; });
   const stop = error => {
     failure ||= error;
     stopping ||= stopTree(child).catch(error => {
-      failure = error; rejectCleanup(error);
+      failure = error; reapFailed();
       if (child.connected) child.disconnect();
       child.unref?.();
     }).finally(() => {
@@ -245,7 +247,6 @@ async function command(file, args, {
     signal?.addEventListener('abort', abort, { once: true });
     if (signal?.aborted) abort();
     timer = setTimeout(() => stop(new Error('实验运行超时。')), timeoutMs);
-    let writes = Promise.resolve();
     for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
       if (!raw || key === 'stderr') stream.setEncoding('utf8');
       let tail = '';
@@ -273,7 +274,8 @@ async function command(file, args, {
     return { ...result, stdout: raw ? Buffer.concat(binary) : stdout, stderr };
   } finally {
     clearTimeout(timer); signal?.removeEventListener('abort', abort);
-    await stopping; await output?.close();
+    // Queued log writes land before the handle closes, also when a failed reap ended the wait early.
+    await stopping; await writes; await output?.close();
     // A trusted host owns its process group. This also catches children that replace their environment.
     if (ipc && child?.pid && process.platform !== 'win32' && !stopping) await stopTree(child);
   }

@@ -23,7 +23,9 @@ async function readFrame(file) {
 class DispatchInbox {
   constructor({ directory = null, projectId, sessionKey, apply, refused = () => {}, interval = 60000, recover = false, received }) {
     Object.assign(this, { directory, projectId, sessionKey, apply, refused, recover, received });
-    this.runs = new Map(); this.work = Promise.resolve(); this.disposed = false;
+    // A run that ended and was delivered leaves `runs` for `settled` (its key and last sequence): the periodic sweep skips
+    // its folder, and a frame that still names it brings the same run back.
+    this.runs = new Map(); this.settled = new Map(); this.work = Promise.resolve(); this.disposed = false;
     this.refusals = new Set(); this.refusalCounts = new Map();
     if (directory) { this.timer = setInterval(() => { void this.sweep(); }, interval); this.timer.unref?.(); }
   }
@@ -55,6 +57,7 @@ class DispatchInbox {
     if (!uuid(frame?.id) || !Number.isSafeInteger(frame.seq) || frame.seq < 1 || frame.version !== 1) return this.refuse(frame, 'dispatch.invalid_event');
     if (frame.projectId !== this.projectId) return this.refuse(frame, 'dispatch.project_mismatch');
     if (Buffer.byteLength(JSON.stringify(frame)) > 16384) return this.refuse(frame, 'dispatch.oversize_event');
+    this.revive(frame.id);
     if (this.recover && !this.runs.has(frame.id)) await this.restore(frame.id);
     let run = this.runs.get(frame.id);
     const key = run?.admitted ? run.key : this.sessionKey;
@@ -156,7 +159,8 @@ class DispatchInbox {
         if (uuid(runId)) await this.scanRun(runId);
         return;
       }
-      const folders = await fs.readdir(this.directory, { withFileTypes: true });
+      const folders = await fs.readdir(this.directory, { withFileTypes: true }), names = new Set(folders.map(folder => folder.name));
+      for (const id of this.settled.keys()) if (!names.has(id)) this.settled.delete(id);
       for (const folder of folders) {
         if (this.disposed) return;
         if (uuid(folder.name) && folder.isDirectory() && !folder.isSymbolicLink()) await this.scanRun(folder.name);
@@ -164,6 +168,7 @@ class DispatchInbox {
     } catch (error) { if (error.code !== 'ENOENT') this.refuse(null, 'dispatch.outbox_unreadable'); return; }
   }
   async scanRun(id) {
+    if (this.settled.has(id)) return;
     const directory = path.join(this.directory, id);
     try {
       const stat = await fs.lstat(directory);
@@ -183,13 +188,25 @@ class DispatchInbox {
         await fs.rename(path.join(directory, 'dispatch-end.json'), path.join(directory, 'delivered.json'));
         run.delivered = true;
       }
+      // Ended, acknowledged and, where the pane must also be told, told: nothing in the folder can change the run again.
+      if (run?.ended && !run.pending.size && run.reclaimed === run.seq && (!this.received || run.delivered)) {
+        this.runs.delete(id);
+        this.settled.set(id, { key: run.key, seq: run.seq });
+      }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
+  }
+  revive(id) {
+    const run = this.settled.get(id);
+    if (!run) return;
+    this.settled.delete(id);
+    this.runs.set(id, { key: run.key, seq: run.seq, reclaimed: run.seq, pending: new Map(), admitted: true, ended: true, delivered: true });
   }
   dispose() {
     this.disposed = true;
     clearInterval(this.timer);
     this.timer = null;
     this.runs.clear();
+    this.settled.clear();
     this.refusals.clear();
     this.refusalCounts.clear();
   }

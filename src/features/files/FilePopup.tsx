@@ -114,11 +114,13 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
 
 // A picture fits the window whole. One larger than that shows at its own size on a click, at the spot clicked; there
 // the mouse drags it about, and another click fits it again.
-function Picture({ url, name }: { url: string; name: string }) {
+export function Picture({ url, name }: { url: string; name: string }) {
   const [full, setFull] = useState(false), [larger, setLarger] = useState(false);
   const box = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
   const focus = useRef<{ x: number; y: number; at: { x: number; y: number } } | null>(null);
-  const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean } | null>(null);
+  // A drag under way, with the way to stop listening to the window: on release, or when the popup closes first (Esc while the button is held).
+  const drag = useRef<{ x: number; y: number; left: number; top: number; moved: boolean; stop: () => void } | null>(null);
+  useEffect(() => () => drag.current?.stop(), []);
   // Whether the window shows it smaller than it is, measured while it fits.
   const measure = () => { const img = image.current; if (img && !full) setLarger(img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1); };
   useEffect(() => { if (full) return; measure(); window.addEventListener('resize', measure); return () => window.removeEventListener('resize', measure); }, [full]);
@@ -132,21 +134,22 @@ function Picture({ url, name }: { url: string; name: string }) {
   }, [full]);
   const press = (event: ReactMouseEvent) => {
     if (event.button !== 0 || !box.current) return;
-    event.preventDefault();
-    drag.current = { x: event.clientX, y: event.clientY, left: box.current.scrollLeft, top: box.current.scrollTop, moved: false };
+    event.preventDefault(); drag.current?.stop();
     const move = (moving: MouseEvent) => {
       const start = drag.current, view = box.current; if (!start || !view) return;
       if (Math.abs(moving.clientX - start.x) + Math.abs(moving.clientY - start.y) > 4) start.moved = true;
       if (full && start.moved) { view.scrollLeft = start.left - (moving.clientX - start.x); view.scrollTop = start.top - (moving.clientY - start.y); }
     };
+    const stop = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', release); };
     const release = (released: MouseEvent) => {
-      window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', release);
+      stop();
       const start = drag.current; drag.current = null;
       if (!start || start.moved || !(full || larger)) return;
       const img = image.current?.getBoundingClientRect();
       if (!full && img) focus.current = { x: (released.clientX - img.left) / img.width, y: (released.clientY - img.top) / img.height, at: { x: released.clientX, y: released.clientY } };
       setFull(!full);
     };
+    drag.current = { x: event.clientX, y: event.clientY, left: box.current.scrollLeft, top: box.current.scrollTop, moved: false, stop };
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', release);
   };
   const hint = full ? t('拖动查看，单击缩小到窗口大小') : larger ? t('单击查看原始大小') : undefined;

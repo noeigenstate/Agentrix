@@ -50,6 +50,10 @@ function writeJson(file, value) {
   try {
     fs.writeFileSync(temporary, JSON.stringify(value), { mode: 0o600 });
     fs.renameSync(temporary, file);
-  } finally { fs.rmSync(temporary, { force: true }); }
+  } catch (error) {
+    // Only a write or rename that failed leaves the temporary file behind.
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
 }
 module.exports = { readJson, writeJson, recoveryWarnings };
