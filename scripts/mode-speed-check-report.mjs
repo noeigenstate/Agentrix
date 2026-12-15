@@ -7,7 +7,8 @@ import path from 'node:path';
 export const UNREAD = '未取到';
 const UNKNOWN = '未知';
 // team-same: a team whose builder seats ran on the orchestrator's model (bench/run.cjs --same-model), kept apart from team.
-export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-same': '团队（开发席位同总指挥模型）' };
+export const MODE_NAMES = { solo: '单兵', team: '团队', 'team-same': '团队（开发席位同总指挥模型）',
+  'multi-claude': 'Claude 自带多代理', 'multi-codex': 'Codex 自带多代理', 'multi-agy': 'Antigravity 自带多代理' };
 const SUBAGENT = 'orchestrator-subagent';
 
 export const known = value => typeof value === 'number' && Number.isFinite(value);
@@ -65,7 +66,7 @@ export function readGroups(targets, options = {}) {
   return { label: options.label ?? groups.map(group => group.label).join(' + '), runs: groups.flatMap(group => group.runs) };
 }
 
-const MODE_ORDER = ['solo', 'team', 'team-same'];
+const MODE_ORDER = ['solo', 'team', 'team-same', 'multi-claude', 'multi-codex', 'multi-agy'];
 
 // The runs of each task and mode, tasks in id order, solo, team then team-same, each mode's runs numbered in the order they started.
 export function byTaskAndMode(runs) {

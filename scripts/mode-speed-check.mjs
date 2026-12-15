@@ -12,11 +12,15 @@ import { compareTable, readGroup, readGroups, summaryMarkdown } from './mode-spe
 export const ROOT = path.resolve(fileURLToPath(new URL('../', import.meta.url)));
 export const RUNNER = path.join(ROOT, 'bench', 'run.cjs');
 const TASKS_DIR = path.join(ROOT, 'bench', 'tasks');
-const MODES = ['solo', 'team', 'team-same'];
-const BOTH = ['solo', 'team'];
-// The bench/run.cjs arguments of a mode: team-same is the team with its builder seats on the orchestrator's model.
-const RUN_ARGS = { solo: ['solo'], team: ['team'], 'team-same': ['team', '--same-model'] };
-const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|both] [--repeat N] [--label <名字>] [--tasks <题目目录>]'
+const MODES = ['solo', 'team', 'team-same', 'multi-claude', 'multi-codex', 'multi-agy'];
+// The --mode names that run several modes: both is solo and team, vendors each CLI with its own sub-agents.
+const GROUPS = { both: ['solo', 'team'], vendors: ['multi-claude', 'multi-codex', 'multi-agy'] };
+// The bench/run.cjs arguments of a mode: team-same is the team with its builder seats on the orchestrator's model,
+// multi-<CLI> a solo lead on that CLI working with its own sub-agents.
+const RUN_ARGS = { solo: ['solo'], team: ['team'], 'team-same': ['team', '--same-model'], 'multi-claude': ['solo', '--own-agents'],
+  'multi-codex': ['solo', '--own-agents', '--solo-agent', 'codex'], 'multi-agy': ['solo', '--own-agents', '--solo-agent', 'agy'] };
+const help = 'node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|multi-claude|multi-codex|multi-agy|both|vendors]'
+  + ' [--repeat N] [--label <名字>] [--tasks <题目目录>]'
   + ' [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]\n'
   + 'node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]\n'
   + 'node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>';
@@ -52,13 +56,13 @@ export function options(args) {
   }
   const tasksDir = path.resolve(values.tasks ?? TASKS_DIR), known = taskIds(tasksDir);
   for (const id of positionals) if (!known.includes(id)) throw new Error('题目目录里没有题号 ' + id + '（有：' + known.join('、') + '）\n' + help);
-  if (![...MODES, 'both'].includes(values.mode)) throw new Error('--mode 只能是 solo、team、team-same 或 both\n' + help);
-  return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: values.mode === 'both' ? BOTH : [values.mode],
+  if (![...MODES, ...Object.keys(GROUPS)].includes(values.mode)) throw new Error('--mode 只能是 ' + [...MODES, ...Object.keys(GROUPS)].join('、') + '\n' + help);
+  return { tasks: positionals.length ? [...new Set(positionals)] : known, modes: GROUPS[values.mode] ?? [values.mode],
     repeat: repeatCount(values.repeat), label, tasksDir, sourceProfile: values['source-profile'] ? path.resolve(values['source-profile']) : null,
     out, dryRun: !!values['dry-run'] };
 }
 
-// The runs in order: task by task, each round of a task running its modes back to back, solo, team, team-same in odd rounds and the reverse in even ones.
+// The runs in order: task by task, each round of a task running its modes back to back in MODES order in odd rounds and the reverse in even ones.
 export function schedule({ tasks, modes, repeat }) {
   return tasks.flatMap(task => Array.from({ length: repeat }, (_, index) => (index % 2 ? [...MODES].reverse() : MODES)
     .filter(mode => modes.includes(mode)).map(mode => ({ task, mode, round: index + 1 }))).flat());

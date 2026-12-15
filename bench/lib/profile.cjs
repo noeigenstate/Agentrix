@@ -38,10 +38,12 @@ function leadSeat(seat, lead) {
 }
 
 // The orchestrator's seat of a run: the template's, on the run's model (Claude Opus 5.5 unless a solo run names another),
-// with the effort and speed the run names, else the template's. Ultracode is kept only on the default lead's CLI.
-function orchestratorSeat(seat = {}, { model = LEAD_MODEL, effort, fast } = {}) {
+// with the effort and speed the run names, else the template's. Ultracode is kept only on the default lead's CLI, and set
+// when the run names it (--own-agents on a Claude lead).
+function orchestratorSeat(seat = {}, { model = LEAD_MODEL, effort, fast, ultracode } = {}) {
   const next = { ...seat, model, ...(effort !== undefined && { effort }), ...(fast !== undefined && { fast }) };
   if (agentOfModel(model) !== agentOfModel(LEAD_MODEL)) delete next.ultracode;
+  if (ultracode) next.ultracode = true;
   return next;
 }
 
@@ -67,16 +69,17 @@ function seatsOffLead(lead, roles) {
 }
 
 // What of the lead the app resolved differs from what the run asked for: the model, the CLI the app names for it, and
-// the effort and speed when the run names them.
+// the effort, speed and ultracode when the run names them. The app leaves ultracode out of a seat that runs without it.
 function leadMismatch(lead, wanted) {
-  const keys = ['model', 'effort', 'fast'].filter(key => wanted[key] !== undefined);
+  const keys = ['model', 'effort', 'fast', 'ultracode'].filter(key => wanted[key] !== undefined);
   const agent = wanted.agent ?? agentOfModel(wanted.model);
-  const off = keys.filter(key => lead?.[key] !== wanted[key]).map(key => key + ' ' + lead?.[key] + '，应为 ' + wanted[key]);
+  const value = key => key === 'ultracode' ? lead?.ultracode === true : lead?.[key];
+  const off = keys.filter(key => value(key) !== wanted[key]).map(key => key + ' ' + value(key) + '，应为 ' + wanted[key]);
   return lead?.agent && lead.agent !== agent ? [...off, 'CLI ' + lead.agent + '，应为 ' + agent] : off;
 }
 
 // Writes the profile before the app starts: the template decides the mode of every project added afterwards.
-// lead is the orchestrator a solo run asks for ({ model, effort, fast }); without it the lead is Claude Opus 5.5.
+// lead is the orchestrator a solo run asks for ({ model, effort, fast, ultracode }); without it the lead is Claude Opus 5.5.
 function prepareProfile(source, profile, conductor, { sameModel = false, lead } = {}) {
   const routing = readJson(path.join(source, 'routing-settings.json'));
   if (!routing?.routing?.template) throw new Error('真实配置里没有团队模板：' + path.join(source, 'routing-settings.json'));

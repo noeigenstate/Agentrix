@@ -246,9 +246,14 @@ class WorkspaceStore {
     const settings = cleanSettings(value.settings ?? {});
     const history = cleanHistory(value.history), sshHistory = cleanSSHHistory(value.sshHistory);
     const terminalIds = new Set(projects.map(project => project.id));
-    for (const project of projects) project.terminals = project.terminals.filter(item => { if (terminalIds.has(item.id)) return false; terminalIds.add(item.id); return true; });
+    let promoted = false;
+    for (const project of projects) {
+      project.terminals = project.terminals.filter(item => { if (terminalIds.has(item.id)) return false; terminalIds.add(item.id); return true; });
+      if (this.promoteSoleSshTerminal(project)) promoted = true;
+    }
     Object.assign(this, { projects, settings, history, sshHistory });
     this.rolePermissionsNoticeTerminal = typeof value.rolePermissionsNoticeTerminal === 'string' ? value.rolePermissionsNoticeTerminal : null;
+    if (promoted) this.saveRestore();
   }
 
   // Terminal events report the outdated-CLI warning through this existing field.
@@ -369,10 +374,15 @@ class WorkspaceStore {
       if (patch.terminal === true) project.primaryTerminalClosed = false;
       else if (patch.primaryClosed === true) project.primaryTerminalClosed = true;
     }
+    const promoted = record === project && patch.primaryClosed === true && this.promoteSoleSshTerminal(project);
     const newQuotaAgent = next.threadId && hasFocusedQuota(next.agent) && !project.quotaAgents?.includes(next.agent);
     if (newQuotaAgent) (project.quotaAgents ??= []).push(next.agent);
-    if (!newQuotaAgent && JSON.stringify(next) === JSON.stringify(record.restore) && wasClosed === project.primaryTerminalClosed) return;
+    if (!promoted && !newQuotaAgent && JSON.stringify(next) === JSON.stringify(record.restore) && wasClosed === project.primaryTerminalClosed) return;
     record.restore = next;
+    this.saveRestore();
+  }
+
+  saveRestore() {
     try { this.save(); }
     catch (error) {
       if (this.restoreRetry) return;
@@ -402,11 +412,25 @@ class WorkspaceStore {
     project.terminals ||= []; project.terminals.push(terminal); this.save(); return terminal.id;
   }
 
+  // The original pane lives on the project itself. Until it closes, one extra record means two panes.
+  // Keep the running terminal and its restore record in place. The caller saves the change with its own update.
+  promoteSoleSshTerminal(project) {
+    if (project.kind !== 'ssh' || !project.primaryTerminalClosed || project.terminals?.length !== 1) return false;
+    const [record] = project.terminals;
+    if (!record.ownerShell) return false;
+    delete record.ownerShell;
+    return true;
+  }
+
   removeTerminal(id) {
     const found = this.findTerminal(id);
     if (!found) return;
     if (found.project.id === id) this.setRestore(id, { terminal: false, codex: false, threadId: null, primaryClosed: true });
-    else { found.project.terminals = found.project.terminals.filter(item => item.id !== id); this.save(); }
+    else {
+      found.project.terminals = found.project.terminals.filter(item => item.id !== id);
+      this.promoteSoleSshTerminal(found.project);
+      this.save();
+    }
   }
 
   setTerminalOrder(projectId, ids) {

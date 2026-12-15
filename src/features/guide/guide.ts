@@ -3,13 +3,14 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "只读角色能跑测试", text: "只读的 Codex 角色现在可以在系统临时目录里建文件、跑测试和隔离启动应用，项目文件仍然只读。", group: "new", highlight: true },
-  { title: "等你确认更醒目", text: "等你确认的角色在 @ 列表、成员列表和成员窗口里统一显示琥珀色圆点和「等你确认」，不再和蓝色的运行中混在一起。", group: "new", highlight: true },
-  { title: "重启不重发旧提醒", text: "重启应用后，早已结束的角色失败提醒和历史直答卡片不会再重新弹出来。", group: "new" },
-  { title: "记忆存储更轻", text: "项目记忆平时只在末尾追加，备份改为逐行读写，大项目下不再每轮整份重写或一次读进内存。", group: "new" },
-  { title: "备份失败不堆积", text: "备份连续失败时，恢复文件会按上限清理并如实提示被清掉的条数，不再无限增长。", group: "new" },
-  { title: "缩略图不卡界面", text: "图片缩略图改在后台生成，打开含大量图片的对话或文件夹时界面不再卡顿。", group: "new" },
-  { title: "实验室超时不误判", text: "实验室里单条容器命令超时按普通命令失败处理，不再把整次运行判成环境故障。", group: "new" },
+  { title: "远端单窗格可进版面", text: "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。", group: "new", highlight: true },
+  { title: "只读角色能跑测试", text: "只读的 Codex 角色现在可以在系统临时目录里建文件、跑测试和隔离启动应用，项目文件仍然只读。" },
+  { title: "等你确认更醒目", text: "等你确认的角色在 @ 列表、成员列表和成员窗口里统一显示琥珀色圆点和「等你确认」，不再和蓝色的运行中混在一起。" },
+  { title: "重启不重发旧提醒", text: "重启应用后，早已结束的角色失败提醒和历史直答卡片不会再重新弹出来。" },
+  { title: "记忆存储更轻", text: "项目记忆平时只在末尾追加，备份改为逐行读写，大项目下不再每轮整份重写或一次读进内存。" },
+  { title: "备份失败不堆积", text: "备份连续失败时，恢复文件会按上限清理并如实提示被清掉的条数，不再无限增长。" },
+  { title: "缩略图不卡界面", text: "图片缩略图改在后台生成，打开含大量图片的对话或文件夹时界面不再卡顿。" },
+  { title: "实验室超时不误判", text: "实验室里单条容器命令超时按普通命令失败处理，不再把整次运行判成环境故障。" },
   { title: "对话区随窗口变宽", text: "窗口最大化或拉宽后，对话文字栏和输入框会跟着变宽，不再在两侧留下大片空白。" },
   { title: "空闲更省资源", text: "没人操作时文件面板会逐步放慢刷新，窗口隐藏时暂停读取额度，后台不再反复读写同一批文件。" },
   { title: "长对话更省内存", text: "关掉的终端会释放它的整段会话内容，长回答输出时不再累积中间版本，长时间使用内存不再持续上涨。" },

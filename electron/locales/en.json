@@ -3712,5 +3712,7 @@
   "缩略图不卡界面": "Thumbnails off the main thread",
   "图片缩略图改在后台生成，打开含大量图片的对话或文件夹时界面不再卡顿。": "Picture thumbnails are now made in the background, so opening a conversation or folder with many pictures no longer stalls the window.",
   "实验室超时不误判": "Lab timeouts judged fairly",
-  "实验室里单条容器命令超时按普通命令失败处理，不再把整次运行判成环境故障。": "A single container command that times out in the lab now counts as an ordinary command failure, not as an environment fault for the whole run."
+  "实验室里单条容器命令超时按普通命令失败处理，不再把整次运行判成环境故障。": "A single container command that times out in the lab now counts as an ordinary command failure, not as an environment fault for the whole run.",
+  "远端单窗格可进版面": "Lone remote pane enters the view",
+  "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。": "When a remote project has a single pane left, it is the main pane: typing agentrix there opens the Agentrix view instead of pointing to a main pane."
 }

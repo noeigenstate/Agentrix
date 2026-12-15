@@ -5,7 +5,7 @@
 ## 用法
 
 ```sh
-node bench/run.cjs <题号> <team|solo> [--same-model] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
+node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
   [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
 ```
 
@@ -21,6 +21,12 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--solo-agent <claude|cod
   - 启动后核对应用算出的总指挥的模型、CLI，以及写了的档位和快速档与要求一致，不一致就报错退出。
   - 运行名：总指挥就是默认的 Claude Opus 5.5、没写档位和快速档时仍叫 `solo`（不写 `--solo-agent` 也一样，与以前完全相同）；否则叫 `solo-<CLI>`（如 `solo-codex`），不和默认单兵的数字混在一起。
   - 单兵运行的 `results.json` 记 `soloLead`（`agent`、`model`、`effort`、`fast`，先记要求的，启动后改为应用算出的），终端摘要写 `单兵 <CLI> <模型> <档位> <快速/非快速>`。
+- `--own-agents`：只用于 `solo`，可与 `--solo-agent`、`--solo-model`、`--effort` 同用。指挥家模式照旧关闭，总指挥是该 CLI 的原生会话，用它自带的子代理（多代理）做题，用来和团队、单兵对比。
+  - Claude 总指挥的席位把 `ultracode` 设为 `true`；Codex 和 Antigravity 不改配置（指挥家模式关闭时应用不禁用原生总指挥的自带子代理）。
+  - 三家都在题目原文后面空一行追加同一句话：`请使用你自带的多代理（子代理）能力并行完成这项任务。`，`results.json` 的 `ownAgents.ask` 记这句原文。
+  - 运行名 `multi-<CLI>`（`multi-claude`、`multi-codex`、`multi-agy`）：目录名、`results.json` 的 `mode` 和终端摘要都用它，不和 `solo`、`solo-<CLI>` 的数字混在一起。终端摘要写 `自带多代理 <CLI> <模型> <档位> <快速/非快速> [ultracode]`，正式运行再加 `自带子代理 N 次`。
+  - 启动后核对：指挥家模式关闭、总指挥的 CLI 和模型（以及写了的档位、快速档）符合要求、Claude 的 ultracode 已开、应用没有禁用这个会话的自带子代理；任何一项不符就报错退出。最后一项用应用自己的规则（`electron/features/agent-projection/own-agents.cjs` 的 `ownAgentsOff`）读应用为会话写的模式文件（隔离配置 `runtime-*/<窗格>*.json.mode.env`）；会话还没启动（试运行）时按项目的模式判断，正式运行发出题目后等会话写出模式文件（最多 60 秒）再核对一次。每次核对记在 `ownAgents.checks`。
+  - 用量记在 `ownAgents.usage`：Claude 取隔离配置 `dashboard/runs.jsonl` 里 `source` 为 `subagent` 的记录，记次数（`runs`）和三项 token；Codex 和 Antigravity 的自带子代理应用不写这种记录（只有 Claude 适配器观察子代理），`recorded` 为 `false`，次数和 token 都写 `未取到`，不估算。
 - `--dry-run`：只做到项目建好、总指挥的对话框出现、指挥家模式状态核对无误，然后退出；不发题目消息、不启动模型。随后在结果目录里把 `solution/` 叠加到 starter 的副本 `solution-check/` 上，按正式运行的顺序跑一遍 `npm test` 和隐藏测试，确认这两步能用参考答案跑通；跑完删掉这个副本。试运行的 `project/` 同样移进结果目录。
 - `--tasks`：题目根目录，默认 `bench/tasks`。
 - `--source-profile`：复制团队与模型设置的真实配置目录，默认是已安装的 Agentrix 的配置目录（Windows 为 `%APPDATA%\Agentrix`，macOS 为 `~/Library/Application Support/Agentrix`，Linux 为 `~/.config/Agentrix`）。
@@ -30,13 +36,14 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--solo-agent <claude|cod
 ### 批量运行、汇总和对比
 
 ```sh
-node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|both] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|multi-claude|multi-codex|multi-agy|both|vendors] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
   [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 ```
 
-- 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。`--mode team-same` 每次运行 `node bench/run.cjs <题号> team --same-model`；`both` 仍是单兵和普通团队。
+- 批量运行按题号逐题执行，每次就是一次 `node bench/run.cjs <题号> <模式> --tasks <题目目录>`（隔离配置、复制的设置和单次 `results.json` 与单独运行完全相同）。不写题号时跑题目目录里所有带 `prompt.md` 的题；同一题的两种模式背靠背，奇数轮单兵先、偶数轮团队先。`--mode team-same` 每次运行 `node bench/run.cjs <题号> team --same-model`；`both` 仍是单兵和普通团队。`--mode multi-claude|multi-codex|multi-agy` 每次运行 `node bench/run.cjs <题号> solo --own-agents [--solo-agent codex|agy]`；`vendors` 一次跑这三家，同一题三家背靠背（奇数轮 Claude、Codex、Antigravity，偶数轮倒过来）。
+- 汇总和对比把 `multi-claude`、`multi-codex`、`multi-agy` 各当成一种并列的独立模式，各算中位数。
 - 汇总和对比把 `team-same` 当成和单兵、团队并列的第三种模式（表里写“团队（开发席位同总指挥模型）”，排在团队之后），单独算中位数，不和普通团队的数字混在一起。
 - 汇总目录默认 `.test-output/mode-speed/<时间>/`：`batch.json` 列出各次运行的结果目录，`summary.md` 每次运行后重写，含团队（总指挥和各席位的模型与强度）、每次运行一行和重复运行的中位数。
 - `--summarize` 把以前的结果做成同样的汇总目录。结果目录可以是一次运行的结果目录、一个汇总目录，或装着多次运行的目录（例如 `.test-output/bench`，其中试运行不计；正在跑或驱动被外部结束的运行列为 `running`，不进中位数）。
@@ -122,6 +129,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 | `waitingForOwner` | 结束时应用标出的“等主人决定”的事项（应用状态里该窗格的 `awaitingDecision`），通常意味着运行卡在等主人，最后会超时 |
 | `seatModels` | 席位用什么模型：`template`（模板原样）或 `same-as-lead`（`--same-model`，除总指挥外所有席位和总指挥相同；早于全席位对齐的 `team-same` 运行只对齐了开发席位）；此字段加入之前的运行没有它，按 `mode` 区分 |
 | `soloLead` | 仅单兵：总指挥用的 CLI（`agent`）、模型、推理档位和快速档；此字段加入之前的单兵运行没有它，总指挥是 Claude Opus 5.5 |
+| `ownAgents` | 仅 `multi-<CLI>`：追加的那句话（`ask`）、自带子代理是否被应用禁用的每次核对（`checks`：依据、是否禁用、会话模式文件）、自带子代理用量（`usage`，见上文 `--own-agents`）；这时 `soloLead` 还记 `ultracode` |
 | `team` | 应用对这个项目算出的团队：`refreshRouting` 返回的模式、总指挥和各角色的模型、强度、快速档。两种方式配置的角色相同，单兵时总指挥不能调用它们 |
 | `runSettings` | 从真实配置复制的四项运行权限设置 |
 | `usage.orchestrator` | 总指挥自己的对话，见下 |

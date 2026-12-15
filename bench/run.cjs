@@ -15,6 +15,7 @@ const { recordLead, recorded, look, waitForEnd } = require('./lib/watch.cjs');
 const { roleRuns, subagentRuns, leadUsage, usageReport, shown } = require('./lib/usage.cjs');
 const { grade, selfTest } = require('./lib/grade.cjs');
 const { lockOwner, releaseDeadLock } = require('./lib/driver.cjs');
+const { OWN_AGENTS_ASK, ownAgentsPrompt, ownAgentsLead, ownAgentsCheck, ownAgentsUsage } = require('./lib/own-agents.cjs');
 
 const QUIET_MS = 60 * 1000;
 const MODES = { team: true, solo: false };
@@ -25,8 +26,10 @@ const SEAT_MODELS = { template: 'template', sameModel: 'same-as-lead' };
 const SOLO_MODELS = { claude: LEAD_MODEL, codex: 'gpt-6.2-sol', agy: 'gemini-4-neon' };
 const SOLO_EFFORTS = ['low', 'medium', 'high'];
 const SOLO_FLAGS = ['solo-model', 'effort', 'fast', 'no-fast'];
-const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>]'
-  + ' [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
+const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
+  + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
+// How long a run that sent its prompt waits for the lead's session to write its mode file, which the own-agents check reads.
+const SESSION_WAIT_MS = 60 * 1000;
 
 // The orchestrator a solo run asks for: the CLI, its model and the effort and speed it names (else the template's).
 // Without --solo-agent it is the default lead, and the run stays the plain solo run.
@@ -50,20 +53,23 @@ function soloLead(values) {
 // A solo run on the default lead keeps the name solo; any other lead is named by its CLI (solo-codex), so its numbers
 // never mix with the default solo's.
 const soloMode = lead => Object.keys(lead).length === 2 && lead.model === LEAD_MODEL ? 'solo' : 'solo-' + lead.agent;
+// A solo run with --own-agents is named multi-<CLI> (multi-claude), so its numbers mix with neither solo nor solo-<CLI>.
+const ownAgentsMode = lead => 'multi-' + lead.agent;
 
 function options(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
     'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
-    'no-fast': { type: 'boolean' }, help: { type: 'boolean' } } });
+    'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const [task, mode] = positionals, sameModel = !!values['same-model'];
   if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
   if (sameModel && !MODES[mode]) throw new Error('--same-model 只用于 team：单兵模式不调用席位\n用法：' + help);
-  const solo = ['solo-agent', ...SOLO_FLAGS].filter(flag => values[flag] !== undefined);
+  const solo = ['solo-agent', ...SOLO_FLAGS, 'own-agents'].filter(flag => values[flag] !== undefined);
   if (MODES[mode] && solo.length) throw new Error('--' + solo.join('、--') + ' 只用于 solo\n用法：' + help);
-  const lead = soloLead(values);
-  return { task, mode: sameModel ? 'team-same' : MODES[mode] ? mode : soloMode(lead), conductor: MODES[mode], sameModel,
+  const ownAgents = !!values['own-agents'], lead = ownAgents ? ownAgentsLead(soloLead(values)) : soloLead(values);
+  const name = sameModel ? 'team-same' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead);
+  return { task, mode: name, conductor: MODES[mode], sameModel, ...(ownAgents && { ownAgents }),
     seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, lead, dryRun: !!values['dry-run'],
     tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
 }
@@ -131,7 +137,8 @@ async function windowRun(ctx, results) {
   const { page } = ctx.session = await app.launchApp(ctx.profile, ctx.resultsDir);
   const ids = await app.addProject(ctx.session.app, page, ctx.project.dir);
   results.team = await app.checkTeam(page, ids, { conductor: ctx.conductor, projectDir: ctx.project.dir, sameModel: ctx.sameModel, lead: ctx.lead });
-  if (!ctx.conductor) results.soloLead = soloRecord(ctx.lead.agent, results.team.lead);
+  if (!ctx.conductor) results.soloLead = soloRecord(ctx.lead.agent, results.team.lead, ctx.ownAgents);
+  if (ctx.ownAgents) checkOwnAgents(ctx, ids, results);
   await app.openConversation(page, ids.projectId);
   await recordLead(page, ids.projectId);
   if (ctx.dryRun) {
@@ -141,7 +148,8 @@ async function windowRun(ctx, results) {
     results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'dry-run.png'));
     return;
   }
-  results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.task.prompt);
+  results.sentAt = await app.sendPrompt(page, ids.projectId, ctx.ownAgents ? ownAgentsPrompt(ctx.task.prompt) : ctx.task.prompt);
+  if (ctx.ownAgents) await checkStartedSession(ctx, ids, results);
   ctx.stage('等待完成');
   // The task's grade.json may give a longer wait (runTimeoutSec) for a long task; otherwise 60 minutes.
   const limitMs = ctx.task.grade.runTimeoutSec * 1000;
@@ -153,6 +161,22 @@ async function windowRun(ctx, results) {
   ctx.leadTurns = await recorded(page);
   results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
   results.roomCards = await roomCards(page, ids.projectId);
+}
+
+// The app must leave the lead its CLI's own sub-agents; the verdict is recorded and a run they are off for stops.
+function checkOwnAgents(ctx, ids, results, check = ownAgentsCheck(ctx.profile, ids.terminalId, results.team.conductor)) {
+  results.ownAgents.checks.push(check);
+  if (check.off) throw new Error('应用禁用了总指挥的自带子代理（' + check.by + '）：' + JSON.stringify(check.sessions));
+  return check;
+}
+
+// Once the prompt is sent the lead's session starts and the app writes its mode file; the check reads that file then.
+async function checkStartedSession(ctx, ids, results) {
+  for (const end = Date.now() + SESSION_WAIT_MS; Date.now() < end; await new Promise(resolve => setTimeout(resolve, 1000))) {
+    const check = ownAgentsCheck(ctx.profile, ids.terminalId, results.team.conductor);
+    if (check.sessions.length) return checkOwnAgents(ctx, ids, results, check);
+  }
+  throw new Error('发出题目后 ' + SESSION_WAIT_MS / 1000 + ' 秒内总指挥会话没有写出模式文件，核对不了自带子代理');
 }
 
 // The reference answer over the starter, tested and graded like a solver's project. The copy sits in the results folder,
@@ -175,15 +199,24 @@ async function checkSolution(ctx, results) {
 async function afterRun(ctx, results) {
   fs.writeFileSync(path.join(ctx.resultsDir, 'lead-turns.json'), JSON.stringify(ctx.leadTurns ?? null, null, 2));
   const lead = leadUsage(ctx.leadTurns, results.team?.lead?.model ?? null, results.team?.lead?.agent ?? null);
-  results.usage = usageReport({ lead, roles: roleRuns(ctx.project.dir), subagents: subagentRuns(ctx.profile) });
+  const subagents = subagentRuns(ctx.profile);
+  results.usage = usageReport({ lead, roles: roleRuns(ctx.project.dir), subagents });
+  if (ctx.ownAgents) results.ownAgents.usage = ownAgentsUsage(results.team?.lead?.agent ?? ctx.lead.agent, subagents);
   results.diff = saveDiff(ctx.project, path.join(ctx.resultsDir, 'changes.diff'));
   results.npmTest = await selfTest(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'npm-test-output.txt'));
   results.grade = await grade(ctx.task, ctx.project.dir, path.join(ctx.resultsDir, 'grade-output.txt'));
 }
 
 // What a solo run's lead ran on, as results.json's soloLead says: first what the profile asked for, then what the app resolved.
-const soloRecord = (agent, seat) => ({ agent: seat?.agent ?? agent, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? null });
-const soloText = lead => lead ? ' · 单兵 ' + [lead.agent, lead.model, lead.effort ?? '默认强度', lead.fast ? '快速' : '非快速'].join(' ') : '';
+// A lead with its own sub-agents also records whether ultracode is on.
+const soloRecord = (agent, seat, own = false) => ({ agent: seat?.agent ?? agent, model: seat?.model ?? null, effort: seat?.effort ?? null,
+  fast: seat?.fast ?? null, ...(own && { ultracode: seat?.ultracode === true }) });
+function soloText(lead, own) {
+  if (!lead) return '';
+  const words = [lead.agent, lead.model, lead.effort ?? '默认强度', lead.fast ? '快速' : '非快速', ...lead.ultracode ? ['ultracode'] : []];
+  const used = own?.usage ? ' · 自带子代理 ' + own.usage.runs + ' 次' : '';
+  return ' · ' + (own ? '自带多代理 ' : '单兵 ') + words.join(' ') + used;
+}
 
 const minutes = ms => Number.isFinite(ms) ? Math.floor(ms / 60000) + ':' + String(Math.round(ms / 1000) % 60).padStart(2, '0') : '未知';
 const counts = run => shown(run?.passed) + ' 过 / ' + shown(run?.failed) + ' 失败';
@@ -193,12 +226,12 @@ function summary(results) {
   const head = '[' + results.mode + (results.dryRun ? ' 试运行' : '') + '] ' + results.task + ' ' + results.status;
   if (results.error) return head + ' · ' + results.error + ' · ' + results.resultsFile;
   if (results.dryRun) {
-    return head + ' · 指挥家模式' + (results.team?.conductor ? '开' : '关') + soloText(results.soloLead) + ' · 参考答案 npm test ' + counts(results.solutionNpmTest)
-      + '，隐藏测试 ' + counts(results.solutionGrade) + ' · ' + results.resultsFile;
+    return head + ' · 指挥家模式' + (results.team?.conductor ? '开' : '关') + soloText(results.soloLead, results.ownAgents)
+      + ' · 参考答案 npm test ' + counts(results.solutionNpmTest) + '，隐藏测试 ' + counts(results.solutionGrade) + ' · ' + results.resultsFile;
   }
   const families = Object.entries(results.usage?.families ?? {}).map(([name, value]) => name + ' 输出 ' + thousands(value.outputTokens)).join(' / ');
-  return head + soloText(results.soloLead) + ' · 用时 ' + minutes(results.elapsedMs) + ' · npm test ' + counts(results.npmTest) + ' · 隐藏测试 ' + counts(results.grade) + ' · '
-    + families + ' · ' + results.resultsFile;
+  return head + soloText(results.soloLead, results.ownAgents) + ' · 用时 ' + minutes(results.elapsedMs) + ' · npm test ' + counts(results.npmTest)
+    + ' · 隐藏测试 ' + counts(results.grade) + ' · ' + families + ' · ' + results.resultsFile;
 }
 
 // Takes the GUI lock with this driver's process number in it. While it waits, a lock whose bench driver no longer runs
@@ -235,7 +268,8 @@ async function main() {
   if (opts.help) { console.log(help); return; }
   const task = loadTask(opts.tasks, opts.task), run = newRun(task.id, opts.mode);
   const results = { task: task.id, mode: opts.mode, conductor: opts.conductor, seatModels: opts.seatModels, dryRun: opts.dryRun, runId: run.id, runDir: run.dir,
-    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null };
+    resultsDir: run.results, resultsFile: path.join(run.results, 'results.json'), startedAt: Date.now(), status: 'running', stage: null,
+    ...(opts.ownAgents && { ownAgents: { ask: OWN_AGENTS_ASK, checks: [], usage: null } }) };
   const save = () => fs.writeFileSync(results.resultsFile, JSON.stringify({ ...results, elapsed: minutes(results.elapsedMs) }, null, 2));
   const tracked = trackRun(results, save);
   const ctx = { ...opts, task, runDir: run.dir, resultsDir: run.results, profile: path.join(run.dir, 'profile'), stage: tracked.stage };
@@ -246,7 +280,7 @@ async function main() {
     results.base = ctx.project.base;
     const prepared = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor, { sameModel: opts.sameModel, lead: opts.lead });
     results.runSettings = prepared.settings;
-    if (!opts.conductor) results.soloLead = soloRecord(opts.lead.agent, prepared.template.roles.orchestrator);
+    if (!opts.conductor) results.soloLead = soloRecord(opts.lead.agent, prepared.template.roles.orchestrator, opts.ownAgents);
     app.buildRenderer();
     ctx.stage('等 GUI 锁');
     await withBenchLock(run.id, async () => {

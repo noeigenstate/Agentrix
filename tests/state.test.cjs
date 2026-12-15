@@ -82,6 +82,27 @@ test('extra terminals keep independent recovery identities and closing one prese
   assert.equal(new WorkspaceStore(file).projects[0].primaryTerminalClosed, false);
 });
 
+test('closing the last other SSH split makes the remaining terminal the main pane', t => {
+  const { store, file } = fixture(t), { project } = store.addSSH({ host: 'fixture', path: '/work' });
+  const split = store.addTerminal(project.id, { ownerShell: true }), other = store.addTerminal(project.id);
+  store.removeTerminal(project.id);
+  assert.equal(store.findTerminal(split).record.ownerShell, true);
+  store.removeTerminal(other);
+  const saved = JSON.parse(fs.readFileSync(file, 'utf8')).projects[1].terminals[0];
+  assert.deepEqual([store.findTerminal(split).record.ownerShell, saved.id, saved.ownerShell], [undefined, split, undefined]);
+});
+
+test('loading a workspace promotes a lone SSH split and keeps a lone local split as the owner’s terminal', t => {
+  const { store, project, file } = fixture(t), ssh = store.addSSH({ host: 'fixture', path: '/work' }).project;
+  const local = store.addTerminal(project.id, { ownerShell: true }), split = store.addTerminal(ssh.id, { ownerShell: true });
+  store.removeTerminal(project.id);
+  ssh.primaryTerminalClosed = true;
+  store.save();
+  const loaded = new WorkspaceStore(file);
+  assert.deepEqual([loaded.findTerminal(local).record.ownerShell, loaded.findTerminal(split).record.ownerShell], [true, undefined]);
+  assert.equal(JSON.parse(fs.readFileSync(file, 'utf8')).projects[1].terminals[0].ownerShell, undefined);
+});
+
 test('agy quota eligibility stays with the project after its agy terminal is closed', t => {
   const { directory, file, store, project } = fixture(t);
   const otherFolder = path.join(directory, 'other');

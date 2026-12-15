@@ -126,12 +126,18 @@ function createSshView(deps) {
   return {
     // A pane's new terminal: on to the view when the server reaches the outside network and the owner has typed nothing there.
     enterSshView: (id, s) => { void enter(id, s).catch(deps.report); },
-    // The owner typed `agentrix`: the view opens without a look at the network. Their own split stays the terminal it is.
+    // The owner typed `agentrix`: a split stays a terminal while another pane remains.
     openSshView(s) {
       const id = s.terminalId;
       if (opening.has(id)) return;
-      if (deps.store.findTerminal(id)?.record.ownerShell) {
-        return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
+      const found = deps.store.findTerminal(id);
+      if (!found) return;
+      if (found.record.ownerShell) {
+        if (deps.sessions.has(found.project.id) || !deps.store.promoteSoleSshTerminal(found.project)) {
+          return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
+        }
+        deps.store.saveRestore();
+        deps.broadcast();
       }
       const choice = target(deps, id);
       if (choice.refusal) return void s.terminal.notice(choice.refusal);

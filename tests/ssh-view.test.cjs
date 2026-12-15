@@ -240,7 +240,23 @@ test('agentrix typed in the owner’s own split is refused with a line: the spli
     await waitFor(() => pane.notices(split).length, 'the refusal');
     assert.deepEqual(pane.notices(split), ['[Agentrix] 这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。']);
     assert.deepEqual([pane.shell(split), pane.opened, pane.fixture.network.asked, pane.reports], [true, [], 0, []]);
+    pane.store.removeTerminal(project.id);
+    assert.deepEqual([project.terminals[0].ownerShell, pane.shell(split), pane.opened, pane.fixture.network.asked], [undefined, true, [], 0]);
   });
+
+test('agentrix in a lone SSH split clears a stale owner shell flag before opening the view', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), project = pane.add(), split = pane.store.addTerminal(project.id, { ownerShell: true });
+  pane.host.startTerminal(split);
+  await waitFor(() => pane.shell(split), 'the split');
+  project.primaryTerminalClosed = true;
+  let published = false;
+  pane.host.broadcast = () => {
+    if (pane.shell(split)) published = !JSON.parse(fs.readFileSync(pane.store.filename, 'utf8')).projects[0].terminals[0].ownerShell;
+  };
+  pane.type(split, 'agentrix\r');
+  await waitFor(() => pane.view(split) || pane.notices(split).length, 'the answer to agentrix');
+  assert.deepEqual([pane.view(split), published, pane.fixture.network.asked, pane.reports], [true, true, 0, []]);
+});
 
 test('a pane restored with a saved conversation asks the network first: a failed look leaves a terminal, and agentrix resumes the conversation in its folder',
   { timeout: 40000 }, async t => {

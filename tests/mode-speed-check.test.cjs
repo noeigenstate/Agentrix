@@ -171,3 +171,29 @@ console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
   assert.equal(done.ok, true);
   has(done.summary, ['| 05 | 团队（开发席位同总指挥模型） | 1 | done | 1 |']);
 });
+
+test('--mode multi-<CLI> and vendors run bench/run.cjs solo --own-agents per CLI, and each is its own mode in the tables', async t => {
+  assert.deepEqual(cli.options(['--mode', 'vendors']).modes, ['multi-claude', 'multi-codex', 'multi-agy']);
+  assert.deepEqual(cli.options(['--mode', 'multi-codex']).modes, ['multi-codex']);
+  assert.throws(() => cli.options(['--mode', 'multi-gemini']), /--mode 只能是/);
+  const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch');
+  write(runner, `const fs = require('node:fs'), path = require('node:path');
+const args = process.argv.slice(2), at = args.indexOf('--solo-agent'), mode = 'multi-' + (at < 0 ? 'claude' : args[at + 1]);
+const run = path.join(${JSON.stringify(dir)}, 'run-' + mode + '-' + Math.random());
+fs.mkdirSync(run, { recursive: true });
+fs.writeFileSync(path.join(run, 'results.json'), JSON.stringify({ task: args[0], mode, status: 'done', startedAt: 1, elapsedMs: mode.length * 1000, args }));
+console.log('[' + mode + '] 做题目录 w，结果目录 ' + run);`);
+  const opts = { tasks: ['05'], modes: cli.options(['--mode', 'vendors']).modes, repeat: 2, label: '三家', tasksDir: dir, sourceProfile: null, out, dryRun: false };
+  const done = await cli.runBatch(opts, { runner });
+  const batch = JSON.parse(fs.readFileSync(path.join(out, 'batch.json'), 'utf8'));
+  assert.deepEqual(batch.runs.map(run => run.mode + run.round), ['multi-claude1', 'multi-codex1', 'multi-agy1', 'multi-agy2', 'multi-codex2', 'multi-claude2']);
+  const args = mode => JSON.parse(fs.readFileSync(path.join(batch.runs.find(run => run.mode === mode).dir, 'results.json'), 'utf8')).args;
+  assert.deepEqual(args('multi-claude'), ['05', 'solo', '--own-agents', '--tasks', dir]);
+  assert.deepEqual(args('multi-agy'), ['05', 'solo', '--own-agents', '--solo-agent', 'agy', '--tasks', dir]);
+  assert.equal(done.ok, true);
+  const name = mode => report.MODE_NAMES[mode] ?? mode;
+  has(done.summary, ['| 05 | ' + name('multi-claude') + ' | 中位数 | 2/2 完成 | 12 |', '| 05 | ' + name('multi-codex') + ' | 中位数 | 2/2 完成 | 11 |',
+    '| 05 | ' + name('multi-agy') + ' | 中位数 | 2/2 完成 | 9 |']);
+  const group = report.readGroup(out, { root: cli.ROOT });
+  has(report.compareTable(group, group), ['| 05 | ' + name('multi-codex') + ' | 11 | 11 |']);
+});

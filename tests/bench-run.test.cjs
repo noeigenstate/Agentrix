@@ -242,3 +242,57 @@ test('a task\'s runTimeoutSec sets how long a run waits; without it the run wait
   }
   assert.equal(loadTask(path.resolve(__dirname, '..', 'bench', 'tasks'), '07').grade.runTimeoutSec, 3600);
 });
+
+// bench/run.cjs --own-agents: a solo lead on Claude, Codex or Antigravity asked to use its CLI's own sub-agents, named
+// multi-<CLI>; Claude's lead runs with ultracode; the app's own-agents rule and the sub-agent usage it can or cannot record.
+const { OWN_AGENTS_ASK, ownAgentsPrompt, ownAgentsCheck, ownAgentsUsage } = require('../bench/lib/own-agents.cjs');
+
+test('--own-agents names the run multi-<CLI>, turns ultracode on for a Claude lead only and is refused outside solo', () => {
+  const solo = (...flags) => options(['05', 'solo', '--source-profile', 'real', '--own-agents', ...flags]);
+  assert.deepEqual([solo().mode, solo().lead, solo().ownAgents, solo().conductor], ['multi-claude', { ...DEFAULT_LEAD, ultracode: true }, true, false]);
+  assert.deepEqual([solo('--solo-agent', 'codex').mode, solo('--solo-agent', 'codex').lead], ['multi-codex', { agent: 'codex', model: 'gpt-6.2-sol' }]);
+  assert.deepEqual([solo('--solo-agent', 'agy', '--effort', 'high').mode, solo('--solo-agent', 'agy', '--effort', 'high').lead],
+    ['multi-agy', { agent: 'agy', model: 'gemini-4-neon', effort: 'high' }]);
+  assert.equal(solo('--solo-agent', 'claude', '--solo-model', 'claude-fable-5-2').mode, 'multi-claude');
+  assert.equal('ownAgents' in options(['05', 'solo', '--source-profile', 'real']), false);
+  assert.throws(() => options(['05', 'team', '--own-agents']), /--own-agents 只用于 solo/);
+  assert.throws(() => solo('--effort', 'high'), /要和 --solo-agent 一起用/);
+});
+
+test('the own-agents lead\'s copied seat has ultracode on, and the app\'s lead without it does not match', t => {
+  const real = realProfile(t, TEMPLATE);
+  const claude = prepareProfile(real.source, real.profile, false, { lead: { ...DEFAULT_LEAD, ultracode: true } }).template;
+  assert.deepEqual(claude.roles, { ...TEMPLATE.roles, orchestrator: { model: LEAD_MODEL, effort: 'medium', fast: false, ultracode: true } });
+  assert.equal(prepareProfile(real.source, real.profile, false, { lead: { agent: 'codex', model: 'gpt-6.2-sol' } }).template.roles.orchestrator.ultracode, undefined);
+  assert.deepEqual(leadMismatch({ agent: 'claude', model: LEAD_MODEL }, { ...DEFAULT_LEAD, ultracode: true }), ['ultracode false，应为 true']);
+  assert.deepEqual(leadMismatch({ agent: 'claude', model: LEAD_MODEL, ultracode: true }, { ...DEFAULT_LEAD, ultracode: true }), []);
+});
+
+test('the prompt gets the one fixed sentence, and the check reads the mode file the app wrote for the lead\'s session', t => {
+  assert.equal(ownAgentsPrompt('题目\n\n'), '题目\n\n' + OWN_AGENTS_ASK);
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-bench-own-'));
+  t.after(() => fs.promises.rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }));
+  assert.deepEqual([ownAgentsCheck(profile, 't1', false).off, ownAgentsCheck(profile, 't1', true).off], [false, true]);
+  const runtime = path.join(profile, 'runtime-x'), mode = name => 'format=agentrix.session-mode\nversion=1\nmode=' + name + '\n';
+  fs.mkdirSync(runtime, { mode: 0o700 });
+  fs.writeFileSync(path.join(runtime, 't1-s1.json.mode.env'), mode('native'), { mode: 0o600 });
+  fs.writeFileSync(path.join(runtime, 't2.json.mode.env'), mode('conductor'), { mode: 0o600 });
+  const check = ownAgentsCheck(profile, 't1', false);
+  assert.deepEqual([check.by, check.off, check.sessions.map(item => item.mode)], ['会话模式文件', false, ['native']]);
+  fs.writeFileSync(path.join(runtime, 't1.json.mode.env'), mode('conductor'), { mode: 0o600 });
+  assert.equal(ownAgentsCheck(profile, 't1', false).off, true);
+});
+
+test('own sub-agent usage is counted for Claude from its dashboard records and is 未取到 for Codex and Antigravity', () => {
+  const run = fields => ({ seat: 'orchestrator-subagent', inputTokens: 10, cachedTokens: 5, outputTokens: 4, ...fields });
+  assert.deepEqual(ownAgentsUsage('claude', [run(), run({ outputTokens: null })]),
+    { recorded: true, runs: 2, inputTokens: 20, cachedTokens: 10, outputTokens: 4, unreportedRuns: 1 });
+  assert.deepEqual(ownAgentsUsage('claude', []), { recorded: true, runs: 0, inputTokens: 0, cachedTokens: 0, outputTokens: 0, unreportedRuns: 0 });
+  for (const agent of ['codex', 'agy']) {
+    assert.deepEqual(ownAgentsUsage(agent, []), { recorded: false, runs: '未取到', inputTokens: '未取到', cachedTokens: '未取到', outputTokens: '未取到' });
+  }
+  const results = { mode: 'multi-claude', task: '05', status: 'done', elapsedMs: 61000, resultsFile: 'r.json', npmTest: { passed: 3, failed: 0 },
+    grade: { passed: 9, failed: 0 }, soloLead: { agent: 'claude', model: LEAD_MODEL, effort: 'medium', fast: false, ultracode: true },
+    ownAgents: { ask: OWN_AGENTS_ASK, usage: { runs: 2 } } };
+  assert.match(summary(results), /^\[multi-claude\] 05 done · 自带多代理 claude claude-opus-5-5 medium 非快速 ultracode · 自带子代理 2 次 · 用时 1:01/);
+});
