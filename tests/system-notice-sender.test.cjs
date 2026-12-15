@@ -5,7 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
-const { ciWatchEndText, leadRunRegistry, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
+const { bindRoleConversation, ciWatchEndText, leadRunRegistry, roleEndText } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -39,9 +39,41 @@ function signedRuns(t, s, leadScope) {
   const write = scope => fs.writeFileSync(s.bootstrapFile, JSON.stringify({ projectId: s.terminalId, projectPath, sessionKey: s.sessionKey,
     ...(scope && { leadScope: scope }) }), { mode: 0o600 });
   write(leadScope);
-  return { write, save: runs => leadRunRegistry(s.bootstrapFile, folder, new Map(), Date.now, async () => {})
+  return { write, projectPath, save: runs => leadRunRegistry(s.bootstrapFile, folder, new Map(), Date.now, async () => {})
     .save(runs.map(run => ({ cwd: projectPath, calledAt: Date.now(), ...run }))) };
 }
+
+test('after restart only a later, received success for the same task and lead retires a failed member of a batch', async t => {
+  const { s, project, deps, sent } = nativeLead(t, 'claude', 'consumed'), scope = randomUUID(), runs = signedRuns(t, s, scope);
+  const [old, other, taskId, different, redo] = Array.from({ length: 5 }, () => randomUUID());
+  const batch = { id: randomUUID(), members: [old, other] }, failure = { seat: 'backend', startedAt: 100, batch };
+  const success = { seat: 'backend', taskId: different, startedAt: 110, reason: 'exit', answerRead: true };
+  runs.write(randomUUID());
+  await runs.save([{ ...success, id: randomUUID() }]);
+  runs.write(scope);
+  await runs.save([{ id: old, ...failure, taskId }, { id: other, ...failure, taskId: different },
+    { ...success, id: randomUUID(), startedAt: 100 }, { ...success, id: randomUUID(), reason: 'error' },
+    { ...success, id: randomUUID(), answerRead: false }, { ...success, id: redo, taskId, answerRead: false }]);
+  deps.markRoleNotice(s.terminalId, { id: redo, kind: 'finished' });
+  Object.assign(deps, createNativeHost(deps));
+  await deps.roleEnded(s, project, { id: old, reason: 'no-result' });
+  assert.equal(deps.hasRoleNotice(s.terminalId, { id: old, kind: 'finished' }), true);
+  await deps.roleEnded(s, project, { id: other, reason: 'error' });
+  assert.deepEqual(sent.map(message => message.clientMessageId), [other]);
+});
+
+test('a retry read before its signed entry expired still retires only the old failure in its own conversation', async t => {
+  const { s, project, deps, sent } = nativeLead(t, 'codex', 'consumed'), runs = signedRuns(t, s);
+  project.path = runs.projectPath;
+  s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, 'thread').id;
+  const [old, retry, taskId] = [randomUUID(), randomUUID(), randomUUID()];
+  deps.readRoleTask = async (_project, id) => ({ taskId, next: id === old ? { runId: retry } : null });
+  deps.readRunView = async (_project, id) => ({ view: { startedAt: id === old ? 100 : 101 } });
+  deps.readLeadHandback = async (_s, _project, id) => ({ state: 'ended', reason: id === old ? 'error' : 'exit', source: 'finish-role' });
+  deps.runFacts = { read: async () => [{ id: retry, found: true }] };
+  await deps.roleEnded(s, project, { id: old, reason: 'error' });
+  assert.deepEqual([sent.length, deps.hasRoleNotice(s.terminalId, { id: old, kind: 'finished' })], [0, true]);
+});
 
 test('a native lead of each CLI hears one role end once: busy queueing, its taking, a restart and a switch never repeat it', async t => {
   for (const agent of ['claude', 'codex', 'agy']) {

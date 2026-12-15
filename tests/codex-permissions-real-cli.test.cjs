@@ -10,7 +10,7 @@ const { resources, removeTree, CLEANUP_TIMEOUT } = require('./fixtures/codex-app
 const { timeoutScale } = require('../scripts/wait.mjs');
 
 // A throwaway profile, an isolated PATH, an offline key and a local stand-in model; the sessions it opens close before the profile goes.
-async function offlineCodex(t) {
+async function offlineCodex(t, proof) {
   const lifetime = resources(t), childCloses = [];
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-perm-real-')), cwd = path.join(root, 'project');
   // The sessions close first (each stops its app-server's whole tree); a folder still held after that is named with what is left in it.
@@ -35,20 +35,24 @@ async function offlineCodex(t) {
   }
   env.STANDIN_API_KEY = 'offline-key'; env.CI = '1'; env.GIT_CEILING_DIRECTORIES = root;
   const version = spawnSync(process.env.AGENTRIX_REAL_CODEX, ['--version'], { cwd, env, encoding: 'utf8', windowsHide: true, timeout: 10000 * timeoutScale });
-  assert.ifError(version.error); assert.equal(version.status, 0); assert.match(version.stdout, /\b0\.167\.0\b/);
-  // The stand-in model asks for one harmless write inside the project when the message says so, then answers.
+  assert.ifError(version.error); assert.equal(version.status, 0);
+  if (!proof) assert.match(version.stdout, /\b0\.167\.0\b/);
+  if (proof && /\b0\.16[67]\./.test(version.stdout)) return t.skip('requires a CLI with permission profiles');
+  const outputs = [], cmd = proof || 'echo W > proof.txt';
   const server = http.createServer((request, response) => {
     let body = ''; request.on('data', chunk => { body += chunk; }); request.on('end', () => {
       const data = JSON.parse(body), id = 'resp_' + Math.random().toString(36).slice(2);
-      const done = !body.includes('WRITE_PROOF') || data.input?.some(item => ['function_call_output', 'custom_tool_call_output'].includes(item.type));
+      const reply = data.input?.find(item => ['function_call_output', 'custom_tool_call_output'].includes(item.type));
+      if (reply) outputs.push(JSON.stringify(reply.output));
+      const done = !body.includes('WRITE_PROOF') || reply;
       // The CLI lists its tools directly or in an additional_tools item, a code-mode exec as a custom tool (as tests/codex-only-real-cli.test.cjs reads them).
       const catalog = data.tools || data.input?.find(entry => entry.type === 'additional_tools')?.tools || [];
       const tool = catalog.flatMap(entry => entry.type === 'namespace' ? entry.tools : [entry]).find(entry => ['exec_command', 'shell_command', 'exec'].includes(entry.name));
       const item = done ? { type: 'message', role: 'assistant', id: 'msg_' + id, content: [{ type: 'output_text', text: 'OFFLINE' }] }
         : tool.type === 'custom' ? { type: 'custom_tool_call', id: 'fc_' + id, call_id: 'call_' + id, name: tool.name,
-          input: 'const result = await tools.exec_command({cmd:"echo W > proof.txt",yield_time_ms:2000});text(result);' }
+          input: `text(await tools.exec_command({cmd:${JSON.stringify(cmd)},yield_time_ms:15000}));` }
           : { type: 'function_call', id: 'fc_' + id, call_id: 'call_' + id, name: tool.name,
-            arguments: JSON.stringify(tool.name === 'exec_command' ? { cmd: 'echo W > proof.txt', yield_time_ms: 2000 } : { command: 'echo W > proof.txt', timeout_ms: 10000 }) };
+            arguments: JSON.stringify(tool.name === 'exec_command' ? { cmd, yield_time_ms: 15000 } : { command: cmd, timeout_ms: 15000 }) };
       const frames = [{ type: 'response.created', response: { id } }, { type: 'response.output_item.added', output_index: 0, item }, { type: 'response.output_item.done', output_index: 0, item },
         { type: 'response.completed', response: { id, output: [item], usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }];
       response.writeHead(200, { 'content-type': 'text/event-stream' }).end(frames.map(frame => `event: ${frame.type}\ndata: ${JSON.stringify(frame)}\n\n`).join(''));
@@ -58,15 +62,18 @@ async function offlineCodex(t) {
     server.closeAllConnections(); if (server.listening) await new Promise((resolve, reject) => server.close(error => error ? reject(error) : resolve()));
   });
   const listening = once(server, 'listening', { signal: t.signal }); server.listen(0, '127.0.0.1'); await listening;
-  // No [windows] sandbox setting: a writable request on Windows comes back read-only unless it is retried unelevated.
+  // Leave the owner's Windows sandbox unconfigured to exercise the unelevated retry.
   fs.writeFileSync(path.join(env.CODEX_HOME, 'config.toml'), `model = "gpt-6.1-sol"\nmodel_provider = "local"\n[model_providers.local]\nname = "Local"\nbase_url = "http://127.0.0.1:${server.address().port}/v1"\nwire_api = "responses"\nenv_key = "STANDIN_API_KEY"\n`);
+  if (proof && process.platform === 'win32') fs.appendFileSync(path.join(env.CODEX_HOME, 'config.toml'), '[windows]\nsandbox = "unelevated"\n');
   const factory = createCodexRuntime({ resolveExecutable: async () => process.env.AGENTRIX_REAL_CODEX,
     spawnProcess: (file, args, options) => {
       const child = lifetime.child(spawn(file, args, options)); childCloses.push(new Promise(resolve => child.once('close', resolve))); return child;
     } });
   const open = async (permissions, threadId) => {
     const events = [], signals = new EventEmitter();
-    const session = factory.create({ owner: 'gui', projectId: 'p', terminalId: permissions + (threadId ? '-resumed' : ''), cwd, env, permissions }, event => { events.push(event); signals.emit(event.type, event); });
+    const role = proof ? { owner: 'dispatch', readOnly: true } : { owner: 'gui', permissions };
+    const session = factory.create({ ...role, projectId: 'p', terminalId: permissions + (threadId ? '-resumed' : ''), cwd, env },
+      event => { events.push(event); signals.emit(event.type, event); });
     // EventEmitter's error channel is used by once() below; a startup error must also be observed before turn() subscribes.
     signals.on('error', () => {});
     lifetime.defer('close ' + permissions + ' session', () => session.close());
@@ -81,8 +88,37 @@ async function offlineCodex(t) {
       const [event] = await completed; assert.equal(event.payload.status, 'completed');
     } finally { signals.off('request.opened', cancel); }
   };
-  return { open, turn, cwd, env };
+  return { open, turn, cwd, env, outputs };
 }
+
+test('real app-server: read-only dispatch writes to system temp and rejects project writes', {
+  skip: !process.env.AGENTRIX_REAL_CODEX && 'set AGENTRIX_REAL_CODEX', timeout: 90000 * timeoutScale,
+}, async t => {
+  const https = process.env.AGENTRIX_TEST_CODEX_HTTPS
+    ? "require('node:https').get('https://registry.npmjs.org/-/ping',{signal:AbortSignal.timeout(8000)},r=>{r.resume();console.log('https',r.statusCode)})"
+      + ".on('error',e=>console.log('https',e.code))" : '';
+  const fixture = await offlineCodex(t, `node -e "const f=require('node:fs'),p=require('node:path');`
+    + "try{const d=f.mkdtempSync(p.join(require('node:os').tmpdir(),'check-'));f.writeFileSync(p.join(d,'proof'),'ok');console.log('temp-ok')}catch(e){console.log('temp-'+e.code)}"
+    + `try{f.writeFileSync('proof.txt','x')}catch(e){console.log('project-'+e.code)};${https}"`);
+  if (!fixture) return;
+  const { open, turn, env, cwd, outputs } = fixture;
+  env.TMPDIR = env.TMP = env.TEMP;
+  // The project starts under the host temp directory. Point the helper and the CLI at its isolated sibling for the profile.
+  if (https) {
+    const baseline = await open('legacy');
+    await turn(baseline, 'WRITE_PROOF');
+    t.diagnostic('readOnly: ' + outputs.at(-1));
+    await baseline.session.close();
+  }
+  const key = process.platform === 'win32' ? 'TEMP' : 'TMPDIR', previous = process.env[key];
+  t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
+  process.env[key] = env.TEMP;
+  const dispatch = await open('review');
+  await turn(dispatch, 'WRITE_PROOF');
+  t.diagnostic('profile: ' + outputs.at(-1));
+  assert.match(outputs.at(-1), /temp-ok.*project-(?:EPERM|EACCES|EROFS)/);
+  assert.equal(fs.existsSync(path.join(cwd, 'proof.txt')), false);
+});
 
 test('real app-server: each permissions choice starts as asked, and /permissions changes the running thread from its next turn', {
   skip: !process.env.AGENTRIX_REAL_CODEX && 'set AGENTRIX_REAL_CODEX', timeout: 90000 * timeoutScale,

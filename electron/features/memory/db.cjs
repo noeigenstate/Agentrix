@@ -820,8 +820,17 @@ function guardSelfMemoryPath(filename) {
     || isSelfMemoryPath(physicalPath(filename), selfMemoryDirectory)));
 }
 
+// Write folders proven outside the source checkout, by the identity of the folder itself, so a write resolves the physical
+// path once per folder. A path not yet created, a link, or a folder replaced since (by a link or another folder) is checked again.
+const verifiedWriteDirs = new Map();
 function checkSelfMemoryWrite(dir) {
+  const info = fs.lstatSync(dir, { bigint: true, throwIfNoEntry: false });
+  const identity = info?.isDirectory() ? info.dev + ':' + info.ino : null;
+  if (identity && verifiedWriteDirs.get(dir) === identity) return;
   if (guardSelfMemoryPath(dir)) throw memoryError(SELF_MEMORY_GUARD, 'Source checkout memory requires AGENTRIX_ALLOW_SELF_MEMORY=1');
+  if (!identity || process.env.AGENTRIX_ALLOW_SELF_MEMORY === '1') return;
+  if (verifiedWriteDirs.size >= 64) verifiedWriteDirs.clear();
+  verifiedWriteDirs.set(dir, identity);
 }
 
 function keepStandalonePrivate(common) {
@@ -1235,28 +1244,67 @@ function inWriteDirectory(folder, write) {
   }
 }
 
-function spoolWrite(dir, op, payload, id = randomUUID()) {
-  checkSelfMemoryWrite(dir);
-  const folder = path.join(dir, 'pending-writes');
+function spoolName(id) {
   // Keep dependent writes in order even when one process queues several in the same millisecond.
   const at = Math.max(Date.now(), lastSpoolTime);
   spoolSequence = at === lastSpoolTime ? spoolSequence + 1 : 0;
   lastSpoolTime = at;
-  const file = path.join(folder, String(at).padStart(13, '0') + '-' + process.pid + '-' + String(spoolSequence).padStart(8, '0') + '-' + id + '.json');
-  const temporary = file + '.' + randomUUID() + '.tmp';
+  return String(at).padStart(13, '0') + '-' + process.pid + '-' + String(spoolSequence).padStart(8, '0') + '-' + id + '.json';
+}
+
+// Writes a whole queue entry under a temporary name and flushes it.
+function writeFlushed(folder, temporary, op, payload, id) {
   try {
     const fd = inWriteDirectory(folder, () => fs.openSync(temporary, 'wx', 0o600));
     try {
       fs.writeFileSync(fd, JSON.stringify({ version: 1, id, op, payload }) + '\n');
       fs.fsyncSync(fd);
     } finally { fs.closeSync(fd); }
-    fs.renameSync(temporary, file);
-    syncDirectory(folder);
   } catch (error) {
     fs.rmSync(temporary, { force: true });
     throw error;
   }
+}
+
+// A write that could not commit waits in pending-writes/ for a replay.
+function spoolWrite(dir, op, payload, id = randomUUID()) {
+  checkSelfMemoryWrite(dir);
+  const folder = path.join(dir, 'pending-writes'), file = path.join(folder, spoolName(id)), temporary = file + '.' + randomUUID() + '.tmp';
+  writeFlushed(folder, temporary, op, payload, id);
+  try { fs.renameSync(temporary, file); }
+  catch (error) {
+    fs.rmSync(temporary, { force: true });
+    throw error;
+  }
+  syncDirectory(folder);
   return file;
+}
+
+// The recovery receipt of a write that commits goes straight to recovery-writes/, where a rebuild replays it and the backup
+// prunes it. It is written and flushed before the write lock is taken; inside the transaction it is only renamed to the
+// sequence the write commits with, so no commit stands without its receipt.
+function prepareReceipt(dir, op, payload) {
+  checkSelfMemoryWrite(dir);
+  const folder = path.join(dir, 'recovery-writes'), name = spoolName(payload.id);
+  const receipt = { folder, name, temporary: path.join(folder, name + '.' + randomUUID() + '.tmp'), file: null };
+  writeFlushed(folder, receipt.temporary, op, payload, payload.id);
+  return receipt;
+}
+
+function publishReceipt(receipt, seq) {
+  const file = path.join(receipt.folder, String(seq).padStart(16, '0') + '-' + receipt.name);
+  fs.renameSync(receipt.temporary, file);
+  receipt.file = file;
+}
+
+// After the transaction: a committed receipt is made durable in its folder; one whose write rolled back is removed, and the
+// caller queues the write in pending-writes/ as any write that could not commit.
+function settleReceipt(receipt, committed) {
+  if (!receipt) return;
+  try {
+    if (committed) syncDirectory(receipt.folder);
+    else for (const file of [receipt.temporary, receipt.file]) if (file) fs.rmSync(file, { force: true });
+  } catch { /* A leftover temporary is never replayed; a leftover receipt replays once by its write ID. */ }
 }
 
 function filesIn(dir) {
@@ -1563,7 +1611,7 @@ module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback,
   SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, TRIM_WS,
   isSqliteAvailable, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
-  runInTx, spoolWrite, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
+  runInTx, spoolWrite, prepareReceipt, publishReceipt, settleReceipt, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
   bytes, checkpointMemoryWal, clipBugTitle, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
   isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,
   hasRunFacts, hasRunSteps, hasTeamEntries, isBusy, normalizeTimelineKind, posixPath, prefixBytes, projectPath, quickCheck,

@@ -73,7 +73,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const shown = row || layout.pinned;
   return <div className="member-window-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
-      <WindowHead id={nameId} name={name} seat={request.seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live}
+      <WindowHead id={nameId} name={name} seat={request.seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live} waiting={state === 'waiting'}
         onMention={member && !member.temporary ? () => onMention(request.seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} now={now} onPick={key => choose(key)} />}
       <section className="member-window-main">
@@ -92,14 +92,15 @@ function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
-function WindowHead({ id, name, seat, member, row, info, live, onMention, onClose }: {
-  id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; live: readonly CallRow[];
+// waiting: the shown run waits for the owner's confirmation, so the head is amber even before the member list knows it.
+function WindowHead({ id, name, seat, member, row, info, live, waiting, onMention, onClose }: {
+  id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; live: readonly CallRow[]; waiting: boolean;
   onMention?: () => void; onClose: () => void;
 }) {
   const model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
   const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
-  const mark = memberMark({ stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
-  const words = mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
+  const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
+  const words = mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
     : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
   const atLabel = t('在群聊里 @ {name}', { name });
   return <header className="member-window-head">

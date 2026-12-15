@@ -15,6 +15,9 @@ function terminalUsage(s, dispatchedOnly) {
   return s?.nativeStructured && s.nativeUsage?.snapshot(s.calls?.snapshot()) || dispatchedOnly(s);
 }
 
+// The saved list includes stopped panes and the primary pane even when it is hidden.
+const projectTerminalIds = project => [project.id, ...(project.terminals || []).map(item => item.id)];
+
 function createPublicState(host) {
   function findProject(id) {
     if (typeof id !== 'string') throw new Error('无效的项目。');
@@ -92,8 +95,8 @@ function createPublicState(host) {
   }
 
   function terminalIds(project) {
-    const extra = (project.terminals || []).map(item => item.id);
-    return !host.sessions.has(project.id) && project.primaryTerminalClosed === true && extra.length ? extra : [project.id, ...extra];
+    const ids = projectTerminalIds(project);
+    return !host.sessions.has(project.id) && project.primaryTerminalClosed === true && ids.length > 1 ? ids.slice(1) : ids;
   }
 
   // The order a project's terminals are shown in, as they were dragged; titles keep the numbers they were opened with.
@@ -110,10 +113,10 @@ function createPublicState(host) {
 
   function disposeProjectTerminals(project) {
     const { restorePlans, disposeTerminal, startupErrors } = host;
-    for (const id of [project.id, ...(project.terminals || []).map(item => item.id)]) { restorePlans.delete(id); disposeTerminal(id); startupErrors.delete(id); }
+    for (const id of projectTerminalIds(project)) { restorePlans.delete(id); disposeTerminal(id); startupErrors.delete(id); }
   }
 
   return { findProject, folderOf, publicState, terminalIds, shownTerminalIds, reorderTerminals, disposeProjectTerminals };
 }
 
-module.exports = { briefAction, createPublicState, terminalUsage };
+module.exports = { briefAction, createPublicState, projectTerminalIds, terminalUsage };

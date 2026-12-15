@@ -1,4 +1,5 @@
 const { ownerDecisionsOf } = require('./owner-decisions.cjs');
+const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 
 function registerApplicationIpc(host) {
@@ -147,7 +148,7 @@ function answering({ sessions, nativeSessions }, pane) {
 // What restarting the whole app would interrupt, by project: the roles at work and the assistants answering.
 function runningWork(host) {
   return host.store.projects.map(project => {
-    const panes = [project.id, ...(project.terminals || []).map(item => item.id)];
+    const panes = projectTerminalIds(project);
     const roles = panes.reduce((sum, pane) => sum + rolesAt(host, pane), 0);
     return { name: project.name, roles, answering: panes.filter(pane => answering(host, pane)).length };
   }).filter(item => item.roles || item.answering);

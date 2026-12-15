@@ -117,7 +117,7 @@ function createFileCards({ previews, capture, shrink = () => null, shrinkBytes =
       const stat = await fs.stat(absolute).catch(() => null);
       if (!stat?.isFile()) throw new Error('找不到这张图片。');
       if (stat.size > IMAGE_BYTES) throw new Error('图片太大，无法预览。');
-      const picture = localPictures.file(absolute, { projectRoot: base });
+      const picture = await localPictures.file(absolute, { projectRoot: base });
       if (!dataImage(picture)) throw new Error(picture === pictureValues.omitted ? '图片太大，无法预览。' : '无法读取这张图片。');
       return { kind, path: networkPath(absolute) ? path.relative(base, absolute).split(path.sep).join('/') : absolute, picture };
     }

@@ -49,6 +49,15 @@ async function hashFile(file) {
 }
 
 const infrastructure = message => Object.assign(new Error(message), { infrastructure: true });
+const dockerFault = /Error response from daemon|Cannot connect to the Docker daemon|OCI runtime exec failed/i;
+
+async function execCommand(command, id, argv, options) {
+  try { return await command('docker', ['exec', '-i', id, ...argv], options); }
+  catch (error) {
+    if (error?.code !== 'ETIMEDOUT' || error.fatal || dockerFault.test(error.message)) throw error;
+    return { code: 124, stdout: error.stdout || '', stderr: (error.stderr ? error.stderr + '\n' : '') + 'Command timed out.\n' };
+  }
+}
 
 // Unlike process.command, this trusted host runner keeps its explicitly restricted Git protocol environment.
 async function hostCommand(file, args, { env, signal, timeoutMs = 120000, stdin = '', cwd } = {}) {
@@ -56,10 +65,10 @@ async function hostCommand(file, args, { env, signal, timeoutMs = 120000, stdin 
   const child = spawn(file, args, { env, cwd, windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
   let stdout = '', stderr = '', bytes = 0, failure, stopping;
   const stop = error => { failure ||= error; stopping ||= stopTree(child); };
-  const abort = () => stop(infrastructure('实验已停止。'));
+  const abort = () => stop(Object.assign(infrastructure('实验已停止。'), { name: 'AbortError' }));
   signal?.addEventListener('abort', abort, { once: true });
   if (signal?.aborted) abort();
-  const timer = setTimeout(() => stop(infrastructure('实验运行超时。')), timeoutMs);
+  const timer = setTimeout(() => stop(Object.assign(infrastructure('实验运行超时。'), { code: 'ETIMEDOUT' })), timeoutMs);
   child.stdin.on('error', () => {}); child.stdin.end(stdin);
   for (const [stream, key] of [[child.stdout, 'stdout'], [child.stderr, 'stderr']]) {
     stream.setEncoding('utf8'); stream.on('data', chunk => {
@@ -74,6 +83,7 @@ async function hostCommand(file, args, { env, signal, timeoutMs = 120000, stdin 
       child.once('close', resolve);
     });
     await stopping;
+    if (failure?.code === 'ETIMEDOUT' && file === 'docker' && args[0] === 'exec') Object.assign(failure, { stdout, stderr });
     if (failure) throw failure;
     return { code, stdout, stderr };
   } finally { clearTimeout(timer); signal?.removeEventListener('abort', abort); }
@@ -293,12 +303,17 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
         argv.some(arg => typeof arg !== 'string' || arg.length > 8192 || arg.includes('\0')) ||
         typeof stdin !== 'string' || Buffer.byteLength(stdin) > 256 * 1024 ||
         !Number.isSafeInteger(timeoutMs) || timeoutMs < 1 || timeoutMs > 20 * 60000) throw infrastructure('无效的容器命令。');
+      aborted(signal);
       let result;
-      try { result = await environment(async env => command('docker', ['exec', '-i', id, ...argv], { env, timeoutMs, stdin, signal })); }
-      catch { throw infrastructure('Docker 操作失败。'); }
-      if (result.code === null || /Error response from daemon|Cannot connect to the Docker daemon|OCI runtime exec failed/i.test(result.stderr)) {
+      try { result = await environment(env => execCommand(command, id, argv, { env, timeoutMs, stdin, signal })); }
+      catch (error) {
+        if (error?.fatal) throw error;
+        // The broker cancels a single request at its own deadline. Propagate cancellation without failing the run.
+        if (error?.name === 'AbortError') aborted(signal);
         throw infrastructure('Docker 操作失败。');
       }
+      if (result.code === null || dockerFault.test(result.stderr)) throw infrastructure('Docker 操作失败。');
+      aborted(signal);
       return result;
     },
     async copyTo(id, hostPath, destination) {

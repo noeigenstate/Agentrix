@@ -390,7 +390,7 @@ test('generic references and the runner use the provider context and bind the br
   const scopedTools = { ...tools, docker: {
     async exec(container, argv, options) {
       events.push(['exec', container, argv]); assert.equal(options.signal, brokerSignal);
-      return { code: 0, stdout: 'container', stderr: '' };
+      return { code: 124, stdout: '', stderr: 'Command timed out.' };
     },
     async remove(container) { events.push(['remove', container]); },
   } };
@@ -401,7 +401,8 @@ test('generic references and the runner use the provider context and bind the br
     async start() { await fs.mkdir(this.control, { recursive: true }); },
     async broker(handler) { this.handler = handler; events.push('broker'); },
     async root(args, options) {
-      await this.handler({ argv: ['pwd'], timeoutMs: 1000 }, { signal: brokerSignal }); this.modelStarted = true;
+      const command = await this.handler({ argv: ['pwd'], timeoutMs: 1000 }, { signal: brokerSignal });
+      assert.equal(command.code, 124); this.modelStarted = true;
       await fs.writeFile(args[args.indexOf('--out') + 1], 'fixture answer');
       const { ended } = require('./helpers/dispatch-events.cjs');
       const event = ended('fixture', 'exit', { agent: 'claude', model: 'claude-sonnet-5-5' });
@@ -529,17 +530,26 @@ test('the history provider conforms and restores its real Node tests over an iso
 });
 
 test('a timed-out or cancelled Docker exec ends only that exec and recovery verifies its lab label before removal', async () => {
-  const id = 'e'.repeat(64), calls = [], installId = randomUUID(), signal = new AbortController().signal;
+  const id = 'e'.repeat(64), calls = [], installId = randomUUID(), controller = new AbortController(), { signal } = controller;
   let execSignal;
   const host = tools.createTools({ installId, command: async (_file, args, options) => {
     calls.push(args);
-    if (args[0] === 'exec') { execSignal = options.signal; throw new Error('timeout'); }
+    if (args[0] === 'exec') {
+      execSignal = options.signal;
+      if (args.at(-1) === 'cancel') { controller.abort(); signal.throwIfAborted(); }
+      throw Object.assign(new Error('timeout'), { code: 'ETIMEDOUT', stdout: 'partial', stderr: args.at(-1) });
+    }
     return { code: 0, stdout: args[0] === 'create' ? id : '', stderr: '' };
   } });
   const run = host.docker.forRun(randomUUID());
   await run.create({ image: 'fixture/task', digest: 'sha256:' + 'f'.repeat(64), workdir: '/app', network: 'none' });
-  await assert.rejects(host.docker.exec(id, ['sleep', '999'], { signal }), error => error.infrastructure === true);
+  const result = await host.docker.exec(id, ['sleep', '999'], { signal });
+  assert.deepEqual([result.code, result.stdout], [124, 'partial']); assert.match(result.stderr, /timed out/);
   assert.equal(execSignal, signal); assert.equal(calls.at(-1)[0], 'exec');
+  for (const fault of ['Error response from daemon', 'Cannot connect to the Docker daemon', 'OCI runtime exec failed']) {
+    await assert.rejects(run.exec(id, [fault]), { infrastructure: true });
+  }
+  await assert.rejects(run.exec(id, ['cancel'], { signal }), error => error.name === 'AbortError' && !error.infrastructure);
   assert.equal(calls.some(args => args[0] === 'rm'), false, 'the task container outlives one failed command');
   await run.remove(id); assert.deepEqual(calls.at(-1), ['rm', '--force', id]);
   const removedCalls = calls.length; await host.docker.remove(id); assert.equal(calls.length, removedCalls);

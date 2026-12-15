@@ -548,3 +548,18 @@ test('an SSH run that ended when the connection went away, opened from the conve
     failure: { reason: 'killed', exitCode: null, detail: '角色进程已意外退出。' } })], runs: { lost: { remote: true } }, runId: 'lost' });
   assert.equal(lost.ui.text(lost.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '未完成');
 });
+
+test('a member whose run waits for the owner is amber with 等你确认 on its card, first in the list, and in its window head and task', async t => {
+  const items = [task('w', 'designer', { awaiting: 'owner' }), task('r', 'frontend')];
+  const win = await open(t, { items, runs: { w: view('w', []) }, seat: null, panel: true });
+  const cards = win.ui.all().filter(node => node.type === 'li' && classes(node).includes('team-member'));
+  assert.deepEqual(cards.slice(1, 3).map(node => [String(node.props.title).split('\n')[0], classes(node)[1]]), [['设计师', 'is-awaiting'], ['前端', 'is-working']]);
+  assert.equal(win.ui.text(win.ui.byClass('team-member-badge')[0]), '等你确认');
+  win.windowRules.openMemberWindow({ projectId: 'p', seat: 'designer' }); await win.redraw();
+  const head = win.ui.byClass('member-window-head')[0];
+  assert.deepEqual(win.ui.all(head).filter(node => classes(node).includes('member-window-dot')).map(node => classes(node)[1]), ['is-waiting']);
+  assert.equal(win.ui.text(win.ui.byClass('member-window-status')[0]), '等你确认');
+  assert.deepEqual(classes(win.ui.byClass('member-window-tag')[0]).slice(1), ['is-waiting']);
+  // The run's own record can say it first: a live row it reads as waiting is no longer drawn as running.
+  assert.equal(win.windowRules.taskState({ terminalId: 't1', call: call([]), item: items[1] }, view('r', [], { state: 'waiting' })), 'waiting');
+});

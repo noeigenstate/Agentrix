@@ -3,7 +3,7 @@ const path = require('node:path');
 const { physicalDirectory, sameDirectory, expandShortPath } = require('../../session-files.cjs');
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
-const { homedir } = require('node:os');
+const { homedir, tmpdir } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
 const { createEvents, itemPayload, settleReplayed, turnCompletion } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
@@ -91,9 +91,41 @@ const SANDBOX_REFUSALS = {
     ssh: REMOTE_WRITE,
   },
 };
+function containsDirectory(parent, child) {
+  const relative = path.relative(parent, child);
+  return !path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep);
+}
+function dispatchTempRoot(cwd) {
+  const temp = expandShortPath(tmpdir());
+  if (!path.isAbsolute(temp)) return null;
+  const overlaps = (a, b) => containsDirectory(a, b) || containsDirectory(b, a);
+  return overlaps(cwd, temp) || overlaps(physicalDirectory(cwd), physicalDirectory(temp)) ? null : temp;
+}
+// A fresh name on every RPC prevents a same-named host profile from supplying inherited or extra permissions.
+function temporaryProfile({ sandbox, ...params }, temp) {
+  const id = 'agentrix-' + randomUUID();
+  const profile = { filesystem: { ':root': 'read', [params.cwd]: 'read', [temp]: 'write' }, network: { enabled: true } };
+  return { ...params, permissions: id, runtimeWorkspaceRoots: [], config: { default_permissions: id, permissions: { [id]: profile } } };
+}
+// Codex reports even a temp-only profile as workspaceWrite in its legacy field. Never send that policy back to Codex.
+function assertProfile(request, { activePermissionProfile: profile, runtimeWorkspaceRoots, sandbox }, tmpdirEnv) {
+  const roots = sandbox?.writableRoots, temp = dispatchTempRoot(request.cwd);
+  const isTemp = root => typeof root === 'string' && path.isAbsolute(root) && sameDirectory(root, temp);
+  // Codex also reports TMPDIR or /tmp as implicit roots when they coincide with the explicit writable directory.
+  const noExtraRoot = (excluded, root) => excluded === true || excluded === false && isTemp(root);
+  if (temp && request.config.permissions[request.permissions].filesystem[temp] === 'write'
+    && profile?.id === request.permissions && profile.extends === null
+    && Array.isArray(runtimeWorkspaceRoots) && runtimeWorkspaceRoots.length === 0
+    && sandbox?.type === 'workspaceWrite' && sandbox.networkAccess === true
+    && Array.isArray(roots) && roots.length === 1 && isTemp(roots[0])
+    && noExtraRoot(sandbox.excludeTmpdirEnvVar, tmpdirEnv) && noExtraRoot(sandbox.excludeSlashTmp, '/tmp')) return;
+  rejectSandbox('read-only', sandbox);
+}
 // A session stops when Codex applies a different sandbox from the one requested.
-function assertSandbox(requested, applied, place, phase = 'start') {
-  if (!requested || applied?.type === SANDBOX_TYPES[requested]) return;
+function assertSandbox(requested, applied, place, phase) {
+  if (requested && applied?.type !== SANDBOX_TYPES[requested]) rejectSandbox(requested, applied, place, phase);
+}
+function rejectSandbox(requested, applied, place, phase = 'start') {
   throw Object.assign(new Error(SANDBOX_REFUSALS[phase][requested === 'workspace-write' && place ? place : requested]),
     { code: 'sandbox_mismatch', requestedSandbox: requested, appliedSandbox: typeof applied?.type === 'string' ? applied.type : null });
 }
@@ -261,7 +293,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
       let permissionProbe = null, probing = null, timedOutProbes = 0;
       // Whether this thread started with a writable sandbox Codex applied: on local Windows only such a thread has a Windows sandbox to run "ask" in.
-      let startedWritable = false;
+      let startedWritable = false, legacyReadOnly = false;
       // Run options belong to a thread: a change made while the session starts waits until the thread exists (or the session closes).
       let threadKnown; const threadReady = new Promise(resolve => { threadKnown = resolve; });
       const connectionAbort = new AbortController();
@@ -316,15 +348,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           effective, observed: { model: null, effort: null, fast: null }, reason: downgraded ? 'fast_unsupported' : null,
         });
       }
-      // Read-only dispatched roles must not edit files, but still need network access for external checks.
-      // thread/start's SandboxMode only takes "read-only" (networkAccess: false), so each turn passes the v2 SandboxPolicy.
-      const turnSandboxPolicy = () => spec.owner === 'dispatch' && spec.readOnly ? { type: 'readOnly', networkAccess: true } : null;
       async function sendTurn(params) {
         const requested = tierOfFast(spec.fast);
-        const sandboxPolicy = turnSandboxPolicy();
         const { result, serviceTier } = await requestWithServiceTier(value => rpc.request('turn/start', value), {
           ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
-          ...(sandboxPolicy && { sandboxPolicy }),
+          // A policy here would replace the profile. Only the old read-only sandbox needs network access restored per turn.
+          ...(legacyReadOnly && { sandboxPolicy: { type: 'readOnly', networkAccess: true } }),
         });
         if (serviceTier !== requested && tierOfFast(spec.fast) === requested) {
           threadResponse = { ...threadResponse, serviceTier };
@@ -484,14 +513,16 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return compatibility;
       }
 
-      function acceptThread(result, options, { threadId, resumed, resuming }) {
+      function acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv }) {
         if (typeof result?.thread?.id !== 'string' || resumed && result.thread.id !== threadId || result.cwd
           && (spec.kind === 'ssh' ? path.resolve(result.cwd) !== path.resolve(wireCwd) : !sameDirectory(result.cwd, wireCwd))) throw new Error('invalid_thread');
-        assertSandbox(options.sandbox, result.sandbox, place());
+        if (options.permissions) assertProfile(options, result, tmpdirEnv);
+        else assertSandbox(options.sandbox, result.sandbox, place());
         if (spec.owner === 'dispatch' && result.approvalPolicy !== options.approvalPolicy) {
           throw Object.assign(new Error('Codex did not apply the worker approval policy.'), { code: 'approval_policy_mismatch' });
         }
         startedWritable = options.sandbox === 'workspace-write';
+        legacyReadOnly = spec.owner === 'dispatch' && options.sandbox === 'read-only';
         if (resuming && result.thread.status?.type === 'active') throw new Error('thread_in_use');
         assertOpen();
         bind(result.thread.id); threadResponse = result;
@@ -547,6 +578,26 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         } finally { probing = null; }
       }
 
+      async function requestThread(params, config, resumeId) {
+        let options;
+        const send = value => {
+          options = value;
+          return rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
+            ...value, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...value.config },
+          }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE);
+        };
+        const legacy = /(?:^|\s)(?:agentrix|codex(?:_cli_rs|-cli)?)\/0\.(?:166|167)\./.test(userAgent);
+        const temp = spec.owner === 'dispatch' && spec.readOnly && spec.kind !== 'ssh' && !legacy && dispatchTempRoot(params.cwd);
+        let response;
+        try { response = await requestWithServiceTier(temp ? value => send(temporaryProfile(value, temp)) : send, params); }
+        catch (error) {
+          if (!temp || error.code !== -32600 || error.missingThread || error.uncertain) throw error;
+          assertOpen();
+          response = await requestWithServiceTier(send, params);
+        }
+        return { options, result: response.result };
+      }
+
       async function open(resuming, override) {
         if (rpc || closed) throw new Error('session_already_started');
         Object.assign(spec, override || {}); setState('starting'); origin = resuming ? 'resume' : 'user';
@@ -583,22 +634,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (spec.kind !== 'ssh') wireHome = physicalDirectory(spec.codexHome || spec.env?.CODEX_HOME || path.join(spec.env?.HOME || spec.env?.USERPROFILE || homedir(), '.codex'));
           assertOpen();
           if (resuming) bind(threadId);
-          let options = { cwd: wireCwd, model: spec.model ?? null, serviceTier: tierOfFast(spec.fast),
-            ...threadPolicy(), approvalsReviewer: 'user' };
+          const params = { cwd: wireCwd, model: spec.model ?? null, serviceTier: tierOfFast(spec.fast), ...threadPolicy(), approvalsReviewer: 'user' };
           const config = await threadConfig(replaceContextCwd(spec.context, spec.cwd, wireCwd));
-          const requestThread = async (params, resumeId) => {
-            const { result, serviceTier } = await requestWithServiceTier(value => rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
-              ...value, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...value.config },
-            }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE), params);
-            options = { ...params, serviceTier };
-            return result;
-          };
-          let result, resumed = resuming;
-          try { result = await requestThread(options, resuming ? threadId : null); }
+          let options, result, resumed = resuming;
+          try { ({ options, result } = await requestThread(params, config, resuming && threadId)); }
           catch (error) {
             if (!resuming || !spec.allowFreshResume || !error.missingThread) throw error;
             occupied.delete(lockKey); lockKey = null; events.binding.providerSessionId = null; resumed = false;
-            result = await requestThread(options, null);
+            ({ options, result } = await requestThread(params, config, null));
           }
           assertOpen();
           const retry = unelevated(options, result);
@@ -610,10 +653,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               reconnecting = true; rpc.close(); await stopProcess(child); child.dispose?.(); child = null; reconnecting = false;
               assertOpen(); compatibility = await connect(); stage = 'thread_resume';
             }
-            result = await requestThread(retry, resumed && threadId);
+            ({ options, result } = await requestThread(retry, config, resumed && threadId));
             assertOpen();
           }
-          acceptThread(result, options, { threadId, resumed, resuming });
+          acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv: env.TMPDIR });
           // Dispatch needs the resumed model context, not a copy of its historical output.
           if (resumed && spec.owner !== 'dispatch' && !reopening) await replayHistory();
           assertOpen();

@@ -11,7 +11,7 @@ const test = require('node:test');
 const { Worker } = require('node:worker_threads');
 const { timeoutScale, waitFor } = require('../scripts/wait.mjs');
 const { translate } = require('../electron/i18n.cjs');
-const { createMainMemory, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
+const { createMainMemory, createMemoryOperations, registerMemoryIpc } = require('../electron/features/memory/ipc.cjs');
 const { drainSpool, openMemoryDb, resolveDbPath, spoolWrite } = require('../electron/features/memory/db.cjs');
 const { applySpoolOperation, createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
@@ -19,7 +19,9 @@ const memoryModule = require.resolve('../electron/features/memory/ipc.cjs');
 
 const reply = id => ({ id, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', speaker_agent: 'claude',
   provider_session_id: 'fixture-session', provenance: 'transcript_backfill', body: 'A saved reply' });
-const backlog = dir => fs.readdirSync(path.join(dir, 'pending-writes')).filter(name => name.endsWith('.json'));
+// A project whose writes all committed has never created its queue folder.
+const backlog = dir => (fs.existsSync(path.join(dir, 'pending-writes')) ? fs.readdirSync(path.join(dir, 'pending-writes')) : [])
+  .filter(name => name.endsWith('.json'));
 
 async function withDatabaseLock(dbPath, sql, body) {
   const script = `const { DatabaseSync } = require('node:sqlite');
@@ -747,7 +749,8 @@ test('Windows queue publication retries sharing errors and reports a full disk b
     const fs = require('node:fs'), path = require('node:path'), rename = fs.renameSync;
     let attempts = 0;
     fs.renameSync = (source, target) => {
-      if (path.basename(path.dirname(target)) === 'pending-writes' && source.endsWith('.tmp')) {
+      // A committed write publishes its recovery receipt; one that cannot commit is queued. Both rename a flushed temporary.
+      if (['recovery-writes', 'pending-writes'].includes(path.basename(path.dirname(target))) && source.endsWith('.tmp')) {
         publish('queue-rename');
         if (++attempts < 3) throw Object.assign(new Error('Sharing violation'), { code: 'EPERM', syscall: 'rename' });
         if (attempts > 3) throw Object.assign(new Error('Disk full'), { code: 'ENOSPC', syscall: 'rename' });
@@ -1071,4 +1074,33 @@ test('the idle scheduler asks once a project is idle, yields to requests, asks a
   assert.equal(timers.size, 0);
   clock.advance(100);
   assert.equal(asked.length, 4);
+});
+
+test('healthy writes to an open project list no queue folder and write no queue file', async t => {
+  const base = fs.realpathSync.native(os.tmpdir()), cwd = fs.mkdtempSync(path.join(base, 'agentrix-memory-healthy-'));
+  initMemoryTestGit(cwd);
+  const storage = require('../electron/features/memory/db.cjs'), opened = [], listed = [];
+  const counted = { ...storage,
+    openMemoryDb: (...args) => { const db = storage.openMemoryDb(...args); opened.push(db); return db; },
+    hasQueuedWrites: dir => { listed.push(dir); return storage.hasQueuedWrites(dir); },
+    hasPending: dir => { listed.push(dir); return storage.hasPending(dir); } };
+  const operate = createMemoryOperations(path.join(cwd, 'app'), { storage: counted, ...require('../electron/features/memory/write.cjs'),
+    ...require('../electron/features/memory/query.cjs'), ...require('../electron/features/memory/backup.cjs'),
+    ...require('../electron/features/memory/import-legacy.cjs'), ...require('../electron/features/memory/legacy-files.cjs'),
+    ...require('../electron/features/memory/legacy-cleanup.cjs') }, () => {});
+  t.after(async () => {
+    await operate('flush', 1000);
+    for (const db of opened) db.close();
+    fs.rmSync(cwd, { recursive: true, force: true });
+  });
+  const scope = { cwd, folder: cwd, remote: false }, { dir } = storage.resolveDbPath(cwd, { create: true });
+  await operate('handoff', {}, scope);
+  listed.length = 0;
+  const ids = ['first-round', 'second-round'];
+  for (const id of ids) assert.equal((await operate('write', { entries: [reply(id)] }, scope)).available, true);
+  assert.deepEqual(listed, []);
+  assert.deepEqual(backlog(dir), []);
+  const receipts = fs.readdirSync(path.join(dir, 'recovery-writes')).filter(name => name.endsWith('.json')).sort()
+    .map(name => JSON.parse(fs.readFileSync(path.join(dir, 'recovery-writes', name), 'utf8')).payload.args[0].id);
+  assert.deepEqual(receipts.filter(id => ids.includes(id)), ids);
 });

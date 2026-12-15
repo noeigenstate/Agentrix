@@ -2,6 +2,7 @@ const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { createHash, randomUUID } = require('node:crypto');
+const { StringDecoder } = require('node:string_decoder');
 const { setTimeout: delay } = require('node:timers/promises');
 const {
   SCHEMA_VERSION, acquireInitLock, batchChangedPaths, bytes, checkpointMemoryWal, checkSelfMemoryWrite, drainSpool, enforceSingleActiveRun, insertRow,
@@ -20,63 +21,107 @@ const TABLES = [
   'checks', 'check_files', 'bugs', 'bug_files', 'bug_events', 'bug_protections', 'bug_regressions', 'timeline', 'timeline_aliases', 'rules', 'memory_writes',
 ];
 const invalidBackup = () => memoryError('memory.invalid_backup', 'Memory backup is incomplete or invalid');
-// Keep the v5 row stream readable by older releases: run facts and team memory ride in the header, under the same checksum.
+const CHUNK_BYTES = 256 * 1024;
+const MIB = 1024 * 1024;
+// Layout 2 streams run facts and team memory as rows after TABLES. Team entries precede their anchors and events.
+const BACKUP_LAYOUT = 2;
+const EXTRA_TABLES = ['run_facts', 'team_entries', 'team_entry_anchors', 'team_entry_events'];
+const EXTRA_PRESENT = { run_facts: hasRunFacts, team_entries: hasTeamEntries, team_entry_anchors: hasTeamEntries, team_entry_events: hasTeamEntries };
+const BODY_TABLES = { 1: TABLES, 2: [...TABLES, ...EXTRA_TABLES] };
+// Layout 1 (no backupVersion) carried those tables in the checksummed header.
 // A backup an older release wrote may also carry the retired keyed memories there; restore reads past them.
-const HEADER_TABLES = [
-  ['runFacts', 'run_facts', hasRunFacts], ['teamEntries', 'team_entries', hasTeamEntries],
-  ['teamEntryAnchors', 'team_entry_anchors', hasTeamEntries], ['teamEntryEvents', 'team_entry_events', hasTeamEntries],
-];
+const HEADER_TABLES = [['runFacts', 'run_facts'], ['teamEntries', 'team_entries'], ['teamEntryAnchors', 'team_entry_anchors'], ['teamEntryEvents', 'team_entry_events']];
 const HEADER_FIELDS = [...HEADER_TABLES.map(([field]) => field), 'memoryKeyRevisions', 'memoryKeyEdits'];
 
 function* snapshot(db, checkDeadline) {
-  const header = { format: FORMAT, version: SCHEMA_VERSION };
-  for (const [field, table, present] of HEADER_TABLES) {
-    if (!present(db)) continue;
-    const rows = [];
+  yield { format: FORMAT, version: SCHEMA_VERSION, backupVersion: BACKUP_LAYOUT };
+  for (const table of [...TABLES, ...EXTRA_TABLES.filter(table => EXTRA_PRESENT[table](db))]) {
     for (const row of db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').iterate()) {
       checkDeadline();
-      rows.push(row);
+      yield { table, row };
     }
-    if (rows.length) header[field] = rows;
-  }
-  yield header;
-  for (const table of TABLES) {
-    for (const row of db.prepare('SELECT * FROM ' + table + ' ORDER BY rowid').iterate()) yield { table, row };
   }
 }
 
-function readBackup(text, apply) {
-  if (!text.endsWith('\n')) throw invalidBackup();
+function backupLayout(header) {
+  if (header?.format !== FORMAT || !Number.isInteger(header.version) || header.version < 1 || header.version > SCHEMA_VERSION) throw invalidBackup();
+  const layout = header.backupVersion ?? 1, fields = HEADER_FIELDS.filter(field => header[field] !== undefined);
+  if (layout === 1 && fields.every(field => header.version === 5 && Array.isArray(header[field]))) return 1;
+  if (layout === 2 && header.version >= 5 && !fields.length) return 2;
+  throw invalidBackup();
+}
+
+function backupReader(apply) {
   const digest = createHash('sha256');
-  let version, sha256, rows = 0;
-  for (const line of text.slice(0, -1).split('\n')) {
-    if (sha256) throw invalidBackup();
-    const record = JSON.parse(line);
-    if (version === undefined) {
-      if (record?.format !== FORMAT || !Number.isInteger(record.version) || record.version < 1 || record.version > SCHEMA_VERSION) throw invalidBackup();
-      version = record.version;
-      if (HEADER_FIELDS.some(field => record[field] !== undefined && (version !== 5 || !Array.isArray(record[field])))) throw invalidBackup();
-      if (apply) for (const [field, table] of HEADER_TABLES) for (const row of record[field] ?? []) apply({ table, row }, version);
-    } else if (typeof record?.sha256 === 'string') {
-      if (record.rows !== rows || digest.digest('hex') !== record.sha256) throw invalidBackup();
-      sha256 = record.sha256;
-      continue;
-    } else {
-      if (!TABLES.includes(record?.table)) throw invalidBackup();
-      apply?.(record, version);
-      rows++;
-    }
-    digest.update(line + '\n');
-  }
-  if (!sha256) throw invalidBackup();
-  return { rows, sha256 };
+  let version, layout, sha256, rows = 0;
+  return {
+    line(line) {
+      if (sha256) throw invalidBackup();
+      const record = JSON.parse(line);
+      if (layout === undefined) {
+        layout = backupLayout(record);
+        version = record.version;
+        if (apply && layout === 1) for (const [field, table] of HEADER_TABLES) for (const row of record[field] ?? []) apply({ table, row }, version);
+      } else if (typeof record?.sha256 === 'string') {
+        if (record.rows !== rows || digest.digest('hex') !== record.sha256) throw invalidBackup();
+        sha256 = record.sha256;
+        return;
+      } else {
+        if (!BODY_TABLES[layout].includes(record?.table)) throw invalidBackup();
+        apply?.(record, version);
+        rows++;
+      }
+      digest.update(line + '\n');
+    },
+    end() {
+      if (!sha256) throw invalidBackup();
+      return { rows, sha256 };
+    },
+  };
+}
+
+// Splits decoded chunks into lines; the text must end with a newline.
+function lineSplitter(onLine) {
+  const decoder = new StringDecoder('utf8');
+  let rest = '';
+  const push = text => {
+    let end = text.indexOf('\n'), start;
+    if (end === -1) { rest += text; return; }
+    onLine(rest + text.slice(0, end));
+    for (start = end + 1; (end = text.indexOf('\n', start)) !== -1; start = end + 1) onLine(text.slice(start, end));
+    rest = text.slice(start);
+  };
+  return {
+    write: buffer => push(decoder.write(buffer)),
+    end() {
+      push(decoder.end());
+      if (rest) throw invalidBackup();
+    },
+  };
+}
+
+async function readBackupStream(file, apply) {
+  const reader = backupReader(apply), lines = lineSplitter(reader.line);
+  for await (const buffer of fs.createReadStream(file, { highWaterMark: CHUNK_BYTES })) lines.write(buffer);
+  lines.end();
+  return reader.end();
+}
+
+function readBackupSync(file, apply) {
+  const reader = backupReader(apply), lines = lineSplitter(reader.line);
+  const fd = fs.openSync(file, 'r'), buffer = Buffer.allocUnsafe(CHUNK_BYTES);
+  try {
+    for (let read; (read = fs.readSync(fd, buffer, 0, CHUNK_BYTES, null)) > 0;) lines.write(buffer.subarray(0, read));
+  } finally { fs.closeSync(fd); }
+  lines.end();
+  return reader.end();
 }
 
 async function backupWrites(file) {
   const receipts = new Map();
   let writeSeq = 0;
   try {
-    const snapshot = readBackup(await fsp.readFile(file, 'utf8'), ({ table, row }) => {
+    const snapshot = await readBackupStream(file, ({ table, row }) => {
       if (table !== 'memory_writes') return;
       if (typeof row?.id !== 'string' || !Number.isSafeInteger(row.seq) || row.seq < 1) throw invalidBackup();
       receipts.set(row.id, row.seq);
@@ -84,7 +129,7 @@ async function backupWrites(file) {
     });
     return { ...snapshot, receipts, writeSeq };
   } catch (error) {
-    if (['ENOENT', 'memory.invalid_backup'].includes(error.code) || error instanceof SyntaxError) return null;
+    if (['ENOENT', 'ENOTDIR', 'memory.invalid_backup'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
   }
 }
@@ -142,15 +187,163 @@ async function pruneRecoveryWrites(spoolDir, current, previous) {
   await pruneRecoveryFolder(orphaned, current, previous, reused, null);
 }
 
-async function withBackupLock(dir, action) {
+// Bounds recovery-writes/ and its orphaned/ folder while exports fail. pending-writes/ and quarantined-writes/ are never touched.
+const RECOVERY_BUDGET = {
+  softMaxFiles: 512, softMaxBytes: 16 * MIB, hardMaxFiles: 1024, hardMaxBytes: 32 * MIB, lowWaterFiles: 768, lowWaterBytes: 24 * MIB, minRetainedFiles: 128,
+  orphanedHardMaxFiles: 256, orphanedHardMaxBytes: 8 * MIB, orphanedLowWaterFiles: 192, orphanedLowWaterBytes: 6 * MIB,
+};
+const RECOVERY_NAME = /^(\d{16})-.+\.json$/;
+const retentionFile = spoolDir => path.join(spoolDir, 'recovery-writes', '.retention-state');
+
+function recoverySpool(db, backupDir) {
+  const spoolDir = db?.spoolDir;
+  return spoolDir && backupDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir) ? spoolDir : null;
+}
+
+async function recoveryFiles(folder) {
+  let entries;
+  try { entries = await fsp.readdir(folder, { withFileTypes: true }); }
+  catch (error) { if (['ENOENT', 'ENOTDIR'].includes(error.code)) return []; throw error; }
+  const files = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || !entry.name.endsWith('.json')) continue;
+    try { files.push({ name: entry.name, size: (await fsp.stat(path.join(folder, entry.name))).size }); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+  return files.sort((left, right) => left.name < right.name ? -1 : Number(left.name > right.name));
+}
+
+const totalBytes = files => files.reduce((sum, file) => sum + file.size, 0);
+const overBudget = (files, maxFiles, maxBytes) => files.length > maxFiles || totalBytes(files) > maxBytes;
+
+// Deletes the oldest receipts by sequence down to the low water mark and always keeps the newest ones.
+async function evictOldest(folder, [maxFiles, maxBytes, lowFiles, lowBytes], minRetained) {
+  const files = await recoveryFiles(folder);
+  if (!overBudget(files, maxFiles, maxBytes)) return { count: 0, upToSeq: 0 };
+  const candidates = files.filter(file => RECOVERY_NAME.test(file.name));
+  let remaining = files.length, bytes = totalBytes(files), count = 0, upToSeq = 0;
+  for (const file of candidates.slice(0, Math.max(0, candidates.length - Math.max(1, minRetained)))) {
+    if (remaining <= lowFiles && bytes <= lowBytes) break;
+    try {
+      await fsp.unlink(path.join(folder, file.name));
+      count++;
+      upToSeq = Math.max(upToSeq, Number(file.name.slice(0, 16)));
+    } catch (error) { if (error.code !== 'ENOENT') throw error; }
+    remaining--; bytes -= file.size;
+  }
+  if (count) syncDirectory(folder);
+  return { count, upToSeq };
+}
+
+function readRetentionState(spoolDir) {
+  try {
+    const state = JSON.parse(fs.readFileSync(retentionFile(spoolDir), 'utf8'));
+    const valid = state?.version === 1 && Number.isSafeInteger(state.evictedCount) && Number.isSafeInteger(state.evictedUpToSeq);
+    return valid ? state : null;
+  } catch (error) {
+    if (['ENOENT', 'ENOTDIR'].includes(error.code) || error instanceof SyntaxError) return null;
+    throw error;
+  }
+}
+
+async function recordEviction(spoolDir, count, upToSeq) {
+  const earlier = readRetentionState(spoolDir);
+  await writeRetentionState(spoolDir, { version: 1, evictedCount: (earlier?.evictedCount ?? 0) + count,
+    evictedUpToSeq: Math.max(earlier?.evictedUpToSeq ?? 0, upToSeq), lastEvictedAt: Date.now(), reason: 'backup_failure_budget' });
+}
+
+async function writeRetentionState(spoolDir, state) {
+  const file = retentionFile(spoolDir), temporary = file + '.' + randomUUID() + '.tmp';
+  try {
+    const fd = await fsp.open(temporary, 'wx', 0o600);
+    try {
+      await fd.writeFile(JSON.stringify(state) + '\n');
+      await fd.sync();
+    } finally { await fd.close(); }
+    await fsp.rename(temporary, file);
+    syncDirectory(path.dirname(file));
+  } finally { await fsp.rm(temporary, { force: true }); }
+}
+
+// Runs under the recovery lock, inside the backup lock when that could be taken. Each stage runs only while the one
+// before left the folder over its limit. Without the backup lock the older backup is not replaced.
+async function trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup) {
+  const folder = path.join(spoolDir, 'recovery-writes'), orphaned = recoveryOrphans(spoolDir);
+  const file = path.join(backupDir, CURRENT), previousFile = path.join(backupDir, PREVIOUS);
+  const overSoft = async () => overBudget(await recoveryFiles(folder), budget.softMaxFiles, budget.softMaxBytes);
+  // An unreadable backup (no permission, a directory in its place, an I/O error) counts as none, so the last stage still runs.
+  const readable = backup => backupWrites(backup).catch(() => null);
+  let current = null;
+  if (afterFailure || await overSoft()) {
+    current = await readable(file);
+    const previous = current && await readable(previousFile);
+    if (previous) await pruneRecoveryWrites(spoolDir, current.receipts, previous.receipts);
+  }
+  if (current && await overSoft()) {
+    try { if (ownsBackup) await copyBackup(file, previousFile, file + '.' + randomUUID() + '.tmp.previous'); }
+    catch { /* A read-only or full backup folder keeps its older generation; the valid current backup alone covers the receipts. */ }
+    await pruneRecoveryWrites(spoolDir, current.receipts, current.receipts);
+  }
+  const limits = [
+    [folder, [budget.hardMaxFiles, budget.hardMaxBytes, budget.lowWaterFiles, budget.lowWaterBytes]],
+    [orphaned, [budget.orphanedHardMaxFiles, budget.orphanedHardMaxBytes, budget.orphanedLowWaterFiles, budget.orphanedLowWaterBytes]],
+  ];
+  let count = 0, upToSeq = 0;
+  for (const [target, marks] of limits) {
+    const evicted = await evictOldest(target, marks, budget.minRetainedFiles);
+    count += evicted.count;
+    upToSeq = Math.max(upToSeq, evicted.upToSeq);
+  }
+  if (count) await recordEviction(spoolDir, count, upToSeq);
+}
+
+// The light check between failed exports: it takes the backup lock only when a folder is over a limit.
+async function enforceRecoveryBudget(db, backupDir, recoveryBudget) {
+  const spoolDir = recoverySpool(db, backupDir);
+  if (!spoolDir) return;
+  const budget = { ...RECOVERY_BUDGET, ...recoveryBudget };
+  try {
+    checkSelfMemoryWrite(spoolDir);
+    const files = await recoveryFiles(path.join(spoolDir, 'recovery-writes')), orphans = await recoveryFiles(recoveryOrphans(spoolDir));
+    const over = overBudget(files, budget.softMaxFiles, budget.softMaxBytes) || overBudget(files, budget.hardMaxFiles, budget.hardMaxBytes)
+      || overBudget(orphans, budget.orphanedHardMaxFiles, budget.orphanedHardMaxBytes);
+    if (!over) return;
+    let unlock;
+    try { unlock = await acquireBackupLock(backupDir); } catch (error) { if (NO_FALLBACK.has(error.code)) throw error; }
+    try { await trimUnderRecoveryLock(spoolDir, backupDir, budget, false, !!unlock); } finally { unlock?.(); }
+  } catch (error) {
+    // The project folder can be removed while the check runs.
+    if (error.code !== 'ENOENT') throw error;
+  }
+}
+
+// A busy backup lock is held by an export that bounds the folder itself; source checkout memory is never written.
+const NO_FALLBACK = new Set(['EBUSY', 'memory_db_self_guard']);
+
+// The recovery lock is always taken after the backup lock and never before it, so the two cannot deadlock.
+const withRecoveryLock = (spoolDir, action) => withBackupLock(path.join(spoolDir, 'recovery-writes'), action);
+const trimUnderRecoveryLock = (spoolDir, backupDir, budget, afterFailure, ownsBackup) =>
+  withRecoveryLock(spoolDir, () => trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup));
+
+async function trimAfterFailure(db, backupDir, recoveryBudget, ownsBackup) {
+  const spoolDir = recoverySpool(db, backupDir);
+  if (!spoolDir) return;
+  try { await trimUnderRecoveryLock(spoolDir, backupDir, { ...RECOVERY_BUDGET, ...recoveryBudget }, true, ownsBackup); }
+  catch { /* The failed export's own error is the one reported. */ }
+}
+
+async function acquireBackupLock(dir) {
   const deadline = Date.now() + 15_000;
-  let unlock;
-  while (!unlock) {
-    try { unlock = acquireInitLock(dir, { waitForLock: false }); } catch (error) {
+  for (;;) {
+    try { return acquireInitLock(dir, { waitForLock: false }); } catch (error) {
       if (error.code !== 'EBUSY' || Date.now() >= deadline) throw error;
       await delay(25);
     }
   }
+}
+
+async function withBackupLock(dir, action) {
+  const unlock = await acquireBackupLock(dir);
   try { return await action(); } finally { unlock(); }
 }
 
@@ -169,7 +362,7 @@ async function writeSnapshotRows(source, write, checkDeadline) {
         writeSeq = Math.max(writeSeq, record.row.seq);
       }
       chunk += line; length += bytes(line);
-      if (length >= 256 * 1024 && source.dbPath !== ':memory:') {
+      if (length >= CHUNK_BYTES && source.dbPath !== ':memory:') {
         await write(chunk);
         chunk = ''; length = 0;
       }
@@ -235,8 +428,14 @@ async function writeBackup(db, backupDir, { pruneRecovery, refreshPrevious }) {
       previous = snapshot;
     }
     // A receipt is still needed if recovery has to start from the retained older snapshot.
-    if (pruneRecovery && db.spoolDir && db.backupDir && path.resolve(backupDir) === path.resolve(db.backupDir)) {
-      await pruneRecoveryWrites(db.spoolDir, snapshot.receipts, previous?.receipts);
+    const spoolDir = recoverySpool(db, backupDir);
+    if (spoolDir) {
+      await withRecoveryLock(spoolDir, async () => {
+        if (pruneRecovery) await pruneRecoveryWrites(spoolDir, snapshot.receipts, previous?.receipts);
+        // A trim without the backup lock may have evicted writes newer than this snapshot; their record stays.
+        const retention = readRetentionState(spoolDir);
+        if (!retention || retention.evictedUpToSeq <= snapshot.writeSeq) await fsp.rm(retentionFile(spoolDir), { force: true });
+      });
     }
     return { file, rows: snapshot.rows, writeSeq: snapshot.writeSeq };
   } finally { await fsp.rm(temporary, { force: true }); }
@@ -244,7 +443,21 @@ async function writeBackup(db, backupDir, { pruneRecovery, refreshPrevious }) {
 
 const exportsByDirectory = new Map();
 
-function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true, refreshPrevious = false } = {}) {
+// A backup folder that cannot be locked (read-only, full, a file in its place) fails the export, and the recovery folder
+// is still bounded under its own lock. A busy lock means another export holds it and bounds the folder itself.
+async function exportLocked(db, backupDir, options, recoveryBudget) {
+  let unlock;
+  try { unlock = await acquireBackupLock(backupDir); } catch (error) {
+    if (options.pruneRecovery && !NO_FALLBACK.has(error.code)) await trimAfterFailure(db, backupDir, recoveryBudget, false);
+    throw error;
+  }
+  try { return await writeBackup(db, backupDir, options); } catch (error) {
+    if (options.pruneRecovery) await trimAfterFailure(db, backupDir, recoveryBudget, true);
+    throw error;
+  } finally { unlock(); }
+}
+
+function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true, refreshPrevious = false, recoveryBudget } = {}) {
   const options = { pruneRecovery, refreshPrevious };
   if (!backupDir) return writeBackup(db, backupDir, options);
   const key = path.resolve(backupDir);
@@ -252,7 +465,7 @@ function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true
   const job = (previous ?? Promise.resolve()).catch(() => {}).then(() => {
     if (db?.dbPath) checkSelfMemoryWrite(db.dbPath);
     if (pruneRecovery && db?.spoolDir) checkSelfMemoryWrite(db.spoolDir);
-    return withBackupLock(backupDir, () => writeBackup(db, backupDir, options));
+    return exportLocked(db, backupDir, options, recoveryBudget);
   }).then(result => {
     checkpointMemoryWal(db);
     return result;
@@ -263,14 +476,14 @@ function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true
   return job;
 }
 
-function restoreRows(db, text) {
-  const columns = Object.fromEntries([...TABLES, ...HEADER_TABLES.map(([, table]) => table)]
+function restoreRows(db, file) {
+  const columns = Object.fromEntries(BODY_TABLES[BACKUP_LAYOUT]
     .map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
   return runInTx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON; DROP INDEX idx_runs_active_task');
     let count, backupVersion;
     batchChangedPaths(db, indexed => {
-      ({ rows: count } = readBackup(text, (record, version) => {
+      ({ rows: count } = readBackupSync(file, (record, version) => {
         backupVersion = version;
         if (!record || typeof record !== 'object') throw invalidBackup();
         const { table, row } = record;
@@ -296,8 +509,8 @@ async function restoreBackup(db, dir) {
   let invalid = 0;
   for (const name of [CURRENT, PREVIOUS]) {
     try {
-      const file = path.join(dir, name), content = await fsp.readFile(file, 'utf8');
-      return { restoredRows: restoreRows(db, content), usedBackup: file, invalidBackups: invalid };
+      const file = path.join(dir, name);
+      return { restoredRows: restoreRows(db, file), usedBackup: file, invalidBackups: invalid };
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       if (!(error instanceof SyntaxError) && error.code !== 'memory.invalid_backup' && (error.errcode & 255) !== 19) throw error;
@@ -345,8 +558,7 @@ function publishRebuild(dbPath, temp, backupDir) {
   } finally { unlock(); }
 }
 
-async function rebuild(dbPath, backupDir, legacyOpts) {
-  const spoolDir = legacyOpts.spoolDir ?? path.dirname(backupDir);
+async function rebuild(dbPath, backupDir, legacyOpts, spoolDir) {
   const temp = path.join(path.dirname(dbPath), 'memory.rebuild-' + randomUUID() + '.db');
   let db;
   try {
@@ -362,17 +574,22 @@ async function rebuild(dbPath, backupDir, legacyOpts) {
     const replayed = archived.applied + pending.applied + extra.applied + final.applied;
     const pendingFailed = extra.failed + final.failed;
     const quarantined = (pending.quarantined ?? 0) + (final.quarantined ?? 0);
+    // Receipts the failure budget deleted cannot be replayed; the recovery notice says how many.
+    const retention = readRetentionState(spoolDir), evicted = retention ? { evictedRecoveryWrites: retention.evictedCount } : {};
     const notice = createMemoryWriter(db, { spoolDir: null }).appendTimeline({
       kind: 'system_notice', speaker_kind: 'system', provenance: 'system_recovery', title: 'Project memory database recovered',
       body: 'Rebuilt the project memory database from available records. The damaged files were preserved.',
-      metadata: { restoredRows: initial.restoredRows, replayed, pendingFailed, invalidBackups: initial.invalidBackups },
+      metadata: { restoredRows: initial.restoredRows, replayed, pendingFailed, invalidBackups: initial.invalidBackups, ...evicted },
     });
     if (!notice?.inserted) throw memoryError('memory.recovery_unavailable', 'The database recovery record could not be stored');
     quickCheck(db);
     if (db.prepare('PRAGMA wal_checkpoint(TRUNCATE)').get()?.busy) throw memoryError('memory.recovery_busy', 'The rebuilt database could not be checkpointed');
     db.close(); db = null;
     const result = publishRebuild(dbPath, temp, backupDir);
-    return { ...initial, ...result, replayed, pendingFailed, quarantined, imported };
+    // The rebuilt database numbers its writes anew: the record stays until the first export of it succeeds,
+    // so a rebuild before that still reports the evictions.
+    if (!result.alreadyRecovered && retention) await writeRetentionState(spoolDir, { ...retention, evictedUpToSeq: 0 });
+    return { ...initial, ...result, replayed, pendingFailed, quarantined, imported, ...evicted };
   } finally {
     db?.close();
     for (const suffix of ['', '-wal', '-shm']) await fsp.rm(temp + suffix, { force: true });
@@ -382,7 +599,8 @@ async function rebuild(dbPath, backupDir, legacyOpts) {
 async function rebuildFromBackup(dbPath, backupDir, legacyOpts = {}) {
   checkSelfMemoryWrite(dbPath);
   if (legacyOpts.spoolDir) checkSelfMemoryWrite(legacyOpts.spoolDir);
-  return withBackupLock(backupDir, () => rebuild(dbPath, backupDir, legacyOpts));
+  const spoolDir = legacyOpts.spoolDir ?? path.dirname(backupDir);
+  return withBackupLock(backupDir, () => withRecoveryLock(spoolDir, () => rebuild(dbPath, backupDir, legacyOpts, spoolDir)));
 }
 
 const watchFileName = (name, platform) => platform === 'win32' ? name.toLowerCase() : name;
@@ -393,23 +611,29 @@ function isMemoryDbFile(base, filename, platform = process.platform) {
   return name === target || name === target + '-wal' || name === target + '-journal';
 }
 
-function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollMs, platform = process.platform }) {
-  let fallbackTimer = null, stopped = false;
-  const watchers = new Map(), fallbackIds = new Set();
-  function syncFallback() {
-    if (stopped || !fallbackIds.size) {
-      if (fallbackTimer) { clearInterval(fallbackTimer); fallbackTimer = null; }
-      return;
-    }
-    if (fallbackTimer) return;
-    fallbackTimer = setInterval(() => {
-      for (const id of fallbackIds) {
-        const state = projects.get(id);
-        if (state) check(id, state);
-      }
-    }, pollMs);
-    fallbackTimer.unref?.();
-  }
+// Polls the projects whose folder cannot be watched; the timer runs only while one is listed.
+function fallbackPoll(pollMs, poll) {
+  const ids = new Set();
+  let timer = null;
+  const sync = () => {
+    if (!ids.size) { clearInterval(timer); timer = null; return; }
+    if (timer) return;
+    timer = setInterval(() => { for (const id of ids) poll(id); }, pollMs);
+    timer.unref?.();
+  };
+  return {
+    add(id) { ids.add(id); sync(); },
+    delete(id) { ids.delete(id); sync(); },
+    clear() { ids.clear(); sync(); },
+  };
+}
+
+function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote, pollMs, platform = process.platform }) {
+  let stopped = false;
+  const watchers = new Map(), fallback = fallbackPoll(pollMs, id => {
+    const state = projects.get(id);
+    if (state) check(id, state);
+  });
   function attachWatcher(id, state) {
     if (stopped || watchers.has(id)) return;
     const dbPath = getDb(id)?.dbPath;
@@ -420,20 +644,19 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
     try {
       const handle = fs.watch(target, { persistent: false }, (_type, filename) => {
         if (stopped || !isMemoryDbFile(base, filename, platform)) return;
+        wrote?.(id, state);
         if (state.job) { state.recheck = true; return; }
         if (state.since == null && !state.loading) check(id, state, Date.now());
       });
       handle.on?.('error', () => {
         handle.close();
         if (watchers.get(id) === handle) watchers.delete(id);
-        if (!stopped && projects.get(id) === state) { fallbackIds.add(id); syncFallback(); }
+        if (!stopped && projects.get(id) === state) fallback.add(id);
       });
       watchers.set(id, handle);
-      fallbackIds.delete(id);
-      syncFallback();
+      fallback.delete(id);
     } catch {
-      fallbackIds.add(id);
-      syncFallback();
+      fallback.add(id);
     }
   }
   function check(id, state, since = state.checkedAt) {
@@ -467,37 +690,71 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, pollM
     forget(id) {
       watchers.get(id)?.close();
       watchers.delete(id);
-      fallbackIds.delete(id);
-      syncFallback();
+      fallback.delete(id);
     },
     dispose() {
       stopped = true;
       for (const handle of watchers.values()) handle.close();
       watchers.clear();
-      fallbackIds.clear();
-      syncFallback();
+      fallback.clear();
     },
   };
 }
 
-function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs), platform = process.platform }) {
-  const projects = new Map();
-  let disposed = false;
-  let flushing = false;
-  const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, platform, dirty(id, state, since) {
+// Consecutive export failures back off, and writes meanwhile still bound the recovery folder at most once per debounce period.
+function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget }) {
+  return {
+    async export(id, state) {
+      try {
+        const db = getDb(id);
+        if (isUnavailable(db)) throw memoryError('memory.backup_unavailable', 'The project database is unavailable');
+        state.writeSeq = (await exportBackupJsonl(db, backupDirOf(id), { recoveryBudget })).writeSeq;
+        state.failures = 0;
+        state.retryAt = null;
+      } catch (error) {
+        state.since ??= Date.now();
+        state.failures++;
+        state.retryAt = Date.now() + Math.min(maxBackoffMs, debounceMs * 2 ** (state.failures - 1));
+        onError?.(id, error);
+      }
+    },
+    trim(id, state) {
+      const now = Date.now();
+      if (!state.failures || state.trimming || state.trimmedAt != null && now - state.trimmedAt < debounceMs) return;
+      state.trimmedAt = now;
+      state.trimming = Promise.resolve().then(() => enforceRecoveryBudget(getDb(id), backupDirOf(id), recoveryBudget))
+        .catch(error => { onError?.(id, error); })
+        .finally(() => { state.trimming = null; });
+    },
+  };
+}
+
+const projectState = () => ({
+  since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null, recheck: false, failures: 0, retryAt: null, trimmedAt: null, trimming: null,
+});
+
+async function settleWithin(work, capMs) {
+  let timer;
+  try { await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, capMs)); })]); }
+  finally { clearTimeout(timer); }
+}
+
+function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs),
+  platform = process.platform, maxBackoffMs = Math.max(maxDelayMs, 1_800_000), recoveryBudget }) {
+  const projects = new Map(), retry = backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget });
+  let disposed = false, flushing = false;
+  const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, platform, wrote: retry.trim, dirty(id, state, since) {
+    retry.trim(id, state);
     if (state.since != null && state.since <= since) return;
     state.since = since;
     schedule(id, state);
   }, pollMs: Math.max(1, Math.min(pollMs, maxDelayMs)) });
-  function stateOf(id) {
-    if (!projects.has(id)) projects.set(id, { since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null, recheck: false });
-    return projects.get(id);
-  }
+  const stateOf = id => projects.get(id) ?? projects.set(id, projectState()).get(id);
   function schedule(id, state) {
     clearTimeout(state.timer);
     state.timer = null;
     if (disposed || projects.get(id) !== state || flushing || state.job || state.since == null) return;
-    const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)));
+    const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)), (state.retryAt ?? 0) - Date.now());
     state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
   }
@@ -506,16 +763,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     state.timer = null;
     if (state.job || state.since == null) return state.job;
     state.since = null;
-    state.job = Promise.resolve().then(() => {
-      const db = getDb(id);
-      if (isUnavailable(db)) throw memoryError('memory.backup_unavailable', 'The project database is unavailable');
-      return exportBackupJsonl(db, backupDirOf(id));
-    }).then(({ writeSeq }) => {
-      state.writeSeq = writeSeq;
-    }).catch(error => {
-      state.since ??= Date.now();
-      onError?.(id, error);
-    }).finally(() => {
+    state.job = Promise.resolve().then(() => retry.export(id, state)).finally(() => {
       state.job = null;
       if (state.recheck) { state.recheck = false; watcher.check(id, state, Date.now()); }
       if (state.since == null && state.checkedAt == null) projects.delete(id);
@@ -530,22 +778,21 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     markDirty(id) {
       if (disposed) return;
       const state = stateOf(id);
+      retry.trim(id, state);
       state.since ??= Date.now();
       schedule(id, state);
     },
+    // An exit flushes at once, whatever the backoff.
     async flushAll(capMs = 1500) {
       flushing = true;
-      let timer;
       try {
-        const work = [...projects].map(async ([id, state]) => {
+        await settleWithin([...projects].map(async ([id, state]) => {
           if (state.since == null && state.loading) await state.loading;
           if (disposed) return;
           watcher.check(id, state);
           await flush(id, state);
-        });
-        await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, capMs)); })]);
+        }), capMs);
       } finally {
-        clearTimeout(timer);
         flushing = false;
         for (const [id, state] of projects) schedule(id, state);
       }
@@ -557,6 +804,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
       if (!state) { watcher.forget(id); return; }
       await state.loading;
       await state.job;
+      await state.trimming;
       if (state.since != null && !disposed) await flush(id, state);
       clearTimeout(state.timer);
       watcher.forget(id);

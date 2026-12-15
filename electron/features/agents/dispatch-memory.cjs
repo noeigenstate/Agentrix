@@ -150,42 +150,53 @@ const LOCKED_CONTEXT = '## Locked by the owner\n';
 function dispatchMemoryContext(memory, id, taskId, options, brief, notice, code_fingerprint, recordFact) {
   if (!taskId || !memory?.reader) return '';
   try {
-    const task = memory.reader.getMyTask({ runId: id, taskId });
-    if (!task || task.available === false) return '';
-    const text = brief.toString('utf8'), small = !!options.small;
-    const budget = (small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || '');
-    const teamOf = maxBytes => memory.reader.teamBrief?.({ runId: id, taskId }, { maxBytes, itemBytes: small ? 300 : 420 });
-    const deliver = (contracts, context) => {
-      if (contracts?.length) recordFact?.({ type: 'contracts-delivered', id, at: Date.now(), source: 'brief', contracts });
-      return context;
-    };
-    const lockedOnly = ({ locked } = {}) => locked?.lines.length ? deliver(locked.delivered, LOCKED_CONTEXT + locked.lines.join('\n')) : '';
-    if (budget <= 0) return lockedOnly(teamOf(0));
-    const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
-    const active = activeTasks(memory.db, taskId);
-    const { others, checks } = memorySignals(memory.db, taskId, id, code_fingerprint);
-    const footer = memoryFooter({ board: !!(task.parent_task_id || task.depends_on.length || active.length), checks });
-    const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450)].filter(Boolean);
-    const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
-    if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
-    // The task and the owner's rules never yield. Team memory comes next and takes what is left up to its cap; the board,
-    // the related records and the role findings share the rest, so they are what yields to it.
-    const team = teamOf(Math.min(small ? 560 : 1500, remaining()));
-    if (team?.markdown) sections.push(team.markdown);
-    if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
-    const board = !small && briefTaskBoard(active, remaining());
-    if (board) sections.push(board);
-    const related = briefRelatedRecords(memory, { taskId, runId: id, files, brief: text, small, code_fingerprint }, remaining());
-    if (related.markdown) sections.push(related.markdown);
-    const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
-    if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
-    // Beside this task and run alone the project holds nothing a memory tool could find, so the brief names none.
-    const usable = sections.length > 1 || others || checks;
-    return deliver(team?.delivered, [...sections, ...(usable ? [footer] : [])].join('\n\n'));
+    // One read snapshot for every query of the brief; the fact of the contracts it carries is written after it.
+    const { contracts, context } = inReadSnapshot(memory.db, () => briefContext(memory, id, taskId, options, brief, code_fingerprint));
+    if (contracts?.length) recordFact?.({ type: 'contracts-delivered', id, at: Date.now(), source: 'brief', contracts });
+    return context;
   } catch {
     notice('memory_write_unavailable', 'brief');
     return '';
   }
+}
+
+function inReadSnapshot(db, read) {
+  if (!db?.exec || db.isTransaction) return read();
+  db.exec('BEGIN');
+  try { return read(); }
+  finally { if (db.isTransaction) db.exec('COMMIT'); }
+}
+
+function briefContext(memory, id, taskId, options, brief, code_fingerprint) {
+  const task = memory.reader.getMyTask({ runId: id, taskId });
+  if (!task || task.available === false) return { context: '' };
+  const text = brief.toString('utf8'), small = !!options.small;
+  const budget = (small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || '');
+  const teamOf = maxBytes => memory.reader.teamBrief?.({ runId: id, taskId }, { maxBytes, itemBytes: small ? 300 : 420 });
+  const lockedOnly = ({ locked } = {}) => locked?.lines.length
+    ? { contracts: locked.delivered, context: LOCKED_CONTEXT + locked.lines.join('\n') } : { context: '' };
+  if (budget <= 0) return lockedOnly(teamOf(0));
+  const files = [...options.allow, ...(text.match(/[\p{L}\d_.-]+(?:\/[\p{L}\d_.-]+)+/gu) ?? [])];
+  const active = activeTasks(memory.db, taskId);
+  const { others, checks } = memorySignals(memory.db, taskId, id, code_fingerprint);
+  const footer = memoryFooter({ board: !!(task.parent_task_id || task.depends_on.length || active.length), checks });
+  const sections = [briefTask(task, options.allow, small ? 510 : 1040), briefOwnerRules(memory.reader, files, small ? 640 : 1450)].filter(Boolean);
+  const remaining = () => budget - Buffer.byteLength([...sections, '', footer].join('\n\n'));
+  if (options.roleCard) while (sections.length && remaining() < 0) sections.pop();
+  // The task and the owner's rules never yield. Team memory comes next and takes what is left up to its cap; the board,
+  // the related records and the role findings share the rest, so they are what yields to it.
+  const team = teamOf(Math.min(small ? 560 : 1500, remaining()));
+  if (team?.markdown) sections.push(team.markdown);
+  if (options.roleCard && remaining() < 0 && team?.locked.lines.length) return lockedOnly(team);
+  const board = !small && briefTaskBoard(active, remaining());
+  if (board) sections.push(board);
+  const related = briefRelatedRecords(memory, { taskId, runId: id, files, brief: text, small, code_fingerprint }, remaining());
+  if (related.markdown) sections.push(related.markdown);
+  const findings = memory.reader.formatRecentRoleFindings({ exclude: related.exclude, maxBytes: remaining() });
+  if (typeof findings === 'string' && findings) sections.push(findings.trimEnd());
+  // Beside this task and run alone the project holds nothing a memory tool could find, so the brief names none.
+  const usable = sections.length > 1 || others || checks;
+  return { contracts: team?.delivered, context: [...sections, ...(usable ? [footer] : [])].join('\n\n') };
 }
 
 function utf8Prefix(text, limit) {
@@ -258,7 +269,8 @@ function activeTasks(db, taskId) {
   return db.prepare("SELECT id,seat,status,title,coalesce((SELECT r.allow_globs_json FROM runs r WHERE r.task_id=t.id AND r.ended_at IS NULL "
     + "ORDER BY r.started_at DESC,r.rowid DESC LIMIT 1),t.allow_globs_json) AS scope FROM tasks t "
     + "WHERE id<>? AND archived=0 AND status IN ('planned','queued','running','waiting','blocked','changes_requested','handed_back')"
-    + ' AND id NOT IN (SELECT value FROM json_each(?)) ORDER BY updated_at DESC,id DESC LIMIT 12').all(taskId, JSON.stringify(left));
+    + (left.length ? ' AND id NOT IN (SELECT value FROM json_each(?))' : '') + ' ORDER BY updated_at DESC,id DESC LIMIT 12')
+    .all(taskId, ...left.length ? [JSON.stringify(left)] : []);
 }
 
 // Whether the project holds records beside this task and run: another task or an earlier run of this one, and a check

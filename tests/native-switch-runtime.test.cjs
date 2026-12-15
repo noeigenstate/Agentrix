@@ -1,12 +1,16 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const { createSwitches } = require('../electron/features/native-session/switches.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { validEvent, validHandoff, validSwitchAnswer } = require('../electron/features/native-session/validate.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { loadPreload } = require('./helpers/load-with-stubs.cjs');
 
-const settle = async () => { await new Promise(resolve => setImmediate(resolve)); await new Promise(resolve => setImmediate(resolve)); };
 const draft = (version = 1) => ({ version, text: 'Owner draft', images: ['data:image/png;base64,AA=='],
   undelivered: [{ clientMessageId: 'unsent', text: 'Not delivered yet' }] });
 function fixture(t, { path: current = 'terminal', state = 'idle', background = { known: true, count: 0 }, sessions: extra = [] } = {}) {
@@ -18,36 +22,42 @@ function fixture(t, { path: current = 'terminal', state = 'idle', background = {
     publish: (value, payload) => events.push({ terminalId: value.spec.terminalId, payload: structuredClone(payload) }),
     async prepare(value, selected, handoff) {
       preparations.push({ value, selected, handoff });
-      if (delayed) await delayed;
+      if (delayed) { delayed.started.resolve(); await delayed.resume.promise; delayed = null; }
       if (fail) throw new Error('Synthetic failure before any input');
       return { session: { ...value, path: selected, identity: {}, spec: { ...value.spec, runtimeSessionId: 'new' } },
         commit() { commits.push(handoff); live = [{ ...value, path: selected, identity: {}, spec: { ...value.spec, runtimeSessionId: 'new' } }]; },
         cancel() { cancellations.push(selected); } };
     } });
-  t.after(() => switches.close());
+  t.after(() => { delayed?.resume.resolve(); return switches.close(); });
   const answer = action => switches.answer('t', 'old', { switch: { ...switches.state('t'), action } });
   const handoff = value => switches.answer('t', 'old', { handoff: { changeId: switches.state('t').changeId, draft: value || draft() } });
-  return { switches, activity, events, preparations, commits, cancellations, answer, handoff,
-    target: value => { target = value; }, fail: () => { fail = true; }, delay: value => { delayed = value; }, live: () => live };
+  async function pauseHandoff() {
+    delayed = { started: Promise.withResolvers(), resume: Promise.withResolvers() };
+    assert.equal(handoff().accepted, true);
+    await delayed.started.promise;
+    return delayed.resume.resolve;
+  }
+  return { switches, activity, events, preparations, commits, cancellations, answer, handoff, pauseHandoff,
+    target: value => { target = value; }, fail: () => { fail = true; }, live: () => live };
 }
 
 for (const current of ['terminal', 'api']) test(`I1/I2: ${current} hands draft/images/unsent input over once without submitting it`, async t => {
-  const f = fixture(t, { path: current }); f.switches.reconcile(); await settle();
+  const f = fixture(t, { path: current }); f.switches.reconcile(); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'preparing'); assert.equal(f.preparations.length, 0, 'old input stays until its acknowledged handoff');
-  assert.deepEqual(f.handoff(), { changeId: 1, version: 1, accepted: true }); await settle();
+  assert.deepEqual(f.handoff(), { changeId: 1, version: 1, accepted: true }); await f.switches.settled();
   assert.equal(f.commits.length, 1); assert.deepEqual(f.commits[0].draft, draft());
   assert.equal(f.switches.state('t').phase, 'stable'); assert.equal(f.switches.waiting(), 0);
-  for (let i = 0; i < 4; i++) f.switches.observe('t'); await settle();
+  for (let i = 0; i < 4; i++) f.switches.observe('t'); await f.switches.settled();
   assert.equal(f.commits.length, 1); assert.equal(f.handoff().accepted, false);
 });
 
 test('I2: unreadable CLI input and a later edit preserve the old input surface', async t => {
-  const f = fixture(t); f.activity.draftBlocked = true; f.switches.reconcile(); await settle();
+  const f = fixture(t); f.activity.draftBlocked = true; f.switches.reconcile(); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'waiting-turn'); assert.equal(f.switches.state('t').reason, '输入框里有未发送的文字');
   assert.equal(f.handoff().accepted, false); assert.equal(f.preparations.length, 0);
-  f.activity.draftBlocked = false; f.switches.observe('t'); await settle();
-  let release; f.delay(new Promise(resolve => { release = resolve; })); f.handoff(); await settle();
-  f.activity.draftBlocked = true; release(); await settle();
+  f.activity.draftBlocked = false; f.switches.observe('t'); await f.switches.settled();
+  const release = await f.pauseHandoff();
+  f.activity.draftBlocked = true; release(); await f.switches.settled();
   assert.equal(f.commits.length, 0); assert.equal(f.cancellations.length, 1); assert.equal(f.switches.state('t').phase, 'waiting-turn');
 });
 
@@ -63,14 +73,14 @@ test('I3/I7: switch state updates and replay do not arm completion or expand a p
 });
 
 test('I4: preparation failure retains the old path with a readable reason and never retries at idle', async t => {
-  const f = fixture(t); f.fail(); f.switches.reconcile(); await settle(); f.handoff(); await settle();
+  const f = fixture(t); f.fail(); f.switches.reconcile(); await f.switches.settled(); f.handoff(); await f.switches.settled();
   assert.equal(f.commits.length, 0); assert.equal(f.live()[0].path, 'terminal');
   assert.equal(f.switches.state('t').phase, 'stable'); assert.match(f.switches.state('t').reason, /已保留原会话/);
-  f.switches.observe('t'); await settle(); assert.equal(f.preparations.length, 1);
+  f.switches.observe('t'); await f.switches.settled(); assert.equal(f.preparations.length, 1);
   const failed = f.events.at(-1).payload;
   assert.equal(failed.cause, 'Synthetic failure before any input', 'what stopped the change stays beside the general sentence');
   assert.ok(validEvent(createEventStream({ projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {}, () => 1).publish('switch.updated', failed)));
-  f.switches.reconcile(true); await settle();
+  f.switches.reconcile(true); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'preparing'); assert.equal(f.switches.state('t').cause, undefined, 'a retry starts without the last cause');
 });
 
@@ -80,7 +90,7 @@ test('I5/I6: dispatch workers, shells, and an SSH session on its own CLI never e
     { identity: {}, path: 'terminal', spec: { terminalId: 'remote', agent: 'codex', kind: 'ssh' } },
     { identity: {}, path: 'terminal', spec: { terminalId: 'shell', agent: null } },
   ];
-  const f = fixture(t, { sessions: extra }); f.switches.reconcile(); await settle(); f.handoff(); await settle();
+  const f = fixture(t, { sessions: extra }); f.switches.reconcile(); await f.switches.settled(); f.handoff(); await f.switches.settled();
   assert.equal(f.preparations.length, 1); assert.equal(f.preparations[0].value.spec.providerSessionId, 'same-provider');
   assert.ok(f.events.every(event => event.terminalId === 't'));
 });
@@ -97,52 +107,94 @@ test('an SSH lead whose seat moved to another CLI is staged there like a local o
       return { session: value, ready: () => true, failure: () => null, commit() {}, cancel() {} };
     } });
   t.after(() => switches.close());
-  switches.reconcile(); await settle();
+  switches.reconcile(); await switches.settled();
   assert.deepEqual(prepared, [{ target: { agent: 'claude', path: 'native' }, crossProvider: true, handoffFile: 'handoff.md' }]);
   assert.equal(switches.state('remote').toAgent, 'claude');
-  lead = 'codex'; switches.reconcile(); await settle();
+  lead = 'codex'; switches.reconcile(); await switches.settled();
   assert.equal(prepared.length, 1, 'a path change on its own CLI is not staged');
   assert.equal(switches.state('remote').phase, 'stable');
 });
 
 test('I8: quick changes collapse to the latest target and cancel an in-flight obsolete preparation', async t => {
-  const f = fixture(t); f.switches.reconcile(); await settle();
+  const f = fixture(t); f.switches.reconcile(); await f.switches.settled();
   const oldId = f.switches.state('t').changeId;
-  let release; f.delay(new Promise(resolve => { release = resolve; })); f.handoff(); await settle();
+  const release = await f.pauseHandoff();
   f.target('terminal'); f.switches.reconcile(); f.target('api'); f.switches.reconcile();
   assert.equal(f.switches.answer('t', 'old', { handoff: { changeId: oldId, draft: draft(2) } }).accepted, false);
-  release(); await settle(); assert.equal(f.commits.length, 0); assert.equal(f.cancellations.length, 1);
-  f.handoff(draft(3)); await settle(); assert.equal(f.commits.length, 1);
+  release(); await f.switches.settled(); assert.equal(f.commits.length, 0); assert.equal(f.cancellations.length, 1);
+  f.handoff(draft(3)); await f.switches.settled(); assert.equal(f.commits.length, 1);
   assert.equal(f.switches.state('t').current, 'api');
 });
 
 test('F9/F24 unchanged routing preserves a background choice; an obsolete failure never overwrites a newer success', async t => {
-  const f = fixture(t, { background: { known: false, count: null } }); f.switches.reconcile(); await settle();
+  const f = fixture(t, { background: { known: false, count: null } }); f.switches.reconcile(); await f.switches.settled();
   f.answer('wait'); const waiting = structuredClone(f.switches.state('t'));
-  f.switches.reconcile(); await settle(); assert.deepEqual(f.switches.state('t'), waiting);
-  f.answer('now'); await settle();
-  let release; f.delay(new Promise(resolve => { release = resolve; })); f.handoff(); await settle();
-  f.target('terminal'); f.switches.reconcile(); f.fail(); release(); await settle();
+  f.switches.reconcile(); await f.switches.settled(); assert.deepEqual(f.switches.state('t'), waiting);
+  f.answer('now'); await f.switches.settled();
+  const release = await f.pauseHandoff();
+  f.target('terminal'); f.switches.reconcile(); f.fail(); release(); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'stable'); assert.equal(f.switches.state('t').reason, null);
 });
 
 for (const background of [{ known: true, count: 2 }, { known: false, count: null }]) test(`background choice is required for ${JSON.stringify(background)} and stale answers are ignored`, async t => {
-  const f = fixture(t, { background }); f.switches.reconcile(); await settle();
+  const f = fixture(t, { background }); f.switches.reconcile(); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'awaiting-choice');
-  const old = f.switches.state('t'); f.target('terminal'); f.switches.reconcile(); await settle();
-  f.target('api'); f.switches.reconcile(); await settle();
+  const old = f.switches.state('t'); f.target('terminal'); f.switches.reconcile(); await f.switches.settled();
+  f.target('api'); f.switches.reconcile(); await f.switches.settled();
   assert.equal(f.switches.answer('t', 'old', { switch: { changeId: old.changeId, requestId: old.requestId, action: 'now' } }).accepted, false);
-  assert.equal(f.answer('wait').accepted, true); await settle(); assert.equal(f.switches.state('t').phase, 'waiting-background');
-  f.activity.background = { known: true, count: 0 }; f.switches.observe('t'); await settle();
-  f.handoff(); await settle(); assert.equal(f.commits.length, 1);
+  assert.equal(f.answer('wait').accepted, true); await f.switches.settled(); assert.equal(f.switches.state('t').phase, 'waiting-background');
+  f.activity.background = { known: true, count: 0 }; f.switches.observe('t'); await f.switches.settled();
+  f.handoff(); await f.switches.settled(); assert.equal(f.commits.length, 1);
 });
 
 test('working, approval wait and queued input must end before a switch, including stop followed by idle', async t => {
-  const f = fixture(t, { state: 'running' }); f.switches.reconcile(); await settle();
+  const f = fixture(t, { state: 'running' }); f.switches.reconcile(); await f.switches.settled();
   assert.equal(f.switches.state('t').phase, 'waiting-turn');
-  f.activity.state = 'waiting'; f.switches.observe('t'); await settle(); assert.equal(f.preparations.length, 0);
-  f.activity.state = 'idle'; f.activity.pending = true; f.switches.observe('t'); await settle(); assert.equal(f.preparations.length, 0);
-  f.activity.pending = false; f.switches.observe('t'); await settle(); f.handoff(); await settle(); assert.equal(f.commits.length, 1);
+  f.activity.state = 'waiting'; f.switches.observe('t'); await f.switches.settled(); assert.equal(f.preparations.length, 0);
+  f.activity.state = 'idle'; f.activity.pending = true; f.switches.observe('t'); await f.switches.settled(); assert.equal(f.preparations.length, 0);
+  f.activity.pending = false; f.switches.observe('t'); await f.switches.settled(); f.handoff(); await f.switches.settled(); assert.equal(f.commits.length, 1);
+});
+
+test('native:answer rejects an older draft arriving after version 2 during the same cross-CLI switch', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-switch-'));
+  const handoffFile = path.join(cwd, 'lead-handoff.md');
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  fs.writeFileSync(handoffFile, 'Continue the review.');
+  const settings = { get: () => ({}) };
+  const provider = { facts: () => [], create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    return { start() { stream.publish('session.state', { state: 'idle', reason: null }); }, snapshot: stream.snapshot, close() {} };
+  } };
+  const router = createRouter({
+    claude: provider, codex: provider, settings, emit() {},
+    resolveSpec: terminalId => ({ owner: 'gui', projectId: 'p', terminalId, cwd }),
+    chooseSwitchTarget: () => ({ agent: 'codex', path: 'native' }),
+    reserveLeadHandoff: () => ({ file: handoffFile }), prepareHandoff: () => ({ handoffFile }),
+  });
+  t.after(() => router.close());
+  const handlers = new Map();
+  registerIpc({ handle: (name, fn) => handlers.set(name, fn), router, settings, claude: provider });
+  let bridge;
+  loadPreload('electron/preload.cjs', {
+    contextBridge: { exposeInMainWorld(_name, api) { bridge = api.nativeSession; } },
+    ipcRenderer: { async invoke(channel, ...args) {
+      assert.equal(channel, 'native:answer');
+      assert.equal(router.switchState('t').phase, 'preparing');
+      return { ok: true, value: await handlers.get(channel)(...args) };
+    } },
+  });
+  const { runtimeSessionId } = await router.start('t', { agent: 'claude' });
+  await router.reconcileLead('p', new Set(['t']));
+  const { changeId } = router.switchState('t');
+  const offer = value => bridge.answer('t', runtimeSessionId, `handoff-${changeId}`, { handoff: { changeId, draft: value } });
+  const latest = { ...draft(2), text: 'Revised draft' };
+  // Deliver both in the same turn so the queued commit cannot reject the second offer just because preparation ended.
+  const [newer, older] = await Promise.all([offer(latest), offer(draft(1))]);
+  assert.deepEqual(newer.value, { changeId, version: 2, accepted: true });
+  assert.deepEqual(older.value, { accepted: false });
+  await router.settled();
+  assert.equal(router.switchState('t').outcome, 'switched');
+  assert.deepEqual(router.snapshot('t').handoff.draft, latest);
 });
 
 test('IPC accepts bounded frozen switch/handoff shapes and rejects extra options, invalid versions and file paths', () => {

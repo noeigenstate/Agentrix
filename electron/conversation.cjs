@@ -19,7 +19,7 @@ function setConversationTranslator(translate) { conversationTranslator = transla
 const TEXT_LIMIT = 20000;
 // Four small pictures at most; unavailable pixels leave a marker in the same position, never a silent omission.
 let thumbnails = new PictureThumbnails();
-function pictures(parts) {
+function pictures(parts, log) {
   const found = [];
   for (const part of Array.isArray(parts) ? parts : []) {
     if (found.length >= 4) break;
@@ -37,9 +37,18 @@ function pictures(parts) {
     }
     found.push(thumbnails.file(part.path ?? part.image_path ?? src));
   }
-  return found;
+  if (!found.some(value => value instanceof Promise)) return found;
+  // Publish text and image slots now. A reset, a queue receipt or a more precise mirror may supersede them.
+  const slots = found.map(value => typeof value === 'string' ? value : pictureValues.unavailable);
+  void Promise.all(found).then(images => {
+    const queued = log.queue.findIndex(entry => entry.images === slots);
+    if (queued >= 0) log.queue[queued] = { ...log.queue[queued], images };
+    const shown = log.list.find(entry => entry.images === slots);
+    if (shown) log.put({ ...shown, images });
+  });
+  return slots;
 }
-const withImages = (entry, parts, log) => { const attached = log.pictures ? pictures(parts) : []; return attached.length ? { ...entry, images: attached } : entry; };
+const withImages = (entry, parts, log) => { const attached = log.pictures ? pictures(parts, log) : []; return attached.length ? { ...entry, images: attached } : entry; };
 
 // Older Codex events carry pictures beside their text. Normalize them before the prompt provenance check too,
 // so a local_image-only user message is a prompt, while system/tool records still fail that check.
@@ -78,7 +87,7 @@ function codexUserMessage(log, record, item, id, source) {
     const previous = log.codexUser;
     const shown = previous && log.list.find(entry => entry.id === previous.id);
     if (shown && previous.key === key && (!previous.turn || !turn || previous.turn === turn) && !previous.response) {
-      const attached = pictures(pictureSources(imageParts, previous.parts));
+      const attached = pictures(pictureSources(imageParts, previous.parts), log);
       log.put({ ...shown, images: attached }); previous.response = true;
     } else log.codexPictures = pending;
     return;
@@ -91,20 +100,24 @@ function codexUserMessage(log, record, item, id, source) {
   if (text || entry.images) log.put(entry);
 }
 // A picture Codex generated (its image_gen tool) and saved under generated_images. The reading view shows a small copy
-// made from the saved file (the main process sets how, see setThumbnailer), never the full image inline, and opens
+// made from the saved file (the main process sets how, see setGeneratedPreview), never the full image inline, and opens
 // the file itself on a click.
 const { isGeneratedImage } = require('./generated-image-path.cjs');
-// fromFile(path) and fromDataUrl(url) return a small data URL, or null to keep what there is.
-function setThumbnailer(fromFile, fromDataUrl = url => url) { thumbnails = new PictureThumbnails(fromFile, fromDataUrl); }
+// A standalone transcript reader can supply a ready preview for generated images. The app uses its file capability.
+let standalonePreview;
+function setThumbnailer(fromFile, fromDataUrl) {
+  thumbnails = new PictureThumbnails(fromFile, fromDataUrl);
+  standalonePreview = process.type === 'browser' ? null : fromFile;
+}
 let generatedPreview = null;
 function setGeneratedPreview(render) { generatedPreview = render; }
 function generatedImage(item, at) {
   const kind = item?.type === 'Extension' ? item.kind : item?.type;
   if (!['image_gen.generation', 'imageGeneration'].includes(kind) || item.status !== 'completed' || !isGeneratedImage(item.savedPath)) return null;
-  // The host serves the saved file through its selected-file preview capability.
-  // Standalone transcript readers may still inject a thumbnailer for display.
-  const src = generatedPreview ? generatedPreview(item)?.images?.[0] : thumbnails.file(item.savedPath);
-  if (!src || !generatedPreview && !dataImage(src)) return null;
+  let src;
+  try { src = generatedPreview ? generatedPreview(item)?.images?.[0] : standalonePreview?.(item.savedPath); }
+  catch { return null; }
+  if (!src || !generatedPreview && (!dataImage(src) || src.length - src.indexOf(',') - 1 > IMAGE_LIMIT)) return null;
   return { id: `g:${item.id}`, at, role: 'assistant', text: '', images: [src], generated: { path: item.savedPath, prompt: bounded(String(item.revisedPrompt || '')) } };
 }
 const bounded = text => text.length > TEXT_LIMIT ? `${text.slice(0, TEXT_LIMIT)}\n\n…` : text;

@@ -8,7 +8,7 @@ It keeps input origins, control receipts, interventions, stops, withdrawals and 
 The memory gate keeps its own bookkeeping there too: which contract versions a run was shown (`contracts-delivered`) the code state read at its handback (`handback-state`) and the files that changed in its scope during it (`changed-files`). `listRunFacts` returns these three only when asked for by type.
 A provider-session query includes every dispatch using the same worker conversation, including later dispatches that resume it.
 A future schema is unavailable to readers. Writers can use the durable queue in that case.
-Both text backup generations store the extra table in the checksummed `runFacts` header field.
+Both text backup generations stream the extra table as NDJSON body rows in backupVersion 2 (and restore older backupVersion 1 backups that carried it in the checksummed `runFacts` header field).
 A backup an older release wrote may also carry the retired keyed memories there (`memoryKeyRevisions`, `memoryKeyEdits`): restore checks their shape and reads past them.
 A run's steps live in `run_steps`, `run_step_heads` and `run_steps_since`, added in place the same way. They are a rewritable view, not evidence:
 updated by step ID, merged past 300 steps, written without the durable queue and left out of the text backups.
@@ -46,7 +46,7 @@ run was shown with the live ones and with the contracts on the files it changed 
 or its brief names, and the drafts of its task and of the tasks under the same parent; a reviewer those four kinds on the files the tasks under review changed, and their drafts;
 a read-only member the verified decisions, contracts and constraints, and the pitfalls and dead ends on paths its brief names. `search`, `getEntry` and `teamBrief` share that rule,
 and a read that names no reader returns no entry. An invalidated entry reaches no model. A locked entry leads every section that may show it and no budget drops it: when the section
-cannot hold the locked entries in full, each is listed by key and title with where to read it. Both text backup generations carry the three tables in the checksummed header fields `teamEntries`, `teamEntryAnchors` and `teamEntryEvents`.
+cannot hold the locked entries in full, each is listed by key and title with where to read it. Both text backup generations stream the three tables as NDJSON body rows in order (`team_entries`, `team_entry_anchors`, `team_entry_events`) in backupVersion 2 and still restore backupVersion 1 backups that carried them in header fields.
 The idle check never reads or writes them.
 The idle check runs on the memory thread once a project has had no write for a minute and no request is in flight. An open run row counts as a running role only while
 its helper's entry on the team board (`board/<run id>.json`) names a living process. Opening a project and each idle check end rows whose helper is gone through the
@@ -71,7 +71,7 @@ It joins admitted role results and matches snapshot entries to durable records o
 - `importLegacyProject` (`electron/features/memory/import-legacy.cjs`) — import old team, conversation and Git sources into deterministic rows. Check each team's legacy file against stored evidence for cleanup.
 - `listLegacyFiles` (`electron/features/memory/legacy-files.cjs`) — find historical team projections, check their file identities and read their formats for migration.
 - `cleanupLegacyFiles` (`electron/features/memory/legacy-cleanup.cjs`) — remove verified historical projections after refreshing both backups and checking active roles and file identity.
-- `exportBackupJsonl` (`electron/features/memory/backup.cjs`) — export a consistent v5 snapshot; `rebuildFromBackup` restores it and replays newer durable writes; `createBackupScheduler` schedules desktop backup exports and caps exit waiting.
+- `exportBackupJsonl` (`electron/features/memory/backup.cjs`) — stream a consistent v5 snapshot (`backupVersion: 2`); `rebuildFromBackup` restores v1 and v2 backups, replays newer durable writes and reports any retention eviction marker; `createBackupScheduler` schedules desktop backup exports with failure backoff, tiered `recovery-writes` retention and capped exit waiting.
 - `registerMemoryIpc` (`electron/features/memory/ipc.cjs`) — desktop integration, main-window identity checks, `createMainMemory` and the idle check on the memory thread (`createIdleScheduler`: it yields to incoming requests and is cancelled at once on flush). `memory:run-view` reads one run; SSH runs answer remote. `memory:entries` lists team memory for the owner; `memory:entry-confirm`, `memory:entry-lock`, `memory:entry-unlock` and `memory:entry-invalidate` act on an entry; `memory:rules`, `memory:rule-save` and `memory:rule-revoke` list and write the owner's rules. Each write carries a proof of that one call made in the main process.
 - `roomRecord` (`electron/features/memory/room-records.cjs`) — storage shapes and readers for room entries, delivery proofs and handbacks.
 - `proposalFields` (`electron/features/memory/entry-shape.cjs`) — the shape the write gate checks as JSON Schema properties. The `propose_memory` tool of the role tools writes the same schema and a test holds the two equal. The dead end fields of `finish_role` are held to the same sizes by test.

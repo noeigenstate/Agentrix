@@ -952,6 +952,21 @@ test('a role brief is the task, owner rules, the board, related records and role
   assert.match(tight, /## Owner rules\n[\s\S]*Never drop formal owner rules/);
 });
 
+test('a brief reads its records in one snapshot and skips the settled-task scans while no task is old enough to settle', t => {
+  const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
+  const f = fixture(t), memory = f.connect();
+  const { task_id: delivered } = memory.writer.planTask({ title: 'Delivered yesterday', description: 'Awaiting review', allow: ['src/protected.js'] });
+  memory.db.prepare("UPDATE tasks SET status='handed_back' WHERE id=?").run(delivered);
+  const run = memory.writer.createRun({ title: 'Fix protected file', description: 'Work on src/protected.js', seat: 'backend', allow: ['src/protected.js'] });
+  const exec = memory.db.exec.bind(memory.db), prepare = memory.db.prepare.bind(memory.db), statements = [], queries = [];
+  t.mock.method(memory.db, 'exec', sql => { statements.push(sql); return exec(sql); });
+  t.mock.method(memory.db, 'prepare', sql => { queries.push(sql); return prepare(sql); });
+  const card = dispatchMemoryContext(memory, run.run_id, run.task_id, { allow: ['src/protected.js'], seat: 'backend' }, Buffer.from('Fix src/protected.js'), () => {}, null);
+  assert.match(card, /Delivered yesterday/);
+  assert.deepEqual(statements, ['BEGIN', 'COMMIT']);
+  assert.equal(queries.some(sql => /fixed_by_task_id FROM bugs|json_each\(\?\)\) ORDER BY updated_at/.test(sql)), false);
+});
+
 test('the owner message of the turn not yet answered and the records of this task and run are no related records', t => {
   const { dispatchMemoryContext } = require('../electron/features/agents/dispatch-memory.cjs');
   const f = fixture(t), memory = f.connect(), now = Date.now();

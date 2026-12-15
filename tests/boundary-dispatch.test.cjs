@@ -21,7 +21,8 @@ const requires = source => [...source.matchAll(/\brequire\s*\(\s*['"]([^'"]+)['"
 function assertKeptRules(text, { agent, readOnly, small, toOwner, label }) {
   const has = (pattern, what) => assert.match(text, pattern, `${label}: ${what}`);
   if (readOnly) {
-    has(agent === 'codex' ? /^- Scope: This task is read-only: change, create and delete no file\.$/m
+    has(agent === 'codex'
+      ? /^- Scope: This task is read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\.$/m
       : /^- Scope: This task is read-only: do not change, create, or delete project files\.$/m, 'read-only scope');
     if (agent === 'claude') has(/^- Read-only tool permissions do not sandbox shell commands\. Run only commands that leave files unchanged\.$/m, 'shell scope');
     if (agent === 'agy') has(/^- For this read-only role, execute only commands that leave files unchanged\.$/m, 'shell scope');

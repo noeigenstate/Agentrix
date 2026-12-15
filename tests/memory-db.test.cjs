@@ -963,3 +963,30 @@ test('a write to the retired keyed memories that an older release left in the qu
   assert.deepEqual(createMemoryReader(db).search({ query: 'release-steps' }).items, []);
   assert.deepEqual(db.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_key%'").all(), []);
 });
+
+test('a committed write leaves one receipt named by its sequence, flushed outside the write lock, and checks its folder once', t => {
+  const dir = makeDir(t);
+  using db = openMemoryDb(path.join(dir, 'memory.db'));
+  const writer = createMemoryWriter(db);
+  const write = id => writer.appendTimeline({ id, kind: 'system_notice', body: 'Receipt ' + id, provenance: 'system_recovery' });
+  write('first');
+  const exec = db.exec.bind(db), realpath = fs.realpathSync.native, fsync = fs.fsyncSync, rename = fs.renameSync;
+  let locked = false;
+  const flushes = [], renames = [], resolved = [];
+  t.mock.method(db, 'exec', sql => {
+    const result = exec(sql);
+    locked = sql === 'BEGIN IMMEDIATE' || locked && !/^(COMMIT|ROLLBACK)/.test(sql);
+    return result;
+  });
+  t.mock.method(fs, 'fsyncSync', fd => { flushes.push(locked); return fsync(fd); });
+  t.mock.method(fs, 'renameSync', (from, to) => { renames.push(path.basename(path.dirname(to))); return rename(from, to); });
+  t.mock.method(fs.realpathSync, 'native', file => { resolved.push(file); return realpath(file); });
+  write('second');
+  write('third');
+  assert.ok(flushes.length >= 2 && !flushes.includes(true), 'no receipt is flushed while the write lock is held');
+  assert.deepEqual(renames, ['recovery-writes', 'recovery-writes']);
+  assert.deepEqual(resolved, []);
+  assert.equal(fs.existsSync(path.join(dir, 'pending-writes')), false);
+  const seqs = db.prepare('SELECT seq FROM memory_writes ORDER BY seq').all().map(row => String(row.seq).padStart(16, '0'));
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'recovery-writes')).map(name => name.slice(0, 16)), seqs);
+});

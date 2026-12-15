@@ -356,7 +356,9 @@ const codexWorker = Object.freeze({
   routingVerdict: strictRoutingVerdict,
   applyRateRecord: (meter, record) => meter.codex(record),
   parseSettings: codexSettings,
-  rules: workerRules({ readOnlyScope: 'This task is read-only: change, create and delete no file.' }),
+  rules: workerRules({
+    readOnlyScope: 'This task is read-only: do not change, create, or delete project files. You may use the system temp directory for temporary files. Clean them up afterward.',
+  }),
 });
 
 const agyWorker = Object.freeze({

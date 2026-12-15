@@ -7,9 +7,6 @@ const button = (name, selector) => field(name, selector, { text: true, button: t
 const check = (name, pass, detail = '') => ({ name, pass, detail });
 const cardFor = (page, name) => page.locator('.team-member-main').filter({ has: page.getByText(name, { exact: true }) });
 const markFor = status => status === 'idle' || status === 'unread' ? 'online' : status;
-// A role's card and window read its calls, which carry no owner wait since f5e2b91c retired it: a waiting role reads as working there (blue).
-// Only the @ list, from main's room members, still marks it amber.
-const cardStatus = status => status === 'awaiting' ? 'working' : status;
 const colorFor = { online: '--success', working: '--running', awaiting: '--warning', stuck: '--danger' };
 
 // pseudo: the colour of the element's ::before (a dot drawn before its words) in place of its own.
@@ -53,8 +50,8 @@ async function directory({ app, page, shot }) {
   // Finish one call after the team is visible to reproduce a genuinely unread reply.
   await page.locator('.team-directory-list').waitFor();
   await app.evaluate(() => globalThis.uiAcceptanceUnread());
-  for (const [seat, name, listed, word] of members) {
-    const card = cardFor(page, name), mark = '.team-member-dot, .team-member-clock', status = cardStatus(listed);
+  for (const [seat, name, status, word] of members) {
+    const card = cardFor(page, name), mark = '.team-member-dot, .team-member-clock';
     await card.scrollIntoViewIfNeeded();
     const extra = await card.evaluate((el, [status, word]) => {
       const li = el.closest('li'), preview = el.querySelector('.team-member-preview');
@@ -78,7 +75,7 @@ async function memberWindow({ app, page, shot }) {
     } else await cardFor(page, name).click();
     const head = page.locator('.member-window-head'), mark = '.member-window-avatar .member-window-dot, .member-window-clock';
     await head.getByText(name, { exact: true }).waitFor();
-    const state = markFor(cardStatus(status)), extra = [check('标题栏状态', await head.locator('.member-window-avatar.is-' + state).count() === 1)];
+    const state = markFor(status), extra = [check('标题栏状态', await head.locator('.member-window-avatar.is-' + state).count() === 1)];
     if (state !== 'offline') extra.push(await colorCheck(head.locator(mark), '标题栏状态点颜色', colorFor[state]));
     await shot(seat, head, [field('状态标记', mark), label('名字', '.member-window-who b'), label('状态说明', '.member-window-status'), field('操作按钮', '.member-window-actions')], extra);
     await head.locator('[data-close]').click();

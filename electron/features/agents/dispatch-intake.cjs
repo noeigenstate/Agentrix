@@ -388,6 +388,11 @@ function createDispatchIntake(deps) {
         try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
       }
       if (notifyLead) deps.roleEnded?.(s, project, event, release);
+      else if (ending) {
+        // No lead input will arrive to settle this end in the conversation's outbox.
+        try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished' }); }
+        catch (error) { deps.report?.(error); }
+      }
       if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
         const updated = calls.byId(`dispatch:${event.id}`);
         if (ending && event.mentionsOwner === true) {
@@ -470,6 +475,13 @@ function createDispatchIntake(deps) {
       const current = () => sessions.get(id);
       return new AgentCalls({ terminalId: id, changed: () => scheduleState(), finished: s.recordRun, local: project.kind !== 'ssh', facts: deps.runFacts,
         readDispatchReceipt: (call, alive) => deps.readRoleReceipt?.(call.cwd, call.key, alive === false ? current()?.bootstrapFile : undefined),
+        readDispatchWaiting: async call => {
+          if (project.kind === 'ssh' || call?.done || call?.reviewed || !UUID_RE.test(call?.key)) return null;
+          try {
+            const result = await deps.readRunView?.(project, call.key, call.cwd || project.path);
+            return result?.view?.state === 'waiting' ? 'owner' : null;
+          } catch { return null; }
+        },
         roles: () => current()?.remoteConnection?.appliedRouting?.roles ?? deps.routing?.sessionRoles?.(project.id) ?? null,
         conductor: () => (current()?.remoteConnection?.appliedRouting?.conductor ?? deps.routing?.seatsInfo?.(project.id)?.conductor) === true,
         dispatchAlive: async call => {

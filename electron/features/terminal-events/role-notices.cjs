@@ -10,36 +10,70 @@ const noticeKey = ({ id, kind, sequence }) => kind === 'waiting' ? `${id}:wait:$
 const received = notice => !!(notice.hook || notice.record || notice.queue);
 const validJournal = data => data?.version === 1 && Array.isArray(data.runs) && Array.isArray(data.notices);
 
+function parseJournal(text) {
+  const data = JSON.parse(text);
+  if (!validJournal(data)) throw new Error('Invalid terminal role notices');
+  return data;
+}
+
+function indexTyped(typed, id, data) {
+  const threads = new Map();
+  for (const { thread, record } of data.notices) {
+    if (!record) continue;
+    if (!threads.has(thread)) threads.set(thread, new Set());
+    threads.get(thread).add('u:' + record);
+  }
+  if (threads.size) typed.set(id, threads);
+  else typed.delete(id);
+}
+
+// Keep only the older typed records and the ids of the journals found at startup.
+async function indexJournals(deps, folder, journals, forgotten, typed) {
+  const ids = [];
+  let files;
+  try {
+    if (!(await fs.promises.lstat(folder)).isDirectory()) return ids;
+    files = await fs.promises.readdir(folder, { withFileTypes: true });
+  } catch (error) {
+    if (error.code !== 'ENOENT') deps.report(error);
+    return ids;
+  }
+  for (const file of files) {
+    if (deps.quitting) break;
+    const id = file.name.slice(0, -5);
+    if (!file.isFile() || !file.name.endsWith('.json') || !noticeId(id) || forgotten.has(id)) continue;
+    try {
+      if (!journals.has(id)) {
+        const data = parseJournal(await fs.promises.readFile(path.join(folder, file.name), 'utf8'));
+        // A pane may have loaded or closed while the read was pending.
+        if (!journals.has(id) && !forgotten.has(id)) indexTyped(typed, id, data);
+      }
+      if (journals.get(id) !== null) ids.push(id);
+    } catch (error) { if (error.code !== 'ENOENT') deps.report(error); }
+  }
+  return ids;
+}
+
 // Which role and system notices a pane's lead was told, one journal per pane, so each is told once across restarts. The
 // journals keep the name of the terminal-lead era: older records stay readable, and their typed batches still read as
 // Agentrix's own words in a conversation's history.
 function createRoleNotices(deps) {
   // journals: a pane's journal, read when that pane is first asked about. typed: per pane, the older typed records by thread.
-  const journals = new Map(), typed = new Map();
-  let indexed = false;
+  const journals = new Map(), typed = new Map(), forgotten = new Set();
+  let indexing;
   const directory = () => deps.directory ?? deps.app.getPath('userData');
   const folder = () => path.join(directory(), 'terminal-role-notices');
   const fileOf = id => path.join(folder(), id + '.json');
-  function indexTyped(id, data) {
-    const threads = new Map();
-    for (const { thread, record } of data.notices) {
-      if (!record) continue;
-      if (!threads.has(thread)) threads.set(thread, new Set());
-      threads.get(thread).add('u:' + record);
-    }
-    if (threads.size) typed.set(id, threads);
-    else typed.delete(id);
-  }
-  function readJournal(id) {
-    const data = JSON.parse(fs.readFileSync(fileOf(id), 'utf8'));
-    if (!validJournal(data)) throw new Error('Invalid terminal role notices');
-    return data;
-  }
   function journal(id) {
     if (!noticeId(id)) return null;
+    // A closed primary pane can start again under the project's id.
+    if (forgotten.has(id)) {
+      if (!deps.sessions?.has(id)) return null;
+      forgotten.delete(id);
+    }
     if (!journals.has(id)) {
       let data = { version: 1, runs: [], notices: [] };
-      try { data = readJournal(id); }
+      try { data = parseJournal(fs.readFileSync(fileOf(id), 'utf8')); }
       catch (error) {
         if (error.code !== 'ENOENT') {
           journals.set(id, null);
@@ -48,12 +82,13 @@ function createRoleNotices(deps) {
         }
       }
       journals.set(id, data);
-      indexTyped(id, data);
+      indexTyped(typed, id, data);
     }
     return journals.get(id);
   }
   function hasRoleNotice(id, key, data = journal(id)) {
-    return data?.nativeNotices?.includes(noticeKey(key)) || data?.notices.some(notice => received(notice) &&
+    if (!data) return false;
+    return data.nativeNotices?.includes(noticeKey(key)) || data.notices.some(notice => received(notice) &&
       notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
   }
   function markRoleNotice(id, key) {
@@ -66,38 +101,38 @@ function createRoleNotices(deps) {
     }
     if (data && key.kind === 'finished') void deps.settleRoleDelivery?.(id, key.id);
   }
-  // Older typed records are indexed once, without keeping the other panes' journals in memory.
-  function indexAll() {
-    let files;
-    try { files = fs.readdirSync(folder()); }
-    catch (error) {
-      // A fresh profile has no notice records until the first one is saved.
-      if (error.code === 'ENOENT') return true;
-      deps.report(error);
-      return false;
-    }
-    for (const file of files) {
-      const id = file.slice(0, -5);
-      if (!file.endsWith('.json') || !noticeId(id) || journals.has(id)) continue;
-      try { indexTyped(id, readJournal(id)); } catch (error) { deps.report(error); }
-    }
-    return true;
-  }
+  const warmRoleNotices = () => indexing ??= indexJournals(deps, folder(), journals, forgotten, typed);
   function roleNoticeSender(thread, entry) {
     if (entry.role !== 'user' || !thread) return entry;
-    if (!indexed && !(indexed = indexAll())) return entry;
+    void warmRoleNotices();
     // A record typed before notices were tagged, or one whose echo was never matched, is known by its text alone.
     const system = [...typed.values()].some(threads => threads.get(thread)?.has(entry.id)) || isNoticeText(entry.text);
     return system ? { ...entry, sender: { kind: 'system' }, internal: true } : entry;
   }
-  // A closed pane's journal goes with it. On quit only memory is dropped: restored panes must not be told again.
-  function forgetRoleNotices(id) {
+  function forget(id) {
     journals.delete(id);
     typed.delete(id);
-    if (!noticeId(id) || deps.quitting) return;
+    forgotten.add(id);
+  }
+  const ready = () => !deps.quitting && deps.workspaceLoaded !== false;
+  // A closed pane's journal goes with it. On quit only memory is dropped: restored panes must not be told again.
+  function forgetRoleNotices(id) {
+    if (!noticeId(id)) return;
+    forget(id);
+    if (!ready()) return;
     try { fs.rmSync(fileOf(id), { force: true }); } catch (error) { deps.report(error); }
   }
-  return { roleNoticeSender, hasRoleNotice, markRoleNotice, forgetRoleNotices };
+  async function pruneOrphanRoleNotices(liveTerminalIds) {
+    if (!ready() || !Array.isArray(liveTerminalIds) && !(liveTerminalIds instanceof Set)) return;
+    const live = new Set(liveTerminalIds);
+    for (const id of await warmRoleNotices()) {
+      if (!ready()) return;
+      if (live.has(id) || deps.store?.findTerminal?.(id) || deps.sessions?.has(id) || forgotten.has(id)) continue;
+      forget(id);
+      try { await fs.promises.rm(fileOf(id), { force: true }); } catch (error) { deps.report(error); }
+    }
+  }
+  return { roleNoticeSender, hasRoleNotice, markRoleNotice, forgetRoleNotices, warmRoleNotices, pruneOrphanRoleNotices };
 }
 
 module.exports = { createRoleNotices };

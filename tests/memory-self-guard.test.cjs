@@ -104,6 +104,21 @@ test('the source guard leaves a v5 database and its queue intact', t => {
   assert.deepEqual(fs.readFileSync(pending), queued);
 });
 
+test('a write folder checked once is checked again after it is replaced by a link to the source memory', t => {
+  const checkout = temporaryDirectory(t);
+  initGit(checkout);
+  const source = storageAt(checkout), protectedDir = teamDir(checkout), spool = path.join(checkout, 'spool');
+  fs.mkdirSync(spool);
+  fs.mkdirSync(protectedDir);
+  source.spoolWrite(spool, 'appendTimeline', { args: [{ body: 'outside the source memory' }] });
+  source.spoolWrite(spool, 'appendTimeline', { args: [{ body: 'from the checked folder' }] });
+  fs.rmSync(spool, { recursive: true });
+  fs.symlinkSync(protectedDir, spool, 'junction');
+  assert.throws(() => source.spoolWrite(spool, 'appendTimeline', {}), { code: 'memory_db_self_guard' });
+  assert.throws(() => source.prepareReceipt(spool, 'appendTimeline', { id: 'receipt' }), { code: 'memory_db_self_guard' });
+  assert.deepEqual(fs.readdirSync(protectedDir), []);
+});
+
 test('direct backup export and rebuild refuse source memory before creating any destination', async t => {
   const checkout = temporaryDirectory(t);
   initGit(checkout);

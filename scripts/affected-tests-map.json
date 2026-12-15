@@ -169,11 +169,6 @@
       "src/features/native-session/BOUNDARY.md",
       "src/features/agents/BOUNDARY.md"
     ],
-    "tests/terminal-role-notices.test.cjs": [
-      "electron/app/BOUNDARY.md",
-      "electron/features/agents/lead-runs/BOUNDARY.md",
-      "electron/features/terminal-events/BOUNDARY.md"
-    ],
     "tests/module-audit-regressions.test.cjs": [
       "electron/features/claude-runtime/BOUNDARY.md",
       "electron/features/cli-adapters/BOUNDARY.md",
@@ -560,21 +555,21 @@
         "electron/features/memory/query.cjs"
       ],
       "reason": "The desktop dispatch memory module loads the database, writer and reader on demand for admission, related checks, control facts and handback.",
-      "digest": "e797379cbe9e0aa6ffea704324eb60e92a55dbec96c32ccdaf8a78c0cdb4df8c"
+      "digest": "9111a0e1df5502280c1727ea55c60ae24cb6169520e584de036a9de58ee5c90b"
     },
     "electron/features/memory/write.cjs": {
       "targets": [
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "87f7e3a2ea39d6b09ca3d628edd18cf56ef29b8069b48a96adc63235ff18d602"
+      "digest": "41b95263b8da595c1ee5b699b1b223146759ac841a31dac097271fe70547f0cf"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "c562071bdeab5ae2c44dd0b743767f0007e140a925b427a093110d8c4458f02e"
+      "digest": "9205768eb30e509604de8fe3199b6ae70403e1f3e5da9ba6616c6fa7cd605c08"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [

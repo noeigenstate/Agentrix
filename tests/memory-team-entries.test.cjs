@@ -384,12 +384,18 @@ test('every draft line of a brief is marked UNVERIFIED 待核实, the section en
   }
 });
 
-function rewriteBackup(file, change) {
-  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+const backupRecords = file => fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+
+// The layout of a release without team memory: no backupVersion, run facts in the header and no team tables.
+function rewriteAsOlderRelease(file) {
+  const [header, ...records] = backupRecords(file);
   records.pop();
-  change(records[0]);
-  const body = records.map(record => JSON.stringify(record) + '\n').join('');
-  fs.writeFileSync(file, body + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(body).digest('hex') }) + '\n', { mode: 0o600 });
+  delete header.backupVersion;
+  const facts = records.filter(record => record.table === 'run_facts').map(record => record.row);
+  if (facts.length) header.runFacts = facts;
+  const kept = [header, ...records.filter(record => record.table !== 'run_facts' && !TEAM.includes(record.table))];
+  const body = kept.map(record => JSON.stringify(record) + '\n').join('');
+  fs.writeFileSync(file, body + JSON.stringify({ rows: kept.length - 1, sha256: createHash('sha256').update(body).digest('hex') }) + '\n', { mode: 0o600 });
 }
 
 test('both backup generations round-trip team memory, a backup an older release wrote without it restores, and a queued proposal replays once', async t => {
@@ -413,9 +419,13 @@ test('both backup generations round-trip team memory, a backup an older release 
     saved = dump(db, TEAM);
   } finally { db.close(); }
   assert.deepEqual([saved.team_entries.length, saved.team_entry_anchors.length, saved.team_entry_events.length], [3, 2, 6]);
-  const header = name => JSON.parse(fs.readFileSync(path.join(backupDir, name), 'utf8').split('\n')[0]);
-  assert.deepEqual(header('memory-backup.jsonl').teamEntries.map(row => row.state).sort(), ['draft', 'superseded', 'verified']);
-  assert.deepEqual([header('memory-backup.1.jsonl').teamEntries.length, header('memory-backup.1.jsonl').teamEntryEvents.length], [1, 2]);
+  const rowsOf = (name, table) => backupRecords(path.join(backupDir, name)).filter(record => record.table === table).map(record => record.row);
+  assert.deepEqual(rowsOf('memory-backup.jsonl', 'team_entries').map(row => row.state).sort(), ['draft', 'superseded', 'verified']);
+  assert.deepEqual([rowsOf('memory-backup.1.jsonl', 'team_entries').length, rowsOf('memory-backup.1.jsonl', 'team_entry_events').length], [1, 2]);
+  // The header names no table; team entries follow every other table and lead their anchors and events.
+  const [header, ...body] = backupRecords(file), order = [...new Set(body.slice(0, -1).map(record => record.table))];
+  assert.deepEqual(header, { format: 'agentrix.memory-backup', version: 5, backupVersion: 2 });
+  assert.deepEqual(order.slice(order.indexOf('memory_writes') + 1).filter(table => table !== 'run_facts'), ['team_entries', 'team_entry_anchors', 'team_entry_events']);
 
   fs.writeFileSync(filename, 'damaged database');
   assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 0);
@@ -429,7 +439,7 @@ test('both backup generations round-trip team memory, a backup an older release 
   } finally { rebuilt.close(); }
 
   // The backup of a release that had no team memory: the same rows without the three header fields.
-  rewriteBackup(file, record => { for (const field of ['teamEntries', 'teamEntryAnchors', 'teamEntryEvents']) delete record[field]; });
+  rewriteAsOlderRelease(file);
   fs.rmSync(path.join(backupDir, 'memory-backup.1.jsonl'), { force: true });
   fs.writeFileSync(filename, 'damaged database');
   assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 0);

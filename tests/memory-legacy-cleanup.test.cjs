@@ -62,8 +62,8 @@ test('legacy deletion waits for an empty board, backs up every projection, and k
   for (const name of protectedDirs) assert.equal(fs.readFileSync(file(name + '/sentinel'), 'utf8'), 'retain');
   for (const backup of ['memory-backup.jsonl', 'memory-backup.1.jsonl']) {
     const records = fs.readFileSync(file('backups/' + backup), 'utf8').trimEnd().split('\n').map(JSON.parse);
-    assert.equal(records[0].version, 5);
-    assert.deepEqual(records[0].runFacts.map(row => JSON.parse(row.fact_json)), [fact]);
+    assert.deepEqual(records[0], { format: 'agentrix.memory-backup', version: 5, backupVersion: 2 });
+    assert.deepEqual(records.filter(row => row.table === 'run_facts').map(({ row }) => JSON.parse(row.fact_json)), [fact]);
     assert.ok(records.some(row => row.table === 'timeline' && row.row.body === 'Keep the unevaluated preface.'));
   }
 });

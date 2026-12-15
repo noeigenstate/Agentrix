@@ -9,6 +9,23 @@ const { createRoleNotices } = require('../electron/features/terminal-events/role
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
+const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+
+test('the pane reads owner waits only for an active local dispatch and an unavailable record clears the wait', async () => {
+  class AgentCalls {
+    static forTerminal(_sessions, _id, create) { return create(); }
+    constructor({ readDispatchWaiting }) { this.read = readDispatchWaiting; }
+  }
+  const project = { id: 'project', kind: 'local' }, call = { key: randomUUID(), cwd: '/repo' }, reads = [];
+  const intake = createDispatchIntake({ AgentCalls, sessions: new Map(), async readRunView(...args) {
+    reads.push(args);
+    if (reads.length === 3) throw new Error('unavailable');
+    return { view: { state: reads.length === 1 ? 'waiting' : 'running' } };
+  } });
+  const { read } = intake.callsOf({ terminalId: 'pane' }, project);
+  assert.deepEqual([await read(call), await read(call), await read(call), await read({ ...call, done: true })], ['owner', null, null, null]);
+  assert.deepEqual(reads, Array(3).fill([project, call.key, call.cwd]));
+});
 
 test('live deliverSystemNotice and roleEnded through router always mark user-message internal even without provider clientMessageId', async t => {
   const published = [], project = { id: 'p', kind: 'local' };

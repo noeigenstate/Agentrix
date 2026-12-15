@@ -24,7 +24,7 @@ const CONFIGURED = { sandbox: { type: 'readOnly', networkAccess: false }, approv
 function codexServer({
   apply = params => params.sandbox ? { type: TYPES[params.sandbox] } : CONFIGURED.sandbox,
   settle, reviewer, initialReviewer = 'user', appliedApprovalPolicy, noise = [], silentProbe = false, announceProbe = true,
-  reject = {}, readiness = 'ready', version = '0.167.0', onWrite = () => {}, threadId = 'owner-thread', commandCwd = cwd => cwd,
+  reject = {}, readiness = 'ready', version = '0.167.0', onWrite = () => {}, threadId = 'owner-thread', commandCwd = cwd => cwd, profile,
 } = {}) {
   const child = new EventEmitter(), wire = [], waits = [];
   let probes = 0, starts = 0;
@@ -47,13 +47,14 @@ function codexServer({
         else if (request.method === 'windowsSandbox/readiness') result = { status: readiness };
         else if (request.method === 'command/exec') result = { exitCode: 0, stdout: commandCwd(p.cwd) };
         else if (['thread/start', 'thread/resume'].includes(request.method)) {
+          if (p.permissions && !profile) return send({ id: request.id, error: { code: -32600, message: 'Unknown permissions' } });
           const id = p.threadId || (p.ephemeral ? `probe-${++probes}` : ++starts === 1 ? threadId : `${threadId}-${starts}`), configured = !p.sandbox && !p.approvalPolicy;
           const thread = { id, turns: [], status: { type: 'idle' }, ephemeral: p.ephemeral === true };
           if (request.method === 'thread/start' && (!p.ephemeral || announceProbe)) notify('thread/started', { thread });
           if (p.ephemeral && silentProbe) return;
           result = { thread, cwd: p.cwd, model: 'gpt-6.1-sol', reasoningEffort: 'high', serviceTier: null,
             approvalPolicy: appliedApprovalPolicy ?? p.approvalPolicy ?? CONFIGURED.approvalPolicy, ...(initialReviewer === null ? {} : { approvalsReviewer: initialReviewer }), sandbox: apply(p),
-            activePermissionProfile: configured ? CONFIGURED.activePermissionProfile : null };
+            activePermissionProfile: configured ? CONFIGURED.activePermissionProfile : null, ...(p.permissions && profile(p)) };
         } else if (request.method === 'thread/unsubscribe') result = { status: 'unsubscribed' };
         else if (request.method === 'thread/turns/list') result = { data: [], nextCursor: null, backwardsCursor: null };
         else if (request.method === 'turn/start') result = { turn: { id: 'turn-1', status: 'inProgress', items: [] } };
@@ -178,7 +179,72 @@ test('dispatched and read-only sessions keep their own sandbox and approvals wha
   }
 });
 
-test('read-only Codex dispatch passes readOnly sandboxPolicy with networkAccess enabled on every turn', async t => {
+const review = { owner: 'dispatch', readOnly: true, cwd: path.resolve(os.tmpdir(), '..', 'agx-project') };
+const appliedProfile = p => ({ activePermissionProfile: { id: p.permissions, extends: null }, runtimeWorkspaceRoots: [],
+  sandbox: { type: 'workspaceWrite', writableRoots: [os.tmpdir()], networkAccess: true, excludeTmpdirEnvVar: true, excludeSlashTmp: true } });
+
+test('read-only dispatch starts and resumes with a unique temp-only profile and keeps it on turns', async t => {
+  const ids = new Set();
+  for (const resume of [false, true]) {
+    const server = codexServer({ version: '0.177.4', profile: appliedProfile });
+    const { session } = runtime(t, { server, spec: { ...review, providerSessionId: resume ? 'owner-thread' : null } });
+    await session[resume ? 'resume' : 'start']();
+    const { params: p } = server.threadRequests(resume ? 'thread/resume' : 'thread/start')[0];
+    ids.add(p.permissions);
+    assert.deepEqual([p.sandbox, p.approvalPolicy, p.runtimeWorkspaceRoots, p.config.default_permissions], [undefined, 'never', [], p.permissions]);
+    assert.deepEqual(p.config.permissions, { [p.permissions]: { filesystem: { ':root': 'read', [p.cwd]: 'read', [os.tmpdir()]: 'write' }, network: { enabled: true } } });
+    await session.send({ clientMessageId: 'probe', text: 'Check' });
+    assert.equal(server.wire.find(row => row.method === 'turn/start' && row.params.threadId).params.sandboxPolicy, undefined);
+    await session.close();
+  }
+  assert.equal(ids.size, 2);
+});
+
+test('SSH read-only dispatch starts and resumes without a permission profile or local paths', async t => {
+  for (const platform of ['win32', 'linux']) for (const resume of [false, true]) {
+    const server = codexServer({ version: '0.177.4', profile: appliedProfile });
+    const spec = { owner: 'dispatch', readOnly: true, providerSessionId: resume ? 'owner-thread' : null };
+    const { session } = runtime(t, { kind: 'ssh', platform, server, spec });
+    await session[resume ? 'resume' : 'start']();
+    assert.deepEqual(server.threadRequests(resume ? 'thread/resume' : 'thread/start').map(row => row.params), [{
+      cwd: '/srv/project', model: null, serviceTier: null, sandbox: 'read-only', approvalPolicy: 'never', approvalsReviewer: 'user',
+      ...(resume && { threadId: spec.providerSessionId, excludeTurns: true }),
+      config: { ...ISOLATION, ...OWN_AGENTS_LIMIT, developer_instructions: ROLE_INSTRUCTIONS },
+    }]);
+    await session.send({ clientMessageId: 'probe', text: 'Check' });
+    const turn = server.wire.find(row => row.method === 'turn/start' && row.params.threadId);
+    assert.deepEqual(turn.params.sandboxPolicy, { type: 'readOnly', networkAccess: true });
+    await session.close();
+  }
+});
+
+test('read-only dispatch falls back on profile rejection and skips the profile for projects inside temp', async t => {
+  for (const inside of [false, true]) {
+    const server = codexServer({ version: '0.177.4' });
+    const { session } = runtime(t, { server, spec: inside ? { ...review, cwd: directory(t) } : review });
+    await session.start();
+    const requests = server.threadRequests('thread/start').map(row => row.params);
+    assert.deepEqual(requests.map(p => p.sandbox), inside ? ['read-only'] : [undefined, 'read-only']);
+    const last = requests.at(-1);
+    assert.deepEqual([last.permissions, last.runtimeWorkspaceRoots, last.config.permissions, last.config.default_permissions], Array(4).fill(undefined));
+    await session.send({ clientMessageId: 'probe', text: 'Check' });
+    assert.deepEqual(server.wire.find(row => row.method === 'turn/start' && row.params.threadId).params.sandboxPolicy, { type: 'readOnly', networkAccess: true });
+    await session.close();
+  }
+});
+
+test('a read-only profile mismatch stops dispatch before a turn without a fallback', async t => {
+  for (const patch of [p => p.activePermissionProfile.id = 'other', p => p.activePermissionProfile.extends = ':workspace',
+    p => delete p.runtimeWorkspaceRoots, p => p.runtimeWorkspaceRoots.push(review.cwd), p => p.sandbox.type = 'dangerFullAccess',
+    p => p.sandbox.writableRoots.push(review.cwd), p => p.sandbox.writableRoots = [review.cwd], p => delete p.sandbox.excludeSlashTmp, p => p.sandbox.excludeTmpdirEnvVar = false]) {
+    const server = codexServer({ version: '0.177.4', profile: request => { const reply = appliedProfile(request); patch(reply); return reply; } });
+    const { session } = runtime(t, { server, spec: review });
+    await assert.rejects(session.start(), { code: 'sandbox_mismatch', requestedSandbox: 'read-only' });
+    assert.deepEqual([server.threadRequests('thread/start').length, server.wire.some(row => row.method === 'turn/start' && row.params.threadId)], [1, false]);
+  }
+});
+
+test('legacy read-only Codex dispatch passes readOnly sandboxPolicy with networkAccess enabled on every turn', async t => {
   for (const kind of ['local', 'ssh']) for (const resume of [false, true]) {
     const { session, server } = runtime(t, { kind, spec: { owner: 'dispatch', readOnly: true, providerSessionId: resume ? 'owner-thread' : null } });
     await session[resume ? 'resume' : 'start']();

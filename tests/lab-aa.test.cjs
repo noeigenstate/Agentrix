@@ -358,6 +358,13 @@ test('Docker infrastructure failures remain infrastructure failures', async t =>
   await assert.rejects(f.provider.reference(task, f.canonical.scope, f.runCtx), error => error.infrastructure === true);
 });
 
+test('a timed-out verifier fails the command without reading partial rewards or reporting a Docker outage', async t => {
+  const f = await fixture(t, { verifierCode: 124, reward: '1' }), task = await f.fetch();
+  await f.provider.prepare(task, f.canonical.scope, f.runCtx);
+  await assert.rejects(f.provider.grade(task, f.canonical.scope, f.runCtx), error => !error.infrastructure && /未正常完成/.test(error.message));
+  assert.ok(!f.docker.calls.some(([operation, , argv]) => operation === 'exec' && argv[0] === 'test'));
+});
+
 test('unavailable optional credentials do not disable local Docker tasks', async t => {
   const f = await fixture(t);
   const ctx = { ...f.ctx, credential: () => { throw new Error('fixture key store unavailable'); } };

@@ -42,14 +42,33 @@ test('successive recovery receipts reuse their private directories and archive e
   assert.deepEqual(mkdir.mock.calls.map(call => path.basename(call.arguments[0])), ['pending-writes', 'recovery-writes']);
 });
 
-function rewriteBackupVersion(file, version, edit = () => {}) {
-  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+const HEADER_FIELD = { run_facts: 'runFacts', team_entries: 'teamEntries', team_entry_anchors: 'teamEntryAnchors', team_entry_events: 'teamEntryEvents' };
+const readRecords = file => fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
+
+function writeRecords(file, records) {
+  const body = records.map(record => JSON.stringify(record) + '\n').join('');
+  fs.writeFileSync(file, body + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
+  return records.length - 1;
+}
+
+// The layout an older release wrote: no backupVersion, run facts and team memory in the header.
+function legacyRecords(file) {
+  const [header, ...records] = readRecords(file);
   records.pop();
+  delete header.backupVersion;
+  const rows = records.filter(record => {
+    if (!HEADER_FIELD[record.table]) return true;
+    (header[HEADER_FIELD[record.table]] ??= []).push(record.row);
+    return false;
+  });
+  return [header, ...rows];
+}
+
+function rewriteBackupVersion(file, version, edit = () => {}) {
+  const records = legacyRecords(file);
   records[0].version = version;
   for (const { table, row } of records.slice(1)) edit(table, row);
-  const rows = records.length - 1, body = records.map(record => JSON.stringify(record) + '\n').join('');
-  fs.writeFileSync(file, body + JSON.stringify({ rows, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
-  return rows;
+  return writeRecords(file, records);
 }
 
 for (const generation of ['current', 'previous']) test(`the ${generation} v5 text backup restores run facts without a matching run`, async t => {
@@ -63,11 +82,11 @@ for (const generation of ['current', 'previous']) test(`the ${generation} v5 tex
     ({ file } = await exportBackupJsonl(db));
   } finally { db.close(); }
   for (const name of ['memory-backup.jsonl', 'memory-backup.1.jsonl']) {
-    const [header, ...records] = fs.readFileSync(path.join(backupDir, name), 'utf8').trimEnd().split('\n').map(JSON.parse);
-    assert.equal(header.version, 5);
-    assert.deepEqual(header.runFacts.map(row => JSON.parse(row.fact_json)), [fact]);
-    assert.ok(records.every(row => row.table !== 'run_facts'));
+    const text = fs.readFileSync(path.join(backupDir, name), 'utf8'), [header, ...records] = text.trimEnd().split('\n').map(JSON.parse);
+    assert.ok(text.startsWith('{"format":"agentrix.memory-backup","version":5,"backupVersion":2}\n'));
+    assert.deepEqual(records.filter(row => row.table === 'run_facts').map(({ row }) => JSON.parse(row.fact_json)), [fact]);
     assert.equal(records.at(-1).rows, records.length - 1);
+    assert.equal(header.runFacts, undefined);
   }
   if (generation === 'previous') {
     const changed = fs.readFileSync(file, 'utf8').replace('A recoverable control', 'A changed control');
@@ -321,15 +340,13 @@ test('a text backup an older release wrote with keyed memories restores every re
     assert.equal(recordRunFact(db, fact).added, 1);
     ({ file } = await exportBackupJsonl(db));
   } finally { db.close(); }
-  // The header an older release wrote: the same checksum covers its keyed memories.
-  const records = fs.readFileSync(file, 'utf8').trimEnd().split('\n').map(line => JSON.parse(line));
-  records.pop();
+  // The header an older release wrote: the same checksum covers its run facts and keyed memories.
+  const records = legacyRecords(file);
   assert.deepEqual(Object.keys(records[0]).sort(), ['format', 'runFacts', 'version']);
   records[0].memoryKeyRevisions = [{ id: 'rev-1', key: 'release-steps', summary: 'How to release', body: 'Tag, then publish', quote: null,
     aliases_json: '[]', actor: 'orchestrator', seat: null, session_id: 'session-1', run_id: null, saved_at: 5 }];
   records[0].memoryKeyEdits = [{ id: 'edit-1', key: 'release-steps', revision: 'rev-1', summary: 'Release steps', replacement: null, edited_at: 6 }];
-  const body = records.map(record => JSON.stringify(record) + '\n').join('');
-  fs.writeFileSync(file, body + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(body).digest('hex') }) + '\n');
+  writeRecords(file, records);
 
   fs.writeFileSync(filename, 'damaged database');
   const result = await rebuildFromBackup(filename, backupDir);
@@ -343,12 +360,11 @@ test('a text backup an older release wrote with keyed memories restores every re
     assert.deepEqual(rebuilt.prepare("SELECT name FROM sqlite_schema WHERE name LIKE 'memory_key%'").all(), []);
     assert.deepEqual(read.search({ query: 'release-steps' }).items, []);
     const next = await exportBackupJsonl(rebuilt);
-    assert.deepEqual(Object.keys(JSON.parse(fs.readFileSync(next.file, 'utf8').split('\n')[0])).sort(), ['format', 'runFacts', 'version']);
+    assert.deepEqual(JSON.parse(fs.readFileSync(next.file, 'utf8').split('\n')[0]), { format: 'agentrix.memory-backup', version: 5, backupVersion: 2 });
   } finally { rebuilt.close(); }
   // A header field of the wrong shape is still an invalid backup, as before.
   records[0].memoryKeyEdits = 'none';
-  const broken = records.map(record => JSON.stringify(record) + '\n').join('');
-  fs.writeFileSync(file, broken + JSON.stringify({ rows: records.length - 1, sha256: createHash('sha256').update(broken).digest('hex') }) + '\n');
+  writeRecords(file, records);
   fs.rmSync(path.join(backupDir, 'memory-backup.1.jsonl'), { force: true });
   fs.writeFileSync(filename, 'damaged database');
   assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 1);
@@ -511,4 +527,312 @@ test('discarding a rebuild leaves queued writes available to the healthy databas
     assert.equal(opened.prepare("SELECT body FROM timeline WHERE id='queued'").get()?.body, 'Queued before a redundant rebuild');
     assert.equal(opened.spoolResult.applied, 1);
   } finally { opened.close(); }
+});
+
+function receiptsOf(folder) {
+  try { return fs.readdirSync(folder).filter(name => name.endsWith('.json')).sort(); } catch { return []; }
+}
+
+// Every export into backupDir fails as on a full disk; writes elsewhere still succeed.
+function failExports(t, backupDir) {
+  const open = fs.promises.open;
+  return t.mock.method(fs.promises, 'open', async (...args) => {
+    if (args[1] === 'wx' && String(args[0]).startsWith(backupDir)) throw Object.assign(new Error('Backup disk is full'), { code: 'ENOSPC' });
+    return open(...args);
+  });
+}
+
+test('a large export streams rows in 256 KiB chunks under a header without tables and restores every row', async t => {
+  const { filename, backupDir } = location(t), open = fs.promises.open, chunks = [];
+  let file, timelineRows;
+  {
+    using db = openMemoryDb(filename);
+    const insert = db.prepare(`INSERT INTO timeline(id,kind,speaker_kind,body,provenance,occurred_at,recorded_at)
+      VALUES(?,'owner_ask','owner',?,'ipc_send',?,?)`);
+    db.exec('BEGIN');
+    for (let index = 0; index < 1500; index++) insert.run('bulk-' + index, 'Bulk evidence ' + index + ' ' + 'x'.repeat(400), index, index);
+    db.exec('COMMIT');
+    const intercept = t.mock.method(fs.promises, 'open', async (...args) => {
+      const fd = await open(...args);
+      if (args[1] !== 'wx') return fd;
+      return { close: () => fd.close(), sync: () => fd.sync(), writeFile: chunk => { chunks.push(Buffer.byteLength(chunk)); return fd.writeFile(chunk); } };
+    });
+    ({ file } = await exportBackupJsonl(db));
+    intercept.mock.restore();
+    timelineRows = db.prepare('SELECT count(*) AS n FROM timeline').get().n;
+  }
+  assert.ok(chunks.length >= 3);
+  assert.ok(chunks.slice(0, -1).every(size => size >= 256 * 1024 && size < 257 * 1024));
+  const lines = fs.readFileSync(file, 'utf8').split('\n');
+  assert.equal(lines[0], '{"format":"agentrix.memory-backup","version":5,"backupVersion":2}');
+  const trailer = JSON.parse(lines.at(-2));
+  assert.equal(trailer.rows, lines.length - 3);
+  assert.equal(trailer.sha256, createHash('sha256').update(lines.slice(0, -2).join('\n') + '\n').digest('hex'));
+  fs.writeFileSync(filename, 'damaged database');
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  assert.deepEqual([rebuilt.restoredRows, rebuilt.invalidBackups], [trailer.rows, 0]);
+  using restored = openMemoryDb(filename, { readOnly: true });
+  assert.equal(restored.prepare("SELECT count(*) AS n FROM timeline WHERE provenance<>'system_recovery'").get().n, timelineRows);
+});
+
+test('a layout 2 backup with header tables, an unknown layout, an older version, data after the trailer or no final newline is invalid', async t => {
+  const { filename, backupDir } = location(t);
+  let file;
+  {
+    using db = openMemoryDb(filename);
+    assert.equal(recordRunFact(db, { type: 'intervention', id: 'run', messageId: 'message', at: 1, text: 'Control' }).added, 1);
+    ({ file } = await exportBackupJsonl(db));
+  }
+  const records = readRecords(file).slice(0, -1);
+  const text = fs.readFileSync(file, 'utf8');
+  const cases = [
+    () => writeRecords(file, [{ ...records[0], runFacts: [] }, ...records.slice(1)]),
+    () => writeRecords(file, [{ ...records[0], backupVersion: 3 }, ...records.slice(1)]),
+    () => writeRecords(file, [{ ...records[0], version: 4 }, ...records.slice(1)]),
+    () => writeRecords(file, [{ format: records[0].format, version: 5 }, ...records.slice(1)]),
+    () => fs.writeFileSync(file, text + '{}\n'),
+    () => fs.writeFileSync(file, text.slice(0, -1)),
+  ];
+  for (const rewrite of cases) {
+    rewrite();
+    fs.writeFileSync(filename, 'damaged database');
+    const result = await rebuildFromBackup(filename, backupDir);
+    assert.deepEqual([result.invalidBackups, result.restoredRows], [1, 0]);
+  }
+});
+
+test('a failed export prunes receipts both backups hold, past the soft limit copies the current backup over the older one, and degrades without it', async t => {
+  const { filename, backupDir } = location(t), recovery = path.join(path.dirname(filename), 'recovery-writes');
+  const current = path.join(backupDir, 'memory-backup.jsonl'), previous = path.join(backupDir, 'memory-backup.1.jsonl');
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db), soft = { recoveryBudget: { softMaxFiles: 1 } };
+  const write = id => { const before = receiptsOf(recovery); timeline(writer, id, 'Evidence ' + id); return receiptsOf(recovery).find(name => !before.includes(name)); };
+  const failing = async budget => {
+    const mock = failExports(t, backupDir);
+    try { await assert.rejects(exportBackupJsonl(db, backupDir, budget), { code: 'ENOSPC' }); } finally { mock.mock.restore(); }
+  };
+  write('one');
+  await exportBackupJsonl(db, backupDir, { pruneRecovery: false });
+  write('two');
+  await exportBackupJsonl(db, backupDir, { pruneRecovery: false, refreshPrevious: true });
+  const three = write('three');
+  await failing({});
+  assert.deepEqual(receiptsOf(recovery), [three]);
+
+  await exportBackupJsonl(db, backupDir, { pruneRecovery: false });
+  const four = write('four');
+  await failing(soft);
+  assert.deepEqual(receiptsOf(recovery), [four]);
+  assert.equal(fs.readFileSync(previous, 'utf8'), fs.readFileSync(current, 'utf8'));
+
+  write('five');
+  await exportBackupJsonl(db, backupDir, { pruneRecovery: false });
+  const six = write('six'), older = fs.readFileSync(previous, 'utf8');
+  t.mock.method(fs.promises, 'copyFile', async () => { throw Object.assign(new Error('Read-only backup folder'), { code: 'EACCES' }); });
+  await failing(soft);
+  assert.deepEqual(receiptsOf(recovery), [six]);
+  assert.equal(fs.readFileSync(previous, 'utf8'), older);
+});
+
+test('past the hard limit a failed export deletes the oldest receipts to the low water mark, keeps the newest, and a rebuild reports the eviction', async t => {
+  const { filename, backupDir } = location(t), dir = path.dirname(filename), recovery = path.join(dir, 'recovery-writes');
+  const quarantined = path.join(dir, 'quarantined-writes'), stateFile = path.join(recovery, '.retention-state');
+  fs.mkdirSync(quarantined);
+  for (let index = 0; index < 3; index++) fs.writeFileSync(path.join(quarantined, String(index).padStart(16, '0') + '-kept.json'), '{}');
+  const db = openMemoryDb(filename), writer = createMemoryWriter(db);
+  for (let index = 0; index < 8; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  const all = receiptsOf(recovery), seqOf = name => Number(name.slice(0, 16));
+  const failing = failExports(t, backupDir);
+  const evict = recoveryBudget => assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget }), { code: 'ENOSPC' });
+  try {
+    await evict({ hardMaxFiles: 5, lowWaterFiles: 3, minRetainedFiles: 2 });
+    assert.deepEqual(receiptsOf(recovery), all.slice(-3));
+    const state = JSON.parse(fs.readFileSync(stateFile, 'utf8'));
+    assert.deepEqual({ ...state, lastEvictedAt: typeof state.lastEvictedAt },
+      { version: 1, evictedCount: all.length - 3, evictedUpToSeq: seqOf(all.at(-4)), lastEvictedAt: 'number', reason: 'backup_failure_budget' });
+    await evict({ hardMaxFiles: 1, lowWaterFiles: 0, minRetainedFiles: 2 });
+    assert.deepEqual(receiptsOf(recovery), all.slice(-2));
+    await evict({ hardMaxBytes: 1, lowWaterBytes: 0, minRetainedFiles: 0 });
+    assert.deepEqual(receiptsOf(recovery), all.slice(-1));
+    assert.equal(JSON.parse(fs.readFileSync(stateFile, 'utf8')).evictedCount, all.length - 1);
+    assert.equal(receiptsOf(quarantined).length, 3);
+  } finally { failing.mock.restore(); db.close(); }
+  fs.writeFileSync(filename, 'damaged database');
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  assert.equal(rebuilt.evictedRecoveryWrites, all.length - 1);
+  using restored = openMemoryDb(filename);
+  const notice = restored.prepare("SELECT metadata_json FROM timeline WHERE provenance='system_recovery'").get();
+  assert.equal(JSON.parse(notice.metadata_json).evictedRecoveryWrites, all.length - 1);
+  await exportBackupJsonl(restored);
+  assert.equal(fs.existsSync(stateFile), false);
+});
+
+test('a second rebuild before the rebuilt database is exported still reports the evicted writes', async t => {
+  const { filename, backupDir } = location(t), recovery = path.join(path.dirname(filename), 'recovery-writes');
+  const db = openMemoryDb(filename), writer = createMemoryWriter(db);
+  for (let index = 1; index <= 2; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  await exportBackupJsonl(db, backupDir, { refreshPrevious: true });
+  for (let index = 3; index <= 10; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  const failing = failExports(t, backupDir);
+  try {
+    await assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget: { hardMaxFiles: 2, lowWaterFiles: 2, minRetainedFiles: 2 } }), { code: 'ENOSPC' });
+  } finally { failing.mock.restore(); db.close(); }
+  assert.equal(receiptsOf(recovery).length, 2);
+  const rebuildDamaged = async () => {
+    fs.writeFileSync(filename, 'damaged database');
+    const rebuilt = await rebuildFromBackup(filename, backupDir);
+    using restored = openMemoryDb(filename);
+    const rows = restored.prepare("SELECT count(*) AS n FROM timeline WHERE kind='owner_ask'").get().n;
+    const notices = restored.prepare("SELECT metadata_json FROM timeline WHERE provenance='system_recovery'").all();
+    return [rows, rebuilt.evictedRecoveryWrites, JSON.parse(notices.at(-1).metadata_json).evictedRecoveryWrites];
+  };
+  assert.deepEqual(await rebuildDamaged(), [4, 6, 6]);
+  assert.deepEqual(await rebuildDamaged(), [4, 6, 6]);
+});
+
+test('the orphaned receipts have their own hard limit and keep their newest', async t => {
+  const { filename, backupDir } = location(t), recovery = path.join(path.dirname(filename), 'recovery-writes');
+  const orphaned = path.join(recovery, 'orphaned');
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db);
+  for (let index = 0; index < 4; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  const moved = receiptsOf(recovery).slice(-4);
+  fs.mkdirSync(orphaned);
+  for (const name of moved) fs.renameSync(path.join(recovery, name), path.join(orphaned, name));
+  const kept = receiptsOf(recovery), failing = failExports(t, backupDir);
+  try {
+    await assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget: { orphanedHardMaxFiles: 2, orphanedLowWaterFiles: 1, minRetainedFiles: 1 } }));
+  } finally { failing.mock.restore(); }
+  assert.deepEqual([receiptsOf(orphaned), receiptsOf(recovery)], [moved.slice(-1), kept]);
+});
+
+test('a backup folder that cannot be locked still bounds the receipts under the recovery lock, from an export and from the scheduler', async t => {
+  const { filename, backupDir } = location(t), recovery = path.join(path.dirname(filename), 'recovery-writes');
+  const recoveryBudget = { hardMaxFiles: 4, lowWaterFiles: 2, minRetainedFiles: 2 };
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db), writeTen = from => { for (let index = from; index < from + 10; index++) timeline(writer, 'write-' + index, 'Evidence ' + index); };
+  fs.rmSync(backupDir, { recursive: true, force: true });
+  fs.writeFileSync(backupDir, 'a file in place of the backup folder');
+  writeTen(0);
+  const newest = receiptsOf(recovery).slice(-2);
+  await assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget }), { code: 'EEXIST' });
+  assert.deepEqual(receiptsOf(recovery), newest);
+  assert.ok(fs.existsSync(path.join(recovery, '.retention-state')));
+
+  const errors = [];
+  const scheduler = createBackupScheduler({ getDb: () => db, backupDirOf: () => backupDir, onError: (_id, error) => errors.push(error.code), recoveryBudget });
+  t.after(() => scheduler.dispose());
+  writeTen(10);
+  scheduler.markDirty('project');
+  await scheduler.flushAll();
+  assert.deepEqual([receiptsOf(recovery).length, errors], [2, ['EEXIST']]);
+  writeTen(20);
+  const latest = receiptsOf(recovery).slice(-2);
+  scheduler.markDirty('project');
+  for (let wait = 0; receiptsOf(recovery).length > 2 && wait < 200; wait++) await new Promise(resolve => setTimeout(resolve, 25));
+  assert.deepEqual([receiptsOf(recovery), errors], [latest, ['EEXIST']]);
+});
+
+test('the scheduler backs off after each failed export, flushes at once on exit, and bounds receipts once per debounce period meanwhile', async t => {
+  // The clock stands still and every timer the scheduler arms is captured, so each wait is read from the timer itself.
+  t.mock.timers.enable({ apis: ['Date'] });
+  let armed, trimmed, failures = 0, trims = 0;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms) => {
+    const handle = { fn, ms, unref() {} };
+    if (ms !== 7) armed?.(handle);
+    return handle;
+  });
+  t.mock.method(globalThis, 'clearTimeout', () => {});
+  const scheduler = createBackupScheduler({
+    getDb: () => ({ available: false }), onError: () => { failures++; },
+    backupDirOf: () => { trims++; trimmed(); return null; }, debounceMs: 100, maxDelayMs: 1000, maxBackoffMs: 300,
+  });
+  t.after(() => scheduler.dispose());
+  const nextTimer = () => new Promise(resolve => { armed = resolve; });
+  let timer = nextTimer();
+  scheduler.markDirty('project');
+  let handle = await timer;
+  const waits = [handle.ms];
+  for (let index = 0; index < 4; index++) {
+    timer = nextTimer();
+    handle.fn();
+    handle = await timer;
+    waits.push(handle.ms);
+  }
+  assert.deepEqual([waits, failures], [[100, 100, 200, 300, 300], 4]);
+  const trim = new Promise(resolve => { trimmed = resolve; });
+  for (let index = 0; index < 3; index++) scheduler.markDirty('project');
+  await trim;
+  assert.equal(trims, 1);
+  await scheduler.flushAll(7);
+  assert.equal(failures, 5);
+});
+
+// A trim that cannot lock the backup folder: the same database and recovery folder, with a file in place of the backup folder.
+function degradedTrim(db, dir, recoveryBudget) {
+  const blocked = path.join(dir, 'unlockable-backups');
+  if (!fs.existsSync(blocked)) fs.writeFileSync(blocked, 'a file in place of the backup folder');
+  const handle = { dbPath: db.dbPath, spoolDir: db.spoolDir, backupDir: blocked };
+  return assert.rejects(exportBackupJsonl(handle, blocked, { recoveryBudget }), { code: 'EEXIST' });
+}
+
+const evictToTwo = { hardMaxFiles: 4, lowWaterFiles: 2, minRetainedFiles: 2 };
+
+test('a trim that evicts writes newer than a concurrent export keeps its record, and a rebuild reports it', async t => {
+  const { filename, backupDir } = location(t), dir = path.dirname(filename);
+  const db = openMemoryDb(filename), writer = createMemoryWriter(db), rename = fs.promises.rename;
+  for (let index = 0; index < 20; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  let raced = false;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (!raced && path.basename(to) === 'memory-backup.jsonl') {
+      raced = true;
+      for (let index = 20; index < 30; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+      await degradedTrim(db, dir, evictToTwo);
+    }
+    return rename(from, to);
+  });
+  try { await exportBackupJsonl(db); } finally { db.close(); }
+  t.mock.restoreAll();
+  fs.writeFileSync(filename, 'damaged database');
+  const rebuilt = await rebuildFromBackup(filename, backupDir);
+  using restored = openMemoryDb(filename);
+  const rows = restored.prepare("SELECT count(*) AS n FROM timeline WHERE kind='owner_ask'").get().n;
+  assert.deepEqual([rebuilt.evictedRecoveryWrites, rows], [28, 22]);
+});
+
+test('an export waits for a running trim before it clears the eviction record its snapshot covers', async t => {
+  const { filename } = location(t), dir = path.dirname(filename), recovery = path.join(dir, 'recovery-writes');
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db);
+  for (let index = 0; index < 20; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  const evicting = Promise.withResolvers(), resume = Promise.withResolvers();
+  const { unlink, rm } = fs.promises, mkdirSync = fs.mkdirSync;
+  let exporting = false;
+  t.mock.method(fs.promises, 'unlink', async file => { evicting.resolve(); await resume.promise; return unlink(file); });
+  // The trim goes on once the export clears the record unlocked or asks for the recovery lock the trim holds.
+  t.mock.method(fs.promises, 'rm', async (file, options) => {
+    await rm(file, options);
+    if (path.basename(file) === '.retention-state') resume.resolve();
+  });
+  t.mock.method(fs, 'mkdirSync', (folder, ...rest) => {
+    if (exporting && path.basename(path.dirname(folder)) === 'recovery-writes' && path.basename(folder).startsWith('db-init.lock.')) resume.resolve();
+    return mkdirSync(folder, ...rest);
+  });
+  const trim = degradedTrim(db, dir, evictToTwo);
+  await evicting.promise;
+  exporting = true;
+  await exportBackupJsonl(db);
+  await trim;
+  assert.deepEqual([receiptsOf(recovery).length, fs.existsSync(path.join(recovery, '.retention-state'))], [2, false]);
+});
+
+test('a trim treats an unreadable backup as none and still evicts past the hard limit', async t => {
+  const { filename, backupDir } = location(t), recovery = path.join(path.dirname(filename), 'recovery-writes');
+  using db = openMemoryDb(filename);
+  const writer = createMemoryWriter(db);
+  fs.mkdirSync(path.join(backupDir, 'memory-backup.jsonl'), { recursive: true });
+  for (let index = 0; index < 10; index++) timeline(writer, 'write-' + index, 'Evidence ' + index);
+  const newest = receiptsOf(recovery).slice(-2);
+  await assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget: evictToTwo }), { code: 'EISDIR' });
+  assert.deepEqual(receiptsOf(recovery), newest);
 });

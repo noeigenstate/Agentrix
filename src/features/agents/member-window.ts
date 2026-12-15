@@ -53,9 +53,13 @@ export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRu
 // nothing more to say of it; a killed run with only main's words (its process was lost) failed. The room says the same
 // (electron/app/room-runs.cjs isStoppedFailure).
 const stoppedEnd = (failure: NonNullable<CallRow['item']['failure']>) => failure.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
-// The listed call is the live truth while it runs; once it ends (or for a run opened by id) the run's record says how it ended.
+// The listed call is the live truth while it runs (waiting when it or its run's record says the owner is to confirm); once it ends (or for a run
+// opened by id) the run's record says how it ended.
 export function taskState(row: CallRow | null, view: RunView | null): TaskState {
-  if (row && isLiveRow(row)) return row.item.state === 'starting' ? 'starting' : row.item.failure ? 'failed' : 'running';
+  if (row && isLiveRow(row)) {
+    if (row.item.state === 'starting') return 'starting';
+    return row.item.failure ? 'failed' : row.item.awaiting || view?.state === 'waiting' ? 'waiting' : 'running';
+  }
   if (view && !isLiveState(view.state)) return view.state;
   if (row) return !row.item.failure ? 'done' : stoppedEnd(row.item.failure) ? 'stopped' : 'failed';
   return view?.state ?? 'done';

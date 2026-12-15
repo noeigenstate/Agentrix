@@ -4,7 +4,7 @@ const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
+const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, runProjectCheck } = require('./role-batches.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -161,7 +161,8 @@ function createRoleDelivery(deps) {
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
       const result = end.result ?? (project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
       if (!result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) { end.release?.(); continue; }
-      if (s.bootstrapFile && await isLeadRunRead(s.bootstrapFile, runId)) {
+      if (s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false))) {
+        if (conversation !== s.roleDeliveryId || deps.sessions.get(id) !== s) return release?.();
         try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
         end.release?.(true);
         continue;

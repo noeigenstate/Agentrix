@@ -1404,13 +1404,13 @@ test('small role briefs trim context by permission and preserve the default byte
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
   // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the shared part moved ahead).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['487ff9e21850e8d416d4d9e1554803505c1904aed8b2a7f76662b14540408392', 'da1b9499aa66034ede446f16da0ff014ad12c2be35a33b9fe8e0ec4492296d32']);
+    ['8a5fa89fb17b42b24ca30688af7d4f26787eab615ee375053a2c2b828b876fc0', 'da1b9499aa66034ede446f16da0ff014ad12c2be35a33b9fe8e0ec4492296d32']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();
   assert.doesNotMatch(lookup, /# (?:Project memory|Working now|Repository|Module boundary)/);
   assert.match(lookup, /# Files you may change\n\nNone\./);
-  assert.match(lookup, /read-only: change, create and delete no file/);
+  assert.match(lookup, /read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\./);
   assert.equal(render({ permission: 'plan', allow: [], small: true }, readOnlyTeam).toString(), lookup);
   // A small brief keeps the handback rule and leaves the lead's findings note to finish_role's schema.
   assert.match(render({ ...read, small: true }, null).toString(), /^Call finish_role with answer and deadEnds \(required, \[\] if none\)\./m);
@@ -1461,7 +1461,7 @@ test('standing rules inline bounded standards for normal briefs and keep referen
   assert.match(scoped, /^- Code standard: this project has none\.$/m);
   assert.doesNotMatch(scoped, /^- Scope:/m, 'the brief lists the paths under "Files you may change" instead');
   for (const readOnly of [section({ readOnly: true }), section({ permission: 'plan' })]) {
-    assert.match(readOnly, /read-only: change, create and delete no file/);
+    assert.match(readOnly, /read-only: do not change, create, or delete project files\. You may use the system temp directory for temporary files\. Clean them up afterward\./);
     assert.doesNotMatch(readOnly, /Files you may change/);
   }
   assert.doesNotMatch(section({ lab: true }), /orchestrator's account/);

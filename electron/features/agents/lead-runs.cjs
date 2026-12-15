@@ -3,7 +3,7 @@ const path = require('node:path');
 const { createHash, createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
 const { isOwnedDirectory, physicalDirectory } = require('../../session-files.cjs');
-const { readEnvelope, validSeat, roleOutcome, ROLE_OUTCOMES } = require('./dispatch-events.cjs');
+const { readEnvelope, validSeat, roleOutcome, ROLE_OUTCOMES, verifyDispatchFrame } = require('./dispatch-events.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
 const { runId } = require('../team/inbox.cjs');
 
@@ -325,9 +325,10 @@ function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
 
 const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);
 
-function readLeadRolesSync(bootstrap, { terminalId, sessionKey, recovery = false } = {}) {
+function readLeadRolesSync(bootstrap, { terminalId, sessionKey, projectPath, recovery = false } = {}) {
   const session = manifestSession(bootstrap);
   if (!session || session.projectId !== terminalId || !recovery && session.sessionKey !== sessionKey) return [];
+  if (projectPath && path.relative(session.roleProjectDirectory, physicalDirectory(projectPath))) return [];
   const { file, projectId, sign, leadScope } = session;
   return readLeadRuns(file, projectId, sign).filter(run => (run.leadScope ?? null) === leadScope);
 }
@@ -375,6 +376,59 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
 }
 // The lead already took this role's result with role_result: its end notice has nothing left to tell.
 const isLeadRunRead = async (bootstrap, id) => { const run = await findLeadRun(bootstrap, id); return !!run && answerRead(run); };
+
+// A conversation's delivered end survives eviction from the pane's bounded notice journal.
+function deliveredExit(channel, id) {
+  try {
+    const frame = JSON.parse(readPrivateText(path.join(channel.root, 'events', id, 'delivered.json'), 16384));
+    return frame?.type === 'dispatch-end' && frame.id === id && frame.projectId === channel.projectId && frame.reason === 'exit'
+      && verifyDispatchFrame(frame, channel.key);
+  } catch { return false; }
+}
+
+const cleanExit = run => run?.reason === 'exit' && (run.exitCode == null || run.exitCode === 0);
+const handedBack = result => result?.state === 'ended' && cleanExit(result) && result.source === 'finish-role';
+const startOf = run => timestamp(run.startedAt ?? run.observedStartAt ?? run.calledAt);
+
+// A later attempt counts only inside this lead's signed list, or when both results belong to its durable conversation.
+// Missing evidence leaves the failure for the lead to see.
+async function supersededLeadFailure(s, project, event, result, deps) {
+  if (project.kind === 'ssh' || !event.reason || ['exit', 'killed'].includes(event.reason) || result?.reason === 'exit') return false;
+  const { terminalId, sessionKey, roleDeliveryId } = s;
+  const channel = roleDeliveryId && roleConversation(s.bootstrapFile, project.path);
+  if (roleDeliveryId && (channel?.id !== roleDeliveryId || channel.projectId !== terminalId || channel.sessionKey !== sessionKey)) return false;
+  const runs = await readLeadRoles(s.bootstrapFile, { terminalId, sessionKey, projectPath: project.path });
+  const byId = new Map(runs.map(run => [run.id, run])), original = byId.get(event.id);
+  const received = id => deps.hasRoleNotice?.(terminalId, { id, kind: 'finished' }) || byId.has(id) && answerRead(byId.get(id)) || channel && deliveredExit(channel, id);
+  const sameBatch = id => original?.batch?.id && original.batch.id === byId.get(id)?.batch?.id;
+  if (runId(original?.taskId)) {
+    for (const run of runs) {
+      if (run.taskId !== original.taskId || sameBatch(run.id) || !(startOf(run) > startOf(original)) || !received(run.id)) continue;
+      if (cleanExit(run) || !run.reason && handedBack(await deps.readLeadHandback?.(s, project, run.id))) return true;
+    }
+  }
+  // Read results age out of the manifest. Follow the project record's next run of this task, including intervening failures.
+  if (!channel || result?.state !== 'ended' || !deps.readRoleTask) return false;
+  const cwd = original?.cwd ?? project.path;
+  const task = await deps.readRoleTask(project, event.id, cwd);
+  if (!runId(task?.taskId) || !runId(task.next?.runId) || original?.taskId && original.taskId !== task.taskId) return false;
+  const start = timestamp((await deps.readRunView(project, event.id, cwd))?.view?.startedAt);
+  if (start === undefined) return false;
+  const seen = new Set([event.id]);
+  let id = task.next.runId;
+  while (runId(id) && !seen.has(id)) {
+    seen.add(id);
+    const retry = await deps.readRoleTask(project, id, cwd);
+    if (retry?.taskId !== task.taskId) return false;
+    if (!sameBatch(id) && handedBack(await deps.readLeadHandback(s, project, id)) && timestamp((await deps.readRunView(project, id, cwd))?.view?.startedAt) > start) {
+      if (received(id)) return true;
+      const facts = await deps.runFacts?.read(terminalId, cwd, { runId: id, types: ['role-result-read'] });
+      if (facts?.some(fact => fact.id === id && fact.found === true)) return true;
+    }
+    id = retry.next?.runId;
+  }
+  return false;
+}
 
 // The batch of a lead's run, the turn that started it (role-tools.cjs start_role): its id, and once that turn has ended its
 // members in the lead's order, each with its folder, whether the lead read it, whether the list still holds it (`gone`) and whether
@@ -542,7 +596,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 }
 
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
-  isLeadRun, isLeadRunRead, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
+  isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
   rememberOwnerInput, trackLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
 

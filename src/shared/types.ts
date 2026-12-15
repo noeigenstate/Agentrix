@@ -60,6 +60,8 @@ export type AgentCall = {
   seat?: SeatId; specialty?: string; seatSource?: 'declared' | 'inferred'; seatName?: string; offTeam?: true; worktree?: string;
   // A run main judged stuck (src/shared/member-state.ts); absent while it runs normally.
   stuck?: MemberStuck;
+  // A live dispatched run whose task waits for the owner's confirmation (its task's `waiting` status); absent otherwise.
+  awaiting?: string | boolean | null;
   expected: { model: string; effort: string; fast: FastMode } | null;
   // Availability of the call's artifacts. Main owns their paths.
   brief?: boolean; log?: boolean;

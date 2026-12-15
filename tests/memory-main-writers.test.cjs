@@ -381,19 +381,15 @@ test('round writes stay within the measured budget and shutdown exports the last
   const db = openMemoryDb(dbPath, { readOnly: true });
   try { assert.equal(db.prepare("SELECT 1 FROM timeline WHERE id = 'partial-round'").get(), undefined); }
   finally { db.close(); }
-  // Load from the rest of a parallel suite only slows a batch, so the best of up to three batches is the one compared:
-  // a real slowdown fails all three.
-  let p95 = Infinity, round = 0;
-  for (let batch = 0; batch < 3 && p95 > 25; batch++) {
-    const durations = [];
-    for (let i = 1; i <= 30; i++) {
-      const before = performance.now();
-      assert.ok((await write(++round)).available);
-      durations.push(performance.now() - before);
-    }
-    p95 = Math.min(p95, durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1]);
+  const durations = [];
+  let round = 0;
+  for (let i = 1; i <= 30; i++) {
+    const before = performance.now();
+    assert.ok((await write(++round)).available);
+    durations.push(performance.now() - before);
   }
-  assertLatency(t, '30 round writes over the main-process worker channel, best P95 of up to three batches', p95, 25);
+  const p95 = durations.sort((a, b) => a - b)[Math.ceil(durations.length * 0.95) - 1];
+  assertLatency(t, '30 round writes over the main-process worker channel P95', p95, 25);
   let listener, quit, backupBudget;
   const done = new Promise(resolve => { quit = resolve; });
   registerQuit({ app: { on: (_name, handler) => { listener = handler; }, quit }, platform: process.platform, quitting: true, report: assert.fail,

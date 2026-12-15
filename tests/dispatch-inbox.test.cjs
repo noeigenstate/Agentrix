@@ -6,6 +6,39 @@ const path = require('node:path');
 const os = require('node:os');
 const { randomUUID } = require('node:crypto');
 
+test('cold recovery settles a clean direct answer without a lead wake, so the next restart never recreates its card', async t => {
+  const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+  const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-direct-answer-')), id = randomUUID(), cards = [];
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const channel = { projectId: 'pane', directory: path.join(root, 'events'), sessionKey: randomUUID(), recover: true };
+  const outbox = new DispatchOutbox({ ...channel, id }), prior = new DispatchInbox({ ...channel, apply() {} });
+  const model = { model: 'opus', effort: 'high', fast: false };
+  outbox.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Task',
+    cwd: root, worktree: root, requested: model, source: 'dispatch', at: 1000, toOwner: true });
+  outbox.append({ type: 'dispatch-end', id, ...model, reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null });
+  await prior.sweep();
+  prior.dispose();
+  async function restart() {
+    const calls = new AgentCalls({ local: false });
+    const session = { calls, terminalId: 'pane', agent: 'claude', bootstrapFile: path.join(root, 'pane.json'), sessionKey: randomUUID() };
+    const host = { directory: root, bindRoleConversation: () => ({ root, key: channel.sessionKey }),
+      report: assert.ifError, roleEnded: assert.fail, broadcast() {}, roomHost: { isOwnerRun: () => false, isPassThrough: () => true,
+        observe(_project, _session, _call, event) { if (event.type === 'dispatch-end') cards.push(event.id); } } };
+    Object.assign(host, createDispatchIntake(host), createRoleNotices(host));
+    host.bindRoleDelivery(session, { id: 'project', kind: 'local' }, 'thread');
+    try { await calls.dispatchReplay(); }
+    finally { host.disposeDispatchInbox(); calls.dispose(); }
+  }
+  await restart();
+  assert.ok(fs.existsSync(path.join(channel.directory, id, 'delivered.json')));
+  await restart();
+  assert.deepEqual(cards, [id]);
+});
+
 test('a restarted local inbox reclaims the registered helper and delivers its following end exactly once', async t => {
   const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
   const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');

@@ -65,3 +65,12 @@ test('an SSH run’s card takes the words its end brought when main holds no rec
   assert.deepEqual(admitDispatch({ ...end, answer: 'x'.repeat(3801) }), { event: end, dropped: ['answer'] });
   assert.deepEqual(admitDispatch({ ...end, answer: { text: 'no' } }), { event: end, dropped: ['answer'] });
 });
+
+test('a live run whose task waits for the owner is waiting, and a started receipt keeps it so; starting and ended runs are not', async () => {
+  const { reconcileRoster } = require('../electron/app/room-runs.cjs');
+  const live = { ...baseCall, done: false, finishedAt: null };
+  assert.deepEqual([callRun(room, { ...live, awaiting: 'owner' }).state, callRun(room, live).state], ['waiting', 'running']);
+  assert.deepEqual([callRun(room, { ...live, awaiting: true, starting: true }).state, callRun(room, { ...baseCall, awaiting: true }).state], ['starting', 'done']);
+  const [run] = await reconcileRoster([{ id: 'run-1', state: 'waiting', cwd: 'x' }], { readRun: async () => ({ started: { session: 's' } }) });
+  assert.equal(run.state, 'waiting');
+});

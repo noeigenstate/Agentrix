@@ -119,6 +119,8 @@ function createRuntime(cache) {
       const result = await execute(ctx, verifier, ['/bin/bash', '/tests/test.sh']);
       const evidence = path.join(ctx.artifactDirectory, 'tests.log');
       await fs.writeFile(evidence, result.stdout + '\n' + result.stderr, { mode: 0o600 });
+      // A timed-out verifier may already have written a reward. It did not finish the suite.
+      if (result.code === 124) throw failure('AA 验证器未正常完成。');
       if (result.code === 126 || result.code === 127) throw failure('AA 验证器未正常完成。', { infrastructure: true });
       let score;
       for (const format of ['json', 'txt']) {

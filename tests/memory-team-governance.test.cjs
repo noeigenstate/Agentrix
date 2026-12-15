@@ -701,9 +701,10 @@ test('a database of the earlier shape is upgraded in place with every row kept, 
   } finally { db.close(); }
 
   // The earlier generation ends before the revert; the later one carries every column and kind.
-  const header = name => JSON.parse(fs.readFileSync(path.join(backupDir, name), 'utf8').split('\n')[0]);
-  assert.deepEqual(header('memory-backup.1.jsonl').teamEntryEvents, saved.team_entry_events.slice(0, -1));
-  assert.deepEqual(header('memory-backup.1.jsonl').teamEntryAnchors, saved.team_entry_anchors);
+  const rowsOf = table => fs.readFileSync(path.join(backupDir, 'memory-backup.1.jsonl'), 'utf8').trimEnd().split('\n').map(line => JSON.parse(line))
+    .filter(record => record.table === table).map(record => record.row);
+  assert.deepEqual(rowsOf('team_entry_events'), saved.team_entry_events.slice(0, -1));
+  assert.deepEqual(rowsOf('team_entry_anchors'), saved.team_entry_anchors);
   fs.writeFileSync(filename, 'damaged database');
   assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 0);
   const rebuilt = openMemoryDb(filename);

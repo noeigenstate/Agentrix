@@ -102,12 +102,13 @@ class AgentCalls {
   constructor({ terminalId = null, changed = () => {}, finished = () => {}, feedChanged = () => {}, local = true,
     codexHome = null, claudeHome = null, now = Date.now, since = now(), dispatchAlive = call => processAlive(call.helperPid),
     dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, remoteDispatch = null, workerAlive = processAlive, roles = () => null, conductor = () => true,
-    facts } = {}) {
+    readDispatchWaiting = null, facts } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
     this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
     this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.conductor = conductor;
     this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive; this.remoteDispatch = remoteDispatch;
+    this.readDispatchWaiting = readDispatchWaiting;
     this.feeds = new SubagentFeeds({ changed: feedChanged, retired: () => this.changed(), local, codexHome, claudeHome, now, facts, terminalId,
       plannerOf: id => this.calls?.get(id)?.planner || null,
       read: async call => { this.refresh(call.key); await this.work; } });
@@ -388,6 +389,7 @@ class AgentCalls {
         ...(call.dispatch && call.declared ? { declared: call.declared } : {}),
         ...(call.resumed ? { resumed: true } : {}), ...(call.notice ? { notice: call.notice } : {}),
         ...(call.stuck && !retired ? { stuck: call.stuck } : {}),
+        ...(call.awaiting && !retired && state !== 'done' ? { awaiting: call.awaiting } : {}),
         ...(call.source != null ? { source: call.source } : {}),
         ...(call.controlFailure ? { controlFailure: call.controlFailure } : {}) });
       if (!retired && call.task) { group.tasks = group.tasks.filter(task => task !== call.task); group.tasks.push(call.task); group.tasks = group.tasks.slice(-5); }
@@ -485,7 +487,7 @@ class AgentCalls {
       return true;
     }
     if (event.type !== 'dispatch-end') return false;
-    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.stuck;
+    clearTimeout(call.startNotice); call.starting = false; delete call.notice; delete call.stuck; delete call.awaiting;
     rememberFinished(this.finishedIds, event.id);
     call.done = true; call.finishedAt = event.endedAt; call.completedAt = this.now();
     try { this.finished(call, event); } catch {}
@@ -506,6 +508,23 @@ class AgentCalls {
     this.watchDispatch();
     this.dispatchEnded?.();
     return true;
+  }
+  // A dispatched role waits for the owner's confirmation while its task's status is `waiting` (main's readDispatchWaiting, read with
+  // each refresh): presentation only, never completion or a notification. An ended or retired run drops it.
+  noteWaiting(call, value) {
+    const next = value === true || typeof value === 'string' && value ? value : null;
+    if (!call?.dispatch || call.done || call.reviewed || (call.awaiting ?? null) === next) return false;
+    if (next) call.awaiting = next; else delete call.awaiting;
+    return true;
+  }
+  setWaiting(id, value) {
+    if (!this.noteWaiting(this.calls.get(id), value)) return false;
+    this.changed(); return true;
+  }
+  async readWaiting(call, calls) {
+    let value;
+    try { value = await this.readDispatchWaiting(call); } catch { return; /* No fresh evidence. */ }
+    if (this.calls === calls && calls.get(call.key) === call) this.noteWaiting(call, value);
   }
   hideAfterEnd(call) {
     let wait = HELPER_EXIT_POLL, waited = 0;
@@ -767,7 +786,7 @@ class AgentCalls {
   }
   signature(call) {
     return JSON.stringify(call && [call.model, call.effort, call.fast, call.preparing, call.title, call.role,
-      call.rate, call.viewable, call.done, call.failure, call.stuck]);
+      call.rate, call.viewable, call.done, call.failure, call.stuck, call.awaiting]);
   }
   waitStuckRole(id) {
     const call = this.calls.get(id);
@@ -851,6 +870,10 @@ class AgentCalls {
   async readModels(folder, ids, calls) {
     for (const id of ids) {
       const call = calls.get(id);
+      if (call?.dispatch && !call.done && this.readDispatchWaiting) {
+        await this.readWaiting(call, calls);
+        if (this.calls !== calls) return;
+      }
       if (call?.dispatch && !this.local) {
         await this.checkRemoteDispatch(id, call, calls);
         if (this.calls !== calls) return;

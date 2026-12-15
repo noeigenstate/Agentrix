@@ -536,3 +536,20 @@ test('failed and killed background workers enter review and leave on Stop, inclu
     calls.apply(stop()); assert.deepEqual(live(calls), []); assert.deepEqual(retiredRows(calls), [[`agent:${status}`, 'done']]);
   }
 });
+
+test('a dispatched role carries its task’s owner wait while it runs, read on each refresh, and drops it at its end', async t => {
+  let waiting = 'owner', changes = 0;
+  const calls = new AgentCalls({ dispatchAlive: () => true, readDispatchWaiting: call => call.taskId === 'task-1' ? waiting : null, changed: () => changes++ });
+  t.after(() => calls.reset());
+  const start = { type: 'dispatch-start', id: 'wait', agent: 'codex', role: '执行', title: 'wait', model: 'gpt-test', effort: null, fast: null,
+    sessionId: 's', startedAt: 1000, taskId: 'task-1' };
+  assert.equal(calls.dispatch(start), true);
+  const item = () => calls.snapshot()[0].items[0];
+  calls.refresh('wait'); await calls.work;
+  assert.deepEqual([item().state, item().awaiting, changes], ['running', 'owner', 1], 'the task’s waiting status reaches the row');
+  waiting = null; calls.refresh('wait'); await calls.work;
+  assert.equal('awaiting' in item(), false, 'a task that went on clears it');
+  assert.deepEqual([calls.setWaiting('wait', true), calls.setWaiting('wait', true), item().awaiting], [true, false, true]);
+  calls.dispatch({ type: 'dispatch-end', id: 'wait', model: 'gpt-test', effort: null, fast: null, reason: 'exit', exitCode: 0, outputTokens: null, activeMs: null, endedAt: 2000 });
+  assert.deepEqual(['awaiting' in item(), calls.setWaiting('wait', 'owner')], [false, false], 'an ended run is never waiting');
+});

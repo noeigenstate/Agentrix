@@ -16,6 +16,7 @@ const at = '2026-10-30T08:00:00.000Z';
 const item = (content, id = 'message') => ({ timestamp: at, type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', id, content } } });
 const response = content => ({ timestamp: at, type: 'response_item', payload: { type: 'message', role: 'user', content } });
 const inline = data => ({ type: 'image', source: { type: 'base64', media_type: 'image/png', data } });
+const nextChange = log => new Promise(resolve => { log.changed = resolve; });
 function fixture(t) {
   const prefix = path.join(os.tmpdir(), 'agentrix-message-images-'), directory = fs.mkdtempSync(prefix);
   t.after(() => { setThumbnailer(() => null); assert.ok(path.resolve(directory).startsWith(prefix)); fs.rmSync(directory, { recursive: true, force: true }); });
@@ -24,13 +25,15 @@ function fixture(t) {
   return { directory, file };
 }
 
-test('Codex local_image messages show bounded thumbnails, including messages with no text', t => {
+test('Codex local_image messages show bounded thumbnails, including messages with no text', async t => {
   const { file } = fixture(t), reads = [];
   setThumbnailer(value => { reads.push(value); return small; });
   for (const content of [[{ type: 'text', text: 'Look at this' }, { type: 'local_image', path: file }], [{ type: 'local_image', path: file }]]) {
     const log = new ConversationLog();
     codexConversation(log, item(content));
     assert.equal(log.list.length, 1);
+    assert.deepEqual(log.list[0].images, [missing]);
+    await nextChange(log);
     assert.deepEqual(log.list[0].images, [small]);
     assert.equal(log.list[0].text, content.length === 1 ? '' : 'Look at this');
     assert.ok(!JSON.stringify(log.list[0].images).includes(file), 'file paths are never passed as image sources');
@@ -38,7 +41,18 @@ test('Codex local_image messages show bounded thumbnails, including messages wit
   assert.deepEqual(reads, [file], 'replays reuse the file thumbnail');
 });
 
-test('older Codex events and input_image response items retain inline and local attachments', t => {
+test('late thumbnails cannot resurrect a reset conversation or overwrite a replacement picture', async t => {
+  const { file } = fixture(t), text = { type: 'text', text: 'Look' }, message = item([text, { type: 'local_image', path: file }]);
+  setThumbnailer(async () => small);
+  const reset = new ConversationLog(), replaced = new ConversationLog(), last = new ConversationLog();
+  codexConversation(reset, message); reset.reset();
+  codexConversation(replaced, message); codexConversation(replaced, response([text, inline('NEW')]));
+  codexConversation(last, message); await nextChange(last);
+  assert.deepEqual(reset.list, []);
+  assert.deepEqual(replaced.list[0].images, ['data:image/png;base64,NEW']);
+});
+
+test('older Codex events and input_image response items retain inline and local attachments', async t => {
   const { file } = fixture(t);
   setThumbnailer(() => small, () => small);
   const records = [
@@ -52,27 +66,30 @@ test('older Codex events and input_image response items retain inline and local 
     codexConversation(log, record);
     if (record.type === 'response_item') codexConversation(log, item(record.payload.content));
     assert.equal(log.list.length, 1, String(index));
+    await nextChange(log);
     assert.deepEqual(log.list[0].images, index === 0 ? [small, small] : [small]);
   }
 });
 
-test('missing, unreadable and oversized local images leave ordered tiles without retaining pixels', t => {
+test('missing, unreadable and oversized local images leave ordered tiles without retaining pixels', async t => {
   const { directory, file } = fixture(t), large = path.join(directory, 'large.png');
   fs.writeFileSync(large, ''); fs.truncateSync(large, 25 * 1024 * 1024 + 1);
   const reads = [];
   setThumbnailer(value => { reads.push(value); if (value === file) throw new Error('decode failed'); return small; });
   const log = new ConversationLog();
   codexConversation(log, item([file, path.join(directory, 'gone.png'), large, 'https://example.test/a.png'].map(value => ({ type: 'local_image', path: value }))));
+  await nextChange(log);
   assert.deepEqual(log.list[0].images, [missing, missing, IMAGE_OMITTED, missing]);
   assert.deepEqual(reads, [file], 'large or missing files never reach the image decoder');
 });
 
-test('four-image and thumbnail-size limits include placeholders', t => {
+test('four-image and thumbnail-size limits include placeholders', async t => {
   const { file } = fixture(t);
   let reads = 0;
   setThumbnailer(() => { reads++; return 'data:image/png;base64,' + 'A'.repeat(IMAGE_LIMIT + 128); });
   const log = new ConversationLog();
   codexConversation(log, item(Array.from({ length: 8 }, () => ({ type: 'local_image', path: file }))));
+  await nextChange(log);
   assert.deepEqual(log.list[0].images, Array(4).fill(IMAGE_OMITTED));
   assert.equal(reads, 4);
 });
@@ -99,7 +116,7 @@ test('Claude oversized parsing retains only a marker for discarded pixels across
   assert.deepEqual(log.list[0].images, [IMAGE_OMITTED]);
 });
 
-test('large Codex input_image and images records survive the real oversized-line reader with bounded pixels', t => {
+test('large Codex input_image and images records survive the real oversized-line reader with bounded pixels', async t => {
   fixture(t); setThumbnailer(() => null, () => small);
   for (const size of [1_200_000, IMAGE_LIMIT + 1]) {
     const pixels = png().toString('base64') + 'A'.repeat(size - png().toString('base64').length);
@@ -113,6 +130,7 @@ test('large Codex input_image and images records survive the real oversized-line
       const reader = { buffer: Buffer.alloc(0) }, log = new ConversationLog(), bytes = Buffer.from(JSON.stringify(record) + '\n');
       for (let offset = 0; offset < bytes.length; offset += chunkSize) readTranscriptChunk(reader, bytes.subarray(offset, offset + chunkSize), value => codexConversation(log, value));
       if (record.type === 'response_item') codexConversation(log, item(record.payload.content));
+      if (size <= IMAGE_LIMIT) await nextChange(log);
       assert.equal(log.list.length, 1);
       assert.equal(log.list[0].text, 'Look');
       assert.deepEqual(log.list[0].images, Array(record.payload.images ? 2 : 1).fill(size > IMAGE_LIMIT ? IMAGE_OMITTED : small));
@@ -121,13 +139,14 @@ test('large Codex input_image and images records survive the real oversized-line
   }
 });
 
-test('mirrored Codex user records enrich one message while repeated sends remain separate', t => {
+test('mirrored Codex user records enrich one message while repeated sends remain separate', async t => {
   const { file } = fixture(t);
   setThumbnailer(() => small);
   const log = new ConversationLog(), event = { timestamp: at, type: 'event_msg', payload: { type: 'user_message', message: 'Look' } };
   codexConversation(log, event);
   const id = log.list[0].id;
   codexConversation(log, response([{ type: 'input_text', text: 'Look' }, { type: 'local_image', path: file }]));
+  await nextChange(log);
   assert.equal(log.list.length, 1); assert.equal(log.list[0].id, id); assert.deepEqual(log.list[0].images, [small]);
   codexConversation(log, { type: 'turn_context', payload: { cwd: path.dirname(file) } });
   codexConversation(log, { ...event, timestamp: '2026-10-30T08:00:01.000Z' });
@@ -156,7 +175,7 @@ test('different encodings of the same user image pair by position, without creat
   assert.deepEqual(log.list[0].images, ['data:image/png;base64,SECOND']);
 });
 
-test('real-shape Codex image wrappers are picture sources for one canonical user event in the same turn', t => {
+test('real-shape Codex image wrappers are picture sources for one canonical user event in the same turn', async t => {
   const { file } = fixture(t);
   let localDecodes = 0, inlineDecodes = 0;
   setThumbnailer(() => { localDecodes++; return 'data:image/jpeg;base64,LOCAL'; }, () => { inlineDecodes++; return 'data:image/jpeg;base64,REENCODED'; });
@@ -171,6 +190,7 @@ test('real-shape Codex image wrappers are picture sources for one canonical user
   codexConversation(log, { type: 'turn_context', payload: { turn_id: 'turn-1' } });
   const canonical = item([{ type: 'local_image', path: file }, { type: 'text', text: 'Describe this' }], 'human-1');
   codexConversation(log, canonical);
+  await nextChange(log);
   assert.equal(log.list.length, 1); assert.equal(log.list[0].id, 'u:human-1'); assert.equal(log.list[0].text, 'Describe this');
   assert.deepEqual(log.list[0].images, ['data:image/jpeg;base64,REENCODED']);
   assert.equal(inlineDecodes, 1); assert.equal(localDecodes, 0); assert.ok(!JSON.stringify(log.list).includes('<image'));
@@ -178,6 +198,7 @@ test('real-shape Codex image wrappers are picture sources for one canonical user
   codexConversation(log, source);
   codexConversation(log, { type: 'turn_context', payload: { turn_id: 'turn-2' } });
   const next = item(canonical.payload.item.content, 'human-2'); codexConversation(log, next);
+  await nextChange(log);
   assert.equal(log.list.length, 2, 'the same caption in another turn is a separate user message');
   assert.equal(inlineDecodes, 1, 'the second replay uses the hash cache');
 });

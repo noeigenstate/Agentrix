@@ -1,9 +1,9 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
   FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, allowMissingTimelineRun, replayingTimeline, replayingHandback,
-  archiveWrite, bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
+  bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
   normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
-  runInTx, spoolWrite, timelineId, updateRow, validBugTitle,
+  prepareReceipt, publishReceipt, runInTx, settleReceipt, spoolWrite, timelineId, updateRow, validBugTitle,
 } = require('./db.cjs');
 const {
   checkProposal, confirmEntry, entryOwnerEvidence, entryReason, invalidateEntry, lockEntry, promoteTaskEntries, proposeEntry, revertEntries,
@@ -1522,10 +1522,10 @@ function applySpoolOperation(db, op, payload) {
   return operations[op](db, payload, ...payload.args);
 }
 
-function buffered(dir, op, payload, db, existingPath, error, onWarning) {
+function buffered(dir, op, payload, db, error, onWarning) {
   try {
-    if (!existingPath && !dir) throw memoryError('memory.no_spool_directory', 'Memory has no spool directory');
-    const file = existingPath ?? spoolWrite(dir, op, payload, payload.id);
+    if (!dir) throw memoryError('memory.no_spool_directory', 'Memory has no spool directory');
+    const file = spoolWrite(dir, op, payload, payload.id);
     try { onWarning?.({ code: 'memory_write_spooled', op, file }); } catch {}
     const task = op === 'createRun' ? { task_id: shape(payload.args[0]).task_id ?? payload.id } : {};
     return { available: false, reason: db?.reason ?? (isCorruption(error) ? 'memory_db_corrupt' : 'memory_write_spooled'), spooled: true, file, ...task };
@@ -1553,25 +1553,25 @@ function createMemoryWriter(db, { spoolDir = db?.spoolDir ?? db?.dir, onWarning 
       PRECHECKS[op]?.(...args);
       if (op === 'run_fact' && !runFactRow(args[0])) return { added: 0, dropped: 1 };
       const payload = { id: randomUUID(), at: Date.now(), args };
-      let file, seq;
-      if (isUnavailable(db)) return buffered(spoolDir, op, payload, db, file, null, onWarning);
+      if (isUnavailable(db)) return buffered(spoolDir, op, payload, db, null, onWarning);
       if (db.isTransaction) fail('nested_write', 'Each memory writer operation owns its transaction');
+      let receipt = null;
       try {
+        // The receipt is written before the lock; the transaction only names it by the sequence it commits with.
+        if (spoolDir) receipt = prepareReceipt(spoolDir, op, payload);
         const result = runInTx(db, () => {
           const value = applySpoolOperation(db, op, payload);
-          if (spoolDir) {
-            file ??= spoolWrite(spoolDir, op, payload, payload.id);
-            seq = rememberWrite(db, payload.id);
-          }
+          if (receipt) publishReceipt(receipt, rememberWrite(db, payload.id));
           return value;
         });
-        if (file) archiveWrite(spoolDir, file, seq);
+        settleReceipt(receipt, true);
         return result;
       } catch (error) {
-        if (!file && !isStorageError(error) && !(spoolDir && error.code === 'memory.run_link_pending')) throw error;
+        settleReceipt(receipt, false);
+        if (!isStorageError(error) && !(spoolDir && error.code === 'memory.run_link_pending')) throw error;
         if (isCorruption(error)) Object.assign(db, { available: false, reason: 'memory_db_corrupt', error });
         if (error.code === 'memory.db_replaced') Object.assign(db, { available: false, reason: 'memory_db_replaced', error });
-        return buffered(spoolDir, op, payload, db, file, error, onWarning);
+        return buffered(spoolDir, op, payload, db, error, onWarning);
       }
     };
   }

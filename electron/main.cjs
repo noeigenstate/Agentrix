@@ -4,7 +4,7 @@ const { createRoomHistory } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
-const { createPublicState } = require('./app/public-state.cjs');
+const { createPublicState, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
 const { openMainWindow, loadMainWindow, launchFolder } = require('./app/window-startup.cjs');
@@ -238,6 +238,8 @@ const host = {
   refreshMemberPresence, notifyCompletion, checkClaude, codexExecutable, scrubProjectSkills,
   refreshHandoff, recordMemoryRound, syncProjectCommits: memory.sync,
   appendRunSteps: memory.appendRunSteps,
+  readRunView: (project, runId, cwd) => memory.openProjectMemory(project, 'run-view', { runId }, cwd),
+  readRoleTask: (project, runId, cwd) => memory.openProjectMemory(project, 'room-handback', { runId }, cwd),
   prepareHandoff, reserveLeadHandoff, removeLeadHandoffs, runFacts, readRoleReceipt,
   bindRoleConversation: require('./features/agents/lead-runs.cjs').bindRoleConversation,
   readLeadHandback: (s, project, id) => require('./features/agents/lead-runs.cjs').readLeadHandback(s, project, id, {
@@ -252,6 +254,7 @@ const host = {
   handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
   get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
+  get workspaceLoaded() { return !!store && !store.readOnly; },
   get controlAddress() { return controlAddress; }, set controlAddress(value) { controlAddress = value; },
   get claudeRuntime() { return claudeRuntime; }, set claudeRuntime(value) { claudeRuntime = value; },
   get shellPathReady() { return shellPathReady; },
@@ -459,6 +462,7 @@ if (!app.requestSingleInstanceLock()) {
       checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
     });
     store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { systemTheme: systemTheme(), report });
+    void host.warmRoleNotices();
     const modelProbes = createModelProbes({
       app, path, fs, seatModelRuntimes, agents, adapters, probeCodex, spawn: require('node:child_process').spawn, codexExecutable, report,
       loadCodexProbe: () => import('./features/codex-app-server/index.cjs'),
@@ -571,6 +575,7 @@ if (!app.requestSingleInstanceLock()) {
     sweepLeadHandoffs();
     await firstLooksSettled();
     restoreTerminals({ store, restorePlans, startupErrors, startTerminal: restoreTerminal, broadcast, isQuitting: () => quitting });
+    void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => {
     dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));
     app.exit(1);

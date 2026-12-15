@@ -200,14 +200,17 @@ function dependencies(db, id) {
 // Tasks a board for a new lead leaves out, decided from the rows as they are now (predicates.cjs).
 function excludedBoardTasks(db, baseWhere, baseValues, { excludeStaleWaiting, excludeSettled }) {
   const candidates = db.prepare('SELECT id,status,updated_at FROM tasks' + baseWhere).all(...baseValues);
-  if (!candidates.length) return [];
+  const now = Date.now(), unblocked = { hasActiveRun: false, hasOpenBug: false, hasOpenChild: false, now };
+  // Only a waiting task or one old and closed enough to settle can leave the board; without one nothing else is read.
+  const staleCandidates = excludeStaleWaiting && candidates.some(row => isStaleWaitingTask(row, false));
+  const settleCandidates = excludeSettled && candidates.some(row => isSettledTask(row, unblocked));
+  if (!staleCandidates && !settleCandidates) return [];
   const taskIds = sql => new Set(db.prepare(sql).all().map(row => row.id));
   const active = taskIds('SELECT DISTINCT task_id AS id FROM runs WHERE ended_at IS NULL');
-  const openBugs = excludeSettled ? taskIds(`SELECT introduced_by_task_id AS id FROM bugs WHERE status IN ('open','investigating')
+  const openBugs = settleCandidates ? taskIds(`SELECT introduced_by_task_id AS id FROM bugs WHERE status IN ('open','investigating')
     UNION SELECT fixed_by_task_id FROM bugs WHERE status IN ('open','investigating')`) : new Set();
-  const openChildren = excludeSettled ? taskIds(`SELECT DISTINCT parent_task_id AS id FROM tasks
+  const openChildren = settleCandidates ? taskIds(`SELECT DISTINCT parent_task_id AS id FROM tasks
     WHERE status NOT IN ('handed_back','verified','accepted','failed','cancelled')`) : new Set();
-  const now = Date.now();
   return candidates.filter(row => {
     const hasActiveRun = active.has(row.id);
     return excludeStaleWaiting && isStaleWaitingTask(row, hasActiveRun) || excludeSettled && isSettledTask(row, {

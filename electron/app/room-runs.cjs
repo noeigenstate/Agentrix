@@ -37,7 +37,7 @@ function callRun(room, call, binding = {}) {
   return { id: call.key, seat, title: call.title, startedAt: call.startedAt, endedAt: call.finishedAt ?? null,
     ...(taskId ? { taskId } : {}),
     state: call.done ? isStoppedFailure(call.failure) ? 'stopped' : call.failure ? 'failed' : 'done'
-      : call.starting || call.unconfirmed ? 'starting' : 'running',
+      : call.starting || call.unconfirmed ? 'starting' : call.awaiting ? 'waiting' : 'running',
     ...(call.stuck && !call.done && { stuck: call.stuck }),
     readOnly: binding.readOnly ?? call.readOnly ?? ['调查', '审查'].includes(call.role), ownerStarted: !!binding.ownerMessageId || call.roomOwner === true,
     ...(binding.ownerMessageId ? { ownerMessageId: binding.ownerMessageId } : {}),
@@ -113,7 +113,8 @@ async function reconcileRoster(runs, { readRun }) {
       return { ...run, session, stuck: undefined, endedAt: receipt.endedAt ?? receipt.ended?.at ?? null,
         state: settledState(receipt.ended ?? { exitCode: receipt.exitCode }) };
     }
-    const state = run.state === 'starting' ? 'starting' : receipt.started ? 'running' : run.state;
+    // A started receipt says nothing of the owner's confirmation: a waiting run stays waiting.
+    const state = ['starting', 'waiting'].includes(run.state) ? run.state : receipt.started ? 'running' : run.state;
     return { ...run, state, session };
   }));
 }

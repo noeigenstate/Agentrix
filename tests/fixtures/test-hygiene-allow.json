@@ -57,11 +57,8 @@
     { "file": "tests/native-router-worker.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/native-session-ui.test.cjs", "rule": "fixed-sleep", "count": 9 },
     { "file": "tests/native-session-ui.test.cjs", "rule": "setImmediate", "count": 2 },
-    { "file": "tests/native-switch-ipc.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/native-switch-long-thread.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/native-switch-review.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/native-switch-router.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/native-switch-runtime.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/native-switch-structured.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/native-worker-claude.test.cjs", "rule": "fixed-sleep", "count": 1 },
     { "file": "tests/native-worker-finish.test.cjs", "rule": "fixed-sleep", "count": 1 },
@@ -82,10 +79,8 @@
     { "file": "tests/undeclared-names.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/updates.test.cjs", "rule": "setImmediate", "count": 2 },
     { "file": "tests/usage-observation.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/usage-refresh.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/voice-motion.test.cjs", "rule": "setImmediate", "count": 1 },
     { "file": "tests/voice.test.cjs", "rule": "setImmediate", "count": 1 },
-    { "file": "tests/watch-folder-windows.test.cjs", "rule": "fixed-sleep", "count": 1 },
     { "file": "tests/windows-integration.test.cjs", "rule": "setImmediate", "count": 2 },
     { "file": "tests/zsh-integration.test.cjs", "rule": "fixed-sleep", "count": 1 }
   ]

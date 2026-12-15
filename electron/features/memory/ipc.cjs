@@ -424,11 +424,12 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
         recovery.start(scope, location, spoolDir, backupDir);
       }
     }
-    const busy = storage.isBusy(db.error) || db.error?.code === 'EBUSY';
+    const busy = storage.isBusy(db.error) || db.error?.code === 'EBUSY', recovering = db.reason === 'memory_db_corrupt';
     if (!busy) verified.delete(dbPath);
     if (db.reason !== 'memory_db_self_guard') {
-      Object.assign(remember(scope, location), { lastWriter: projectKey(scope), busy, recovering: db.reason === 'memory_db_corrupt' });
-      touched.add(dbPath);
+      Object.assign(remember(scope, location), { lastWriter: projectKey(scope), busy, recovering });
+      // A healthy open has nothing to retry: a write it queues is found by the queue probe after its request.
+      if (fresh || busy || recovering || !db.available) touched.add(dbPath);
     }
     return { db, location, spoolDir, fresh };
   }
@@ -517,6 +518,25 @@ function spoolBatchActions(storage, spoolDir, items) {
   }
 }
 
+// The batch writes its recovery receipts before the write lock and only names them inside the transaction (db.cjs prepareReceipt).
+function prepareBatchReceipts(storage, spoolDir, items) {
+  for (const action of items) action.receipt = retryFileOperation(() => storage.prepareReceipt(spoolDir, action.op, action.payload));
+}
+
+function publishBatchReceipts(storage, db, items) {
+  for (const action of items) {
+    const seq = storage.rememberWrite(db, action.payload.id);
+    retryFileOperation(() => storage.publishReceipt(action.receipt, seq));
+  }
+}
+
+function settleBatchReceipts(storage, items, committed) {
+  for (const action of items) {
+    storage.settleReceipt(action.receipt, committed);
+    action.receipt = null;
+  }
+}
+
 function spoolBatchOnError(storage, db, spoolDir, items, error, counts) {
   if (!storage.isStorageError(error) && error.code !== 'memory.run_link_pending') throw error;
   const reason = storage.isCorruption(error) ? 'memory_db_corrupt' : error.code === 'memory.db_replaced' ? 'memory_db_replaced' : 'memory_write_spooled';
@@ -535,13 +555,14 @@ function writeBatchIndividually(storage, applySpoolOperation, db, spoolDir, batc
   for (let index = 0; index < batch.length; index++) {
     const action = batch[index];
     try {
+      prepareBatchReceipts(storage, spoolDir, [action]);
       storage.runInTx(db, () => {
         applyBatchAction(storage, applySpoolOperation, db, action, settleMissing);
-        spoolBatchActions(storage, spoolDir, [action]);
-        action.seq = storage.rememberWrite(db, action.payload.id);
+        publishBatchReceipts(storage, db, [action]);
       });
-      storage.archiveWrite(spoolDir, action.file, action.seq);
+      settleBatchReceipts(storage, [action], true);
     } catch (error) {
+      settleBatchReceipts(storage, [action], false);
       if (isMemoryConflict(error.code)) {
         logSkippedConflict(action, error);
         continue;
@@ -562,7 +583,7 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   const counts = Object.hasOwn(data, 'facts') ? { dropped: dropped + Number(!Array.isArray(data.facts)) } : {};
   if (data.change) actions.push({ op: 'recordChange', args: [data.change] });
   if (!actions.length) return { available: db.available, ...counts };
-  const batch = actions.map(({ op, args }) => ({ op, payload: { at, id: randomUUID(), args }, file: null, seq: null }));
+  const batch = actions.map(({ op, args }) => ({ op, payload: { at, id: randomUUID(), args }, file: null, receipt: null }));
   if (!db.available) {
     spoolBatchActions(storage, spoolDir, batch);
     return { available: false, reason: db.reason, spooled: true, ...counts };
@@ -570,13 +591,14 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
   // Pending work may add the referenced run. With no queued work, record the input without the link.
   const settleMissing = data.entries?.some(entry => entry.run_id != null || entry.runId != null) && !storage.hasQueuedWrites(spoolDir);
   try {
+    prepareBatchReceipts(storage, spoolDir, batch);
     storage.runInTx(db, () => {
       for (const action of batch) applyBatchAction(storage, applySpoolOperation, db, action, settleMissing);
-      // Keep the same recovery receipts as the single-entry writer. One SQLite commit accepts the whole turn.
-      spoolBatchActions(storage, spoolDir, batch);
-      for (const action of batch) action.seq = storage.rememberWrite(db, action.payload.id);
+      // One SQLite commit accepts the whole turn with the same recovery receipts as the single-entry writer.
+      publishBatchReceipts(storage, db, batch);
     });
   } catch (error) {
+    settleBatchReceipts(storage, batch, false);
     if (isMemoryConflict(error.code)) {
       if (batch.length === 1) {
         logSkippedConflict(batch[0], error);
@@ -586,7 +608,7 @@ function writeMemoryBatch(storage, applySpoolOperation, runFactRow, db, spoolDir
     }
     return spoolBatchOnError(storage, db, spoolDir, batch, error, counts);
   }
-  for (const { file, seq } of batch) storage.archiveWrite(spoolDir, file, seq);
+  settleBatchReceipts(storage, batch, true);
   return { available: true, ...counts };
 }
 
@@ -907,7 +929,10 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (!opened) return unavailable(op);
     const done = hold(opened.db.dbPath);
     try { return await serve(op, data, scope, opened, waits); }
-    finally { done(); }
+    finally {
+      done();
+      if (queue.queued(opened.spoolDir)) markQueued(opened.db.dbPath);
+    }
   }
 
   async function serve(op, data, scope, opened, waits) {
@@ -915,7 +940,8 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (db.available) idle.track(db.dbPath);
     const readRun = Object.hasOwn(readRunOps, op) && readRunOps[op];
     const opening = fresh || op === 'handoff' || op === 'git';
-    const hasQueued = opening ? storage.hasQueuedWrites : storage.hasPending;
+    // The probe answers an unchanged empty queue from the folder times; only a queue that may hold writes is listed.
+    const hasQueued = dir => queue.queued(dir) && (opening ? storage.hasQueuedWrites : storage.hasPending)(dir);
     if (db.available && (opening || readRun || waits || op === 'write') && op !== 'control-fact' && hasQueued(spoolDir)) {
       const replayed = waits ? storage.waitForMemoryWrite(db, () => replay(opened)) : replay(opened);
       if (replayed.applied) idle.track(db.dbPath, { written: true });
