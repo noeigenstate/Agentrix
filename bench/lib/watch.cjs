@@ -39,7 +39,21 @@ async function look(page, ids, projectDir) {
   const activeCalls = calls.flatMap(group => group.items ?? []).filter(item => ['starting', 'preparing', 'running'].includes(item.state)).length;
   const snapshot = pane ? (await page.evaluate(id => window.agentrix.nativeSession.snapshot(id), pane.id))?.value : null;
   const leadIdle = rec.turns.length > 0 && rec.turns.every(turn => turn.completedAt !== null) && ['idle', 'ready'].includes(snapshot?.state);
-  return { rec, leadIdle, activeCalls, openRuns: openRuns(projectDir), waitingForOwner: pane?.awaitingDecision ?? null };
+  const roleCalls = calls.flatMap(group => group.items ?? []).length;
+  return { rec, leadIdle, activeCalls, roleCalls, openRuns: openRuns(projectDir), waitingForOwner: pane?.awaitingDecision ?? null };
+}
+
+const FAILED_TURNS = ['failed', 'interrupted'];
+
+// Why a quiet run is a failed one, or null: every lead turn failed, or the last one failed with no role run and no
+// message written (a first turn cut off by a rate limit). One failed turn the lead later recovered from is not a failure.
+function failedRun(rec, roleCalls) {
+  const { turns } = rec;
+  const last = turns.at(-1);
+  if (!last || !FAILED_TURNS.includes(last.status)) return null;
+  if (turns.every(turn => FAILED_TURNS.includes(turn.status))) return '总指挥 ' + turns.length + ' 轮全部结束为 ' + last.status;
+  if (roleCalls === 0 && rec.messages.length === 0) return '总指挥末轮结束为 ' + last.status + '，没有角色运行也没有写出消息';
+  return null;
 }
 
 // Waits for the end of the run. finishedAt is the first look that found everything quiet, so it is up to one poll late.
@@ -54,9 +68,12 @@ async function waitForEnd(page, ids, projectDir, { sentAt, quietMs, limitMs, onL
     const quiet = last.leadIdle && last.activeCalls === 0 && last.openRuns === 0;
     if (!quiet || quietSince !== null && lastStart > quietSince) quietSince = null;
     else quietSince ??= now;
-    if (quietSince !== null && now - quietSince >= quietMs) return { status: 'done', finishedAt: quietSince, last };
+    if (quietSince !== null && now - quietSince >= quietMs) {
+      const error = failedRun(last.rec, last.roleCalls);
+      return error ? { status: 'error', error, finishedAt: null, last } : { status: 'done', finishedAt: quietSince, last };
+    }
     await new Promise(resolve => setTimeout(resolve, POLL_MS));
   }
 }
 
-module.exports = { recordLead, recorded, look, waitForEnd };
+module.exports = { recordLead, recorded, look, failedRun, waitForEnd };

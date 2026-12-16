@@ -13,7 +13,7 @@ export { useRunTalk } from './useRoomLive';
 export type { TalkMessage } from './room-live';
 
 type Team = ReturnType<typeof useTeam>;
-// A role by its seat's name in the team, else the name main recorded, else its seat.
+// A role by its seat's name in the team, else the name main recorded (already numbered for replicas), else its seat.
 export const nameOf = (team: Team, seat: string | null | undefined, speaker?: RoomAgentSpeaker | null) =>
   roleName(team.names, seat ?? speaker?.seatId ?? undefined, t) ?? speaker?.seatName ?? seat ?? t('角色');
 

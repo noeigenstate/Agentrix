@@ -3,7 +3,10 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "远端单窗格可进版面", text: "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。", group: "new", highlight: true },
+  { title: "自动并行副本", text: "同角色忙碌且写入文件不重叠时，自动派生临时编号副本并发执行（每席位最多 4 个），完成后自动释放，不改动团队配置。", group: "new", highlight: true },
+  { title: "原话直达角色", text: "后续自动轮次也会把你的原话和图片原样交给角色，按章节分发时保留上级公共规则并附全文路径，减少转述漏项。", group: "new" },
+  { title: "模型盘蓝色标记", text: "模型路由的模型盘、下拉菜单和角色卡里，Antigravity 名下的模型圆点改为专属蓝色，与 Claude 橙色、Codex 绿色一眼区分。", group: "new" },
+  { title: "远端单窗格可进版面", text: "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。" },
   { title: "只读角色能跑测试", text: "只读的 Codex 角色现在可以在系统临时目录里建文件、跑测试和隔离启动应用，项目文件仍然只读。" },
   { title: "等你确认更醒目", text: "等你确认的角色在 @ 列表、成员列表和成员窗口里统一显示琥珀色圆点和「等你确认」，不再和蓝色的运行中混在一起。" },
   { title: "重启不重发旧提醒", text: "重启应用后，早已结束的角色失败提醒和历史直答卡片不会再重新弹出来。" },

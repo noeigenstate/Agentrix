@@ -1,5 +1,5 @@
 const { adapterOf } = require('../cli-adapters/registry.cjs');
-const { agentOfModel } = require('../routing/seat-rules.mjs');
+const { agentOfModel, baseSeatId } = require('../routing/seat-rules.mjs');
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const usesClaudeApi = (resolveAdapter, agent) => resolveAdapter(agent)?.nativePolicy?.usesClaudeAvailability === true;
@@ -147,7 +147,7 @@ function withMemberPresence(info, project, terminalId, sessions, presence, takes
   const connected = remote && localHosts.some(open);
   const running = new Set(localHosts.flatMap(session => [...session.calls?.calls?.values() ?? []]
     .filter(call => call.dispatch && !call.done && !call.reviewed && !call.starting && !call.unconfirmed)
-    .map(call => call.seat ?? call.declaredSpelling)));
+    .map(call => call.baseSeat ?? baseSeatId(call.seat ?? call.declaredSpelling))));
   const decorate = (roles, seats) => roles?.map(role => {
     const lead = role.id === info.lead;
     const model = seats?.[role.id]?.model, agent = model && agentOfModel(model);

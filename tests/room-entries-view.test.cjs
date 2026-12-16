@@ -1006,3 +1006,17 @@ test('a role’s line at work alone redraws on its clock and on its own run’s 
   t.mock.timers.tick(5000);
   assert.deepEqual(quiet.draws, [], 'no timer without a run at work');
 });
+
+// A temporary replica (seat-rules.mjs, <seat>#2..#4) is its own voice in the room: its base role's translated name with its number.
+test('a temporary replica speaks as 后端 #2: its line and report stand apart from 后端’s, and its talk names it so', () => {
+  const be2 = role('backend#2', 'run-b2');
+  const items = live.liveItems([dispatch('run-b', 'backend', 'running', 1, { speaker: be }),
+    dispatch('run-b2', 'backend#2', 'done', 2, { speaker: be2, endedAt: at(3) }), handback('run-b2', 'backend#2', 3)]);
+  assert.deepEqual(items.map(item => [item.key, steps(drawRun(item))[0][0]]).sort(), [['run:run-b', '后端'], ['run:run-b2', '后端 #2']]);
+  const [message] = live.runTalk([talk('a1', fe, be2, 1)], 'run-f');
+  assert.ok(drawTalk(message).includes(atMark('后端 #2')), 'the talk @ names the replica by its number');
+  const gone = { ...role('x-old#2', 'run-old'), seatName: '旧角色 #2' };
+  const [goneMsg] = live.runTalk([talk('a2', fe, gone, 2)], 'run-f');
+  assert.ok(drawTalk(goneMsg).includes(atMark('旧角色 #2')), 'a recorded replica name from main is not numbered twice');
+  assert.ok(!drawTalk(goneMsg).includes('#2 #2'));
+});

@@ -14,9 +14,10 @@ import { memberMark, offlineWords, stuckWords, type MemberMark } from '../../sha
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
+import { baseSeatId, formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { failureText } from './AgentCalls';
-import { agentOfModel } from './routing-seats.ts';
+import { agentOfModel, resolveSeatId } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
@@ -49,7 +50,11 @@ function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) 
 export function MemberWindow({ project, lead, request, onClose, onMention }: {
   project: Project; lead: ProjectTerminal | undefined; request: MemberWindowRequest; onClose: (refocus: boolean) => void; onMention: (seat: string) => void;
 }) {
-  const info = useDirectorySeats(project.id, lead?.id), { member, live, kept, listed } = useMemberTasks(project, info, request.seat);
+  // A temporary replica (developer#2, developer/frontend#2) is shown in its base seat's window, its run picked by run id and named with its number.
+  // A directory seat outside the team (temporary:…, model:…) is the member's own id.
+  const info = useDirectorySeats(project.id, lead?.id);
+  const seat = request.seat.includes(':') ? request.seat : resolveSeatId(request.seat, teamRoles(info).map(role => role.id));
+  const { member, live, kept, listed } = useMemberTasks(project, info, seat);
   const [chosen, choose] = useState<string | null>(null);
   // A run opened from the conversation that is no longer in progress is still read from main's list while main holds it: how it ended.
   const layout = windowLayout({ live, kept, runId: request.runId, chosen });
@@ -63,7 +68,8 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { box.current?.querySelector<HTMLButtonElement>('[data-close]')?.focus(); }, []);
   useEffect(() => { if (member) markSeen(project.id, member); }, [project.id, member]);
-  const name = member?.name ?? view?.seat ?? request.seat, nameId = `member-window-${project.id}`;
+  const name = formatReplicaName(member?.name ?? baseSeatId(view?.seat ?? request.seat), replicaOfSeat(row?.item.seat ?? view?.seat ?? request.seat));
+  const nameId = `member-window-${project.id}`;
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') { event.preventDefault(); onClose(true); return; }
     if (event.key !== 'Tab') return;
@@ -73,13 +79,13 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const shown = row || layout.pinned;
   return <div className="member-window-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
-      <WindowHead id={nameId} name={name} seat={request.seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live} waiting={state === 'waiting'}
-        onMention={member && !member.temporary ? () => onMention(request.seat) : undefined} onClose={() => onClose(true)} />
+      <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live} waiting={state === 'waiting'}
+        onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} now={now} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} now={now}
           pinned={layout.pinned} name={name} talk={talk} projectId={project.id} />
-          : <Idle model={seatModel(info, request.seat)} />}
+          : <Idle model={seatModel(info, seat)} />}
       </section>
     </div>
   </div>;
@@ -102,7 +108,7 @@ function WindowHead({ id, name, seat, member, row, info, live, waiting, onMentio
   const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
   const words = mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
     : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
-  const atLabel = t('在群聊里 @ {name}', { name });
+  const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
   return <header className="member-window-head">
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
       {mark === 'offline' ? <Clock className="member-window-clock" size={12} weight="bold" /> : <i className={`member-window-dot ${HEAD_DOT[mark]}`} />}</span>
@@ -125,10 +131,11 @@ function TaskList({ name, tasks, selected, now, onPick }: { name: string; tasks:
   return <nav className="member-window-tasks" aria-label={t('{name} 正在做的任务', { name })}>
     <h3>{t('正在做 ({count})', { count: tasks.filter(isLiveRow).length })}</h3>
     <ul role="tablist" aria-orientation="vertical">{tasks.map(row => {
-      const state = rowState(row), time = durationOf(row.item.startedAt, row.item.endedAt, now);
+      const state = rowState(row), time = durationOf(row.item.startedAt, row.item.endedAt, now), replica = replicaOfSeat(row.item.seat);
+      const title = replica ? `#${replica} · ${row.item.title}` : row.item.title;
       return <li key={taskKey(row)} role="presentation">
-        <button type="button" role="tab" aria-selected={row === selected} className="member-window-task" title={row.item.title} onClick={() => onPick(taskKey(row))}>
-        <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{row.item.title}</span>{time && <time>{time}</time>}
+        <button type="button" role="tab" aria-selected={row === selected} className="member-window-task" title={title} onClick={() => onPick(taskKey(row))}>
+        <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{title}</span>{time && <time>{time}</time>}
         <span className={`member-window-task-sub ${DOT[state]}`}>{t(STATE_WORDS[state])}</span>
       </button></li>;
     })}</ul>

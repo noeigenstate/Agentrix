@@ -15,8 +15,8 @@ const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleRes
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
 const { repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
-const { suggestScope } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
-const { launchSeat, canonicalSeat, liveSeatMap } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
+const { suggestScope, findScopeConflicts } = require(path.join(runtime, 'features/agents/dispatch-scope.cjs'));
+const { launchSeat, canonicalSeat, liveSeatMap, MAX_SEAT_REPLICAS, baseSeatId, replicaOfSeat, formatSeatReplica } = require(path.join(runtime, 'features/agents/call-seat.cjs'));
 const { workerOf, agentOfModel, readOnlyNotice } = require(path.join(runtime, 'features/cli-adapters/workers.cjs'));
 const { readSessionMode, validRefusals, roleOutcome } = require(path.join(runtime, 'features/agents/dispatch-events.cjs'));
 const { requestControl } = require(path.join(runtime, 'features/agents/dispatch-control.cjs'));
@@ -134,18 +134,21 @@ const SUGGEST_SCOPE_TOOL = definition(
 // Claude Code lists these with their schemas from the first turn instead of behind ToolSearch (the Agent SDK's per-tool alwaysLoad).
 // The lead's server is always loaded (claude-sdk/query.cjs), so every other tool says it stays behind ToolSearch.
 const ALWAYS_LOAD = { _meta: { 'anthropic/alwaysLoad': true } };
+const OWNER_MESSAGE = 'Attach the owner\'s words verbatim with images. In an automatic turn use the latest owner message in this conversation. '
+  + 'Use brief only for this role\'s part. SSH and terminal leads must supply the task in brief.';
 const START_FIELDS = {
   seat: text('Seat id from the team table, for example developer, developer/frontend or reviewer'),
   title: text('One line: what the role does'),
   brief: text('The task only, kept short: the goal, what was wrong, what must keep working, done-when. Agentrix adds the standing rules. '
     + 'Required unless toOwner or ownerMessage; never copy the owner\'s message into it'),
-  ownerMessage: { type: 'boolean', description: 'Agentrix adds the owner\'s message of this turn, verbatim with its images, before brief, '
-    + 'which then only says this role\'s part. Defaults to true for toOwner without brief.' },
+  ownerMessage: { ...flag, description: OWNER_MESSAGE + ' Defaults to true for toOwner without brief.' },
+  ownerSections: { ...strings, description: 'With ownerMessage, match words in #, ## or ### headings outside code fences. Keep the opening, ancestor headings and introductions, '
+    + 'and each matching section with its subsections. A selection links to the full message. No match gives the full message.' },
   shared: text('Text every role started this turn reads before its brief (contracts, common rules): the turn\'s first call with it sets it, '
     + 'later calls reuse it, a non-empty one replaces it, an empty string leaves it out of that call; without a turn (SSH, terminal lead) it is that call\'s only.'),
   readOnly: { type: 'boolean', description: 'Leave project files untouched. Claude roles can run commands and tests.' },
   small: { type: 'boolean', description: 'Use a short brief for a precise read-only lookup or an edit to one or two named files.' },
-  toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message.' },
+  toOwner: { type: 'boolean', description: 'The role answers the owner directly; once per turn. Without brief its task is the owner\'s message (a turn Agentrix starts needs a brief).' },
   wakeAlone: { type: 'boolean', description: 'Wake you for this role\'s end on its own, outside its turn\'s batch (its result feeds the next role).' },
   allow: { type: 'array', items: { type: 'string' }, description: 'Globs of the files the role may change; required unless readOnly' },
   autoAllowTests: { type: 'boolean', description: 'Automatically allow direct tests of the allowed source files (defaults to true).' },
@@ -158,20 +161,19 @@ const START_FIELDS = {
 };
 const EFFORT = oneOf('low', 'medium', 'high');
 const { ownerMessage: _o, shared: _s, toOwner: _t, ...ROLE_FIELDS } = START_FIELDS;
-const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: flag,
-  roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: { ...ROLE_FIELDS,
-    effort: EFFORT, ownerSections: { ...strings, description: 'Headings (or words in them) of the owner\'s message this role reads after its opening' } } } } } };
+const START_ROLES = { type: 'object', required: ['roles'], properties: { shared: START_FIELDS.shared, ownerMessage: { ...flag, description: OWNER_MESSAGE },
+  roles: { type: 'array', minItems: 1, maxItems: 20, items: { type: 'object', required: ['seat', 'title'], properties: { ...ROLE_FIELDS, effort: EFFORT } } } } };
 const TOOLS = [
   { name: 'start_role', ...ALWAYS_LOAD,
     description: 'Start a role with its seat settings. Returns the title, run id and any worktree base and source. '
       + 'In a local turn it returns once the run is recorded; routing, task id or a failed start then show in role_result. '
       + 'Claude roles can run commands and decide whether to run tests and which task-related tests to run. '
       + 'They must never commit, push, or run git reset --hard. Read-only roles must leave project files untouched. '
-      + 'Hard rule: each role executes only one task at a time; starting a busy seat is refused with its running id and title. '
+      + 'Reuse a busy seat for up to 4 parallel runs. Replicas are automatic. Give writers non-overlapping allow paths. '
       + 'Locally, Agentrix wakes you as soon as any role ends (briefly coalescing simultaneous ends) so you can assign work to idle roles immediately.',
     inputSchema: { type: 'object', required: ['seat', 'title'], properties: START_FIELDS } },
   { name: 'start_roles', ...ALWAYS_LOAD, inputSchema: START_ROLES,
-    description: 'Start 1-20 roles at once, each as start_role; shared and ownerMessage apply to all. Returns started and failed.' },
+    description: 'Start 1-20 roles as start_role, up to 4 per seat with non-overlapping writes. shared and ownerMessage apply to all. Returns started and failed.' },
   SUGGEST_SCOPE_TOOL,
   { name: 'roles_status',
     description: 'Show full running roles and the 10 newest endings first observed in the last 10 minutes, with counts for older and omitted recent endings. Use role_result for details.',
@@ -650,33 +652,46 @@ function validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, al
 const TASK_LIMIT = 262144;
 const WRITE_BRIEF = ' Write the task in brief instead.';
 
-// An ownerMessage task: the owner's words of this turn (lead-runs.cjs), or with a brief `ownerWords`.
+// The owner's words are the task on their own, or go before a separate brief.
 function ownerTask(turn, brief, sections) {
-  if (turn?.state === 'automatic') throw new Error('ownerMessage: Agentrix, not the owner, started this turn (a role, CI or mode notice).' + WRITE_BRIEF);
-  if (turn?.state !== 'owner' || !turn.inputs.length) throw new Error('ownerMessage: the owner\'s message of this turn is not available here.' + WRITE_BRIEF);
+  if (!turn?.inputs.length || turn.state === 'unknown') {
+    const reason = turn?.state === 'automatic' ? 'no owner message has been recorded in this conversation.' : 'the owner\'s message of this turn is not available here.';
+    throw new Error('ownerMessage: ' + reason + WRITE_BRIEF);
+  }
   // A code span, which briefLanguage skips: the role reports in its brief's or card's language, not this note's.
-  const words = ownerSection(turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n'), sections) || '`(Only images, attached.)`';
+  const full = turn.inputs.map(input => input.text).filter(words => words.trim()).join('\n\n') || '`(Only images, attached.)`';
+  const words = ownerSection(full, sections);
   const own = brief?.trim() ? brief : null;
   const length = own ? own.length + words.length : words.length;
   if (length > TASK_LIMIT) throw new Error(`ownerMessage: the task has ${length} characters, over the ${TASK_LIMIT} a role starts with.` + WRITE_BRIEF);
-  return { task: own ?? words, ownerWords: own ? words : null, images: turn.inputs.flatMap(input => input.images) };
+  return { brief: own ?? words, ownerWords: own ? words : null, fullMessage: words === full ? null : full, images: turn.inputs.flatMap(input => input.images) };
 }
 
-// The owner's words up to the first ##/### heading, then the sections whose heading holds a key; all of them when none does.
+// Each part holds a heading and its introduction. Ancestors keep just that part, while a match keeps its whole subtree.
 function ownerSection(words, sections) {
   const keys = sections?.map(key => key.trim().toLowerCase()).filter(Boolean);
   if (!keys?.length) return words;
-  let fence = false, keep = null, level = 0, found = false;
-  const kept = words.split('\n').filter(line => {
-    if (/^\s*(```|~~~)/.test(line)) fence = !fence;
-    const head = !fence && /^(#{2,3})\s+(.*)/.exec(line);
-    if (head && (!keep || head[1].length <= level)) {
-      [level, keep] = [head[1].length, keys.some(key => head[2].toLowerCase().includes(key))];
-      found ||= keep;
+  const parts = [{ lines: [], keep: true }], parents = [];
+  let fence = null;
+  for (const line of words.split('\n')) {
+    const marker = /^\s*(`{3,}|~{3,})(.*)/.exec(line);
+    if (marker) {
+      if (!fence) fence = marker[1];
+      else if (marker[1].startsWith(fence) && !marker[2].trim()) fence = null;
     }
-    return keep !== false;
-  });
-  return found ? kept.join('\n') : words;
+    const head = !fence && /^(#{1,3})\s+(.*)/.exec(line);
+    if (head) {
+      const level = head[1].length, title = head[2].toLowerCase();
+      while (parents.at(-1)?.level >= level) parents.pop();
+      const whole = parents.at(-1)?.whole || keys.some(key => title.includes(key));
+      if (whole) for (const parent of parents) parent.keep = true;
+      const part = { lines: [], level, whole, keep: whole };
+      parents.push(part);
+      parts.push(part);
+    }
+    parts.at(-1).lines.push(line);
+  }
+  return parts.some(part => part.whole) ? parts.flatMap(part => part.keep ? part.lines : []).join('\n') : words;
 }
 
 const readProjectFacts = cwd => require('./project-facts.cjs').projectFacts(cwd);
@@ -687,11 +702,26 @@ function takesImages(worker, model) {
 }
 
 // A role's brief, shared part and pictures, as dispatch options.
-function writeStartFiles(folder, { brief, images }, preface) {
-  const briefFile = path.join(folder, 'brief.md'), shared = path.join(folder, 'shared.md');
-  fs.writeFileSync(briefFile, brief, { mode: 0o600 });
-  if (preface) fs.writeFileSync(shared, preface, { mode: 0o600 });
-  return ['--brief', briefFile, ...(preface ? ['--shared', shared] : []), '--out', path.join(folder, 'answer.md'), ...writeOwnerImages(folder, images)];
+async function writeStartFiles(tempRoot, { brief, ownerWords, fullMessage, images }, preface) {
+  const artifacts = await createRoleArtifacts(tempRoot), { folder } = artifacts;
+  try {
+    const briefFile = path.join(folder, 'brief.md'), shared = path.join(folder, 'shared.md'), out = path.join(folder, 'answer.md');
+    if (fullMessage) {
+      const file = path.join(folder, 'owner-message.md');
+      fs.writeFileSync(file, fullMessage, { mode: 0o600 });
+      const note = '`Only selected sections are shown. Look up rules, names and types mentioned but not defined here in the full message at ' + file + '`\n\n';
+      if (ownerWords) ownerWords = note + ownerWords;
+      else brief = note + brief;
+    }
+    const text = await preface.text(ownerWords);
+    fs.writeFileSync(briefFile, brief, { mode: 0o600 });
+    if (text) fs.writeFileSync(shared, text, { mode: 0o600 });
+    const files = ['--brief', briefFile, ...(text ? ['--shared', shared] : []), '--out', out, ...writeOwnerImages(folder, images)];
+    return { artifacts, out, files };
+  } catch (error) {
+    fs.rmSync(folder, { recursive: true, force: true });
+    throw error;
+  }
 }
 
 function writeOwnerImages(folder, images) {
@@ -704,8 +734,42 @@ function writeOwnerImages(folder, images) {
   });
 }
 
-const busySeat = (seat, busy) => new Error(`Seat ${seat} is busy with "${busy.title}" (run ${busy.id ?? 'starting'}). `
-  + 'Each role handles one task at a time; assign another idle role or wait until this run ends.');
+function checkReplicaScope(base, work, allow, active) {
+  const repo = repoFiles(work), writers = new Map();
+  // Project memory can create the team folder before the first helper creates its board.
+  let live = [];
+  try { live = projectTeam(work)?.live() ?? []; }
+  catch (error) { if (error.code !== 'ENOENT') throw error; }
+  const physical = folder => {
+    try { return fs.realpathSync.native(folder); } catch { return path.resolve(folder); }
+  };
+  const contains = (parent, dir) => {
+    const rel = path.relative(parent, dir);
+    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+  };
+  const here = physical(work), checkout = repo ? physical(repo.root) : here;
+  let root = checkout;
+  // Linked worktrees share the board. Outside Git only parents and children of this cwd can overlap.
+  for (const run of [...active, ...live]) {
+    if (run.readOnly || !run.cwd) continue;
+    const cwd = physical(run.cwd);
+    if (!contains(checkout, cwd)) {
+      if (repo || !contains(cwd, here)) continue;
+      if (contains(cwd, root)) root = cwd;
+    }
+    writers.set(run.runId ?? run.id ?? run, { ...run, cwd });
+  }
+  const rebase = (cwd, globs) => {
+    const prefix = path.relative(root, cwd);
+    return prefix ? globs.map(glob => path.join(prefix, glob.replaceAll('\\', '/'))) : globs;
+  };
+  for (const run of writers.values()) run.allow = rebase(run.cwd, run.allow);
+  const conflicts = findScopeConflicts(rebase(here, allow), [...writers.values()], { repo });
+  if (!conflicts.length) return;
+  const names = conflicts.map(r => `${r.seat} "${r.title}" (run ${r.runId || 'starting'}, paths: ${r.paths.join(', ')})`);
+  throw new Error(`Seat ${base} is busy and cannot spawn a writable replica because allow overlaps active run(s): ${names.join(', ')}. `
+    + 'Narrow allow to non-overlapping files, assign another idle seat, or wait until the conflicting run ends.');
+}
 
 function teamSeat(liveSeats, seat) {
   if (liveSeats && Object.hasOwn(liveSeats, 'orchestrator') && !Object.keys(liveSeats).some(key => key !== 'orchestrator')) {
@@ -856,23 +920,36 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
   // and the batch every other start of the turn joins unless it wakes alone (native-session/role-batches.cjs). Over SSH and in a
   // terminal lead no router writes the turn, so ownerMessage asks for a brief there and each role wakes the lead on its own.
   const ownerTurns = new Set();
-  // Seats a start holds from its checks until its run is listed (or it fails): a second start of one seat is refused at once.
-  const claimingSeats = new Map();
-  function claimSeat(canon, seat, title) {
-    const claimed = claimingSeats.get(canon);
-    if (claimed) throw busySeat(canon, claimed);
-    const claim = { seat, title, id: null };
-    claimingSeats.set(canon, claim);
-    return claim;
+  // Only the refresh and reservation are serial. The claim covers checkout and launch until the run is listed or fails.
+  const claimingSeats = new Set();
+  let reservation = Promise.resolve();
+  function withSeatReservation(reserve) {
+    const next = reservation.then(reserve);
+    reservation = next.catch(() => {});
+    return next;
   }
-  // A listed run of the seat that has not ended, checked against its helper so an ended, crashed or lost one frees the seat.
-  async function refuseBusySeat(canon, enabled) {
+  async function claimSeat(claim, enabled) {
     if (localLead) await loadRuns();
-    const open = [...runs.values()].filter(run => !run.end && canonicalSeat(run.seat, enabled) === canon);
-    if (!open.length) return;
-    await refresh(open, 0);
-    const busy = open.find(run => !run.end);
-    if (busy) throw busySeat(canon, busy);
+    const baseSeat = canonicalSeat(claim.seat, enabled);
+    const same = run => canonicalSeat(run.seat, enabled) === baseSeat;
+    const open = [...runs.values()].filter(run => !run.end);
+    await refresh(open.filter(same));
+    const active = () => [...claimingSeats, ...runs.values()].filter(run => !run.end);
+    const occupied = new Map(active().filter(same).map(run => [replicaOfSeat(run.seat) ?? 1, run]));
+    if (occupied.size >= MAX_SEAT_REPLICAS) {
+      const names = [...occupied.values()].map(r => `${r.seat} "${r.title}" (run ${r.id ?? 'starting'})`);
+      throw new Error(`Seat ${baseSeat} already has ${MAX_SEAT_REPLICAS} active runs (the concurrency limit): ${names.join(', ')}. `
+        + 'Wait until one finishes or assign another idle seat.');
+    }
+    if (occupied.size && !claim.readOnly && claim.cwd) {
+      await refresh(open.filter(run => !run.readOnly && !same(run)));
+      checkReplicaScope(baseSeat, claim.cwd, claim.allow, active());
+    }
+    let replica = 1;
+    while (occupied.has(replica)) replica++;
+    claim.seat = formatSeatReplica(baseSeatId(claim.seat), replica);
+    claimingSeats.add(claim);
+    return { seat: claim.seat, ...(replica > 1 && { baseSeat, replica }) };
   }
   function ownerStart({ toOwner, ownerMessage, wakeAlone, shared, brief, worker, model, ownerSections }) {
     if (typeof ownerMessage !== 'boolean') throw new Error('ownerMessage must be a boolean.');
@@ -881,13 +958,15 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     if (ownerMessage && brief !== undefined && typeof brief !== 'string') throw new Error('brief must be a string.');
     if (ownerSections !== undefined && !validInput(ownerSections, strings)) throw new Error('ownerSections must list headings.');
     const turn = ssh ? null : localLead?.readLeadTurn(env.AGENTRIX_BOOTSTRAP) ?? null;
+    // A role that answers the owner takes its task from the owner's turn; in a turn Agentrix started the lead says what to answer.
+    if (toOwner === true && ownerMessage && turn?.state === 'automatic') throw new Error('toOwner: Agentrix, not the owner, started this turn.' + WRITE_BRIEF);
     const batch = turn && toOwner !== true && !wakeAlone ? { id: turn.id } : undefined;
     if (!ownerMessage) return { brief, ownerWords: null, images: [], turn, batch };
-    const { task, ownerWords, images } = ownerTask(turn, brief, ownerSections);
-    if (images.length && !takesImages(worker, model)) {
+    const task = ownerTask(turn, brief, ownerSections);
+    if (task.images.length && !takesImages(worker, model)) {
       throw new Error('ownerMessage: the owner\'s message has images and this seat\'s CLI takes none from start_role.' + WRITE_BRIEF);
     }
-    return { brief: task, ownerWords, images, turn, batch };
+    return { ...task, turn, batch };
   }
   // What a turn's roles read first: facts (once a turn), shared text, owner's words. A call's shared text becomes the turn's only
   // once its run is listed and launched (commit(true)); a later call without one waits for that, so a call refused before it lends no text.
@@ -996,8 +1075,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     ownerMessage = toOwner === true && brief === undefined, wakeAlone = false, shared, task_id: taskId, parent_task_id: parentTaskId, depends_on: dependsOn,
     effort, ownerSections } = {}, group = null, signal) {
     bindConversation();
-    const launchRuns = runs, launchRegistry = registry;
-    const calledAt = Date.now();
+    const launchRuns = runs, launchRegistry = registry, calledAt = Date.now();
     if (!conductor()) throw new Error('Conductor mode is off: the team roles are unavailable.');
     const liveSeats = liveSeatMap(env.AGENTRIX_BOOTSTRAP), enabled = Object.keys(liveSeats ?? {});
     const choice = teamSeat(liveSeats, seat), agent = agentOfModel(choice.model), worker = workerOf(agent);
@@ -1007,29 +1085,25 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     validateStartArgs({ readOnly, worktree, from, small, autoAllowTests, allow, brief: owner.brief, title, effort });
     const taskFlags = taskArguments(taskId, parentTaskId, dependsOn), staggerMs = group?.stagger(agent);
     const preface = group?.preface ?? roundPreface(owner.turn, shared);
-    const canon = canonicalSeat(seat, enabled);
-    let release = () => {}, checkout, trackedId, claim;
+    const claim = { seat, title, readOnly, allow, cwd: worktree === undefined ? folder || cwd : null };
+    let release = () => {}, checkout, trackedId;
     try {
-      claim = claimSeat(canon, seat, title);
-      await refuseBusySeat(canon, enabled);
+      const slot = await withSeatReservation(() => claimSeat(claim, enabled));
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
       const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
-      const artifacts = await createRoleArtifacts(tempRoot), out = path.join(artifacts.folder, 'answer.md');
-      let files;
-      try { files = writeStartFiles(artifacts.folder, owner, await preface.text(owner.ownerWords)); }
-      catch (error) { fs.rmSync(artifacts.folder, { recursive: true, force: true }); throw error; }
+      const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
       const register = (runId, extra) => {
         trackedId = claim.id = runId;
-        const run = Object.assign(launchRuns.get(runId) || { id: runId, seat, title, out, artifacts, ...binding, ...(batch && { batch }),
+        const run = Object.assign(launchRuns.get(runId) || { id: runId, ...slot, title, out, artifacts, ...binding, ...(batch && { batch }),
           calledAt, observedStartAt: Date.now() }, extra);
         launchRuns.set(runId, run);
         return run;
       };
       const launched = batch && !checkout ? Promise.withResolvers() : null;
-      const starting = call([agent, '--detach', '--seat', seat, '--role', role, '--title', title,
+      const starting = call([agent, '--detach', '--seat', slot.seat, '--role', role, '--title', title,
         ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
         ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []), ...(effort ? ['--effort-cap', effort] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
@@ -1043,7 +1117,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (launchedId) {
         preface.commit(true);
         lastRoleCwd = work;
-        return { id: launchedId, seat, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
+        return { id: launchedId, ...slot, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
       }
       const { events, timing } = await starting;
       const started = events.find(event => event.type === 'dispatch.started');
@@ -1057,7 +1131,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       await launchRegistry?.save([run]);
       preface.commit(true);
       lastRoleCwd = work;
-      return { id: runId, seat, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
+      return { id: runId, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
         ...(started?.taskId && { task_id: started.taskId }),
         ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
         ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
@@ -1073,7 +1147,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       await checkout?.rollback().catch(() => {});
       throw error;
     } finally {
-      if (claim && claimingSeats.get(canon) === claim) claimingSeats.delete(canon);
+      claimingSeats.delete(claim);
     }
   }
 

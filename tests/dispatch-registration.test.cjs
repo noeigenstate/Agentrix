@@ -188,7 +188,7 @@ test('Dispatch names its agent imports and stays within the boundary caps', () =
   assert.ok(imports.length <= 12); assert.deepEqual(boundary.errors, []);
 });
 
-test('an SSH run binds only through main\'s broker: a codex or agy run has no room-only binding, and a Claude run binds with the team size', async () => {
+test('an SSH run binds only through main\'s broker and each enabled worker adds four slots to the pane limit', async () => {
   const allow = ['src/**'];
   const team = {
     conductor: true,
@@ -238,11 +238,14 @@ test('an SSH run binds only through main\'s broker: a codex or agy run has no ro
   const bound = await resolveRemoteRegistration(claude.deps, claude.registration);
   assert.equal(bound.run.roomOnly, undefined);
   assert.equal(bound.run.remote, claude.registration.via.channel);
-  assert.deepEqual(bound.limit, { pane: claude.connection, size: 3 });
+  assert.deepEqual(bound.limit, { pane: claude.connection, size: 12 });
 
   // Refusals of a Claude run: ended run, wrong channel, conductor off, off-team, bad scope/cwd.
   const remote = (overrides = {}, call = {}) => makeRemote({ agent: 'claude', ...overrides },
     { sourceAgent: 'claude', seat: 'reviewer', requested: { model: 'claude-sonnet-5-5' }, ...call });
+  const replica = remote({}, { seat: 'reviewer#4' });
+  const { run } = await resolveRemoteRegistration(replica.deps, replica.registration);
+  assert.deepEqual([run.seat, run.baseSeat, run.readOnly, run.allow], ['reviewer#4', 'reviewer', true, []]);
   const doneRun = remote({}, { done: true });
   assert.equal((await resolveRemoteRegistration(doneRun.deps, doneRun.registration)).refused, 'dispatch.unknown_run');
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, via: { connection: {}, channel: {} } })).refused, 'dispatch.session_mismatch');

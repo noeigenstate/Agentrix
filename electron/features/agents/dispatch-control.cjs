@@ -7,6 +7,7 @@ const { MAX_FRAME, jsonFrames } = require('../../oversized-record.cjs');
 const { accountKey: processAccountKey } = require('./codex-account-usage.cjs');
 const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
 const { diagnosticLine } = require('./start-failure.cjs');
+const { MAX_SEAT_REPLICAS, parseSeatReplica } = require('./call-seat.cjs');
 
 /**
  * @typedef {{operation:'read'|'edit'|'command'|'network'|'other', toolName:string, cwd:string|null,
@@ -21,6 +22,22 @@ const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.contro
   'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off', 'dispatch.off_team', 'dispatch.role_limit', 'dispatch.seat_busy']);
 // Run ids once admitted over SSH (a run binds there at most once); the newest REMOTE_ADMITTED are kept.
 const REMOTE_ADMITTED = 4096;
+
+function seatBusy(run, peers) {
+  if (!run.seat) return false; // Legacy seatless registrations.
+  const slot = parseSeatReplica(run.seat);
+  if (!slot || slot.replica > MAX_SEAT_REPLICAS) return true;
+  const base = run.baseSeat ?? slot.base;
+  if (base === 'orchestrator') return true;
+  let count = 0;
+  for (const { run: other } of peers) {
+    if (run.seat === other.seat) return true;
+    const taken = parseSeatReplica(other.seat);
+    if (!taken || (other.baseSeat ?? taken.base) !== base) continue;
+    if (taken.replica === slot.replica || ++count >= MAX_SEAT_REPLICAS) return true;
+  }
+  return false;
+}
 const leadModes = new Set(['native', 'codex', 'native-independent']);
 function makeReceiptRoom(receipts, limit) {
   if (receipts.size < limit) return true;
@@ -135,18 +152,15 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         // A worker may tighten its admitted mode (for example --permission plan), never loosen main's binding.
         const run = { ...verified, readOnly: !!verified.readOnly || value.readOnly === true };
         if (clients.has(run.runId) || via && admitted.has(run.runId)) return refuse(run.runId, 'dispatch.duplicate_run', run.leadMode);
-        // Each seat of a pane runs one task at a time; a seatless run (an old helper's) is not counted.
-        const sameSeat = other => !!run.seat && other.run.seat === run.seat;
+        const pane = via && result.limit?.pane;
+        const peers = [...clients.values()].filter(other => via ? other.pane === pane : !other.pane && other.run.projectId === run.projectId);
+        if (via && (!pane || typeof result.limit?.size !== 'number' || peers.length >= result.limit.size)) {
+          return refuse(run.runId, 'dispatch.role_limit', run.leadMode);
+        }
+        if (seatBusy(run, peers)) return refuse(run.runId, 'dispatch.seat_busy', run.leadMode);
         if (via) {
-          const pane = result.limit?.pane;
-          if (!pane || typeof result.limit?.size !== 'number' || [...clients.values()].filter(other => other.pane === pane).length >= result.limit.size) {
-            return refuse(run.runId, 'dispatch.role_limit', run.leadMode);
-          }
-          if ([...clients.values()].some(other => other.pane === pane && sameSeat(other))) return refuse(run.runId, 'dispatch.seat_busy', run.leadMode);
           admitted.add(run.runId);
           if (admitted.size > REMOTE_ADMITTED) admitted.delete(admitted.values().next().value);
-        } else if ([...clients.values()].some(other => !other.pane && other.run.projectId === run.projectId && sameSeat(other))) {
-          return refuse(run.runId, 'dispatch.seat_busy', run.leadMode);
         }
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1,
           ...(via && { pane: result.limit.pane }) };

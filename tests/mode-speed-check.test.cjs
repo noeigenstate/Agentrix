@@ -155,6 +155,7 @@ test('team-same runs (builder seats on the lead\'s model) are a third mode: summ
 test('--mode team-same runs bench/run.cjs as team --same-model; both stays solo and team', async t => {
   assert.deepEqual(cli.options(['--mode', 'team-same']).modes, ['team-same']);
   assert.deepEqual(cli.options(['--mode', 'both']).modes, ['solo', 'team']);
+  assert.deepEqual(cli.options(['--mode', 'team-wide']).modes, ['team-wide']);
   assert.deepEqual(cli.schedule({ tasks: ['05'], modes: ['solo', 'team-same'], repeat: 2 }).map(item => item.mode + item.round),
     ['solo1', 'team-same1', 'team-same2', 'solo2']);
   const dir = folder(t), runner = path.join(dir, 'runner.cjs'), out = path.join(dir, 'batch');

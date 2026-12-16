@@ -501,7 +501,7 @@ const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check i
   '\\[Agentrix\\] CI watch (?:[a-f\\d]{4,40}|unknown) [^\\r\\n:]{1,40}: [^\\r\\n]+?\\. Check it with sync_ci and report to the owner\\.'].join('|');
 // A handback notice (roleEndText) is its head line, its seat (validSeat, or Role), run and outcome, then the role's own words:
 // everything after the head, later members of its batch included, is the batch's.
-const HANDBACK = `\\[Agentrix\\] (?:Role|[a-z][a-z\\d-]{0,31}(?:/[a-z][a-z\\d-]{0,23})?) \\(${UUID}\\) · (?:${OUTCOMES})(?:\\r?\\n[\\s\\S]*)?`;
+const HANDBACK = `\\[Agentrix\\] (?:Role|[a-z][a-z\\d-]{0,31}(?:/[a-z][a-z\\d-]{0,23})?(?:#[2-9])?) \\(${UUID}\\) · (?:${OUTCOMES})(?:\\r?\\n[\\s\\S]*)?`;
 // The lines a batch notice ends with (role-batches.cjs runningNote, checkLine): the check's output tail is free text.
 const RUNNING = `${UUID}(?: \\(stuck: [^\\r\\n]*?\\))?`;
 const AUTO_CHECK = '\\[Agentrix\\] Auto-check \\([^\\r\\n]+?, \\d+ms\\): exit (?:-?\\d+|none \\(stopped\\))(?:\\r?\\n[\\s\\S]*)?';
@@ -514,8 +514,8 @@ const PASTED = /^\s*<pasted_content\b[^>]*>([\s\S]*?)<\/pasted_content\b[^>]*>\s
 const noticeBody = text => typeof text === 'string' ? (PASTED.exec(text)?.[1] ?? text).trim() : '';
 const isNoticeText = text => NOTICE_BATCH.test(noticeBody(text));
 
-// The owner's words of a local lead's current turn, beside its bootstrap: the session router writes them when the turn starts and
-// as more owner input joins it, and removes them when it ends however it ends; start_role reads them (role-tools.cjs ownerMessage).
+// The router writes the local lead's turn beside its bootstrap for start_role and removes the file when the turn ends.
+// Only the latest owner message the CLI took stays in the session for later automatic turns. It never joins a new owner turn.
 // `state` is owner, automatic (Agentrix's own input or a notice started the turn) or unknown (a resumed turn, or input this app
 // did not send). `session` names the bootstrap's session, so a file another session left behind is read as no turn.
 const LEAD_TURN_FORMAT = 'agentrix.lead-turn';
@@ -538,21 +538,23 @@ function rememberOwnerInput(record, { clientMessageId, text, images }) {
 // The turn ends with its completion or with the session (stopped, failed or disconnected, which send no completion).
 function trackLeadTurn(record, event, { steered = false } = {}) {
   const owner = record.ownerInputs, id = event.payload?.clientMessageId, turn = record.leadTurn;
-  if (event.type === 'turn.started') {
-    const state = owner?.has(id) ? 'owner' : event.payload.origin === 'automatic' ? 'automatic' : 'unknown';
-    record.leadTurn = { id: randomUUID(), state, inputs: state === 'owner' ? [id] : [] };
-    return true;
-  }
   if (event.type === 'turn.completed' || event.type === 'session.state' && SESSION_ENDS.includes(event.payload.state)) {
+    if (event.type === 'session.state') record.lastOwnerInput = null;
     if (!turn) return false;
     for (const input of turn.inputs) owner.delete(input);
     record.leadTurn = null;
     return true;
   }
-  const taken = event.payload?.status === 'consumed' || steered && event.payload?.status === 'delivered';
-  if (event.type !== 'input.receipt' || !taken || !turn || turn.state === 'unknown' || !owner?.has(id) || turn.inputs.includes(id)) return false;
-  const sent = [...owner.keys()];
-  record.leadTurn = { ...turn, state: 'owner', inputs: [...turn.inputs, id].sort((a, b) => sent.indexOf(a) - sent.indexOf(b)) };
+  if (event.type === 'turn.started') {
+    const state = owner?.has(id) ? 'owner' : event.payload.origin === 'automatic' ? 'automatic' : 'unknown';
+    record.leadTurn = { id: randomUUID(), state, inputs: state === 'owner' ? [id] : [] };
+  } else {
+    const taken = event.payload?.status === 'consumed' || steered && event.payload?.status === 'delivered';
+    if (event.type !== 'input.receipt' || !taken || !turn || turn.state === 'unknown' || !owner?.has(id) || turn.inputs.includes(id)) return false;
+    const sent = [...owner.keys()];
+    record.leadTurn = { ...turn, state: 'owner', inputs: [...turn.inputs, id].sort((a, b) => sent.indexOf(a) - sent.indexOf(b)) };
+  }
+  if (record.leadTurn.state === 'owner') record.lastOwnerInput = owner.get(record.leadTurn.inputs.at(-1));
   return true;
 }
 
@@ -562,7 +564,7 @@ function writeLeadTurn(bootstrap, record) {
   try {
     if (!turn || typeof sessionKey !== 'string' || !sessionKey) fs.rmSync(file, { force: true });
     else writePrivateJson(file, { format: LEAD_TURN_FORMAT, version: 1, session: turnSession(sessionKey), turn: turn.id, state: turn.state,
-      inputs: turn.inputs.map(id => record.ownerInputs.get(id)) });
+      inputs: turn.state === 'automatic' && record.lastOwnerInput ? [record.lastOwnerInput] : turn.inputs.map(id => record.ownerInputs.get(id)) });
   } catch { try { fs.rmSync(file, { force: true }); } catch { /* A reader then finds no turn and asks for a brief. */ } }
 }
 

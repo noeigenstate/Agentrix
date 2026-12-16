@@ -46,28 +46,28 @@ const RISKS = 'auth, permissions, security; irreversible deletion or data migrat
   + 'concurrency, locks, atomic writes or crash recovery no test covers';
 
 // The first rule: the tasks a conductor does itself, as fast as a plain CLI session, and when it gives one to roles instead.
-// Below that size a batch of roles is no faster (each batch has a fixed start cost); above it roles are split by size
-// rather than kept few, and since a seat runs one task at a time (start_role refuses a busy one), separate tasks go to
-// separate idle roles instead of queueing on one.
+// A batch has a fixed start cost. Larger tasks can use several runs of a seat if their writes stay separate.
 const OWN_TASK = 'Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, or at most three small parts '
   + '(each about 120 lines or fewer, about 400 in all); (2) clear, no design or repo-wide search first; '
   + `(3) no risk: ${RISKS}; (4) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one. `
   + 'If it then outgrows (1) or meets (3), hand it to roles with what is done. '
   + 'Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, '
-  + 'even in one section (service plus CLI); never bundle large modules to start fewer roles: '
-  + 'each role runs one task at a time and a start on a busy role is refused, so give separate tasks to separate idle roles. ';
+  + 'even in one section (service plus CLI); never bundle large modules to start fewer roles. '
+  + 'Reuse a busy seat for up to 4 parallel runs. Replicas are automatic. Give writers non-overlapping allow paths. ';
 
-// How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message of the turn (a local
-// native lead, whose router records the turn and wakes it as its roles end); an SSH or terminal lead has no such
-// record, so it writes the words into the brief.
+// How a conductor hands the owner's words on. `ownerWords`: its role tools read the owner's message, the turn's own or in
+// a turn Agentrix starts the latest one (a local native lead, whose router records the turns and wakes it as its roles
+// end); an SSH or terminal lead has no such record, so it writes the words into the brief.
 const passThrough = ownerWords => 'Pass a task through when the owner named a role or one seat clearly suits it better than you: '
   + (ownerWords ? "one start_role with toOwner: true and no brief (Agentrix hands the role the owner's words)"
     : "one start_role with toOwner: true and the owner's words verbatim as its brief")
   + ', then end the turn without a word; the role answers the owner. '
   // start_roles starts a turn's parts with one call and slices a long owner message per part (ownerSections); only this lead
-  // has the turn record both read.
+  // has the turn record both read. A lead that retyped or paraphrased the spec into briefs lost signatures and shared rules.
   + (ownerWords ? 'Start 2+ parts with one start_roles, heaviest first, one part with start_role; each starts at once. '
-    + "ownerMessage: true only in the owner's turn, else write the task into each brief; ownerSections: the spec sections a part needs. "
+    + "ownerMessage: true in any turn for each role that builds or checks part of the owner's spec (a turn Agentrix starts hands over "
+    + 'the latest owner message); never retype its signatures, field names, error types or rules into a brief or a file. '
+    + 'ownerSections (# to ### titles) only picks a whole task or chapter: omit it when shared rules may sit outside. '
     // An SSH or terminal lead has no turn record, so shared would reach only the call that carries it: it is not named there.
     + "Put what roles share (interfaces, rules) once in shared; the whole turn gets it. "
     : 'Put every start_role in one reply, heaviest part first. ')
@@ -103,10 +103,15 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
   + 'Delegate multistep investigations and long commands; never wait or poll just to keep a turn open. '
   // A local lead is woken soon after any role ends, so it can give remaining tasks to the idle roles; once the whole batch
   // has ended and no role runs, Agentrix runs the project's tests once and quotes the result in the wake.
-  + (remote ? '' : (ownerWords ? 'Agentrix wakes you soon after any role ends (ends close together merge briefly; urgent or last ends at once): '
+  // A lead that wrote a large part itself while its roles ran kept the turn open and left the seats that ended waiting.
+  + (remote ? '' : (ownerWords ? 'While roles run, write no large code: end the turn after the starts. With no idle seat, do one part '
+    + 'within (1) yourself, end the turn at once and give the rest to the seats a wake frees. '
+    + 'Agentrix wakes you soon after any role ends (ends close together merge briefly; urgent or last ends at once): '
     + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
     + 'wakeAlone: true makes a start wake you alone. '
     + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report. '
+    + "At each handback, check its reported export signatures, error types and behaviour against the owner's message and return "
+    + 'a mismatch; report only when every part of that message was built and handed back. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'For GitHub Actions CI, call watch_ci and end the turn. ')
   + 'Ask implementation roles for simple functional checks only. Once every role has handed back with tests passing and no overlapping files, '
@@ -129,7 +134,9 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
 function conductorText(remote, roles, guidePath, ownerWords) {
   const table = roleTable(roles, remote ? REMOTE_TABLE_CHARS : Infinity);
   if (!table && roles !== undefined) return soloConductorMode();
-  return conductorMode(remote, table, ownerWords === true && !remote) + (guidePath ? ` For details (role tools, briefs, worktrees, billing), read ${guidePath} when you need them.` : '');
+  return conductorMode(remote, table, ownerWords === true && !remote) + (!guidePath ? '' : remote ? ` For details (role tools, briefs, worktrees, billing), read ${guidePath} when you need them.`
+    // A local lead that read the whole guide before its first start spent 5 to 12 seconds on what these rules already say.
+    : ` These rules and the role tools' own descriptions are enough to dispatch, so do not read a guide first; for a detail they leave out (worktrees, billing), read ${guidePath} when you need them.`);
 }
 
 // What a running session is told when the owner switches its mode: the mode itself and, for a conductor, its instructions.

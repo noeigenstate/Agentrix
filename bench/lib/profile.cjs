@@ -49,10 +49,15 @@ function orchestratorSeat(seat = {}, { model = LEAD_MODEL, effort, fast, ultraco
 
 // The real team template with the mode set and the orchestrator on the run's lead. With sameModel every other seat the
 // template names, and the developer the app enables even when the template leaves it out, run as the orchestrator does,
-// so no seat of the team differs from the lead in model, effort, speed or CLI.
-function benchTemplate(template, conductor, { sameModel = false, lead } = {}) {
+// so no seat of the team differs from the lead in model, effort, speed or CLI. With developers above 1 the team gets that
+// many developer seats in all: the copies the app's "dispatch the same role" writes (x-developer-<n>, the developer's model).
+function benchTemplate(template, conductor, { sameModel = false, lead, developers = 1 } = {}) {
   const roles = { ...(template?.roles ?? {}) };
   roles.orchestrator = orchestratorSeat(roles.orchestrator, lead);
+  for (let copy = 1, id = 1; copy < developers; id += 1) {
+    if (Object.hasOwn(roles, 'x-developer-' + id)) continue;
+    roles['x-developer-' + id] = { from: WRITER_SEAT, name: '开发 ' + (copy += 1) };
+  }
   if (sameModel) {
     for (const id of new Set([...Object.keys(roles), WRITER_SEAT])) if (id !== 'orchestrator') roles[id] = leadSeat(roles[id], roles.orchestrator);
   }
@@ -80,10 +85,10 @@ function leadMismatch(lead, wanted) {
 
 // Writes the profile before the app starts: the template decides the mode of every project added afterwards.
 // lead is the orchestrator a solo run asks for ({ model, effort, fast, ultracode }); without it the lead is Claude Opus 5.5.
-function prepareProfile(source, profile, conductor, { sameModel = false, lead } = {}) {
+function prepareProfile(source, profile, conductor, { sameModel = false, lead, developers = 1 } = {}) {
   const routing = readJson(path.join(source, 'routing-settings.json'));
   if (!routing?.routing?.template) throw new Error('真实配置里没有团队模板：' + path.join(source, 'routing-settings.json'));
-  const template = benchTemplate(routing.routing.template, conductor, { sameModel, lead });
+  const template = benchTemplate(routing.routing.template, conductor, { sameModel, lead, developers });
   fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
   const options = { routing: { template, local: {}, trust: {} }, ...(routing.seatDefaultModels && { seatDefaultModels: routing.seatDefaultModels }) };
   fs.writeFileSync(path.join(profile, 'routing-settings.json'), JSON.stringify(options), { mode: 0o600 });

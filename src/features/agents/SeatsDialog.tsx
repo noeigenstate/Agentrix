@@ -19,7 +19,7 @@ import {
 } from './routing-seats';
 import { adapters, adapterOf, adapterOfModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { canLead, support } from '../../../electron/features/cli-adapters/capabilities.mjs';
-import { rankByName } from '../../../electron/features/routing/seat-rules.mjs';
+import { baseSeatId, formatReplicaName, rankByName, replicaOfSeat } from '../../../electron/features/routing/seat-rules.mjs';
 import { roleBrandIcons } from './AgentBrandIcon.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { checkTeamRules, MAX_CUSTOM_ROLES, MAX_ENABLED_ROLES, nextRoleId } from '../../../electron/features/routing/role-rules.mjs';
@@ -299,9 +299,10 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
 }
 
 function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>) {
+  // A temporary replica's memory entries (developer#2) name its base role with the number: 开发 #2.
   const seatName = (id: SeatId) => {
-    const role = draft.roles.find(item => item.id === id) ?? source.roles.find(item => item.id === id);
-    return role ? roleName(role) : id;
+    const base = baseSeatId(id), role = draft.roles.find(item => item.id === base) ?? source.roles.find(item => item.id === base);
+    return role ? formatReplicaName(roleName(role), replicaOfSeat(id)) : id;
   };
   return { seatName };
 }

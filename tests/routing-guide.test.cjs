@@ -53,7 +53,8 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /When a check is due, start it, then run that command in the same turn, both at once;/);
     assert.doesNotMatch(rendered, /cross-module|clearly larger/);
     assert.match(rendered, /In a local native session, start two or more independent parts with one `start_roles` call: list its `roles` the\s+heaviest part first/);
-    assert.match(rendered, /give a role `ownerSections` \(the section titles or\s+keywords its part needs\)/);
+    assert.match(rendered, /`ownerSections` \(titles at `#`, `##` or `###`, or keywords\) only picks a whole independent\s+task or chapter of a long spec;/);
+    assert.match(rendered, /Leave it out when rules the part needs may sit outside its sections\./);
     assert.match(rendered, /`start_roles` takes `shared` once for all its roles\./);
     assert.match(rendered, /`\[Agentrix\] Auto-check \(<command>, <ms>ms\): exit <code>`\. With `exit 0` and no problem, decision or open item from\s+any role/);
     assert.match(rendered, /any role, that run is your one command: report without running tests again\./);
@@ -73,12 +74,27 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /the heaviest part first,\s+each with `ownerMessage: true`; each role starts as you call it\./);
     assert.match(rendered, /In a local native session Agentrix wakes you as soon as any role ends, after a brief pause that merges ends close\s+together \(at once for an urgent end or the last running role\)\./);
     assert.match(rendered, /if tasks remain, start\s+them on the roles that are now idle at once instead of waiting for slower roles/);
-    assert.match(rendered, /`start_role` refuses a start on a busy role\s+with its running id and title, so give independent tasks to different idle roles/);
-    assert.match(rendered, /^- Each role runs only one task at a time; a start on a busy role is refused\./m);
-    assert.match(rendered, /A seat that is already running a task is refused with its running id and title/);
+    // One task per instance: a busy seat takes a read-only or non-overlapping start on a temporary replica #2..#4, else refuses it.
+    assert.match(rendered, /A start on a busy seat whose new\s+task is read-only, or whose `allow` does not overlap the running tasks' files, runs on a temporary replica/);
+    assert.match(rendered, /\(`developer#2` to `developer#4`, at most 4 instances\); a start whose `allow` overlaps, or on a seat with 4\s+instances running, is refused/);
+    assert.match(rendered, /^- Each role instance runs only one task at a time\. A busy seat takes a read-only or non-overlapping `allow` start on a\s+temporary replica `#2` to `#4`/m);
+    assert.match(rendered, /an overlapping start, or a fifth, is refused\./);
+    assert.match(rendered, /A start on a busy seat runs on a temporary replica `#2` to `#4` when its task is read-only or its `allow` does not overlap/);
+    assert.match(rendered, /exists\s+only while its task runs and is never saved to the routing\./);
+    assert.doesNotMatch(rendered, /a start on a busy role is refused|A seat that is already running a task is refused|such as one on a busy seat/);
     assert.doesNotMatch(rendered, /any number of roles at once|once when all have ended|held over 5 minutes/);
     assert.match(rendered, /Give a `start_role`\s+`wakeAlone: true` when you must handle its end alone/);
-    assert.match(rendered, /Use `ownerMessage` only in the turn the owner's message began/);
+    // The owner's message reaches the roles of any local turn, so the lead never retypes or paraphrases the spec.
+    assert.match(rendered, /Give `ownerMessage: true` in any turn to every role that builds or checks part of the owner's spec; in a turn\s+Agentrix starts/);
+    assert.match(rendered, /the role receives the owner's latest message\. That message is\s+the contract: never retype its signatures, field names, error types or rules into a brief,/);
+    assert.match(rendered, /and never copy the spec\s+into a file for roles\./);
+    assert.doesNotMatch(rendered, /only in the turn the owner's message began|write the task into each brief/);
+    assert.match(rendered, /`ownerMessage: true`, in any local turn: a turn Agentrix starts hands the role the owner's latest message/);
+    assert.match(rendered, /Do not write a large piece of code in a turn while roles run: end the turn once they are started\. /);
+    assert.match(rendered, /When no seat is\s+idle, you may do one part within step 1's size yourself/);
+    assert.match(rendered, /end the turn as soon as it is done; the rest waits\s+for the wake-up and goes to the seats that are idle then\./);
+    assert.match(rendered, /compare the export signatures, error types and behaviour it reports with the owner's\s+message and send back any that differ\./);
+    assert.match(rendered, /Before you report, confirm every part of the owner's message was given to\s+someone and handed back\./);
     assert.match(rendered, /Limit a check's brief to this change and the named risks, not a rerun of\s+every test\./);
     assert.match(rendered, /run at most one command as you integrate \(the whole tests, any end-to-end check in\s+that same command\) and no other check, then report\./);
     assert.match(rendered, /it is one thing, or at most three small parts \(each about 120 lines or fewer, about 400 in all\);/);
@@ -89,7 +105,7 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /When several parts register in one file \(a\s+registry, index or router\), that file belongs to one role, or you edit it yourself as you integrate; write the\s+agreed export names in `shared`, and the other roles change only their own files\./);
     assert.match(rendered, /`depends_on` naming a role that is still running is refused at once, not queued/);
     assert.match(rendered, /When the roles' end wakes you, run that command first: no\s+commands to look up docs or usage before it, and no end-to-end script written on the spot\./);
-    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles\. Each role runs only one task at a time:/);
+    assert.match(rendered, /Do not bundle several large modules into\s+one role to start fewer roles\. Each role instance runs only one task at a time\./);
     assert.match(rendered, /in `shared` on the turn's first\s+`start_role`; later starts in that turn without `shared` reuse it, and every role started in the turn receives\s+it\./);
     assert.match(rendered, /When parts share an existing test file, give each\s+role a test file of its own in `allow`\./);
     assert.match(rendered, /returns its run id at once, without waiting for the launch; a start that fails shows in your wake-up and in `role_result`\./);
@@ -126,7 +142,14 @@ test('conductor launch and mode changes enforce short turns and risk-based check
   for (const note of local) {
     assert.match(note, /start_role with toOwner: true and no brief .*then end the turn without a word; the role answers the owner\./);
     assert.match(note, /Start 2\+ parts with one start_roles, heaviest first, one part with start_role; each starts at once\./);
-    assert.match(note, /ownerMessage: true only in the owner's turn, else write the task into each brief; ownerSections: the spec sections a part needs\./);
+    assert.match(note, /ownerMessage: true in any turn for each role that builds or checks part of the owner's spec \(a turn Agentrix starts hands over the latest owner message\); /);
+    assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. ownerSections \(# to ### titles\) only picks a whole task or chapter: /);
+    assert.match(note, /omit it when shared rules may sit outside\. /);
+    assert.doesNotMatch(note, /only in the owner's turn|write the task into each brief/);
+    assert.match(note, /While roles run, write no large code: end the turn after the starts\. With no idle seat, do one part within \(1\) yourself, end the turn at once /);
+    assert.match(note, /and give the rest to the seats a wake frees\. Agentrix wakes you soon/);
+    assert.match(note, /At each handback, check its reported export signatures, error types and behaviour against the owner's message and return a mismatch; /);
+    assert.match(note, /report only when every part of that message was built and handed back\. /);
     assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, 2-3 lines, never a copy of the owner's words;/);
     assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./);
     assert.match(note, /start_role is the only way to get a helper\./);

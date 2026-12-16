@@ -19,3 +19,14 @@ export function modelSeatFast(fast, manifest, row, deferCatalogCheck = false) {
 }
 export const rankByName = model => /(^|[-_.])(haiku|mini|nano|lite)([-_.]|$)/.test(model) ? 1 : /(^|[-_.])sonnet([-_.]|$)/.test(model) ? 2 : 3;
 export const unsupportedEffort = family => `Unsupported ${family} effort.`;
+
+export const MAX_SEAT_REPLICAS = 4;
+export const SEAT_REPLICA_PATTERN = /^([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?)(?:#([2-9]))?$/;
+export function parseSeatReplica(seat) {
+  const match = typeof seat === 'string' && SEAT_REPLICA_PATTERN.exec(seat.trim());
+  return match ? { base: match[1], replica: match[2] ? Number(match[2]) : null } : null;
+}
+export const baseSeatId = seat => typeof seat === 'string' ? seat.trim().replace(/#[2-9]$/, '') : '';
+export const replicaOfSeat = seat => parseSeatReplica(seat)?.replica ?? null;
+export const formatSeatReplica = (base, replica) => Number.isInteger(replica) && replica >= 2 ? `${base}#${replica}` : String(base ?? '');
+export const formatReplicaName = (baseName, replica) => Number.isInteger(replica) && replica >= 2 ? `${baseName} #${replica}` : String(baseName ?? '');

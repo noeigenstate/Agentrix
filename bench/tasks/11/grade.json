@@ -1,0 +1,5 @@
+{
+  "command": "node hidden/run.mjs",
+  "timeoutSec": 480,
+  "runTimeoutSec": 14400
+}

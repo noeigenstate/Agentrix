@@ -15,6 +15,7 @@ import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { exactCount } from './Metric';
 import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
+import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import {
   type CallRow, type CallSource, type RowState, callSources, noticeShown,
   openCall, projectCalls, hasWaitTimer, isFinishedOpen, recentChange, setStopState, startingWord, stopState, toggleFinished, useClock, useSplits,
@@ -244,12 +245,14 @@ function teamTask({ row, roles, info, now, labels, heading, model, onOpen }: {
   const age = item.startedAt == null ? '—' : elapsedClock(Math.max(0, (item.endedAt ?? now) - item.startedAt));
   const verdict = routeVerdict(row, info);
   const routingNote = verdict === 'mismatch' || verdict === 'unknown' && (item.endedAt != null || item.state === 'done') ? t(VERDICTS[verdict]) : null;
-  const { role, inferred } = callSeatRole(roles, item), seat = item.seatName ?? routingRoleName(role.name, t);
+  // A temporary replica sits in its base seat's group; its line names it with its number (开发 #2), or just #2 under the group's heading.
+  const { role, inferred } = callSeatRole(roles, item), replica = replicaOfSeat(item.seat);
+  const seat = formatReplicaName(item.seatName ?? routingRoleName(role.name, t), replica);
   const showName = !heading || (item.seatName && item.seatName !== heading);
   const specialty = item.specialty;
   const specialtyRole = specialty && (info?.currentRoles ?? info?.roles ?? roles).find(role => role.id === specialty);
   const specialtyLabel = specialty && (specialtyRole ? routingRoleName(specialtyRole.name, t) : specialty[0].toUpperCase() + specialty.slice(1));
-  const facts = [showName && seat, specialtyLabel, !heading && item.offTeam && t('未在团队中'), inferred && t('推断'), !heading && model.label,
+  const facts = [showName ? seat : replica && `#${replica}`, specialtyLabel, !heading && item.offTeam && t('未在团队中'), inferred && t('推断'), !heading && model.label,
     labels && (row.title ?? t('终端 {number}', { number: row.number }))].filter(Boolean).join(' · ');
   const subject = item.title || model.name;
   const title = [subject, `${word} · ${age}`, routingNote, facts, heading && model.label, item.worktree, t('看它在做什么')].filter(Boolean).join('\n');

@@ -26,7 +26,10 @@ const SEAT_MODELS = { template: 'template', sameModel: 'same-as-lead' };
 const SOLO_MODELS = { claude: LEAD_MODEL, codex: 'gpt-6.2-sol', agy: 'gemini-4-neon' };
 const SOLO_EFFORTS = ['low', 'medium', 'high'];
 const SOLO_FLAGS = ['solo-model', 'effort', 'fast', 'no-fast'];
-const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
+// --developers: how many developer seats the team has in all, the copies added as the app's "dispatch the same role" does;
+// such a run is named team-wide so its numbers never mix with the template team's.
+const DEVELOPERS = { min: 2, max: 6 };
+const help = 'node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>]'
   + ' [--effort <low|medium|high>] [--fast|--no-fast]] [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]';
 // How long a run that sent its prompt waits for the lead's session to write its mode file, which the own-agents check reads.
 const SESSION_WAIT_MS = 60 * 1000;
@@ -59,17 +62,22 @@ const ownAgentsMode = lead => 'multi-' + lead.agent;
 function options(argv) {
   const { values, positionals } = parseArgs({ args: argv, allowPositionals: true, options: {
     'dry-run': { type: 'boolean' }, tasks: { type: 'string' }, 'source-profile': { type: 'string' }, 'same-model': { type: 'boolean' },
-    'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
+    developers: { type: 'string' }, 'solo-agent': { type: 'string' }, 'solo-model': { type: 'string' }, effort: { type: 'string' }, fast: { type: 'boolean' },
     'no-fast': { type: 'boolean' }, 'own-agents': { type: 'boolean' }, help: { type: 'boolean' } } });
   if (values.help) return { help: true };
   const [task, mode] = positionals, sameModel = !!values['same-model'];
   if (!task || !Object.hasOwn(MODES, mode) || positionals.length > 2) throw new Error('用法：' + help);
   if (sameModel && !MODES[mode]) throw new Error('--same-model 只用于 team：单兵模式不调用席位\n用法：' + help);
+  const wide = values.developers !== undefined, developers = wide ? Number(values.developers) : 1;
+  if (wide && (!MODES[mode] || sameModel)) throw new Error('--developers 只用于不带 --same-model 的 team\n用法：' + help);
+  if (wide && !(Number.isInteger(developers) && developers >= DEVELOPERS.min && developers <= DEVELOPERS.max)) {
+    throw new Error('--developers 要是 ' + DEVELOPERS.min + ' 到 ' + DEVELOPERS.max + ' 的整数\n用法：' + help);
+  }
   const solo = ['solo-agent', ...SOLO_FLAGS, 'own-agents'].filter(flag => values[flag] !== undefined);
   if (MODES[mode] && solo.length) throw new Error('--' + solo.join('、--') + ' 只用于 solo\n用法：' + help);
   const ownAgents = !!values['own-agents'], lead = ownAgents ? ownAgentsLead(soloLead(values)) : soloLead(values);
-  const name = sameModel ? 'team-same' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead);
-  return { task, mode: name, conductor: MODES[mode], sameModel, ...(ownAgents && { ownAgents }),
+  const name = sameModel ? 'team-same' : developers > 1 ? 'team-wide' : MODES[mode] ? mode : ownAgents ? ownAgentsMode(lead) : soloMode(lead);
+  return { task, mode: name, conductor: MODES[mode], sameModel, ...(developers > 1 && { developers }), ...(ownAgents && { ownAgents }),
     seatModels: sameModel ? SEAT_MODELS.sameModel : SEAT_MODELS.template, lead, dryRun: !!values['dry-run'],
     tasks: path.resolve(values.tasks ?? path.join(__dirname, 'tasks')), sourceProfile: path.resolve(values['source-profile'] ?? realProfileDir()) };
 }
@@ -155,13 +163,16 @@ async function windowRun(ctx, results) {
   const limitMs = ctx.task.grade.runTimeoutSec * 1000;
   console.log('[' + ctx.mode + '] 已发出题目消息，等待完成（最长 ' + Math.round(limitMs / 60000) + ' 分钟）…');
   const end = await waitForEnd(page, ids, ctx.project.dir, { sentAt: results.sentAt, quietMs: QUIET_MS, limitMs });
-  Object.assign(results, { status: end.status, finishedAt: end.finishedAt, waitingForOwner: end.last?.waitingForOwner ?? null });
-  results.elapsedMs = end.finishedAt ? end.finishedAt - results.sentAt : null;
+  Object.assign(results, endRecord(end, results.sentAt));
   if (end.status === 'timeout') await stopEverything(page, ids.projectId);
   ctx.leadTurns = await recorded(page);
   results.screenshot = await app.screenshot(page, path.join(ctx.resultsDir, 'end.png'));
   results.roomCards = await roomCards(page, ids.projectId);
 }
+
+// What the wait's end puts in results.json: a failed run keeps its reason and has no time, so it never counts as done.
+const endRecord = (end, sentAt) => ({ status: end.status, ...(end.error && { error: end.error }), finishedAt: end.finishedAt,
+  waitingForOwner: end.last?.waitingForOwner ?? null, elapsedMs: end.finishedAt ? end.finishedAt - sentAt : null });
 
 // The app must leave the lead its CLI's own sub-agents; the verdict is recorded and a run they are off for stops.
 function checkOwnAgents(ctx, ids, results, check = ownAgentsCheck(ctx.profile, ids.terminalId, results.team.conductor)) {
@@ -278,7 +289,7 @@ async function main() {
     ctx.stage('准备项目');
     ctx.project = createProject(task, path.join(run.dir, 'project'));
     results.base = ctx.project.base;
-    const prepared = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor, { sameModel: opts.sameModel, lead: opts.lead });
+    const prepared = prepareProfile(opts.sourceProfile, ctx.profile, opts.conductor, { sameModel: opts.sameModel, lead: opts.lead, developers: opts.developers });
     results.runSettings = prepared.settings;
     if (!opts.conductor) results.soloLead = soloRecord(opts.lead.agent, prepared.template.roles.orchestrator, opts.ownAgents);
     app.buildRenderer();
@@ -313,4 +324,4 @@ async function main() {
 
 if (require.main === module) main().catch(error => { console.error(error.message); process.exitCode = 1; });
 
-module.exports = { options, summary, soloRecord };
+module.exports = { options, summary, soloRecord, endRecord };

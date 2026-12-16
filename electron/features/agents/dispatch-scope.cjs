@@ -3,6 +3,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const boundaries = require('../../boundaries.cjs');
+const { baseSeatId } = require('./call-seat.cjs');
 
 const { globRegExp, posix, repoFiles, ownsOf } = boundaries;
 
@@ -51,7 +52,7 @@ const matchesAny = (regexes, file) => regexes.some(regex => regex.test(file));
 
 function seatPrefixes(seat) {
   if (typeof seat !== 'string' || !seat.trim()) return null;
-  const lower = seat.trim().toLowerCase();
+  const lower = baseSeatId(seat).toLowerCase();
   const base = lower.includes('/') ? lower.split('/').pop() : lower;
   if (base === 'frontend' || base === 'designer') return ['src/'];
   if (base === 'backend') return ['electron/', 'integration/'];
@@ -356,19 +357,62 @@ function activeWritableRuns(liveRuns) {
   })).filter(run => run.allow.length > 0);
 }
 
-function findConflicts(allow, runs, repoIndex) {
-  if (!allow.length || !runs.length) return [];
-  const allowRegex = compileGlobs(allow);
-  const allowFiles = repoIndex.files.filter(file => matchesAny(allowRegex, file));
+// As in globRegExp, a non-final ** (with or without a slash) can disappear or
+// consume a prefix ending in /. Once it consumes a character it must reach that slash.
+function globStates(pattern) {
+  const states = [], tokens = pattern.match(/\*\*\/?|\*|./gs);
+  for (const [i, token] of tokens.entries()) {
+    const at = states.length;
+    if (!token.startsWith('*')) states.push({ edges: [[token, at + 1]] });
+    else if (token === '*' || i === tokens.length - 1) states.push({ skip: at + 1, edges: [[token, at]] });
+    else {
+      const edges = [['**', at + 1], ['/', at + 2]];
+      states.push({ skip: at + 2, edges }, { edges });
+    }
+  }
+  states.push({ edges: [] });
+  return states;
+}
+
+function globsOverlap(a, b) {
+  const left = normPath(a), right = normPath(b);
+  if (!left || !right) return false;
+  if (!left.includes('*') && !right.includes('*')) return left === right;
+  if (!left.includes('*')) return globRegExp(right).test(left);
+  if (!right.includes('*')) return globRegExp(left).test(right);
+  // Advance both globs on the same character, or skip a wildcard on either side.
+  const x = globStates(left), y = globStates(right), pending = [[0, 0]], seen = new Set();
+  const accepts = (token, char) => token === '*' ? char !== '/' : token === '**' && /./.test(char);
+  while (pending.length) {
+    const [i, j] = pending.pop(), key = i * y.length + j;
+    if (seen.has(key)) continue;
+    if (i === x.length - 1 && j === y.length - 1) return true;
+    seen.add(key);
+    if (x[i].skip) pending.push([x[i].skip, j]);
+    if (y[j].skip) pending.push([i, y[j].skip]);
+    for (const [l, next] of x[i].edges) for (const [r, other] of y[j].edges) {
+      if (l === r || accepts(l, r) || accepts(r, l)) pending.push([next, other]);
+    }
+  }
+  return false;
+}
+
+function findScopeConflicts(allow, runs, { repo } = {}) {
+  const patterns = dedupe(allow.map(normPath)), writers = activeWritableRuns(runs);
+  if (!patterns.length || !writers.length) return [];
+  const allowRegex = compileGlobs(patterns);
+  const allowFiles = (repo?.files ?? []).filter(file => matchesAny(allowRegex, file));
   const conflicts = [];
-  for (const run of runs) {
+  for (const run of writers) {
     const runRegex = compileGlobs(run.allow);
     let paths = allowFiles.filter(file => matchesAny(runRegex, file));
     if (!paths.length) {
-      paths = dedupe([
-        ...allow.filter(entry => run.allow.includes(entry) || !entry.includes('*') && matchesAny(runRegex, entry)),
-        ...run.allow.filter(entry => !entry.includes('*') && matchesAny(allowRegex, entry)),
-      ]);
+      // A shared file may not exist yet. Prefer the concrete name when either side supplies one.
+      const overlaps = new Set();
+      for (const pattern of patterns) for (const peer of run.allow) {
+        if (globsOverlap(pattern, peer)) overlaps.add(peer.includes('*') ? pattern : peer);
+      }
+      paths = [...overlaps];
     }
     if (paths.length) conflicts.push({ runId: run.runId, seat: run.seat, title: run.title, paths });
   }
@@ -471,10 +515,10 @@ function suggestScope(cwd, task = {}, options = {}) {
   const { mapTests, sharedWarnings } = applyAffectedMap(map, repoIndex, allow, modules, peerAllow);
   const directTestsFor = safeOptions.directTestsFor ?? boundaries.directTestsFor;
   const directTests = resolveDirectTests(cwd, allow, repo, directTestsFor, peerAllow, mapTests, globalTests);
-  const conflicts = findConflicts(allow, runs, repoIndex);
+  const conflicts = findScopeConflicts(allow, runs, { repo: repoIndex });
   const confidence = !allow.length ? 'low' : explicit.patterns.length || hasSymbolMatch ? 'high' : 'medium';
   const advice = buildAdvice({ allow, modules, conflicts, sharedWarnings, confidence, repoMissing: false });
   return { allow, directTests, modules, conflicts, sharedWarnings, confidence, advice };
 }
 
-module.exports = { suggestScope };
+module.exports = { suggestScope, globsOverlap, findScopeConflicts };

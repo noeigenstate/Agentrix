@@ -2,6 +2,7 @@ const { agentOfModel } = require('../features/routing/seat-rules.mjs');
 const { adapterOf } = require('../features/cli-adapters/registry.cjs');
 const { readLeadRoles, readLeadRolesSync } = require('../features/agents/lead-runs.cjs');
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
+const { roomSeatName } = require('./room-launch.cjs');
 
 const modelObserved = model => typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
 // A synthetic process-loss end (reason 'killed' with an unexpected-exit detail and no proved stop source) is a failure, not a stop.
@@ -44,7 +45,7 @@ function callRun(room, call, binding = {}) {
     ...(origin ? { origin } : {}),
     ...(binding.toOwner === true && { toOwner: true }),
     agent: call.sourceAgent, cwd: call.cwd, session: call.sessionId ?? null, segmentId: binding.segmentId ?? room.segmentId,
-    speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: call.seatName ?? room.roles?.find(role => role.id === seat)?.name ?? null,
+    speaker: { kind: 'agent', role: 'role', seatId: seat, seatName: roomSeatName(room, seat, call.seatName),
       agent: call.sourceAgent ?? null, model, modelVerified: !!model, runId: call.key } };
 }
 

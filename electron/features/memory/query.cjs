@@ -49,6 +49,14 @@ function pathBounds(file) {
 
 const pathSql = column => '(' + column + '=? OR (' + column + '>=? AND ' + column + '<?))';
 
+function filterSeat(seat, filters, values) {
+  if (seat == null) return;
+  values.push(seat);
+  if (seat.includes('#')) return filters.push('seat=?');
+  filters.push("(seat=? OR (seat GLOB '*#[2-9]' AND substr(seat,1,length(seat)-2)=?))");
+  values.push(seat);
+}
+
 function scopesOf(files) {
   return (files || []).map(pathOf).filter(Boolean).map(file => file.includes('*')
     ? globRegExp(file) : { test: name => name === file || name.startsWith(file + '/') });
@@ -117,7 +125,7 @@ function search(db, args = {}, viewer = null) {
     where.push("(entity_type<>'entry' OR entity_id IN (SELECT value FROM json_each(?)))");
     values.push(JSON.stringify(visibleEntryIds(db, viewer)));
   }
-  if (args.seat != null) { where.push('seat=?'); values.push(args.seat); }
+  filterSeat(args.seat, where, values);
   if (args.since_ms != null) { where.push('occurred_at>=?'); values.push(args.since_ms); }
   if (args.status != null) { where.push(searchStatus(db) + '=?'); values.push(args.status); }
   if (args.file != null) {
@@ -224,7 +232,7 @@ function taskBoard(db, args = {}) {
   if (!args.include_archived) filters.push('archived=0');
   if (args.status?.length) { filters.push('status IN (' + placeholders(args.status) + ')'); values.push(...args.status); }
   if (args.parent_task_id != null) { filters.push('parent_task_id=?'); values.push(args.parent_task_id); }
-  if (args.seat != null) { filters.push('seat=?'); values.push(args.seat); }
+  filterSeat(args.seat, filters, values);
   let omitted = 0;
   if (args.exclude_stale_waiting || args.exclude_settled) {
     const baseWhere = filters.length ? ' WHERE ' + filters.join(' AND ') : '';

@@ -227,6 +227,12 @@ test('every role kind, CLI, and brief size carries the single unified reporting 
         assert.ok(!rendered.includes(ROLE_ANSWER_RULE.en), `${label}/${agent}/small=${small} must not repeat the rule in English`);
         assert.equal(rendered.split('# Plain replies').length, 2);
         assert.match(rendered, /^- Verify claims yourself\./m);
+        // A wider task follows the owner's own words and never guesses another part's contract; a small one is not told so.
+        const told = pattern => assert.equal(pattern.test(rendered), !small, `${label}/${agent}/small=${small} ${pattern}`);
+        told(/^- An attached owner's message is the contract: follow its signatures, field names, error types and rules exactly; the brief only names your part\. /m);
+        told(/your part\. Read named sections with their chapter's shared notes and any full text the card names\.$/m);
+        told(/^- Never guess another part's contract: needsDecision\. An open detail in your files only: take the most conservative reading, note it in findings, go on\. /m);
+        told(/go on\. Test your part's specified errors and limits too\.$/m);
       }
     }
   }

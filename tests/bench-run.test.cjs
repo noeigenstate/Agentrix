@@ -132,6 +132,20 @@ test('without --same-model the copied template keeps every seat as the real one 
   assert.deepEqual(prepareProfile(real.source, real.profile, false, { sameModel: false }).template.roles, template.roles);
 });
 
+test('--developers runs a team named team-wide with that many developer seats, the copies inheriting the developer', t => {
+  const wide = options(['05', 'team', '--developers', '4', '--source-profile', 'real']);
+  assert.deepEqual([wide.mode, wide.developers, wide.seatModels], ['team-wide', 4, 'template']);
+  assert.equal('developers' in options(['05', 'team', '--source-profile', 'real']), false);
+  assert.throws(() => options(['05', 'solo', '--developers', '4']), /--developers 只用于/);
+  assert.throws(() => options(['05', 'team', '--same-model', '--developers', '4']), /--developers 只用于/);
+  for (const count of ['1', '7', '2.5', 'x']) assert.throws(() => options(['05', 'team', '--developers', count]), /--developers/, count);
+  const real = realProfile(t, { ...TEMPLATE, roles: { ...TEMPLATE.roles, 'x-developer-1': { from: 'qa', name: '测试 2' } } });
+  const { roles } = prepareProfile(real.source, real.profile, true, { developers: 3 }).template;
+  assert.deepEqual(roles, { ...TEMPLATE.roles, orchestrator: { ...TEMPLATE.roles.orchestrator, model: LEAD_MODEL },
+    'x-developer-1': { from: 'qa', name: '测试 2' }, 'x-developer-2': { from: 'developer', name: '开发 2' },
+    'x-developer-3': { from: 'developer', name: '开发 3' } });
+});
+
 test('a template without a developer seat gains one on the lead\'s model, and a seat it leaves out stays out', t => {
   const real = realProfile(t, { roles: { orchestrator: { effort: 'high' }, qa: { enabled: true } } });
   const { roles } = prepareProfile(real.source, real.profile, true, { sameModel: true }).template;
@@ -218,6 +232,24 @@ test('the summary line names the solo lead\'s CLI, model, effort and speed', () 
   assert.equal(summary(results), '[solo-codex] 05 done · 单兵 codex gpt-6.2-sol high 快速 · 用时 1:01 · npm test 3 过 / 0 失败'
     + ' · 隐藏测试 9 过 / 1 失败 · GPT 输出 2.5k · r.json');
   assert.doesNotMatch(summary({ ...results, mode: 'team', soloLead: undefined }), /单兵/);
+});
+
+// bench/lib/watch.cjs and run.cjs: a run whose lead never got going (every turn failed, or the last one failed with no role
+// run and no message) ends as an error with no time, not as done; a run that recovers from one failed turn stays done.
+const { failedRun } = require('../bench/lib/watch.cjs');
+const { endRecord } = require('../bench/run.cjs');
+
+test('a run whose first turn failed with nothing done ends as an error; one failed turn later recovered stays done', () => {
+  const turn = status => ({ startedAt: 1, completedAt: 2, status });
+  const rec = (statuses, messages = []) => ({ turns: statuses.map(turn), messages });
+  assert.match(failedRun(rec(['failed']), 0), /failed/);
+  assert.match(failedRun(rec(['completed', 'interrupted']), 0), /interrupted/);
+  assert.match(failedRun(rec(['failed', 'failed'], ['m1']), 2), /failed/, 'every turn failed');
+  assert.equal(failedRun(rec(['failed', 'completed'], ['m1']), 0), null);
+  assert.equal(failedRun(rec(['completed', 'failed'], ['m1']), 1), null, 'a last failed turn after real work is not an empty run');
+  const sent = { status: 'error', error: '总指挥首轮失败', finishedAt: null, last: { waitingForOwner: null } };
+  assert.deepEqual(endRecord(sent, 100), { status: 'error', error: '总指挥首轮失败', finishedAt: null, waitingForOwner: null, elapsedMs: null });
+  assert.deepEqual(endRecord({ status: 'done', finishedAt: 160, last: null }, 100), { status: 'done', finishedAt: 160, waitingForOwner: null, elapsedMs: 60 });
 });
 
 // bench/lib/task.cjs: grade.json may give a long task a longer wait for the solver (runTimeoutSec); without it a run waits

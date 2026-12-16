@@ -120,6 +120,18 @@ test('registration rejection reports the failed binding without exposing credent
   }
 });
 
+test('worker registration refuses the orchestrator seat and its replicas', async t => {
+  const transport = registrationChannel();
+  const server = transport.createDispatchControl({ resolveRun: ({ runId, projectId }) => ({
+    runId, projectId, cwd: os.tmpdir(), allow: [], seat: runId === 'lead' ? 'orchestrator' : 'orchestrator#2',
+  }) });
+  t.after(() => server.close());
+  const { address } = await server.listen();
+  for (const runId of ['lead', 'replica']) {
+    await assert.rejects(transport.connectDispatchControl({ address, runId, projectId: 'pane' }), { category: 'dispatch.seat_busy' });
+  }
+});
+
 test('a registration naming a purpose, the room-only one included, is refused before main resolves it', async t => {
   const { createDispatchControl, net } = registrationChannel();
   const resolved = [];

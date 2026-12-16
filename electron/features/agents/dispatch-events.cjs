@@ -15,7 +15,8 @@ const nullableLine = (value, limit) => value === null || line(value, limit);
 const stepText = (value, limit) => typeof value === 'string' && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value);
 const nullableCount = value => value === null || Number.isSafeInteger(value) && value >= 0;
 const number = value => Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER;
-const validSeat = value => typeof value === 'string' && /^[a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?$/.test(value);
+const SEAT_REPLICA_PATTERN = /^([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?)(?:#([2-9]))?$/;
+const validSeat = value => typeof value === 'string' && SEAT_REPLICA_PATTERN.test(value);
 const routing = value => line(value?.model, 160) && (value.effort === null || line(value.effort, 32))
   && (value.fast === null || typeof value.fast === 'boolean' || value.fast === 'ultrafast');
 const totals = event => Number.isSafeInteger(event.outputTokens) && event.outputTokens >= 0 && number(event.activeMs);
@@ -487,6 +488,7 @@ function readLeadSeat(text) {
 }
 
 module.exports = {
+  SEAT_REPLICA_PATTERN,
   REFUSAL_LIMIT, validRefusal, validRefusals, validStep, acceptDispatch, validDispatch, admitDispatch, validSeat, dispatchAccount, dispatchDirectory, dispatchKeyId, dispatchFrame, verifyDispatchFrame,
   WIRE_FIELDS, ROLE_OUTCOMES, STOP_SOURCES, roleOutcome, readEnvelope, readKeyValue, writeKeyValue, readRoleResult, readSessionMode, readLeadSeat, isDispatchAgent, roomMessageOf,
 };

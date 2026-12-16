@@ -1,11 +1,11 @@
 # 团队与单兵对比测试
 
-`bench/run.cjs` 让同一道题分别由“指挥家模式（团队合作）”和“单兵（指挥家模式关闭）”各做一次，记录用时、模型用量、做题方自己的 `npm test` 结果和隐藏测试结果。题目在 `bench/tasks/<题号>/`，说明见 `bench/tasks/README.md`。
+`bench/run.cjs` 让同一道题分别由“指挥家模式（团队合作）”和“单兵（指挥家模式关闭）”各做一次，记录用时、模型用量、做题方自己的 `npm test` 结果和隐藏测试结果。题目在 `bench/tasks/<题号>/`，说明见 `bench/tasks/README.md`。题 `11`、`12` 是多任务题：一条消息里交代几件互不相关的任务，各在项目的一个子目录里，用法和其它题完全相同（如 `node bench/run.cjs 11 solo`、`node scripts/mode-speed-check.mjs 11 12 --mode vendors`）。
 
 ## 用法
 
 ```sh
-node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
+node bench/run.cjs <题号> <team|solo> [--same-model] [--developers <2-6>] [--own-agents] [--solo-agent <claude|codex|agy> [--solo-model <模型>] [--effort <low|medium|high>] [--fast|--no-fast]] \
   [--dry-run] [--tasks <题目目录>] [--source-profile <真实配置目录>]
 ```
 
@@ -15,6 +15,7 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-ag
   - 只改这次运行的隔离配置 `profile/routing-settings.json`，真实配置照旧只读。启动后核对应用算出的每个启用席位的模型、档位、快速档和总指挥一致，不一致就报错退出。
   - 这次运行叫 `team-same`：运行编号和两个目录名带 `team-same`（如 `20261211-101618-05-team-same-ab12`），`results.json` 的 `mode` 为 `team-same`、`seatModels` 为 `same-as-lead`（不带此选项为 `template`），终端摘要以 `[team-same]` 开头。
   - 后台批量脚本 `.test-output/bench-base/run-list.sh` 按空格拆开每一项，所以直接写 `"05 team --same-model"`。
+- `--developers <2-6>`：只用于不带 `--same-model` 的 `team`。团队里一共有这么多个开发席位：在隔离配置的模板里补上和界面“派遣同角色”一样的副本（`x-developer-<n>`，名称“开发 2”起，模型跟开发席位），每个席位仍然同一时间只做一个任务。这次运行叫 `team-wide`，`results.json` 的 `mode` 为 `team-wide`，汇总里写“团队（4 个开发席位）”，不和普通团队的数字混在一起；`scripts/mode-speed-check.mjs --mode team-wide` 固定用 4 个。
 - `--solo-agent <claude|codex|agy>`：只用于 `solo`，选单兵总指挥用哪个 CLI，分别跑 Claude 单兵、Codex（GPT）单兵和 Antigravity（Gemini）单兵；流程、隔离配置和隐藏评分与默认单兵完全相同。
   - `--solo-model`：总指挥的模型，必须归这个 CLI 运行；不写时 `claude` 为 `claude-opus-5-5`、`codex` 为 `gpt-6.2-sol`、`agy` 为 `gemini-4-neon`。
   - `--effort <low|medium|high>`、`--fast` / `--no-fast`：总指挥的推理档位和快速档；不写时用模板里总指挥的。换到 Claude 以外的 CLI 时去掉模板总指挥的 ultracode（只有 Claude 总指挥支持）。
@@ -36,7 +37,7 @@ node bench/run.cjs <题号> <team|solo> [--same-model] [--own-agents] [--solo-ag
 ### 批量运行、汇总和对比
 
 ```sh
-node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|multi-claude|multi-codex|multi-agy|both|vendors] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
+node scripts/mode-speed-check.mjs [<题号> ...] [--mode solo|team|team-same|team-wide|multi-claude|multi-codex|multi-agy|both|vendors] [--repeat N] [--label <名字>] [--tasks <题目目录>] \
   [--source-profile <真实配置目录>] [--out <汇总目录>] [--dry-run]
 node scripts/mode-speed-check.mjs --summarize <结果目录> [<结果目录> ...] [--label <名字>] [--out <汇总目录>]
 node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
@@ -56,7 +57,7 @@ node scripts/mode-speed-check.mjs --compare <结果目录A> <结果目录B>
 3. 通过“添加项目”把 `project/` 加为本地项目，核对应用里的团队是预期的模式、总指挥是 Claude Opus 5.5。新项目没有自己的 `.agentrix/routing.json`，团队来自配置里的模板；项目里有这个文件时，它必须已被信任，模式也要一致。
 4. 在总指挥的对话框里发出 `prompt.md` 的原文（首尾空白按应用的发送规则去掉），之后不再发任何消息。
 5. 等到完成：总指挥这一轮结束、没有正在运行的角色、并且之后 60 秒内没有新的一轮开始。总指挥收到角色结束通知后的自动回复是正常流程，会等它结束。从发出消息起超过时限仍未完成记为 `timeout`（时限为题目 `grade.json` 的 `runTimeoutSec`，没写时 60 分钟），这时程序像主人点停止那样停掉还在运行的角色和总指挥，再退出。
-6. 退出应用后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。
+6. 退出应用后读取用量；保存相对初始提交的全部改动；在项目根目录跑一次 `npm test`，记下通过和失败条数；再把 `hidden/` 复制为 `project/hidden/`，在项目根目录运行 `grade.json` 的命令，跑完删掉 `project/hidden/`。`npm test` 必须在复制 `hidden/` 之前：题目的 `npm test` 是不带文件参数的 `node --test`，会把项目里所有测试文件都跑进去，包括隐藏测试。多任务题（`11`、`12`）的 `npm test` 和评分命令各是一个小脚本，依次进每个子目录跑该部分自己的测试，再打印一行合计，所以 `npmTest` 和 `grade` 的条数是各部分之和；有一个部分读不到条数时不打印合计，条数记为未知。
 7. 把 `project/` 移进结果目录（`<结果目录>/project/`，见下文“目录与答案隔离”），`profile/` 留在做题目录。出错或超时也照样移。
 8. 检查 `agentrix-bench/` 下各次运行里是否还有 `project/` 或旧版留下的 `solution-check/`（记入 `workLeftovers` 并在终端警告），写出 `results.json`，打印一行摘要。
 

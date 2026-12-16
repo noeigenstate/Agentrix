@@ -10,6 +10,33 @@ const { run, openDispatchMemory } = require('../integration/dispatch.cjs');
 const { projectTeam } = require('../electron/features/team/team.cjs');
 const { workerRefusal } = require('../electron/features/cli-adapters/workers.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+const { globsOverlap, findScopeConflicts } = require('../electron/features/agents/dispatch-scope.cjs');
+
+test('scope overlap matches whole directories and partial names even before the files exist', () => {
+  for (const [a, b, expected] of [
+    ['lib/**/api/*.cjs', 'lib/api/user*.cjs', true], ['lib/**/item*.ts', '**/api/*test.ts', true],
+    ['lib/*/a', 'lib/a', false], ['lib/**/item*.ts', 'lib/**/item*.js', false],
+    ['x/a*b*c', 'x/ab*bc', true], ['x/a*b', 'x/b*a', false], ['**', 'new/file', true],
+    ['src/foo**', 'src/foo/bar.ts', true], ['src/**a.ts', 'src/x/a.ts', true], ['src/***.ts', 'src/x/y.ts', true],
+    ['**a.ts', 'x/y/a.ts', true], ['src/a**b.ts', 'src/a/x/b.ts', true], ['src/a**b.ts', 'src/a/*/b.*', true],
+    ['src/**a.ts', 'src/xa.ts', false], ['src/a**b.ts', 'src/ax*b.ts', false], ['src/foo**', 'src/bar/**', false],
+  ]) assert.deepEqual([globsOverlap(a, b), globsOverlap(b, a)], [expected, expected], a + ' vs ' + b);
+});
+
+test('a non-Git writer conflicts on a future file, while a reader and a finished run do not', () => {
+  const peer = { id: 'worker', seat: 'developer#2', title: 'Write', allow: ['lib/**/new*.js'] };
+  const others = [{ ...peer, readOnly: true }, { ...peer, end: 'exit' }, peer];
+  assert.deepEqual(findScopeConflicts(['lib/new.js'], others, { repo: null }),
+    [{ runId: 'worker', seat: 'developer#2', title: 'Write', paths: ['lib/new.js'] }]);
+});
+
+test('overlapping globs report matching files when known and the requested pattern for a future file', () => {
+  const run = { runId: 'peer', seat: 'backend', title: 'Routes', allow: ['lib/**/api-*.js'] };
+  const allow = ['lib/routes/*-test.js'];
+  for (const [files, paths] of [[['lib/routes/api-test.js', 'lib/routes/unrelated.js'], ['lib/routes/api-test.js']], [[], allow]]) {
+    assert.deepEqual(findScopeConflicts(allow, [run], { repo: { files } }), [{ runId: 'peer', seat: 'backend', title: 'Routes', paths }]);
+  }
+});
 
 async function until(predicate) {
   for (let n = 0; n < 600; n++) { if (predicate()) return; await new Promise(resolve => setTimeout(resolve, 10)); }

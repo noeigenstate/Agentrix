@@ -563,3 +563,22 @@ test('a member whose run waits for the owner is amber with 等你确认 on its c
   // The run's own record can say it first: a live row it reads as waiting is no longer drawn as running.
   assert.equal(win.windowRules.taskState({ terminalId: 't1', call: call([]), item: items[1] }, view('r', [], { state: 'waiting' })), 'waiting');
 });
+
+// A temporary replica (seat-rules.mjs, <seat>#2..#4) opened from the conversation: its base member's window, at its run, named with its number.
+test('a temporary replica opens in its base member’s window at its own run, its head and task marked #2, and @ reaches the base seat', async t => {
+  const items = [task('a', 'frontend', { startedAt: NOW - 90_000 }), task('b', 'frontend#2', { baseSeat: 'frontend', replica: 2 })];
+  const win = await open(t, { items, runs: { a: view('a', []), b: view('b', [], { seat: 'frontend#2' }) }, seat: 'frontend#2', runId: 'b' });
+  assert.deepEqual(win.tasks(), [['#2 · Task b', true], ['Task a', false]], 'both runs of the seat, the replica’s marked and chosen');
+  assert.equal(win.ui.text(win.ui.find(node => node.props.id === 'member-window-p')), '前端 #2');
+  assert.deepEqual(win.reads.at(-1), ['p', 'b']);
+  win.ui.find(node => node.type === 'button' && node.props['aria-label'] === '在群聊里 @ 前端').props.onClick();
+  await win.redraw();
+  assert.deepEqual(win.events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail).at(-1), { projectId: 'p', action: 'add', seat: 'frontend' });
+});
+
+test('a specialty replica opened by its run seat (developer/frontend#2) finds its base member’s window, head and @', async t => {
+  const items = [task('b', 'developer/frontend#2', { baseSeat: 'frontend', replica: 2 })];
+  const win = await open(t, { items, runs: { b: view('b', [], { seat: 'developer/frontend#2' }) }, seat: 'developer/frontend#2', runId: 'b' });
+  assert.equal(win.ui.text(win.ui.find(node => node.props.id === 'member-window-p')), '前端 #2');
+  assert.ok(win.ui.find(node => node.type === 'button' && node.props['aria-label'] === '在群聊里 @ 前端'), 'its @ reaches 前端');
+});

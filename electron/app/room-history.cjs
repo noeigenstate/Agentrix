@@ -2,6 +2,8 @@ const { randomUUID } = require('node:crypto');
 const { agentIds } = require('../features/cli-adapters/registry.mjs');
 const { createRoomSegments, sameProvider } = require('./room-segments.cjs');
 const { annotateRoomEntry, hasOwnerMention } = require('../features/agents/owner-mention.mjs');
+const { replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
+const { seatOf } = require('./room-launch.cjs');
 
 const agents = new Set(agentIds());
 const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
@@ -12,7 +14,8 @@ const order = (a, b) => (a.at ?? -1) - (b.at ?? -1) || a.seq - b.seq;
 
 function agentSpeaker(agent, seatId, seatName, model, role = 'lead', runId = null) {
   const verified = typeof model === 'string' && !!model && !/^(unreported|unknown|<)/i.test(model);
-  return { kind: 'agent', role, seatId: seatId ?? null, seatName: seatName ?? null, agent: agents.has(agent) ? agent : null,
+  const name = seatName == null ? null : formatReplicaName(seatName, replicaOfSeat(seatId));
+  return { kind: 'agent', role, seatId: seatId ?? null, seatName: name, agent: agents.has(agent) ? agent : null,
     model: verified ? model : null, modelVerified: verified, runId };
 }
 
@@ -40,7 +43,7 @@ function timelineEntry(roomId, segment, row) {
   const input = row.kind === 'owner_ask' || row.kind === 'session_input' || row.kind === 'system_notice';
   const seatId = row.speaker_seat ?? (!role && !input ? segment.seatId : null);
   const speaker = input ? durableOwner ? owner : system ? systemNotice : unconfirmed
-    : agentSpeaker(row.speaker_agent, seatId, segment.seatNames[seatId], row.speaker_model, role ? 'role' : 'lead', row.run_id);
+    : agentSpeaker(row.speaker_agent, seatId, segment.seatNames[seatOf(seatId, Object.keys(segment.seatNames))], row.speaker_model, role ? 'role' : 'lead', row.run_id);
   const blocks = row.body ? [{ kind: 'text', text: row.body }] : [];
   if (input && row.image_count > 0) blocks.push({ kind: 'images', items: [], omitted: true });
   const entry = roomEntry(roomId, segment, `record:${row.id}`, row.occurred_at, row.turn_id, speaker,

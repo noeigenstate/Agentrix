@@ -5,7 +5,7 @@ const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries } = require('./room-entries.cjs');
 const { createRoomSend } = require('./room-send.cjs');
-const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf } = require('./room-launch.cjs');
+const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName } = require('./room-launch.cjs');
 const { pendingDelivery } = require('./room-pending.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomRunRecord } = require('../features/memory/room-records.cjs');
@@ -23,6 +23,11 @@ const bounded = (map, key, value, limit) => {
   if (map.size > limit) map.delete(map.keys().next().value);
 };
 
+function deliveryName(room, { target, runId }) {
+  const seat = room.runs.find(run => run.id === (runId ?? target.runId))?.seat ?? target.seat;
+  return roomSeatName(room, seat) ?? seat ?? '角色';
+}
+
 function createRoomNotes(history) {
   const conversations = new Map();
   function say(room, message) {
@@ -38,10 +43,7 @@ function createRoomNotes(history) {
   }
   function delivered(room, entry, deliveries) {
     say(room, { id: entry.id, at: entry.at, from: { kind: 'owner' },
-      to: { seatName: [...new Set(deliveries.map(({ target, runId }) => {
-        const seat = target.seat ?? room.runs.find(run => run.id === runId)?.seat;
-        return room.roles.find(role => role.id === seat)?.name ?? seat ?? '角色';
-      }))].join('、') }, text: entry.blocks[0].text });
+      to: { seatName: [...new Set(deliveries.map(item => deliveryName(room, item)))].join('、') }, text: entry.blocks[0].text });
   }
   return { say, delivered,
     forgetTerminal(terminalId) { conversations.delete(terminalId); },
@@ -386,8 +388,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
       if (delivered.length && !entry.withLead) notes.delivered(room, entry, delivered);
       for (const item of delivered.filter(item => ['started', 'resumed'].includes(item.status))) {
-        const seat = room.roles.find(role => role.id === (item.target.seat ?? room.runs.find(run => run.id === item.target.runId)?.seat));
-        notes.say(room, { id: 'start:' + item.runId, at: Date.now(), from: { seatName: seat?.name }, to: room.lead,
+        notes.say(room, { id: 'start:' + item.runId, at: Date.now(), from: { seatName: deliveryName(room, item) }, to: room.lead,
           text: `已开始处理主人的消息：${entry.blocks[0].text}` });
       }
       const updated = { ...entry, deliveries, ...(deliveries.every(item => item.status === 'failed') && { delivery: 'failed' }) };

@@ -74,7 +74,7 @@ UPLOAD_LIMIT = 16
 UPLOAD_IDLE_SECONDS = 15 * 60
 ROOM_IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 ROOM_IMAGE_NAME = re.compile(r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(png|jpg|webp)", re.I)
-VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?")
+VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?(?:#[2-9])?")
 RESUME_SESSION_ID = re.compile(r"[A-Za-z0-9][\w-]{0,159}")
 CONTROL_CHAR = re.compile(r"[\x00-\x1f\x7f]")
 INVALID_TEXT_CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]")
@@ -320,7 +320,7 @@ def agent_of_model(model):
 
 def launch_seat_choice(seat, seats):
     if not isinstance(seat, str) or not isinstance(seats, dict): return None, None
-    base, _, specialty = seat.partition("/")
+    base, _, specialty = seat.partition("#")[0].partition("/")
     chosen = specialty if base == "developer" and specialty and specialty in seats else (base if base in seats else None)
     if base == "orchestrator" or chosen == "orchestrator": return None, None
     choice = seats.get(chosen) if chosen else None
@@ -415,11 +415,8 @@ __pg_error=$(curl -sS -I --max-time 8 www.google.com 2>&1 >/dev/null); __pg_stat
 printf '\nAGENTRIX_PROBE=%s\nAGENTRIX_PROBE_ERROR=%s\n' "$__pg_status" "$(printf '%s\n' "$__pg_error" | tail -n 1)"'''
 
 # Each native CLI's name, whether its process group is reaped with it, and how many may run at once on a channel. Claude Code
-# runs the lead's two (a query the session retires may still be exiting when the next one starts) and one for each other member
-# of the team, the Claude roles whose sessions on the desktop run their Claude Code here on the lead's channel: a team has at most
-# 16 enabled members, the lead included (MAX_ENABLED_ROLES, electron/features/routing/role-rules.mjs; tests/ssh-claude-role.test.cjs
-# holds the two equal).
-CLAUDE_PROCESS_LIMIT = 2 + 16 - 1
+# runs the lead's two (a query may still be exiting when the next starts) and up to four for each of 15 enabled workers.
+CLAUDE_PROCESS_LIMIT = 62
 def process_table():
     """Each process of this host as (pid, parent, session), read from /proc; empty where there is none."""
     rows = []
@@ -512,7 +509,7 @@ NATIVE_PROCESS ={"codex": ("Codex", False, 1), "agy": ("agy", True, 1), "claude"
 # A role helper's connection to the desktop's role control, carried over the channel: its first line (the registration) at most,
 # and how many at once.
 CONTROL_REGISTER_BYTES = 65536
-CONTROL_CONNECTION_LIMIT = 32
+CONTROL_CONNECTION_LIMIT = 64
 # The desktop's bytes waiting for one helper that is slow to read them: past this, its connection is closed.
 CONTROL_BUFFER_BYTES = 4 * 1024 * 1024
 
@@ -2173,7 +2170,7 @@ class Worker:
         if not isinstance(run_id, str) or not DISPATCH_ID.fullmatch(run_id): return fail("invalid_request", "Invalid runId.")
         if not isinstance(message_id, str) or not DISPATCH_ID.fullmatch(message_id): return fail("invalid_request", "Invalid messageId.")
         if not isinstance(seat, str) or not VALID_SEAT.fullmatch(seat): return fail("invalid_request", "Invalid seat.")
-        base, _, specialty = seat.partition("/")
+        base, _, specialty = seat.partition("#")[0].partition("/")
         if base == "orchestrator" or (base == "developer" and specialty == "orchestrator"):
             return fail("invalid_request", "Orchestrator seat cannot be launched as a role.")
         if agent not in DISPATCH_AGENTS: return fail("invalid_request", "Invalid agent.")

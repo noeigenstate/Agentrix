@@ -25,7 +25,7 @@ const SEAL_MS = 120_000;
 const write = (file, value) => fs.writeFileSync(file, JSON.stringify(value), { mode: 0o600 });
 const end = id => ({ type: 'dispatch-end', id, reason: 'exit', exitCode: 0 });
 const told = (...ids) => ids.map(id => roleEndText(end(id))).join('\n\n');
-// Each role executes one task at a time and a busy seat is refused, so the roles of a test that run together each take their own seat.
+// These roles share a write scope, so each takes its own seat.
 const SEATS = { A: 'developer', B: 'reviewer', C: 'frontend', D: 'backend', E: 'qa' };
 const seatOf = title => SEATS[title] ?? `seat-${title.toLowerCase()}`;
 const EXTRA = ['F', 'G', 'H', 'I', 'L', 'O', 'P', 'R', 'S', 'T', 'V', 'W', 'X', 'Check'].map(seatOf);
@@ -134,7 +134,10 @@ test('start_role takes wakeAlone and says which starts of a turn are one batch; 
   assert.equal(single.inputSchema.properties.wakeAlone.type, 'boolean');
   assert.equal(single.inputSchema.properties.shared.type, 'string');
   assert.match(single.inputSchema.properties.shared.description, /reuse it.*replaces it.*empty string/);
-  assert.ok(single.description.includes('Hard rule: each role executes only one task at a time; starting a busy seat is refused with its running id and title. '
+  for (const tool of [single, several]) assert.match(tool.inputSchema.properties.ownerMessage.description, /automatic turn.*latest owner message/i);
+  for (const role of [single.inputSchema, several.inputSchema.properties.roles.items]) assert.match(role.properties.ownerSections.description, /#.*##.*###.*ancestor/i);
+  assert.match(several.description, /up to 4 per seat with non-overlapping writes/);
+  assert.ok(single.description.includes('Reuse a busy seat for up to 4 parallel runs. Replicas are automatic. Give writers non-overlapping allow paths. '
     + 'Locally, Agentrix wakes you as soon as any role ends (briefly coalescing simultaneous ends) so you can assign work to idle roles immediately.'));
 });
 
@@ -172,9 +175,10 @@ test('the roles of one start_roles call join their turn\'s batch, wakeAlone asid
   await lead.start();
   await lead.begin('Build the parser, its tests and a review');
   lead.expect(3);
-  const { started, failed } = await lead.tools.start_roles({ roles: [role('A'), role('B', { seat: 'nobody' }), role('C'),
+  const { started, failed } = await lead.tools.start_roles({ roles: [role('A'), role('B', { seat: 'nobody' }), role('C', { seat: 'developer', allow: ['lib/**'] }),
     role('D', { wakeAlone: true })] });
   assert.deepEqual(failed.map(({ index, title }) => [index, title]), [[1, 'B']]);
+  assert.deepEqual(started.map(item => item.seat), ['developer', 'developer#2', 'backend']);
   assert.deepEqual(started.map(item => item.state ?? 'confirmed'), ['starting', 'starting', 'confirmed'],
     'a batch member returns once listed and launched, one that wakes alone once its CLI confirmed it');
   const [a, c, d] = started.map(item => item.id);
@@ -323,7 +327,7 @@ test('the one start of a turn stopped before that start was saved joins no batch
   assert.deepEqual(lead.sent, [told(only.id)], 'its end wakes the lead at once, with no unlisted wait');
 });
 
-test('ownerMessage gives each start of the owner\'s turn the owner\'s words, and is refused in a turn Agentrix started or over SSH', async t => {
+test('ownerMessage passes the owner\'s words through a local automatic turn and stays unavailable over SSH', async t => {
   const lead = team(t);
   await lead.start();
   await lead.begin('Build the parser and its tests');
@@ -339,7 +343,8 @@ test('ownerMessage gives each start of the owner\'s turn the owner\'s words, and
   assert.equal(briefs.Tests.shared, null);
   await lead.finish();
   await lead.begin(`[Agentrix] Role run ${results[0].id} has ended (exit, exit 0). Read it with role_result and report to the owner.`, 'system');
-  await assert.rejects(lead.tools.start_role(role('E', { ownerMessage: true })), /Agentrix, not the owner, started this turn/);
+  await lead.tools.start_role(role('E', { ownerMessage: true }));
+  assert.equal(lead.launches.at(-1).shared, briefs.Parser.shared);
   const remote = team(t, { ssh: true });
   await assert.rejects(remote.tools.start_role(role('A', { ownerMessage: true })), /the owner's message of this turn is not available here/);
   assert.equal(remote.launches.length, 0);

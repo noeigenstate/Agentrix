@@ -65,7 +65,8 @@ function createRunFacts({ memory, projectOf, userData, wait = 1500, limit = 4096
       const db = openMemoryDb(location.dbPath, { readOnly: true, waitForLock: false });
       try {
         if (!db.available && db.reason !== 'memory_db_missing') return [];
-        const seats = db.available ? db.prepare('SELECT DISTINCT seat FROM runs WHERE seat IS NOT NULL AND started_at IS NOT NULL ORDER BY seat')
+        const seats = db.available ? db.prepare("SELECT DISTINCT CASE WHEN seat GLOB '*#[2-9]' THEN substr(seat,1,length(seat)-2) ELSE seat END AS seat "
+          + 'FROM runs WHERE seat IS NOT NULL AND started_at IS NOT NULL ORDER BY seat')
           .all().map(row => row.seat) : [];
         usedSeats.set(project, seats);
         return seats;

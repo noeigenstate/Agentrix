@@ -531,3 +531,49 @@ test('the Orchestrator’s card wears the members’ clock and why while main sa
   assert.equal(line('总指挥'), '待命 · Opus 5.5');
   seats = team();
 });
+
+// A temporary replica (seat-rules.mjs, <seat>#2..#4) is its base seat's extra instance: it counts on that member and sits in its role group.
+test('a temporary replica joins its base member’s card: its ×N, its amber dot, and no temporary or ghost card', async t => {
+  const replica = task('dispatch:d2', 'designer#2', { title: '核对键盘操作', awaiting: true, baseSeat: 'designer', replica: 2 });
+  const calls = workCalls([replica]);
+  const html = (await directory(t, 'replica', calls)).html();
+  assert.match(html, /设计师<\/b><span class="team-member-count soft-tag">×2<\/span>/, 'the replica counts on 设计师’s card');
+  assert.deepEqual(names(html).filter(name => name.includes('设计师') || name.includes('#')), ['设计师'], 'no card of its own');
+  const { directoryMembers } = source('features/agents/team-directory.ts');
+  const rows = calls.flatMap(call => call.items.map(item => ({ terminalId: 't1', number: 1, call, item }))).filter(row => row.item.endedAt == null);
+  const members = directoryMembers({ roles: roster.slice(1), active: rows, finished: [], unread: () => false, t: text => text });
+  assert.deepEqual(members.filter(member => member.seat.includes('designer')).map(member => [member.seat, member.temporary, member.status, member.active.length]),
+    [['designer', false, 'awaiting', 2]], 'its waiting state leads the base member’s dot');
+});
+
+test('in the Agent tab a temporary replica sits in its base role’s group, its line marked #2', async t => {
+  stubWindow(t);
+  seats = team();
+  const { CallsCard, AgentTabScope } = source('features/agents/AgentCalls.tsx');
+  const calls = [modelCall('claude-sonnet-5-5', [task('dispatch:d1', 'designer'), task('dispatch:d2', 'designer#2', { baseSeat: 'designer', replica: 2 })])];
+  const props = { calls, terminalId: 't1', terminals: [workTerminal(calls)] };
+  const walk = node => Array.isArray(node) ? node.flatMap(walk) : React.isValidElement(node) ? [node, ...walk(node.type === AgentTabScope.Consumer
+    ? node.props.children('replica') : typeof node.type === 'function' ? node.type(node.props) : node.props.children)] : [];
+  const nodes = () => { cursor = 0; return walk(CallsCard(props)); };
+  // The routing read lands over two draws: the first asks for it, the second draws the team it gave.
+  slots.length = 0; nodes(); await settled(); nodes(); await settled();
+  const shown = nodes();
+  assert.deepEqual(shown.filter(node => node.props?.className === 'agent-team-group').map(node => node.props['data-role']), ['designer']);
+  assert.equal(shown.filter(node => node.type === 'svg' && node.props['data-icon'] === 'PencilSimple').length, 1, 'one group, under the base role’s mark');
+  assert.deepEqual(shown.filter(node => node.props?.className === 'activity-call-note').map(node => node.props.title), ['#2']);
+  assert.ok(shown.some(node => String(node.props?.['aria-label']).startsWith('设计师 #2 ')), 'its row names it 设计师 #2');
+});
+
+// A replica with a specialty (developer/frontend#2) belongs to the seat main launched it as: frontend when the team has it, else developer.
+test('a specialty replica joins the seat it launched as, with no ghost card or group of its own', () => {
+  const { callSeatRole, roleGroups } = source('features/agents/routing-seats.ts');
+  const roles = [...roster.slice(1), role('developer', '开发')];
+  const seatOf = item => callSeatRole(roles, item).role.id;
+  assert.deepEqual([seatOf(task('a', 'developer/frontend#2', { baseSeat: 'frontend', replica: 2 })), seatOf(task('b', 'developer/frontend#2')),
+    seatOf(task('c', 'developer/mobile#2', { baseSeat: 'developer', replica: 2 })), seatOf(task('d', 'developer/mobile#2'))], ['frontend', 'frontend', 'developer', 'developer']);
+  const rows = ['frontend', 'developer/frontend#2'].map((seat, index) => ({ terminalId: 't1', number: 1, call: modelCall('claude-sonnet-5-5', []), item: task(`r${index}`, seat) }));
+  assert.deepEqual(roleGroups(roles, rows).map(group => [group.role.id, group.rows.length]), [['frontend', 2]], 'one group under 前端');
+  const { directoryMembers } = source('features/agents/team-directory.ts');
+  const members = directoryMembers({ roles, active: rows, finished: [], unread: () => false, t: text => text });
+  assert.deepEqual(members.filter(member => member.active.length).map(member => [member.seat, member.temporary, member.active.length]), [['frontend', false, 2]]);
+});

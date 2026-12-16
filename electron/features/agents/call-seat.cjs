@@ -1,10 +1,19 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { TextDecoder } = require('node:util');
-const { readEnvelope, readLeadSeat } = require('./dispatch-events.cjs');
+const { readEnvelope, readLeadSeat, SEAT_REPLICA_PATTERN } = require('./dispatch-events.cjs');
 const { agentOfModel, manifestOfModel } = require('../cli-adapters/workers.cjs');
 
-const DESCRIPTION_PREFIX = /^\[([a-z][a-z0-9-]{0,31}(?:\/[a-z][a-z0-9-]{0,23})?)\]\s*/;
+// The SSH helper carries only plain Node modules. tests/seat-replicas.test.cjs pins these rules to routing/seat-rules.mjs.
+const MAX_SEAT_REPLICAS = 4;
+function parseSeatReplica(seat) {
+  const match = typeof seat === 'string' && SEAT_REPLICA_PATTERN.exec(seat.trim());
+  return match ? { base: match[1], replica: match[2] ? Number(match[2]) : null } : null;
+}
+const baseSeatId = seat => typeof seat === 'string' ? seat.trim().replace(/#[2-9]$/, '') : '';
+const replicaOfSeat = seat => parseSeatReplica(seat)?.replica ?? null;
+const formatSeatReplica = (base, replica) => Number.isInteger(replica) && replica >= 2 ? `${base}#${replica}` : String(base ?? '');
+const DESCRIPTION_PREFIX = /^\[([^\]]{1,59})\]\s*/;
 const CLAUDE_ALIAS = /^(sonnet|opus|haiku|fable)$/;
 const CLAUDE_EFFORT = /^(low|medium|high|xhigh|max)$/;
 const isClaudeModel = model => agentOfModel(model) === 'claude';
@@ -80,27 +89,29 @@ function legacyLeadSeat(text) {
 }
 
 function launchSeat(value, enabledIds) {
-  if (typeof value !== 'string' || !value) return null;
-  const [seat, specialty] = value.split('/');
+  const parsed = parseSeatReplica(value);
+  if (!parsed) return null;
+  const [seat, specialty] = parsed.base.split('/');
   if (seat === 'developer' && enabledIds.includes(specialty)) return specialty;
   return enabledIds.includes(seat) ? seat : null;
 }
 
 // The one seat a run occupies: its enabled launch seat, else its base (developer/x and developer share developer unless x is enabled).
-const canonicalSeat = (value, enabledIds) => typeof value === 'string' && value ? launchSeat(value, enabledIds) ?? value.split('/')[0] : null;
+const canonicalSeat = (value, enabledIds) => launchSeat(value, enabledIds) ?? (baseSeatId(value).split('/')[0] || null);
 
 function declaredSeat(value, rolesOf) {
-  if (typeof value !== 'string' || !value) return null;
+  const parsed = parseSeatReplica(value);
+  if (!parsed || value !== value.trim()) return null;
   const roles = rolesOf() ?? [];
   const enabled = roles.flatMap(role => typeof role === 'string' ? [role] : role.enabled ? [role.id] : []);
-  const [base, specialty] = value.split('/');
-  const selected = launchSeat(value, enabled);
+  const [base, specialty] = parsed.base.split('/');
+  const selected = launchSeat(parsed.base, enabled);
   const seat = selected ?? base;
   const role = roles.find(role => role.id === seat);
   if (!selected && !role) return null;
   const remapped = base === 'developer' && selected === specialty;
-  return { seat, seatSource: 'declared', ...(specialty && !remapped ? { specialty } : {}),
-    ...(role ? { seatName: role.name } : {}), ...(!selected ? { offTeam: true } : {}) };
+  return { seat: parsed.replica ? value : seat, ...(parsed.replica && { baseSeat: seat, replica: parsed.replica }), seatSource: 'declared',
+    ...(specialty && !remapped && { specialty }), ...(role && { seatName: role.name }), ...(!selected && { offTeam: true }) };
 }
 
 function agentDescription(description, rolesOf) {
@@ -118,9 +129,11 @@ function inferredSeat({ role, kind, agentType }, model) {
 
 function callSeat(call, model) {
   if (call.seatSource !== 'declared') return { seat: inferredSeat(call, model), seatSource: 'inferred' };
-  const { seat, specialty, seatSource, seatName, offTeam } = call;
-  return { seat, seatSource, ...(specialty ? { specialty } : {}), ...(seatName === undefined ? {} : { seatName }), ...(offTeam ? { offTeam } : {}) };
+  const { seat, baseSeat, replica, specialty, seatSource, seatName, offTeam } = call;
+  return { seat, seatSource, ...(replica && { baseSeat, replica }), ...(specialty ? { specialty } : {}),
+    ...(seatName === undefined ? {} : { seatName }), ...(offTeam ? { offTeam } : {}) };
 }
 
 module.exports = { agentDescription, declaredSeat, callSeat, launchSeat, canonicalSeat, CLAUDE_ALIAS, CLAUDE_EFFORT, agentOfModel, manifestOfModel, isClaudeModel,
+  MAX_SEAT_REPLICAS, SEAT_REPLICA_PATTERN, parseSeatReplica, baseSeatId, replicaOfSeat, formatSeatReplica,
   liveSeatMap, launchSeatMap, parseSeatMap, writeSeatMap, seatExpectation, claudeLeadSeat, SEAT_BYTES };

@@ -60,6 +60,7 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-state.is-bad > svg { color: var(--danger); }
 .seats-mk { display: inline-block; flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--agent-claude); }
 .seats-mk[data-family="codex"] { background: var(--agent-codex); }
+.seats-mk[data-family="agy"] { background: var(--agent-agy); }
 .seats-mk[data-family="none"] { background: transparent; border: 1px solid var(--text-2); }
 
 .seats-work { display: flex; flex: 1; min-height: 0; position: relative; }

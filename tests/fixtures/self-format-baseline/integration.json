@@ -1,4 +1,5 @@
 {
   "integration/dispatch.cjs :: heading-text": 1,
+  "integration/role-tools.cjs :: heading-text": 1,
   "integration/role-tools.cjs :: whole-word": 1
 }

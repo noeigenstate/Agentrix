@@ -7,7 +7,7 @@ import type {
 import { aliasTarget } from '../../shared/routing-command.ts';
 import { fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
-import { allowsUltracode, rankByName, resolveSeatFast, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
+import { allowsUltracode, baseSeatId, rankByName, resolveSeatFast, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
 
 import { compactOrder, orderRoles, roleLocks } from '../../../electron/features/routing/role-rules.mjs';
 
@@ -319,11 +319,20 @@ export function paletteGroups(catalog: SeatModel[], query = ''): PaletteGroup[] 
 type CallRole = SeatRole & { source?: TeamRole['source'] };
 const DEVELOPER_ROLE: CallRole = { id: 'developer', name: 'Developer', duty: '', detail: '', outputs: '' };
 
+// The team seat a run belongs to, as main launches it (electron/features/agents/call-seat.cjs launchSeat): its recorded baseSeat when it has one,
+// else its seat without the replica number; developer/<specialty> is <specialty> when the team has it, else the whole id, else the seat before /.
+export function resolveSeatId(seat: string | undefined, knownIds: readonly string[], baseSeat?: string) {
+  const base = baseSeatId(baseSeat) || baseSeatId(seat), [head = '', specialty] = base.split('/');
+  if (head === 'developer' && specialty && knownIds.includes(specialty)) return specialty;
+  return knownIds.includes(base) ? base : head;
+}
+
+// A temporary replica (developer#2, developer/frontend#2) is its base seat's role: it groups, takes its mark and counts under that seat; only its name adds the #n.
 export function callSeatRole(roles: readonly CallRole[], item: CallRow['item']) {
-  const knownRole = roles.find(role => role.id === item.seat);
+  const seat = resolveSeatId(item.seat, roles.map(role => role.id), item.baseSeat), knownRole = roles.find(role => role.id === seat);
   const fallback = roles.find(role => role.id === DEVELOPER_ROLE.id) ?? DEVELOPER_ROLE;
-  const named = item.seat && (item.seatName || item.offTeam);
-  const role = named ? { ...(knownRole ?? DEVELOPER_ROLE), id: item.seat!, name: item.seatName ?? knownRole?.name ?? item.seat! } : knownRole ?? fallback;
+  const named = seat && (item.seatName || item.offTeam);
+  const role = named ? { ...(knownRole ?? DEVELOPER_ROLE), id: seat, name: item.seatName ?? knownRole?.name ?? seat } : knownRole ?? fallback;
   return { role, inferred: item.seatSource !== 'declared' || !knownRole && !item.seatName && !item.offTeam };
 }
 

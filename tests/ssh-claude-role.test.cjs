@@ -15,7 +15,7 @@ const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.c
 const { createSdkLoader } = require('../electron/features/claude-sdk/runtime.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { resolveRegistration, resolveRemoteRegistration, scopeDigest } = require('../electron/features/agents/dispatch-registration.cjs');
-const { writeSeatMap } = require('../electron/features/agents/call-seat.cjs');
+const { writeSeatMap, MAX_SEAT_REPLICAS } = require('../electron/features/agents/call-seat.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { callRun } = require('../electron/app/room-runs.cjs');
@@ -195,16 +195,20 @@ test('a declared SSH run whose seat or model is not the pane’s own team starts
   }
 });
 
-test('a pane runs at most its team’s size of SSH Claude roles at once, and the one past it says so', { skip, timeout: 60000 }, async t => {
-  const f = await sshRole(t, { members: ['developer'] }), first = f.start({ turn: 'HOLD' });
-  const child = await f.running(first);
-  const second = f.start({ turn: 'ROLE_EDITS' });
-  assert.notEqual(await second.status, 0);
-  assert.match(second.told(), /dispatch\.role_limit/);
-  assert.equal(f.opened().length, 1);
+test('an SSH pane with one enabled worker accepts four Claude runs and refuses a fifth', { skip, timeout: 60000 }, async t => {
+  const f = await sshRole(t, { members: ['developer'] }), runs = [], children = [];
+  for (const seat of ['developer', 'developer#2', 'developer#3', 'developer#4']) {
+    const run = f.start({ turn: 'HOLD', seat, allow: [seat + '.txt'] });
+    runs.push(run);
+    children.push(await f.running(run, runs.length));
+  }
+  const fifth = f.start({ turn: 'ROLE_EDITS' });
+  assert.notEqual(await fifth.status, 0);
+  assert.match(fifth.told(), /dispatch\.role_limit/);
+  assert.equal(f.opened().length, 4);
   process.emit('SIGTERM');
-  assert.notEqual(await first.status, 0);
-  await f.exited(child);
+  for (const run of runs) assert.notEqual(await run.status, 0);
+  await Promise.all(children.map(f.exited));
 });
 
 test('an SSH Claude role’s process holds none of the lead’s variables, and its own dispatch is refused as a local role’s is', { skip, timeout: 90000 }, async t => {
@@ -245,10 +249,11 @@ test('a lost SSH connection or this computer’s quit ends the role’s claude o
   }
 });
 
-test('a Claude role the server has no room for says so: the worker’s limit is the lead’s two and one per other team member', { skip, timeout: 60000 }, async t => {
+test('the SSH server reserves two Claude processes for the lead and four per worker and reports exhaustion', { skip, timeout: 60000 }, async t => {
   const { MAX_ENABLED_ROLES } = await import('../electron/features/routing/role-rules.mjs');
   const source = fs.readFileSync(path.join(integrationDir, 'remote-worker.py'), 'utf8');
-  assert.equal(Number(eval(/^CLAUDE_PROCESS_LIMIT = (.+)$/m.exec(source)[1])), 2 + MAX_ENABLED_ROLES - 1);
+  assert.equal(Number(/^CLAUDE_PROCESS_LIMIT = (\d+)$/m.exec(source)[1]), 2 + (MAX_ENABLED_ROLES - 1) * MAX_SEAT_REPLICAS);
+  assert.equal(Number(/^CONTROL_CONNECTION_LIMIT = (\d+)$/m.exec(source)[1]), 64);
   const full = new Error('远程 Claude Code 进程数量已达上限。');
   const f = await sshRole(t, { open: () => full }), run = f.start({ turn: 'ROLE_EDITS' });
   assert.notEqual(await run.status, 0);
@@ -284,7 +289,7 @@ function declaredRun(overrides = {}) {
 test('main starts an SSH Claude role only for an unfinished run its pane declared over that pane’s channel, for a seat of the pane’s team', async () => {
   const d = declaredRun(), bound = await d.resolve();
   assert.equal(bound.run.remote, d.channel);
-  assert.deepEqual(bound.limit, { pane: d.connection, size: 2 });
+  assert.deepEqual(bound.limit, { pane: d.connection, size: 8 });
   assert.equal(bound.run.readOnly, false, 'a developer seat declared writable');
   assert.equal((await d.resolve({ via: { connection: {}, channel: d.channel } })).refused, 'dispatch.session_mismatch');
   assert.equal((await d.resolve({ allow: ['other.txt'] })).refused, 'dispatch.control_unbound');

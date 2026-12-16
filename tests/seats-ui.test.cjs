@@ -854,6 +854,10 @@ test('the moved-defaults note is a neutral banner and the discard question a war
   assertRule(css, '.seats-banner.is-bad', { 'border-color': 'var(--danger)' });
   assertRule(css, '.seats-mk', { background: 'var(--agent-claude)' }, 'the family dots use the existing agent tokens');
   assertRule(css, '.seats-mk[data-family="codex"]', { background: 'var(--agent-codex)' });
+  assertRule(css, '.seats-mk[data-family="agy"]', { background: 'var(--agent-agy)' });
+  const themes = readCss('src/shared/styles/themes.css');
+  assert.match(themes.rule(':root')['--agent-agy'] ?? '', /^#[0-9a-f]{6}$/i);
+  assert.match(themes.rule(':root[data-theme="light"]')['--agent-agy'] ?? '', /^#[0-9a-f]{6}$/i);
 });
 
 test('a default-move receipt survives a newer read and the first edit without collapsing the notice slot', async t => {

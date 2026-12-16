@@ -3,7 +3,7 @@ const { realpath } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
 const { isDispatchAgent } = require('./dispatch-events.cjs');
 const { workerOf, agentOfModel } = require('../cli-adapters/workers.cjs');
-const { canonicalSeat } = require('./call-seat.cjs');
+const { canonicalSeat, replicaOfSeat, MAX_SEAT_REPLICAS } = require('./call-seat.cjs');
 
 const samePath = (left, right) => typeof left === 'string' && typeof right === 'string' && path.isAbsolute(left) && path.isAbsolute(right)
   && (process.platform === 'win32' ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right));
@@ -47,12 +47,17 @@ const paneTeam = (connection, routing, projectId) => {
 };
 const teamMembers = team => team.roles.filter(role => role && typeof role === 'object' && role.enabled && role.kind !== 'lead');
 
+function registeredSeat(spelling, enabled) {
+  const baseSeat = canonicalSeat(spelling, enabled);
+  return replicaOfSeat(spelling) ? { seat: spelling, baseSeat } : { seat: baseSeat };
+}
+
 // An SSH pane's role helper reaches main over the pane's own channel (`via`, which stands for the pane's credentials): its run is
 // one the pane's dispatch record holds unfinished, declared over that channel. The declaration itself comes from the server, so
 // what main can know it decides itself: the run's seat must be an enabled member of the pane's own team, run on that seat's CLI
 // and model, and a seat whose role reads only (or a reviewer) runs read-only whatever was declared. The folder must be the
 // declared one, and the files a writable role may change are the declared ones (their digest): main has no record of its own of
-// those. `limit` is the team's size: only a role whose model runs through main (`sshBroker`) binds here.
+// those. Only a role whose model runs through main (`sshBroker`) binds here.
 async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now },
   registration) {
   const { connection, channel } = registration.via;
@@ -75,7 +80,8 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   if (call.sourceAgent !== registration.agent || call.cwd !== registration.cwd || typeof call.readOnly !== 'boolean'
     || call.allowDigest !== scopeDigest(registration.allow)) return refuse('dispatch.control_unbound');
   const team = paneTeam(connection, routing, project.id), members = teamMembers(team);
-  const role = call.seatSource === 'declared' && !call.offTeam ? members.find(member => member.id === call.seat) : null;
+  const slot = registeredSeat(call.seat, members.map(member => member.id));
+  const role = call.seatSource === 'declared' && !call.offTeam ? members.find(member => member.id === (slot.baseSeat ?? slot.seat)) : null;
   const choice = role && team.effective[role.id];
   if (!team.conductor) return refuse('dispatch.conductor_off');
   if (!choice || typeof choice.model !== 'string' || agentOfModel(choice.model) !== registration.agent
@@ -83,8 +89,8 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   const readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || role.definition?.access === 'read' || role.kind === 'reviewer';
   return {
     run: { runId: registration.runId, projectId: registration.projectId, agent: call.sourceAgent, cwd: call.cwd, worktree: call.cwd,
-      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel, seat: role.id },
-    limit: { pane: connection, size: members.length },
+      allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel, ...slot },
+    limit: { pane: connection, size: members.length * MAX_SEAT_REPLICAS },
   };
 }
 
@@ -120,7 +126,8 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
     const inProject = inside(projectRoot, cwd);
     // Only a non-Git project admits boardless runs inside it; an ancestor cwd could still reach into the project via relative globs.
     if (inProject ? parent?.status !== 'outside_git' : inside(cwd, projectRoot)) return refuse('dispatch.project_mismatch');
-    worker = { id: registration.runId, agent: registration.agent, cwd: registration.cwd, allow: registration.allow,
+    const call = callsOf?.(session, project)?.byId(`dispatch:${registration.runId}`);
+    worker = { id: registration.runId, agent: registration.agent, cwd: registration.cwd, allow: registration.allow, seat: call?.dispatch ? call.seat : null,
       readOnly: registration.readOnly === true || registration.allow.length === 0 };
   } else {
     if (!['found', 'no_team'].includes(location?.status) || !['found', 'no_team'].includes(parent?.status)
@@ -135,11 +142,10 @@ async function resolveRegistration({ sessions, store, locateTeam, routing, calls
   const mode = leadMode();
   if (!mode) return { refused: 'dispatch.control_unbound' };
   const local = project.kind !== 'ssh';
-  // The seat a run holds in its pane (dispatch-control.cjs admits one run per seat at a time).
   const enabled = (routing?.seatsInfo?.(project.id)?.roles ?? []).filter(role => role?.enabled).map(role => role.id);
   return { run: { runId: worker.id, projectId: registration.projectId, agent: worker.agent, cwd: worker.cwd, worktree: worker.cwd,
     allow: [...worker.allow], readOnly: worker.readOnly === true || ['调查', '审查'].includes(worker.role) || registration.readOnly,
-    local, leadMode: mode, seat: worker.seat ? canonicalSeat(worker.seat, enabled) : null } };
+    local, leadMode: mode, ...registeredSeat(worker.seat, enabled) } };
 }
 
 module.exports = { resolveRegistration, resolveRemoteRegistration, scopeDigest };

@@ -10,9 +10,6 @@ const { createDispatchControl, connectDispatchControl } = require('../electron/f
 const { createRoomSend } = require('../electron/app/room-send.cjs');
 const { started: startEvent, running: runningEvent } = require('./helpers/dispatch-events.cjs');
 
-const busy = (seat, title, id) => `Seat ${seat} is busy with "${title}" (run ${id}). `
-  + 'Each role handles one task at a time; assign another idle role or wait until this run ends.';
-
 // A conductor-mode lead with the given seats; a run in `gone` has ended when the lead asks after it.
 function lead(t, seats) {
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-one-task-'));
@@ -27,7 +24,7 @@ function lead(t, seats) {
     if (args[0] !== 'wait') return context.onEvent(startEvent(`run-${++next}`));
     for (const id of args.slice(1, args.indexOf('--cwd'))) context.onEvent(gone.has(id) ? dispatchEvent('unknown-run', id) : runningEvent(id));
   };
-  return { tools: createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: folder, engine }).tools, gone };
+  return { tools: createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: folder, tempRoot: folder, engine }).tools, gone };
 }
 const opus = { model: 'opus', effort: 'high' };
 const read = (seat, title) => ({ seat, title, brief: 'Read the code.', readOnly: true });
@@ -39,26 +36,28 @@ test('a run holds one seat: an enabled specialty is its own seat, else its devel
   assert.equal(canonicalSeat('reviewer', []), 'reviewer');
 });
 
-test('start_role refuses a busy seat, its enabled specialty alias included, and a run that has gone frees it', async t => {
+test('start_role shares slots with an enabled specialty alias and reuses a lost run’s slot', async t => {
   const { tools, gone } = lead(t, { developer: opus, frontend: opus });
   assert.equal((await tools.start_role(read('frontend', 'Page'))).id, 'run-1');
-  await assert.rejects(tools.start_role(read('developer/frontend', 'Again')), { message: busy('frontend', 'Page', 'run-1') });
-  assert.equal((await tools.start_role(read('developer', 'Api'))).id, 'run-2', 'another seat is free');
+  const alias = await tools.start_role(read('developer/frontend', 'Again'));
+  assert.deepEqual([alias.seat, alias.baseSeat, alias.replica], ['developer/frontend#2', 'frontend', 2]);
+  assert.equal((await tools.start_role(read('developer', 'Api'))).seat, 'developer');
   gone.add('run-1');
-  assert.equal((await tools.start_role(read('developer/frontend', 'Again'))).id, 'run-3');
+  assert.equal((await tools.start_role(read('developer/frontend', 'Again'))).seat, 'developer/frontend');
 });
 
-test('start_roles starts the first valid role of a seat and lists its repeats as failed', async t => {
+test('start_roles gives repeat requests distinct slots and skips invalid requests', async t => {
   const { tools } = lead(t, { developer: opus, reviewer: opus });
   const { started, failed } = await tools.start_roles({ roles: [{ seat: 'developer', title: 'Bad' }, read('developer', 'One'),
     read('developer', 'Two'), read('reviewer', 'Check')] });
-  assert.deepEqual(started.map(role => role.title), ['One', 'Check']);
-  assert.deepEqual(failed.map(({ index, error }) => [index, error]), [[0, 'A role that changes files needs allow: the file globs it may change.'], [2, busy('developer', 'One', 'starting')]]);
+  assert.deepEqual(started.map(role => [role.title, role.seat]), [['One', 'developer'], ['Two', 'developer#2'], ['Check', 'reviewer']]);
+  assert.deepEqual(failed.map(({ index, error }) => [index, error]), [[0, 'A role that changes files needs allow: the file globs it may change.']]);
 });
 
-test('the control channel admits one run per seat of a pane until that run disconnects', async t => {
+test('the control channel admits one run per slot until disconnect and rejects slots beyond four', async t => {
+  const seats = { other: 'reviewer', replica: 'developer#2', alias: 'developer/frontend#2', oversized: 'developer#5' };
   const control = createDispatchControl({ resolveRun: ({ runId, projectId }) => ({ run: { runId, projectId, cwd: process.cwd(), allow: [],
-    agent: 'claude', local: true, leadMode: 'native', seat: runId === 'other' ? 'reviewer' : 'developer' } }) });
+    agent: 'claude', local: true, leadMode: 'native', seat: seats[runId] ?? 'developer', ...(runId === 'alias' && { baseSeat: 'developer' }) } }) });
   const watched = Promise.withResolvers(), disconnected = Promise.withResolvers();
   control.onRequest('watch', (_run, _payload, stream) => {
     stream.onControl(event => { if (event.type === 'disconnect') disconnected.resolve(); return 'delivered'; });
@@ -71,7 +70,9 @@ test('the control channel admits one run per seat of a pane until that run disco
   const first = await connect('first');
   void first.request('watch', {}).catch(() => {});
   await watched.promise;
-  await assert.rejects(connect('second'), { message: 'control_unavailable', category: 'dispatch.seat_busy' });
+  const replica = await connect('replica');
+  for (const id of ['second', 'alias', 'oversized']) await assert.rejects(connect(id), { message: 'control_unavailable', category: 'dispatch.seat_busy' });
+  replica.close();
   (await connect('other')).close();
   first.close();
   await disconnected.promise;

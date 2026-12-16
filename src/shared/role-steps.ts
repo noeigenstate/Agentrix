@@ -4,6 +4,10 @@
 // The words come through the caller's t (src/shared/i18n.ts), so this module loads without the locale file.
 import type { AgentActionBrief, SeatsInfo } from './types';
 import { routingRoleName } from './routing-command.ts';
+import { baseSeatId, formatReplicaName, replicaOfSeat } from '../../electron/features/routing/seat-rules.mjs';
+
+// The replica rules, for the views whose module may read src/shared but not main's seat rules.
+export { baseSeatId, formatReplicaName, replicaOfSeat };
 
 // answer_role is retired; it stays so older conversations still read its calls as role steps.
 const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'] as const;
@@ -110,10 +114,11 @@ export function seatNames(info: Pick<SeatsInfo, 'roles' | 'currentRoles'> | null
   }));
 }
 // A seat's name, or null when the team has none for it; developer/frontend runs as frontend when the team has it (electron/features/agents/call-seat.cjs launchSeat).
+// A temporary replica (developer#2) is named by its base seat's translated name with its number after it (开发 #2).
 export function roleName(names: SeatNames, seat: string | undefined, t: Translate) {
-  const [head = '', tail] = seat?.split('/') ?? [];
-  const role = names.get(seat ?? '') ?? (head === 'developer' && tail ? names.get(tail) : undefined) ?? names.get(head);
-  return !role ? null : role.custom ? role.name : routingRoleName(role.name, t);
+  const base = baseSeatId(seat), [head = '', tail] = base.split('/');
+  const role = names.get(base) ?? (head === 'developer' && tail ? names.get(tail) : undefined) ?? names.get(head);
+  return !role ? null : formatReplicaName(role.custom ? role.name : routingRoleName(role.name, t), replicaOfSeat(seat));
 }
 const nameOf = (names: SeatNames, seat: string | undefined, t: Translate) => roleName(names, seat, t) ?? t('角色');
 
@@ -171,7 +176,8 @@ export function roleLines(tool: AgentActionBrief & { failed?: boolean; unconfirm
   }
   const rows = tool.done ? resultRows(role.call, tool.output) : [];
   const runId = role.id ?? (role.call === 'start_role' ? rows[0]?.id : undefined), run = runId ? runs.get(runId) : undefined;
-  const seat = role.seat ?? rows[0]?.seat ?? run?.seat, title = role.title ?? rows[0]?.title ?? run?.title, who = nameOf(names, seat, t);
+  // start_role's result names the seat main gave the run (developer#2 when the base seat was busy), the call only the one asked for.
+  const seat = rows[0]?.seat ?? role.seat ?? run?.seat, title = role.title ?? rows[0]?.title ?? run?.title, who = nameOf(names, seat, t);
   const said = { role: who, ...(title && { title }) };
   switch (role.call) {
     case 'start_role':

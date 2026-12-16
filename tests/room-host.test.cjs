@@ -94,6 +94,15 @@ test('plain-text room messages reopen with the original text and each target’s
   }
 });
 
+test('a message to a member reaches its live replica and names that replica in the lead note', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }));
+  f.session.calls.calls.set('copy', { dispatch: true, key: 'copy', seat: 'backend#2', sourceAgent: 'claude', startedAt: 100 });
+  const { host } = f.makeHost();
+  const result = await host.send(f.project.id, f.terminalId, { text: '请复查', targets: [{ seat: 'backend' }] });
+  assert.deepEqual(result.deliveries.map(item => [item.runId, item.status]), [['copy', 'delivered']]);
+  assert.match(host.claimNote(f.project.id, f.terminalId).text, /后端 #2：请复查/);
+});
+
 test('withdrawing offline mail pushes the new receipt for the same message before returning and preserves it on reopen', async t => {
   const f = hostFixture(t, assert.fail, { state: 'offline', reason: 'not_logged_in' });
   const { host, pushed } = f.makeHost(), target = { seat: 'backend' };

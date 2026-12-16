@@ -14,6 +14,19 @@ function pythonProbe(t, script, timeout = 20_000) {
   return result.stdout;
 }
 
+test('SSH validates replica spelling and resolves the enabled specialty or its parent', t => {
+  pythonProbe(t, String.raw`
+import runpy, sys
+worker = runpy.run_path(sys.argv[1])
+valid, choose = worker['VALID_SEAT'].fullmatch, worker['launch_seat_choice']
+seat = 'developer/frontend#2'
+assert valid(seat) and valid('x-editor#4') and not valid('developer#1') and not valid('developer#10')
+assert choose(seat, {'developer': {}}) == ('developer', {})
+assert choose(seat, {'developer': {}, 'frontend': {}}) == ('frontend', {})
+assert choose('developer/orchestrator#3', {'orchestrator': {}}) == (None, None)
+`);
+});
+
 test('the real Python SSH worker installs a working Claude role MCP package', {
   skip: process.platform === 'win32' && 'requires the POSIX remote worker and Unix socket',
 }, t => {

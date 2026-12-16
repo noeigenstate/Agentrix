@@ -5,6 +5,7 @@ const path = require('node:path');
 const { leadRunRegistry } = require('../features/agents/lead-runs.cjs');
 const { workerOf, workerManifest } = require('../features/cli-adapters/workers.cjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
+const { baseSeatId, replicaOfSeat, formatReplicaName } = require('../features/routing/seat-rules.mjs');
 
 const RESUME_SESSION = /^[A-Za-z0-9][\w-]{0,159}$/;
 
@@ -18,7 +19,7 @@ function blockedByOf(worker, room) {
   if (!worker) return null;
   const seat = worker.seat || room.runs?.find(run => run.id === worker.id)?.seat || worker.id;
   const title = typeof worker.title === 'string' ? worker.title.trim() : '';
-  return { seat, name: room.roles.find(role => role.id === seat)?.name || title || seat };
+  return { seat, name: roomSeatName(room, seat) || title || seat };
 }
 
 function blockingWriter(team, room) {
@@ -28,11 +29,18 @@ function blockingWriter(team, room) {
 
 // The seat a run holds as the room's roster names it: the room does not import call-seat.cjs, whose canonicalSeat this follows.
 const seatOf = (value, ids) => {
-  const [base, specialty] = String(value ?? '').split('/');
+  const [base, specialty] = baseSeatId(value).split('/');
   return base === 'developer' && ids.includes(specialty) ? specialty : base;
 };
 
-// A run of the role's seat that is still alive: each role runs one task at a time, so the message goes to that run instead.
+function roomSeatName(room, seat, frozen) {
+  const roles = room.roles ?? [];
+  const base = seatOf(seat, roles.map(role => role.id));
+  const name = frozen ?? roles.find(role => role.id === base)?.name;
+  return name == null ? null : formatReplicaName(name, replicaOfSeat(seat));
+}
+
+// A message to the parent seat can join a live replica.
 // `stateOf` gives a live run's state ('starting' until its worker confirmed its start) or nothing for a run that has ended.
 async function liveSeatRun(runs, room, seat, stateOf) {
   const ids = room.roles.map(role => role.id);
@@ -285,4 +293,4 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
   };
 }
 
-module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf };
+module.exports = { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, seatOf, roomSeatName };

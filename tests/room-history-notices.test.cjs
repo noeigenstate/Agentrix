@@ -105,6 +105,8 @@ test('stored handback notices without a sender read back as the system’s, tagg
   const insert = db.prepare(`INSERT INTO timeline (id,kind,speaker_kind,speaker_agent,provider_session_id,body,provenance,occurred_at,recorded_at,
     metadata_json) VALUES (?,?,?,?,?,?,?,?,?,?)`);
   const rows = [['single', 'session_input', 'unknown', notices.single], ['nested', 'session_input', 'unknown', notices.nested],
+    ['replica', 'session_input', 'unknown', handback(a, 'developer#2')],
+    ['longReplica', 'session_input', 'unknown', handback(a, 'a'.repeat(32) + '/' + 'b'.repeat(24) + '#4')],
     ['batch', 'system_notice', 'system', notices.batchChecked], ['pasted', 'session_input', 'unknown', notices.pasted],
     ['asked', 'owner_ask', 'owner', notices.single], ['mention', 'session_input', 'unknown', owner.mention],
     ['quoted', 'session_input', 'unknown', `请看看：${pasted(notices.single)}`], ['badId', 'session_input', 'unknown', owner.badId],
@@ -118,6 +120,6 @@ test('stored handback notices without a sender read back as the system’s, tagg
   const segment = { providerSessionId: 'thread', agent: 'claude', runIds: [], startedAt: 0, endedAt: 9999 };
   const { rows: read } = readRoomTimeline(db, { segment, terminalId: 'pane', limit: 50 });
   assert.deepEqual(Object.fromEntries(read.map(row => [row.id, row.is_internal])),
-    { single: 1, nested: 1, batch: 1, pasted: 1, asked: 0, mention: 0, quoted: 0, badId: 0, tagged: 1, taggedPasted: 1, crlf: 1,
+    { single: 1, nested: 1, replica: 1, longReplica: 1, batch: 1, pasted: 1, asked: 0, mention: 0, quoted: 0, badId: 0, tagged: 1, taggedPasted: 1, crlf: 1,
       askedTagged: 0, sameLine: 0, outcome: 0, spacedSeat: 0, ...Object.fromEntries(outcomes.map((_, index) => [`ended${index}`, 1])) });
 });

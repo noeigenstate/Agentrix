@@ -102,6 +102,13 @@ test('routing shows one hammer per seat with an unfinished role across the proje
   assert.deepEqual(hammerSeats(render([done, done, reviewing])), []);
 });
 
+test('a specialty replica lights the hammer of the base seat main recorded for it', () => {
+  const terminal = { id: 'selected', cliActive: true, agentUsage: { calls: [{ items: [
+    { seat: 'developer/mobile#2', baseSeat: 'developer', replica: 2, state: 'running', endedAt: null },
+    { seat: 'developer/designer#2', baseSeat: 'designer', replica: 2, state: 'running', endedAt: null }] }] } };
+  assert.deepEqual(hammerSeats(routingWorkMarkup(terminal)), ['designer', 'developer']);
+});
+
 test('routing shows the lead hammer only while the selected main conversation works', () => {
   const terminal = { id: 'selected', sessionId: 'pty', cliActive: true, mainTurn: { state: 'working' } };
   const working = routingWorkMarkup(terminal, { language: 'zh' });

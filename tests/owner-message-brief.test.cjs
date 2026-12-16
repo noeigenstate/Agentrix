@@ -75,23 +75,33 @@ for (const agent of nativeAgents) {
   });
 }
 
-test('a turn Agentrix starts is automatic and a resumed or unseen one unknown, never an earlier owner message', async t => {
-  const bootstrap = path.join(folder(t), 'pane.json');
-  const lead = await leadRouter(t, nativeAgents[0], bootstrap);
-  lead.script = startTurn;
-  await lead.send('m1', 'Owner words');
-  lead.publish('turn.completed', { status: 'completed' });
-  await lead.send('n1', '[Agentrix] Role run 1 has ended.', 'system');
-  assert.deepEqual(readLeadTurn(bootstrap), { ...readLeadTurn(bootstrap), state: 'automatic', inputs: [] });
-  lead.publish('turn.completed', { status: 'completed' });
-  lead.publish('turn.started', { origin: 'automatic', clientMessageId: null });
-  assert.equal(readLeadTurn(bootstrap).state, 'automatic');
-  lead.publish('turn.completed', { status: 'completed' });
+test('an automatic turn gets the latest owner message and images, never queued input or the notice itself', async t => {
+  const { tools, root, calls } = lead(t), bootstrap = path.join(root, 'boot.json');
+  const router = await leadRouter(t, nativeAgents[0], bootstrap);
+  router.script = startTurn;
+  await router.send('m1', 'Owner words', 'owner', [PNG]);
+  router.publish('turn.completed', { status: 'completed' });
+  await router.send('n1', '[Agentrix] Role run 1 has ended.', 'system');
+  router.script = () => {};
+  await router.send('m2', 'Updated words');
+  await tools.start_role({ ...reader, seat: 'coder', ownerMessage: true });
+  const { brief, args } = calls[0];
+  assert.equal(brief, 'Owner words');
+  assert.deepEqual(fs.readFileSync(args[args.indexOf('--image') + 1]), Buffer.from(PNG.split(',')[1], 'base64'));
+  router.publish('input.receipt', { clientMessageId: 'm2', status: 'consumed' });
+  await router.send('m3', 'Latest words');
+  router.publish('input.receipt', { clientMessageId: 'm3', status: 'consumed' });
+  assert.deepEqual(readLeadTurn(bootstrap).inputs.map(input => input.text), ['Updated words', 'Latest words']);
+  router.publish('turn.completed', { status: 'completed' });
+  router.publish('turn.started', { origin: 'automatic', clientMessageId: null });
+  const next = readLeadTurn(bootstrap);
+  assert.deepEqual([next.state, next.inputs], ['automatic', [{ text: 'Latest words', images: [] }]]);
+  router.publish('turn.completed', { status: 'completed' });
   for (const payload of [{ origin: 'resume', clientMessageId: null }, { origin: 'user', clientMessageId: 'sent-before-restart' }]) {
-    lead.publish('turn.started', payload);
+    router.publish('turn.started', payload);
     assert.deepEqual(readLeadTurn(bootstrap).inputs, []);
     assert.equal(readLeadTurn(bootstrap).state, 'unknown');
-    lead.publish('turn.completed', { status: 'completed' });
+    router.publish('turn.completed', { status: 'completed' });
   }
 });
 
@@ -120,7 +130,7 @@ function lead(t, { seats, turn } = {}) {
     context.onEvent(startEvent(`run-${calls.length}`));
     return 0;
   };
-  const make = options => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: root, engine, projectFacts: () => '', ...options }).tools;
+  const make = options => createRoleTools({ env: { AGENTRIX_BOOTSTRAP: bootstrap }, cwd: root, tempRoot: root, engine, projectFacts: () => '', ...options }).tools;
   return { tools: make(), make, calls, setTurn, root };
 }
 
@@ -145,23 +155,29 @@ test('toOwner without brief starts the role with the owner\'s message, and owner
   assert.equal(calls.length, 3);
 });
 
-test('ownerMessage refuses an automatic turn, an unknown or missing one and SSH, and asks for a brief', async t => {
-  const automatic = /^ownerMessage: Agentrix, not the owner, started this turn \(a role, CI or mode notice\)\. Write the task in brief instead\.$/;
+test('ownerMessage asks for a brief without any recorded message, in an unknown or missing turn and over SSH', async t => {
   const unavailable = /^ownerMessage: the owner's message of this turn is not available here\. Write the task in brief instead\.$/;
   const { tools, make, calls, setTurn } = lead(t);
   await assert.rejects(tools.start_role({ ...reader, toOwner: true }), { message: unavailable });
   setTurn('automatic', []);
-  await assert.rejects(tools.start_role({ ...reader, toOwner: true }), { message: automatic });
-  await assert.rejects(tools.start_role({ ...reader, brief: 'part', ownerMessage: true }), { message: automatic });
+  await assert.rejects(tools.start_role({ ...reader, ownerMessage: true }), /no owner message.*Write the task in brief/);
+  await tools.start_role({ ...reader, brief: 'Report the CI failure.' });
   setTurn('unknown', []);
-  await assert.rejects(tools.start_role({ ...reader, toOwner: true }), { message: unavailable });
+  await assert.rejects(tools.start_role({ ...reader, ownerMessage: true }), { message: unavailable });
   setTurn('owner', ['Owner words']);
   await assert.rejects(make({ ssh: true }).start_role({ ...reader, toOwner: true }), { message: unavailable });
-  assert.equal(calls.length, 0, 'no role starts with an empty task');
-  // An explicit brief still starts the role in every one of these turns.
-  setTurn('automatic', []);
+  assert.deepEqual(calls.map(call => call.brief), ['Report the CI failure.']);
+});
+
+test('in an automatic turn a role answers the owner only from a brief, and the same message size and image checks apply', async t => {
+  const { tools, calls, setTurn } = lead(t, { turn: ['automatic', ['Earlier message']] });
+  await assert.rejects(tools.start_role({ ...reader, toOwner: true }), { message: /^toOwner: Agentrix, not the owner, started this turn\. Write the task in brief instead\.$/ });
   await tools.start_role({ ...reader, brief: 'Report the CI failure to the owner.', toOwner: true });
-  assert.equal(calls[0].brief, 'Report the CI failure to the owner.');
+  assert.deepEqual(calls.map(call => [call.brief, call.args.includes('--to-owner')]), [['Report the CI failure to the owner.', true]]);
+  setTurn('automatic', ['x'.repeat(262144)]);
+  await assert.rejects(tools.start_role({ ...reader, ownerMessage: true, brief: 'x' }), /262145 characters, over the 262144/);
+  setTurn('automatic', [{ text: '', images: ['bad image'] }]);
+  await assert.rejects(tools.start_role({ ...reader, seat: 'coder', ownerMessage: true }), /not a PNG, JPEG or WebP/);
 });
 
 test('a message over the start limit is refused whole, from the full text', async t => {
@@ -225,8 +241,11 @@ test('a turn another session wrote is no turn of this one', async t => {
   assert.equal(calls.length, 0);
 });
 
-const SPEC = ['Shared opening: one product, two parts.', '', '## Backend', 'Build the API.', '### Storage', 'Keep it in SQLite.', '```',
-  '## Not a heading inside a fence', '```', '', '## Frontend', 'Draw the page.'].join('\n');
+const OPEN = 'Shared opening.\n\n', APP = '# App\nKeep old URLs.', API = '## Backend\nBuild the API.';
+const STORAGE = '### Storage\nKeep it in SQLite.\n````\n# Fenced\n```\n## Still fenced\n````', PAGE = '## Frontend\nDraw the page.';
+const SITE = [APP, '## Overview', API, '### Logging', STORAGE, PAGE].join('\n');
+const SPEC = OPEN + SITE + '\n# Other\nA separate task.';
+const fullFile = ({ args }) => path.join(path.dirname(args[args.indexOf('--brief') + 1]), 'owner-message.md');
 
 test('start_roles starts its valid roles together from one preface, staggers the roles after the first of each CLI and lists the rest as failed', async t => {
   const { tools, calls } = lead(t, { turn: ['owner', ['Build it']], seats: { builder: { model: 'opus', effort: 'high' },
@@ -269,21 +288,34 @@ test('ownerSections gives a role the opening and its own sections of the owner\'
   const seats = { builder: { model: 'opus', effort: 'high' }, planner: { model: 'opus', effort: 'high' }, writer: { model: 'opus', effort: 'high' } };
   const { tools, calls } = lead(t, { turn: ['owner', [SPEC]], seats });
   const result = await tools.start_roles({ ownerMessage: true, roles: [
-    { ...reader, title: 'Back', brief: 'Your part: the API.', ownerSections: ['backend'] },
+    { ...reader, title: 'Site', brief: 'Your part: the app.', ownerSections: ['app'] },
     { ...reader, seat: 'planner', title: 'Front', brief: 'Your part: the page.', ownerSections: ['Frontend', 'storage'] },
-    { ...reader, seat: 'writer', title: 'Nothing', brief: 'Your part: nothing matches.', ownerSections: ['billing'] },
+    { ...reader, seat: 'writer', title: 'Nothing', brief: 'Your part: nothing matches.', ownerSections: ['fenced'] },
     { ...reader, title: 'Bad', brief: 'x', ownerSections: [''] },
   ] });
   assert.deepEqual(result.failed.map(role => role.title), ['Bad']);
-  const words = title => calls.find(call => call.args.includes(title)).shared.split('# The owner\'s message\n\n')[1];
-  // A section keeps its deeper headings and a fenced line that looks like a heading.
-  assert.equal(words('Back'), ['Shared opening: one product, two parts.', '', '## Backend', 'Build the API.', '### Storage', 'Keep it in SQLite.', '```',
-    '## Not a heading inside a fence', '```', ''].join('\n'));
-  // A deeper heading matches on its own, and sections keep the message's order.
-  assert.equal(words('Front'), ['Shared opening: one product, two parts.', '', '### Storage', 'Keep it in SQLite.', '```',
-    '## Not a heading inside a fence', '```', '', '## Frontend', 'Draw the page.'].join('\n'));
+  const by = title => calls.find(call => call.args.includes(title));
+  const words = title => by(title).shared.split('# The owner\'s message\n\n')[1].replace(/^`.*`\n\n/, '');
+  assert.equal(words('Site'), OPEN + SITE);
+  assert.equal(words('Front'), OPEN + [APP, API, STORAGE, PAGE].join('\n'));
   assert.equal(words('Nothing'), SPEC);
-  // Without a brief the chosen sections are the task itself.
-  await tools.start_roles({ ownerMessage: true, roles: [{ ...reader, title: 'Alone', ownerSections: ['frontend'] }] });
-  assert.equal(calls.at(-1).brief, ['Shared opening: one product, two parts.', '', '## Frontend', 'Draw the page.'].join('\n'));
+  assert.equal(fs.existsSync(fullFile(by('Nothing'))), false);
+});
+
+test('only a shortened message points to a full copy beside the brief, with or without a separate task', async t => {
+  const { tools, calls } = lead(t, { turn: ['automatic', [SPEC]] });
+  for (const brief of ['Your part.', undefined]) {
+    await tools.start_role({ ...reader, brief, ownerMessage: true, ownerSections: ['frontend'] });
+    const call = calls.at(-1), file = fullFile(call);
+    const words = brief ? call.shared.split('# The owner\'s message\n\n')[1] : call.brief;
+    const note = words.split('\n')[0];
+    assert.match(note, /^`.*selected.*rules, names and types.*full message.*`$/i);
+    assert.equal(words, note + '\n\n' + OPEN + APP + '\n' + PAGE);
+    assert.ok(note.includes(file));
+    assert.equal(fs.readFileSync(file, 'utf8'), SPEC);
+  }
+  for (const ownerSections of [undefined, ['app', 'other']]) {
+    await tools.start_role({ ...reader, ownerMessage: true, ownerSections });
+    assert.deepEqual([calls.at(-1).brief, fs.existsSync(fullFile(calls.at(-1)))], [SPEC, false]);
+  }
 });

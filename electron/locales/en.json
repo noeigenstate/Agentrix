@@ -3714,5 +3714,11 @@
   "实验室超时不误判": "Lab timeouts judged fairly",
   "实验室里单条容器命令超时按普通命令失败处理，不再把整次运行判成环境故障。": "A single container command that times out in the lab now counts as an ordinary command failure, not as an environment fault for the whole run.",
   "远端单窗格可进版面": "Lone remote pane enters the view",
-  "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。": "When a remote project has a single pane left, it is the main pane: typing agentrix there opens the Agentrix view instead of pointing to a main pane."
+  "远端项目只剩一个窗格时，它就是主窗格，在里面输入 agentrix 可以直接进入 Agentrix 版面，不再提示去主窗格。": "When a remote project has a single pane left, it is the main pane: typing agentrix there opens the Agentrix view instead of pointing to a main pane.",
+  "自动并行副本": "Automatic parallel copies",
+  "同角色忙碌且写入文件不重叠时，自动派生临时编号副本并发执行（每席位最多 4 个），完成后自动释放，不改动团队配置。": "When a role is busy and writes do not overlap, Agentrix starts numbered temporary copies in parallel (up to 4 per role) and releases them when done without changing your team settings.",
+  "原话直达角色": "Your exact words reach roles",
+  "后续自动轮次也会把你的原话和图片原样交给角色，按章节分发时保留上级公共规则并附全文路径，减少转述漏项。": "Later automatic rounds now pass your latest message and pictures straight to roles, keeping parent shared notes and linking the full message when sliced by section.",
+  "模型盘蓝色标记": "Blue dots for Antigravity models",
+  "模型路由的模型盘、下拉菜单和角色卡里，Antigravity 名下的模型圆点改为专属蓝色，与 Claude 橙色、Codex 绿色一眼区分。": "Antigravity models now show a blue dot in the model tray, pickers and role cards, standing apart from Claude's orange and Codex's green."
 }

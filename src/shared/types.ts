@@ -58,6 +58,8 @@ export type AgentCall = {
     startedAt: number | null; endedAt: number | null; viewable: boolean; hidden: boolean;
   notice?: 'unconfirmed'; resumed?: boolean; controlFailure?: string;
   seat?: SeatId; specialty?: string; seatSource?: 'declared' | 'inferred'; seatName?: string; offTeam?: true; worktree?: string;
+  // A temporary replica's base seat and its number 2..4 (seat is then `<base>#<n>`, electron/features/routing/seat-rules.mjs); absent on slot 1.
+  baseSeat?: SeatId; replica?: number;
   // A run main judged stuck (src/shared/member-state.ts); absent while it runs normally.
   stuck?: MemberStuck;
   // A live dispatched run whose task waits for the owner's confirmation (its task's `waiting` status); absent otherwise.

@@ -375,3 +375,17 @@ test('a long title stays on its line with an ellipsis and says itself whole on h
   const css = readCss('src/features/reading/reading-flow.css');
   assertRule(css, '.reading-tools-tree li.is-role > b', { overflow: 'hidden', 'text-overflow': 'ellipsis' });
 });
+
+// A temporary replica (seat-rules.mjs, <seat>#2..#4) reads as its base role's translated name with its number, apart from the base seat's run.
+test('a temporary replica reads as its base role’s name with #n, in Chinese and English, and its run stays apart from the base seat’s', t => {
+  const runs = roleRuns([step('start_role', { seat: 'frontend', title: '按钮' }, { id: 'r1', seat: 'frontend' }),
+    step('start_role', { seat: 'frontend#2', title: '表单' }, { id: 'r2', seat: 'frontend#2' })]);
+  assert.deepEqual([lines(step('role_result', { id: 'r1' }), runs), lines(step('role_result', { id: 'r2' }), runs)], [['查看 前端 的结果：按钮'], ['查看 前端 #2 的结果：表单']]);
+  assert.deepEqual(lines(step('start_role', { seat: 'developer/frontend#3', title: 'x' }, undefined, { done: false })), ['前端 #3 正在接受任务：x']);
+  i18n.applyLanguage('en'); t.after(() => i18n.applyLanguage('zh'));
+  assert.deepEqual(roleLines(step('start_role', { seat: 'product#2', title: 'Spec' }, undefined, { done: false }), names, new Map(), i18n.t), ['Product #2 is taking on: Spec']);
+});
+
+test('a start the result gave a replica seat reads with its number', () => {
+  assert.deepEqual(lines(step('start_role', { seat: 'frontend', title: '表单' }, { id: 'r2', seat: 'frontend#2', state: 'running' })), ['前端 #2 已开始：表单']);
+});
