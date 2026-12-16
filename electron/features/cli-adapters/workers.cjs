@@ -319,10 +319,10 @@ function workerRules(rules) {
       'Verify claims yourself. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision.',
       // Roles built from a lead's paraphrase, or guessed another part's exports, failed the owner's own acceptance tests.
       // The lines stay this terse because the whole section has a byte budget (tests/dispatch.test.cjs, "the reference section stays short").
-      ...(short ? [] : ['An attached owner\'s message is the contract: follow its signatures, field names, error types and rules exactly; '
-        + 'the brief only names your part. Read named sections with their chapter\'s shared notes and any full text the card names.',
-      'Never guess another part\'s contract: needsDecision. An open detail in your files only: take the most conservative reading, '
-        + 'note it in findings, go on. Test your part\'s specified errors and limits too.']),
+      ...(short ? [] : ['Attached owner\'s message is the contract: follow its signatures, field names, error types and rules exactly; '
+        + 'brief names only your part. Read named sections with their chapter notes and any full text named.',
+      'Never guess another part\'s contract: needsDecision. Open detail in your files: pick the conservative reading, '
+        + 'note in findings, go on. Test specified errors, invalid/inactive states, repeat calls, limits (full fixtures).']),
       // Roles that added abstractions and refactors nobody asked for cost the lead a review round each.
       `${short ? '' : 'Take the smaller option, note the other; add nothing unasked. '}Scope, UI or behavior changes and irreversible actions are decisions; `
         + 'record refusals in needsApproval and never work around them.',

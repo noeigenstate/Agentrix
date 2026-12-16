@@ -1476,6 +1476,223 @@ class RemoteFilesTest(unittest.TestCase):
         self.worker.remove("link")
         self.assertEqual((outside / "keep.txt").read_text(), "keep")
 
+    def test_channel_checks_names_and_replaces_only_a_completed_upload(self):
+        replies = []
+        channel = remote.Channel(1, replies.append)
+        self.addCleanup(channel.close)
+        channel.worker.root = self.worker.root
+        def request(op, **fields):
+            channel.dispatch(dict(fields, op=op, id=1))
+            self.assertTrue(replies[-1]["ok"], replies[-1])
+            return replies[-1]["value"]
+        folder = self.root / "out"
+        (folder / "sub").mkdir(parents=True)
+        target = folder / "a"
+        target.write_bytes(b"old")
+        self.assertEqual(request("exists", path="out", names=["sub", "absent", "a"]), [{"name": "sub", "kind": "directory"}, {"name": "a", "kind": "file"}])
+        transfer = request("upload-start", directory="out", name="a", size=3, overwrite=True)["id"]
+        request("upload-chunk", transfer=transfer, offset=0, data=base64.b64encode(b"new").decode())
+        self.assertEqual(target.read_bytes(), b"old")
+        self.assertEqual((request("upload-finish", transfer=transfer)["path"], target.read_bytes()), ("out/a", b"new"))
+        transfer = request("upload-start", path="out", name="a", size=0)["id"]
+        self.assertEqual(request("upload-finish", transfer=transfer)["path"], "out/a - 副本")
+        self.assertEqual(request("copy", sources=["out/a"], directory="", conflict="rename"), {"copied": ["a"], "skipped": [], "overwritten": []})
+
+    def test_exists_validates_each_name_and_limits_the_request(self):
+        self.assertEqual(self.worker.exists("", ["absent"] * 2000), [])
+        for names in ("name", ["absent"] * 2001, ["ok", "../outside"], ["."], [None]):
+            with self.assertRaises(ValueError): self.worker.exists("", names)
+        with self.assertRaises(ValueError): self.worker.exists("../outside", [])
+
+    def test_overwrite_rechecks_the_type_and_disconnect_removes_unfinished_uploads(self):
+        with self.assertRaises(ValueError): self.worker.start_upload("", "a", 0, 1)
+        transfer = self.worker.start_upload("", "a", 0, True)["id"]
+        (self.root / "a").mkdir()
+        error = "目标位置存在同名文件夹，无法用文件覆盖。"
+        with self.assertRaisesRegex(ValueError, error): self.worker.start_upload("", "a", 0, True)
+        with self.assertRaisesRegex(ValueError, error): self.worker.finish_upload(transfer)
+        self.assertEqual((self.worker.uploads, list(self.root.glob(".agentrix-upload-*"))), ({}, []))
+        self.worker.start_upload("", "b", 3, True)
+        self.worker.stop()
+        self.assertEqual((self.worker.uploads, list(self.root.glob(".agentrix-upload-*"))), ({}, []))
+
+    def test_upload_without_hard_links_writes_exclusively_and_cleans_up(self):
+        for code in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS):
+            with self.subTest(code=code), mock.patch.object(os, "link", side_effect=OSError(code, "no links")):
+                transfer = self.worker.start_upload("", "a", 3)["id"]
+                self.worker.upload_chunk(transfer, 0, base64.b64encode(b"abc").decode())
+                target = self.root / self.worker.finish_upload(transfer)["path"]
+                self.assertEqual(target.read_bytes(), b"abc")
+        transfer = self.worker.start_upload("", "late", 0)["id"]
+        (self.root / "late").write_bytes(b"keep")
+        with mock.patch.object(os, "link", side_effect=OSError(errno.EPERM, "no links")), self.assertRaises(FileExistsError):
+            self.worker.finish_upload(transfer)
+        self.assertEqual(((self.root / "late").read_bytes(), list(self.root.glob(".agentrix-upload-*"))), (b"keep", []))
+
+    def test_a_dangling_link_is_reported_but_never_copied_or_replaced(self):
+        (self.root / "a").touch()
+        (self.root / "tree").mkdir()
+        link = self.root / "tree" / "a"
+        transfer = self.worker.start_upload("tree", "a", 0, True)["id"]
+        if os.name == "nt":
+            # Windows test accounts need not have the symbolic-link privilege.
+            link.touch()
+            lstat = os.lstat
+            def link_info(path, **kwargs):
+                return mock.Mock(st_mode=remote.stat.S_IFLNK) if Path(path) == link else lstat(path, **kwargs)
+            patch = mock.patch.object(os, "lstat", link_info)
+            patch.start()
+            self.addCleanup(patch.stop)
+        else: link.symlink_to(self.root / "missing")
+        self.assertEqual(self.worker.exists("tree", ["a"]), [{"name": "a", "kind": "link"}])
+        for source in ("tree/a", "tree"):
+            with self.assertRaisesRegex(ValueError, "无法传输符号链接或非常规文件。"): self.worker.copy([source], "", "rename")
+        error = "不能覆盖远程符号链接。"
+        with self.assertRaisesRegex(ValueError, error): self.worker.copy(["a"], "tree", "overwrite")
+        with self.assertRaisesRegex(ValueError, error): self.worker.start_upload("tree", "a", 0, True)
+        with self.assertRaisesRegex(ValueError, error): self.worker.finish_upload(transfer)
+        self.assertFalse(list(link.parent.glob(".agentrix-upload-*")))
+
+    def test_copy_conflicts_keep_skip_or_atomically_replace_the_target(self):
+        (self.root / "a.txt").write_bytes(b"new")
+        target = self.root / "out" / "a.txt"
+        target.parent.mkdir()
+        target.write_bytes(b"old")
+        def copy(conflict): return self.worker.copy(["a.txt"], "out", conflict)
+        self.assertEqual(copy("rename"), {"copied": ["out/a - 副本.txt"], "skipped": [], "overwritten": []})
+        self.assertEqual(copy("skip"), {"copied": [], "skipped": ["out/a.txt"], "overwritten": []})
+        with mock.patch.object(remote.os, "replace", side_effect=OSError), self.assertRaises(OSError): copy("overwrite")
+        self.assertEqual((target.read_bytes(), list(target.parent.glob(".agentrix-copy-*"))), (b"old", []))
+        self.assertEqual(copy("overwrite"), {"copied": ["out/a.txt"], "skipped": [], "overwritten": ["out/a.txt"]})
+        self.assertEqual(target.read_bytes(), b"new")
+
+    def test_copy_closes_the_source_before_installing_over_it(self):
+        source = self.root / "a"
+        source.write_bytes(b"abc")
+        replace = os.replace
+        def install(temporary, target):
+            self.assertTrue(reader.closed)
+            replace(temporary, target)
+        with source.open("rb") as reader, mock.patch.object(remote, "open_regular", return_value=reader), mock.patch.object(os, "replace", install):
+            self.worker.copy(["a"], "", "overwrite")
+        self.assertEqual(source.read_bytes(), b"abc")
+
+    def test_copy_cancel_interrupts_both_temporary_and_exclusive_writes(self):
+        replies = queue.Queue()
+        channel = remote.Channel(1, replies.put)
+        self.addCleanup(channel.close)
+        channel.worker.root = self.worker.root
+        (self.root / "a").write_bytes(b"abc")
+        out = self.root / "out"
+        out.mkdir()
+        fdopen = os.fdopen
+        @contextlib.contextmanager
+        def pause_writer(fd, mode):
+            with fdopen(fd, mode) as stream:
+                def write(block):
+                    stream.write(block)
+                    written.append(block)
+                    started.set()
+                    resume.wait(5)
+                if mode == "wb" and (out / "a").exists() == fallback: yield mock.Mock(wraps=stream, write=write)
+                else: yield stream
+        with mock.patch.object(remote, "MAX_READ", 1), mock.patch.object(os, "fdopen", pause_writer), mock.patch.object(os, "link", side_effect=OSError(errno.EXDEV, "no links")):
+            for fallback in (False, True):
+                started, resume, written = threading.Event(), threading.Event(), []
+                channel.receive(dict(op="copy", id=1, copyId="job", sources=["a"], directory="out", conflict="rename"))
+                try:
+                    self.assertTrue(started.wait(5))
+                    channel.receive(dict(op="copy-cancel", id=2, copyId="job"))
+                    self.assertTrue(replies.get(timeout=3)["ok"])
+                finally: resume.set()
+                self.assertEqual((replies.get(timeout=5).get("error"), written, list(out.iterdir())), ("已取消文件操作。", [b"a"], []))
+
+    def test_copy_cancel_reaches_a_queued_request_before_the_pool_can_start_it(self):
+        replies = []
+        channel = remote.Channel(1, replies.append)
+        self.addCleanup(channel.close)
+        with mock.patch.object(channel.requests, "submit") as submit:
+            channel.receive(dict(op="copy", id=1, copyId="queued", sources=["missing"], directory="", conflict="rename"))
+            channel.receive(dict(op="copy-cancel", id=2, copyId="queued"))
+            self.assertTrue(replies[-1]["ok"])
+            run, *args = submit.call_args[0]
+            run(*args)
+        self.assertEqual(replies[-1]["error"], "已取消文件操作。")
+
+    def test_copy_ids_must_be_nonempty_strings(self):
+        for bad in ("", " ", None, 1, []):
+            with self.assertRaises(ValueError): self.worker.copy(["missing"], "", "skip", bad)
+            with self.assertRaises(ValueError): self.worker.cancel_copy(bad)
+
+    def test_copy_cancel_stops_the_scan_before_the_next_entry(self):
+        (self.root / "tree" / "empty").mkdir(parents=True)
+        scan = os.scandir
+        def cancel(path):
+            self.worker.cancel_copy("scan")
+            return scan(path)
+        with mock.patch.object(os, "scandir", cancel), mock.patch.object(remote, "COPY_FILE_LIMIT", 1), self.assertRaisesRegex(ValueError, "已取消文件操作。"):
+            self.worker.copy(["tree"], "", "rename", "scan")
+
+    def test_copy_merges_folders_and_refuses_both_kinds_of_type_conflict(self):
+        source, target = self.root / "src", self.root / "out" / "src"
+        (source / "sub").mkdir(parents=True)
+        (target / "sub").mkdir(parents=True)
+        (source / "sub" / "a").write_bytes(b"new")
+        (target / "sub" / "keep").touch()
+        (target / "sub" / "a").mkdir()
+        with self.assertRaisesRegex(ValueError, "目标位置存在同名文件夹，无法用文件覆盖。"): self.worker.copy(["src"], "out", "overwrite")
+        with self.assertRaisesRegex(ValueError, "目标位置存在同名文件，无法用文件夹覆盖。"): self.worker.copy(["out/src"], "", "overwrite")
+        (target / "sub" / "a").rmdir()
+        self.worker.copy(["src"], "out", "overwrite")
+        self.assertEqual((target / "sub" / "a").read_bytes(), b"new")
+        self.assertTrue((target / "sub" / "keep").is_file())
+
+    def test_copy_rejects_escapes_project_root_self_and_unsupported_requests(self):
+        (self.root / "src" / "sub").mkdir(parents=True)
+        for source, destination in (("", "src"), (".", ""), ("../outside", ""), ("src", "../outside")):
+            with self.assertRaises(ValueError): self.worker.copy([source], destination, "rename")
+        for destination in ("src", "src/sub"):
+            with self.assertRaisesRegex(ValueError, "不能将文件夹复制到其自身目录中。"): self.worker.copy(["src"], destination, "rename")
+        with self.assertRaises(ValueError): self.worker.copy(["src"], "", "ask")
+        with self.assertRaises(FileNotFoundError): self.worker.copy(["src", "gone"], "", "rename")
+        self.assertEqual(list(self.root.iterdir()), [self.root / "src"])
+
+    def test_copy_rejects_a_link_in_the_path_even_when_it_stays_in_the_project(self):
+        folder, alias = self.root / "folder", self.root / "alias"
+        folder.mkdir()
+        (folder / "file").touch()
+        if os.name == "nt":
+            import _winapi
+            _winapi.CreateJunction(str(folder), str(alias))
+        else: alias.symlink_to(folder, target_is_directory=True)
+        with self.assertRaisesRegex(ValueError, "无法传输符号链接或非常规文件。"): self.worker.copy(["alias/file"], "", "rename")
+        with self.assertRaises(ValueError): self.worker.copy(["folder/file"], "alias", "rename")
+
+    def test_copy_limits_apply_to_the_whole_selection_before_writing(self):
+        (self.root / "a").write_bytes(b"1")
+        (self.root / "src").mkdir()
+        (self.root / "src" / "b").write_bytes(b"23")
+        out = self.root / "out"
+        out.mkdir()
+        def copy(): return self.worker.copy(["a", "src"], "out", "rename")
+        self.assertEqual((remote.COPY_FILE_LIMIT, remote.COPY_DEPTH_LIMIT, remote.COPY_BYTE_LIMIT), (5000, 64, 2 ** 31))
+        for key, limit, error in (("COPY_FILE_LIMIT", 1, "文件数量超过上限"), ("COPY_BYTE_LIMIT", 2, "文件体积超过上限"), ("COPY_DEPTH_LIMIT", 0, "无效的远程文件路径")):
+            with mock.patch.object(remote, key, limit), self.assertRaisesRegex(ValueError, error): copy()
+        self.assertFalse(list(out.iterdir()))
+        with mock.patch.multiple(remote, COPY_FILE_LIMIT=3, COPY_BYTE_LIMIT=3, COPY_DEPTH_LIMIT=1):
+            self.assertEqual(copy()["copied"], ["out/a", "out/src"])
+
+    def test_copy_bounds_the_selection_and_counts_empty_directories_before_writing(self):
+        error = "待传输的文件数量超过上限。"
+        with self.assertRaises(FileNotFoundError): self.worker.copy(["missing"] * 2000, "", "skip")
+        with self.assertRaisesRegex(ValueError, error): self.worker.copy(["missing"] * 2001, "", "skip")
+        out = self.root / "out"
+        out.mkdir()
+        for name in ("one", "two"): (self.root / "tree" / name).mkdir(parents=True)
+        with mock.patch.object(remote, "COPY_FILE_LIMIT", 2), self.assertRaisesRegex(ValueError, error):
+            self.worker.copy(["tree"], "out", "rename")
+        self.assertFalse(list(out.iterdir()))
+
 
     def test_terminals_on_the_host_are_channels_of_one_worker(self):
         import queue
@@ -1860,6 +2077,7 @@ class RemoteWorkerPython36Test(unittest.TestCase):
     @unittest.skipIf(sys.version_info < (3, 8), "the samples are newer syntax; an older Python cannot parse them")
     def test_the_checker_finds_each_newer_form_and_ignores_strings_comments_and_feature_detection(self):
         newer = {"subprocess.run(['x'], text=True)": "run(text=)", "subprocess.run(['x'], capture_output=True)": "run(capture_output=)",
+            "shutil.copytree('a', 'b', dirs_exist_ok=True)": "copytree(dirs_exist_ok=)", "path.unlink(missing_ok=True)": "unlink(missing_ok=)",
             "datetime.fromisoformat('x')": "datetime.fromisoformat", "import dataclasses": "module dataclasses",
             "from contextlib import nullcontext": "from contextlib import nullcontext", "contextlib.nullcontext()": "contextlib.nullcontext", "time.time_ns()": "time.time_ns", "'a'.isascii()": "....isascii",
             "from __future__ import annotations": "from __future__ import annotations", "if (n := 1): pass": "NamedExpr",

@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 // Pending reads outlive explorer mounts so remounts and FilePopup share the same IPC request.
 const pendingDirectoryReads = new Map();
 const listen = (channel, callback) => {
@@ -112,7 +112,14 @@ contextBridge.exposeInMainWorld('agentrix', {
   revealEntry: (id, path) => ipcRenderer.invoke('project:reveal-entry', id, path),
   revealPath: (id, path) => ipcRenderer.invoke('project:reveal-path', id, path),
   downloadRemoteFile: (id, relativePath) => ipcRenderer.invoke('project:download-entry', id, relativePath),
-  pasteEntries: (id, directory) => ipcRenderer.invoke('project:paste-entries', id, directory),
+  getFilePath: file => {
+    try { return webUtils.getPathForFile(file) || ''; }
+    catch { return ''; }
+  },
+  pickUploadLocal: (id, kind) => ipcRenderer.invoke('project:upload-pick', id, kind),
+  uploadRemoteEntries: (id, directory, localPaths, options) => ipcRenderer.invoke('project:upload-entries', id, directory, localPaths, options),
+  downloadRemoteEntries: (id, relativePaths, options) => ipcRenderer.invoke('project:download-entries', id, relativePaths, options),
+  pasteEntries: (id, directory, options) => ipcRenderer.invoke('project:paste-entries', id, directory, options),
   fileTreeFocus: (id, focused) => ipcRenderer.send('files:focus', id, focused),
   getFileProgress: () => ipcRenderer.invoke('files:progress'),
   onFileProgress: callback => listen('files:progress', callback),

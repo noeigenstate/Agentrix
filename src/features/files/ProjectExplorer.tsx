@@ -268,6 +268,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
       {filesOpen && files.status}
     </div>
     {files.overlays}
-    {remoteOpen && <Suspense fallback={null}><RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)} /></Suspense>}
+    {remoteOpen && <Suspense fallback={null}><RemoteFilesDialog key={project.id} project={project} onClose={() => setRemoteOpen(false)}
+      onChanged={() => setRevision(value => value + 1)} /></Suspense>}
   </aside>;
 }

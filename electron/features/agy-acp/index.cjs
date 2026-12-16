@@ -3,6 +3,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createInterface } = require('node:readline');
 const { randomUUID } = require('node:crypto');
+const { TextDecoder } = require('node:util');
 const { createEvents, turnItems, parseTimestamp, normalizeMatchText } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { readActualModel, isCatalogModel, observedModel, probeModels } = require('./models.cjs');
@@ -14,6 +15,7 @@ const { TurnQueue, turnOutcome } = require('./turns.cjs');
 
 const occupied = new Set();
 const TRANSCRIPT_TAIL_BYTES = 8 * 1024 * 1024;
+const TASK_LOG_READ_LIMIT = 4 * 1024 * 1024;
 const TRANSCRIPT_EVENT_CAP = 4000;
 const errorCode = error => typeof error.code === 'string' ? error.code : error.message;
 const STARTED_OVER = '原 Antigravity 对话不在本项目的资料目录中，无法接回，已开始新对话。';
@@ -24,6 +26,48 @@ function sessionBrainDir(profile, sessionId) {
   const dir = path.resolve(brainRoot, sessionId);
   const relative = path.relative(brainRoot, dir);
   return relative && !relative.startsWith('..') && !path.isAbsolute(relative) ? dir : null;
+}
+
+// A previous prompt can leave RUNNING entries even after a restart. Start at this prompt's byte offset, and only
+// inspect newly appended, complete lines when a deadline fires. A missing local transcript leaves ACP as the evidence.
+function openTaskLog(profile, sessionId) {
+  const dir = sessionBrainDir(profile, sessionId);
+  if (!dir) return null;
+  const file = path.join(dir, '.system_generated', 'logs', 'transcript.jsonl');
+  const decoder = new TextDecoder();
+  let offset, partial = '';
+  try { offset = fsSync.lstatSync(file, { throwIfNoEntry: false })?.size ?? 0; }
+  catch { return null; }
+  return visit => {
+    let fd;
+    try {
+      if (!fsSync.lstatSync(dir).isDirectory() || !fsSync.lstatSync(file).isFile()) return;
+      fd = fsSync.openSync(file, fsSync.constants.O_RDONLY | (fsSync.constants.O_NOFOLLOW ?? 0));
+      const size = fsSync.fstatSync(fd).size;
+      if (size <= offset) return;
+      const end = Math.min(size, offset + TASK_LOG_READ_LIMIT);
+      const bytes = Buffer.alloc(Math.min(512 * 1024, end - offset));
+      while (offset < end) {
+        const count = fsSync.readSync(fd, bytes, 0, Math.min(bytes.length, end - offset), offset);
+        if (!count) return;
+        offset += count;
+        const lines = decoder.decode(bytes.subarray(0, count), { stream: true }).split('\n');
+        const tail = lines.pop();
+        for (const part of lines) {
+          const line = partial === null ? '' : partial + part;
+          partial = '';
+          if (!line) continue;
+          let row;
+          try { row = JSON.parse(line); } catch { continue; }
+          if (row) visit(row);
+        }
+        // Keep an unfinished row across chunks and rechecks. Bound a broken row until its next newline.
+        if (partial !== null) partial = partial.length + tail.length <= TASK_LOG_READ_LIMIT ? partial + tail : null;
+      }
+      return offset < size;
+    } catch { /* The CLI may not have created its log yet. */ }
+    finally { if (fd !== undefined) fsSync.closeSync(fd); }
+  };
 }
 
 async function readTranscriptFile(file, stat) {
@@ -206,7 +250,7 @@ class AgySession {
       this.options = await configure(this.connection, session, spec, { resumed, onFallback: text => { fallbackNotice = text; } });
       this.checkOpen();
       this.turns.bind({ rpc, requests: this.requests, profile: this.profile, sessionId: this.sessionId, turnTimeoutMs: spec.turnTimeoutMs,
-        cancelTimeoutMs: spec.cancelTimeoutMs });
+        cancelTimeoutMs: spec.cancelTimeoutMs, openTaskLog: () => openTaskLog(this.profile, this.sessionId) });
       this.routing = { declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: null }, effective: effectiveOptions(this.options) };
       this.model(null, fallbackNotice);
       if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });

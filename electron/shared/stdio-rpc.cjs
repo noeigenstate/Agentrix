@@ -71,19 +71,39 @@ function observeProcess(child, read, fail, passthroughErrorCodes) {
   };
 }
 
-// A request's deadlines: a number is a fixed deadline; { silenceMs, limitMs } restarts its silence timer whenever the peer's stdout sends
-// anything (task.heard) and ends at limitMs whatever arrives. It expires once, with how long it waited, and task.clear stops every timer.
+// A sent request may return a positive delay from deferMs(waitedMs) at either deadline. While deferred, one timer rechecks
+// the decision. New output or the end of the wait starts fresh silence and limit windows, preserving total time for diagnostics.
 function armDeadlines(task, deadline, { timers, now, listening, expire }) {
   const quiet = deadline && typeof deadline === 'object' ? { ...SILENCE_DEADLINE, ...deadline } : null;
-  let started = now(), silence, limit;
-  const timedOut = () => expire(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout', uncertain: task.sent, waitedMs: now() - started }));
-  task.clear = () => { timers.clearTimeout(silence); timers.clearTimeout(limit); listening.delete(task); };
-  task.heard = () => { timers.clearTimeout(silence); silence = timers.setTimeout(timedOut, quiet ? quiet.silenceMs : deadline); };
-  task.arm = () => {
-    started = now(); task.heard();
-    if (!quiet) return;
-    timers.clearTimeout(limit); limit = timers.setTimeout(timedOut, quiet.limitMs); listening.add(task);
+  let started, silence, limit, deferred = false;
+  const clearTimers = () => { timers.clearTimeout(silence); timers.clearTimeout(limit); };
+  function timedOut() {
+    const waitedMs = now() - started;
+    let delay;
+    try { if (task.sent) delay = quiet?.deferMs?.(waitedMs); } catch { /* No evidence to keep waiting. */ }
+    if (quiet && !listening.has(task)) return;
+    if (Number.isSafeInteger(delay) && delay > 0 && delay <= 0x7fffffff) {
+      clearTimers();
+      deferred = true;
+      limit = timers.setTimeout(timedOut, delay);
+      return;
+    }
+    if (deferred) return restart();
+    expire(Object.assign(new Error('rpc_timeout'), { code: 'rpc_timeout', uncertain: task.sent, waitedMs }));
+  }
+  function restart() {
+    deferred = false;
+    clearTimers();
+    silence = timers.setTimeout(timedOut, quiet ? quiet.silenceMs : deadline);
+    if (quiet) limit = timers.setTimeout(timedOut, quiet.limitMs);
+  }
+  task.clear = () => { clearTimers(); listening.delete(task); };
+  task.heard = () => {
+    if (deferred) return restart();
+    timers.clearTimeout(silence);
+    silence = timers.setTimeout(timedOut, quiet.silenceMs);
   };
+  task.arm = () => { started = now(); restart(); if (quiet) listening.add(task); };
   task.arm();
 }
 

@@ -109,12 +109,12 @@ const conductorMode = (remote, table, ownerWords) => 'Agentrix runs this session
     + 'Agentrix wakes you soon after any role ends (ends close together merge briefly; urgent or last ends at once): '
     + 'handle what it lists, start any remaining task on the idle roles at once without waiting for slower ones, and end the turn. '
     + 'wakeAlone: true makes a start wake you alone. '
-    + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report. '
+    + 'A wake with [Agentrix] Auto-check (...): exit 0 and no open item is your one command: report if no (3) check is due. '
     + "At each handback, check its reported export signatures, error types and behaviour against the owner's message and return "
     + 'a mismatch; report only when every part of that message was built and handed back. '
     : 'Agentrix notifies you when a role finishes or waits for input. ')
     + 'For GitHub Actions CI, call watch_ci and end the turn. ')
-  + 'Ask implementation roles for simple functional checks only. Once every role has handed back with tests passing and no overlapping files, '
+  + "Ask builders for targeted tests of their part's rules, errors and invalid states. Once every role has handed back with tests passing and no overlapping files, "
   + 'run at most one command (the whole tests, any end-to-end check in it) and no other check as you integrate, then report. '
   + 'Run it first; no doc or usage lookups or new end-to-end scripts. '
   + 'Send one independent check only for a risk in (3) or when the owner asks, started as you run that command; '

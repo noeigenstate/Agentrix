@@ -7,7 +7,7 @@ const DIRECTORY_STAT_CONCURRENCY = 8;
 const DIRECTORY_STAT_TIMEOUT_MS = 5000;
 
 function cleanRemoteFilePath(relativePath) {
-  if (typeof relativePath !== 'string' || !relativePath || relativePath.length > 4096
+  if (typeof relativePath !== 'string' || !relativePath || Buffer.byteLength(relativePath) > 4096 || /^[a-z]:/i.test(relativePath)
     || /[\x00-\x1f\x7f\\]/.test(relativePath) || relativePath.startsWith('/')) {
     throw new Error('无效的远程文件路径。');
   }
@@ -32,13 +32,69 @@ function safeDefaultName(relativePath) {
 
 function defaultDownloadPath(app, relativePath) {
   const name = safeDefaultName(relativePath);
-  if (typeof app?.getPath !== 'function') return name;
-  try {
-    const downloads = app.getPath('downloads');
-    return downloads ? path.join(downloads, name) : name;
-  } catch {
-    return name;
+  const downloads = downloadsFolder(app);
+  return downloads ? path.join(downloads, name) : name;
+}
+
+function downloadsFolder(app) {
+  try { return app?.getPath?.('downloads'); }
+  catch { return undefined; }
+}
+
+async function pickPaths(dialog, getWindow, options) {
+  if (typeof dialog?.showOpenDialog !== 'function') throw new Error('无法打开保存文件对话框。');
+  const owner = getWindow?.();
+  const picked = owner ? await dialog.showOpenDialog(owner, options) : await dialog.showOpenDialog(options);
+  if (!picked || picked.canceled || picked.cancelled || !picked.filePaths?.length) return { cancelled: true };
+  return { cancelled: false, paths: picked.filePaths };
+}
+
+async function pickLocalForUpload({ project, kind, dialog, getWindow }) {
+  if (project?.kind !== 'ssh') throw new Error('无效的项目。');
+  if (kind !== 'files' && kind !== 'folders') throw new Error('无效的文件类型。');
+  return pickPaths(dialog, getWindow, { properties: [kind === 'files' ? 'openFile' : 'openDirectory', 'multiSelections'] });
+}
+
+function createRemoteDownloadTokens() {
+  const pending = new Map();
+  return {
+    issue(projectId, targetDir, paths) {
+      const token = randomUUID();
+      if (pending.size >= 16) pending.delete(pending.keys().next().value);
+      pending.set(token, { projectId, targetDir, paths: [...paths], expires: Date.now() + 5 * 60000 });
+      return token;
+    },
+    consume(token, projectId, paths) {
+      const saved = pending.get(token);
+      pending.delete(token);
+      if (!saved || saved.expires <= Date.now() || saved.projectId !== projectId || saved.paths.length !== paths.length || saved.paths.some((value, i) => value !== paths[i])) {
+        throw new Error('下载确认已过期，请重新选择目标目录。');
+      }
+      return saved.targetDir;
+    },
+  };
+}
+
+async function downloadRemoteEntries({ project, relativePaths, options = {}, fileOperations, tokens, dialog, app, getWindow }) {
+  if (project?.kind !== 'ssh') throw new Error('仅支持从 SSH 远程项目下载文件。');
+  if (!Array.isArray(relativePaths) || !relativePaths.length) throw new Error('请选择要操作的文件。');
+  if (relativePaths.length > 2000) throw new Error('待传输的文件数量超过上限。');
+  const paths = Array.from(relativePaths, cleanRemoteFilePath);
+  if (paths.some(value => value.includes(':'))) throw new Error('无效的远程文件路径。');
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('无效的运行选项。');
+  const { token, conflict = 'ask' } = options;
+  if (!['ask', 'rename', 'overwrite', 'skip'].includes(conflict)) throw new Error('无效的运行选项。');
+  let targetDir;
+  if (token !== undefined) {
+    targetDir = tokens.consume(token, project.id, paths);
+  } else {
+    const picked = await pickPaths(dialog, getWindow, { properties: ['openDirectory', 'createDirectory'], defaultPath: downloadsFolder(app) });
+    if (picked.cancelled) return picked;
+    [targetDir] = picked.paths;
   }
+  const result = await fileOperations.downloadEntries(project.id, paths, targetDir, { conflict });
+  if (result.status !== 'conflict') return result;
+  return { status: 'conflict', token: tokens.issue(project.id, targetDir, paths), targetName: path.basename(targetDir) || targetDir, conflicts: result.conflicts };
 }
 
 async function writeAll(handle, bytes) {
@@ -154,4 +210,4 @@ async function downloadRemoteFile({ project, relativePath, remote, dialog, getWi
   }
 }
 
-module.exports = { cleanRemoteFilePath, enrichRemoteDirectory, downloadRemoteFile, DOWNLOAD_CHUNK_BYTES };
+module.exports = { cleanRemoteFilePath, enrichRemoteDirectory, downloadRemoteFile, DOWNLOAD_CHUNK_BYTES, pickLocalForUpload, createRemoteDownloadTokens, downloadRemoteEntries };

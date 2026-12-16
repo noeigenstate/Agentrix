@@ -1,12 +1,13 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { getEventListeners } = require('node:events');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
-const { FileOperations, cleanName, selections } = require('../electron/file-operations.cjs');
+const { FileOperations, cleanName, selections, TRANSFER_LIMITS } = require('../electron/file-operations.cjs');
 
 async function fixture(t) {
-  const prefix = path.join(os.tmpdir(), 'agentrix-file-ops-');
+  const prefix = path.join(await fs.realpath(os.tmpdir()), 'agentrix-file-ops-');
   const directory = await fs.mkdtemp(prefix);
   const project = { id: 'test-project', kind: 'local', path: path.join(directory, 'project') };
   await fs.mkdir(project.path); await fs.mkdir(path.join(directory, 'trash')); await fs.mkdir(path.join(directory, 'outside'));
@@ -81,7 +82,7 @@ test('mutations reject escaping links and deleting a link preserves its target',
 function remoteFiles(service, entries, onRead = () => {}) {
   service.remote = () => ({ ready: Promise.resolve(), info: { root: '/srv/project' }, request: async (op, args) => {
     const entry = entries[args.path];
-    if (!entry) throw new Error(`Missing fixture: ${args.path}`);
+    if (!Object.hasOwn(entries, args.path)) throw new Error(`Missing fixture: ${args.path}`);
     if (op === 'stat') return { size: typeof entry === 'string' ? Buffer.byteLength(entry) : 0,
       file: typeof entry === 'string', directory: Array.isArray(entry), link: entry.link === true };
     if (op === 'read') {
@@ -179,4 +180,314 @@ test('SSH copy removes the full staging batch on failure, cancellation, superses
     assert.deepEqual(await fs.readdir(service.cacheRoot), [], failure);
     assert.equal(service.busy, null);
   }
+});
+
+const ssh = { id: 'remote', kind: 'ssh' };
+
+function uploadWorker(service, existing = {}, respond = () => {}) {
+  const calls = [];
+  service.remote = id => ({ request: async (op, args, options) => {
+    calls.push({ op, args, id });
+    if (op !== 'upload-cancel' && op !== 'copy-cancel') assert.ok(options.signal instanceof AbortSignal);
+    const result = await respond(op, args, options);
+    if (result !== undefined) return result;
+    const target = name => path.posix.join(args.path || args.directory || '', name);
+    if (op === 'exists') return args.names.filter(name => existing[target(name)]).map(name => ({ name, kind: existing[target(name)] }));
+    if (op === 'create') return { path: target(args.name) };
+    if (op === 'upload-start') return { id: target(args.name) };
+    if (op === 'upload-chunk') return true;
+    if (op === 'upload-finish') return { path: args.transfer };
+    throw new Error(`Unexpected request: ${op}`);
+  } });
+  return calls;
+}
+
+test('upload scans the whole selection before one conflict query and merges only matching directories on overwrite', async t => {
+  const { project, directory, service } = await fixture(t);
+  const file = path.join(directory, 'report.txt');
+  await fs.writeFile(file, '123');
+  await fs.writeFile(path.join(project.path, 'child.txt'), 'abcde');
+  const sources = [file, project.path];
+  const existing = { 'dest/report.txt': 'link', 'dest/project': 'directory', 'dest/project/child.txt': 'file' };
+  const calls = uploadWorker(service, existing);
+  assert.deepEqual(await service.uploadLocal(ssh.id, 'dest', sources), {
+    status: 'conflict', totalFiles: 2, totalBytes: 8, conflicts: [
+      { name: 'report.txt', existingKind: 'link', incomingKind: 'file' }, { name: 'project', existingKind: 'directory', incomingKind: 'directory' },
+    ],
+  });
+  assert.deepEqual(calls, [{ op: 'exists', args: { path: 'dest', names: ['report.txt', 'project'] }, id: ssh.id }]);
+  const overwrite = () => service.uploadLocal(ssh.id, 'dest', sources, { conflict: 'overwrite' });
+  await assert.rejects(overwrite(), /不能覆盖远程符号链接/);
+  existing['dest/report.txt'] = 'directory';
+  await assert.rejects(overwrite(), /目标位置存在同名文件夹/);
+  existing['dest/report.txt'] = 'file';
+  assert.deepEqual(await service.uploadLocal(ssh.id, 'dest', sources, { conflict: 'skip' }),
+    { status: 'done', uploaded: [], skipped: ['dest/report.txt', 'dest/project'], overwritten: [], bytes: 0 });
+  const uploaded = ['dest/report.txt', 'dest/project'];
+  assert.deepEqual(await overwrite(), { status: 'done', uploaded, skipped: [], overwritten: uploaded, bytes: 8 });
+  assert.deepEqual(calls.filter(c => c.op === 'upload-start').map(c => c.args), [
+    { directory: 'dest', name: 'report.txt', size: 3, overwrite: true }, { directory: 'dest/project', name: 'child.txt', size: 5, overwrite: true },
+  ]);
+  existing['dest/project'] = 'file';
+  await assert.rejects(service.uploadLocal(ssh.id, 'dest', [project.path], { conflict: 'overwrite' }), /目标位置存在同名文件，无法用文件夹覆盖/);
+});
+
+test('upload uses the actual new directory and reports chunk progress at most once per 100 ms', async t => {
+  const { service, project } = await fixture(t);
+  const data = Buffer.alloc(512 * 1024 + 5, 31);
+  await fs.writeFile(path.join(project.path, 'sample'), data);
+  const progress = [], chunks = [];
+  let time = Date.now();
+  t.mock.method(Date, 'now', () => time);
+  service.progress = event => progress.push(event);
+  const calls = uploadWorker(service, {}, (op, args) => {
+    if (op === 'create') return { path: 'project - 副本' };
+    if (op === 'upload-chunk') { chunks.push(Buffer.from(args.data, 'base64')); time += 50; }
+  });
+  const result = await service.uploadLocal(ssh.id, '', [project.path], { conflict: 'rename' });
+  assert.deepEqual(result.uploaded, ['project - 副本']);
+  assert.equal(calls.find(c => c.op === 'upload-start').args.directory, 'project - 副本');
+  assert.deepEqual(Buffer.concat(chunks), data);
+  assert.deepEqual(progress[1], { projectId: ssh.id, operation: 'upload', text: '正在上传：sample', doneFiles: 0,
+    totalFiles: 1, currentName: 'sample', transferredBytes: 512 * 1024, totalBytes: data.length });
+  assert.equal(progress.length, 3);
+  assert.equal(progress.at(-1), null);
+});
+
+test('transfers through linked ancestors preserve empty files and directories without issuing a data request', async t => {
+  const { service, directory, project } = await fixture(t);
+  const alias = path.join(directory, 'alias'), targetDir = path.join(alias, 'target');
+  await fs.symlink(project.path, alias, 'junction');
+  await fs.mkdir(targetDir);
+  remoteFiles(service, { folder: ['file', 'empty'], 'folder/file': '', 'folder/empty': [] }, () => assert.fail('empty file'));
+  const saved = path.join(targetDir, 'folder');
+  assert.deepEqual(await service.downloadEntries(ssh.id, ['folder'], targetDir), {
+    status: 'done', targetDir, saved: [saved], skipped: [], overwritten: [], bytes: 0,
+  });
+  const calls = uploadWorker(service);
+  assert.deepEqual(await service.uploadLocal(ssh.id, '', [saved, path.join(directory, 'outside')]), {
+    status: 'done', uploaded: ['folder', 'outside'], skipped: [], overwritten: [], bytes: 0,
+  });
+  assert.equal(calls.filter(c => c.op === 'exists').length, 1);
+  assert.ok(!calls.some(c => c.op === 'upload-chunk'));
+  assert.ok(calls.some(c => c.op === 'create' && c.args.name === 'empty'));
+});
+
+test('transfer validation refuses traversal, devices, unsafe names, nested junctions and excess selections without a request', async t => {
+  const { service, directory, project } = await fixture(t);
+  const calls = uploadWorker(service);
+  for (const bad of ['../outside', '/etc', 'a\\b', 'C:/x', 'bad\0name', 'a//b', 'a/./b', 'a/', '长'.repeat(1400)]) {
+    await assert.rejects(service.uploadLocal(ssh.id, bad, [project.path]), /路径/);
+    await assert.rejects(service.downloadEntries(ssh.id, [bad], directory), /路径/);
+  }
+  for (const bad of ['relative', directory + '\0', '\\\\.\\pipe\\x', directory + path.sep + '../other']) {
+    await assert.rejects(service.uploadLocal(ssh.id, '', [bad]), /路径/);
+  }
+  const link = path.join(project.path, 'external');
+  await fs.symlink(path.join(directory, 'outside'), link, process.platform === 'win32' ? 'junction' : 'dir');
+  for (const source of [link, project.path]) await assert.rejects(service.uploadLocal(ssh.id, '', [source]), /无法传输符号链接或非常规文件/);
+  await assert.rejects(service.downloadEntries(ssh.id, ['test'], link), /符号链接/);
+  await assert.rejects(service.uploadLocal(ssh.id, '', Array(2001).fill(project.path)), /数量超过上限/);
+  await assert.rejects(service.downloadEntries(ssh.id, ['test'], directory, { conflict: 'bad' }), /无效/);
+  assert.deepEqual(calls, []);
+});
+
+test('transfer limits reject oversized local and remote batches before any data, including clipboard and depth limits', async t => {
+  const { service, project, directory } = await fixture(t);
+  const max = 512 * 1024 * 1024;
+  assert.deepEqual(TRANSFER_LIMITS, { maxSelections: 2000, maxFiles: 5000, maxDepth: 64, maxSingleFileBytes: max, maxTotalBytes: 4 * max, maxClipboardBytes: max });
+  const file = path.join(project.path, 'large');
+  await fs.writeFile(file, '');
+  const stat = await fs.lstat(file), lstat = fs.lstat;
+  t.mock.method(fs, 'lstat', (value, ...args) => value === file ? Object.assign(stat, { size: max + 1 }) : lstat(value, ...args));
+  await assert.rejects(service.uploadLocal(ssh.id, '', [file]), /待传输的文件体积超过上限/);
+  service.remote = () => ({ request: async (op, args) => {
+    assert.equal(op, 'stat');
+    return { file: true, size: args.path === 'large' ? max + 1 : max };
+  } });
+  await assert.rejects(service.downloadEntries(ssh.id, ['large'], directory), /待传输的文件体积超过上限/);
+  await assert.rejects(service.downloadEntries(ssh.id, ['a', 'b', 'c', 'd', 'e'], directory), /待传输的文件体积超过上限/);
+  await assert.rejects(service.copy(ssh, ['a', 'b']), /复制的文件体积超过剪贴板上限/);
+  assert.deepEqual(await fs.readdir(service.cacheRoot), []);
+  service.remote = () => ({ request: async (op, args) => op === 'stat' ? { directory: true }
+    : { entries: [{ name: 'd', path: args.path + '/d' }], nextOffset: null } });
+  await assert.rejects(service.downloadEntries(ssh.id, ['d'], directory), /数量超过上限/);
+  const names = Array.from({ length: 5001 }, (_, i) => String(i));
+  service.remote = () => ({ request: async (op, args) => op === 'directory' ? { entries: names.map(name => ({ name, path: 'd/' + name })), nextOffset: null }
+    : args.path === 'd' ? { directory: true } : { file: true, size: 0 } });
+  await assert.rejects(service.downloadEntries(ssh.id, ['d'], directory), /数量超过上限/);
+});
+
+test('failed or cancelled upload closes its handle and cancels the started transfer without the aborted signal', async t => {
+  const { service, directory } = await fixture(t);
+  for (const cancel of [false, true]) {
+    const file = path.join(directory, 'source');
+    await fs.writeFile(file, 'source');
+    const calls = uploadWorker(service, {}, (op, args, options) => {
+      if (op !== 'upload-chunk') return;
+      if (!cancel) throw new Error('disconnected');
+      return new Promise((_, reject) => {
+        options.signal.addEventListener('abort', () => reject(new Error('Remote request cancelled')), { once: true });
+        service.cancel();
+      });
+    });
+    await assert.rejects(service.uploadLocal(ssh.id, '', [file]), cancel ? /^Error: 已取消文件操作。$/ : /disconnected/);
+    assert.deepEqual(calls.at(-1), { op: 'upload-cancel', args: { transfer: 'source' }, id: ssh.id });
+    assert.equal(service.busy, null);
+    await fs.unlink(file);
+  }
+});
+
+test('downloads ask before reading, skip, rename, merge folders and replace individual files atomically', async t => {
+  const { service, project } = await fixture(t);
+  const target = project.path, folder = path.join(target, 'docs'), file = path.join(target, 'note');
+  await fs.mkdir(folder);
+  await fs.writeFile(file, 'old');
+  await fs.writeFile(path.join(folder, 'keep'), 'keep');
+  const reads = [], paths = ['note', 'docs', 'docs/readme'];
+  remoteFiles(service, { note: 'new', docs: ['readme'], 'docs/readme': 'text' }, source => reads.push(source));
+  const download = conflict => service.downloadEntries(ssh.id, paths, target, { conflict });
+  assert.deepEqual((await download()).conflicts, [{ name: 'note', existingKind: 'file', incomingKind: 'file' },
+    { name: 'docs', existingKind: 'directory', incomingKind: 'directory' }]);
+  assert.deepEqual((await download('skip')).skipped, [file, folder]);
+  assert.deepEqual(reads, []);
+  assert.deepEqual((await download('rename')).saved, [file + ' - 副本', folder + ' - 副本']);
+  assert.equal(await fs.readFile(file, 'utf8'), 'old');
+  assert.deepEqual(await download('overwrite'), { status: 'done', targetDir: target, saved: [file, folder], skipped: [], overwritten: [file, folder], bytes: 7 });
+  assert.equal(await fs.readFile(file, 'utf8'), 'new');
+  assert.deepEqual((await fs.readdir(folder)).sort(), ['keep', 'readme']);
+});
+
+test('downloads fall back only for unsupported hard links and hide paths on either exclusive install collision', async t => {
+  const { service, project, directory } = await fixture(t);
+  const unsupported = ['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'];
+  t.mock.method(fs, 'link', async (_, file) => { throw Object.assign(new Error(file), { code: path.basename(file) }); });
+  const copy = t.mock.method(fs, 'copyFile');
+  remoteFiles(service, Object.fromEntries([...unsupported, 'EIO'].map(code => [code, 'data'])));
+  await service.downloadEntries(ssh.id, unsupported, project.path);
+  for (const code of unsupported) assert.equal(await fs.readFile(path.join(project.path, code), 'utf8'), 'data');
+  await assert.rejects(service.downloadEntries(ssh.id, ['EIO'], project.path), { code: 'EIO' });
+  assert.deepEqual(copy.mock.calls.map(call => call.arguments[2]), unsupported.map(() => fs.constants.COPYFILE_EXCL));
+  const target = path.join(directory, 'outside');
+  remoteFiles(service, { EEXIST: 'new', EPERM: 'new' }, name => fs.writeFile(path.join(target, name), 'other'));
+  for (const code of ['EEXIST', 'EPERM']) {
+    await assert.rejects(service.downloadEntries(ssh.id, [code], target), { message: '目标文件已存在，请重试。' });
+    assert.equal(await fs.readFile(path.join(target, code), 'utf8'), 'other');
+  }
+  assert.deepEqual((await fs.readdir(target)).sort(), ['EEXIST', 'EPERM']);
+});
+
+test('overwrite syncs before renaming over a late arrival and retries transient Windows locks', async t => {
+  const { service, project } = await fixture(t);
+  const file = path.join(project.path, 'note'), { open, rename } = fs;
+  remoteFiles(service, { note: 'new' }, () => fs.writeFile(file, 'other'));
+  const locks = path.sep === '\\' ? ['EPERM', 'EACCES', 'EBUSY'] : [];
+  let sync;
+  t.mock.method(fs, 'open', async (...args) => {
+    const handle = await open(...args);
+    sync = t.mock.method(handle, 'sync');
+    return handle;
+  });
+  t.mock.method(fs, 'rename', async (...args) => {
+    assert.equal(sync.mock.callCount(), 1);
+    const code = locks.shift();
+    if (code) throw Object.assign(new Error(code), { code });
+    return rename(...args);
+  });
+  const result = await service.downloadEntries(ssh.id, ['note'], project.path, { conflict: 'overwrite' });
+  assert.deepEqual(result.overwritten, [file]);
+  assert.equal(await fs.readFile(file, 'utf8'), 'new');
+});
+
+test('download refuses symlinks and forged child paths and leaves the original file intact on cancellation', async t => {
+  const { service, project, directory } = await fixture(t);
+  const download = () => service.downloadEntries(ssh.id, ['item'], project.path, { conflict: 'overwrite' });
+  for (const meta of [{ link: true, file: true, size: 1 }, { file: false }, { file: true, realPath: '../outside' }]) {
+    service.remote = () => ({ request: async () => meta });
+    await assert.rejects(download(), /符号链接或非常规文件/);
+  }
+  for (const listing of [{ entries: [{ name: 'x', path: '../x' }], nextOffset: null }, { entries: [], nextOffset: 0 }]) {
+    service.remote = () => ({ request: async op => op === 'stat' ? { directory: true } : listing });
+    await assert.rejects(download(), /目录列表异常/);
+  }
+  const item = path.join(project.path, 'item');
+  await fs.symlink(path.join(directory, 'outside'), item, process.platform === 'win32' ? 'junction' : 'dir');
+  remoteFiles(service, { item: 'data' });
+  await assert.rejects(download(), /符号链接/);
+  remoteFiles(service, { project: ['item'], 'project/item': 'data' });
+  await assert.rejects(service.downloadEntries(ssh.id, ['project'], directory, { conflict: 'overwrite' }), /符号链接/);
+  await fs.unlink(item);
+  await fs.writeFile(item, 'original');
+  service.remote = () => ({ request: async (op, args, { signal }) => {
+    if (op === 'stat') return { file: true, size: 4 };
+    assert.ok((await fs.readdir(project.path)).some(name => /^\.agentrix-download-.*\.tmp$/.test(name)));
+    service.cancel();
+    signal.throwIfAborted();
+  } });
+  await assert.rejects(download(), /已取消文件操作。/);
+  assert.deepEqual(await fs.readdir(project.path), ['item']);
+  assert.equal(await fs.readFile(item, 'utf8'), 'original');
+});
+
+test('same-project paste requires the exact ordered clipboard paths and falls back only for missing remote sources', async t => {
+  const { service, getClipboard, setClipboard } = await fixture(t);
+  const paths = ['src/a', 'src/b'];
+  remoteFiles(service, { 'src/a': 'A', 'src/b': 'B' });
+  await service.copy(ssh, paths);
+  const staged = getClipboard();
+  assert.deepEqual(service.lastRemoteCopy, { projectId: ssh.id, paths, stagedPaths: staged, revision: service.clipboardWrites.revision });
+  const copied = ['dest/a', 'dest/b'];
+  let failure;
+  const calls = uploadWorker(service, { 'dest/a': 'file' }, op => {
+    if (op !== 'copy') return;
+    if (failure) throw failure;
+    return { copied, skipped: [], overwritten: [] };
+  });
+  assert.deepEqual(await service.paste(ssh, 'dest'), { pasted: copied });
+  const { copyId, ...args } = calls[0].args;
+  assert.match(copyId, /^[0-9a-f-]{36}$/);
+  assert.deepEqual(args, { sources: paths, directory: 'dest', conflict: 'rename' });
+  const conflict = await service.paste(ssh.id, 'dest', { conflict: 'ask' });
+  assert.deepEqual(conflict, { pasted: [], status: 'conflict', conflicts: [{ name: 'a', existingKind: 'file', incomingKind: 'file' }], totalFiles: 2, totalBytes: 2 });
+  failure = new Error('不能将文件夹复制到其自身目录中。');
+  await assert.rejects(service.paste(ssh.id, 'dest'), /自身目录/);
+  failure = new Error('[Errno 2] No such file or directory');
+  assert.deepEqual(await service.paste(ssh.id, 'dest', { conflict: 'skip' }), { status: 'done', pasted: ['dest/b'], skipped: ['dest/a'], overwritten: [] });
+  assert.equal(calls.at(-2).args.data, Buffer.from('B').toString('base64'));
+  calls.length = 0;
+  assert.deepEqual(await service.paste('other', 'dest'), { pasted: copied });
+  setClipboard([...staged].reverse());
+  assert.deepEqual(await service.paste(ssh.id, 'dest'), { pasted: ['dest/b', 'dest/a'] });
+  assert.ok(!calls.some(c => c.op === 'copy'));
+});
+
+test('same-project paste cancels only its own remote copy on abort or timeout and removes the listener', async t => {
+  const { service } = await fixture(t);
+  remoteFiles(service, { note: 'data' });
+  await service.copy(ssh, ['note']);
+  const ids = new Set();
+  for (const abort of [true, false]) {
+    const calls = [];
+    service.remote = () => ({ request: async (op, args, options) => {
+      calls.push({ op, args, options });
+      if (op === 'copy-cancel') throw new Error('offline');
+      if (abort) { service.cancel(); options.signal.throwIfAborted(); }
+      throw new Error('读取远程文件超时，请重试。');
+    } });
+    await assert.rejects(service.paste(ssh, 'dest'), abort ? /已取消文件操作/ : /远程文件超时/);
+    const { args: { copyId }, options: { signal, timeout } } = calls[0];
+    ids.add(copyId);
+    assert.equal(timeout, 600000);
+    assert.deepEqual(calls.slice(1), [{ op: 'copy-cancel', args: { copyId }, options: undefined }]);
+    assert.deepEqual(getEventListeners(signal, 'abort'), []);
+  }
+  assert.equal(ids.size, 2);
+});
+
+test('startup discards even the latest clipboard download once its commit marker is older than seven days', async t => {
+  const { cache, held } = await heldDownload((await fixture(t)).directory);
+  const old = new Date(Date.now() - 8 * 86400000);
+  await fs.utimes(path.join(held, '.agentrix-committed'), old, old);
+  await new FileOperations({ cacheRoot: cache }).startup;
+  assert.deepEqual(await fs.readdir(cache), []);
 });

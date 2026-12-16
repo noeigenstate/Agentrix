@@ -56,7 +56,7 @@ test('conductor startup and mode switching both give the lead the role escalatio
     assert.match(text, /, once, with options and a recommendation\./);
     assert.match(text, /You hold commits, pushes, releases and secrets; roles run commands and tests in their allowed files, never commit or push, and read-only roles change no files\./);
     assert.match(text, /End only processes you started, by their noted process id, never by program name/);
-    assert.match(text, /Ask implementation roles for simple functional checks only\. Once every role has handed back /);
+    assert.match(text, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back /);
     assert.match(text, /Return only blocking problems to the builder; list other suggestions as open items for the owner\. In role_result/);
     assert.match(text, /do a needsApproval yourself if allowed, else ask the owner once and restart the role wider if approved/);
   }

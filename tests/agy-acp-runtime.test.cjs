@@ -850,12 +850,14 @@ test('a cancel agy never answers disconnects the session with cancel_timeout and
 });
 
 test('a prompt agy goes silent on disconnects after the silence, and a number stays a fixed deadline', { timeout: 10000 }, async t => {
-  for (const [spec, waits] of [[{}, [10 * 60 * 1000 - 1, 1]], [{ turnTimeoutMs: 1000 }, [500, 500]]]) {
+  const silent = [10 * 60 * 1000 - 1, 1];
+  for (const [spec, waits] of [[{ owner: 'gui' }, silent], [{ owner: 'dispatch' }, silent], [{ owner: 'gui', turnTimeoutMs: 1000 }, [500, 500]]]) {
     const { runtime, events, until, update } = await startScriptedRole(t, { spec });
     t.mock.timers.enable({ apis: ['setTimeout'] });
     const prompt = until('session/prompt');
     await runtime.send(input('one'));
     await prompt;
+    if (spec.owner === 'dispatch' || spec.turnTimeoutMs) update({ sessionUpdate: 'tool_call', toolCallId: 'c1', status: 'in_progress' });
     const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
     t.mock.timers.tick(waits[0]);
     // A fixed deadline ignores what agy says; the silence deadline restarts on it, so it is not spoken here.
@@ -865,6 +867,196 @@ test('a prompt agy goes silent on disconnects after the silence, and a number st
     assert.equal((await disconnected).payload.reason, 'rpc_timeout');
     t.mock.timers.reset();
   }
+});
+
+const MINUTE = 60_000;
+const AGENT = '11111111-2222-3333-4444-555555555555';
+const agentLaunch = conversationId => 'Created the following subagent:\n' + JSON.stringify({ description: 'x'.repeat(600), conversationId });
+const taskMessage = (sender, content = 'done') => ({ type: 'SYSTEM_MESSAGE', created_at: Date.now(),
+  content: '[Message] timestamp=now sender=' + sender + ' priority=MESSAGE_PRIORITY_HIGH content=' + content });
+
+async function timedOwner(t, { serverDataFolder = false } = {}) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const peer = await startScriptedRole(t, { spec: { owner: 'gui', serverDataFolder } });
+  const dir = path.join(peer.profile, 'antigravity-cli', 'brain', SESSION, '.system_generated', 'logs');
+  const log = (...rows) => fs.appendFileSync(path.join(dir, 'transcript.jsonl'), rows.map(row => JSON.stringify(row) + '\n').join(''));
+  const background = id => 'Tool is running as a background task with task id: ' + SESSION + '/task-' + id;
+  if (!serverDataFolder) {
+    fs.mkdirSync(dir, { recursive: true });
+    log({ type: 'GENERIC', status: 'RUNNING', content: background(1) });
+  }
+  const prompt = peer.until('session/prompt');
+  await peer.runtime.send(input('work'));
+  await prompt;
+  const tick = async ms => { t.mock.timers.tick(ms); await peer.settle(); };
+  const reason = () => peer.events.all.find(event => event.type === 'session.state' && event.payload.state === 'disconnected')?.payload.reason;
+  return { ...peer, log, background, tick, reason };
+}
+
+test('an owner finds a command launched before the last 512 KiB and keeps waiting past its two-minute reminder until completion', async t => {
+  const { update, log, background, tick, reason, written, events } = await timedOwner(t);
+  const sender = SESSION + '/task-2';
+  update({ sessionUpdate: 'tool_call', toolCallId: 'c1', status: 'in_progress', name: 'run_command' });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'c1', status: 'completed' });
+  log({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'run_command', args: { NotificationTimeoutSeconds: '120' } }] },
+    { type: 'GENERIC', status: 'RUNNING', content: 'Created At: ' + new Date().toISOString() + '\n' + background(2) },
+    { type: 'GENERIC', status: 'DONE', content: '字'.repeat(200000) });
+  await tick(2 * MINUTE);
+  log(taskMessage(sender, 'Background command is still running after 120 seconds'));
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'waiting' } });
+  await tick(10 * MINUTE);
+  await tick(21 * MINUTE);
+  assert.equal(reason(), undefined);
+  log(taskMessage(sender, 'Task id "' + sender + '" finished with result:'));
+  await tick(MINUTE);
+  await tick(10 * MINUTE - 1);
+  assert.equal(reason(), undefined);
+  await tick(1);
+  assert.deepEqual([reason(), events.all.find(event => event.type === 'turn.completed').payload.status, written.filter(row => row.method === 'session/prompt').length],
+    ['rpc_timeout', 'unknown', 1]);
+});
+
+test('daemon commands and timers do not extend the silence deadline, even when the log repeats an ACP launch', async t => {
+  const { update, log, background, tick, reason } = await timedOwner(t);
+  update({ sessionUpdate: 'tool_call', toolCallId: 'd', name: 'run_command', status: 'in_progress', rawInput: { IsDaemon: true } });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'd', status: 'completed', rawOutput: background(2) });
+  log({ type: 'GENERIC', status: 'RUNNING', content: background(2) },
+    { type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'schedule', args: { DurationSeconds: '3600', IsDaemon: true } }] },
+    { type: 'GENERIC', status: 'RUNNING', content: background(3) });
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+const daemonTimer = { name: 'schedule', args: { IsDaemon: true } };
+const commandCall = { name: 'run_command', args: {} };
+
+test('a daemon timer reported before a parallel file read does not extend the deadline', async t => {
+  const { log, background, tick, reason } = await timedOwner(t);
+  log({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file' }, daemonTimer] },
+    { type: 'GENERIC', status: 'RUNNING', content: background(2) }, { type: 'GENERIC', status: 'DONE', content: 'file' });
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+test('a failed sub-agent launch cannot take a daemon timer’s settings', async t => {
+  const { log, background, tick, reason } = await timedOwner(t);
+  log({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'invoke_subagent' }, daemonTimer] },
+    { type: 'GENERIC', status: 'FAILED', content: 'refused' }, { type: 'GENERIC', status: 'RUNNING', content: background(2) });
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+const shortTimer = { name: 'schedule', args: { DurationSeconds: 30 } };
+for (const [source, timer, commandRow, timerRow] of [
+  ['anonymous launches', daemonTimer, {}, {}],
+  ['call IDs', shortTimer, { tool_call_id: 'cmd' }, { call_id: 'timer' }],
+  ['tool names', shortTimer, { tool_name: 'run_command' }, { tool_name: 'schedule' }],
+  ['ACP', shortTimer, {}, {}],
+]) {
+  test('a command reported before a parallel timer waits only for its own reply using ' + source, async t => {
+    const { log, update, background, tick, reason } = await timedOwner(t);
+    if (source === 'ACP') {
+      update({ sessionUpdate: 'tool_call', toolCallId: 'cmd', name: 'run_command', status: 'in_progress', rawInput: {} });
+      update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd', status: 'completed', rawOutput: background(2) });
+    }
+    const tool_calls = commandRow.tool_call_id ? [{ ...timer, id: 'timer' }, { ...commandCall, id: 'cmd' }] : [timer, commandCall];
+    log({ type: 'PLANNER_RESPONSE', tool_calls },
+      { type: 'GENERIC', status: 'RUNNING', content: background(2), ...commandRow },
+      { type: 'GENERIC', status: 'RUNNING', content: background(3), ...timerRow });
+    await tick(10 * MINUTE);
+    assert.equal(reason(), undefined);
+    log(taskMessage(SESSION + '/task-2'));
+    await tick(MINUTE);
+    await tick(10 * MINUTE);
+    assert.equal(reason(), 'rpc_timeout');
+  });
+}
+
+test('an anonymous command launch cannot inherit the deadline of a parallel short timer', async t => {
+  const { log, background, tick, reason } = await timedOwner(t);
+  log({ type: 'PLANNER_RESPONSE', tool_calls: [shortTimer, commandCall] },
+    { type: 'GENERIC', status: 'RUNNING', content: background(2) }, { type: 'GENERIC', status: 'DONE', content: 'timer expired' });
+  await tick(10 * MINUTE);
+  assert.equal(reason(), undefined);
+});
+
+test('an out-of-order sub-agent launch waits for its reply and leaves a scheduled wait to expire at its duration', async t => {
+  const { update, log, background, tick, reason } = await timedOwner(t);
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'agent', name: 'invoke_subagent', status: 'completed' });
+  log({ type: 'PLANNER_RESPONSE', tool_calls: [{ name: 'read_file' }, { name: 'invoke_subagent' }] },
+    { type: 'GENERIC', status: 'DONE', content: agentLaunch(AGENT) }, { type: 'GENERIC', status: 'DONE', content: 'file' });
+  await tick(10 * MINUTE);
+  update({ sessionUpdate: 'tool_call', toolCallId: 'timer', name: 'schedule', args: { DurationSeconds: 2100 }, status: 'in_progress' });
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'timer', status: 'completed', rawOutput: background(3) });
+  log(taskMessage(AGENT));
+  await tick(10 * MINUTE);
+  await tick(25 * MINUTE);
+  await tick(10 * MINUTE - 1);
+  assert.equal(reason(), undefined);
+  await tick(1);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+test('without a local log an unconfirmed sub-agent ID does not prolong the turn', async t => {
+  const { update, tick, reason } = await timedOwner(t, { serverDataFolder: true });
+  for (const id of ['missing', 'invalid']) update({ sessionUpdate: 'tool_call_update', toolCallId: id, name: 'invoke_subagent', status: 'completed',
+    rawOutput: id === 'missing' ? undefined : agentLaunch(id) });
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+for (const name of ['run_command', 'run_workflow', 'invoke_subagent']) test('ACP confirms a bounded wait for ' + name + ' without a local log', async t => {
+  const { update, background, tick, reason } = await timedOwner(t, { serverDataFolder: true });
+  const rawOutput = name === 'invoke_subagent' ? agentLaunch(AGENT) : background(2);
+  const rawInput = name === 'run_command' ? { NotificationTimeoutSeconds: 120 } : undefined;
+  update({ sessionUpdate: 'tool_call_update', toolCallId: name, name, status: 'completed', rawInput, rawOutput });
+  await tick(10 * MINUTE);
+  await tick(110 * MINUTE);
+  assert.equal(reason(), undefined);
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+test('a pending approval, a failure and a synchronous command with notification parameters do not defer a prompt', async t => {
+  const { update, tick, reason } = await timedOwner(t);
+  for (const status of ['pending', 'failed', 'completed']) {
+    update({ sessionUpdate: 'tool_call', toolCallId: status, name: 'run_command', rawInput: { NotificationTimeoutSeconds: 3600 }, status: 'in_progress' });
+    update({ sessionUpdate: 'tool_call_update', toolCallId: status, status, rawOutput: 'done' });
+  }
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
+});
+
+test('a long foreground tool can still be stopped and the cancel watchdog gets its own fifteen seconds', async t => {
+  const { update, tick, runtime, reason, written } = await timedOwner(t);
+  update({ sessionUpdate: 'tool_call', toolCallId: 'long', name: 'read_file', status: 'in_progress' });
+  await tick(10 * MINUTE);
+  await tick(21 * MINUTE);
+  await runtime.interrupt();
+  await tick(14999);
+  assert.equal(reason(), undefined);
+  await tick(1);
+  assert.deepEqual([reason(), written.filter(row => row.method === 'session/cancel').length], ['cancel_timeout', 1]);
+});
+
+test('closing while waiting for a sub-agent logged without a planner row sends one cancel and leaves the owner stopped', async t => {
+  const { update, log, tick, runtime, written, reason } = await timedOwner(t);
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'agent', name: 'invoke_subagent', status: 'completed' });
+  log({ type: 'GENERIC', status: 'DONE', content: agentLaunch(AGENT) });
+  await tick(10 * MINUTE);
+  await tick(21 * MINUTE);
+  await runtime.close();
+  await tick(10 * MINUTE);
+  assert.deepEqual([reason(), runtime.snapshot().state, written.filter(row => row.method === 'session/cancel').length], [undefined, 'stopped', 1]);
+});
+
+test('a missing final tool update cannot keep an owner prompt alive indefinitely', async t => {
+  const { update, tick, reason } = await timedOwner(t);
+  update({ sessionUpdate: 'tool_call', toolCallId: 'stale', status: 'in_progress' });
+  await tick(10 * MINUTE);
+  await tick(110 * MINUTE);
+  await tick(10 * MINUTE);
+  assert.equal(reason(), 'rpc_timeout');
 });
 
 test("a sub-agent of agy's own that starts while they are off ends the turn at once, and one that was refused or allowed does not", { timeout: 15000 }, async t => {

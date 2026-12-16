@@ -1,0 +1,15 @@
+{
+  "name": "chronomesh",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "bin": {
+    "chronomesh": "bin/chronomesh.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "scripts": {
+    "test": "node --test"
+  }
+}

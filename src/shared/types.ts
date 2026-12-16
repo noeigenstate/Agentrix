@@ -170,7 +170,24 @@ export type TerminalPacket = TerminalSnapshot & { id: string };
 // size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
 export type RemoteDownload = { savedTo: string; bytes: number; cancelled?: false } | { cancelled: true };
-export type FileProgress = { projectId: string; text: string } | null;
+export type FileProgress = {
+  projectId: string; text: string; operation?: 'copy' | 'paste' | 'upload' | 'download';
+  doneFiles?: number; totalFiles?: number; transferredBytes?: number; totalBytes?: number; currentName?: string;
+} | null;
+// How a transfer treats a name already taken at its target: 'ask' answers with the conflicts and writes nothing.
+export type TransferConflictMode = 'ask' | 'rename' | 'overwrite' | 'skip';
+export type TransferConflictItem = { name: string; existingKind: 'file' | 'directory' | 'link'; incomingKind: 'file' | 'directory' };
+export type UploadPickResult = { cancelled: true } | { cancelled: false; paths: string[] };
+export type RemoteUploadResult = { status: 'done'; uploaded: string[]; skipped: string[]; overwritten: string[]; bytes: number }
+  | { status: 'conflict'; conflicts: TransferConflictItem[]; totalFiles: number; totalBytes: number };
+export type RemotePasteResult = {
+  pasted: string[]; status?: 'done' | 'conflict'; skipped?: string[]; overwritten?: string[];
+  conflicts?: TransferConflictItem[]; totalFiles?: number; totalBytes?: number;
+};
+// A conflict carries a one-time token: the answer sends only the token and the choice, never a local folder.
+export type RemoteBatchDownloadResult = { cancelled: true }
+  | { cancelled?: false; status: 'done'; targetDir: string; saved: string[]; skipped: string[]; overwritten: string[]; bytes: number }
+  | { cancelled?: false; status: 'conflict'; token: string; targetName: string; conflicts: TransferConflictItem[] };
 // One offline recognizer: downloaded (ready), downloading, paused (missing) or failed (error).
 type VoiceModel = { id: string; label: string; downloadBytes: number; phase: 'missing' | 'downloading' | 'ready' | 'error'; percent: number; error: string | null };
 // phase, percent and error describe the model in use (active), or the chosen one before any is downloaded.
@@ -508,7 +525,8 @@ type Bridge = {
   copyPaths(id: string, paths: string[], format: 'absolute' | 'relative'): Promise<Result<{ count: number; superseded?: boolean }>>;
   revealEntry(id: string, path: string): Promise<Result<void>>;
   revealPath(id: string, path: string): Promise<Result<void>>;
-  pasteEntries(id: string, directory: string): Promise<Result<{ pasted: string[] }>>;
+  // Without options the paste renames on a name clash and answers { pasted } only.
+  pasteEntries(id: string, directory: string, options?: { conflict?: TransferConflictMode }): Promise<Result<RemotePasteResult>>;
   fileTreeFocus(id: string, focused: boolean): void;
   getFileProgress(): Promise<Result<FileProgress>>;
   onFileProgress(callback: (progress: FileProgress) => void): () => void;
@@ -541,6 +559,11 @@ type Bridge = {
   revealProject(id: string): Promise<Result<ProjectLocation>>;
   // An SSH project's file, copied to a place the owner picks in a save dialog; cancelled when the dialog was closed.
   downloadRemoteFile(id: string, relativePath: string): Promise<Result<RemoteDownload>>;
+  // The local path of a dropped or pasted file ('' when it has none).
+  getFilePath(file: File): string;
+  pickUploadLocal(id: string, kind: 'files' | 'folders'): Promise<Result<UploadPickResult>>;
+  uploadRemoteEntries(id: string, directory: string, localPaths: string[], options?: { conflict?: TransferConflictMode }): Promise<Result<RemoteUploadResult>>;
+  downloadRemoteEntries(id: string, relativePaths: string[], options?: { token?: string; conflict?: TransferConflictMode }): Promise<Result<RemoteBatchDownloadResult>>;
   startTerminal(id: string): Promise<Result<void>>;
   addTerminal(id: string, start?: boolean): Promise<Result<string>>;
   closeTerminal(id: string): Promise<Result<boolean>>;

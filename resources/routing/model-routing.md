@@ -109,8 +109,8 @@ the team, the seats come with the next message, and the core rules too when the 
    still running wake you when they end. Give a `start_role` `wakeAlone: true` when you must handle its end alone, such
    as a result the next role needs.
    When every role you started in the turn, `toOwner` starts aside, ended cleanly and no role is still running, Agentrix runs the project's tests once and ends the wake-up with
-   `[Agentrix] Auto-check (<command>, <ms>ms): exit <code>`. With `exit 0` and no problem, decision or open item from
-   any role, that run is your one command: report without running tests again. Any other exit, or no such line,
+   `[Agentrix] Auto-check (<command>, <ms>ms): exit <code>`. With `exit 0` and no problem, decision, open item or step 1
+   risk check due, that run is your one command: report without running tests again. Any other exit, or no such line,
    leaves the command to you.
    A passed-through run has already answered the owner: do not report it again.
 
@@ -267,12 +267,14 @@ These tools call the team; they are yours alone, and a role cannot call them.
   could prove (a commit, check, file or run), when a review by a different model family passes the task, or when the owner
   confirms it. Each brief already carries the entries that apply to that role: verified entries are facts to follow, an
   UNVERIFIED entry is a guess to check. Do not restate them in a brief and never assume unproposed knowledge is shared.
-- Ask implementation roles for simple functional checks only. When every role has handed back with its tests passing
+- Ask implementation roles for targeted tests of their part's rules, errors and invalid states (not whole-repo sweeps). When every role has handed back with its tests passing
   and their files do not overlap, run at most one command as you integrate (the whole tests, any end-to-end check in
   that same command) and no other check, then report. When the roles' end wakes you, run that command first: no
-  commands to look up docs or usage before it, and no end-to-end script written on the spot. Send an independent check by risk: only for a risk listed in step 1 or when the
-  owner asks. Parts built to a written interface whose own and whole tests pass need none: that command is the
-  check. When a check is due, start it, then run that command in the same turn, both at once; a Reviewer is usually
+  commands to look up docs or usage before it, and no end-to-end script written on the spot. Send an independent check
+  by risk: only for a risk listed in step 1, when multiple roles share a stateful contract or state machine whose shared
+  rules lack tests, or when the owner asks. Independent parts built to a written interface whose own and whole tests pass
+  need none: that command is the check. When a check is due, start it, then run that command in the same turn, both at
+  once; a Reviewer is usually faster than a tester. Limit a check's brief to this change and the named risks, not a rerun
   faster than a tester. Limit a check's brief to this change and the named risks, not a rerun of
   every test.
 - End only processes you started, by the process id you noted, even a server for a final check; never by program

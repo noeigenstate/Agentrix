@@ -6,10 +6,12 @@ const { resolveTerminalLink, resolveRevealPath } = require('../../terminal-links
 const { previewLocation, failure, SSH_OUTSIDE } = require('./preview-location.cjs');
 const { isPageFile } = require('./file-kind.cjs');
 const { editorPath } = require('./editor-guard.cjs');
-const { downloadRemoteFile, enrichRemoteDirectory } = require('./remote-files.cjs');
+const { downloadRemoteFile, enrichRemoteDirectory, pickLocalForUpload, createRemoteDownloadTokens, downloadRemoteEntries } = require('./remote-files.cjs');
 
-function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor, allowEditorClose, shell, dialog, app, getWindow, getActiveFileTree, setActiveFileTree, setActiveTerminal, send }) {
-  const fileSaves = new Set();
+function registerFilesIpc(deps) {
+  const { handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, affectsEditor, allowEditorClose, dialog, app, getWindow,
+    getActiveFileTree, setActiveFileTree, setActiveTerminal, send } = deps;
+  const tokens = createRemoteDownloadTokens();
   let fileProgress = null;
   handle('project:directory', async (id, relativePath = '', offset = 0) => {
     const project = findProject(id);
@@ -21,6 +23,15 @@ function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperatio
     const project = findProject(id);
     return downloadRemoteFile({ project, relativePath, remote: project.kind === 'ssh' ? remoteFor(id) : null, dialog, app, getWindow });
   });
+  handle('project:upload-pick', (id, kind) => pickLocalForUpload({ project: findProject(id), kind, dialog, getWindow }));
+  handle('project:upload-entries', (id, directory, localPaths, options) => {
+    const project = findProject(id);
+    if (project.kind !== 'ssh') throw new Error('无效的项目。');
+    return fileOperations.uploadLocal(project.id, directory, localPaths, options);
+  });
+  handle('project:download-entries', (id, relativePaths, options) => downloadRemoteEntries({
+    project: findProject(id), relativePaths, options, fileOperations, tokens, dialog, app, getWindow,
+  }));
   handle('project:findFiles', (projectId, query) => findFiles(findProject(projectId), query));
   handle('project:create-entry', (id, directory, name, kind) => fileOperations.create(findProject(id), directory, name, kind));
   handle('project:rename-entry', async (id, relative, name) => {
@@ -43,10 +54,21 @@ function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperatio
     if (!await clipboardWrites.commit(revision, () => clipboard.writeText(value))) return { count: 0, superseded: true };
     return { count: paths.length };
   });
-  handle('project:paste-entries', (id, directory) => fileOperations.paste(findProject(id), directory));
+  handle('project:paste-entries', (id, directory, options) => {
+    const project = findProject(id);
+    return fileOperations.paste(project.kind === 'ssh' ? project.id : project, directory, options);
+  });
   handle('files:progress', () => fileProgress);
   handle('files:cancel', () => fileOperations.cancel());
   listen('files:focus', (id, focused) => { if (focused) { findProject(id); setActiveFileTree(id); setActiveTerminal(null); } else if (getActiveFileTree() === id) setActiveFileTree(null); });
+  registerFilePreviews(deps);
+  registerFileLinks(deps);
+  function setProgress(value) { fileProgress = value; send('files:progress', value); }
+  return { setProgress };
+}
+
+function registerFilePreviews({ handle, findProject, remoteFor, previewResources }) {
+  const fileSaves = new Set();
   async function readFile(id, relativePath, pageIndex) {
     const project = findProject(id);
     let location = { project, relative: relativePath };
@@ -77,6 +99,9 @@ function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperatio
     } finally { fileSaves.delete(key); }
   }
   handle('project:save-file', saveFile);
+}
+
+function registerFileLinks({ handle, findProject, remoteFor, shell }) {
   async function openPath(filename) {
     const error = await shell.openPath(filename);
     if (error) throw new Error(error);
@@ -145,8 +170,6 @@ function registerFilesIpc({ handle, listen, findProject, remoteFor, fileOperatio
     if (entry.directory) await openPath(entry.path);
     else shell.showItemInFolder(entry.path);
   });
-  function setProgress(value) { fileProgress = value; send('files:progress', value); }
-  return { setProgress };
 }
 
 module.exports = { registerFilesIpc };

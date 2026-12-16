@@ -308,4 +308,4 @@ function turnItems(events, turnId, replay = false) {
   };
 }
 
-module.exports = { createEvents, turnItems, parseTimestamp, normalizeMatchText, resolveReplayTimestamps };
+module.exports = { createEvents, turnItems, toolOutput, parseTimestamp, normalizeMatchText, resolveReplayTimestamps };

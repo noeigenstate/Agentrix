@@ -1,14 +1,17 @@
 const { createHash, randomUUID } = require('node:crypto');
-const { turnItems } = require('./events.cjs');
+const { turnItems, toolOutput, parseTimestamp } = require('./events.cjs');
 const { readActualModel, transcriptOffset } = require('./models.cjs');
-const { errorWithCode } = require('./session.cjs');
+const { errorWithCode, SESSION_ID } = require('./session.cjs');
 const { toolIntent } = require('./requests.cjs');
 const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
-// A prompt fails once agy says nothing for silenceMs, and at limitMs whatever it says (stdio-rpc deadlines). A number stays a fixed deadline.
 const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: 30 * 60 * 1000 });
+// Even a missing final tool update must eventually give the ordinary prompt watchdogs control again.
+const TASK_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
+const TASK_RECHECK_MS = 60_000;
+const BACKGROUND_TOOLS = new Set(['run_command', 'schedule', 'run_workflow']);
 // A turn agy does not end within this long after session/cancel disconnects the session, which stops the process tree.
 const CANCEL_TIMEOUT_MS = 15_000;
 const MODEL_PROBE_LIMIT = 4;
@@ -48,6 +51,140 @@ function promptContent(text, images) {
   return content;
 }
 
+function taskOptions(name, input) {
+  // NotificationTimeoutSeconds is a reminder. Only a timer has a known end before its result arrives.
+  const seconds = name === 'schedule' ? input?.DurationSeconds : null;
+  const duration = typeof seconds === 'string' && /^\d+$/.test(seconds) ? Number(seconds) : seconds;
+  const ms = seconds == null ? Infinity : Number.isSafeInteger(duration) && duration > 0 ? Math.min(duration * 1000, TASK_WAIT_LIMIT_MS) : 0;
+  const condition = name === 'schedule' && typeof input?.TimerCondition === 'string' ? input.TimerCondition.replace(/^"|"$/g, '') : null;
+  return { name, ms, condition, daemon: input?.IsDaemon === true || input?.IsDaemon === 'true', hasInput: input != null };
+}
+
+const callId = row => row.tool_call_id ?? row.call_id ?? row.toolCallId;
+
+// ACP supplies the task ID in the output of the named call. A transcript may repeat that launch without its call ID.
+function taskLaunches(tools) {
+  const byCall = new Map(), byTask = new Map();
+  let pending = new Set(), replies;
+  function confirm(id, tool, task) {
+    if (task) byTask.set(task, id);
+    if (tool.hasInput || !byCall.has(id)) byCall.set(id, tool);
+  }
+  function plan(calls) {
+    pending = new Set();
+    replies = { remaining: 0 };
+    if (!Array.isArray(calls)) return;
+    for (const call of calls) {
+      if (!BACKGROUND_TOOLS.has(call?.name)) continue;
+      const id = callId(call) ?? call.id, confirmed = tools.get(id) ?? byCall.get(id);
+      const tool = confirmed?.hasInput ? confirmed : taskOptions(call.name, call.args);
+      if (id != null) byCall.set(id, tool);
+      pending.add({ id, tool });
+      if (!tool.daemon) replies.remaining++;
+    }
+  }
+  function match(row, task) {
+    const confirmed = byTask.get(task), id = callId(row) ?? confirmed;
+    const exact = byCall.get(confirmed) ?? tools.get(id) ?? byCall.get(id);
+    const name = exact?.name ?? row.tool_name ?? row.toolName ?? row.name ?? row.tool;
+    const candidates = [...pending].filter(call => (id == null || call.id == null || call.id === id) && (!name || call.tool.name === name));
+    const identified = id == null ? null : candidates.find(call => call.id === id);
+    const call = identified ?? (candidates.length === 1 ? candidates[0] : null);
+    if (call) {
+      pending.delete(call);
+      if (!call.tool.daemon) replies.remaining--;
+      return exact?.hasInput ? exact : call.tool;
+    }
+    if (exact) return exact;
+    if (candidates.length && candidates.every(call => call.tool.daemon)) return { daemon: true };
+    // Identical anonymous launch lines cannot identify a timer. Count only the replies expected from non-daemons,
+    // without assigning one call's deadline or daemon flag to another task ID.
+    if (!name && id == null && candidates.length > 1) return { ...taskOptions(), replies };
+    return taskOptions(name, row.rawInput ?? row.args);
+  }
+  return { confirm, plan, match };
+}
+
+// ACP completes a background launch before the work finishes. agy appends the eventual reply as a SYSTEM_MESSAGE
+// from the task or sub-agent, leaving the original RUNNING row intact. Only the current prompt owns these IDs.
+function promptWork(sessionId, now, readLog) {
+  const tools = new Map(), jobs = new Map(), inactive = new Set();
+  const started = now(), launches = taskLaunches(tools);
+  function isTask(id) {
+    return id?.startsWith(sessionId + '/') && /^task-\d+$/.test(id.slice(sessionId.length + 1));
+  }
+  function backgroundId(text) {
+    if (typeof text !== 'string') return;
+    const id = /^(?:Created At: [^\n]*\n)?Tool is running as a background task with task id: (\S+)/.exec(text.slice(0, 512))?.[1];
+    if (isTask(id)) return id;
+  }
+  function retire(id) {
+    jobs.delete(id);
+    inactive.add(id);
+  }
+  // Parallel results may arrive in any order. Only a conversation ID can be paired with a later reply.
+  function agentStarted(text) {
+    if (typeof text !== 'string') return false;
+    const id = /^(?:Created At: [^\n]*\n)?Created the following subagent:\s*\{[\s\S]*?"conversationId"\s*:\s*"([^"]+)"/.exec(text)?.[1];
+    if (!id || !SESSION_ID.test(id)) return false;
+    if (!inactive.has(id)) jobs.set(id, { until: Infinity });
+    return true;
+  }
+  function launch(tool, id, at) {
+    if (!id || inactive.has(id)) return;
+    if (tool.daemon) return retire(id);
+    // ACP and the transcript can describe the same launch with different amounts of detail.
+    const previous = jobs.get(id);
+    jobs.set(id, { until: Math.min(previous?.until ?? Infinity, at + tool.ms), condition: tool.condition ?? previous?.condition, replies: tool.replies });
+  }
+  function record(row) {
+    if (row.type === 'PLANNER_RESPONSE') return launches.plan(row.tool_calls);
+    if (row.type === 'GENERIC') {
+      if ((row.status === 'DONE' || row.status === 'RUNNING') && agentStarted(row.content)) return;
+      const id = row.status === 'RUNNING' && backgroundId(row.content);
+      if (id) launch(launches.match(row, id), id, parseTimestamp(row.created_at) ?? started);
+      return;
+    }
+    if (row.type !== 'SYSTEM_MESSAGE' || typeof row.content !== 'string') return;
+    const message = /^\[Message\] timestamp=\S+ sender=(\S+) priority=\S+ content=(.*)/m.exec(row.content.slice(0, 1024));
+    if (!message) return;
+    const [, sender, content] = message;
+    if (content.startsWith('Background command is still running after ')) return;
+    if (!isTask(sender) && !SESSION_ID.test(sender)) return;
+    const replies = jobs.get(sender)?.replies;
+    if (replies) replies.remaining--;
+    retire(sender);
+    for (const [id, timer] of jobs) if (timer.condition === sender || timer.condition === 'any') retire(id);
+  }
+  function update(frame) {
+    const { toolCallId: id, status } = frame, previous = tools.get(id);
+    const name = frame.name ?? previous?.name, input = frame.rawInput ?? frame.args;
+    const tool = previous && !input && previous.name === name ? previous : taskOptions(name, input);
+    if (status === 'completed' || status === 'failed') {
+      tools.delete(id);
+      if (status === 'failed') return;
+      if (name === OWN_AGENT_TOOL) agentStarted(toolOutput(frame));
+      else if (BACKGROUND_TOOLS.has(name)) {
+        const task = backgroundId(toolOutput(frame));
+        if (readLog) launches.confirm(id, tool, task);
+        launch(tool, task, now());
+      }
+    } else if (status === 'in_progress' || status === 'pending') {
+      tools.set(id, { ...tool, running: status === 'in_progress' && !tool.daemon });
+    }
+  }
+  function deferMs(waitedMs) {
+    const remaining = Math.min(TASK_RECHECK_MS, TASK_WAIT_LIMIT_MS - waitedMs);
+    if (remaining <= 0) return 0;
+    for (const tool of tools.values()) if (tool.running) return remaining;
+    if (readLog?.(record)) return remaining; // More rows remain beyond this check's read budget.
+    let until = 0;
+    for (const job of jobs.values()) if (!job.replies || job.replies.remaining > 0) until = Math.max(until, job.until);
+    return Math.min(remaining, until - now());
+  }
+  return { update, deferMs };
+}
+
 class TurnQueue {
   queue = [];
   receipts = new Map();
@@ -58,8 +195,8 @@ class TurnQueue {
     Object.assign(this, { events, now, owner, setState, onModel, onActivity, onDisconnect, beforeTurn, ownAgentsOff });
   }
 
-  bind({ rpc, requests, profile, sessionId, turnTimeoutMs = TURN_TIMEOUT, cancelTimeoutMs = CANCEL_TIMEOUT_MS }) {
-    Object.assign(this, { rpc, requests, profile, sessionId, turnTimeoutMs, cancelTimeoutMs });
+  bind({ rpc, requests, profile, sessionId, openTaskLog, turnTimeoutMs = TURN_TIMEOUT, cancelTimeoutMs = CANCEL_TIMEOUT_MS }) {
+    Object.assign(this, { rpc, requests, profile, sessionId, openTaskLog, turnTimeoutMs, cancelTimeoutMs });
   }
 
   awaitingApproval() {
@@ -99,6 +236,7 @@ class TurnQueue {
     if (!turn || turn.settling) return;
     if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate) && typeof update.toolCallId === 'string') {
       const id = update.toolCallId;
+      if (id) turn.work?.update(update);
       if (update.kind === 'execute' || toolIntent(update).operation === 'command') turn.commands.add(id);
       if (turn.commands.has(id) && ['in_progress', 'completed', 'failed'].includes(update.status)) {
         if (update.status === 'in_progress') turn.runningCommands.add(id);
@@ -153,8 +291,13 @@ class TurnQueue {
       const offset = await transcriptOffset(this.profile, this.sessionId);
       if (this.active !== turn || turn.cancelling) return;
       turn.offset = offset;
+      let deadline = this.turnTimeoutMs;
+      if (this.owner && deadline && typeof deadline === 'object') {
+        turn.work = promptWork(this.sessionId, this.now, this.openTaskLog?.());
+        deadline = { ...deadline, deferMs: turn.work.deferMs };
+      }
       turn.submitted = true;
-      turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, this.turnTimeoutMs, {
+      turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, deadline, {
         timeoutFromWrite: true, onWritten: () => {
           turn.written = true;
           this.onActivity?.({ turnStartedAt: this.now(), commandRunning: false });

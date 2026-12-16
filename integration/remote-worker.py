@@ -72,6 +72,11 @@ ROOM_IMAGE_ORPHAN_SECONDS = 24 * 60 * 60
 # Open file transfers of one channel: the desktop sends one at a time and cancels a failed one; one left idle this long is dropped.
 UPLOAD_LIMIT = 16
 UPLOAD_IDLE_SECONDS = 15 * 60
+COPY_SELECTION_LIMIT = 2000
+COPY_FILE_LIMIT = 5000
+COPY_DEPTH_LIMIT = 64
+COPY_BYTE_LIMIT = 2 * 1024 * 1024 * 1024
+NO_COPY_ID = object()
 ROOM_IMAGE_MIMES = {"png": "image/png", "jpg": "image/jpeg", "webp": "image/webp"}
 ROOM_IMAGE_NAME = re.compile(r"([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12})\.(png|jpg|webp)", re.I)
 VALID_SEAT = re.compile(r"[a-z][a-z0-9-]{0,31}(?:/[a-z][a-z0-9-]{0,23})?(?:#[2-9])?")
@@ -307,6 +312,48 @@ def open_regular(name, folder=None):
     return os.fdopen(descriptor, "rb")
 
 
+def check_overwrite(target, directory=False):
+    if not os.path.lexists(target): return False
+    mode = os.lstat(target).st_mode
+    if stat.S_ISLNK(mode): raise ValueError("不能覆盖远程符号链接。")
+    if stat.S_ISDIR(mode):
+        if not directory: raise ValueError("目标位置存在同名文件夹，无法用文件覆盖。")
+    elif not stat.S_ISREG(mode): raise ValueError("无法传输符号链接或非常规文件。")
+    elif directory: raise ValueError("目标位置存在同名文件，无法用文件夹覆盖。")
+    return True
+
+
+def validate_copy_id(copy_id):
+    if not isinstance(copy_id, str) or not copy_id.strip(): raise ValueError("无效的复制任务标识。")
+
+
+def copy_blocks(reader, writer, remaining, check_cancel):
+    while remaining:
+        check_cancel()
+        block = reader.read(min(remaining, MAX_READ))
+        check_cancel()
+        if not block: raise ValueError("源文件已变化，请重试。")
+        writer.write(block)
+        remaining -= len(block)
+    check_cancel()
+    if reader.read(1): raise ValueError("源文件已变化，请重试。")
+
+
+def install_transfer(temporary, target, overwrite, check_cancel=lambda: None):
+    if overwrite:
+        check_overwrite(target)
+        check_cancel()
+        os.replace(temporary, target)
+        return
+    # A file created by another process during the transfer must survive, even without hard links.
+    try: os.link(temporary, target)
+    except OSError as error:
+        if error.errno not in (errno.EPERM, errno.EOPNOTSUPP, errno.ENOTSUP, errno.EXDEV, errno.ENOSYS): raise
+        check_cancel()
+        with open_regular(temporary) as reader, exclusive_writer(target, check_cancel=check_cancel) as writer:
+            copy_blocks(reader, writer, os.fstat(reader.fileno()).st_size, check_cancel)
+
+
 def is_dispatch_event_type(kind):
     return kind == "room-message" or (isinstance(kind, str) and kind.startswith("dispatch-"))
 
@@ -366,16 +413,24 @@ def file_digest(source):
     return size, digest.hexdigest()
 
 
-def write_new(name, folder, data):
-    """A file of that name created in folder (a descriptor) and written whole, or removed again; FileExistsError, with
-    nothing written, when the name is taken."""
-    descriptor = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o644, dir_fd=folder)
+@contextmanager
+def exclusive_writer(name, folder=None, mode=0o600, check_cancel=None):
+    """Remove a partial write only if we succeeded in creating the file."""
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_BINARY", 0)
+    descriptor = os.open(name, flags, mode, dir_fd=folder)
     try:
         with os.fdopen(descriptor, "wb") as output:
-            output.write(data); output.flush(); os.fsync(output.fileno())
+            yield output
+            output.flush(); os.fsync(output.fileno())
+        if check_cancel: check_cancel()
     except BaseException:
-        os.unlink(name, dir_fd=folder)
+        try: os.unlink(name, dir_fd=folder)
+        except FileNotFoundError: pass
         raise
+
+
+def write_new(name, folder, data):
+    with exclusive_writer(name, folder, 0o644) as output: output.write(data)
 
 
 def install_file(folder, name, data):
@@ -851,6 +906,8 @@ class Worker:
         self.sequence_lock = threading.Lock()
         self.codex_home = os.environ.get("CODEX_HOME", os.path.expanduser("~/.codex"))
         self.uploads = {}
+        self.copy_events = {}
+        self.copy_lock = threading.Lock()
         self.codex_processes = {}
         self.native_processes = {"codex": self.codex_processes, "agy": {}, "claude": {}, "shell": {}}
         self.claude_launch = None
@@ -1169,6 +1226,19 @@ class Worker:
             if not os.path.lexists(os.path.join(directory, candidate)): return candidate
         raise ValueError("同名文件过多。")
 
+    def exists(self, relative, names):
+        if not isinstance(names, list): raise ValueError("请选择要操作的文件。")
+        if len(names) > COPY_SELECTION_LIMIT: raise ValueError("待传输的文件数量超过上限。")
+        parent = self.resolve(relative)
+        if not os.path.isdir(parent): raise ValueError("请选择文件夹。")
+        found = []
+        for name in names:
+            try: mode = os.lstat(os.path.join(parent, self.name(name))).st_mode
+            except FileNotFoundError: continue
+            kind = "link" if stat.S_ISLNK(mode) else "directory" if stat.S_ISDIR(mode) else "file"
+            found.append({"name": name, "kind": kind})
+        return found
+
     def create(self, relative, name, kind, unique=False):
         parent = self.resolve(relative)
         if not os.path.isdir(parent): raise ValueError("请选择文件夹。")
@@ -1198,16 +1268,123 @@ class Worker:
         else: shutil.rmtree(filename)
         return True
 
-    def start_upload(self, relative, name, size):
+    def _copy_path(self, relative):
+        resolved = self.resolve(relative)
+        # resolve follows even links into another folder of the same project.
+        original = os.path.normpath(os.path.join(self.root, relative))
+        if os.path.normcase(original) != os.path.normcase(resolved): raise ValueError("无法传输符号链接或非常规文件。")
+        return resolved
+
+    def register_copy(self, copy_id):
+        event = threading.Event()
+        if copy_id is NO_COPY_ID: return event
+        validate_copy_id(copy_id)
+        with self.copy_lock:
+            if copy_id in self.copy_events: raise ValueError("复制任务已存在。")
+            self.copy_events[copy_id] = event
+        return event
+
+    def cancel_copy(self, copy_id):
+        validate_copy_id(copy_id)
+        with self.copy_lock:
+            event = self.copy_events.get(copy_id)
+            if event: event.set()
+        return True
+
+    def copy(self, sources, directory, conflict, copy_id=NO_COPY_ID, cancel_event=None):
+        if cancel_event is None: cancel_event = self.register_copy(copy_id)
+        def check_cancel():
+            if cancel_event.is_set() or self.stopping: raise ValueError("已取消文件操作。")
+        try: return self._copy(sources, directory, conflict, check_cancel)
+        finally:
+            if copy_id is not NO_COPY_ID:
+                with self.copy_lock: del self.copy_events[copy_id]
+
+    def _copy(self, sources, directory, conflict, check_cancel):
+        check_cancel()
+        if not isinstance(sources, list) or not sources: raise ValueError("请选择要操作的文件。")
+        if len(sources) > COPY_SELECTION_LIMIT: raise ValueError("待传输的文件数量超过上限。")
+        if conflict not in ("rename", "overwrite", "skip"): raise ValueError("不支持的远程请求。")
+        parent = self._copy_path(directory)
+        if not os.path.isdir(parent): raise ValueError("请选择文件夹。")
+        overwrite = conflict == "overwrite"
+        nodes = total = 0
+
+        # Validate the whole selection before writing. A folder records its children, a file its byte count.
+        def scan(source, target, depth):
+            nonlocal nodes, total
+            check_cancel()
+            if depth > COPY_DEPTH_LIMIT: raise ValueError("无效的远程文件路径。")
+            nodes += 1
+            if nodes > COPY_FILE_LIMIT: raise ValueError("待传输的文件数量超过上限。")
+            info = os.lstat(source)
+            folder = stat.S_ISDIR(info.st_mode)
+            if not folder and not stat.S_ISREG(info.st_mode): raise ValueError("无法传输符号链接或非常规文件。")
+            if overwrite: check_overwrite(target, folder)
+            if folder:
+                with os.scandir(source) as entries:
+                    return {self.name(entry.name): scan(entry.path, os.path.join(target, entry.name), depth + 1) for entry in entries}
+            total += info.st_size
+            if total > COPY_BYTE_LIMIT: raise ValueError("待传输的文件体积超过上限。")
+            return info.st_size
+
+        plans = []
+        for relative in sources:
+            check_cancel()
+            source = self._copy_path(relative)
+            if source == self.root: raise ValueError("无效的远程文件路径。")
+            name = self.name(os.path.basename(source))
+            target = os.path.join(parent, name)
+            if os.path.commonpath([source, parent]) == source or (overwrite and source == target and os.path.isdir(source)):
+                raise ValueError("不能将文件夹复制到其自身目录中。")
+            plans.append((source, name, scan(source, target, 0)))
+
+        result = {"copied": [], "skipped": [], "overwritten": []}
+        for source, name, plan in plans:
+            check_cancel()
+            if conflict == "rename": name = self.unique_name(parent, name)
+            target = os.path.join(parent, name)
+            path = os.path.relpath(target, self.root).replace(os.sep, "/")
+            if os.path.lexists(target):
+                if conflict == "skip":
+                    result["skipped"].append(path)
+                    continue
+                if overwrite: result["overwritten"].append(path)
+            self._copy_entry(source, target, plan, overwrite, check_cancel)
+            result["copied"].append(path)
+        return result
+
+    def _copy_entry(self, source, target, plan, overwrite, check_cancel):
+        check_cancel()
+        if isinstance(plan, dict):
+            if not overwrite or not check_overwrite(target, True): os.mkdir(target)
+            for name, child in plan.items():
+                self._copy_entry(os.path.join(source, name), os.path.join(target, name), child, overwrite, check_cancel)
+            return
+        descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-copy-", dir=os.path.dirname(target))
+        try:
+            with os.fdopen(descriptor, "wb") as writer, open_regular(source) as reader:
+                copy_blocks(reader, writer, plan, check_cancel)
+            check_cancel()
+            install_transfer(temporary, target, overwrite, check_cancel)
+        finally:
+            try: os.unlink(temporary)
+            except FileNotFoundError: pass
+
+    def start_upload(self, relative, name, size, overwrite=False):
         if type(size) is not int or size < 0 or size > 9007199254740991: raise ValueError("无效的文件大小。")
+        if type(overwrite) is not bool: raise ValueError("不支持的远程请求。")
         parent = self.resolve(relative)
-        name = self.unique_name(parent, self.name(name))
-        self.admit_upload()
-        descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=parent)
-        identity = os.urandom(16).hex()
+        name = self.name(name)
+        target = os.path.join(parent, name if overwrite else self.unique_name(parent, name))
+        if overwrite: check_overwrite(target)
         with self.lock:
-            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": os.path.join(parent, name), "size": size, "written": 0,
-                                      "touched": time.monotonic()}
+            if self.stopping: raise ValueError("已取消文件操作。")
+            self.admit_upload()
+            descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-upload-", dir=parent)
+            identity = os.urandom(16).hex()
+            self.uploads[identity] = {"file": os.fdopen(descriptor, "wb"), "temporary": temporary, "target": target, "size": size, "written": 0,
+                                      "touched": time.monotonic(), "overwrite": overwrite}
         return {"id": identity}
 
     def admit_upload(self):
@@ -1329,9 +1506,7 @@ class Worker:
         try:
             upload["file"].flush(); os.fsync(upload["file"].fileno()); upload["file"].close()
             if upload.get("room_image"): return self._finish_room_image(identity, upload)
-            # A hard link installs a completed file atomically without overwriting
-            # anything created by another process during the transfer.
-            os.link(upload["temporary"], upload["target"])
+            install_transfer(upload["temporary"], upload["target"], upload.get("overwrite", False))
         finally:
             # A transfer that could not be installed is ended too: nothing else would remove its temporary file.
             self.cancel_upload(identity)
@@ -1341,7 +1516,8 @@ class Worker:
     def cancel_upload(self, identity):
         with self.lock: upload = self.uploads.pop(identity, None)
         if upload:
-            upload["file"].close()
+            try: upload["file"].close()
+            except OSError: pass
             try: os.unlink(upload["temporary"])
             except OSError: pass
         return True
@@ -2799,12 +2975,19 @@ class Channel:
         elif op == "resize": worker.resize(message["cols"], message["rows"])
         elif op == "input": self.typing.submit(worker.input, message["data"])
         elif op == "dispatch-ack": self.requests.submit(worker.ack_dispatch, message.get("ack"))
+        # Reserve the ID before queueing and let cancellation bypass even a full request pool.
+        elif op == "copy-cancel": self.dispatch(message)
+        elif op == "copy" and "copyId" in message:
+            try: cancel_event = worker.register_copy(message["copyId"])
+            except ValueError as error:
+                worker.emit({"type": "response", "id": message.get("id"), "ok": False, "error": str(error)})
+            else: self.requests.submit(self.dispatch, message, wire_bytes, cancel_event)
         # Each carried connection keeps its own order and writer (CarriedControl): queuing never waits for a helper.
         elif op in ("control-data", "control-close"): worker.carry_desktop(message)
         elif op in DISPATCH_POOL_OPS: self.dispatch_pool.submit(self.dispatch, message, wire_bytes)
         else: self.requests.submit(self.dispatch, message, wire_bytes)
 
-    def dispatch(self, message, wire_bytes=None):
+    def dispatch(self, message, wire_bytes=None, cancel_event=None):
         worker, identity = self.worker, message.get("id")
         try:
             op = message["op"]
@@ -2835,6 +3018,7 @@ class Channel:
             elif op == "claude-transcript": value = worker.claude_transcript(message.get("sessionId"), message.get("offset"))
             elif op == "network-probe": value = network_probe(os.environ)
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))
+            elif op == "exists": value = worker.exists(message.get("path", ""), message.get("names"))
             elif op == "git": value = worker.git(message.get("action"), message.get("value"))
             elif op == "stat": value = worker.metadata(message["path"])
             elif op == "read": value = worker.read(message["path"], message["offset"], message["length"])
@@ -2847,7 +3031,11 @@ class Channel:
             elif op == "create": value = worker.create(message.get("path", ""), message["name"], message["kind"], message.get("unique", False))
             elif op == "rename": value = worker.rename(message["path"], message["name"])
             elif op == "remove": value = worker.remove(message["path"])
-            elif op == "upload-start": value = worker.start_upload(message.get("path", ""), message["name"], message["size"])
+            elif op == "copy":
+                value = worker.copy(message.get("sources"), message.get("directory"), message.get("conflict"), message.get("copyId", NO_COPY_ID), cancel_event)
+            elif op == "copy-cancel": value = worker.cancel_copy(message.get("copyId"))
+            elif op == "upload-start":
+                value = worker.start_upload(message.get("directory", message.get("path", "")), message["name"], message["size"], message.get("overwrite", False))
             elif op == "image-start": value = worker.start_image(message.get("extension"), message.get("size"))
             elif op == "room-image-start": value = worker.start_room_image(message.get("extension"), message.get("size"))
             elif op == "upload-chunk": value = worker.upload_chunk(message["transfer"], message["offset"], message["data"])

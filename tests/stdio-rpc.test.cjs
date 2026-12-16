@@ -154,3 +154,33 @@ test('a silence deadline ends at its limit, and a reply, a close or a fixed dead
   assert.equal(open.error.code, 'closed');
   assert.equal(clock.live(), 0, 'closing cleared every timer');
 });
+
+test('a deferred silence deadline rechecks without writing again and resumes with the full silence window', async t => {
+  const clock = manualClock(), checks = [];
+  const { rpc, writes } = fixture(t, clock);
+  const request = watch(rpc.request('work', {}, { silenceMs: 10, limitMs: 30, deferMs: waitedMs => {
+    checks.push(waitedMs);
+    return waitedMs < 40 ? 15 : 0;
+  } }));
+  clock.tick(49); await flush();
+  assert.deepEqual([request.settled, checks, clock.live()], [false, [10, 25, 40], 2]);
+  clock.tick(1); await flush();
+  assert.deepEqual([request.error.code, request.error.waitedMs, request.error.uncertain, writes.length, clock.live()], ['rpc_timeout', 50, true, 1, 0]);
+});
+
+test('a deferred limit releases its timer on reply or exit and cannot protect an unwritten request', async t => {
+  const clock = manualClock(), { rpc, child, receive } = fixture(t, clock);
+  const deadline = { silenceMs: 10, limitMs: 15, deferMs: () => 5 };
+  const first = rpc.request('work', {}, deadline);
+  clock.tick(9); receive({ method: 'progress' }); clock.tick(6);
+  assert.equal(clock.live(), 1);
+  receive({ id: '1', result: 'done' });
+  assert.deepEqual([await first, clock.live()], ['done', 0]);
+
+  child.stdin.write = () => false;
+  const active = watch(rpc.request('active', {}, deadline)), queued = watch(rpc.request('queued', {}, deadline));
+  clock.tick(10); await flush();
+  assert.deepEqual([active.settled, queued.error.code, queued.error.uncertain], [false, 'rpc_timeout', false]);
+  child.emit('exit', 1); await flush();
+  assert.deepEqual([active.error.code, clock.live()], ['process_exited', 0]);
+});

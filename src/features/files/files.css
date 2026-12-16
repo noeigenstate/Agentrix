@@ -83,7 +83,7 @@
 .explorer-file-status span { min-width: 0; flex: 1; }
 .explorer-file-status .icon-button { flex-shrink: 0; width: 28px; height: 28px; }
 /* An SSH project's remote files (RemoteFilesDialog.tsx): the place and its actions, a scrolling list, a status line. */
-.remote-files-dialog { width: min(680px, calc(100vw - 40px)); }
+.remote-files-dialog { width: min(760px, calc(100vw - 40px)); }
 .remote-files-dialog .dialog-content { display: flex; flex-direction: column; gap: 12px; height: min(560px, calc(100vh - 80px)); }
 .remote-files-dialog .dialog-heading h2 { margin: 0; font-size: 16px; }
 .remote-files-place { display: flex; align-items: center; gap: 4px; min-width: 0; }
@@ -106,6 +106,32 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .remote-files-placeholder { padding: 8px; font-size: 11px; color: var(--text-3); }
 .remote-files-status { min-height: 20px; margin: 0; font-size: 12px; line-height: 20px; overflow-wrap: anywhere; color: var(--text-2); }
 .remote-files-status.is-error { font-weight: 600; color: var(--danger); }
+.remote-files-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.remote-files-toolbar-gap { flex: 1; }
+.remote-files-tool { display: inline-flex; align-items: center; gap: 6px; height: 28px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px;
+  background: var(--bg-input); color: var(--text-1); font-size: 12px; white-space: nowrap; }
+.remote-files-tool:hover:not(:disabled) { background: var(--bg-hover); }
+.remote-files-tool:disabled { opacity: .5; }
+.remote-files-tool:focus-visible, .remote-files-list:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.remote-files-list { transition: background .12s, border-color .12s; }
+.remote-files-list.is-drop-target { border: 1px dashed var(--focus-ring); background: var(--bg-hover); }
+.remote-files-row { user-select: none; cursor: default; }
+.remote-files-row.is-selected, .remote-files-row.is-selected:hover { background: var(--bg-selected); }
+.remote-files-download-folder { width: 26px; height: 26px; }
+.remote-files-conflict { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; padding: 8px 10px; border: 1px solid var(--border);
+  border-radius: 8px; background: var(--bg-input); font-size: 12px; }
+.remote-files-conflict p { display: flex; flex: 1 1 240px; flex-direction: column; gap: 2px; min-width: 0; margin: 0; color: var(--text-2); overflow-wrap: anywhere; }
+.remote-files-conflict strong { color: var(--text-1); }
+.remote-files-conflict-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.remote-files-progress { display: flex; flex-direction: column; gap: 6px; font-size: 12px; color: var(--text-2); }
+.remote-files-progress-text { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.remote-files-progress-name { flex: 1; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); }
+.remote-files-progress-text > span:nth-child(3) { font-variant-numeric: tabular-nums; }
+.remote-files-progress-track { position: relative; height: 4px; overflow: hidden; border-radius: 2px; background: var(--divider); }
+.remote-files-progress-track > span { position: absolute; inset: 0 auto 0 0; border-radius: inherit; background: var(--text-2); transition: width .2s; }
+.remote-files-progress-track > span.is-indeterminate { width: 30%; animation: remote-files-progress 1.2s ease-in-out infinite; }
+@keyframes remote-files-progress { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
+@media (prefers-reduced-motion: reduce) { .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; } }
 
 /* A file open over the workbench: tabs, a toolbar, the content, a footer. */
 .file-preview { position: absolute; inset: 0; z-index: 5; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }

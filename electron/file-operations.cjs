@@ -1,8 +1,18 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { setTimeout: delay } = require('node:timers/promises');
 const { fileClipboard } = require('./file-clipboard.cjs');
 const { ClipboardWrites } = require('./clipboard-writes.cjs');
+
+const TRANSFER_LIMITS = Object.freeze({
+  maxSelections: 2000, maxFiles: 5000, maxDepth: 64,
+  maxSingleFileBytes: 512 * 1024 * 1024, maxTotalBytes: 2 * 1024 * 1024 * 1024, maxClipboardBytes: 512 * 1024 * 1024,
+});
+const CHUNK_BYTES = 256 * 1024;
+const TOO_MANY = '待传输的文件数量超过上限。';
+const UNSUPPORTED = '无法传输符号链接或非常规文件。';
+const BAD_LISTING = '远程目录列表异常，已停止下载。';
 
 function inside(root, filename) { const relative = path.relative(root, filename); return !relative || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative); }
 function cleanRelative(value, root = false) {
@@ -14,10 +24,107 @@ function cleanName(name) {
   return name;
 }
 function selections(paths) {
-  if (!Array.isArray(paths) || !paths.length || paths.length > 2000) throw new Error('请选择要操作的文件。');
+  if (!Array.isArray(paths) || !paths.length || paths.length > TRANSFER_LIMITS.maxSelections) throw new Error('请选择要操作的文件。');
   const values = [...new Set(paths.map(value => cleanRelative(value, true)))];
   return values.filter(value => !values.some(parent => parent !== value && (!parent || value.startsWith(parent.replace(/\/$/, '') + '/'))));
 }
+function remotePath(value, allowRoot = false) {
+  if (allowRoot && value === '') return value;
+  if (typeof value !== 'string' || Buffer.byteLength(value) > 4096 || /[\x00-\x1f\x7f\\:]/.test(value)
+    || value.split('/').some(part => !part || part === '.' || part === '..')) throw new Error('无效的远程文件路径。');
+  return value;
+}
+function localPath(value) {
+  if (typeof value !== 'string' || !path.isAbsolute(value) || value.includes('\0') || /^[\\/]{2}[.?][\\/]/.test(value)
+    || (process.platform === 'win32' && path.parse(value).root.length < 3) || value.split(/[\\/]/).includes('..')) throw new Error('无效的文件路径。');
+  return path.resolve(value);
+}
+function transferPaths(values, validate) {
+  if (!Array.isArray(values) || !values.length) throw new Error('请选择要操作的文件。');
+  if (values.length > TRANSFER_LIMITS.maxSelections) throw new Error(TOO_MANY);
+  return Array.from(values, value => validate(value));
+}
+function conflictMode(options) {
+  if (!options || typeof options !== 'object' || Array.isArray(options)) throw new Error('无效的运行选项。');
+  const { conflict = 'ask' } = options;
+  if (!['ask', 'rename', 'overwrite', 'skip'].includes(conflict)) throw new Error('无效的运行选项。');
+  return conflict;
+}
+function checkOverwrite(existing, incoming, remote) {
+  if (existing === 'link') throw new Error(remote ? '不能覆盖远程符号链接。' : UNSUPPORTED);
+  if (existing === 'directory' && incoming === 'file') throw new Error('目标位置存在同名文件夹，无法用文件覆盖。');
+  if (existing === 'file' && incoming === 'directory') throw new Error('目标位置存在同名文件，无法用文件夹覆盖。');
+}
+function checkConflicts(items, existing, { totalFiles, totalBytes }) {
+  const conflicts = [];
+  for (const { name, kind } of items) {
+    if (existing.has(name)) conflicts.push({ name, existingKind: existing.get(name), incomingKind: kind });
+    else existing.set(name, kind);
+  }
+  if (conflicts.length) return { status: 'conflict', conflicts, totalFiles, totalBytes };
+}
+
+function countFile(progress, size) {
+  if (!Number.isSafeInteger(size) || size < 0) throw new Error('远程文件信息无效。');
+  if (++progress.totalFiles > TRANSFER_LIMITS.maxFiles) throw new Error(TOO_MANY);
+  progress.totalBytes += size;
+  if (progress.operation === 'copy' && progress.totalBytes > TRANSFER_LIMITS.maxClipboardBytes) throw new Error('复制的文件体积超过剪贴板上限。');
+  if (size > TRANSFER_LIMITS.maxSingleFileBytes || progress.totalBytes > TRANSFER_LIMITS.maxTotalBytes) throw new Error('待传输的文件体积超过上限。');
+}
+
+async function scanItems(job, paths, scan) {
+  const items = [];
+  for (const source of paths) items.push(await scan(job, source));
+  return items;
+}
+
+async function scanLocal(job, source, depth = 0) {
+  job.check();
+  if (depth > TRANSFER_LIMITS.maxDepth) throw new Error(TOO_MANY);
+  const name = cleanName(path.basename(source));
+  const info = await fs.lstat(source);
+  if (info.isSymbolicLink() || (!info.isDirectory() && !info.isFile())) throw new Error(UNSUPPORTED);
+  if (!depth) source = await fs.realpath(source);
+  if (info.isFile()) {
+    countFile(job.progress, info.size);
+    return { source, name, kind: 'file', size: info.size, dev: info.dev, ino: info.ino };
+  }
+  const children = [];
+  for await (const entry of await fs.opendir(source)) {
+    children.push(await scanLocal(job, path.join(source, cleanName(entry.name)), depth + 1));
+  }
+  return { source, name, kind: 'directory', children };
+}
+
+async function scanRemote(job, source, depth = 0) {
+  if (depth > TRANSFER_LIMITS.maxDepth) throw new Error(TOO_MANY);
+  const meta = await job.request('stat', { path: source });
+  if (!meta || typeof meta !== 'object') throw new Error('远程文件信息无效。');
+  if (meta.link || (meta.realPath !== undefined && meta.realPath !== (source || '.'))) throw new Error(UNSUPPORTED);
+  const name = cleanName(path.posix.basename(source || job.remote().info.root));
+  if (meta.file === true) {
+    countFile(job.progress, meta.size);
+    return { source, name, kind: 'file', size: meta.size };
+  }
+  if (meta.directory !== true) throw new Error(UNSUPPORTED);
+  const children = [];
+  const seen = new Set();
+  let offset = 0;
+  do {
+    const { entries, nextOffset } = await job.request('directory', { path: source, offset });
+    if (!Array.isArray(entries) || (nextOffset !== null && (!entries.length || !Number.isSafeInteger(nextOffset) || nextOffset <= offset))) throw new Error(BAD_LISTING);
+    for (const entry of entries) {
+      if (entry.kind === 'link') throw new Error(UNSUPPORTED);
+      const child = remotePath(path.posix.join(source, cleanName(entry.name)));
+      if (entry.path !== child || seen.has(child)) throw new Error(BAD_LISTING);
+      seen.add(child);
+      children.push(await scanRemote(job, child, depth + 1));
+    }
+    offset = nextOffset;
+  } while (offset !== null);
+  return { source, name, kind: 'directory', children };
+}
+
 async function entryPath(project, relative, allowRoot = false) {
   const normalized = cleanRelative(relative, allowRoot);
   const root = await fs.realpath(project.path);
@@ -53,13 +160,31 @@ class FileOperations {
     this.cleaning = Promise.resolve();
     this.startup = this.cleanupCache().catch(() => {});
   }
-  async run(project, operation, callback) {
+  async run(projectId, text, operation, callback) {
     if (this.busy) throw new Error('正在处理文件，请稍后再试。');
-    const controller = new AbortController(); this.busy = { projectId: project.id, controller };
-    const update = text => this.progress({ projectId: project.id, text });
-    const check = () => { if (controller.signal.aborted) throw new Error('已取消文件操作。'); };
-    update(operation);
-    try { return await callback(update, check); }
+    const controller = new AbortController();
+    const { signal } = controller;
+    this.busy = { projectId, controller };
+    const progress = operation ? { operation, doneFiles: 0, totalFiles: 0, transferredBytes: 0, totalBytes: 0 } : {};
+    let connection, lastUpdate = -Infinity;
+    const remote = () => connection ??= this.remote(projectId);
+    const check = () => { if (signal.aborted) throw new Error('已取消文件操作。'); };
+    const request = (op, data) => {
+      check();
+      return remote().request(op, data, { signal });
+    };
+    const update = (text, name) => {
+      const now = Date.now();
+      if (now - lastUpdate < 100) return;
+      lastUpdate = now;
+      this.progress({ projectId, text, ...progress, ...(name && { currentName: name }) });
+    };
+    try {
+      update(text);
+      const result = await callback({ progress, check, update, request, remote, signal });
+      check();
+      return result;
+    } catch (error) { check(); throw error; }
     finally { this.busy = null; this.progress(null); }
   }
   cancel() { this.busy?.controller.abort(); }
@@ -87,11 +212,11 @@ class FileOperations {
   async remove(project, paths) {
     const chosen = selections(paths); chosen.forEach(value => cleanRelative(value));
     if (!await this.confirmDelete(project, chosen)) return { deleted: [] };
-    return this.run(project, '正在删除文件…', async (update, check) => {
+    return this.run(project.id, '正在删除文件…', null, async ({ update, check, request }) => {
       const deleted = [];
       for (const relative of chosen) {
         check(); update(`正在删除：${path.posix.basename(relative)}`);
-        if (project.kind === 'ssh') await this.remote(project.id).request('remove', { path: relative });
+        if (project.kind === 'ssh') await request('remove', { path: relative });
         else await this.trash(await entryPath(project, relative));
         deleted.push(relative);
       }
@@ -99,8 +224,8 @@ class FileOperations {
     });
   }
   async copy(project, paths) {
-    const chosen = selections(paths);
-    return this.run(project, '正在复制文件…', async (update, check) => {
+    const chosen = selections(project.kind === 'ssh' ? transferPaths(paths, value => remotePath(value, true)) : paths);
+    return this.run(project.id, '正在复制文件…', 'copy', async job => {
       const revision = this.clipboardWrites.reserve();
       const files = [];
       let destination;
@@ -111,24 +236,25 @@ class FileOperations {
           await this.startup;
           await fs.mkdir(this.cacheRoot, { recursive: true });
           destination = this.staging = await fs.mkdtemp(path.join(this.cacheRoot, 'clipboard-'));
-          const connection = this.remote(project.id); await connection.ready;
-          for (const relative of chosen) {
-            check();
+          const items = await scanItems(job, chosen, scanRemote);
+          for (const item of items) {
+            job.check();
             // Each selection keeps its basename for paste, even when another selection has the same name.
             const staging = path.join(destination, String(files.length));
             await fs.mkdir(staging);
-            const filename = path.join(staging, cleanName(path.posix.basename(relative || connection.info.root)));
-            await this.download(connection, relative, filename, update, check);
+            const filename = path.join(await fs.realpath(staging), item.name);
+            await downloadItem(job, item, filename, false);
             files.push(filename);
           }
         }
         const write = async () => {
           if (destination) await fs.writeFile(path.join(destination, COMMITTED), '');
-          check(); return this.clipboard('copy', files);
+          job.check(); return this.clipboard('copy', files);
         };
         if (!await this.clipboardWrites.commit(revision, write)) return { count: 0, superseded: true };
         // Committed FileDrop paths must remain available to the eventual paste. The previous download stays until the next
         // commit: another program may still be pasting it.
+        this.lastRemoteCopy = destination ? { projectId: project.id, paths: chosen, stagedPaths: [...files], revision } : null;
         if (destination) {
           [this.previousCache, this.clipboardCache] = [this.clipboardCache, destination];
           destination = null;
@@ -142,7 +268,7 @@ class FileOperations {
     });
   }
   // Remote downloads other than the current and previous committed ones. The download in progress is never touched. After
-  // a restart the clipboard's download is unknown: the newest committed one is kept; an uncommitted one is a crash's rest.
+  // a restart the clipboard's download is unknown. Keep the newest commit for up to seven days, based on its marker.
   // Serialize cleanups so startup and later calls never race fs.rm on the same directory (EPERM on Windows).
   cleanupCache() {
     const next = this.cleaning.then(() => this.runCleanupCache());
@@ -159,100 +285,275 @@ class FileOperations {
     const folders = entries.filter(entry => entry.isDirectory() && entry.name.startsWith('clipboard-')).map(entry => path.join(root, entry.name))
       .filter(folder => path.dirname(path.resolve(folder)) === root && folder !== staging);
     if (!this.clipboardCache) {
-      const commits = await Promise.all(folders.map(folder => fs.stat(path.join(folder, COMMITTED), { bigint: true }).then(info => info.mtimeNs, () => -1n)));
-      const newest = commits.reduce((best, time, index) => time >= 0n && (best < 0 || time > commits[best]) ? index : best, -1);
+      const cutoff = BigInt(Date.now() - 7 * 86400000) * 1000000n;
+      const commits = await Promise.all(folders.map(folder => fs.lstat(path.join(folder, COMMITTED), { bigint: true }).then(info => info.isFile() ? info.mtimeNs : -1n, () => -1n)));
+      const newest = commits.reduce((best, time, index) => time >= 0n && time >= cutoff && (best < 0 || time > commits[best]) ? index : best, -1);
       if (newest >= 0) this.clipboardCache = folders[newest];
     }
     const keep = [this.clipboardCache, this.previousCache].filter(Boolean).map(folder => path.resolve(folder));
     await Promise.all(folders.filter(folder => !keep.includes(folder)).map(folder => fs.rm(folder, { recursive: true, force: true })));
   }
-  async download(connection, relative, destination, update, check) {
-    check();
-    const meta = await connection.request('stat', { path: relative });
-    if (!Number.isSafeInteger(meta.size) || meta.size < 0) throw new Error('远程文件信息无效。');
-    if (meta.link) throw new Error('请复制链接指向的实际文件。');
-    if (meta.directory) {
-      await fs.mkdir(destination);
-      let offset = 0;
-      do {
-        const listing = await connection.request('directory', { path: relative, offset });
-        for (const entry of listing.entries) {
-          cleanName(entry.name);
-          if (entry.kind === 'link') throw new Error('文件夹内含有符号链接，请单独复制实际文件。');
-          await this.download(connection, entry.path, path.join(destination, entry.name), update, check);
-        }
-        // Pages must move forward; a repeated or malformed offset would download the same files forever.
-        if (listing.nextOffset !== null && !(Number.isInteger(listing.nextOffset) && listing.nextOffset > offset)) throw new Error('远程目录列表异常，已停止下载。');
-        offset = listing.nextOffset;
-      } while (offset !== null);
-      return;
-    }
-    if (!meta.file) throw new Error('只能复制普通文件或文件夹。');
-    update(`正在下载：${path.posix.basename(relative)}`);
-    const file = await fs.open(destination, 'wx');
-    try {
-      for (let offset = 0; offset < meta.size;) {
-        check();
-        const length = Math.min(256 * 1024, meta.size - offset);
-        const bytes = Buffer.from(await connection.request('read', { path: relative, offset, length }), 'base64');
-        if (!bytes.length || bytes.length > length) throw new Error('远程文件已变化，请重试。');
-        await file.writeFile(bytes); offset += bytes.length;
-      }
-    } finally { await file.close(); }
+  async uploadLocal(projectId, directory, localPaths, options = { conflict: 'ask' }) {
+    remotePath(directory, true);
+    const paths = transferPaths(localPaths, localPath);
+    const mode = conflictMode(options);
+    return this.run(projectId, `正在上传：${path.basename(paths[0])}`, 'upload', job => uploadEntries(job, directory, paths, mode));
   }
-  async paste(project, directory) {
-    cleanRelative(directory, true);
-    const sources = await this.clipboard('read');
-    if (!Array.isArray(sources) || !sources.length || sources.length > 2000) throw new Error('剪贴板中没有可粘贴的文件。');
-    return this.run(project, '正在粘贴文件…', async (update, check) => {
-      const pasted = [];
-      for (const source of sources) {
-        check(); if (typeof source !== 'string' || !path.isAbsolute(source)) throw new Error('无效的剪贴板文件。');
-        const name = cleanName(path.basename(source)); update(`正在粘贴：${name}`);
-        if (project.kind === 'ssh') {
-          pasted.push(await this.upload(this.remote(project.id), source, directory, name, update, check));
-          continue;
+  async downloadEntries(projectId, relativePaths, targetDir, options = { conflict: 'ask' }) {
+    const paths = selections(transferPaths(relativePaths, remotePath));
+    const selected = localPath(targetDir);
+    const mode = conflictMode(options);
+    return this.run(projectId, `正在下载：${path.posix.basename(paths[0])}`, 'download', async job => {
+      const target = await checkDirectory(selected, true);
+      const items = await scanItems(job, paths, scanRemote);
+      if (mode === 'ask') {
+        const existing = new Map();
+        for (const { name } of items) {
+          job.check();
+          const kind = await localKind(path.join(target, name));
+          if (kind) existing.set(name, kind);
         }
-        const parent = await directoryPath(project, directory);
-        const info = await fs.lstat(source);
-        if (info.isDirectory() && inside(await fs.realpath(source), parent)) throw new Error('不能把文件夹复制到它自身内部。');
-        const targetName = await unusedName(parent, name);
-        const staging = path.join(parent, `.agentrix-copy-${randomUUID()}`);
-        try {
-          await fs.cp(source, staging, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true, filter: () => { check(); return true; } });
-          check();
-          const target = path.join(parent, targetName);
-          try { await fs.lstat(target); throw new Error('目标文件已存在，请重试。'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
-          await this.move(staging, target);
-          pasted.push(path.posix.join(directory, targetName));
-        } finally { if (path.dirname(path.resolve(staging)) === parent) await fs.rm(staging, { recursive: true, force: true }); }
+        const conflict = checkConflicts(items, existing, job.progress);
+        if (conflict) return conflict;
       }
-      return { pasted };
+      const saved = [], skipped = [], overwritten = [];
+      for (const item of items) {
+        job.check();
+        const name = mode === 'rename' ? await unusedName(target, item.name) : item.name;
+        const filename = path.join(target, name);
+        const savedTo = path.join(selected, name);
+        if (mode === 'skip' && await localKind(filename)) { skipped.push(savedTo); continue; }
+        if (await downloadItem(job, item, filename, mode === 'overwrite')) overwritten.push(savedTo);
+        saved.push(savedTo);
+      }
+      return { status: 'done', targetDir: selected, saved, skipped, overwritten, bytes: job.progress.transferredBytes };
     });
   }
-  async upload(connection, source, directory, name, update, check) {
-    check(); const info = await fs.lstat(source);
-    if (info.isSymbolicLink()) throw new Error('远程粘贴暂不支持符号链接，请选择实际文件。');
-    if (info.isDirectory()) {
-      const result = await connection.request('create', { path: directory, name, kind: 'directory', unique: true });
-      for (const entry of await fs.readdir(source)) await this.upload(connection, path.join(source, entry), result.path, cleanName(entry), update, check);
-      return result.path;
+  async paste(project, directory, options) {
+    const ssh = typeof project === 'string' || project.kind === 'ssh';
+    const projectId = typeof project === 'string' ? project : project.id;
+    if (ssh) remotePath(directory, true);
+    else cleanRelative(directory, true);
+    const mode = options === undefined ? 'rename' : conflictMode(options);
+    return this.run(projectId, '正在粘贴文件…', 'paste', async job => {
+      const sources = await this.clipboard('read');
+      job.check();
+      if (!Array.isArray(sources) || !sources.length) throw new Error('剪贴板中没有可粘贴的文件。');
+      if (!ssh) return this.pasteLocal(project, directory, sources, job);
+      const copy = this.lastRemoteCopy;
+      const direct = copy?.projectId === projectId && copy.stagedPaths.length === sources.length && copy.stagedPaths.every((value, i) => sources[i] === value);
+      const result = await uploadEntries(job, directory, transferPaths(sources, localPath), mode, direct ? copy.paths : null);
+      if (result.status === 'conflict') return { ...result, pasted: [] };
+      const { uploaded: pasted, skipped, overwritten } = result;
+      return options === undefined ? { pasted } : { status: 'done', pasted, skipped, overwritten };
+    });
+  }
+  async pasteLocal(project, directory, sources, { update, check }) {
+    if (sources.length > TRANSFER_LIMITS.maxSelections) throw new Error('剪贴板中没有可粘贴的文件。');
+    const pasted = [];
+    for (const source of sources) {
+      check(); if (typeof source !== 'string' || !path.isAbsolute(source)) throw new Error('无效的剪贴板文件。');
+      const name = cleanName(path.basename(source)); update(`正在粘贴：${name}`, name);
+      const parent = await directoryPath(project, directory);
+      const info = await fs.lstat(source);
+      if (info.isDirectory() && inside(await fs.realpath(source), parent)) throw new Error('不能把文件夹复制到它自身内部。');
+      const targetName = await unusedName(parent, name);
+      const staging = path.join(parent, `.agentrix-copy-${randomUUID()}`);
+      try {
+        await fs.cp(source, staging, { recursive: true, force: false, errorOnExist: true, verbatimSymlinks: true, filter: () => { check(); return true; } });
+        check();
+        const target = path.join(parent, targetName);
+        try { await fs.lstat(target); throw new Error('目标文件已存在，请重试。'); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+        await this.move(staging, target);
+        pasted.push(path.posix.join(directory, targetName));
+      } finally { if (path.dirname(path.resolve(staging)) === parent) await fs.rm(staging, { recursive: true, force: true }); }
     }
-    if (!info.isFile()) throw new Error('只能粘贴普通文件或文件夹。');
-    update(`正在上传：${name}`);
-    const transfer = await connection.request('upload-start', { path: directory, name, size: info.size });
-    const handle = await fs.open(source, 'r');
-    try {
-      const buffer = Buffer.alloc(256 * 1024);
-      for (let offset = 0; offset < info.size;) {
-        check(); const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, info.size - offset), offset);
-        if (!bytesRead) throw new Error('源文件已变化，请重试。');
-        await connection.request('upload-chunk', { transfer: transfer.id, offset, data: buffer.subarray(0, bytesRead).toString('base64') });
-        offset += bytesRead;
-      }
-      check(); return (await connection.request('upload-finish', { transfer: transfer.id })).path;
-    } catch (error) { await connection.request('upload-cancel', { transfer: transfer.id }).catch(() => {}); throw error; }
-    finally { await handle.close(); }
+    return { pasted };
   }
 }
-module.exports = { FileOperations, cleanName, selections, directoryPath };
+
+async function localKind(filename) {
+  let info;
+  try { info = await fs.lstat(filename); }
+  catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (info.isSymbolicLink()) return 'link';
+  if (info.isDirectory()) return 'directory';
+  if (info.isFile()) return 'file';
+  throw new Error(UNSUPPORTED);
+}
+async function checkDirectory(directory, selected = false) {
+  if (await localKind(directory) !== 'directory') throw new Error(UNSUPPORTED);
+  // Resolve aliases above the selected directory once. Below it every parent must stay canonical.
+  const resolved = await fs.realpath(directory);
+  if (!selected && path.relative(directory, resolved)) throw new Error(UNSUPPORTED);
+  return resolved;
+}
+
+async function downloadItem(job, item, filename, overwrite) {
+  job.check();
+  await checkDirectory(path.dirname(filename));
+  const existing = overwrite && await localKind(filename);
+  if (existing) checkOverwrite(existing, item.kind, false);
+  try {
+    if (item.kind === 'file') return await downloadFile(job, item, filename, overwrite);
+    if (!existing) await fs.mkdir(filename);
+  } catch (error) {
+    if (error.code === 'EEXIST') throw new Error('目标文件已存在，请重试。');
+    throw error;
+  }
+  for (const child of item.children) await downloadItem(job, child, path.join(filename, child.name), overwrite);
+  return !!existing;
+}
+
+async function installDownload(job, temp, filename, overwrite) {
+  const parent = path.dirname(filename);
+  for (let attempt = 0; ; attempt++) {
+    await checkDirectory(parent);
+    const existing = overwrite && await localKind(filename);
+    if (existing) checkOverwrite(existing, 'file', false);
+    job.check();
+    try {
+      if (overwrite) await fs.rename(temp, filename);
+      else await fs.link(temp, filename);
+      return !!existing;
+    } catch (error) {
+      if (!overwrite && ['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) {
+        await checkDirectory(parent);
+        job.check();
+        await fs.copyFile(temp, filename, fs.constants.COPYFILE_EXCL);
+        return false;
+      }
+      if (!overwrite || process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 8) throw error;
+      await delay(Math.min((attempt + 1) * 100, 400), undefined, { signal: job.signal });
+    }
+  }
+}
+
+async function downloadFile(job, { source, name, size }, filename, overwrite) {
+  const temp = path.join(path.dirname(filename), `.agentrix-download-${randomUUID()}.tmp`);
+  let handle = await fs.open(temp, 'wx', 0o600);
+  try {
+    job.update(`正在下载：${name}`, name);
+    for (let offset = 0; offset < size;) {
+      const length = Math.min(CHUNK_BYTES, size - offset);
+      const encoded = await job.request('read', { path: source, offset, length });
+      if (typeof encoded !== 'string') throw new Error('远程文件信息无效。');
+      const bytes = Buffer.from(encoded, 'base64');
+      if (!bytes.length || bytes.length > length) throw new Error('远程文件已变化，请重试。');
+      await handle.writeFile(bytes);
+      offset += bytes.length;
+      job.progress.transferredBytes += bytes.length;
+      job.update(`正在下载：${name}`, name);
+    }
+    await handle.sync();
+    await handle.close();
+    handle = null;
+    const replaced = await installDownload(job, temp, filename, overwrite);
+    job.progress.doneFiles++;
+    job.update(`正在下载：${name}`, name);
+    return replaced;
+  } finally {
+    if (handle) await handle.close().catch(() => {});
+    await fs.rm(temp, { force: true }).catch(() => {});
+  }
+}
+
+async function remoteKinds(job, directory, items) {
+  const existing = new Map();
+  const limit = TRANSFER_LIMITS.maxSelections;
+  for (let i = 0; i < items.length; i += limit) {
+    const names = items.slice(i, i + limit).map(item => item.name);
+    const entries = await job.request('exists', { path: directory, names });
+    for (const { name, kind } of entries) {
+      if (!['file', 'directory', 'link'].includes(kind)) throw new Error(BAD_LISTING);
+      existing.set(name, kind);
+    }
+  }
+  return existing;
+}
+
+async function uploadEntries(job, directory, paths, mode, direct) {
+  let items;
+  if (mode === 'ask') {
+    items = await scanItems(job, paths, scanLocal);
+    const conflict = checkConflicts(items, await remoteKinds(job, directory, items), job.progress);
+    if (conflict) return conflict;
+    mode = 'rename';
+  }
+  if (direct) {
+    job.check();
+    const { signal } = job;
+    const remote = job.remote(), copyId = randomUUID();
+    const cancel = () => { remote.request('copy-cancel', { copyId }).catch(() => {}); };
+    signal.addEventListener('abort', cancel, { once: true });
+    try {
+      const result = await remote.request('copy', { sources: direct, directory, conflict: mode, copyId }, { signal, timeout: 10 * 60 * 1000 });
+      return { status: 'done', uploaded: result.copied, skipped: result.skipped, overwritten: result.overwritten };
+    } catch (error) {
+      job.check();
+      // Only a vanished source permits a staged upload. A local timeout drops the request without aborting its signal.
+      if (error.code !== 'ENOENT' && !/\[Errno 2\]|\bENOENT\b|No such file or directory/.test(error.message)) {
+        cancel();
+        throw error;
+      }
+    } finally {
+      signal.removeEventListener('abort', cancel);
+    }
+  }
+  items ??= await scanItems(job, paths, scanLocal);
+  const existing = mode === 'rename' ? new Map() : await remoteKinds(job, directory, items);
+  const uploaded = [], skipped = [], overwritten = [];
+  for (const item of items) {
+    job.check();
+    const target = path.posix.join(directory, item.name);
+    const kind = existing.get(item.name);
+    if (kind && mode === 'skip') { skipped.push(target); continue; }
+    uploaded.push(await uploadItem(job, item, directory, kind));
+    if (kind) overwritten.push(target);
+    if (mode !== 'rename') existing.set(item.name, item.kind);
+  }
+  return { status: 'done', uploaded, skipped, overwritten, bytes: job.progress.transferredBytes };
+}
+
+async function uploadItem(job, item, directory, existing) {
+  job.check();
+  if (existing) checkOverwrite(existing, item.kind, true);
+  const { name, kind, source, size } = item;
+  if (kind === 'directory') {
+    const target = existing ? path.posix.join(directory, name) : (await job.request('create', { path: directory, name, kind, unique: true })).path;
+    remotePath(target);
+    const kinds = existing && await remoteKinds(job, target, item.children);
+    for (const child of item.children) await uploadItem(job, child, target, kinds && kinds.get(child.name));
+    return target;
+  }
+  job.update(`正在上传：${name}`, name);
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const handle = await fs.open(source, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  let transfer;
+  try {
+    // The source may have been replaced between the local scan and the conflict check.
+    const info = await handle.stat();
+    if (!info.isFile() || info.size !== size || info.dev !== item.dev || info.ino !== item.ino) throw new Error('源文件已变化，请重试。');
+    transfer = await job.request('upload-start', { directory, name, size, overwrite: !!existing });
+    const buffer = Buffer.alloc(Math.min(size, CHUNK_BYTES));
+    for (let offset = 0; offset < size;) {
+      job.check();
+      const { bytesRead } = await handle.read(buffer, 0, Math.min(buffer.length, size - offset), offset);
+      if (!bytesRead) throw new Error('源文件已变化，请重试。');
+      await job.request('upload-chunk', { transfer: transfer.id, offset, data: buffer.subarray(0, bytesRead).toString('base64') });
+      offset += bytesRead;
+      job.progress.transferredBytes += bytesRead;
+      job.update(`正在上传：${name}`, name);
+    }
+    const result = await job.request('upload-finish', { transfer: transfer.id });
+    job.progress.doneFiles++;
+    job.update(`正在上传：${name}`, name);
+    return remotePath(result.path);
+  } catch (error) {
+    // Cleanup must outlive the operation's aborted signal and never hold up cancellation.
+    if (transfer) job.remote().request('upload-cancel', { transfer: transfer.id }).catch(() => {});
+    throw error;
+  } finally { await handle.close(); }
+}
+
+module.exports = { FileOperations, cleanName, selections, directoryPath, TRANSFER_LIMITS };

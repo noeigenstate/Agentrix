@@ -45,19 +45,24 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.doesNotMatch(rendered, /tell the owner what you launched|state them when you launch it/i);
     assert.match(rendered, /Agentrix notifies you when a role finishes or waits for input\./);
     assert.match(rendered, /Never wait, sleep, or poll just to keep a turn open\./);
-    assert.match(rendered, /Ask implementation roles for simple functional checks only\. When every role has handed back/);
+    assert.match(rendered, /Ask implementation roles for targeted tests of their part's rules, errors and invalid states \(not whole-repo sweeps\)\. When every role has handed back/);
     assert.match(rendered, /The risks: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment;/);
     assert.match(rendered, /payment;\s+concurrency, locks, atomic writes or crash recovery that no test covers\./);
-    assert.match(rendered, /Send an independent check by risk: only for a risk listed in step 1 or when the\s+owner asks\./);
-    assert.match(rendered, /owner asks\. Parts built to a written interface whose own and whole tests pass need none: that command is the\s+check\./);
-    assert.match(rendered, /When a check is due, start it, then run that command in the same turn, both at once;/);
+    assert.match(rendered, new RegExp(
+      'Send an independent check\\s+by risk: only for a risk listed in step 1, when multiple roles share a stateful '
+      + 'contract or state machine whose shared\\s+rules lack tests, or when the owner asks\\.',
+    ));
+    assert.match(rendered, new RegExp(
+      'owner asks\\. Independent parts built to a written interface whose own and whole tests pass\\s+'
+      + 'need none: that command is the check\\.',
+    ));
+    assert.match(rendered, /When a check is due, start it, then run that command in the same turn, both at\s+once;/);
     assert.doesNotMatch(rendered, /cross-module|clearly larger/);
     assert.match(rendered, /In a local native session, start two or more independent parts with one `start_roles` call: list its `roles` the\s+heaviest part first/);
     assert.match(rendered, /`ownerSections` \(titles at `#`, `##` or `###`, or keywords\) only picks a whole independent\s+task or chapter of a long spec;/);
     assert.match(rendered, /Leave it out when rules the part needs may sit outside its sections\./);
     assert.match(rendered, /`start_roles` takes `shared` once for all its roles\./);
-    assert.match(rendered, /`\[Agentrix\] Auto-check \(<command>, <ms>ms\): exit <code>`\. With `exit 0` and no problem, decision or open item from\s+any role/);
-    assert.match(rendered, /any role, that run is your one command: report without running tests again\./);
+    assert.match(rendered, /`\[Agentrix\] Auto-check \(<command>, <ms>ms\): exit <code>`\. With `exit 0` and no problem, decision, open item or step 1\s+risk check due, that run is your one command: report without running tests again\./);
     assert.match(rendered, /^\| `start_roles` \| In a local native session, starts 1 to 20 roles of one turn together/m);
     assert.match(rendered, /End only processes you started, by the process id you noted, even a server for a final check; never by program\s+name/);
     assert.match(rendered, /never by program\s+name \(`taskkill \/IM`, `pkill`, `killall`\), which Agentrix refuses\./);
@@ -157,7 +162,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /start any remaining task on the idle roles at once without waiting for slower ones, and end the turn\. wakeAlone: true makes a start wake you alone\./);
     assert.doesNotMatch(note, /once when all have ended|held over 5 minutes/);
     // A clean batch's automatic test run stands in for the lead's one command.
-    assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report\./);
+    assert.match(note, /A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report if no \(3\) check is due\./);
     assert.doesNotMatch(note, /Agentrix notifies you when a role finishes|waits for input/);
   }
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
@@ -181,7 +186,7 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.doesNotMatch(note, /tell the owner what you launched/);
     assert.match(note, /Delegate multistep investigations and long commands; /);
     assert.match(note, /never wait or poll just to keep a turn open\./);
-    assert.match(note, /Ask implementation roles for simple functional checks only\. Once every role has handed back/);
+    assert.match(note, /Ask builders for targeted tests of their part's rules, errors and invalid states\. Once every role has handed back/);
     assert.match(note, /Return only blocking problems to the builder; list other suggestions as open items for the owner\./);
     assert.doesNotMatch(note, /comprehensive testing/);
   }
