@@ -9,6 +9,7 @@ const ts = require('typescript');
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { createCodexRuntime, ROLE_INSTRUCTIONS } = require('../electron/features/codex-app-server/index.cjs');
+const { expandShortPath } = require('../electron/session-files.cjs');
 const { ISOLATION, OWN_AGENTS_LIMIT } = require('../electron/features/agent-projection/codex.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
@@ -192,7 +193,7 @@ test('read-only dispatch starts and resumes with a unique temp-only profile and 
     const { params: p } = server.threadRequests(resume ? 'thread/resume' : 'thread/start')[0];
     ids.add(p.permissions);
     assert.deepEqual([p.sandbox, p.approvalPolicy, p.runtimeWorkspaceRoots, p.config.default_permissions], [undefined, 'never', [], p.permissions]);
-    assert.deepEqual(p.config.permissions, { [p.permissions]: { filesystem: { ':root': 'read', [p.cwd]: 'read', [os.tmpdir()]: 'write' }, network: { enabled: true } } });
+    assert.deepEqual(p.config.permissions, { [p.permissions]: { filesystem: { ':root': 'read', [p.cwd]: 'read', [expandShortPath(os.tmpdir())]: 'write' }, network: { enabled: true } } });
     await session.send({ clientMessageId: 'probe', text: 'Check' });
     assert.equal(server.wire.find(row => row.method === 'turn/start' && row.params.threadId).params.sandboxPolicy, undefined);
     await session.close();

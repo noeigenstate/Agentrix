@@ -50,6 +50,7 @@ class FileOperations {
     this.clipboard = clipboard || ((action, paths) => fileClipboard(integrationDir, action, paths));
     this.move = (source, target) => process.platform === 'win32' ? fileClipboard(integrationDir, 'move', [source, target]) : fs.rename(source, target);
     // Downloads left by an earlier run (one that ended without cleaning up) go at startup, before any new download starts.
+    this.cleaning = Promise.resolve();
     this.startup = this.cleanupCache().catch(() => {});
   }
   async run(project, operation, callback) {
@@ -142,7 +143,13 @@ class FileOperations {
   }
   // Remote downloads other than the current and previous committed ones. The download in progress is never touched. After
   // a restart the clipboard's download is unknown: the newest committed one is kept; an uncommitted one is a crash's rest.
-  async cleanupCache() {
+  // Serialize cleanups so startup and later calls never race fs.rm on the same directory (EPERM on Windows).
+  cleanupCache() {
+    const next = this.cleaning.then(() => this.runCleanupCache());
+    this.cleaning = next.catch(() => {});
+    return next;
+  }
+  async runCleanupCache() {
     if (!this.cacheRoot) return;
     const root = path.resolve(this.cacheRoot);
     let entries;

@@ -155,7 +155,8 @@ test('startup keeps the newest committed download, not a newer one a crash left 
   const { cache } = await heldDownload((await fixture(t)).directory);
   await fs.mkdir(path.join(cache, 'clipboard-crashed', '0'), { recursive: true });
   await fs.writeFile(path.join(cache, 'clipboard-crashed', '0', 'part.bin'), 'PART');
-  await new FileOperations({ cacheRoot: cache }).cleanupCache();
+  const service = new FileOperations({ cacheRoot: cache });
+  await Promise.all([service.cleanupCache(), service.cleanupCache()]);
   assert.deepEqual(await fs.readdir(cache), ['clipboard-held']);
 });
 
