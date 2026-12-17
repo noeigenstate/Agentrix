@@ -9,7 +9,8 @@ const metrics = (node: HTMLElement): ScrollMetrics => ({ scrollTop: node.scrollT
 export function shouldStickToBottom(stuck: boolean, current: ScrollMetrics, previous: ScrollMetrics, ours: boolean, userInitiated: boolean): boolean {
   if (ours) return stuck;
   if (bottomDistance(current) <= 40) return true;
-  const resized = current.scrollHeight !== previous.scrollHeight || current.clientHeight !== previous.clientHeight;
+  // Content that only grew (a reply being written) never moves the reader up, so an upward move in the same frame is still theirs.
+  const resized = current.scrollHeight < previous.scrollHeight || current.clientHeight !== previous.clientHeight;
   return userInitiated && !resized && current.scrollTop < previous.scrollTop ? false : stuck;
 }
 

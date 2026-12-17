@@ -45,6 +45,11 @@ test('container resizing and content shrinking do not look like an upward gestur
   assert.equal(shouldStickToBottom(true, metrics(500, 800), metrics(800), false, true), true);
 });
 
+test('scrolling up while a reply is being written releases the bottom in the same frame', () => {
+  assert.equal(shouldStickToBottom(true, metrics(700, 1060), metrics(800), false, true), false);
+  assert.equal(shouldStickToBottom(true, metrics(700, 1060), metrics(800), false, false), true);
+});
+
 test('an unexplained upward scroll cannot release the bottom', () => {
   assert.equal(shouldStickToBottom(true, metrics(500), metrics(800), false, false), true);
 });

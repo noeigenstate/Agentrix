@@ -3,9 +3,13 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "远程文件双向互通", text: "远程文件弹窗支持上传本地文件与文件夹、拖拽上传、多选与目录下载、本地与远程双向复制粘贴及同机直拷，同名项可选择保留两者、覆盖或跳过。", group: "new", highlight: true },
-  { title: "后台等待不断连", text: "Antigravity 会话在等待后台命令、定时任务或子代理期间不再被 10 分钟静默或 30 分钟上限误判为卡死并强制提示重连。", group: "new" },
-  { title: "异常状态测试加固", text: "团队成员默认补齐非法或停用状态、重复调用及完整字段夹具测试，多人共享状态机改动也会按需触发独立复核。", group: "new" },
+  { title: "重启即见旧对话", text: "重启软件后，Claude 的旧对话直接从保存的记录里显示，不再等助手启动完才出现，也不再闪出「会话正在启动」的误导提示。", group: "new", highlight: true },
+  { title: "历史不再空等", text: "切换总指挥前的旧对话一时读不全时，先显示已经读到的部分，不再空白等上半分钟。", group: "new" },
+  { title: "大图缩略图恢复", text: "汇报、回复和文件夹里较大的图片重新显示缩略图，之前后台生成时会中断，图片不出现。", group: "new" },
+  { title: "界面更细腻", text: "按钮悬停时颜色平滑过渡，对话滚到上下边缘时文字柔和淡出，助手边写边往上翻不再被拉回底部，「团队与模型」顶部的按钮对齐成一行。", group: "new" },
+  { title: "远程文件双向互通", text: "远程文件弹窗支持上传本地文件与文件夹、拖拽上传、多选与目录下载、本地与远程双向复制粘贴及同机直拷，同名项可选择保留两者、覆盖或跳过。" },
+  { title: "后台等待不断连", text: "Antigravity 会话在等待后台命令、定时任务或子代理期间不再被 10 分钟静默或 30 分钟上限误判为卡死并强制提示重连。" },
+  { title: "异常状态测试加固", text: "团队成员默认补齐非法或停用状态、重复调用及完整字段夹具测试，多人共享状态机改动也会按需触发独立复核。" },
   { title: "自动并行副本", text: "同角色忙碌且写入文件不重叠时，自动派生临时编号副本并发执行（每席位最多 4 个），完成后自动释放，不改动团队配置。" },
   { title: "原话直达角色", text: "后续自动轮次也会把你的原话和图片原样交给角色，按章节分发时保留上级公共规则并附全文路径，减少转述漏项。" },
   { title: "模型盘蓝色标记", text: "模型路由的模型盘、下拉菜单和角色卡里，Antigravity 名下的模型圆点改为专属蓝色，与 Claude 橙色、Codex 绿色一眼区分。" },

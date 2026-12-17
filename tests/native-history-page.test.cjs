@@ -182,6 +182,57 @@ test('unavailable native host rejects native:history-page', () => {
   assert.throws(() => handles.get('native:history-page')('t', 'r', { cursor: 'mem:1' }), /原生会话暂不可用/);
 });
 
+test('a local Claude pane reopened after a restart shows its saved messages from the transcript alone, and opens without them when it cannot be read', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-reopen-'));
+  const fake = fakeSdk(), emitted = [], id = fake.sessionId;
+  let readable = true;
+  fake.sdk.getSessionMessages = async () => {
+    if (!readable) throw new Error('synthetic unreadable transcript');
+    return [{ type: 'user', uuid: 'old-ask', session_id: id, message: { content: 'Earlier input' } },
+      { type: 'assistant', uuid: 'old-answer', session_id: id, message: { id: 'old-answer', content: [{ type: 'text', text: 'Earlier answer' }] } }];
+  };
+  const claude = createClaudeRuntime({ directory, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'synthetic-only',
+    safeStorage: { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() } });
+  claude.credentials.save('sk-ant-offline-reopen-not-a-real-key');
+  const router = createRouter({ claude, settings: { get: () => ({}) }, emit: event => emitted.push(event),
+    resolveSpec: (terminalId, agent) => ({ owner: 'gui', kind: 'local', agent, projectId: 'p', terminalId, cwd: directory, providerSessionId: id,
+      env: { PATH: '', HOME: directory, CLAUDE_CONFIG_DIR: path.join(directory, 'claude') } }) });
+  t.after(async () => { await router.close(); await claude.close(); fs.rmSync(directory, { recursive: true, force: true }); });
+  const shown = pane => router.snapshot(pane).events.filter(event => event.type === 'item.upsert').map(event => event.payload.content.text);
+
+  const { runtimeSessionId } = await router.start('t', { agent: 'claude', resume: true });
+  assert.deepEqual([shown('t'), router.snapshot('t').state], [['Earlier input', 'Earlier answer'], 'idle']);
+  assert.equal(fake.calls.length, 0, 'no CLI is started to show them');
+  assert.equal(emitted.some(event => event.replay || event.type === 'turn.completed'), false, 'old messages announce nothing');
+  await router.stop('t', runtimeSessionId);
+
+  readable = false;
+  await router.start('t', { agent: 'claude', resume: true });
+  assert.deepEqual([shown('t'), router.snapshot('t').state], [[], 'idle']);
+});
+
+test('the window’s resume of a pane main is already opening is that start, and shares its failure', async t => {
+  const gate = Promise.withResolvers(), made = [];
+  const codex = { create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    const runtime = { resume: async () => { await gate.promise; if (spec.terminalId === 'bad') throw new Error('打不开。'); stream.publish('session.state', { state: 'idle', reason: null }); return { providerSessionId: 'saved' }; },
+      snapshot: stream.snapshot, close: async () => {} };
+    made.push(runtime); return runtime;
+  } };
+  const router = createRouter({ codex, claude: { usage: { summary: () => ({}) } }, settings: { get: () => ({}) }, emit: () => {},
+    resolveSpec: (terminalId, agent) => ({ owner: 'gui', agent, projectId: 'p', terminalId, cwd: '/p', providerSessionId: `saved-${terminalId}` }) });
+  t.after(() => router.close());
+  const handles = new Map();
+  registerIpc({ handle: (name, run) => handles.set(name, run), router, settings: { get: () => ({}) }, claude: { credentials: { status: () => ({ saved: false }) } } });
+  const asked = ['good', 'bad'].flatMap(pane => [router.start(pane, { agent: 'codex', resume: true }), handles.get('native:resume')(pane, { agent: 'codex' })]);
+  gate.resolve();
+  const [first, joined, failed, joinedFailure] = await Promise.allSettled(asked);
+  assert.equal(joined.value?.runtimeSessionId, first.value.runtimeSessionId);
+  assert.equal(failed.status, 'rejected');
+  assert.equal(joinedFailure.reason?.message, failed.reason.message);
+  assert.equal(made.length, 2, 'one start for each pane');
+});
+
 test('claude prepareResume with silent option archives up to 1000 records without replay IPC storm', async t => {
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-claude-silent-'));
   const fake = fakeSdk(), emitted = [], id = fake.sessionId;

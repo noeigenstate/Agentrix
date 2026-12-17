@@ -118,6 +118,7 @@
   "退出应用": "Quit",
   "完成": "Done",
   "正在打开工作区…": "Opening workspace…",
+  "正在打开对话…": "Opening the conversation…",
   "搜索项目或路径…": "Search projects or paths…",
   "搜索项目": "Search projects",
   "清除搜索": "Clear search",
@@ -3753,5 +3754,13 @@
   "后台等待不断连": "No disconnect while waiting",
   "Antigravity 会话在等待后台命令、定时任务或子代理期间不再被 10 分钟静默或 30 分钟上限误判为卡死并强制提示重连。": "Antigravity sessions waiting on background commands, scheduled timers or subagents are no longer disconnected as hung after 10 minutes of silence or 30 minutes total.",
   "异常状态测试加固": "Stronger negative-path checks",
-  "团队成员默认补齐非法或停用状态、重复调用及完整字段夹具测试，多人共享状态机改动也会按需触发独立复核。": "Team builders now cover invalid or inactive states, repeat calls and full-field fixtures by default, and multi-role shared state-machine changes trigger targeted review when needed."
+  "团队成员默认补齐非法或停用状态、重复调用及完整字段夹具测试，多人共享状态机改动也会按需触发独立复核。": "Team builders now cover invalid or inactive states, repeat calls and full-field fixtures by default, and multi-role shared state-machine changes trigger targeted review when needed.",
+  "重启即见旧对话": "Conversations back at once",
+  "重启软件后，Claude 的旧对话直接从保存的记录里显示，不再等助手启动完才出现，也不再闪出「会话正在启动」的误导提示。": "After a restart, earlier Claude conversations show straight from their saved record instead of waiting for the assistant to start, and the misleading “The session is starting” message no longer flashes.",
+  "历史不再空等": "No blank history",
+  "切换总指挥前的旧对话一时读不全时，先显示已经读到的部分，不再空白等上半分钟。": "When the conversations from before a lead switch cannot be read in full yet, the part already read shows first instead of a blank of up to half a minute.",
+  "大图缩略图恢复": "Picture thumbnails back",
+  "汇报、回复和文件夹里较大的图片重新显示缩略图，之前后台生成时会中断，图片不出现。": "Larger pictures in reports, replies and folders show their thumbnails again; making them in the background used to break off and leave no picture.",
+  "界面更细腻": "Finer interface",
+  "按钮悬停时颜色平滑过渡，对话滚到上下边缘时文字柔和淡出，助手边写边往上翻不再被拉回底部，「团队与模型」顶部的按钮对齐成一行。": "Button colours change smoothly on hover, conversation text fades softly at the top and bottom edges, scrolling up while a reply is being written no longer jumps back to the end, and the buttons at the top of Team & models line up in one row."
 }

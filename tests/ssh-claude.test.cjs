@@ -203,15 +203,16 @@ test('a pane restarted with its saved SSH conversation is drawn with the earlier
     await first.runtime.start();
     const saved = (await first.turn('first words')).providerSessionId;
     await first.runtime.close();
-    const pane = sshPane(t, f, saved);
+    const pane = sshPane(t, f, saved), launched = f.opened().length;
     await pane.native.start('t', { agent: 'claude', resume: true });
     assert.deepEqual(pane.view(), [['user-message', 'first words'], ['agent-message', 'PACKAGED_CLAUDE_OK']]);
-    assert.deepEqual([pane.invalidated, resumed(f.opened().at(-1).args)], [[], saved]);
+    assert.deepEqual([pane.invalidated, f.opened().length], [[], launched], 'the earlier messages wait for no claude to start there');
     assert.ok(f.host.requests.some(message => message.op === 'claude-transcript' && message.sessionId === saved));
     // The conversation goes on in the same one, after the earlier messages.
     const session = pane.native.snapshot('t').runtimeSessionId;
     await pane.native.send('t', session, { clientMessageId: randomUUID(), text: 'again', images: [] }, 'gui');
     await pane.next(event => event.type === 'turn.completed', 'the next turn');
+    assert.equal(resumed(f.opened().at(-1).args), saved);
     assert.deepEqual(pane.view().map(([kind, text]) => text ?? kind), ['first words', 'PACKAGED_CLAUDE_OK', 'again', 'PACKAGED_CLAUDE_OK']);
   });
 
@@ -231,6 +232,8 @@ test('a pane whose saved SSH conversation the server no longer has says so once,
   await pane.native.start('t', { agent: 'claude', resume: true });
   assert.deepEqual(pane.emitted.filter(event => event.type === 'session.notice').map(event => event.payload), [{ code: 'conversation_missing' }]);
   assert.deepEqual([pane.view(), pane.invalidated], [[], [saved]]);
+  const session = pane.native.snapshot('t').runtimeSessionId;
+  await pane.native.send('t', session, { clientMessageId: randomUUID(), text: 'anew', images: [] }, 'gui');
   assert.equal(resumed(f.opened().at(-1).args), null);
 });
 

@@ -15,7 +15,7 @@ function registerIpc({ handle, router, settings, claude, remoteModels }) {
     assert(id(terminalId) && exact(options, ['agent', 'sessionId']) && canLead(adapter?.manifest)
       && (options.sessionId === undefined || adapter.nativePolicy.historyList && typeof options.sessionId === 'string'
         && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(options.sessionId)));
-    return router.start(terminalId, { ...options, resume: true });
+    return router.start(terminalId, { ...options, resume: true, ...(options.sessionId === undefined && { join: true }) });
   });
   handle('native:history', (terminalId, agent) => {
     assert(id(terminalId) && adapterOf(agent)?.nativePolicy.historyList);

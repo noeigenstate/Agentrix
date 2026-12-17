@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { PictureThumbnails, FILE_LIMIT } = require('../electron/features/files/picture-thumbnail.cjs');
+const { PictureThumbnails, dimensions, FILE_LIMIT } = require('../electron/features/files/picture-thumbnail.cjs');
 const { createDecoder } = require('../electron/features/files/picture-thumbnail-decoder.cjs');
 const { createFileCards } = require('../electron/features/files/file-cards.cjs');
 const values = require('../electron/picture-values.json');
@@ -42,11 +42,25 @@ test('concurrent thumbnails use asynchronous reads, await decoding and cache a v
 
 test('the decoder sends bytes to a sandbox and releases the renderer after a burst', async t => {
   const { EventEmitter } = require('node:events'), Module = require('node:module'), load = Module._load;
-  const ipcRenderer = new EventEmitter(), small = 'data:image/png;base64,SMALL';
-  const nativeImage = { createFromBuffer: bytes => ({ isEmpty: () => !bytes.equals(image(8)), getSize: () => ({ width: 8 }), toDataURL: () => small }) };
+  const ipcRenderer = new EventEmitter(), url = (type, text) => `data:${type};base64,${Buffer.from(text).toString('base64')}`;
+  // The sandboxed renderer's own decoder and canvas; its nativeImage encoders crash the process, so none is offered.
   t.mock.method(Module, '_load', function (name, ...args) {
-    return name === 'electron' ? { ipcRenderer, nativeImage } : load.call(this, name, ...args);
+    return name === 'electron' ? { ipcRenderer } : load.call(this, name, ...args);
   });
+  const page = { createImageBitmap: async blob => {
+    const size = dimensions(Buffer.from(await blob.arrayBuffer()));
+    if (!size) throw new Error('not a picture');
+    return { width: size[0], height: size[1] };
+  }, OffscreenCanvas: class {
+    constructor(width, height) { this.size = `${width}x${height}`; }
+    getContext() { return { fillRect() {}, drawImage() {} }; }
+    async convertToBlob({ type }) { return new Blob([this.size], { type }); }
+  } };
+  for (const [name, value] of Object.entries(page)) {
+    const had = Object.getOwnPropertyDescriptor(globalThis, name);
+    Object.defineProperty(globalThis, name, { configurable: true, writable: true, value });
+    t.after(() => { if (had) Object.defineProperty(globalThis, name, had); else delete globalThis[name]; });
+  }
   require('../electron/features/files/picture-thumbnail-preload.cjs');
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let views = 0, closed = 0;
@@ -65,7 +79,9 @@ test('the decoder sends bytes to a sandbox and releases the renderer after a bur
     port2 = { postMessage: data => this.port1.emit('message', { data }) };
   }
   const render = createDecoder({ WebContentsView, MessageChannelMain });
-  assert.deepEqual(await Promise.all([render(image(8)), render(image(8))]), [small, small]);
+  const asUrl = width => 'data:image/png;base64,' + image(width).toString('base64');
+  assert.deepEqual(await Promise.all([render(image(8)), render(image(1280)), render(asUrl(1280)), render(asUrl(8)), render(Buffer.from('junk'))]),
+    [url('image/png', '8x8'), url('image/jpeg', '640x640'), url('image/jpeg', '640x640'), null, null]);
   t.mock.timers.tick(10000);
   assert.deepEqual([views, closed], [1, 1]);
 });

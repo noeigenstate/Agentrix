@@ -381,6 +381,23 @@ function createRouter({
   async function prepareRemoteResume(id, record, startup) {
     const { spec, nativePolicy, runtime } = record;
     const prepared = await nativePolicy.prepareResume(runtime, { allowFresh: false, silent: spec.owner !== 'dispatch' });
+    return adoptPrepared(id, record, startup, prepared);
+  }
+  // A started resume reads its earlier messages from the transcript alone: waiting for the CLI here left the pane blank.
+  async function replaySavedHistory(id, record, startup) {
+    const { spec, nativePolicy, runtime } = record;
+    let replayed;
+    try { replayed = await nativePolicy.replayHistory(runtime, { silent: spec.owner !== 'dispatch' }); }
+    catch (error) {
+      if (remoteNative(spec)) throw error;
+      // A transcript this computer cannot read costs the pane its earlier messages, never the session.
+      recordDiagnostic('history_unavailable', record, { error });
+      return startup;
+    }
+    return adoptPrepared(id, record, startup, replayed);
+  }
+  function adoptPrepared(id, record, startup, prepared) {
+    const { spec } = record;
     record.preparedResume = true;
     // One the server no longer has: the runtime said so and went on in a new one, so the pane forgets it. A record closed
     // meanwhile is no longer the pane's and changes nothing saved.
@@ -672,9 +689,20 @@ function createRouter({
     starting.set(id, run);
     return run;
   }
-  async function start(id, { agent, resume = false, launch = null, sessionId, restoring = false }) {
+  // The window's resume of the pane's latest conversation, asked while main is already opening it (a pane restored with the app is
+  // drawn before its conversation is), is that start: it ends as that one does.
+  async function joinStart(id, agent) {
+    const run = starting.get(id);
+    await run.promise;
+    if (run.error) throw run.error;
+    const record = sessions.get(id);
+    if (record?.spec.agent !== agent) throw new Error('会话已变化，请刷新后重试。');
+    return { runtimeSessionId: record.spec.runtimeSessionId };
+  }
+  async function start(id, { agent, resume = false, launch = null, sessionId, restoring = false, join = false }) {
     const requestedResume = resume === true;
     if (closed) throw new Error('session_closed');
+    if (join && starting.has(id)) return joinStart(id, agent);
     if (busy.has(id)) throw new Error('会话正在启动。');
     const startGen = forgotten.get(id) || 0;
     const isAlive = () => !closed && (forgotten.get(id) || 0) === startGen;
@@ -719,16 +747,16 @@ function createRouter({
       if (lock) occupied.add(lock);
       const runtime = record.runtime; sessions.set(id, record);
       let startup;
-      // An SSH pane's saved conversation is on the server, never in a transcript of this computer, so a resume replays it as a staged
-      // local resume does: the runtime reads it there (prepareResume), the record holds what it publishes, and flushBuffered hands the
-      // replayed items to the pane's stream.
-      const replays = remoteNative(spec) && resume && !!spec.providerSessionId && !!nativePolicy.prepareResume;
+      // A CLI that does not tell its saved conversation on resume has it replayed, here and on a server: the runtime reads the
+      // transcript where it is (replayHistory), the record holds what it publishes, and flushBuffered hands the replayed items to
+      // the pane's stream.
+      const replays = resume && !!spec.providerSessionId && !!nativePolicy.replayHistory;
       record.staged = replays;
       // A pane closed, replaced or stopped meanwhile: what the runtime starts late is closed, never taken for this start.
       const superseded = () => !isAlive() || sessions.get(id) !== record || record.releasing;
       try {
         startup = await runtime[resume ? 'resume' : 'start'](spec);
-        if (replays && !superseded()) startup = await prepareRemoteResume(id, record, startup);
+        if (replays && !superseded()) startup = await replaySavedHistory(id, record, startup);
       } catch (error) {
         if (superseded()) { await closeRecord(record).catch(() => {}); throw new Error('session_closed'); }
         // What the runtime said before failing reaches the pane as it would unstaged; no replayed item is kept.
@@ -749,7 +777,7 @@ function createRouter({
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
       pathChanged(agent, decision.path, reason); settleStart(spec, null); changed(requestedResume && remoteNative(spec) ? id : undefined);
       return { runtimeSessionId: spec.runtimeSessionId };
-    } finally { run.release(); }
+    } catch (error) { run.error = error; throw error; } finally { run.release(); }
   }
   function localSessions() {
     return [...sessions.values()].filter(record => {

@@ -383,6 +383,28 @@ function createClaudeSession(spec, emit, dependencies) {
   }
   // The saved conversation's messages, read where its CLI keeps them (an SSH session's on the server).
   const savedHistory = id => sessionHistory(sdk, spec, id, saved => remoteTranscript(remote.connection, saved, remoteAbort.signal));
+  async function resumableHistory(allowFresh) {
+    if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
+    let history = providerId ? await savedHistory(providerId) : [];
+    const unusable = !history || !history.length || history.some(message => message.session_id !== providerId);
+    // An SSH conversation the server no longer has (deleted, or another account's) is said once, and the session goes on in a new
+    // one; the router then forgets the saved one.
+    if (remote && providerId && unusable) {
+      history = [];
+      providerId = null; stream.provider(null);
+      publish('session.notice', { code: 'conversation_missing' });
+    } else if (!history || !history.length && !allowFresh || history.some(message => message.session_id !== providerId)) throw new Error('resume_history_unavailable');
+    if (!history.length) { providerId = null; stream.provider(null); }
+    return history;
+  }
+  function replay(history, silent) {
+    const previous = replaying;
+    replaying = silent === true;
+    try {
+      for (const message of history.slice(-1000)) normalize({ ...message, isReplay: true });
+      normalize.settleReplay();
+    } finally { replaying = previous; }
+  }
   async function start() {
     if (closed || started) throw new Error('会话已停止。');
     setState('starting');
@@ -786,26 +808,16 @@ function createClaudeSession(spec, emit, dependencies) {
       keyRefused = false;
       return left;
     },
+    // The saved conversation drawn from its transcript alone, so the owner reads it without waiting for a CLI to start.
+    async replayHistory({ silent = spec.silentReplay === true } = {}) {
+      replay(await resumableHistory(false), silent);
+      return { providerSessionId: providerId };
+    },
     async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
-      if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
       // Read the actual persisted chain, then initialize a real resumed CLI with an empty input queue.
-      let history = providerId ? await savedHistory(providerId) : [];
-      const unusable = !history || !history.length || history.some(message => message.session_id !== providerId);
-      // An SSH conversation the server no longer has (deleted, or another account's) is said once, and the session goes on in a new
-      // one; the router then forgets the saved one.
-      if (remote && providerId && unusable) {
-        history = [];
-        providerId = null; stream.provider(null);
-        publish('session.notice', { code: 'conversation_missing' });
-      } else if (!history || !history.length && !allowFresh || history.some(message => message.session_id !== providerId)) throw new Error('resume_history_unavailable');
-      if (!history.length) { providerId = null; stream.provider(null); }
+      const history = await resumableHistory(allowFresh);
       await prepare(true);
-      const previous = replaying;
-      replaying = silent === true;
-      try {
-        for (const message of history.slice(-1000)) normalize({ ...message, isReplay: true });
-        normalize.settleReplay();
-      } finally { replaying = previous; }
+      replay(history, silent);
       return { providerSessionId: providerId };
     },
     connection,

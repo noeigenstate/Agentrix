@@ -4,7 +4,7 @@
 // waiting on the owner and the question about a run-mode change.
 import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
-import { ArrowDown, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
+import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { t } from '../../shared/i18n';
@@ -148,14 +148,15 @@ function conversationOf(view: ConversationView) {
       <ModeQuestion terminalId={terminalId} sessionId={sessionId} state={model.modeChange} />
     </div>}
   </>;
-  const pages = model.history;
+  const pages = model.history, opening = view.restoring && !entries.length && !pending.prompts.length;
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
     status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
     asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
     quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
-      {pages.error && <p role="status">{pages.error}</p>}</> } }}>
+      {pages.error && <p role="status">{pages.error}</p>}
+      {opening && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>}</> } }}>
     <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!view.settled} inserts={inserts} onError={view.onError} onOpenLink={view.onOpenLink}>{afterFeed}</ConversationFeed>
   </ConversationDecorations.Provider>;
 }

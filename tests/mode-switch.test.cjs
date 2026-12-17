@@ -182,6 +182,7 @@ function fakeModeProvider(state) {
         }
         return { providerSessionId: spec.providerSessionId };
       },
+      replayHistory: () => runtime.prepareResume(),
       async send(input) {
         if (state.rejectNext) {
           state.rejectNext = false;

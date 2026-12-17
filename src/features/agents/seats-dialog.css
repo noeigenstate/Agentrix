@@ -177,9 +177,10 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-picker-efforts > span { margin-inline-end: 4px; }
 .seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 14px; cursor: pointer; }
 .seats-switch i { position: relative; width: 38px; height: 22px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); }
-.seats-switch i::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--text-3); }
+.seats-switch i::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--text-3);
+  transition: transform var(--motion-fast) var(--ease-out); }
 .seats-switch[aria-checked="true"] i { background: var(--bg-selected); border-color: var(--border-hover); }
-.seats-switch[aria-checked="true"] i::before { left: 18px; background: var(--text-1); }
+.seats-switch[aria-checked="true"] i::before { transform: translateX(16px); background: var(--text-1); }
 
 /* 其他模型…, the fast switch's reason, and a model that left the provider's list. */
 .seats-menu-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 0; }
@@ -225,8 +226,7 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 
 .seats-tabs { display: flex; flex: none; gap: 4px; }
 .seats-tabs .seats-btn { border-color: transparent; }
-.seats-tabs [aria-selected="true"] { position: relative; background: var(--bg-selected); color: var(--text-1); }
-.seats-tabs [aria-selected="true"]::after { content: ''; position: absolute; inset: auto 12px 0; height: 2px; background: var(--text-1); }
+.seats-tabs [aria-selected="true"] { background: var(--bg-selected); color: var(--text-1); }
 .seats-tab-count { color: var(--text-2); font-weight: 400; }
 @media (max-height: 840px) {
   .seats-chart { padding-block: 12px; }
@@ -255,7 +255,6 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-dialog-content { display: flex; flex: 1; flex-direction: column; min-height: 0; }
 .seats-sources, .seats-library-tools, .seats-role-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .seats-sources { flex: none; gap: 4px; }
-.seats-save { display: grid; gap: 2px; text-align: center; }
 .seats-scope-note { color: var(--text-2); font-size: 14px; line-height: 16px; font-weight: 400; }
 .seats-library { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px; background: var(--bg-app); }
 .seats-library-tools { margin-bottom: 16px; }

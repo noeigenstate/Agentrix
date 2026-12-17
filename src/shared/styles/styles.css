@@ -78,9 +78,11 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 /* One button font size (14/600) and two heights: 32 standard, 28 inline (a small button, the titlebar's tools). */
 .button.small { height: 28px; padding: 0 12px; }
 .titlebar-tools .button { height: 28px; padding: 0 12px; gap: 6px; }
-/* A press sinks the button a little (transform only, so nothing moves around it). The transition has no weight, so a view's own transition wins;
-   the window's buttons fill the bar's edge and stay still. */
-:where(.button, .icon-button) { transition: transform var(--motion-press) var(--ease-out); }
+/* A press sinks the button a little (transform only, so nothing moves around it), and a hover's fill and ink come and go softly on every button. Neither
+   has weight, so a view's own transition wins; the window's buttons fill the bar's edge and stay still. */
+:where(button) { transition: background-color .12s ease, border-color .12s ease, color .12s ease; }
+:where(.button, .icon-button) { transition-property: background-color, border-color, color, transform; transition-duration: .12s, .12s, .12s, var(--motion-press);
+  transition-timing-function: ease, ease, ease, var(--ease-out); }
 :is(.button, .icon-button):active:not(:disabled, .window-actions .icon-button) { transform: scale(.97); }
 .text-button { display: inline-flex; gap: 5px; align-items: center; padding: 4px 0; border: 0; background: transparent; font-size: 12px; color: var(--text-2); white-space: nowrap; }
 .text-button:hover:not(:disabled) { color: var(--text-1); }

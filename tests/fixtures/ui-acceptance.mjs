@@ -83,8 +83,10 @@ function leadEvents(projectId, terminalId) {
     transport: 'claude-sdk', projectId, terminalId, runtimeSessionId: 'fixture-lead', providerSessionId: null, runId: null, turnId: 'turn-1', itemId, replay: true, type, payload });
   return [event(1, 'session.state', { state: 'idle' }), event(2, 'turn.started', { origin: 'user', clientMessageId: 'c1' }),
     event(3, 'item.upsert', { kind: 'user-message', status: 'completed', content: { text: '请检查窗口。', clientMessageId: 'c1' } }, 'u1'),
-    event(4, 'item.delta', { channel: 'text', text: '已派给测试核对窗口。' }, 'm1'),
-    event(5, 'turn.completed', { status: 'completed', error: null })];
+    event(4, 'item.upsert', { kind: 'tool', status: 'completed', content: { name: 'memory_remember', server: 'agentrix',
+      input: { key: note.key, summary: note.summary, text: note.text, quote: note.quote }, output: JSON.stringify({ key: note.key, updated: false }) } }, 'n1'),
+    event(5, 'item.delta', { channel: 'text', text: '已派给测试核对窗口。' }, 'm1'),
+    event(6, 'turn.completed', { status: 'completed', error: null })];
 }
 
 export async function installFixture(app, page, projectId) {

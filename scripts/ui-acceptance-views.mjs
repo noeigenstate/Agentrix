@@ -275,14 +275,13 @@ async function pictureMention({ app, page, shot }) {
   };
   const kept = held => check('文字、图片和收件人留在输入框', held.words && held.picture && held.target, JSON.stringify(held));
 
-  const thrown = await sendAs('thrown'), toast = page.locator('.error-toast');
-  await toast.filter({ hasText: refusals.thrown }).waitFor();
+  const thrown = await sendAs('thrown'), told = page.locator('.native-error');
+  await told.filter({ hasText: refusals.thrown }).waitFor();
   await page.waitForFunction(words => document.querySelector('.reading-composer textarea')?.value === words, words);
-  await shot('refused', page.locator('body'), [label('拒收原因', '.error-toast span'), field('附加的图片', '.reading-attachments .reading-user-image'),
+  await shot('refused', page.locator('body'), [label('拒收原因', '.native-error'), field('附加的图片', '.reading-attachments .reading-user-image'),
     label('收件人', '.reading-mention-target'), field('输入框', '.reading-composer textarea')],
   [thrown, kept(await composerHolds(page, words)), check('没有留下发出的气泡', await page.locator('.reading-room-sent').count() === 0),
-    await standsAbove(page, '.reading-composer')]);
-  await toast.getByRole('button').click();
+    await standsAbove(page, '.reading-composer', '.native-error')]);
 
   const failed = await sendAs('failed'), lost = page.locator('.reading-room-sent.is-undelivered');
   await lost.waitFor();
@@ -301,6 +300,12 @@ async function pictureMention({ app, page, shot }) {
     [taken, check('图片已显示', await bubble.locator('.reading-user-image img').evaluate(img => img.complete && img.naturalWidth > 0)),
       check('送达状态', (await bubble.locator('small[role=status]').innerText()).trim() === '已送达'),
       check('输入框已清空', held.words && !held.picture && !held.target, JSON.stringify(held))]);
+}
+
+// A conversation that has just opened is still on its way to its end: measured before that, a message looks in view and then scrolls off.
+async function openedAtEnd(page, locator) {
+  await locator.waitFor();
+  await page.waitForFunction(() => { const feed = document.querySelector('.reading-scroll'); return feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 1; });
 }
 
 // The conversation follows its newest step until the reader scrolls by hand (useStickToBottom), so an earlier message is brought into view by the
@@ -323,6 +328,7 @@ async function wheelIntoView(page, locator) {
 // The owner's recorded messages, each with main's receipt for every role it went to; the words stay as written. Waiting for an offline role and queued
 // behind another role read in the neutral status colour; 撤回 on the waiting one asks main to take it back for that role.
 async function receiptsView({ app, page, shot }) {
+  await openedAtEnd(page, page.locator('[data-room-entry="fixture:room:owner:' + receipts[0].id + '"] .room-said'));
   for (const sent of receipts) {
     const item = page.locator('[data-room-entry="fixture:room:owner:' + sent.id + '"] .room-said'), text = item.locator('p');
     await wheelIntoView(page, item);
@@ -400,11 +406,11 @@ async function narrowReport({ page, shot }) {
 }
 
 // Where the app's message stands against a chat input: above it with a gap, inside the window.
-async function standsAbove(page, input) {
-  const { toast, box, height } = await page.evaluate(selector => {
+async function standsAbove(page, input, message = '.error-toast') {
+  const { toast, box, height } = await page.evaluate(([selector, message]) => {
     const of = el => { const b = el.getBoundingClientRect(); return { top: b.top, bottom: b.bottom }; };
-    return { toast: of(document.querySelector('.error-toast')), box: of(document.querySelector(selector)), height: innerHeight };
-  }, input);
+    return { toast: of(document.querySelector(message)), box: of(document.querySelector(selector)), height: innerHeight };
+  }, [input, message]);
   const gap = box.top - toast.bottom;
   return check('提示在输入框上方并留出间距', gap >= 8 && toast.top >= 0 && toast.bottom <= height, '间距 ' + gap.toFixed(1) + ' 像素');
 }

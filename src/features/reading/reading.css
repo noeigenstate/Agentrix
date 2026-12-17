@@ -24,6 +24,9 @@
    size for fitting, and the reading popup moves xterm out of this host, so the popup's terminal draws. */
 .terminal-split-body[data-reading="true"] > .terminal-host .xterm-screen { display: none; }
 .reading-scroll-area { position: relative; flex: 1; min-height: 0; display: flex; }
+/* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. */
+.reading-scroll-area::before { content: ''; position: absolute; inset: 0 var(--reading-gutter); z-index: 1; pointer-events: none;
+  background: linear-gradient(var(--bg-card), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--bg-card)) bottom / 100% 8px no-repeat; }
 .reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex;
   flex-direction: column; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
   outline: none; }

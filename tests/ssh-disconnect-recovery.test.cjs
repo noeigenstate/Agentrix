@@ -743,6 +743,7 @@ test('slow SSH reconnect handshake measures stableMs from activation and rebinds
         start: open,
         resume: open,
         prepareResume: async () => ({ providerSessionId: CONV_ID }),
+        replayHistory: async () => ({ providerSessionId: CONV_ID }),
         async send(input) {
           if (shouldThrowSend) throw new Error('SSH channel closed mid-send');
           return { clientMessageId: input.clientMessageId, status: 'delivered' };

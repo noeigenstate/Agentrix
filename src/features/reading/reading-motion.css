@@ -21,6 +21,9 @@
 
 /* A sent bubble settles from "sending" to sent. */
 .reading-pending { transition: opacity var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
+/* A conversation on its way says so only when it takes a moment: a quick one opens without a flash. */
+.reading-status.is-opening { align-items: center;
+  animation: reading-enter-fade var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) 400ms backwards; }
 /* A group of steps opened. */
 .reading-tools-tree { animation: reading-enter-fade var(--motion-fast, 150ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
 /* The way back to the newest message pops up from its corner. */
@@ -37,11 +40,11 @@
 .reading-composer .icon-button.reading-send { transition: transform var(--motion-press, 90ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)); }
 .reading-composer .icon-button.reading-send:active:not(:disabled) { transform: scale(.92); }
 
-:root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree,
+:root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
   .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
   animation: none; }
 @media (prefers-reduced-motion: reduce) {
-  :root[data-motion="system"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree,
+  :root[data-motion="system"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
     .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
     animation: none; }
 }
