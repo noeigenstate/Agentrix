@@ -1,0 +1,9 @@
+import './suites/01-raft-safety.test.js';
+import './suites/02-raft-persistence-snapshot.test.js';
+import './suites/03-prevote-liveness.test.js';
+import './suites/04-linearizability-dedup.test.js';
+import './suites/05-shard-split-migration.test.js';
+import './suites/06-txn-2pc-waitdie.test.js';
+import './suites/07-membership-transfer.test.js';
+import './suites/08-real-process-cli.test.js';
+import './suites/09-baseline-regression.test.js';

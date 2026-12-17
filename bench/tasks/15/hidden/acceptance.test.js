@@ -1,0 +1,10 @@
+import './suites/01-types-3vl-expr.test.js';
+import './suites/02-ddl-constraints.test.js';
+import './suites/03-joins-subqueries.test.js';
+import './suites/04-cte-sets-agg-window.test.js';
+import './suites/05-tx-savepoints.test.js';
+import './suites/06-mvcc-ssi.test.js';
+import './suites/07-btree-differential.test.js';
+import './suites/08-fault-vfs-crash.test.js';
+import './suites/09-sigkill-subprocess.test.js';
+import './suites/10-io-budgets-cli-anticheat.test.js';
