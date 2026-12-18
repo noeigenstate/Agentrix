@@ -40,6 +40,10 @@ const write = (id, data) => page.evaluate(({ id, data }) => window.agentrix.writ
 async function launch() {
   application = await electron.launch({ executablePath: packaged ? path.join(root, 'release/win-unpacked/Agentrix.exe') : require('electron'), args: packaged ? [] : [root], cwd: root, env });
   page = await application.firstWindow();
+  // A failed check can leave unsaved text, and its leave-page question must not hide the failure: Electron lets the page go, or close()
+  // would wait forever, and the dialog Playwright still reports is answered here, or its own answer to the settled one would end the run.
+  await (await application.browserWindow(page)).evaluate(window => { window.webContents.on('will-prevent-unload', event => event.preventDefault()); });
+  page.on('dialog', dialog => dialog.accept().catch(() => {}));
   await application.evaluate(async ({ clipboard, ClipboardItem }) => { globalThis.clipboardBackup = await Promise.all((await clipboard.read()).filter(item => item.types.length).map(async item => new ClipboardItem(Object.fromEntries(await Promise.all(item.types.map(async type => [type, await item.getType(type)])))))); });
   await application.evaluate(({ dialog }) => { globalThis.editorResponses = []; dialog.showMessageBox = async (_window, options) => ({ response: options.title === '未保存的修改' ? globalThis.editorResponses.shift() ?? 2 : 1 }); });
   await page.waitForSelector('.project-panel');
@@ -113,7 +117,8 @@ try {
   assert.equal(await page.getByRole('button', { name: '编辑', exact: true }).count(), 0, 'text files start editable without an edit-button step');
   await editor.fill('saved\n保留中文');
   assert.equal(await page.locator('.preview-readonly').innerText(), '编辑模式 · 未保存，Ctrl+S 保存', 'one edit-mode label hints at Ctrl+S instead of offering buttons');
-  assert.equal(await page.locator('.file-preview-toolbar button').count(), 0, 'no save, stop-editing, refresh or copy buttons while editing');
+  const toolbarNames = await page.locator('.file-preview-toolbar button').evaluateAll(nodes => nodes.map(node => node.getAttribute('aria-label') ?? node.textContent));
+  assert.deepEqual(toolbarNames, ['刷新文件', '复制文件内容'], 'editing offers exactly refresh and copy: no save or stop-editing button');
   await page.keyboard.press('Control+s');
   await waitFor(async () => (await fs.readFile(path.join(project.path, 'src', 'main.txt'), 'utf8')) === 'saved\r\n保留中文', 'Ctrl+S saves with original CRLF');
   // Auto save (the default): a pause in typing writes the file, with no shortcut and without taking focus.
