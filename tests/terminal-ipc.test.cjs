@@ -26,6 +26,9 @@ test('only the first attach can answer its snapshot and only until that view fin
     assert.equal(attach(invalid).sessionId, null);
     write(invalid);
   }
+  // A read without a view joins nothing: the first real view still gets the session's one chance to answer.
+  assert.deepEqual(attach(), { sessionId: 'new', seq: 2, data: '\x1b[c\x1b[c' });
+  assert.equal(s.views, undefined);
   assert.equal(attach(a).first, true);
   assert.equal(attach(a).first, false);
   assert.equal(attach(b).first, false);

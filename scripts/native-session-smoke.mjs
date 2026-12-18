@@ -812,14 +812,22 @@ async function run(output, stages) {
     assert.equal(await box.isEnabled(), true, 'the message box stays usable while the agent works');
     checks.push('events drawn: message, reply, running status, request card and usable composer; tool disclosure and output hidden');
 
-    // Typing and sending in a small card never expands the project; a refused send keeps the words and says why.
+    // Typing and sending in a small card never expands the project; a refused send says why and waits whole, once, among the unsent messages,
+    // the box left empty, and 取回 brings the words back.
+    const unsent = view.locator('.reading-outbox li'), userMessages = await view.locator('.reading-user').count();
     await box.click(); await box.fill('hello'); await page.keyboard.press('Enter');
-    await waitFor(async () => (await box.inputValue()) === 'hello' && await view.locator('.native-error').count() > 0, 'the refused send brings the words back with its reason');
+    await waitFor(async () => await unsent.count() > 0 && await view.locator('.native-error').count() > 0, 'the refused send waits among the unsent messages with its reason');
+    assert.deepEqual(await unsent.locator('.reading-notice-text').allInnerTexts(), ['hello']);
+    assert.notEqual((await view.locator('.native-error').innerText()).trim(), '', 'the reason is told');
+    assert.deepEqual([await box.inputValue(), await view.locator('.reading-user').count()], ['', userMessages], 'the box is left empty and nothing is drawn as sent');
+    await page.screenshot({ path: path.join(output, 'native-unsent.png') });
+    await unsent.getByRole('button', { name: '取回', exact: true }).click();
+    await waitFor(async () => (await box.inputValue()) === 'hello' && await unsent.count() === 0, '取回 brings the refused words back into the box');
     assert.equal(await page.locator('.activity-pane').count(), 0, 'typing in the card did not expand the project');
     await request.getByRole('button', { name: '允许本次', exact: true }).click();
     await waitFor(async () => request.locator('[role="alert"]').count().then(count => count > 0), 'an answer the main process refuses shows its reason and the card stays');
     await page.screenshot({ path: path.join(output, 'native-small-card.png') });
-    checks.push('small card: typing and a refused send keep the words, the project stays small, a refused answer keeps the card');
+    checks.push('small card: a refused send waits among the unsent messages and comes back by 取回, the project stays small, a refused answer keeps the card');
 
     // A replay adds nothing; the request resolves and the card goes.
     const assistantBefore = await view.locator('.reading-assistant').count();

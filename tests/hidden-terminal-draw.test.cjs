@@ -144,7 +144,7 @@ async function coveredPane(t, renderer) {
     ['react-dom', 'react-dom/cjs/react-dom.production.js'], ['react-dom/client', 'react-dom/cjs/react-dom-client.production.js'],
     ['scheduler', 'scheduler/cjs/scheduler.production.js'],
   ].map(([name, filename]) => [name, fs.readFileSync(path.join(root, 'node_modules', filename), 'utf8')]));
-  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-renderer.ts', 'terminal-selection.ts']) {
+  for (const file of ['TerminalPane.tsx', 'terminal-fit.ts', 'terminal-renderer.ts', 'terminal-selection.ts', 'terminal-measure.ts']) {
     sources[file.replace(/\.tsx?$/, '')] = ts.transpileModule(fs.readFileSync(path.join(root, 'src/features/terminal', file), 'utf8'), {
       compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 },
     }).outputText;
@@ -155,7 +155,11 @@ async function coveredPane(t, renderer) {
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1024, height: 1100 } });
   page.setDefaultTimeout(30000 * timeoutScale);
-  await page.setContent('<div class="terminal-split-body" data-reading="true" style="position:relative;width:1000px;height:600px"></div>');
+  page.on('pageerror', error => t.diagnostic(`page error: ${error.stack}`));
+  // A secure page, as the app's own agentrix:// page is: a blank one has no crypto.randomUUID, which names the terminal's view.
+  const body = '<div class="terminal-split-body" data-reading="true" style="position:relative;width:1000px;height:600px"></div>';
+  await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body }));
+  await page.goto('https://app.test/');
   await page.addStyleTag({ path: path.join(root, 'node_modules/@xterm/xterm/css/xterm.css') });
   await page.addStyleTag({ path: path.join(root, 'src/features/reading/reading.css') });
   await page.addStyleTag({ content: '.terminal-host,.xterm { width:100%; height:100%; overflow:hidden; }' });
@@ -163,7 +167,7 @@ async function coveredPane(t, renderer) {
   await page.addScriptTag({ path: path.join(root, 'node_modules/@xterm/addon-webgl/lib/addon-webgl.js') });
   await page.evaluate(({ sources, renderer }) => {
     const noop = () => {}, disposable = { dispose: noop }, modules = new Map();
-    const fixture = window.fixture = { draws: [] };
+    const fixture = window.fixture = { draws: [], parsed: [], seq: 1 };
     // The paused resize waits for the reveal instead of an idle slot, as on a busy renderer.
     window.requestIdleCallback = () => 1; window.cancelIdleCallback = noop;
     const stubs = {
@@ -189,12 +193,23 @@ async function coveredPane(t, renderer) {
       return modules.get(key).exports;
     };
     window.agentrix = {
-      onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop, writeTerminal: noop, resizeTerminal: noop,
-      attachTerminal: async () => ({ ok: true, value: { sessionId: 'session', seq: 0, data: 'started while covered\r\n' } }),
+      onTerminalData: listener => { fixture.receive = listener; return noop; },
+      onTerminalPaste: () => noop, terminalFocus: noop, writeTerminal: noop, resizeTerminal: noop, detachTerminal: noop,
+      attachTerminal: async (_id, view) => {
+        fixture.view = view;
+        return { ok: true, value: { sessionId: view.sessionId, seq: fixture.seq, data: 'started while covered\r\n', first: true } };
+      },
+      terminalSnapshotParsed: (_id, view) => fixture.parsed.push([view.viewId, 'snapshot']),
+      terminalPacketParsed: (_id, view, seq) => fixture.parsed.push([view.viewId, seq]),
     };
     load('terminal-renderer').setTerminalRenderer(renderer);
     fixture.rows = () => [...document.querySelectorAll('.xterm-rows > div')].map(row => row.textContent).join('\n');
     fixture.write = text => new Promise(resolve => fixture.terminal.write(text, resolve));
+    // A live packet from main, which waits for this view to say it is parsed.
+    fixture.print = data => {
+      fixture.receive({ id: 'terminal', sessionId: 'session', seq: ++fixture.seq, data, replyView: fixture.view.viewId, needsAck: true });
+      return fixture.write('');
+    };
     fixture.frames = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
     fixture.gpu = () => !fixture.terminal._core._renderService._renderer.value._rowFactory;
     fixture.atBottom = () => fixture.terminal.buffer.active.viewportY === fixture.terminal.buffer.active.baseY;
@@ -219,10 +234,13 @@ test('a covered terminal fits and draws nothing, and uncovering repaints every r
   const coveredDraws = async text => page.evaluate(async text => {
     await window.fixture.frames();
     const before = window.fixture.draws.length;
-    await window.fixture.write(text); await window.fixture.frames();
+    await window.fixture.print(text); await window.fixture.frames();
     return { draws: window.fixture.draws.length - before, shown: window.fixture.rows().includes(text.trim()) };
   }, text);
   assert.deepEqual(await coveredDraws('output while covered\r\n'), { draws: 0, shown: false }, 'covered output is not drawn');
+  const { viewId, parsed } = await page.evaluate(() => ({ viewId: window.fixture.view.viewId, parsed: window.fixture.parsed }));
+  assert.ok(viewId);
+  assert.deepEqual(parsed, [[viewId, 'snapshot'], [viewId, 2]], 'a covered terminal still joins as a view and reports what it parsed');
 
   // Back to the terminal: one repaint of every row brings what came while covered.
   const rows = await page.evaluate(() => { window.fixture.draws.length = 0; document.querySelector('.terminal-split-body').dataset.reading = 'false'; return window.fixture.terminal.rows; });

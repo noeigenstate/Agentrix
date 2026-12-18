@@ -29,6 +29,11 @@ function registerTerminalViews({ handle, listen, findProject, getSession, getPag
   handle('terminal:attach', (id, view) => {
     findProject(id);
     const s = getSession(id);
+    // Without a view this only reads the session's output: it joins nothing, so it answers and holds nothing.
+    if (view === undefined && s && !s.nativeStructured) {
+      s.flush();
+      return { sessionId: s.sessionId, seq: s.seq, data: s.chunks.join('') };
+    }
     if (!matches(s, view) || (s.views?.has(view.viewId) && !connected(s, view))) return { sessionId: null, seq: 0, data: '' };
     s.flush();
     // The map survives the last detach. Creating it spends the session's only chance to answer startup output.

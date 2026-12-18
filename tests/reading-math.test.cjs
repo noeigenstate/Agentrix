@@ -289,12 +289,28 @@ const browserPath = [
   '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
 ].find(filename => filename && fs.existsSync(filename));
 
+// The reading view's own modules with all they import, in one script for the page; the diagram libraries, loaded only once a
+// diagram is drawn, stay out.
+async function readingBundle(root) {
+  const at = file => JSON.stringify(path.join(root, 'src/features/reading', file).replaceAll('\\', '/'));
+  const entry = `import { sanitizeReadingHtml } from ${at('Markdown.tsx')};
+    import { selectedWithin } from ${at('message-menu.ts')};
+    import { markReadingPaths } from ${at('reading-paths.ts')};
+    window.reading = { sanitizeReadingHtml, selectedWithin, markReadingPaths };`;
+  const { build } = await import('vite');
+  const { output } = await build({
+    configFile: false, root, logLevel: 'error', mode: 'production',
+    plugins: [{ name: 'fixture', resolveId: id => id === 'virtual:reading' ? '\0reading.js' : null, load: id => id === '\0reading.js' ? entry : null }],
+    build: { write: false, minify: false, target: 'es2022', rollupOptions: { input: 'virtual:reading', external: ['mermaid', 'three'], output: { format: 'iife', codeSplitting: false } } },
+  });
+  return output.find(file => file.type === 'chunk').code;
+}
+
 test('Chromium keeps XML-like formula source through DOMPurify and clips reply paint', {
   skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath,
   timeout: 30000,
 }, async t => {
   const { chromium } = require('playwright-core');
-  const ts = require('typescript');
   let browser;
   try {
     browser = await chromium.launch({ executablePath: browserPath, headless: true });
@@ -305,12 +321,6 @@ test('Chromium keeps XML-like formula source through DOMPurify and clips reply p
   t.after(() => browser.close());
   const page = await browser.newPage();
   const root = path.resolve(__dirname, '..');
-  const files = ['Markdown.tsx', 'markdown-math-sanitize.ts', 'message-menu.ts', 'reading-paths.ts', 'reply-links.ts', '../terminal/terminal-links.ts'];
-  const modules = Object.fromEntries(files.map(file => {
-    const source = fs.readFileSync(path.join(root, 'src/features/reading', file), 'utf8');
-    const compilerOptions = { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 };
-    return [file, ts.transpileModule(source, { compilerOptions }).outputText];
-  }));
   const sources = ['$E[X]>0$', '$a-->b$', String.raw`$\text{</style>}$`];
   const rendered = sources.map(parse);
   const wideMath = parse('$$' + 'x+'.repeat(45) + 'x$$');
@@ -319,7 +329,7 @@ test('Chromium keeps XML-like formula source through DOMPurify and clips reply p
     String.raw`$$\left(\frac{1}{\frac{2}{3}}\right)\tag{7}$$`,
     '$$' + 'x+'.repeat(100) + String.raw`\underbrace{x}_{\text{wide label}}$$`,
   ].map(parse);
-  await page.addScriptTag({ path: path.join(root, 'node_modules/dompurify/dist/purify.js') });
+  await page.addScriptTag({ content: await readingBundle(root) });
   const katexCss = require.resolve('katex/dist/katex.min.css');
   const fontCss = postcss.parse(fs.readFileSync(katexCss, 'utf8'), { from: katexCss });
   fontCss.walkDecls('src', declaration => {
@@ -333,7 +343,7 @@ test('Chromium keeps XML-like formula source through DOMPurify and clips reply p
   await page.addStyleTag({ path: path.join(root, 'src/shared/styles/themes.css') });
   await page.addStyleTag({ path: path.join(root, 'src/features/reading/reading.css') });
   const paths = parse('$\\unknown{src/main.ts}$ and ' + '\x60src/main.ts\x60');
-  const result = await browserMathFixture(page, modules, rendered, wideMath, paths, displays);
+  const result = await browserMathFixture(page, rendered, wideMath, paths, displays);
   assert.deepEqual(result.copied, sources);
   assert.equal(result.renderedMath, sources.length);
   assert.equal(result.containment, 'paint');
@@ -343,24 +353,9 @@ test('Chromium keeps XML-like formula source through DOMPurify and clips reply p
   await checkDisplayScroll(page, result.displays);
 });
 
-function browserMathFixture(page, modules, rendered, wideMath, paths, displays) {
-  return page.evaluate(({ modules, rendered, wideMath, paths, displays }) => {
-    const exports = new Map();
-    const load = name => {
-      if (name === 'dompurify') return { default: window.DOMPurify };
-      if (name === '../../shared/i18n') return { t: text => text };
-      const file = name.replace(/^\.\//, '');
-      if (!modules[file]) return {};
-      if (!exports.has(file)) {
-        const module = { exports: {} };
-        new Function('require', 'exports', modules[file])(load, module.exports);
-        exports.set(file, module.exports);
-      }
-      return exports.get(file);
-    };
-    const { sanitizeReadingHtml } = load('Markdown.tsx');
-    const { selectedWithin } = load('message-menu.ts');
-    const { markReadingPaths } = load('reading-paths.ts');
+function browserMathFixture(page, rendered, wideMath, paths, displays) {
+  return page.evaluate(({ rendered, wideMath, paths, displays }) => {
+    const { sanitizeReadingHtml, selectedWithin, markReadingPaths } = window.reading;
     const pathFixture = document.createElement('div');
     pathFixture.innerHTML = sanitizeReadingHtml(paths);
     markReadingPaths(pathFixture);
@@ -387,7 +382,7 @@ function browserMathFixture(page, modules, rendered, wideMath, paths, displays) 
     const hit = document.elementFromPoint(permission.left + 1, permission.top + 1).id;
     const scrolls = [...reply.querySelectorAll('.reading-math-display, pre')].map(node => node.scrollWidth > node.clientWidth);
     return { copied, renderedMath, containment: getComputedStyle(reply).contain, hit, scrolls, linkedPaths, displays: displays.map(sanitizeReadingHtml) };
-  }, { modules, rendered, wideMath, paths, displays });
+  }, { rendered, wideMath, paths, displays });
 }
 
 async function checkDisplayScroll(page, displays) {

@@ -36,7 +36,11 @@ test('revealing a hidden cmd terminal keeps the wrapped prompt in the DOM viewpo
     page.setDefaultTimeout(30000 * timeoutScale);
     try {
       stage = `${cols} columns: mount terminal`;
-      await page.setContent('<div id="slot"><div id="root" style="width:1000px;height:612px"></div></div>');
+      page.on('pageerror', error => t.diagnostic(`page error: ${error.stack}`));
+      // A secure page, as the app's own agentrix:// page is: a blank one has no crypto.randomUUID, which names the terminal's view.
+      const body = '<div id="slot"><div id="root" style="width:1000px;height:612px"></div></div>';
+      await page.route('**/*', route => route.fulfill({ contentType: 'text/html', body }));
+      await page.goto('https://app.test/');
       await page.addStyleTag({ path: path.join(root, 'node_modules/@xterm/xterm/css/xterm.css') });
       await page.addStyleTag({ content: '.terminal-host,.xterm { width:100%; height:100%; overflow:hidden; }' });
       await page.addScriptTag({ path: path.join(root, 'node_modules/@xterm/xterm/lib/xterm.js') });
@@ -75,9 +79,10 @@ test('revealing a hidden cmd terminal keeps the wrapped prompt in the DOM viewpo
           return modules.get(key).exports;
         };
         window.agentrix = {
-          onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop,
+          onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop, detachTerminal: noop,
           resizeTerminal: (_id, cols, rows) => fixture.resizes.push({ cols, rows, paused: fixture.terminal._core._renderService._isPaused }), writeTerminal: noop,
-          attachTerminal: async () => ({ ok: true, value: { sessionId: 'session', seq: 0, data: '' } }),
+          attachTerminal: async (_id, view) => ({ ok: true, value: { sessionId: view.sessionId, seq: 0, data: '', first: true } }),
+          terminalSnapshotParsed: noop, terminalPacketParsed: noop,
         };
         const React = load('react'), { flushSync } = load('react-dom');
         const app = load('react-dom/client').createRoot(document.getElementById('root'));

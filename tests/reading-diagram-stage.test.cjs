@@ -62,6 +62,16 @@ function countContexts() {
   };
 }
 
+// What a frame costs by the page's clock is __frameCost ms (none unless a test sets it), however slow the machine paints: a
+// layer whose frames pass the product's budget goes still for good, which every test here but the budget's own must not meet.
+function frameClock() {
+  const now = performance.now.bind(performance), request = window.requestAnimationFrame.bind(window);
+  let frame;
+  window.__frameCost = 0;
+  performance.now = () => frame === undefined ? now() : (frame += window.__frameCost);
+  window.requestAnimationFrame = run => request(at => { frame = now(); try { run(at); } finally { frame = undefined; } });
+}
+
 // Groups of ten labelled boxes and lines crossing between them, three a row.
 const steps = Array.from({ length: 30 }, (_, index) => `n${index}`);
 const crossing = (groups, rows) => '```mermaid\nflowchart TB\n' + Array.from({ length: groups }, (_, group) => `subgraph G${group}\n`
@@ -107,7 +117,7 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
   const open = async (before = () => {}) => {
     const page = await browser.newPage(), errors = [];
     page.on('pageerror', error => errors.push(error.message));
-    await page.addInitScript(countContexts); await page.addInitScript(before);
+    await page.addInitScript(countContexts); await page.addInitScript(frameClock); await page.addInitScript(before);
     await page.goto(url);
     return { page, errors };
   };
@@ -309,6 +319,20 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
       held = await page.evaluate(() => window.__half.deref() !== undefined);
     }
     assert.equal(held, false);
+    assert.deepEqual(errors, []);
+    await page.close();
+  });
+
+  await t.test('frames that keep costing more than the budget leave every drawing still, the next ones too', async () => {
+    const { page, errors } = await open();
+    await page.evaluate(text => window.harness.show(text), flow('慢'));
+    await moving(page);
+    await page.evaluate(() => { window.__frameCost = 5; });
+    await still(page);
+    await page.evaluate(text => window.harness.show(text), flow('再'));
+    await page.waitForFunction(() => window.harness.inside('.drawing > svg .node').length === 3);
+    await still(page);
+    assert.equal(await page.evaluate(() => window.harness.state().layouts), 1);
     assert.deepEqual(errors, []);
     await page.close();
   });

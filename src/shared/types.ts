@@ -575,7 +575,8 @@ type Bridge = {
   restartTerminal(id: string): Promise<Result<boolean>>;
   // Every running pane of the project, each as restartTerminal does; false when the owner cancelled.
   restartProject(id: string): Promise<Result<boolean>>;
-  attachTerminal(id: string, view: TerminalView): Promise<Result<TerminalSnapshot>>;
+  // Without a view it only reads the output so far and joins nothing.
+  attachTerminal(id: string, view?: TerminalView): Promise<Result<TerminalSnapshot>>;
   terminalSnapshotParsed(id: string, view: TerminalView): void;
   terminalPacketParsed(id: string, view: TerminalView, seq: number): void;
   detachTerminal(id: string, view: TerminalView): void;

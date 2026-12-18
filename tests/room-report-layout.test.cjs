@@ -88,7 +88,7 @@ const items = [
     decision: { block: { kind: 'role-question', runId: 'r1', text: '要不要允许改那个假程序文件？', awaiting: 'lead' }, speaker: role, at, mentionsOwner: false },
     dispatch: { kind: 'dispatch', runId: 'r1', seat: 'frontend', title: '查清并修复', state: 'done', readOnly: false, startedAt: at - 518000, endedAt: at, speaker: role },
     handback: { block: { kind: 'handback', runId: 'r1', summary: report, changedFiles: 3, checks: { passed: 4, failed: 3 }, needsDecision: 1 }, speaker: role, at, mentionsOwner: true } },
-  { kind: 'say', key: 'say:1', at: at + 60000, speaker: lead, text: tables, replyTo: null, to: [], images: [], imagesOmitted: false, mentionsOwner: false },
+  { kind: 'say', key: 'say:1', at: at + 60000, speaker: lead, text: tables, replyTo: null, to: [], deliveries: [], images: [], imagesOmitted: false, mentionsOwner: false },
 ];
 
 // What the page measures: the report's words and each piece shown in them, each list item shown against the room its depth leaves and its marker,
