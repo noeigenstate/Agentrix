@@ -1,14 +1,72 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
+const { registerTerminalIpc, detachTerminalViews } = require('../electron/features/terminal/ipc.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
-const { acceptShellEvent } = require('../electron/terminal-input.cjs');
+const { acceptShellEvent, InputGate } = require('../electron/terminal-input.cjs');
 
 test('terminal start forwards only the terminal id from the renderer', () => {
   const handlers = new Map(), starts = [];
   registerTerminalIpc({ handle: (name, fn) => handlers.set(name, fn), listen() {}, startTerminal: (...args) => starts.push(args) });
   handlers.get('terminal:start')('terminal', true, { sessionKey: 'renderer-value' });
   assert.deepEqual(starts, [['terminal']]);
+});
+
+test('only the first attach can answer its snapshot and only until that view finishes parsing', () => {
+  const handlers = {}, written = [], register = (name, fn) => { handlers[name] = fn; };
+  const gate = { input: data => written.push(data), disconnect: () => written.push('release') };
+  const s = { sessionId: 'new', seq: 2, chunks: ['\x1b[c\x1b[c'], flush() {}, gate };
+  registerTerminalIpc({ handle: register, listen: register, findProject() {}, getSession: () => s });
+  const attach = view => handlers['terminal:attach']('p', view);
+  const detach = view => handlers['terminal:detach']('p', view);
+  const parsed = view => handlers['terminal:parsed']('p', view);
+  const write = (view, data = '\x1b[0n') => handlers['terminal:write']('p', data, view && { ...view, seq: s.seq });
+  const [a, b, c, d] = ['a', 'b', 'c', 'd'].map(viewId => ({ sessionId: 'new', viewId }));
+  const old = { ...a, sessionId: 'old' };
+  for (const invalid of [old, {}, null, { ...a, viewId: '' }, { ...a, viewId: 1 }]) {
+    assert.equal(attach(invalid).sessionId, null);
+    write(invalid);
+  }
+  assert.equal(attach(a).first, true);
+  assert.equal(attach(a).first, false);
+  assert.equal(attach(b).first, false);
+  parsed(old); detach(old); write(a, 'typing'); write(b); write(old);
+  write(a); parsed(a); parsed(a); write(a); detach(a); write(b);
+  assert.deepEqual(written.splice(0), ['\x1b[0n']);
+  detach(b); parsed(a);
+  assert.equal(attach(b).first, false);
+  assert.equal(attach(c).first, false);
+  parsed(c); attach(d); attach(b); detach(d);
+  s.seq++; write(b); write(c); write(undefined, 'x'); detach(b); detach(b); s.seq++; write(b); write(c, '\x1b[?1;2c');
+  s.status = 'exited'; write(c);
+  assert.deepEqual(written, ['release', '\x1b[0n', 'x', '\x1b[?1;2c']);
+});
+
+test('only the current page and responder can acknowledge their live packet, and a page reset leaves other pages connected', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const handlers = {}, written = [], register = (name, fn) => { handlers[name] = fn; };
+  const gate = new InputGate(data => written.push(data));
+  t.after(() => gate.dispose());
+  const s = { sessionId: 's', seq: 0, chunks: [], flush() {}, gate }, sessions = new Map([['p', s]]);
+  const first = {}, second = {}, a = { sessionId: 's', viewId: 'a' }, b = { ...a, viewId: 'b' };
+  let page = first;
+  registerTerminalIpc({ handle: register, listen: register, findProject() {}, getSession: () => s, getPage: () => page });
+  const attach = view => handlers['terminal:attach']('p', view);
+  attach(a); page = second; attach(b);
+  gate.output('\x1b[6n', ++s.seq); gate.input('x');
+  const ack = (view, seq) => handlers['terminal:packet-parsed']('p', view, seq);
+  ack(a, 1); ack(b, 1);
+  assert.deepEqual(written, []);
+  detachTerminalViews(sessions, first); detachTerminalViews(sessions, first);
+  assert.deepEqual([s.views.size, s.replyView, written], [1, 'b', []]);
+  for (const seq of [0, 1]) handlers['terminal:write']('p', '\x1b[0n', { ...b, seq });
+  gate.output('\x1b[6n', ++s.seq); gate.input('y');
+  for (const seq of [0, 1, 3, '2', null]) ack(b, seq);
+  ack({ ...b, sessionId: 'old' }, 2); ack(a, 2);
+  assert.equal(gate.open, 2);
+  ack(b, 2); ack(b, 2);
+  assert.deepEqual([gate.open, written], [1, []]);
+  t.mock.timers.tick(351);
+  assert.deepEqual(written, ['x', 'y']);
 });
 
 test('an approved terminal restart preserves dispatched calls and a refused restart changes nothing', async () => {

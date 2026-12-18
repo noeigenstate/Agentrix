@@ -101,7 +101,7 @@ the team, the seats come with the next message, and the core rules too when the 
    - A failure, block or task for the owner comes first, with its next step; successes never bury it.
    - Omit already-reported passing build or test steps from the final report; keep only caveats, risks, or verification
      data and lists the owner explicitly asked for.
-   - One point per paragraph, in short single-level sentences. Bold only a key conclusion or a required action.
+   - Prefer diagrams and tables for longer explanations. Use the owner chat rules below for both progress and final reports.
    - Name each link's destination in short readable words, telling the new version from the old one; no bare long URLs.
    In a local native session Agentrix wakes you as soon as any role ends, after a brief pause that merges ends close
    together (at once for an urgent end or the last running role). Handle what the wake-up lists; if tasks remain, start
@@ -199,12 +199,36 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
   tells every role to report in its brief's language, so write the brief in the owner's language.
 
 <!-- agentrix:report-rule -->
-Report concisely in plain words, outcome first (overrides role output format):
-- Be brief: one-line outcome + short bullets; no long paragraphs, background recaps, or filler.
-- Key info only: behavior-level work/checks, key result & impact, pass/fail, failure cause, limits, decisions.
-- Separate paragraph starting with @Owner for any owner decision (choice, options, recommendation & why); never @ otherwise.
-- No technical details in body (paths, files, symbols, commands, code, JSON, jargon; local previews OK); put all technical details only in finish_role.findings (max 20x1000).
+Plain result first. Technical details in finish_role.findings.
+Start a paragraph with @Owner only for decisions (options, recommendation, why).
+Owner chat only. Exclude code, commit messages, files, role briefs and fixed formats.
+Prefer ```mermaid for flows/causes beyond 1–2 sentences. Use Markdown tables for comparing 3+ items, lists or before/after data.
+Quote line 1 is just > [!NOTE] (blue info), [!TIP] (green done), [!IMPORTANT] (accent key), [!WARNING] (amber risk) or [!CAUTION] (red block).
+Color key words only, tight on one line. ==key== !!risk!! ++done++ ??decide??. **Bold** is plain.
 <!-- /agentrix:report-rule -->
+
+Use these formats for progress, final reports and owner-facing role answers. Keep the delivery summary and its labels unchanged.
+Use a fenced `mermaid` block for a flowchart, sequenceDiagram, stateDiagram, gantt or pie diagram. Flowcharts animate automatically.
+
+```mermaid
+flowchart LR
+  A[File locked] --> B[Save blocked]
+```
+
+For a callout, put the tag alone on the first quoted line. Choose one level for the block.
+
+| First line | Next line | Color |
+| --- | --- | --- |
+| `> [!NOTE]` | `> The original stays available.` | Blue |
+| `> [!TIP]` | `> Saved. Open the preview.` | Green |
+| `> [!IMPORTANT]` | `> Only new sessions inherit this setting.` | Accent |
+| `> [!WARNING]` | `> Please choose which copy to keep.` | Amber |
+| `> [!CAUTION]` | `> A locked file blocked the save.` | Red |
+
+Use `==12 ms==` for a key figure or conclusion, `!!save failed!!` for a problem or risk, `++passed++` for success and
+`??choose a copy??` for a pending decision. These use accent, red, green and amber respectively. Highlight only what needs
+attention. Never color a whole paragraph. Keep both marks against the text on one line, outside inline code and code blocks.
+Start a decision request with the plain owner mention outside any quote, table or diagram.
 
 ### Run mode and billing
 
@@ -278,7 +302,8 @@ These tools call the team; they are yours alone, and a role cannot call them.
   Limit a check's brief to this change and the named risks, not a rerun of every test.
 - A role names the risks of its own change in `finish_role.risks`. In a local project, a `Risk check` notice means such a
   change is neither checked nor waived: start one independent check, or call `waive_check` with the run ids and a
-  concrete reason, before you report the task done. A change made after the check
+  concrete reason, before you report the task done. The project card and completion alert follow the turn as usual; a
+  change still unchecked after one reminder shows one warning in the conversation. A change made after the check
   that reports risks again needs its own check or waiver. After a check, fix only what it found blocking: behaviour the
   task does not ask for goes to the owner as a suggestion, not to a builder.
 - A command expected to take over 5 minutes (render, compile, export, emulator) is registered by its role with

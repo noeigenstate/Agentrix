@@ -32,7 +32,7 @@ export const shortLabel = (label: string) => label.replace(/\s*\(follows latest\
 // Where the 更换 menu goes: under its button, else above it, else on the roomier side; it never leaves the viewport, and the model list scrolls inside it (maxHeight).
 export function menuPlacement(anchor: { left: number; top: number; bottom: number }, view: { width: number; height: number }, rows: number) {
   const margin = 16, gap = 4;
-  const width = Math.min(320, Math.max(0, view.width - margin * 2));
+  const width = Math.min(352, Math.max(0, view.width - margin * 2));
   const limit = Math.max(0, view.height - margin * 2);
   const left = Math.max(margin, Math.min(view.width - margin - width, Math.round(anchor.left)));
   const top = Math.max(margin, Math.ceil(anchor.bottom + gap)), bottom = Math.max(margin, Math.ceil(view.height - anchor.top + gap));
@@ -273,10 +273,13 @@ export function fallbackFor(info: SeatsInfo, slot: SlotId, working: SeatMap): Se
 
 type SeatsApi = Pick<Window['agentrix'], 'saveRouting'>;
 
-export async function saveSeats(api: SeatsApi, scope: Scope, projectId: string | null, config: RoutingConfig, base: string | null) {
+// digest: the project file this save wrote; the template and an SSH project's settings have no file to compare.
+type SeatsSaved = { ok: true; digest?: string } | { ok: false; message: string; error?: SeatsSaveError };
+
+export async function saveSeats(api: SeatsApi, scope: Scope, projectId: string | null, config: RoutingConfig, base: string | null): Promise<SeatsSaved> {
   try {
     const result = await api.saveRouting(scope, scope === 'project' ? projectId : null, config, scope === 'project' ? base : null);
-    return result.ok ? { ok: true as const } : { ok: false as const, message: result.message, error: result };
+    return result.ok ? result : { ok: false as const, message: result.message, error: result };
   } catch (error) {
     return { ok: false as const, message: error instanceof Error ? error.message : String(error) };
   }

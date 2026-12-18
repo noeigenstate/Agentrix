@@ -8,7 +8,7 @@
 .select-trigger:disabled { opacity: 1; color: var(--text-3); cursor: not-allowed; }
 .select-value { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .select-trigger > svg { flex: none; color: var(--text-3); pointer-events: none; }
-.select-menu { position: fixed; z-index: 500; box-sizing: border-box; margin: 0; padding: 4px; overflow-y: auto; scrollbar-width: thin; list-style: none; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-menu); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
+.select-menu { position: fixed; z-index: 500; box-sizing: border-box; margin: 0; padding: 4px; overflow-y: auto; list-style: none; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-menu); box-shadow: 0 8px 24px rgba(0, 0, 0, .45); }
 /* The menu comes out of the trigger once placed (data-side: the side it opened on): a short fade and a 4px slide from the trigger. The caret turns while open. */
 .select-trigger > svg:last-child { transition: transform var(--motion-fast) var(--ease-out); }
 .select-trigger[aria-expanded="true"] > svg:last-child { transform: rotate(180deg); }

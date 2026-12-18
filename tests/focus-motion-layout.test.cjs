@@ -2,6 +2,7 @@
 // shell's mark, the card's own mark goes on with its sizes, and the overview's scroll is written back only when there is one.
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
@@ -58,4 +59,48 @@ test('going back writes the overview’s scroll only when it was scrolled, befor
   const back = scrolled(null);
   assert.deepEqual(writesBefore(back), ['scroll=300', 'shell+focusMotion'], 'a scrolled overview gets its place back before the flight reads');
   assert.ok(back.findIndex(([, what]) => what === 'panel+focusFlight') > lastRead(back));
+});
+
+// Measured in the window: each inherited custom property a moving card wrote on itself restyled all 1,360 elements of an open project (9 ms),
+// and one :has() ahead of a "*" subject restyled the window for every node added inside a card (9 ms, several times as a project opened).
+const styles = ['src/features/workspace/workspace.css', 'src/features/workspace/project-image.css', 'src/shared/styles/workbench.css'];
+
+// Every property the real drag writes on the card it moves: picked up, moved within its own cell for a frame, let go and landing.
+function dragWrites(t) {
+  const written = [], frames = [], on = {}, box = rect(0, 0, 400, 280);
+  let hold, view;
+  const host = { addEventListener: (type, handler) => { on[type] = handler; }, removeEventListener: noop };
+  const shape = { getBoundingClientRect: () => box, getClientRects: () => [box], animate: () => ({ finished: new Promise(noop), cancel: noop }) };
+  const panel = { ...shape, dataset: { projectId: 'p' }, style: { setProperty: key => written.push(key) } };
+  const slot = { ...shape, dataset: { projectSlot: 'p' }, offsetLeft: 0, offsetTop: 0, offsetWidth: 400, offsetHeight: 280 };
+  const grid = { ...shape, ...host, closest: () => ({ ...shape, scrollTop: 0 }), querySelectorAll: () => [slot], setPointerCapture: noop, hasPointerCapture: () => false };
+  stubGlobals(t, {
+    window: { ...host, setTimeout: run => { hold = run; }, clearTimeout: noop, getSelection: () => null }, document: host,
+    getComputedStyle: () => ({ transform: 'none' }), requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: noop,
+  }, () => view?.dispose());
+  view = hookHarness('src/features/workspace/useProjectReorder.ts', {
+    './motion': { motionReduced: () => false, observeMotion: () => noop }, 'react-dom': { flushSync: run => run() },
+  });
+  const pointer = at => ({ pointerId: 1, button: 0, isPrimary: true, clientX: at, clientY: at, preventDefault: noop });
+  const target = { closest: selector => (selector === '.panel-header' ? { closest: () => panel } : null) };
+  view.render('useProjectReorder', true, '', ['p'], async () => {}).result.onPointerDown({ ...pointer(60), target, currentTarget: grid });
+  hold(); on.pointermove(pointer(90)); frames.shift()(0);
+  on.pointerup(pointer(90)); while (frames.length) frames.shift()(0);
+  return written;
+}
+
+test('a moving card writes on itself only custom properties registered as not inherited', t => {
+  const flight = motion(t, 0), log = [...flight('p'), ...flight(null)];
+  const written = [...log.filter(([kind]) => kind === 'write').map(([, what]) => what), ...dragWrites(t)];
+  const names = new Set(written.filter(name => name.startsWith('--')));
+  assert.ok(names.size >= 8, [...names].join(' '));
+  const css = readCss('src/features/workspace/workspace.css');
+  for (const name of names) assertRule(css, `@property ${name}`, { inherits: 'false' }, name);
+});
+
+test('no :has() of a card or the window stands ahead of a universal subject', () => {
+  for (const file of styles) {
+    const selectors = readCss(file).blocks.flatMap(block => block.selectors);
+    assert.deepEqual(selectors.filter(selector => /:has\(.*\)[^)]*[\s>+~]\s*\*$/s.test(selector)), [], file);
+  }
 });

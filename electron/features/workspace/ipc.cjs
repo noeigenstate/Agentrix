@@ -16,8 +16,10 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
   handle('workspace:add', async () => {
     const result = await dialog.showOpenDialog(getWindow(), { title: t('添加项目文件夹（可多选）'), properties: ['openDirectory', 'multiSelections'] });
     if (result.canceled) return [];
-    const ids = result.filePaths.map(folder => addLocalProject(folder));
-    broadcast();
+    // Each folder is saved independently, even if a later selection has disappeared.
+    const ids = [];
+    try { for (const folder of result.filePaths) ids.push(addLocalProject(folder)); }
+    finally { if (ids.length) broadcast(); }
     return ids;
   });
   const recentProjects = () => getRecentProjects().map(item => ({ ...item, exists: existsSync(item.path) }));
@@ -39,7 +41,8 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
   handle('workspace:remove', async (id, ask) => {
     if (getEditorFile()?.id === id && !await allowEditorClose()) return false;
     if (!await confirmTerminalClose(id, '移除', true, ask === true)) return false;
-    disposeProjectTerminals(findProject(id)); closeProjectPreviews(id); removeProject(id); forgetBranch(id); broadcast(); return true;
+    try { disposeProjectTerminals(findProject(id)); closeProjectPreviews(id); removeProject(id); forgetBranch(id); return true; }
+    finally { broadcast(); }
   });
   handle('workspace:acknowledge', id => { findProject(id); acknowledgeProject(id); broadcast(); });
   handle('workspace:reorder', ids => { reorderProjects(ids); broadcast(); });

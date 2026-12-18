@@ -395,6 +395,34 @@ test('a role started twice at once runs one server, and close stops what is star
   assert.equal(runtime.size, 0);
 });
 
+test('stopping a recognizer during its health check rejects a late success and kills the process only once', async () => {
+  const { EventEmitter } = require('node:events');
+  const entered = Promise.withResolvers(), reply = Promise.withResolvers(), killed = [];
+  const server = new llama.LlamaServer({ binary: 'llama-server', args: [], spawn: () => Object.assign(new EventEmitter(), { pid: 5400 }),
+    fetch: () => { entered.resolve(); return reply.promise; }, kill: async pid => { killed.push(pid); } });
+  const starting = server.start();
+  await entered.promise;
+  await server.stop();
+  reply.resolve({ ok: true });
+  await assert.rejects(starting, /stopped/);
+  assert.deepEqual(killed, [5400]);
+});
+
+test('a recognizer exit cancels a pending transcription without waiting for its deadline', async () => {
+  const child = new (require('node:events').EventEmitter)(), pending = Promise.withResolvers();
+  const server = new llama.LlamaServer({ binary: 'llama-server', args: [], spawn: () => child,
+    fetch: (url, { signal }) => {
+      if (url.endsWith('/health')) return { ok: true };
+      signal.addEventListener('abort', () => pending.reject(signal.reason), { once: true });
+      return pending.promise;
+    } });
+  await server.start();
+  const response = server.request('/v1/audio/transcriptions', { signal: new AbortController().signal });
+  child.emit('exit', 1);
+  pending.resolve({ ok: true });
+  await assert.rejects(response, /exited/);
+});
+
 test('llama-server listens on 127.0.0.1 with a fresh key, the corrector gets its fixed flags, and stopping kills by PID', async () => {
   const corrector = llama.serverArgs('corrector', { model: 'c.gguf', gpu: true }, 120);
   assert.deepEqual(corrector.slice(4), ['--reasoning-budget', '0', '--cache-prompt', '-c', '1024', '-np', '1', '--sleep-idle-seconds', '120']);

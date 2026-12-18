@@ -1,10 +1,17 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const factory = require('../electron/features/routing/role-defaults.json');
+const legacy = require('./fixtures/legacy-report-roles.json');
 const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
 
 // The shipped roles with scoped writes: each carries the same rules against the self-made waste measured in team runs.
 const BUILDERS = ['developer', 'frontend', 'backend', 'performance', 'devops', 'gameplay', 'engine-tools', 'tech-art', 'level-content'];
+const LEAD_HANDOFF = {
+  zh: '- 不在中途发进度消息。交回总指挥时正文只写一两句话，其余放进结构化字段。没有异常时只给总指挥一句话（60 字内），findings 留空，deadEnds 仍填 []。直接答复主人时遵循 Plain replies。',
+  en: '- Do not post progress messages. Give the lead one or two sentences and put details in the fields. '
+    + 'With no issue, give the lead one short sentence, empty findings and deadEnds: []. Follow Plain replies when answering the owner directly.',
+};
+// Earlier releases are reconstructed only from the frozen cards and wording below.
 const BUILDER_RULES = {
   zh: [
     '- 不在自己那部分测试通过后继续：立即 finish_role，不在临时目录写耗时的穷举、暴力或模糊测试脚本，不做纯格式调整再重测',
@@ -40,7 +47,7 @@ const STOP_RULE = {
       + 'never stop empty-handed over it.'],
 };
 function broadStop(id, lang) {
-  const { description, access } = factory[id][lang];
+  const { description, access } = legacy[id][lang];
   if (!BUILDERS.includes(id)) return { description, access };
   return { description: description.replace(STOP_RULE[lang][1], STOP_RULE[lang][0]), access };
 }
@@ -176,7 +183,7 @@ test('every builder role carries the rules against self-made waste in both langu
     assert.equal(access, 'scoped', `${id}.${lang}`);
     const lines = description.split('\n');
     const head = lines.indexOf(lang === 'zh' ? '不要做：' : 'Do not:'), next = lines.indexOf(lang === 'zh' ? '做法：' : 'Workflow:');
-    assert.deepEqual(lines.slice(next - BUILDER_RULES[lang].length, next), BUILDER_RULES[lang], `${id}.${lang}`);
+    assert.deepEqual(lines.slice(next - BUILDER_RULES[lang].length, next), [...BUILDER_RULES[lang].slice(0, -1), LEAD_HANDOFF[lang]], `${id}.${lang}`);
     assert.ok(head > 0 && head < next - BUILDER_RULES[lang].length, `${id}.${lang} keeps its own Do-not items first`);
   }
 });

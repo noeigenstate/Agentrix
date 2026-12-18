@@ -129,6 +129,16 @@ test('polls serially with stepped backoff and wakes the lead strictly once on co
   assert.ok(long.length < 1000 && !long.includes('\n') && long.endsWith('report to the owner.'));
 });
 
+test('a failed GitHub read at the no-runs deadline waits for evidence or three failures', async () => {
+  for (const recover of [true, false]) {
+    const h = harness((_request, call) => call <= 8 ? empty : recover && call > 9 ? done : { available: false, reason: 'github_ci_unavailable' });
+    await h.start('pane', sha('b'));
+    while (h.timers.size) await h.advance();
+    assert.equal(h.wakes.length, 1);
+    assert.match(h.wakes[0].notice.text, recover ? / completed:/ : / error: .*reason: github_ci_unavailable/);
+  }
+});
+
 test('cancel, terminal close, project close, and dispose clear timers and never wake the lead', async () => {
   let release;
   const h = harness((request, call) => call === 5 ? new Promise(resolve => { release = resolve; }) : running);

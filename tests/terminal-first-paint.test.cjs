@@ -33,7 +33,7 @@ function fakes({ webgl = true } = {}) {
   const noop = () => {};
   const load = rendererLoader({
     '@xterm/xterm': { Terminal }, '@xterm/addon-webgl': { WebglAddon },
-    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop }, './terminal-contrast': { keepTerminalContrast: noop },
+    './terminal-selection': { keepDomSelectionCleared: noop, keepPausedScroll: noop }, './terminal-contrast': { keepTerminalContrast: noop }, './terminal-measure': { measureLettersTogether: noop },
     './terminal-font': { terminalFontFamily: () => 'monospace' }, './terminal-theme': { terminalOptions: { fontWeight: '400' }, terminalTheme: () => ({}) },
   });
   return { Terminal, log, renderer: load('src/features/terminal/terminal-renderer.ts') };
@@ -112,4 +112,50 @@ test('the first GPU start is made once, out of sight, while the window is idle, 
   } finally {
     for (const [key, descriptor] of Object.entries(saved)) { if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key]; }
   }
+});
+
+// xterm's width cache as far as measuring goes: a write into the document makes the next width read lay the window out.
+function widthCache({ shown = true } = {}) {
+  const page = { layouts: 0, dirty: false };
+  class HTMLElement {
+    constructor() { this.text = ''; this.children = []; }
+    set textContent(text) { this.text = text; page.dirty = true; }
+    get textContent() { return this.text; }
+    get offsetWidth() { if (page.dirty) { page.layouts++; page.dirty = false; } return shown ? this.text.length * 8 : 0; }
+    cloneNode() { return new HTMLElement(); }
+    append(...nodes) { this.children.push(...nodes); for (const node of nodes) node.remove = () => { this.children.splice(this.children.indexOf(node), 1); page.dirty = true; }; page.dirty = true; }
+  }
+  class WidthCache {
+    constructor() { this._flat = new Float32Array(256).fill(-9999); this._container = new HTMLElement(); this._measureElements = [new HTMLElement()]; }
+    get(letter) { const code = letter.charCodeAt(0); if (this._flat[code] !== -9999) return this._flat[code]; const width = this._measure(letter, 0); if (width > 0) this._flat[code] = width; return width; }
+    _measure(letter, variant) { const element = this._measureElements[variant]; element.textContent = letter.repeat(32); return element.offsetWidth / 32; }
+  }
+  const cache = new WidthCache();
+  const terminal = { _core: { _renderService: { _renderer: { value: { _widthCache: cache } } } } };
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'HTMLElement');
+  globalThis.HTMLElement = HTMLElement;
+  const { measureLettersTogether } = rendererLoader()('src/features/terminal/terminal-measure.ts');
+  measureLettersTogether(terminal);
+  const restore = () => { if (saved) Object.defineProperty(globalThis, 'HTMLElement', saved); else delete globalThis.HTMLElement; };
+  return { cache, page, restore };
+}
+
+test('the DOM renderer measures a new prompt’s letters in two layouts, not one per letter, with the widths xterm would find', () => {
+  const { cache, page, restore } = widthCache();
+  try {
+    for (const letter of 'PS C:\\Users\\agentrix> ') assert.equal(cache.get(letter), 8);
+    assert.equal(page.layouts, 2);
+    assert.ok([...cache._flat.slice(32, 127)].every(width => width === 8), 'every printable ASCII letter is known');
+    assert.equal(cache._container.children.length, 0, 'the extra spans are gone');
+  } finally { restore(); }
+});
+
+test('off screen a letter measures 0 and nothing else is measured', () => {
+  const { cache, page, restore } = widthCache({ shown: false });
+  try {
+    assert.equal(cache.get('A'), 0);
+    assert.equal(cache.get('B'), 0);
+    assert.equal(page.layouts, 2);
+    assert.ok([...cache._flat.slice(32, 127)].every(width => width === -9999));
+  } finally { restore(); }
 });

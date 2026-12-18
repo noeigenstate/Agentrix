@@ -1,6 +1,7 @@
 const path = require('node:path');
 const { Duplex } = require('node:stream');
 const { ROLE_HIDDEN } = require('../agent-projection/env.cjs');
+const { decodeWorkerBytes } = require('./worker-bytes.cjs');
 
 // Bytes of one control-data message to the worker: their base64 stays under the worker's line limit (MAX_MESSAGE, 2 MiB).
 const CHUNK = 1024 * 1024;
@@ -63,8 +64,10 @@ function createControlTunnels({ accept, createProcess }) {
           && roleTools && ['command', 'script', 'path'].every(key => key === 'path' ? typeof roleTools.path === 'string' && roleTools.path.length <= 65536 : serverPath(roleTools[key]));
         if (!valid) { try { connection.send({ op: 'control-close', connection: id }); } catch { } return; }
         open(connection, id, register, roleTools);
-      } else if (message.type === 'control-data' && stream && typeof message.data === 'string') stream.receive(Buffer.from(message.data, 'base64'));
-      else if (message.type === 'control-close') stream?.closeCarried();
+      } else if (message.type === 'control-data' && stream) {
+        const bytes = decodeWorkerBytes(message.data);
+        if (bytes) stream.receive(bytes); else stream.destroy();
+      } else if (message.type === 'control-close') stream?.closeCarried();
     },
   };
 }

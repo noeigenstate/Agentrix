@@ -1,5 +1,7 @@
-/* A Markdown file on the app colour: headings in primary text, links underlined, code on the input fill. */
-.markdown-body { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 4vw, 64px) 64px; color: var(--text-1); background: var(--bg-app); font: 400 14px/1.85 var(--font-ui); overflow-wrap: anywhere; }
+/* A Markdown file on the app colour: headings in primary text, links underlined, code on the input fill.
+   The page, its code blocks and its tables scroll: each paints its colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale. */
+.markdown-body { flex: 1; min-height: 0; overflow: auto; padding: 28px clamp(24px, 4vw, 64px) 64px; color: var(--text-1); background: var(--bg-app);
+  font: 400 14px/1.85 var(--font-ui); overflow-wrap: anywhere; }
 .markdown-body:focus { outline: none; }
 .markdown-body > :first-child { margin-top: 0; }
 .markdown-body :is(h1, h2, h3, h4) { color: var(--text-1); line-height: 1.4; letter-spacing: -.02em; scroll-margin-top: 20px; }
@@ -17,7 +19,8 @@
 .markdown-body :not(pre) > code { padding: 2px 6px; border-radius: 8px; color: var(--text-1); background: var(--bg-input); }
 .markdown-body pre { padding: 16px 20px; border-radius: 8px; overflow: auto; line-height: 1.65; background: var(--bg-card); }
 .markdown-body pre code { padding: 0; white-space: pre; background: none; }
-.markdown-body table { display: block; width: max-content; max-width: 100%; overflow: auto; border-collapse: collapse; margin: 20px 0; font-size: 13px; }
+.markdown-body table { display: block; width: max-content; max-width: 100%; overflow: auto; border-collapse: collapse; margin: 20px 0; font-size: 13px;
+  background: var(--bg-app); }
 .markdown-body :is(th, td) { padding: 8px 16px; border: 1px solid var(--border); text-align: left; }
 .markdown-body th { background: var(--bg-card); font-weight: 600; }
 .markdown-body img { display: inline-block; max-width: 100%; height: auto; border-radius: 8px; vertical-align: middle; }

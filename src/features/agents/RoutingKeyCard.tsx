@@ -13,6 +13,8 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const rowsRef = useRef<HTMLSpanElement>(null);
   // Whether the list was last tightened: a list that is not, and still fits, is left as it is.
   const tightened = useRef(false);
+  // A new session of the same terminal keeps the last roles until its own come: a switch never takes the card away.
+  useEffect(() => setInfo(null), [projectId, terminalId]);
   useEffect(() => {
     const api = window.agentrix;
     if (!api?.routingSeats) return;
@@ -24,7 +26,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
         () => { if (active && request === mine) setInfo(null); },
       );
     };
-    setInfo(null); load();
+    load();
     const off = api.onRouting?.(load);
     return () => { active = false; off?.(); };
   }, [projectId, terminalId, sessionId]);

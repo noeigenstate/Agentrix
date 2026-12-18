@@ -4,14 +4,16 @@ import type { SeatsInfo } from '../../shared/types';
 
 type RoutingBridge = { routingSeats?(projectId: string | null, terminalId: string | null): Promise<SeatsInfo | null>; onRouting?(listener: () => void): () => void };
 
-const modes = new Map<string, boolean>(), followed = new Map<string, number>(), listeners = new Set<() => void>();
+const modes = new Map<string, boolean>(), followed = new Map<string, number>(), asked = new Map<string, number>(), listeners = new Set<() => void>();
 let stopRouting: (() => void) | null = null;
 const bridge = (): RoutingBridge | undefined => typeof window === 'undefined' ? undefined : (window as { agentrix?: RoutingBridge }).agentrix;
 
 function read(projectId: string) {
+  const mine = (asked.get(projectId) ?? 0) + 1;
+  asked.set(projectId, mine);
   void bridge()?.routingSeats?.(projectId, null).then(info => {
     const conductor = !!info?.conductor;
-    if (!followed.has(projectId) || modes.get(projectId) === conductor) return;
+    if (!followed.has(projectId) || asked.get(projectId) !== mine || modes.get(projectId) === conductor) return;
     modes.set(projectId, conductor);
     listeners.forEach(listener => listener());
   }, () => {});

@@ -4,8 +4,9 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
-const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets,
+const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets, watchRoomSent,
   withdrawFromRoom, withoutMention, withReceipts } = require('../src/features/reading/room-mentions.ts');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
 const { findFiles } = require('../electron/project-files.cjs');
@@ -51,6 +52,7 @@ function mentionBox(room) {
   const state = { draft: '', targets: [], errors: [], revealed: 0 };
   const render = () => harness.render('useMentions', { projectId: 'p1', terminalId: 't1', draft: state.draft, input: { current: node }, disabled: false,
     edit: value => { state.draft = node.value = value; }, onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; },
+    holdTargets: () => change => { state.targets = [...change(state.targets)]; },
     reveal: () => { state.revealed++; } }).result;
   const type = value => { state.draft = node.value = value; node.selectionStart = node.selectionEnd = value.length; return render(); };
   const key = (name, extra = {}) => { const event = { key: name, shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() { event.prevented = true; }, ...extra };
@@ -290,25 +292,28 @@ test('the list draws each member with its model’s mark and name, one status do
   leadMark.props.children[0].props.children[2].props.onClick(); assert.deepEqual(removed, ['frontend', 'lead']);
 });
 
-test('a message to members is a bubble at once, takes main’s receipt per member, and a refusal takes the bubble away for the words to go back', async () => {
+test('a message to members is a bubble at once, takes main’s receipt per member and tells the caller of each, and a refusal takes the bubble away for the words to go back', async () => {
   let answer;
   const sent = [];
   withMain({ send: (...args) => { sent.push(args); return new Promise(resolve => { answer = resolve; }); } });
-  const going = sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'check this', images: ['data:image/png;base64,AA'], targets: [TEAM[1], TEAM[2]] });
-  assert.deepEqual(sent, [['p1', 'room-t', { text: 'check this', images: ['data:image/png;base64,AA'], targets: [{ seat: 'backend' }, { seat: 'frontend' }] }]]);
-  assert.deepEqual(roomSent('room-t').map(message => [message.state, message.to, message.text]), [['sending', ['后端', '前端'], 'check this']]);
+  const going = sendToRoom({ projectId: 'p1', terminalId: 'room-t', messageId: 'm1', text: 'check this', images: ['data:image/png;base64,AA'], targets: [TEAM[1], TEAM[2]] });
+  assert.deepEqual(sent, [['p1', 'room-t', { messageId: 'm1', text: 'check this', images: ['data:image/png;base64,AA'], targets: [{ seat: 'backend' }, { seat: 'frontend' }] }]]);
+  assert.deepEqual(roomSent('room-t').map(message => [message.messageId, message.state, message.to, message.text]), [['m1', 'sending', ['后端', '前端'], 'check this']],
+    'under its id before main answers, so the room’s own record of the message can take its place');
   answer({ ok: true, value: { messageId: 'm1', deliveries: [{ target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' },
     { target: { seat: 'frontend' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } });
-  assert.deepEqual(await going, { delivered: true, waiting: false, error: null, missed: [] });
-  assert.equal(roomSent('room-t')[0].messageId, 'm1', 'main’s id, so its own record of the message can take the bubble’s place');
-  assert.deepEqual(roomSent('room-t')[0].deliveries, [{ name: '后端', seat: 'backend', status: 'delivered' }, { name: '前端', seat: 'frontend', status: 'failed', reason: '会话无法恢复' }]);
+  const each = [{ name: '后端', seat: 'backend', status: 'delivered' }, { name: '前端', seat: 'frontend', status: 'failed', reason: '会话无法恢复' }];
+  assert.deepEqual(await going, { error: null, deliveries: each, missed: [] }, 'the caller is told of each, not only the bubble');
+  assert.deepEqual(roomSent('room-t')[0].deliveries, each);
 
   withMain({ send: async () => ({ ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'failed', reason: 'not_running' }] } }) });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }), { delivered: false, waiting: false, error: null, missed: [] },
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }),
+    { error: null, deliveries: [{ name: '审查', seat: 'review', status: 'failed', reason: 'not_running' }], missed: [] },
     'every member failed: the bubble stays with its reason and the words go back');
   assert.equal(roomSent('room-t').length, 2);
   withMain({ send: async () => { throw new Error('ipc closed'); } });
-  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }), { delivered: false, waiting: false, error: 'ipc closed', missed: [] });
+  assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'lost', targets: [TEAM[3]] }),
+    { error: 'ipc closed', deliveries: [{ name: '审查', seat: 'review', status: 'failed' }], missed: [] }, 'nobody got it');
   assert.deepEqual(roomSent('room-t').map(message => message.text), ['check this', 'again'], 'a refused message leaves no bubble');
 });
 
@@ -318,9 +323,11 @@ test('a message the lead got as well adds no bubble of its own: main records it 
     { target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }, { target: { seat: 'test' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } }; } });
   const before = roomSent('room-lead').length;
   const result = await sendToRoom({ projectId: 'p1', terminalId: 'room-lead', text: '目前还有遗留问题吗', targets: [TEAM[1], TEAM[4]], withLead: true });
-  assert.deepEqual(sent, [['p1', 'room-lead', { text: '目前还有遗留问题吗', images: undefined, targets: [{ seat: 'backend' }, { seat: 'test' }], withLead: true }]]);
+  const [[,, { messageId }]] = sent; assert.match(messageId, /^[0-9a-f-]{36}$/, 'every message has an id');
+  assert.deepEqual(sent, [['p1', 'room-lead', { messageId, text: '目前还有遗留问题吗', images: undefined, targets: [{ seat: 'backend' }, { seat: 'test' }], withLead: true }]]);
   assert.equal(roomSent('room-lead').length, before, 'the lead’s conversation holds the one message');
-  assert.deepEqual(result, { delivered: true, waiting: false, error: null, missed: [{ name: '测试', seat: 'test', status: 'failed', reason: '会话无法恢复' }] }, 'the member it never reached, to be named');
+  const missed = { name: '测试', seat: 'test', status: 'failed', reason: '会话无法恢复' };
+  assert.deepEqual(result, { error: null, deliveries: [{ name: '后端', seat: 'backend', status: 'delivered' }, missed], missed: [missed] }, 'the member it never reached, to be named');
 });
 
 test('the bubble says whom it went to and each receipt in the pending bubbles’ words, a member that never got it in the warning line', () => {
@@ -337,7 +344,7 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   assert.match(renderToStaticMarkup(React.createElement(UserMessage, { text: '@总指挥 @测试 目前还有遗留问题吗', lead: '总指挥', members: ['总指挥', '测试'] })),
     /<span class="reading-room-to"><span class="reading-room-mark">@总指挥<\/span> <span class="reading-room-mark">@测试<\/span><\/span> 目前还有遗留问题吗/);
   assert.equal(missedWords([{ name: '测试', status: 'failed', reason: '会话无法恢复' }, { name: '后端', status: 'failed' }]), '测试 未送达：会话无法恢复；后端 未送达');
-  const base = { id: 'm', at: 1, text: 'check this', to: ['后端'], deliveries: [] };
+  const base = { messageId: 'm', at: 1, text: 'check this', to: ['后端'], deliveries: [] };
   assert.match(html([{ ...base, state: 'sending' }]),
     new RegExp('class="reading-user reading-pending reading-room-sent is-sending"><p class="is-folded"><span class="reading-room-to">'
       + '<span class="reading-room-mark">@后端</span></span> check this</p><small role="status">发送中</small>'),
@@ -355,24 +362,24 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
   assert.match(html([{ ...base, state: 'answered', deliveries: [{ name: '后端', status: 'failed' }] }]), /reading-room-sent is-undelivered.*<small>未送达<\/small>/);
   // The bubbles join the room's own items by time and stay while this window holds them (the room leaves its own copy out); one the history above draws is its.
   const room = [{ key: 'run-1', at: 2, node: null }];
-  const sent = [{ ...base, id: 'a', messageId: 'm-above', at: 4 }, { ...base, id: 'b', messageId: 'm-new', at: 6 }, { ...base, id: 'c', messageId: null, at: 7 }];
+  const sent = [{ ...base, messageId: 'm-above', at: 4 }, { ...base, messageId: 'm-new', at: 6 }];
   const inserts = withRoomSent(room, sent, new Set(['m-above']));
-  assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['run-1', 2], ['b', 6], ['c', 7]]);
+  assert.deepEqual(inserts.map(insert => [insert.key, insert.at]), [['run-1', 2], ['m-new', 6]]);
   assert.match(renderToStaticMarkup(inserts[1].node), /<span class="reading-room-mark">@后端<\/span>/);
-  assert.deepEqual(withRoomSent(room, sent).map(insert => insert.key), ['run-1', 'a', 'b', 'c'], 'with no history above, every bubble stays');
+  assert.deepEqual(withRoomSent(room, sent).map(insert => insert.key), ['run-1', 'm-above', 'm-new'], 'with no history above, every bubble stays');
 });
 
 test('a message kept for an offline member is waiting, not delivered: the words stay out of the box and the bubble keeps main’s reason and deadline', async () => {
   withMain({ send: async () => ({ ok: true, value: { messageId: 'm-wait', deliveries: [
     { target: { seat: 'review' }, runId: null, status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }] } }) });
   assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '上线后看下', targets: [TEAM[3]] }),
-    { delivered: false, waiting: true, error: null, missed: [] }, 'main keeps it: nothing goes back to the box and nothing is named as missed');
+    { error: null, deliveries: roomSent('room-wait')[0].deliveries, missed: [] }, 'main keeps it: nothing is named as missed');
   assert.deepEqual(roomSent('room-wait')[0].deliveries, [{ name: '审查', seat: 'review', status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }]);
   withMain({ send: async () => ({ ok: true, value: { messageId: 'm-q', deliveries: [
     { target: { seat: 'backend' }, runId: null, status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }] } }) });
   const queued = await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '改下接口', targets: [TEAM[1]] });
-  assert.deepEqual([queued.delivered, queued.waiting], [true, false], 'queued behind another role is taken');
-  assert.deepEqual(roomSent('room-wait')[1].deliveries, [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端', accessNote: 'scope_required' }]);
+  assert.deepEqual(roomSent('room-wait')[1].deliveries, queued.deliveries);
+  assert.deepEqual(queued.deliveries, [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端', accessNote: 'scope_required' }]);
 });
 
 test('撤回 asks main to take back the message for that member and marks it withdrawn; main’s refusal comes back as its sentence', async () => {
@@ -381,7 +388,7 @@ test('撤回 asks main to take back the message for that member and marks it wit
     { target: { seat: 'review' }, runId: null, status: 'waiting', reason: '离线' }, { target: { seat: 'test' }, runId: null, status: 'waiting', reason: '离线' }] } }),
     withdraw: async (...args) => { calls.push(args); return calls.length === 1 ? { ok: true, value: undefined } : { ok: false, error: '它已经上线并读到了' }; } });
   assert.equal(canWithdraw(), true);
-  await sendToRoom({ projectId: 'p1', terminalId: 'room-back', text: '等你', targets: [TEAM[3], TEAM[4]] });
+  await sendToRoom({ projectId: 'p1', terminalId: 'room-back', messageId: 'm-back', text: '等你', targets: [TEAM[3], TEAM[4]] });
   assert.equal(await withdrawFromRoom({ projectId: 'p1', terminalId: 'room-back', messageId: 'm-back', seat: 'review' }), null);
   assert.deepEqual(calls, [['p1', 'room-back', 'm-back', { seat: 'review' }]]);
   assert.deepEqual(roomSent('room-back')[0].deliveries.map(note => note.status), ['withdrawn', 'waiting'], 'only that member is taken back');
@@ -393,12 +400,20 @@ test('撤回 asks main to take back the message for that member and marks it wit
 
 test('a bubble takes the receipts main pushed later by its message id: waiting becomes started, queued starts; one main pushed nothing for keeps its own', () => {
   const base = { at: 1, text: 'x', to: ['后端'], state: 'answered' };
-  const messages = [{ ...base, id: 'a', messageId: 'm1', deliveries: [{ name: '后端', seat: 'backend', status: 'waiting', reason: '离线' }] },
-    { ...base, id: 'b', messageId: 'm2', deliveries: [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端' }] }, { ...base, id: 'c', messageId: null, deliveries: [] }];
+  const messages = [{ ...base, messageId: 'm1', deliveries: [{ name: '后端', seat: 'backend', status: 'waiting', reason: '离线' }] },
+    { ...base, messageId: 'm2', deliveries: [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端' }] }, { ...base, messageId: 'm3', deliveries: [] }];
   const fresh = withReceipts(messages, new Map([['m1', [{ name: '后端', seat: 'backend', status: 'started' }]]]));
   assert.deepEqual(fresh.map(message => message.deliveries.map(note => note.status)), [['started'], ['queued'], []]);
   assert.equal(fresh[1], messages[1], 'an untouched bubble is the same object, so it draws nothing again');
   assert.equal(withReceipts(messages, new Map()), messages, 'with nothing pushed the list is the same');
+  const note = (seat, status, more) => ({ name: seat, seat, status, ...more }), bubble = (...deliveries) => [{ ...base, messageId: 'm', deliveries }];
+  const after = (held, came, answer) => withReceipts(bubble(...held), new Map([['m', came]]), answer)[0].deliveries.map(({ seat, status }) => `${seat} ${status}`);
+  assert.deepEqual(after([note('a', 'started'), note('b', 'failed'), note('c', 'waiting')], [note('b', 'waiting'), note('a', 'queued', { blockedBy: '前端' }), note('c', 'failed')]),
+    ['a started', 'b failed', 'c failed'], 'what may still go either way takes the place of no word said outright, in any order of the members');
+  assert.deepEqual([after([note('a', 'failed'), note('b', 'unknown')], [note('a', 'unknown'), note('b', 'waiting')]), after([note('a', 'waiting')], [note('b', 'failed')])],
+    [['a failed', 'b unknown'], ['a waiting', 'b failed']], 'nor does unknown that of a refusal; a member left out keeps its own');
+  assert.deepEqual(after([note('a', 'waiting'), note('b', 'unknown'), note('c', 'started')], [note('a', 'queued', { blockedBy: 'x' }), note('b', 'delivered'), note('c', 'failed')], true),
+    ['a waiting', 'b delivered', 'c started'], 'the answer to the send settles only what nothing settled yet');
 });
 
 test('the receipts say waiting for an offline member and queued behind a role in the quiet line, with 撤回 and 重新发送 only where the view gives them', () => {
@@ -429,6 +444,7 @@ test('the receipts say waiting for an offline member and queued behind a role in
   assert.equal(html({ deliveries: [{ name: '后端', status: 'queued' }] }), '<small role="status">已排队</small>', 'queued with nobody named is plain queued');
   assert.equal(html({ deliveries: [{ name: '后端', status: 'started', accessNote: 'scope_required' }] }), '<small role="status">已启动 · 这次只读：没有给它指定可改的文件范围</small>');
   assert.equal(html({ deliveries: [{ name: '后端', status: 'withdrawn' }] }), '<small role="status">已撤回</small>');
+  assert.equal(html({ deliveries: [{ name: '后端', seat: 'backend', status: 'unknown' }], onResend() {} }), '<small role="status">送达状态未知</small>', 'it may have arrived: no 重新发送');
   const today = new Date(); today.setHours(0, 5, 0, 0);
   assert.equal(html({ deliveries: [{ ...waiting, expiresAt: today.getTime() }] }), '<small role="status">等后端上线：还没给它配模型 · 最晚等到 00:05</small>',
     'a time today is the time alone');
@@ -442,6 +458,71 @@ test('the receipts say waiting for an offline member and queued behind a role in
   lost.props.children[2].props.children[1].props.onClick();
   assert.deepEqual(resent, [[expired]]);
   assert.doesNotMatch(html({ deliveries: [expired] }), /重新发送/, 'a recorded message without the view’s action has no button');
+});
+
+// What this window sent leaves a draft among the unsent ones for whoever refuses it, at once or later (draft-handoff.ts), so its bubble offers no second way;
+// the room's own record of a message has 重新发送 for members no such record stands for. The room tells main's later word on each member in the
+// window as it comes, for the records and the bubbles. The real room view and store on plain hooks.
+test('the bubble of a message sent from here never offers 重新发送, the room’s record does only to members no send record stands for, and both say who never got it', async t => {
+  stubGlobals(t, { document: { documentElement: { dataset: {}, lang: '' }, getElementById: () => null } });
+  const push = [], sends = [], steps = [], failed = (seat, reason) => ({ target: { seat }, runId: null, status: 'failed', reason });
+  let deliveries = [failed('backend', '会话无法恢复'), { target: { seat: 'review' }, runId: null, status: 'waiting' }];
+  withMain({ onEntries: listener => { push.push(listener); return () => {}; },
+    send: async (...args) => { sends.push(args[2]); return { ok: true, value: { messageId: args[2].messageId, deliveries } }; } });
+  const hooks = { ...React, useEffect: run => { run(); }, useMemo: make => make(), useRef: current => ({ current }), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  const load = rendererLoader({ react: hooks, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Markdown': { Markdown: ({ text }) => text },
+    './Timeline': { TimelineStep: ({ children }) => { steps.push(children); return React.createElement('section', null, children); } }, './useSeatNames.ts': { useTeam: () => ({ names: new Map(), lead: 'lead' }) } },
+  /^\.{1,2}\/(?!.*\.(?:json|css)$)/);
+  load('src/shared/i18n.ts').applyLanguage('zh');
+  const { useRoomInserts } = load('src/features/room/RoomLive.tsx'), store = load('src/features/reading/room-mentions.ts');
+  const asked = [], resend = recorded => ({ recorded: new Map(recorded), send: (...args) => asked.push(args) });
+  const bubbles = recorded => useRoomInserts('p1', 't1', () => {}, resend(recorded)).map(({ node }) => renderToStaticMarkup(node));
+  await store.sendToRoom({ projectId: 'p1', terminalId: 't1', messageId: 'm1', text: '看下接口', targets: [TEAM[1], TEAM[3]] });
+  assert.match(bubbles()[0], /后端 未送达：会话无法恢复/, 'who never got it is still said');
+  assert.doesNotMatch(bubbles()[0], /重新发送/, 'the draft among the unsent ones is the one way to send it again');
+
+  const told = [];
+  window.addEventListener('agentrix:room-told', ({ detail: { messages } }) => messages.forEach(({ messageId, deliveries: each }) =>
+    told.push([messageId, ...each.map(({ target, status }) => [target.seat, status])])));
+  push[0]({ projectId: 'p1', terminalId: 't1', entries: [{ id: 's:room:m1', at: 1, speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '看下接口' }],
+    targets: [{ seat: 'backend' }, { seat: 'review' }], deliveries: [deliveries[0], failed('review', '等了一小时还没上线')] },
+    { id: 's:room:m0', at: 1, withLead: true, speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '都看下' }], deliveries: [failed('test', '离线')] }] });
+  assert.deepEqual(told, [['m1', ['backend', 'failed'], ['review', 'failed']], ['m0', ['test', 'failed']]], 'as it comes, by main’s id, those the lead got as well included');
+  assert.match(bubbles()[0], /会话无法恢复.*等了一小时还没上线/);
+  assert.doesNotMatch(bubbles()[0], /重新发送/, 'one main gave up on later has the draft too');
+
+  push[0]({ projectId: 'p1', terminalId: 't1', entries: [{ id: 's:room:old', at: 2, speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '再看下' }],
+    deliveries: [failed('backend', '会话无法恢复'), failed('review', '它的命令行没装')] }] });
+  const old = recorded => bubbles(recorded).find(html => html.includes('再看下')), both = [['old', ['backend', 'review']]];
+  assert.match(old(both), /它的命令行没装/); assert.doesNotMatch(old(both), /重新发送/);
+  steps.length = 0; assert.match(old([['old', ['backend']]]), /重新发送/);
+  steps.map(step => step.props.children.at(-1).props).find(({ onResend }) => onResend).onResend();
+  assert.deepEqual(asked.map(([id, { text }, again]) => [id, text, again.map(({ seat }) => seat)]), [['old', '再看下', ['review']]], 'to those it never reached and no record stands for');
+});
+
+test('the bubbles go with their terminal when it closes, a late answer brings none back, and another terminal closing takes none', async () => {
+  const { workspaceShown } = require('../src/shared/workspace-gone.ts'), show = (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(id => ({ id })) }]);
+  const ok = { ok: true, value: { messageId: 'm-gone', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'delivered' }] } };
+  const say = (terminalId, text) => sendToRoom({ projectId: 'p1', terminalId, text, targets: [TEAM[3]] }), texts = id => roomSent(id).map(message => message.text);
+  let told = 0; const stop = watchRoomSent(() => { told++; });
+  show('gone-a', 'gone-b', 'gone-c');
+  withMain({ send: async () => ok });
+  await say('gone-a', 'before'); await say('gone-b', 'kept');
+  show('gone-a', 'gone-b');
+  assert.deepEqual([texts('gone-a'), texts('gone-b')], [['before'], ['kept']], 'a terminal that stays in the workspace, on screen or not, keeps its bubbles');
+  for (const late of [ok, { ok: false, error: 'x' }]) {
+    const answer = Promise.withResolvers();
+    withMain({ send: () => answer.promise });
+    const going = say('gone-a', 'still out'), before = told;
+    show('gone-b');
+    assert.deepEqual([texts('gone-a'), texts('gone-b'), told], [[], ['kept'], before + 1], 'the views are told once');
+    show('gone-a', 'gone-b');
+    const empty = roomSent('gone-a');
+    answer.resolve(late);
+    assert.deepEqual(await going, { error: null, deliveries: [], missed: [] }, 'nothing is said of anybody, taken or refused');
+    assert.deepEqual([roomSent('gone-a') === empty, told], [true, before + 1], 'what comes late changes nothing under the same id');
+  }
+  stop();
 });
 
 test('the @ list shows the member list’s one mark at each member’s logo: waiting, stuck, working, offline with a clock and its reason, online', () => {

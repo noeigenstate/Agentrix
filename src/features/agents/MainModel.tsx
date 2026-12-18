@@ -5,7 +5,7 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { modelLabel, modelName } from '../../shared/model-name';
 import { useNow, wakeAt } from '../../shared/useNow';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
-import { useNativeEntry } from '../native-session/native-store.ts';
+import { resolveSwitch, useNativeEntry } from '../native-session/native-store.ts';
 import { actionText } from './action-text';
 import { CALL_STATES, ModelHead, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
@@ -34,6 +34,8 @@ export function useMainTurn(terminal: ProjectTerminal | undefined) {
 // The routing the conversation was started under and the one saved now, for the heading and the lead's chosen model.
 function useSeats(terminalId: string | undefined, sessionId: string | null | undefined) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
+  // A new session of the same terminal keeps the last answer until its own comes, so a switch never blanks the heading.
+  useEffect(() => setInfo(null), [terminalId]);
   useEffect(() => {
     const api = typeof window === 'undefined' ? undefined : window.agentrix;
     if (!terminalId || !api?.routingSeats) return;
@@ -45,7 +47,7 @@ function useSeats(terminalId: string | undefined, sessionId: string | null | und
         () => { if (active && request === mine) setInfo(null); },
       );
     };
-    setInfo(null); load();
+    load();
     const off = api.onRouting?.(load);
     return () => { active = false; off?.(); };
   }, [terminalId, sessionId]);
@@ -58,18 +60,22 @@ function sameModel(chosen: string, actual: string) {
   return a === b || modelName(chosen).toLowerCase() === modelName(actual).toLowerCase() || /^[a-z]+$/.test(a) && b.split(/[-\s]/).includes(a);
 }
 
-function LeadModelNotice({ terminal, seats, actual }: { terminal: ProjectTerminal; seats: SeatsInfo | null; actual: string | null }) {
-  const agent = terminal.agent ?? 'codex';
-  const { seat, moved } = routedLead(seats, agent), chosen = seat?.model;
-  const pendingModel = chosen && actual && !sameModel(chosen, actual) ? modelLabel(seats?.catalog ?? [], chosen) : null;
-  const change = terminal.switchState;
-  const switching = change && change.phase !== 'stable' && change.fromAgent === agent && change.toAgent === moved?.agent;
-  let words;
-  if (moved && switching) {
-    const target = [agentLabel(moved.agent), moved.seat && modelLabel(seats?.catalog ?? [], moved.seat.model)].filter(Boolean).join(' · ');
-    words = t('总指挥已改为 {target}，空闲后切换', { target });
-  } else if (pendingModel && terminal.nativeMode !== 'agy-acp') words = t('正在切换到 {model}', { model: pendingModel });
-  return words ? <li className="activity-call-note" role="status"><span /><p>{words}</p><span /></li> : null;
+// What the lead still has to change to, said the same by both of the Agent tab's views of it; null when it runs what was chosen. The conversation's
+// own events tell a switch before main's next terminal state does, but its end counts only with the terminal's: until then the old name is on show.
+export function useLeadSwitch(terminal: ProjectTerminal | undefined, seats: SeatsInfo | null) {
+  const entry = useNativeEntry(terminal?.id ?? '');
+  if (!terminal?.cliActive) return null;
+  const agent = terminal.agent ?? 'codex', actual = terminal.agentUsage?.model, { seat, moved } = routedLead(seats, agent);
+  const label = (model: string) => modelLabel(seats?.catalog ?? [], model);
+  if (moved) {
+    const own = terminal.switchState, told = entry ? resolveSwitch(own, entry) : own, change = told?.phase === 'stable' ? own : told;
+    if (!change || change.phase === 'stable' || change.phase === 'rolling-back' || change.fromAgent !== agent || change.toAgent !== moved.agent) return null;
+    const target = [agentLabel(moved.agent), moved.seat && label(moved.seat.model)].filter(Boolean).join(' · ');
+    return change.phase === 'preparing' || change.phase === 'switching' ? t('正在切换到 {model}', { model: target })
+      : t('总指挥已改为 {target}，空闲后切换', { target });
+  }
+  if (!seat || !actual || terminal.nativeMode === 'agy-acp' || sameModel(seat.model, actual)) return null;
+  return t('正在切换到 {model}', { model: label(seat.model) });
 }
 
 export function MainModelGroup({ terminal }: { terminal: ProjectTerminal | undefined }) {
@@ -92,6 +98,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
   const native = useNativeEntry(terminal.id)?.model;
   const failedEnd = activity === 'interrupted' && !!terminal.nativeRuntimeSessionId
     && native?.identity?.runtimeSessionId === terminal.nativeRuntimeSessionId && native.turn.status === 'failed';
+  const switching = useLeadSwitch(terminal, seats);
   const action = terminal.action, running = !!action && !action.done && activity === 'working';
   // A round with no time (null, or 0 from an older main) falls back to the last completion.
   const endedAt = terminal.mainTurn?.updatedAt || terminal.lastCompletedAt || null;
@@ -131,7 +138,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
       <ModelHead agent={agent} name={name} effort={settings?.effort} fast={settings?.fast} ultracode={settings?.ultracode}
         provider={usage?.provider} title={title} rate={usage?.rate} />
       {!model && <li className="activity-call-note"><span /><p>{t('第一次回复后显示模型。')}</p><span /></li>}
-      <LeadModelNotice terminal={terminal} seats={seats} actual={actual} />
+      {switching && <li className="activity-call-note" role="status"><span /><p>{switching}</p><span /></li>}
     </ul>
     <TaskList rows={rows} foldKey={terminal.sessionId ?? terminal.id} label={t('提示')}>
       {!prompts.length && !background && (activity === 'ready' || unknownEnd) && <li className="is-idle">

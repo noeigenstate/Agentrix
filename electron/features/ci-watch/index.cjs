@@ -141,8 +141,8 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     let delay = Math.min(pollInterval(Math.max(0, current - entry.startedAt)), remaining);
     if (!entry.seenRuns) {
       const noRunsLeft = entry.startedAt + NO_RUNS_TIMEOUT_MS - current;
-      if (noRunsLeft <= 0) { finish(entry, 'no_runs_found'); return; }
-      delay = Math.min(delay, noRunsLeft);
+      // Only a successful poll can confirm there are no runs. A failed read keeps normal backoff.
+      if (noRunsLeft > 0) delay = Math.min(delay, noRunsLeft);
     }
     entry.timer = setTimer(() => { entry.timer = null; void tick(entry); }, Math.max(1, delay));
     entry.timer?.unref?.();

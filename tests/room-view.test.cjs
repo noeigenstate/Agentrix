@@ -277,6 +277,8 @@ test('a message delivered after its conversation ended says main’s newest rece
   const html = groups({ groups: merged });
   assert.match(html, /<small role="status">已接着上次的会话<\/small>/);
   assert.doesNotMatch(html, /等前端上线|远程电脑连不上/, 'no stale wait');
+  const late = { ...merged[0].entries[0], deliveries: [{ target: { seat: 'frontend' }, runId: null, status: 'waiting' }] };
+  assert.equal(entries.withLive(page, new Map([[late.id, late]]))[0].entries[0].deliveries[0].status, 'started', 'nor one an older push brings back late');
 });
 
 test('a conversation’s own report and answers stay in it above the switch line, in main’s order; the new conversation’s report is not drawn there', () => {

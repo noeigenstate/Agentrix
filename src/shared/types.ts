@@ -165,8 +165,11 @@ export type Workspace = { projects: Project[]; settings: Settings; warning: stri
   localShell: { kind: 'bash' | 'zsh'; zsh: boolean } | null;
   // The interface zoom in effect, in percent of the system scale: the chosen one, or what 自动 picked for the window's display.
   uiZoom: number };
-type TerminalSnapshot = { sessionId: string | null; seq: number; data: string };
-export type TerminalPacket = TerminalSnapshot & { id: string };
+type TerminalOutput = { sessionId: string | null; seq: number; data: string };
+type TerminalSnapshot = TerminalOutput & { first?: boolean };
+type TerminalView = { sessionId: string; viewId: string };
+export type TerminalPacket = TerminalOutput & { id: string; replyView?: string; needsAck?: boolean };
+export type TerminalReply = TerminalView & { seq: number; needsAck?: boolean };
 // size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
 export type RemoteDownload = { savedTo: string; bytes: number; cancelled?: false } | { cancelled: true };
@@ -572,7 +575,10 @@ type Bridge = {
   restartTerminal(id: string): Promise<Result<boolean>>;
   // Every running pane of the project, each as restartTerminal does; false when the owner cancelled.
   restartProject(id: string): Promise<Result<boolean>>;
-  attachTerminal(id: string): Promise<Result<TerminalSnapshot>>;
+  attachTerminal(id: string, view: TerminalView): Promise<Result<TerminalSnapshot>>;
+  terminalSnapshotParsed(id: string, view: TerminalView): void;
+  terminalPacketParsed(id: string, view: TerminalView, seq: number): void;
+  detachTerminal(id: string, view: TerminalView): void;
   // projectId: where a relative name starts and, for an SSH project, the computer the picture is read back from.
   agentImage(file: string, projectId?: string): Promise<Result<{ url: string; width: number; height: number }>>;
   // A copy of a generated picture to where the reader picks in a save dialog: the path written, null when dismissed.
@@ -586,14 +592,14 @@ type Bridge = {
   routingSeats(projectId?: string | null, terminalId?: string | null): Promise<SeatsInfo | null>;
   // Reads the model lists again (throttled in main) and returns the seats with the fresh catalog.
   refreshRouting(projectId?: string | null, terminalId?: string | null, reason?: 'dialog' | 'manual'): Promise<SeatsInfo | null>;
-  saveRouting(scope: 'template' | 'project', projectId: string | null, config: RoutingConfig, base: string | null): Promise<{ ok: true } | SeatsSaveError>;
+  saveRouting(scope: 'template' | 'project', projectId: string | null, config: RoutingConfig, base: string | null): Promise<{ ok: true; digest?: string } | SeatsSaveError>;
   resolveRouting(projectId: string, action: RoutingAction, digest: string): Promise<{ ok: true } | SeatsSaveError>;
   callFile(terminalId: string, callId: string, kind: 'brief' | 'log'): Promise<CallFileResult>;
   interveneAgent(terminalId: string, callId: string, text: string): Promise<Result<AgentIntervention>>;
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;
   // Reserved for main: the owner chose 再等等 on a stuck run, so main starts judging it again from now. Absent until main provides it.
   waitStuckRole?(projectId: string, runId: string): Promise<Result<void>>;
-  writeTerminal(id: string, data: string): void;
+  writeTerminal(id: string, data: string, reply?: TerminalReply): void;
   resizeTerminal(id: string, cols: number, rows: number): void;
   copy(text: string): Promise<Result<void>>;
   readClipboard(): Promise<Result<string>>;

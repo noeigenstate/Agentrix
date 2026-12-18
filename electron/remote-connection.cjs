@@ -14,6 +14,7 @@ const { sshArguments, readSSHSettings } = require('./ssh-config.cjs');
 const links = new Map();
 // Every ssh process a link started that has not exited yet, closed links included: quitting ends them all.
 const children = new Set();
+const REQUEST_LIMIT = 64;
 // The worker's failure codes that say why a CLI cannot start on the server, kept on the request's error.
 const CLI_CODES = new Set(['codex_cli_required', 'agy_cli_required', 'agy_cli_outdated', 'agy_role_server_conflict', 'claude_cli_required', 'claude_cli_outdated',
   'claude_transcript_missing']);
@@ -184,7 +185,13 @@ class RemoteConnection {
         return;
       case 'response': {
         const request = this.pending.get(message.id);
-        if (!request) return;
+        if (!request) {
+          const late = this.lateRouting;
+          if (!late?.ids.delete(message.id) || message.ok !== true) return;
+          this.lateRouting = null;
+          late.accept();
+          return;
+        }
         if (message.ok === true) request.resolve(message.value);
         else request.reject(Object.assign(new Error(String(message.error || '远程请求失败。')),
           CLI_CODES.has(message.code) ? { code: message.code } : {}));
@@ -198,11 +205,15 @@ class RemoteConnection {
   // Agentrix's own line in the terminal view: shown to the owner, never sent to the server.
   notice(text) { if (!this.closed) this.events.emit('data', `\r\n[Agentrix] ${text}\r\n`); }
   holdLink() { return this.link.hold(); }
-  async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。' } = {}) {
+  async request(op, data = {}, { signal, timeout = 30000, timeoutMessage = '读取远程文件超时，请重试。', onLateSuccess } = {}) {
     await this.ready;
     if (signal?.aborted) throw new Error('Remote request cancelled');
     if (this.closed) throw new Error('SSH 连接已断开，请重新连接。');
-    if (this.pending.size >= 64) throw new Error('远程请求较多，请稍后重试。');
+    if (this.pending.size >= REQUEST_LIMIT) throw new Error('远程请求较多，请稍后重试。');
+    if (op === 'claude-lead' && this.lateRouting?.accept !== onLateSuccess) {
+      this.lateRouting = typeof onLateSuccess === 'function' ? { ids: new Set(), accept: onLateSuccess } : null;
+    }
+    const routing = op === 'claude-lead' ? this.lateRouting : null;
     return new Promise((resolve, reject) => {
       const id = ++this.nextId;
       const finish = (callback, value) => {
@@ -210,8 +221,20 @@ class RemoteConnection {
         clearTimeout(timer); signal?.removeEventListener('abort', cancel); callback(value);
       };
       const cancel = () => finish(reject, new Error('Remote request cancelled'));
-      const timer = setTimeout(() => finish(reject, new Error(timeoutMessage)), timeout);
-      timer.unref?.(); this.pending.set(id, { resolve: value => finish(resolve, value), reject: error => finish(reject, error), timer });
+      const timer = setTimeout(() => {
+        // Retain only IDs for retries of the same save. They never occupy a request slot or revive a cancelled request.
+        if (routing && routing === this.lateRouting) {
+          const { ids } = routing;
+          if (ids.size >= REQUEST_LIMIT) ids.delete(ids.values().next().value);
+          ids.add(id);
+        }
+        finish(reject, new Error(timeoutMessage));
+      }, timeout);
+      const success = value => {
+        if (routing && routing === this.lateRouting) this.lateRouting = null;
+        finish(resolve, value);
+      };
+      timer.unref?.(); this.pending.set(id, { resolve: success, reject: error => finish(reject, error), timer });
       signal?.addEventListener('abort', cancel, { once: true });
       this.send({ ...data, op, id });
     });
@@ -232,6 +255,7 @@ class RemoteConnection {
   close(error = new Error('SSH 连接已关闭。')) {
     if (this.closed) return;
     this.closed = true; this.connected = false;
+    this.lateRouting = null;
     this.emitExit(255);
     clearInterval(this.connectTimer); this.rejectReady(error);
     for (const item of this.pending.values()) { clearTimeout(item.timer); item.reject(error); }

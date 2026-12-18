@@ -9,6 +9,7 @@ const {
 const { REPORT_RULE, reportRules } = require('../electron/features/agents/role-definition.cjs');
 const { isLegacyDefaultDefinition } = require('../electron/features/routing/role-defaults.cjs');
 const factory = require('../electron/features/routing/role-defaults.json');
+const legacy = require('./fixtures/legacy-report-roles.json').orchestrator;
 const { createOwnerDecisions, ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
 const { createPublicState } = require('../electron/app/public-state.cjs');
 const { createWindowHost } = require('../electron/app/window-host.cjs');
@@ -167,7 +168,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
       '在多个做事角色交回后合并派发审查、测试或游戏测试做完备验证，未通过项退回对应文件负责角色',
       '整合各角色产出与证据，直接向主人汇报结果、分工、验证结论与残留风险，不罗列改动文件',
     ],
-    output: REPORT_RULE.zh,
+    output: legacy.zh.description.split('交出：')[1].split('\n做完的标准：')[0],
     tools: { write: 'none', commands: false },
     doneWhen: '任务已由对应角色完成并通过与风险匹配的独立检查，已向主人直接汇报结果、分工、验证证据与残留限制。',
     escalateWhen: [
@@ -201,7 +202,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
       'Batch builder outputs for independent review and qa or game-qa testing; return failures',
       'Report the outcome, roles used, verification, and open limits directly without listing files',
     ],
-    output: REPORT_RULE.en,
+    output: legacy.en.description.split('Output: ')[1].split('\nDone when:')[0],
     tools: { write: 'none', commands: false },
     doneWhen: 'All required roles have completed and passed risk-matched verification, and the owner has received a complete report with evidence and open limits.',
     escalateWhen: [

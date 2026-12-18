@@ -5,7 +5,7 @@ const { isDeepStrictEqual } = require('node:util');
 const { guideMetadata } = require('./guide-format.cjs');
 const modelSeats = require('./model-seats.cjs');
 const { adapters, adapterOf, agentIds, localModel } = require('../cli-adapters/registry.mjs');
-const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast } = require('./seat-rules.mjs');
+const { adapterOfModel, agentOfModel, allowsUltracode, resolveSeatFast, validModel, EFFORT } = require('./seat-rules.mjs');
 const { cleanConfig, compactConfig, emptyConfig, expandV1Team, hasConfiguredV1Team, resolveTeam, validateTeam, movedToLibrary, withHistoricalRoles } = require('./team-roles.cjs');
 const { roleIds } = require('./role-defaults.cjs');
 const { canonicalJSON, readRouting, writeRouting, routingState, reviewFile, routingWatch, lookupPathTrust, recordPathTrust } = require('./project-routing.cjs');
@@ -15,7 +15,7 @@ const { ModelCatalog, modelRow, trackModelRuntime } = require('./model-catalog.c
 const { probeCodex, probeClaude } = require('./model-probe.cjs');
 const { writeFileAtomic: writeFile } = require('../../atomic-write.cjs');
 const { MAX_BYTES } = require('../../shared/front-matter.cjs');
-const { launchNote, modeNote, routingChangeNote } = require('./mode-notes.cjs');
+const { launchNote, modeNote, roleTable, routingChangeNote } = require('./mode-notes.cjs');
 const { pruneGuides } = require('./guide-cleanup.cjs');
 
 // Closing a store's watchers does not end its running conversations.
@@ -64,6 +64,18 @@ const canonical = file => {
 function dispatchChoice(choice, catalog, remote) {
   if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
   return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+}
+
+// Only these fields of a native session belong in the guide or its cache key. Its CLI may have no catalog yet.
+function guideLead(agent, spec) {
+  if (!spec) return null;
+  const cli = adapterOf(spec.agent ?? agent)?.manifest;
+  if (!cli) return null;
+  const model = validModel(spec.model) && agentOfModel(spec.model) === cli.id ? spec.model : null;
+  return { cli: cli.label, model: model ?? 'CLI default',
+    effort: typeof spec.effort === 'string' && EFFORT.test(spec.effort) ? spec.effort : null,
+    fast: spec.fast === 'ultrafast' ? spec.fast : spec.fast === true,
+    ultracode: spec.ultracode === true && cli.models.ultracodeLead };
 }
 
 function launchSeatMap(map, catalog, roles, localCard, remote) {
@@ -229,15 +241,20 @@ class RoutingStore {
 
   publish(savedProjectId) {
     this.launches.clear();
-    const moves = new Set(), leads = new Map();
+    this.publishing = null;
+    const moves = new Set(), leads = new Map(), snapshots = new Map();
     for (const project of this.getProjects()) {
       const seats = this.seatsInfo(project.id), previous = this.localLeads.get(project.id);
+      snapshots.set(project.id, seats);
       if (!seats?.leadAgent) continue;
       leads.set(project.id, seats.leadAgent);
       if (previous !== seats.leadAgent) moves.add(project.id);
     }
     this.localLeads = leads;
-    this.launchRefresh = this.changed(moves, savedProjectId);
+    // The lead, role cards and mode note of this publication all read the same project file. Never cache across saves.
+    this.publishing = snapshots;
+    try { this.changed(moves, savedProjectId)?.catch?.(this.report); }
+    finally { this.publishing = null; }
   }
 
   pruneRenderedGuides(now = this.now()) {
@@ -324,12 +341,12 @@ class RoutingStore {
     for (const id of this.routingReviews.keys()) if (!projects.has(id)) this.routingReviews.delete(id);
     const routing = this.options.routing;
     const v2 = isRecord(routing?.v2) ? routing.v2 : null;
-    for (const id of Object.keys(routing?.local || {})) if (!projects.has(id)) {
+    for (const id of Object.keys(isRecord(routing?.local) ? routing.local : {})) if (!projects.has(id)) {
       delete routing.local[id];
       if (isRecord(v2?.local) && Object.hasOwn(v2.local, id)) delete v2.local[id];
       modified = true;
     }
-    for (const id of Object.keys(routing?.trust || {})) {
+    for (const id of Object.keys(isRecord(routing?.trust) ? routing.trust : {})) {
       if (projects.has(id)) continue;
       const record = routing.trust[id], knownPath = this.projectPaths.get(id);
       if (knownPath && typeof record?.digest === 'string' && record.digest && lookupPathTrust(routing, knownPath)?.digest !== record.digest) {
@@ -415,7 +432,7 @@ class RoutingStore {
     await Promise.all([this.modelCatalog.refresh(reason, { waitForBackground: false }), remote?.refresh(reason), this.checkServer(project)]);
     const info = this.seatsInfo(projectId, terminalId, true);
     if (!info || remote) return info;
-    const options = this.options, { seatDefaultModels: prior = {} } = options;
+    const options = this.options, prior = isRecord(options.seatDefaultModels) ? options.seatDefaultModels : {};
     const enabled = new Set(info.seats), next = {}, moved = [];
     for (const [seatId, seat] of Object.entries(info.defaults)) {
       next[seatId] = seat.model;
@@ -473,7 +490,10 @@ class RoutingStore {
     }
     const catalog = remote ? modelSeats.catalog(installed, rows) : localCatalog;
     defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
-    const stored = this.options.routing || {};
+    const stored = isRecord(this.options.routing) ? { ...this.options.routing } : {};
+    for (const field of ['local', 'trust']) {
+      if (Object.hasOwn(stored, field) && !isRecord(stored[field])) stored[field] = {};
+    }
     const restore = (raw, { expandV1 = false, ...options } = {}) => {
       if (raw === undefined || raw === null) return null;
       try {
@@ -530,6 +550,7 @@ class RoutingStore {
   }
 
   seatsInfo(projectId = null, terminalId = null, review = false) {
+    if (!terminalId && !review && this.publishing?.has(projectId)) return this.publishing.get(projectId);
     const binding = terminalId ? this.seatSession(terminalId) : null;
     const project = this.getProjects().find(item => item.id === (projectId ?? binding?.projectId));
     const context = this.routingContext(project);
@@ -607,12 +628,15 @@ class RoutingStore {
 
   writeProjectRouting(context, project, config, base, savedByOwner = false) {
     const { entry, catalog, defaults, stored } = context, id = project.id;
-    const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => (
-      this.applyRoutingOptions({ ...stored, ...this.trustedPatch(stored, id, project.path, digest, cleaned) })
-    ));
+    let written;
+    const result = writeRouting(project.path, config, base, [entry, catalog, defaults], (digest, cleaned) => {
+      written = digest;
+      return this.applyRoutingOptions({ ...stored, ...this.trustedPatch(stored, id, project.path, digest, cleaned) });
+    });
     if (!result.ok) return result;
     this.routingWatchers.get(project.path)?.accept(routingWatch(project.path).signature);
-    return this.routingChanged(savedByOwner ? id : undefined);
+    // The digest of the file this save wrote: what a reader finds later may already be another writer's.
+    return { ...this.routingChanged(savedByOwner ? id : undefined), digest: written };
   }
 
   acceptProjectRouting(context, project, file) {
@@ -704,15 +728,15 @@ class RoutingStore {
     }
     if (action === 'keep') {
       const trust = stored.trust || {};
-      const previous = Object.hasOwn(trust, projectId) ? trust[projectId] : {};
+      const previous = Object.hasOwn(trust, projectId) && isRecord(trust[projectId]) ? trust[projectId] : {};
       return this.saveRoutingOptions(context, { trust: { ...trust, [projectId]: { ...previous, rejected: digest, at: this.now() } } });
     }
     return this.acceptProjectRouting(context, project, file);
   }
 
-  renderedGuide(seats, map, leadAgent, remote, weights) {
+  renderedGuide(seats, map, sessionLead, remote, weights) {
     const entry = this.entry;
-    const rendered = renderRoutingGuide(entry.text, { ...seats, map, leadAgent });
+    const rendered = renderRoutingGuide(entry.text, { ...seats, map, sessionLead });
     let text = weights ? rendered.trimEnd() + '\n\n### Adopted routing weights\n\n' + weights + '\n' : rendered;
     if (remote) {
       const markers = seats.roles.filter(role => role.enabled && role.kind !== 'lead').map(role => {
@@ -748,41 +772,43 @@ class RoutingStore {
     return file;
   }
 
-  launchSnapshot(remote, seats, agent, weights) {
+  launchSnapshot(remote, seats, agent, weights, sessionLead) {
     const leadAgent = agent || seats?.leadAgent;
     const lead = seats?.leads[leadAgent];
     const seatsMap = seats ? { ...seats.effective, ...(lead && { [seats.lead]: lead }) } : null;
     const agentSeats = this.roleSeats(seatsMap, seats, remote);
     const roles = seats?.roles.slice().sort((a, b) => Number(b.enabled) - Number(a.enabled)) ?? null;
-    const guide = seats?.conductor && seatsMap ? this.renderedGuide(seats, seatsMap, leadAgent, remote, weights) : null;
-    return { seatsMap, agentSeats, roles, guide, remote, configuredLead: seats?.leadAgent };
+    const guide = seats?.conductor && seatsMap ? this.renderedGuide(seats, seatsMap, sessionLead, remote, weights) : null;
+    return { seatsMap, agentSeats, roles, guide, remote, conductor: seats?.conductor === true, configuredLead: seats?.leadAgent };
   }
 
-  launch(project, remote = false, sessionId = null, { agent = null, started = false } = {}) {
+  launch(project, remote = false, sessionId = null, { agent = null, started = false, spec } = {}) {
     if (!remote && project.kind !== 'ssh') {
       this.seedProjectRouting(this.getProjects().find(item => item.id === project.id && item.path === project.path));
     }
     const seats = this.seatsInfo(project.id), conductor = seats?.conductor === true;
     const weights = conductor ? String(this.routingNote() || '').slice(0, 8192) : '';
-    const key = digest(JSON.stringify([project.id, remote, sessionId, agent, conductor, weights, seats?.effective, seats?.roles, seats?.catalog]));
+    const sessionLead = guideLead(agent, spec);
+    const key = digest(JSON.stringify([project.id, remote, sessionId, agent, sessionLead, conductor, weights, seats?.effective, seats?.roles, seats?.catalog]));
     const frozen = this.sessionSnapshot(project.id, sessionId);
-    const snapshot = frozen || this.launches.get(key)?.snapshot || this.launchSnapshot(remote, seats, agent, weights);
-    const guide = !conductor ? null : snapshot.guide || this.launchSnapshot(remote, seats, agent, weights).guide;
+    const current = () => this.launchSnapshot(remote, seats, agent, weights, sessionLead);
+    const snapshot = frozen || this.launches.get(key)?.snapshot || current();
+    // A live note can refer to a newer guide without replacing the conversation's original seats or its startup file.
+    let guide = conductor ? snapshot.guide : null;
+    if (conductor && frozen && (sessionLead || !guide)) guide = current().guide;
     if (!frozen) this.rememberLaunch(key, project.id, sessionId, snapshot);
-    if (sessionId && started) {
-      if (!frozen) this.freezeLaunch(project.id, sessionId, snapshot);
-      if (guide && !remote) this.sessionSnapshot(project.id, sessionId).files.add(guide.path);
-    }
+    if (sessionId && started && !frozen) this.freezeLaunch(project.id, sessionId, snapshot);
+    if (guide && !remote) this.sessionSnapshot(project.id, sessionId)?.files.add(guide.path);
     return { conductor, seatsMap: snapshot.seatsMap, agentSeats: snapshot.agentSeats, roles: snapshot.roles,
       guide, note: launchNote({ conductor, remote, guidePath: guide?.path, roles: snapshot.roles ?? false, ownerWords: ownerWords(remote) }) };
   }
 
   // The guide of an SSH project's team as it is now, for a server whose session is already open: the cards of its roles ride
   // in it (renderedGuide), and the card of a role added or redefined since the session opened is nowhere else on the server.
-  remoteGuide(projectId, agent) {
+  remoteGuide(projectId, agent, spec) {
     const seats = this.seatsInfo(projectId);
     if (seats?.conductor !== true) return null;
-    return remoteGuide(this.launchSnapshot(true, seats, agent, String(this.routingNote() || '').slice(0, 8192)).guide);
+    return remoteGuide(this.launchSnapshot(true, seats, agent, String(this.routingNote() || '').slice(0, 8192), guideLead(agent, spec)).guide);
   }
 
   sessionKey(projectId, sessionId) {
@@ -820,39 +846,43 @@ class RoutingStore {
 
   // The enabled seats of a conductor project as one line, from the saved routing or from the map and roles a session started with;
   // null in native mode, where no seats are told.
-  seatTable(projectId, map = null, roles = null) {
-    const info = this.seatsInfo(projectId);
+  seatTable(projectId, map = null, roles = null, info = this.seatsInfo(projectId)) {
     if (!info?.conductor) return null;
     const seats = map ?? info.effective;
     return (roles ?? info.roles).filter(role => role.enabled !== false && seats?.[role.id]).map(role => {
-      const seat = dispatchChoice(seats[role.id], info.catalog, info.routing.remote);
+      const seat = dispatchChoice(seats[role.id], info.catalog, info.routing?.remote ?? info.remote);
       const ultracode = allowsUltracode(seat.model, role.id === info.lead) && seat.ultracode;
       return `${role.name} (${role.id}): ${modelWords({ ...seat, ultracode })}`;
     }).join('; ') || null;
   }
 
-  // What a running conductor conversation is told when the owner changes its roles without switching its mode: { team, note }, the
-  // note null when nothing changed. `team` is the roles' line (the orchestrator's seat moves the session instead); `told` the line it
-  // was last told, undefined for the one it started with.
-  teamChange(project, sessionId, told) {
-    const info = this.seatsInfo(project.id);
-    if (!info?.conductor) return null;
-    const workers = roles => roles?.filter(role => role.kind !== 'lead') ?? [];
-    const team = this.seatTable(project.id, null, workers(info.roles)) ?? '';
-    const started = told === undefined ? this.sessionSnapshot(project.id, sessionId) : null;
-    const known = told !== undefined ? told : started ? this.seatTable(project.id, started.seatsMap, workers(started.roles)) ?? '' : team;
-    if (known === team) return { team, note: null };
-    const remote = project.kind === 'ssh', guidePath = remote ? null : this.launch(project, false, sessionId)?.guide?.path ?? null;
-    return { team, note: routingChangeNote(info.roles, { remote, guidePath, rules: !known, ownerWords: ownerWords(remote) }) };
+  // The facts a launch or an accepted message conveyed. A resumed channel's startup file alone says
+  // nothing about what the existing conversation has heard.
+  noticeState(projectId, spec, info = this.seatsInfo(projectId)) {
+    if (!info) return null;
+    const roles = info.roles ?? [];
+    const seats = this.seatTable(projectId, info.effective ?? info.agentSeats, roles.filter(role => role.kind !== 'lead'),
+      spec?.kind === 'ssh' ? { ...info, remote: true } : info);
+    const team = info.conductor ? [seats, roleTable(roles)].filter(Boolean).join('\n') : null;
+    return { conductor: !!info.conductor, team, settings: guideLead(spec?.agent, spec) };
   }
 
-  modeNote(project, sessionId, agent, stopped = false) {
+  // A missing receipt is not evidence of delivery, even when the launch snapshot has been retired.
+  teamChange(project, sessionId, told, spec, info = this.seatsInfo(project.id), state = this.noticeState(project.id, spec, info)) {
+    if (!state?.conductor) return null;
+    const { team } = state;
+    const known = typeof told === 'string' ? told : told?.team;
+    const settingsChanged = !!told?.settings && !isDeepStrictEqual(told.settings, state.settings);
+    if (known === team && (!team || !settingsChanged)) return { team, note: null };
+    const remote = project.kind === 'ssh', rules = !known || settingsChanged;
+    const guidePath = !remote && rules && team ? this.launch(project, false, sessionId, { agent: spec?.agent, spec }).guide?.path : null;
+    return { team, note: routingChangeNote(info.roles, { remote, guidePath, rules, ownerWords: ownerWords(remote) }) };
+  }
+
+  modeNote(project, sessionId, agent, stopped = false, spec, info = this.seatsInfo(project.id)) {
     const remote = project.kind === 'ssh';
-    const launch = this.launch(project, remote, sessionId, { agent, started: true });
-    const started = this.sessionSnapshot(project.id, sessionId);
-    if (!remote && started && !started.guide) started.notifiedSeats = launch.guide ? this.seatTable(project.id) : undefined;
-    return modeNote(launch.conductor, remote ? null : launch.guide?.path, remote, stopped, this.seatsInfo(project.id)?.roles ?? launch.roles ?? false,
-      ownerWords(remote));
+    const guidePath = !remote && info?.conductor ? this.launch(project, false, sessionId, { agent, started: true, spec }).guide?.path : null;
+    return modeNote(!!info?.conductor, guidePath, remote, stopped, info?.roles ?? false, ownerWords(remote));
   }
 
   syncRoutingWatchers() {

@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { resolveRegistration, resolveRemoteRegistration, scopeDigest } = require('../electron/features/agents/dispatch-registration.cjs');
+const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
 const { createTeamLocator } = require('../electron/features/team/team-locate.cjs');
 
 function fixture(t) {
@@ -188,7 +189,7 @@ test('Dispatch names its agent imports and stays within the boundary caps', () =
   assert.ok(imports.length <= 12); assert.deepEqual(boundary.errors, []);
 });
 
-test('an SSH run binds only through main\'s broker and each enabled worker adds four slots to the pane limit', async () => {
+function sshRegistrations() {
   const allow = ['src/**'];
   const team = {
     conductor: true,
@@ -206,6 +207,7 @@ test('an SSH run binds only through main\'s broker and each enabled worker adds 
     },
   };
   const makeRemote = (overrides = {}, callOverrides = {}) => {
+    let clock = 0;
     const project = { id: 'p', kind: 'ssh', path: '/srv/project' };
     const connection = { appliedRouting: team }, channel = {};
     const session = { agent: 'claude', nativeStructured: true, remoteConnection: connection };
@@ -219,7 +221,7 @@ test('an SSH run binds only through main\'s broker and each enabled worker adds 
       store: { findTerminal: id => id === 't' ? { project } : null },
       routing: { seatsInfo: () => team },
       callsOf: () => ({ byId: id => id === 'dispatch:run-1' ? call : null }),
-      wait: async () => {}, now: () => 0,
+      wait: async ms => { clock += ms; }, now: () => clock,
     };
     const registration = {
       runId: 'run-1', projectId: 't', agent: 'codex', cwd: '/srv/project', allow, readOnly: false,
@@ -228,21 +230,25 @@ test('an SSH run binds only through main\'s broker and each enabled worker adds 
     return { deps, registration, connection };
   };
 
+  const remote = (overrides = {}, call = {}) => makeRemote({ agent: 'claude', ...overrides },
+    { sourceAgent: 'claude', seat: 'reviewer', requested: { model: 'claude-sonnet-5-5' }, ...call });
+  return { makeRemote, remote };
+}
+
+test('an SSH run binds only through main\'s broker and each enabled worker adds four slots to the pane limit', async () => {
+  const { makeRemote, remote } = sshRegistrations();
   const codex = makeRemote();
   assert.equal((await resolveRemoteRegistration(codex.deps, codex.registration)).refused, 'dispatch.remote_project');
   assert.equal((await resolveRemoteRegistration(codex.deps, { ...codex.registration, purpose: 'room' })).refused, 'dispatch.remote_project');
   const agy = makeRemote({ agent: 'agy' }, { sourceAgent: 'agy', seat: 'frontend', requested: { model: 'agy:gemini-2.5-pro' } });
   assert.equal((await resolveRemoteRegistration(agy.deps, agy.registration)).refused, 'dispatch.remote_project');
-  const claude = makeRemote({ agent: 'claude', readOnly: true }, { sourceAgent: 'claude', seat: 'reviewer', readOnly: true,
-    requested: { model: 'claude-sonnet-5-5' } });
+  const claude = remote({ readOnly: true }, { readOnly: true });
   const bound = await resolveRemoteRegistration(claude.deps, claude.registration);
   assert.equal(bound.run.roomOnly, undefined);
   assert.equal(bound.run.remote, claude.registration.via.channel);
   assert.deepEqual(bound.limit, { pane: claude.connection, size: 12 });
 
   // Refusals of a Claude run: ended run, wrong channel, conductor off, off-team, bad scope/cwd.
-  const remote = (overrides = {}, call = {}) => makeRemote({ agent: 'claude', ...overrides },
-    { sourceAgent: 'claude', seat: 'reviewer', requested: { model: 'claude-sonnet-5-5' }, ...call });
   const replica = remote({}, { seat: 'reviewer#4' });
   const { run } = await resolveRemoteRegistration(replica.deps, replica.registration);
   assert.deepEqual([run.seat, run.baseSeat, run.readOnly, run.allow], ['reviewer#4', 'reviewer', true, []]);
@@ -251,12 +257,84 @@ test('an SSH run binds only through main\'s broker and each enabled worker adds 
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, via: { connection: {}, channel: {} } })).refused, 'dispatch.session_mismatch');
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, allow: ['other/**'] })).refused, 'dispatch.control_unbound');
   assert.equal((await resolveRemoteRegistration(claude.deps, { ...claude.registration, cwd: '/srv/other' })).refused, 'dispatch.control_unbound');
-  const offTeam = remote({}, { seat: 'unknown' });
-  assert.equal((await resolveRemoteRegistration(offTeam.deps, offTeam.registration)).refused, 'dispatch.off_team');
-  const wrongModel = remote({}, { requested: { model: 'claude-opus-5-5' } });
-  assert.equal((await resolveRemoteRegistration(wrongModel.deps, wrongModel.registration)).refused, 'dispatch.off_team');
-  claude.connection.appliedRouting = { ...team, conductor: false };
+  for (const call of [{ seat: 'unknown' }, { seatSource: 'inferred' }, { declaredSpelling: 'reviewer/' }, { requested: { model: 'claude-opus-5-5' } }]) {
+    const { deps, registration } = remote({}, call);
+    assert.equal((await resolveRemoteRegistration(deps, registration)).refused, 'dispatch.off_team');
+  }
+  claude.connection.appliedRouting = { ...claude.connection.appliedRouting, conductor: false };
   assert.equal((await resolveRemoteRegistration(claude.deps, claude.registration)).refused, 'dispatch.conductor_off');
+});
+
+test('SSH registration resolves an early signed declaration against the team confirmed during its wait', async t => {
+  const { randomUUID } = require('node:crypto');
+  const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+  const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+  const { dispatchFrame } = require('../electron/features/agents/dispatch-events.cjs');
+  const { connection, deps, registration } = sshRegistrations().remote();
+  const { projectId, cwd, allow } = registration, sessionKey = 'synthetic-key';
+  const session = Object.assign(deps.sessions.get(projectId), { terminalId: projectId, sessionKey });
+  const calls = new AgentCalls({ local: false, roles: () => connection.appliedRouting.roles });
+  deps.callsOf = () => calls;
+  const intake = createDispatchIntake({ ...deps, broadcast() {}, rememberClaudeSource() {}, send() {} });
+  t.after(() => { intake.disposeDispatchInbox(); calls.dispose(); });
+  const inbox = intake.bindDispatchInbox(session, deps.store.findTerminal(projectId).project);
+  const team = connection.appliedRouting, requested = { ...team.effective.reviewer, fast: false };
+  team.roles.find(role => role.id === 'frontend').enabled = false;
+  team.roles.push({ id: 'developer', kind: 'author', enabled: true, definition: { access: 'scoped' } },
+    { id: 'security', kind: 'author', enabled: true, definition: { access: 'read' } });
+  Object.assign(team.effective, { backend: requested, developer: requested, security: requested });
+  const effective = { frontend: requested, developer: requested }, receipt = Promise.withResolvers();
+  const roles = team.roles.map(role => ({ ...role, enabled: role.kind === 'lead' || Object.hasOwn(effective, role.id) }));
+  Object.assign(connection, { connected: true, onExit() {}, request: () => receipt.promise });
+  const applying = refreshRemoteRouting(connection, { conductor: true, seatsMap: effective }, { ...team, roles, effective },
+    { bound: () => true, changed() {}, failed: assert.fail });
+  const declare = async (seat, readOnly = false) => {
+    const id = randomUUID();
+    const frame = dispatchFrame({ type: 'dispatch-declared', id, seat, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Task',
+      cwd, worktree: cwd, requested, source: 'dispatch', at: Date.now(), readOnly, allowDigest: scopeDigest(allow) }, { projectId, sessionKey, seq: 1 });
+    assert.equal((await inbox.accept(frame)).accepted, true);
+    return { ...registration, runId: id };
+  };
+  const enabled = await declare('frontend'), disabled = await declare('backend'), specialty = await declare('developer/backend');
+  const review = await declare('developer/reviewer'), replica = await declare('developer/security#2'), explicit = await declare('developer/backend', true);
+  const promoted = await declare('developer/frontend'), unknown = await declare('developer/unknown');
+  assert.equal(calls.byId(`dispatch:${enabled.runId}`).offTeam, true);
+  deps.wait = async () => { receipt.resolve(); await applying; };
+  const { run } = await resolveRemoteRegistration(deps, enabled);
+  assert.deepEqual([run?.seat, run?.readOnly], ['frontend', false]);
+  assert.equal((await resolveRemoteRegistration(deps, disabled)).refused, 'dispatch.off_team');
+  assert.equal((await resolveRemoteRegistration(deps, promoted)).run?.seat, 'frontend');
+  const fallback = (await resolveRemoteRegistration(deps, specialty)).run;
+  assert.deepEqual([fallback.seat, fallback.readOnly, fallback.allow], ['developer', false, allow]);
+  for (const [declaration, seat] of [[review, 'developer'], [replica, 'developer/security#2'], [explicit, 'developer']]) {
+    const { run } = await resolveRemoteRegistration(deps, declaration);
+    assert.deepEqual([run.seat, run.baseSeat ?? run.seat, run.readOnly, run.allow], [seat, 'developer', true, []]);
+  }
+  assert.equal((await resolveRemoteRegistration(deps, unknown)).refused, 'dispatch.off_team');
+});
+
+test('SSH registration waits for the applied model and mode, then refuses the old model', async () => {
+  const requested = { model: 'claude-opus-5-5' };
+  const { connection, deps, registration } = sshRegistrations().remote({}, { requested });
+  connection.appliedRouting = { ...connection.appliedRouting, conductor: false };
+  const effective = { reviewer: { ...requested } }, receipt = Promise.withResolvers();
+  Object.assign(connection, { connected: true, request: () => receipt.promise });
+  const applying = refreshRemoteRouting(connection, { conductor: true, seatsMap: effective }, { ...connection.appliedRouting, effective },
+    { bound: () => true, changed() {}, failed: assert.fail });
+  deps.wait = async () => { receipt.resolve(); await applying; };
+  assert.equal((await resolveRemoteRegistration(deps, registration)).run?.seat, 'reviewer');
+  requested.model = 'claude-sonnet-5-5';
+  assert.equal((await resolveRemoteRegistration(deps, registration)).refused, 'dispatch.off_team');
+});
+
+test('SSH registration never borrows saved seats or admits a stale model after the shared wait expires', async () => {
+  const { connection, deps, registration } = sshRegistrations().remote();
+  connection.routingPending = {};
+  assert.equal((await resolveRemoteRegistration(deps, registration)).refused, 'dispatch.control_unbound');
+  assert.equal(deps.now(), 1500);
+  delete connection.routingPending;
+  delete connection.appliedRouting;
+  assert.equal((await resolveRemoteRegistration(deps, registration)).refused, 'dispatch.control_unbound');
 });
 
 test('a local registration binds the whole run, never a room-only one', async t => {

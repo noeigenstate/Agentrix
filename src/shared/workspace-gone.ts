@@ -9,6 +9,10 @@ let shown: Shown | null = null;
 const removed = { terminals: new Set<string>(), projects: new Set<string>() };
 export const terminalGone = (terminalId: string) => removed.terminals.has(terminalId);
 export const projectGone = (projectId: string) => removed.projects.has(projectId);
+// Which showing of the terminal this is: the main terminal goes and comes back under one id, so work that ends later keeps the number it began with
+// and is dropped when it is another by then.
+const closings = new Map<string, number>();
+export const showingOf = (terminalId: string) => closings.get(terminalId) ?? 0;
 
 export function onWorkspaceGone(listener: (gone: Gone) => void) {
   listeners.add(listener);
@@ -22,6 +26,6 @@ export function workspaceShown(projects: readonly { id: string; terminals: reado
   for (const id of removed.projects) if (shown.projects.has(id)) removed.projects.delete(id);
   if (!before) return;
   const gone = { terminalIds: [...before.terminals].filter(id => !shown!.terminals.has(id)), projectIds: [...before.projects].filter(id => !shown!.projects.has(id)) };
-  gone.terminalIds.forEach(id => removed.terminals.add(id)); gone.projectIds.forEach(id => removed.projects.add(id));
+  gone.terminalIds.forEach(id => { removed.terminals.add(id); closings.set(id, showingOf(id) + 1); }); gone.projectIds.forEach(id => removed.projects.add(id));
   if (gone.terminalIds.length || gone.projectIds.length) listeners.forEach(listener => listener(gone));
 }

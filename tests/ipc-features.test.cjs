@@ -357,7 +357,8 @@ test('terminal registrar flushes attach, validates paste and resize, and changes
     hasSession: id => id === 't', getActiveTerminal: () => active, setActiveTerminal: id => { active = id; }, setActiveFileTree: id => { fileTree = id; },
     send: (...args) => calls.push(args),
   });
-  assert.deepEqual(h.handles.get('terminal:attach')('t'), { sessionId: 'session', seq: 1, data: 'data' }); assert.equal(calls[0], 'flush');
+  const view = { sessionId: 'session', viewId: 'view' };
+  assert.deepEqual(h.handles.get('terminal:attach')('t', view), { sessionId: 'session', seq: 1, data: 'data', first: true }); assert.equal(calls[0], 'flush');
   assert.deepEqual(h.handles.get('terminal:attach')('missing'), { sessionId: null, seq: 0, data: '' });
   const paste = h.handles.get('terminal:paste'); assert.throws(() => paste('t', 'text', 'stale'), /终端已变化/);
   session.status = 'starting'; assert.throws(() => paste('t', 'text', 'session'), /终端已变化/);

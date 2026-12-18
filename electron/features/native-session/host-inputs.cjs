@@ -138,15 +138,15 @@ function createHostInputs(deps) {
     const modelOptions = nativePolicy.rememberModelOptions;
     const seats = routing?.seatsInfo?.(project.id);
     const lead = routing?.leadOptions?.(project.id, agent, { remote: project.kind === 'ssh' && !!modelOptions });
-    const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null,
+    const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true,
       ...nativePolicy.permissions?.(store.settings) };
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
     if (modelOptions && savedThread && providerSessionId === savedThread) Object.assign(runOptions, saved.nativeModelOptions);
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
     // A launch is frozen for the session as the spec is made: a spec that fails to be made ends it again.
     try {
+      const launchInfo = routing?.launch?.(project, project.kind === 'ssh', sessionId, { agent, started: true, spec: runOptions });
       if (project.kind === 'ssh') {
-        const launchInfo = routing?.launch?.(project, true, sessionId, { agent, started: true });
         const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
           sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
           providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
@@ -156,7 +156,6 @@ function createHostInputs(deps) {
       // The outbox is beside this file and outlives a host process restart.
       const bootstrapFile = path.join(deps.runtimeDir, `${id}.json`);
       const conductor = seats?.conductor === true;
-      const launchInfo = routing?.launch?.(project, false, sessionId, { agent, started: true });
       const dispatchSnapshot = deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: project.path,
         sessionKey, controlAddress: deps.controlAddress, controlCapability, claudeBackgroundTasks: store.settings?.claudeBackgroundTasks,
         lead: nativePolicy.bootstrapLead ? lead : undefined, dispatchSeats: launchInfo?.agentSeats ?? null, conductor });
@@ -190,7 +189,10 @@ function createHostInputs(deps) {
     const policy = adapterOf(agent)?.nativePolicy;
     if (!policy || agent === spec.agent) return null;
     const seat = seats.leads?.[agent];
-    return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false };
+    // A staged CLI has already taken its startup note and, on SSH, its own copy of the seats.
+    const team = seats.roles && JSON.stringify([seats.conductor, seats.roles, seats.effective]);
+    return { agent, path: select(agent).path ?? policy.path, model: seat?.model ?? null, effort: seat?.effort ?? null, fast: seat?.fast ?? false,
+      ...(team && { team }) };
   }
 
   // An SSH lead moves to the server's CLI on the server's sign-in: this computer's CLIs and saved key are no fact of it.

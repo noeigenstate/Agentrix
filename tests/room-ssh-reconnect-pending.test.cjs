@@ -284,7 +284,8 @@ function createSshRoomHarness(t, { language = 'zh', reconnectDelays = [15, 25], 
     return createRoomSegments(userData).room(project.id, terminalId).segments.filter(segment => segment.reason === 'new-conversation').length;
   };
 
-  return { project, terminalId, userData, router, history, roomHost, sessions, runtimes, launches, pushed, cleared, savedSeams,
+  const savedEntry = async key => (await memory.openProjectMemory(project, 'room-records', { terminalId, key }, PROJECT_PATH)).entries[0];
+  return { project, terminalId, userData, router, history, roomHost, sessions, runtimes, launches, pushed, cleared, savedSeams, savedEntry,
     drainRefreshes, deliverFrames, shutdown };
 }
 
@@ -432,7 +433,8 @@ test('owner starting a new conversation still fails old waiting mail with transl
   await f.drainRefreshes();
 
   assert.equal(f.launches.length, 0, 'waiting mail from old conversation must not be delivered into a new conversation');
-  const updated = f.pushed.findLast(entry => entry.id === sent.messageId);
+  assert.equal(f.pushed.findLast(entry => entry.id === sent.messageId).deliveries[0].status, 'waiting');
+  const updated = await f.savedEntry(sent.messageId);
   assert.equal(updated?.deliveries?.[0]?.status, 'failed');
   assert.equal(updated?.deliveries?.[0]?.reason, en['窗格已切换到新的对话。']);
   assert.doesNotMatch(updated?.deliveries?.[0]?.reason, /[\u4e00-\u9fff]/);
@@ -517,7 +519,7 @@ test('all owner-visible failure reasons in room-pending and room-send translate 
   const reopened = makeSender();
   await reopened.refreshRoom('p', 't');
   const interrupted = changes.findLast(item => item.id === waitingInterrupted.messageId).deliveries[0];
-  assert.equal(interrupted.status, 'failed');
+  assert.equal(interrupted.status, 'unknown');
   assert.equal(interrupted.reason, en['上次投递中断，无法确认是否送达。']);
   assert.doesNotMatch(interrupted.reason, /[\u4e00-\u9fff]/);
 
@@ -593,7 +595,8 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
   await app4.drainRefreshes();
 
   assert.equal(app4.launches.length, 0, 'explicit new conversation after restart must not deliver old waiting mail');
-  const failedOwner = app4.pushed.findLast(entry => entry.id === oldWaiting.messageId);
+  assert.equal(app4.pushed.some(entry => entry.id === oldWaiting.messageId), false);
+  const failedOwner = await app4.savedEntry(oldWaiting.messageId);
   assert.equal(failedOwner?.deliveries?.[0]?.status, 'failed');
   assert.equal(failedOwner?.deliveries?.[0]?.reason, '窗格已切换到新的对话。');
   await assertCleanNewConversation(app4);

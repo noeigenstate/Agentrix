@@ -481,6 +481,7 @@ test('letting a pane\'s held ends go (a reconnect, a settled lead switch) keeps 
 
 test('a decision held while the pane had no session goes at the next look once it is back, and the member still running is watched', async t => {
   const lead = nativeLead(t), [c, d] = [randomUUID(), randomUUID()];
+  lead.deps.dispatchRefused = assert.fail;
   await lead.receipt(c, 0, { admitted: true });
   await lead.receipt(d, 0);
   await lead.batch([c, d]);

@@ -1,8 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Terminal } from '@xterm/xterm';
+import { Terminal, type IDisposable, type IEvent } from '@xterm/xterm';
 import { fitTerminal } from './terminal-fit';
-import type { TerminalPacket } from '../../shared/types';
+import type { TerminalPacket, TerminalReply } from '../../shared/types';
 import { createTerminalLinkProvider } from './terminal-links';
 import { styleTerminal } from './terminal-styling';
 import { terminalOptions, terminalTheme } from './terminal-theme';
@@ -18,6 +18,78 @@ const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+
 
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
+
+type InputEvents = { _core?: { coreService?: { onUserInput?: IEvent<void> } } };
+
+function connectTerminal(terminal: Terminal, id: string, sessionId: string, report: (message: string) => void) {
+  const view = { sessionId, viewId: crypto.randomUUID() };
+  let disposed = false, userInput = false, lastSeq = 0;
+  let typed: IDisposable | undefined, focusEvent: FocusEvent | undefined;
+  let queued: TerminalPacket[] | null = [];
+  const parsing: (TerminalReply | undefined)[] = [];
+  // Capture the actual DOM event before xterm handles it. currentTarget is cleared when dispatch ends.
+  const captureFocus = (event: FocusEvent) => { focusEvent = event; };
+  const textarea = terminal.textarea;
+  // Keep keys working before attach and if xterm no longer exposes its user input signal.
+  const directInput = (data: string) => window.agentrix.writeTerminal(id, data);
+  let input = terminal.onData(directInput);
+  const routeInput = (data: string) => {
+    const direct = userInput || (focusEvent && focusEvent.currentTarget === textarea && data === (focusEvent.type === 'focus' ? '\x1b[I' : '\x1b[O'));
+    userInput = false;
+    if (direct) directInput(data);
+    else if (parsing[0]) window.agentrix.writeTerminal(id, data, parsing[0]);
+  };
+  // xterm invokes each callback after all that packet's replies and before parsing the next write.
+  // A promoted view may still have silent writes queued from its predecessor.
+  const write = (data: string, reply?: TerminalReply, opening = false) => {
+    parsing.push(reply);
+    terminal.write(data, () => {
+      parsing.shift();
+      if (disposed) return;
+      if (opening) window.agentrix.terminalSnapshotParsed?.(id, view);
+      else if (reply?.needsAck) window.agentrix.terminalPacketParsed(id, view, reply.seq);
+    });
+  };
+  const apply = (packet: TerminalPacket) => {
+    if (packet.seq <= lastSeq) return;
+    lastSeq = packet.seq;
+    write(packet.data, packet.replyView === view.viewId ? { ...view, seq: packet.seq, needsAck: packet.needsAck } : undefined);
+  };
+  // Subscribe before attach. Main can flush live packets into both this queue and the end of the snapshot.
+  const unsubscribe = window.agentrix.onTerminalData(packet => {
+    if (packet.id !== id || packet.sessionId !== sessionId || disposed) return;
+    if (queued) queued.push(packet); else apply(packet);
+  });
+  const disconnect = () => {
+    if (disposed) return;
+    disposed = true; queued = null; unsubscribe();
+    window.removeEventListener?.('pagehide', disconnect);
+    input.dispose(); typed?.dispose();
+    textarea?.removeEventListener('focus', captureFocus, true);
+    textarea?.removeEventListener('blur', captureFocus, true);
+    window.agentrix.detachTerminal?.(id, view);
+  };
+  // Reloading the window can discard the page without unmounting React.
+  window.addEventListener?.('pagehide', disconnect);
+  window.agentrix.attachTerminal(id, view).then(result => {
+    if (!queued) return;
+    if (!result.ok) { disconnect(); report(result.error); return; }
+    if (result.value.sessionId !== sessionId) { disconnect(); return; }
+    // Subscribe before onData: xterm 6 signals keys, paste, IME and mouse input just before the data.
+    const core = (terminal as unknown as InputEvents)._core?.coreService;
+    if (typeof core?.onUserInput === 'function') {
+      typed = core.onUserInput(() => { userInput = true; });
+      input.dispose(); input = terminal.onData(routeInput);
+      textarea?.addEventListener('focus', captureFocus, true);
+      textarea?.addEventListener('blur', captureFocus, true);
+    }
+    lastSeq = result.value.seq;
+    write(result.value.data, result.value.first ? { ...view, seq: lastSeq } : undefined, result.value.first);
+    for (const packet of queued) apply(packet);
+    queued = null;
+  }).catch(error => { if (!disposed) { disconnect(); report(String(error)); } });
+  return disconnect;
+}
 
 export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpenLink, remote = false }: {
   id: string; sessionId: string | null; fontSize: number; focused: boolean; onError: (message: string) => void;
@@ -128,32 +200,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     };
     terminal.element?.addEventListener('contextmenu', contextMenu);
     let disposed = false;
-    let ready = false;
-    let lastSeq = 0;
-    let queued: TerminalPacket[] = [];
-    const apply = (packet: TerminalPacket) => {
-      if (packet.sessionId !== sessionId || packet.seq <= lastSeq) return;
-      lastSeq = packet.seq;
-      terminal.write(packet.data);
-    };
-    const unsubscribe = window.agentrix.onTerminalData(packet => {
-      if (packet.id !== id || packet.sessionId !== sessionId || disposed) return;
-      if (!ready) queued.push(packet); else apply(packet);
-    });
-    // Subscribe before obtaining the snapshot. Sequence numbers prevent gaps
-    // and double output when the terminal is mounted during an active stream.
-    window.agentrix.attachTerminal(id).then(result => {
-      if (disposed) return;
-      if (!result.ok) { queued = []; unsubscribe(); report.current(result.error); return; }
-      if (result.value.sessionId === sessionId) {
-        terminal.write(result.value.data);
-        lastSeq = result.value.seq;
-      }
-      ready = true;
-      for (const packet of queued) apply(packet);
-      queued = [];
-    }).catch(error => { if (!disposed) { queued = []; unsubscribe(); report.current(String(error)); } });
-    const input = terminal.onData(data => window.agentrix.writeTerminal(id, data));
+    const disconnect = connectTerminal(terminal, id, sessionId, message => report.current(message));
     // Dictation. Where the program would take a pasted line break as Enter, the
     // main process names the key that starts a new line instead, and the text is typed with it.
     const offPaste = window.agentrix.onTerminalPaste(packet => {
@@ -221,8 +268,8 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     observer.observe(host.current);
     const frame = requestAnimationFrame(resize);
     return () => {
-      disposed = true; queued = [];
-      unsubscribe(); offPaste(); input.dispose(); selection.dispose(); resized.dispose(); links.dispose(); styling.dispose();
+      disposed = true;
+      disconnect(); offPaste(); selection.dispose(); resized.dispose(); links.dispose(); styling.dispose();
       fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle);
       terminal.textarea?.removeEventListener('focus', focusIn); terminal.textarea?.removeEventListener('blur', focusOut); focusOut();
       terminal.element?.removeEventListener('contextmenu', contextMenu);

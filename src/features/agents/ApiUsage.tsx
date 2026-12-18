@@ -225,6 +225,8 @@ export function AgentSections({ usage, terminal, projectId, installations, model
 // The routing the project runs, for the models its roles use; read again when routing changes.
 function useSeats(projectId: string | undefined, terminalId: string, sessionId: string | null) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
+  // A new session of the same terminal keeps the last answer until its own comes.
+  useEffect(() => setInfo(null), [projectId, terminalId]);
   useEffect(() => {
     const api = typeof window === 'undefined' ? undefined : window.agentrix;
     if (!api?.routingSeats) return;
@@ -236,7 +238,7 @@ function useSeats(projectId: string | undefined, terminalId: string, sessionId: 
         () => { if (active && request === mine) setInfo(null); },
       );
     };
-    setInfo(null); load();
+    load();
     const off = api.onRouting?.(load);
     return () => { active = false; off?.(); };
   }, [projectId, terminalId, sessionId]);

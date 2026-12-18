@@ -31,6 +31,48 @@ test('closing the pane stops its running batch check and sends nothing for the b
   assert.deepEqual(released, [false]);
 });
 
+test('a closed pane discards batch lookups still reading its run list before the pane id is reused', async () => {
+  const lookup = Promise.withResolvers(), sent = [], released = [];
+  const batches = createRoleBatches(deps({ readBatch: () => lookup.promise, readReceipt: () => ({ settled: true }) }), (_, notice) => sent.push(notice));
+  const watch = batches.watch('pane', project, 'a');
+  const held = batches.hold({ terminalId: 'pane', bootstrapFile: 'boot' }, { project, event: { id: 'a' }, release: replay => released.push(replay) });
+  batches.discard('pane');
+  lookup.resolve(batch);
+  await Promise.all([watch, held]);
+  assert.deepEqual([sent, released], [[], [false]]);
+});
+
+test('reusing a pane before an unchecked notice goes out releases the old notice and sends only the new one', async () => {
+  const sent = [], released = [];
+  const batches = createRoleBatches(deps({ readBatch: async (_, id) => id === 'old' ? { id: 'unsealed' } : batch }), (_, notice) => sent.push(notice.event.id));
+  const hold = id => batches.hold({ terminalId: 'pane', bootstrapFile: id }, { project, event: { id }, release: replay => released.push([id, replay]) });
+  await hold('old');
+  const sending = batches.flush('pane');
+  batches.discard('pane');
+  await Promise.all([sending, hold('a')]);
+  assert.deepEqual([sent, released], [['a'], [['old', false]]]);
+});
+
+test('a slow receipt or handback never replaces a concurrent signed end and its completion callback', async () => {
+  const members = ['a', 'b', 'c', 'd'].map(id => ({ id, cwd: '/work' }));
+  for (const field of ['readReceipt', 'readResult']) {
+    const reading = Promise.withResolvers(), resume = Promise.withResolvers(), sent = [], released = [];
+    const receipt = { ended: { agent: 'claude', reason: 'exit', exitCode: 0 } };
+    const batches = createRoleBatches(deps({ readBatch: async () => ({ ...batch, members }), readReceipt: (_, id) => id === 'b' ? receipt : null,
+      [field]: (_, id) => { if (field === 'readReceipt' && id !== 'b') return null; reading.resolve(); return resume.promise; } }),
+    (_, notice) => { sent.push(notice.members.map(member => member.event.filesChangedCount)); notice.release(false); });
+    const hold = id => batches.hold({ terminalId: 'pane', bootstrapFile: 'boot' },
+      { project, event: { id, reason: 'exit', filesChangedCount: 1 }, release: () => released.push(id) });
+    const first = hold('a');
+    await reading.promise;
+    await hold('b');
+    resume.resolve(field === 'readReceipt' ? receipt : null);
+    await first;
+    await Promise.all([hold('c'), hold('d')]);
+    assert.deepEqual([sent, released], [[[1, 1, 1, 1]], ['a', 'b', 'c', 'd']]);
+  }
+});
+
 test('looks of one wait never run at once: a call while one runs is one more look after it', async () => {
   let active = 0, most = 0, reads = 0;
   const waiting = [];

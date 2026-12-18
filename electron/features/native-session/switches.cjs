@@ -12,7 +12,7 @@ const changeError = () => new Error('session_changed');
 const location = session => ({ agent: session.spec.agent, path: session.path });
 const sameLocation = (left, right) => left.agent === right.agent && left.path === right.path;
 const sameTarget = (left, right) => sameLocation(left, right) && (left.model ?? null) === (right.model ?? null)
-  && (left.effort ?? null) === (right.effort ?? null) && (left.fast ?? false) === (right.fast ?? false);
+  && (left.effort ?? null) === (right.effort ?? null) && (left.fast ?? false) === (right.fast ?? false) && left.team === right.team;
 const missingHandoff = () => Object.assign(new Error('无法保存交接文件，已保留原会话。'), { code: 'handoff_file_unavailable', beforeInput: true });
 const sourceBusy = () => Object.assign(new Error('switch_source_busy'), { code: 'switch_source_busy' });
 function readableHandoff(file) {
@@ -85,6 +85,11 @@ function createSwitches({
     entry.failed = entry.state.changeId;
     clearTimers(entry);
     dropWarm(entry);
+    // The source keeps the draft just as a committed target does, until it accepts an owner input.
+    if (entry.handoff && entry.session.record) {
+      entry.session.record.handoff = entry.handoff;
+      entry.handoff = null;
+    }
     const failure = describeFailure(error);
     if (!entry.state.fromAgent && error?.beforeInput === true) delete failure.cause;
     const retry = entry.state.fromAgent && failure.cause !== 'switch_source_ended';
@@ -100,7 +105,7 @@ function createSwitches({
     entry.failed = version;
     dropWarm(entry);
     const recovering = !!entry.recovery;
-    if (recovering) { await retire(entry.session, restoreFailed); entry.recovery = null; }
+    if (recovering) { await retire(entry.session, restoreFailed, entry.recovery); entry.recovery = null; }
     const reason = recovering ? restoreFailed : '未能接收输入草稿，已保留原输入界面，请重试切换。';
     if (entry.state.changeId === version) update(entry, {
       phase: 'stable', requestId: !recovering && entry.state.fromAgent ? randomUUID() : null, reason, outcome: recovering ? 'stopped' : 'failed',
@@ -141,8 +146,10 @@ function createSwitches({
     if (!warm) return;
     entry.warm = null;
     warm.abort.abort(changeError());
-    const cleanup = Promise.resolve(warm.task).then(() => warm.prepared?.cancel()).catch(() => {}).finally(() => {
+    const retired = Promise.resolve(warm.task).then(() => warm.prepared?.cancel()).catch(() => {}).finally(() => {
       try { warm.reservation?.discard?.(); } catch {}
+    });
+    const cleanup = Promise.all([entry.cleanup, retired]).finally(() => {
       if (entry.cleanup === cleanup) entry.cleanup = null;
       cleaning.delete(cleanup);
     });
@@ -155,7 +162,8 @@ function createSwitches({
     const warm = entry.warm = { abort: new AbortController(), reservation: reserveLeadHandoff?.(session.spec.terminalId) };
     const { signal } = warm.abort;
     const current = () => !closed && !entry.cancelled && entry.warm === warm && !signal.aborted;
-    warm.task = Promise.resolve(entry.cleanup).then(async () => {
+    // Each fresh conversation has its own runtime and handoff file. Reap superseded starts in parallel.
+    warm.task = Promise.resolve().then(async () => {
       await withinDeadline(() => checkTarget?.(session, target, signal), checkTargetTimeoutMs, 'switch_target_timeout', signal);
       if (!current()) return;
       warm.checked = true;
@@ -307,7 +315,8 @@ function createSwitches({
       }
       entry.previous = recovered || entry.inputStarted ? null : { ...source, retirement: result?.retirement,
         draft: transition.crossProvider ? entry.handoff?.draft : null };
-      entry.recovery = null; entry.recoveryDraft = null;
+      // The committed record owns the handoff until the first accepted owner input.
+      entry.handoff = null; entry.recovery = null; entry.recoveryDraft = null;
       const reason = recovered ? '新运行方式连接失败，已恢复原会话。' : result?.reason || null;
       await update(entry, { current: target.path, phase: 'stable', reason, requestId: null, outcome: recovered ? 'restored' : 'switched' });
       if (result?.retirement) noteRetirement(entry, result.retirement);
@@ -329,7 +338,8 @@ function createSwitches({
   async function retryRecovery(entry, error) {
     entry.retries++;
     if (entry.retries >= maxRetries) {
-      await retire(entry.session, restoreFailed);
+      await retire(entry.session, restoreFailed, entry.recovery);
+      entry.again = false;
       entry.failed = entry.state.changeId; entry.recovery = null;
       update(entry, { ...describeFailure(error), phase: 'stable', requestId: null, reason: restoreFailed, outcome: 'stopped' }); return;
     }
@@ -346,13 +356,15 @@ function createSwitches({
     cleaning.add(task);
   }
   function recover(entry) {
+    // A second switch may already have a fresh target. It cannot resume the previous conversation.
+    abort(entry);
     entry.rejectedTarget = entry.target;
     entry.recovery = entry.previous; entry.previous = null;
     const source = entry.recovery.spec, failed = entry.session.spec;
     const crossed = source.agent !== failed.agent;
     entry.recoveryDraft = crossed ? entry.handoff?.draft || entry.recovery.draft : null;
     entry.choice = 'now'; entry.handoff = null; entry.projectHandoff = null; entry.history = null; entry.retries = 0;
-    entry.attempt.abort(changeError()); entry.attempt = new AbortController();
+    entry.attempt = new AbortController();
     entry.target = { ...location(entry.recovery), model: entry.recovery.spec.model };
     update(entry, { changeId: ++changeId, target: entry.target.path, phase: 'preparing', requestId: null,
       reason: restoringSession, cause: undefined, outcome: undefined,
@@ -384,7 +396,7 @@ function createSwitches({
     if (crossProvider || entry.state?.fromAgent) {
       savePendingLeadSwitch(session.spec.terminalId, crossProvider ? { fromAgent: session.spec.agent, toAgent: target.agent } : null);
     }
-    if (entry.state) { entry.state = {}; update(entry, patch); }
+    if (entry.state || crossProvider) { entry.state = {}; update(entry, patch); }
     else entry.state = patch;
     if (crossProvider) startWarmup(entry);
     if (!staying) kick(entry);

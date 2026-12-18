@@ -3162,8 +3162,16 @@ def serve(read_line, write, channels):
 def main():
     output_lock = threading.Lock()
     def write(message):
+        # One invalid or oversized line would end the shared SSH link. Check the encoded size, including base64.
+        try: line = PREFIX + json.dumps(message, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
+        except (TypeError, ValueError, RecursionError): line = None
+        if not line or len(line) > MAX_MESSAGE:
+            reply = {"type": "error", "channel": message["channel"], "error": "远程连接返回的数据过大。" if line else "远程连接返回了无效的数据。"}
+            if message.get("type") == "response" and type(message.get("id")) is int:
+                reply.update(type="response", id=message["id"], ok=False)
+            line = PREFIX + json.dumps(reply)
         with output_lock:
-            sys.stdout.write(PREFIX + json.dumps(message, ensure_ascii=True, separators=(",", ":")) + "\n")
+            sys.stdout.write(line + "\n")
             sys.stdout.flush()
     channels = {}
     for event in (signal.SIGTERM, signal.SIGHUP): signal.signal(event, shutdown_handler(channels))

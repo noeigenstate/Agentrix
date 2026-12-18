@@ -58,7 +58,7 @@ function createRoomEntries({ save, load, publish, said = () => {}, ownerMention 
 
   async function put(room, entry, source) {
     const saved = await save(room, entry, source);
-    if (saved === true || saved?.changed) publish({ projectId: room.project.id, terminalId: room.terminalId, entries: [entry] });
+    if (saved === true || saved?.changed) publish({ projectId: room.project.id, terminalId: room.terminalId, entries: [entry] }, room.segmentId);
     return saved === true || saved?.accepted === true;
   }
 

@@ -13,8 +13,8 @@
   --reading-pad-right: max(var(--reading-right), calc((100% - 2 * var(--reading-gutter) - var(--reading-max)) / 2));
   --reading-edge-left: calc(var(--reading-pad-left) + var(--reading-gutter));
   --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
-  min-height: 0; background: var(--bg-card); }
-.focus-mode .reading-view { background: var(--bg-app); }
+  min-height: 0; --reading-surface: var(--bg-card); background: var(--reading-surface); }
+.focus-mode .reading-view { --reading-surface: var(--bg-app); }
 /* Reserve the reading surface from the shell's first frame, before the agent's startup event arrives. */
 .terminal-split-body[data-reading="true"] { background: var(--bg-card); }
 .focus-mode .terminal-split-body[data-reading="true"] { background: var(--bg-app); }
@@ -24,14 +24,19 @@
    size for fitting, and the reading popup moves xterm out of this host, so the popup's terminal draws. */
 .terminal-split-body[data-reading="true"] > .terminal-host .xterm-screen { display: none; }
 .reading-scroll-area { position: relative; flex: 1; min-height: 0; display: flex; }
-/* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. */
+/* The words leave softly under the panel's top edge and above the message box, instead of being cut mid-line. The fades are the surface's own colour:
+   the card's over a project in focus (the app colour) washed the top lines grey. */
 .reading-scroll-area::before { content: ''; position: absolute; inset: 0 var(--reading-gutter); z-index: 1; pointer-events: none;
-  background: linear-gradient(var(--bg-card), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--bg-card)) bottom / 100% 8px no-repeat; }
+  background: linear-gradient(var(--reading-surface), transparent) top / 100% 20px no-repeat, linear-gradient(transparent, var(--reading-surface)) bottom / 100% 8px no-repeat; }
+/* From 150% scale Chromium composites every scroller, and text on a layer without an opaque background of its own falls back from sub-pixel (ClearType)
+   to greyscale edges, thinner and greyer. A solid background scrolled with the content ("local") keeps the sub-pixel edges: so on every scroller of words here. */
 .reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex;
   flex-direction: column; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
-  outline: none; }
-/* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring inside its own edge, where the card's clipping keeps it. */
-.reading-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+  outline: none; background: var(--reading-surface) local; }
+/* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring on its area, above the fades and the scrollbars, so all four
+   edges show; a mouse click draws none. */
+.reading-scroll-area:has(> .reading-scroll:focus-visible)::after { content: ''; position: absolute; inset: 2px; z-index: 2; border: 2px solid var(--focus-ring);
+  border-radius: 10px; pointer-events: none; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
 .reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-latest { position: absolute; right: 18px; bottom: 12px; display: flex; align-items: center; gap: 8px; }
@@ -46,11 +51,15 @@
 :is(.reading-view, .conversation-feed)[data-agent="claude"] { --list-marker: var(--agent-claude); --list-number: var(--agent-claude-text); }
 
 /* The answer, as Markdown. */
-.reading-markdown { overflow-wrap: anywhere; min-width: 0; contain: paint; }
+/* Chinese next to Latin letters or digits written without a space ("调用API返回200") gets an eighth of an em between them, drawn only: copied text is unchanged. */
+.reading-markdown { overflow-wrap: anywhere; min-width: 0; contain: paint; text-autospace: normal; }
+/* A formula, a table or a diagram scrolls in its own box on the reply's surface (your message's grey in your message), with that ground scrolling along
+   so its words keep their sub-pixel edges at any scale (.reading-scroll). */
+.reading-user { --reading-surface: var(--bg-hover); }
 .reading-markdown .reading-math-display {
   display: block; max-width: 100%; overflow-x: auto; overflow-y: hidden;
   /* KaTeX's labels and tags can extend beyond the display line box. */
-  padding-block: .5em; margin: 8px 0; white-space: pre-wrap;
+  padding-block: .5em; margin: 8px 0; white-space: pre-wrap; background: var(--reading-surface, var(--bg-card)) local;
 }
 .reading-math-display > .katex-display { width: max-content; min-width: 100%; margin: 0; }
 .reading-markdown > :first-child { margin-top: 0; }.reading-markdown > :last-child { margin-bottom: 0; }
@@ -71,9 +80,10 @@
 .reading-markdown ul > li::before { content: ''; position: absolute; left: -15px; top: .72em; width: 7px; height: 7px; border-radius: 50%; background: var(--list-marker, var(--usage)); }
 .reading-markdown ul ul > li::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--list-marker, var(--usage)); }
 .reading-markdown ol > li::marker { color: var(--list-number, var(--usage)); font-weight: var(--fw-strong); }
-/* Inline code is a quiet tint in the ink of the words around it: a thin pad and a small radius, so a line full of names and paths still reads as a sentence. */
-.reading-markdown :not(pre) > code { padding: 0 .3em; border-radius: 4px; background: var(--bg-input); color: inherit; font: var(--fw-regular) .86em var(--font-mono);
-  white-space: break-spaces; }
+/* Inline code is a quiet tint in the ink of the words around it: a thin pad, a small radius and a hairline edge, so a line full of names and paths still
+   reads as a sentence. At .9em Cascadia's taller lower case stands level with the text around it. */
+.reading-markdown :not(pre) > code { padding: 0 .3em; border-radius: 4px; background: var(--bg-input); box-shadow: inset 0 0 0 1px var(--divider); color: inherit;
+  font: var(--fw-regular) .9em var(--font-mono); white-space: break-spaces; }
 .reading-markdown strong { color: var(--text-1); font-weight: var(--fw-strong); }
 /* A long bare address breaks anywhere, in a table cell too, so it never widens the reply or a column; its href stays whole. */
 .reading-markdown a { color: var(--accent-text); text-decoration: underline; text-underline-offset: 3px; cursor: pointer; overflow-wrap: anywhere; }
@@ -84,20 +94,35 @@
 :is(.reading-view, .conversation-feed)[data-reveal-modifier] [data-reading-path]:hover { cursor: pointer; text-decoration: underline; text-underline-offset: 3px; }
 .reading-markdown blockquote { margin: 12px 0; padding: 2px 12px; border-left: 2px solid var(--border); color: var(--text-2); }
 .reading-markdown hr { border: 0; border-top: 1px solid var(--divider); margin: 16px 0; }
-/* A table reads at the size of the text around it: smaller, its cells were too small to read. */
-.reading-markdown table { border-collapse: collapse; margin: 12px 0; font-size: inherit; display: block; max-width: 100%; overflow-x: auto; }
+/* A table is a card on the reply's surface, as a diagram is: a border-coloured edge, radius 10, the panels' soft shadow, and a head band of the
+   surface with a touch of the accent; rows are parted by hairlines and the row under the pointer steps to the hover grey.
+   A table reads at the size of the text around it (smaller, its cells were too small to read), its digits of one width so a column of numbers lines up.
+   It is as wide as its columns and at most the reply; wider, it scrolls sideways inside its edge. */
+.reading-markdown table { --table-head: color-mix(in srgb, var(--accent-fill) 9%, var(--reading-surface, var(--bg-card))); display: block; width: fit-content; max-width: 100%;
+  overflow-x: auto; margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-control); border-collapse: separate; border-spacing: 0;
+  background: var(--reading-surface, var(--bg-card)) local; box-shadow: var(--lift); font-size: inherit; line-height: 1.6; font-variant-numeric: tabular-nums; }
 /* A cell breaks only between words: the answer's overflow-wrap: anywhere let the table squeeze a column below its longest word ("Runnin / g").
-   A column is at least its longest word and four characters wide (a Chinese label column was one character a line on a narrow card), long cells
-   still wrap, and a table wider than the reply scrolls sideways. */
-.reading-markdown :is(th, td) { min-width: 4em; padding: 4px 8px; border: 1px solid var(--border); overflow-wrap: break-word; }.reading-markdown th { background: var(--bg-input); text-align: left; }
-.reading-code { margin: 12px 0; border: 1px solid var(--divider); border-radius: var(--radius-panel); background: var(--bg-app); overflow: hidden; }
+   A short column (Markdown.tsx marks it: no cell longer than a short phrase) and a head or a number never wrap ("负责 / 人", "2026- / 12-01"), so the long
+   columns take the width left; a long column is at least eight characters wide besides its padding (a wide table's notes were four lines of two
+   characters), and a table that cannot fit so scrolls. */
+.reading-markdown :is(th, td) { min-width: calc(8em + 28px); padding: 8px 14px; border: 0 solid var(--divider); border-bottom-width: 1px; overflow-wrap: break-word; }
+.reading-markdown :is(th, td).is-short { min-width: 0; white-space: nowrap; }
+.reading-markdown tr:last-child > td { border-bottom-width: 0; }
+.reading-markdown th { font-weight: var(--fw-strong); color: var(--text-1); white-space: nowrap; background: var(--table-head); border-bottom-color: var(--border); }
+.reading-markdown th:not([align]) { text-align: left; }
+.reading-markdown td[align="right"] { white-space: nowrap; }
+.reading-markdown tbody tr:hover > td { background: var(--bg-hover); }
+.reading-code { margin: 12px 0; border: 1px solid var(--border); border-radius: var(--radius-control); background: var(--bg-app); overflow: hidden; }
 .reading-code-bar { display: flex; align-items: center; justify-content: space-between; padding: 4px 6px 4px 12px; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-2);
-  background: var(--bg-input); }
-.reading-code-bar button { padding: 2px 9px; border: 0; border-radius: var(--radius-control); background: var(--bg-hover); color: var(--text-1);
+  background: var(--bg-hover); }
+.reading-code-bar button { padding: 2px 9px; border: 0; border-radius: var(--radius-control); background: transparent; color: var(--text-2);
   font-size: calc(var(--fs-meta) * var(--reading-text)); }
-.reading-code-bar button:hover { background: var(--bg-selected); }
-.reading-code pre { margin: 0; padding: 10px 12px 12px; overflow-x: auto; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); color: var(--text-1); }
+.reading-code-bar button:hover { background: var(--bg-selected); color: var(--text-1); }
+.reading-code pre { margin: 0; padding: 10px 14px 12px; overflow-x: auto; font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.65 var(--font-mono); color: var(--text-1);
+  background: inherit; background-attachment: local; }
 .reading-code pre code { font: inherit; background: none; box-shadow: none; padding: 0; color: inherit; }
+/* A table or a block that scrolls sideways is a stop for Tab (Chromium's focusable scrollers): it shows the app's ring, not the browser's. */
+.reading-markdown :is(table, pre):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* A Markdown block laid out, its source behind the toggle beside the copy button. */
 .reading-code-bar [data-code-source] { margin: 0 6px 0 auto; }
 .reading-code-doc { padding: 10px 14px 12px; }
@@ -132,7 +157,7 @@
   border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--divider); box-shadow: var(--lift); outline: none; }
 .reading-commands.dropdown { position: absolute; top: auto; bottom: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 3; padding: 4px; max-height: 266px; overflow-y: auto; transform-origin: bottom center; }
 /* Slash commands listed in the page, between the conversation and the message box. */
-.reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu);
+.reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
   border: 1px solid var(--border); }
 .reading-command { display: flex; align-items: center; gap: 8px; height: var(--h-control); padding: 0 8px; border-radius: var(--radius-control); color: var(--text-1);
   font-size: calc(var(--fs-meta) * var(--reading-text));
@@ -146,7 +171,8 @@
 .reading-command small { flex: none; padding: 2px 4px; border-radius: var(--radius-pill); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); }
 /* Typing in the box: its edge in the one blue (4.1:1 on the card), as the decision page's box. */
 .reading-composer:focus-within { border-color: var(--accent-fill); }
-.reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px; background: transparent;
+.reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px;
+  background: inherit; background-attachment: local;
   color: var(--text-1); font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
 /* One line at any width, so the empty box keeps its height; Chromium gives a textarea placeholder no ellipsis, so the native view swaps in a shorter hint that fits (useFittingHint). */
 .reading-composer textarea::placeholder { color: var(--text-2); white-space: nowrap; overflow: hidden; }
@@ -164,7 +190,7 @@
 .reading-composer:has(textarea:disabled) { background: transparent; border-color: var(--divider); box-shadow: none; }
 .reading-composer textarea:disabled { color: var(--text-2); }
 
-.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--border);
+.reading-choice { --choice-accent: var(--warning); padding: 12px; border-radius: var(--radius-panel); background: var(--bg-card) local; border: 1px solid var(--border);
   box-shadow: inset 2px 0 0 var(--choice-accent);
   max-height: min(45vh, 380px); overflow: auto; color: var(--text-1); font-size: calc(var(--fs-ui) * var(--reading-text)); }
 .reading-choice:focus-visible { outline: 1px solid var(--choice-accent); outline-offset: -1px; }
@@ -175,7 +201,7 @@
 /* The text actions of a card (open the terminal, cancel, chat about it) keep their look on a 32px hit area; the head's keep their text on the card's edge. */
 :is(.reading-choice-head, .reading-question-head, .reading-question-actions) .text-button { justify-content: center; gap: 4px; min-width: 32px; min-height: var(--h-control); padding: 0 8px; }
 :is(.reading-choice-head, .reading-question-head) .text-button { margin-right: -8px; }
-.reading-choice-context { margin: 0 0 8px; padding: 8px; max-height: 9.6em; overflow: auto; background: var(--bg-app); border-radius: var(--radius-control);
+.reading-choice-context { margin: 0 0 8px; padding: 8px; max-height: 9.6em; overflow: auto; background: var(--bg-app) local; border-radius: var(--radius-control);
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--text-2); }
 .reading-choice-options { display: flex; flex-direction: column; gap: 4px; }
 .reading-choice-option { display: flex; align-items: baseline; gap: 8px; width: 100%; padding: 8px; border: 0; border-radius: var(--radius-control); background: transparent;
@@ -284,7 +310,8 @@
 .reading-outbox { display: flex; flex-direction: column; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); padding: 12px 16px;
   border: 1px solid var(--divider); border-radius: var(--radius-panel); font-size: calc(var(--fs-meta) * var(--reading-text)); line-height: 20px; color: var(--text-3); }
 /* The list scrolls when it is long; its 4px padding keeps the buttons' focus rings (2px + 2px offset) inside the scrolled box, and the same negative margin keeps the notice's own spacing. */
-.reading-outbox > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none; }
+.reading-outbox > :is(ul, ol) { display: flex; flex-direction: column; gap: 12px; margin: -4px; padding: 4px; max-height: 192px; overflow-y: auto; list-style: none;
+  background: var(--reading-surface) local; }
 .reading-outbox li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }

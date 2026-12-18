@@ -77,7 +77,7 @@ function quitSteps(host) {
   const closed = nativeDrain && nativeClosed(nativeDrain, quitTimeout);
   const afterNative = operation => run(closed ? () => closed.then(operation) : operation);
   afterNative(() => host.flushRestore?.());
-  if (host.flushRooms) run(() => nativeDrain ? nativeDrain.then(host.flushRooms) : host.flushRooms());
+  afterNative(() => host.flushRooms?.());
   run(() => sshAuth?.close());
   run(() => eventServer?.close());
   afterNative(() => dispatchControl?.close());

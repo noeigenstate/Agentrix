@@ -113,9 +113,9 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
 
 // One member's receipt: whom (by name) and what main said of it, with main's reason when it never arrived or waits for the member to come online.
 export type { DeliveryNote };
-// Every status main gives has its words; a new one fails the type check until it is said here.
+// Every status main gives has its words; a new one fails the type check until it is said here. An unknown one is no failure and offers no 重新发送.
 const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送达', queued: '已排队', started: '已启动', resumed: '已接着上次的会话',
-  waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达' };
+  waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达', unknown: '送达状态未知' };
 // Why main lets a role called directly only read this time, by main's code.
 const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
 // The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits (with
@@ -153,17 +153,17 @@ export function DeliveryNotes({ deliveries, onWithdraw, onResend }: { deliveries
 }
 
 // Your messages to team members, as your bubbles with whom they went to (@后端 before the words) and main's receipt for each (DeliveryNotes), after
-// "sending" while main has not answered. actions: what the owner can do about each receipt, given the message.
-export type SentActions = { withdraw: (message: RoomSent, delivery: DeliveryNote) => void; resend: (message: RoomSent, failed: readonly DeliveryNote[]) => void };
+// "sending" while main has said nothing of it. actions: what the owner can do about each receipt, given the message. Whoever refuses one waits among the unsent
+// drafts (it was sent from this window), so it is sent again from there only, never from the bubble.
+export type SentActions = { withdraw: (message: RoomSent, delivery: DeliveryNote) => void };
 export function RoomSentEntries({ messages, actions }: { messages: readonly RoomSent[]; actions?: SentActions }) {
   return messages.map(message => {
-    const lost = message.state === 'answered' && message.deliveries.every(delivery => delivery.status === 'failed');
-    const can = actions && message.messageId ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery),
-      onResend: (failed: readonly DeliveryNote[]) => actions.resend(message, failed) } : {};
-    return <TimelineStep key={message.id} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
-      <div className={`reading-user reading-pending reading-room-sent${message.state === 'sending' ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
+    const sending = message.state === 'sending' && !message.deliveries.length, lost = !sending && message.deliveries.every(delivery => delivery.status === 'failed');
+    const can = actions ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery) } : {};
+    return <TimelineStep key={message.messageId} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
+      <div className={`reading-user reading-pending reading-room-sent${sending ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
         <UserMessage text={message.text} images={message.images} to={message.to} />
-        {message.state === 'sending' && <small role="status">{t('发送中')}</small>}
+        {sending && <small role="status">{t('发送中')}</small>}
         <DeliveryNotes deliveries={message.deliveries} {...can} />
       </div>
     </TimelineStep>;
@@ -172,9 +172,9 @@ export function RoomSentEntries({ messages, actions }: { messages: readonly Room
 
 // Your messages to members go into the conversation by time, among the room's own items. The bubble sent from here is drawn while this window holds it:
 // it has the receipts and the pictures, so the room leaves its own copy of the message out (room-live's withoutSent). One the history above the
-// switch line draws (`above`, main's message ids) is the history's to draw.
+// switch line draws (`above`, by message id) is the history's to draw.
 export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
   actions?: SentActions): readonly FeedInsert[] {
-  return [...inserts, ...messages.filter(message => !message.messageId || !above.has(message.messageId))
-    .map(message => ({ key: message.id, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
+  return [...inserts, ...messages.filter(message => !above.has(message.messageId))
+    .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
 }

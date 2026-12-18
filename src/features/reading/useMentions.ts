@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { MentionFile } from '../../shared/types';
 import type { RoomMember } from '../../shared/room-types.ts';
+import { onWorkspaceGone } from '../../shared/workspace-gone.ts';
 import { insertMention, mentionToken } from './mention-tokens';
 import { memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
 
@@ -50,44 +51,57 @@ function useFileSearch(key: string, search: boolean, projectId: string, query: s
   return results;
 }
 
-// The team list beside the conversation marks members in this project's box (ROOM_MENTION_EVENT): clear drops every mark and shows the
+// When the owner was last in each terminal's message box, kept past its view: the box of the session a switch began goes on from the one before.
+const lastIn = new Map<string, number>();
+onWorkspaceGone(({ terminalIds }) => terminalIds.forEach(id => lastIn.delete(id)));
+// A request reaches every box on screen of its project in turn; the one the owner was last in (the first, when none was used) takes it once all have heard it.
+type Heard = Event & { box?: { at: number } };
+
+// The team list beside the conversation marks members in one box of its project (ROOM_MENTION_EVENT): clear drops every mark and shows the
 // newest message, add and toggle read the team and change one mark (any number of members). The words in the box stay as they are,
-// nothing is sent, and the box takes the focus.
-function useMentionRequests({ projectId, terminalId, input, targets, onTargets, onError, reveal }: {
-  projectId: string; terminalId: string; input: RefObject<HTMLTextAreaElement | null>; targets: readonly MentionTarget[];
+// nothing is sent, and the box takes the focus. The mark goes to the draft the owner asked for it on, also when the team comes after the box
+// holds another draft or this view is gone.
+type HoldTargets = () => (change: (targets: readonly MentionTarget[]) => readonly MentionTarget[]) => void;
+function useMentionRequests({ projectId, terminalId, input, holdTargets, onTargets, onError, reveal }: {
+  projectId: string; terminalId: string; input: RefObject<HTMLTextAreaElement | null>; holdTargets: HoldTargets;
   onTargets: (targets: MentionTarget[]) => void; onError: (message: string) => void; reveal?: () => void;
 }) {
-  const latest = useRef({ targets, onTargets, onError, reveal });
-  latest.current = { targets, onTargets, onError, reveal };
+  const latest = useRef({ holdTargets, onTargets, onError, reveal });
+  latest.current = { holdTargets, onTargets, onError, reveal };
   useEffect(() => {
     const page = globalThis.window;
     if (typeof page?.addEventListener !== 'function') return;
     let active = true;
-    const take = (event: Event) => {
-      const request = (event as CustomEvent<MentionRequest>).detail;
+    const hear = (event: Heard) => {
+      const request = (event as CustomEvent<MentionRequest>).detail, mine = { at: lastIn.get(terminalId) ?? 0 };
       if (request?.projectId !== projectId) return;
+      if (!event.box || event.box.at < mine.at) event.box = mine;
+      queueMicrotask(() => { if (active && event.box === mine) take(request); });
+    };
+    const take = (request: MentionRequest) => {
       if (request.action === 'clear') { latest.current.onTargets([]); input.current?.focus(); latest.current.reveal?.(); return; }
       const talk = roomTalk();
       if (!request.seat || !talk?.members || !talk.send) return;
+      const mark = latest.current.holdTargets();
       void talk.members(projectId, terminalId).then(result => {
+        if (result.ok) mark(targets => requestedTargets(targets, result.value, request));
         if (!active) return;
         if (!result.ok) { latest.current.onError(result.error); return; }
-        const next = requestedTargets(latest.current.targets, result.value, request);
-        if (next !== latest.current.targets) latest.current.onTargets([...next]);
         input.current?.focus();
       }).catch(error => { if (active) latest.current.onError(problem(error)); });
     };
-    page.addEventListener(ROOM_MENTION_EVENT, take);
-    return () => { active = false; page.removeEventListener(ROOM_MENTION_EVENT, take); };
+    page.addEventListener(ROOM_MENTION_EVENT, hear);
+    return () => { active = false; page.removeEventListener(ROOM_MENTION_EVENT, hear); };
   }, [projectId, terminalId]);
 }
 
-// targets: the members the message box has marked; onTargets changes them (a pick adds one, Backspace at the start of the box takes the last).
+// targets: the members the message box has marked; onTargets changes them (a pick adds one, Backspace at the start of the box takes the last);
+// holdTargets names the draft the box holds now and gives what changes the marks of that one later, wherever it is by then.
 // Where the project has a team, "@" lists only its members and searches no file; reveal shows the newest message.
-export function useMentions({ projectId, terminalId, draft, input, disabled, edit, onError, targets, onTargets, reveal }: {
+export function useMentions({ projectId, terminalId, draft, input, disabled, edit, onError, targets, onTargets, holdTargets, reveal }: {
   projectId: string; terminalId: string; draft: string; input: RefObject<HTMLTextAreaElement | null>; disabled: boolean;
   edit: (draft: string) => void; onError: (message: string) => void; targets: readonly MentionTarget[]; onTargets: (targets: MentionTarget[]) => void;
-  reveal?: () => void;
+  holdTargets: HoldTargets; reveal?: () => void;
 }) {
   const [position, setPosition] = useState({ start: 0, end: 0 });
   const [dismissed, setDismissed] = useState<string | null>(null);
@@ -96,7 +110,7 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
   const instance = useId();
   const pendingCaret = useRef<number | null>(null), reportError = useRef(onError);
   reportError.current = onError;
-  useMentionRequests({ projectId, terminalId, input, targets, onTargets, onError, reveal });
+  useMentionRequests({ projectId, terminalId, input, holdTargets, onTargets, onError, reveal });
   const trackCaret = () => {
     const node = input.current;
     if (node) setPosition(current => current.start === node.selectionStart && current.end === node.selectionEnd ? current : { start: node.selectionStart, end: node.selectionEnd });
@@ -154,6 +168,13 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
     }
     return false;
   };
-  // addressed: whether the lead is marked, and the marked roles main's room takes (it refuses the lead's seat).
-  return { open, items, files, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, addressed: splitTargets(targets) };
+  // addressed: whether the lead is marked, and the marked roles main's room takes (it refuses the lead's seat); focused: the box took the focus;
+  // readTeam: the members as they are now, null when they cannot be read (the reason is reported).
+  const focused = () => { lastIn.set(terminalId, performance.now()); };
+  const readTeam = async () => {
+    const result = await roomTalk()?.members?.(projectId, terminalId).catch(error => ({ ok: false as const, error: problem(error) }));
+    if (result && !result.ok) reportError.current(result.error);
+    return result?.ok ? result.value : null;
+  };
+  return { open, items, files, loading, searchesFiles, query, selection, listId, optionId, complete, keys, trackCaret, focused, readTeam, addressed: splitTargets(targets) };
 }

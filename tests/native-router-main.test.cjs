@@ -207,7 +207,7 @@ test('the raw view a native session replaced reaches no PTY: its replies are dro
     for (const args of calls) listeners.get('terminal:write')({ sender: webContents, senderFrame: webContents.mainFrame }, 't', ...args);
     return [...reports];
   };
-  const replies = [['\x1b[O'], ['\x1b[I'], ['\x1b[1;1R'], ['\x1b[?1;2c']], keys = [['codex'], ['\r'], ['sign-in code', true]];
+  const replies = [['\x1b[O'], ['\x1b[I'], ['\x1b[1;1R'], ['\x1b[?1;2c']], keys = [['codex'], ['\r'], ['sign-in code']];
   const refused = keys.map(() => '请使用原生会话输入框。');
   // The native start has disposed the PTY and its host is not reported yet.
   assert.deepEqual(write(replies), []); assert.deepEqual(write(keys), refused);

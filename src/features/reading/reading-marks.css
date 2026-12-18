@@ -1,0 +1,46 @@
+/* The reply's tones (markdown-marks.ts): four kinds of words and five kinds of callout, each in a theme colour that reads
+   at 4.5:1 or more on the reply's surfaces in both themes, and never by colour alone: the words are bold, a callout has its title. */
+.reading-markdown mark.reading-mark { padding: 0; background: none; color: var(--mark-tone); font-weight: var(--fw-strong); }
+.reading-mark.is-key, .reading-alert.is-important { --mark-tone: var(--accent-text); }
+.reading-mark.is-risk, .reading-alert.is-caution { --mark-tone: var(--danger-text); }
+.reading-mark.is-done, .reading-alert.is-tip { --mark-tone: var(--success-text); }
+.reading-mark.is-open, .reading-alert.is-warning { --mark-tone: var(--warning); }
+.reading-alert.is-note { --mark-tone: var(--running); }
+
+/* A callout: the tone's 3px edge and a faint wash of it, its title in the tone after the kind's small icon, its words in the reply's own ink. */
+.reading-markdown blockquote.reading-alert { padding: 8px 14px; border-left: 3px solid var(--mark-tone); border-radius: 0 10px 10px 0;
+  color: var(--text-1); background: color-mix(in srgb, var(--mark-tone) 6%, transparent); }
+.reading-markdown .reading-alert > p { margin: 4px 0; }
+.reading-markdown .reading-alert-title { display: flex; align-items: center; gap: 6px; color: var(--mark-tone); font-weight: var(--fw-strong); }
+.reading-alert-title::before { content: ''; flex: none; width: 14px; height: 14px; background: currentColor; mask: var(--alert-icon) center / 14px no-repeat; }
+.reading-alert.is-note { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6.4'/%3E%3Cpath d='M8 7.4v3.8M8 4.9v.1'/%3E%3C/svg%3E"); }
+.reading-alert.is-tip { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.6 11.2C4.4 10.3 3.6 9 3.6 7.4a4.4 4.4 0 0 1 8.8 0c0 1.6-.8 2.9-2 3.8v1H5.6zM6.4 14.4h3.2'/%3E%3C/svg%3E"); }
+.reading-alert.is-important { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E\
+  %3Cpath d='M2.4 3.6a1.2 1.2 0 0 1 1.2-1.2h8.8a1.2 1.2 0 0 1 1.2 1.2v6.4a1.2 1.2 0 0 1-1.2 1.2H6.4L3.6 13.6v-2.4H3.6a1.2 1.2 0 0 1-1.2-1.2zM8 4.8v2.6M8 9.2v.1'/%3E%3C/svg%3E"); }
+.reading-alert.is-warning { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M7.1 2.6a1 1 0 0 1 1.8 0l5.4 9.6a1 1 0 0 1-.9 1.5H2.6a1 1 0 0 1-.9-1.5zM8 6.2v3M8 11.3v.1'/%3E%3C/svg%3E"); }
+.reading-alert.is-caution { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
+  stroke-width='1.6' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M5.5 1.9h5l3.6 3.6v5l-3.6 3.6h-5l-3.6-3.6v-5zM8 5v3.4M8 10.9v.1'/%3E%3C/svg%3E"); }
+
+/* A drawn diagram is a card on the reply's surface: a 16px radius, the border colour's hairline and the panels' soft shadow, its source and copy
+   buttons small in its top right corner, shown while the pointer is over it or a key has moved into it. With its source shown it is a code block again.
+   The drawing is at its own size and centred (its look is diagram-look.ts's, inside the picture's shadow root); one larger than the card scrolls
+   inside it, the card never taller than most of the screen, and nothing drawn reaches past it or over the app (paint containment holds fixed and
+   layered pieces too). The scroller's ground scrolls with it, so its words keep their sub-pixel edges at any scale (reading.css .reading-scroll). */
+.reading-code.is-diagram:not(.is-source) { position: relative; border-radius: var(--radius-panel); background: var(--reading-surface, var(--bg-card)); box-shadow: var(--lift); }
+.reading-code.is-diagram:not(.is-source) > .reading-code-bar { position: absolute; top: 8px; right: 8px; z-index: 1; gap: 4px; padding: 0; background: none;
+  opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.reading-code.is-diagram:not(.is-source):is(:hover, :focus-within) > .reading-code-bar { opacity: 1; }
+.reading-code.is-diagram:not(.is-source) > .reading-code-bar > span { display: none; }
+.reading-code.is-diagram:not(.is-source) > .reading-code-bar > button { margin: 0; padding: 0 8px; height: 24px; border: 1px solid var(--border);
+  background: var(--reading-surface, var(--bg-card)); }
+.reading-code.is-diagram:not(.is-source) > .reading-code-bar > button:hover { background: var(--bg-hover); }
+.reading-code > .reading-code-bar > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
+.reading-code-doc.reading-diagram { overflow: auto; box-sizing: border-box; max-height: 70vh; padding: 20px 16px; contain: layout paint;
+  background: var(--reading-surface, var(--bg-card)) local; }
+.reading-diagram:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
+/* The line over a diagram left as its source. */
+.reading-code > .reading-diagram-note { margin: 0; padding: 6px 14px 0; color: var(--text-2); font-size: calc(var(--fs-meta) * var(--reading-text)); }

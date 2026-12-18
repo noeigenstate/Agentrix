@@ -88,12 +88,15 @@ function legacyLeadSeat(text) {
   return { model, effort };
 }
 
-function launchSeat(value, enabledIds) {
+function launchCandidates(value) {
   const parsed = parseSeatReplica(value);
-  if (!parsed) return null;
+  if (!parsed) return [];
   const [seat, specialty] = parsed.base.split('/');
-  if (seat === 'developer' && enabledIds.includes(specialty)) return specialty;
-  return enabledIds.includes(seat) ? seat : null;
+  return seat === 'developer' && specialty ? [specialty, seat] : [seat];
+}
+
+function launchSeat(value, enabledIds) {
+  return launchCandidates(value).find(id => enabledIds.includes(id)) ?? null;
 }
 
 // The one seat a run occupies: its enabled launch seat, else its base (developer/x and developer share developer unless x is enabled).
@@ -135,5 +138,5 @@ function callSeat(call, model) {
 }
 
 module.exports = { agentDescription, declaredSeat, callSeat, launchSeat, canonicalSeat, CLAUDE_ALIAS, CLAUDE_EFFORT, agentOfModel, manifestOfModel, isClaudeModel,
-  MAX_SEAT_REPLICAS, SEAT_REPLICA_PATTERN, parseSeatReplica, baseSeatId, replicaOfSeat, formatSeatReplica,
+  MAX_SEAT_REPLICAS, SEAT_REPLICA_PATTERN, parseSeatReplica, baseSeatId, replicaOfSeat, formatSeatReplica, launchCandidates,
   liveSeatMap, launchSeatMap, parseSeatMap, writeSeatMap, seatExpectation, claudeLeadSeat, SEAT_BYTES };

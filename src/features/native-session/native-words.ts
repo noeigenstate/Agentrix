@@ -8,10 +8,11 @@
 // an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
-import type { ClaudeFound } from '../../shared/types';
+import type { ClaudeFound, Result } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
 import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, SwitchState } from './native-bridge.ts';
 import type { LimitNotice, NativeItem, Payload, TurnEnd } from './native-model.ts';
+import type { Told } from './draft-handoff.ts';
 
 const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 const list = (value: unknown): Payload[] => (Array.isArray(value) ? value.filter(entry => entry && typeof entry === 'object') as Payload[] : []);
@@ -109,6 +110,7 @@ const REASON_WORDS: Record<string, string> = {
   agy_cli_required: '未找到 Google Antigravity CLI（agy）。', agy_auth_required: '请先登录 Google Antigravity CLI（agy）。',
   agy_cli_outdated: 'Google Antigravity CLI（agy）版本过低，请升级后重试。', agy_start_failed: '无法启动 Google Antigravity CLI（agy）会话。',
   cli_split_versions: '终端和原生用的 Claude Code 版本不同',
+  switch_in_progress: '会话正在切换，请稍后重试。',
   terminal_agent_exited: 'Claude Code 在终端里启动后就退出了', terminal_start_failed: '终端里的 Claude Code 没有启动成功',
 };
 
@@ -121,6 +123,20 @@ export function shortPath(path: string, max = 32) {
 // A reason in words: a code we know says it; a sentence main wrote for the owner is translated like any interface text (one without an English line stays as written); a code we do not know is not shown, and neither is no reason.
 const CODE = /^[a-z][a-z0-9_.-]*$/i;
 export const reasonWords = (reason: string | null | undefined) => (!reason ? null : REASON_WORDS[reason] ? t(REASON_WORDS[reason]) : CODE.test(reason) ? null : t(reason));
+
+// Why main did not take a message, null when it did: the error of a call that failed, or the reason of one it answered with a rejected receipt.
+export function refusalWords(result: Result<unknown>): string | null {
+  if (!result.ok) return result.error;
+  const receipt = result.value as Partial<Receipt> | null | undefined;
+  return receipt?.status === 'rejected' ? reasonWords(receipt.reason) ?? t('未送达') : null;
+}
+
+// What main's status of a message says outright of the one it went to, the lead's receipt and a role's delivery alike. One that is queued, waits for somebody
+// offline or has no status may still go either way, so it says nothing (null); one the owner withdrew is owed to nobody any more, as one that arrived.
+const TOLD: Record<string, Told> = { delivered: 'taken', consumed: 'taken', started: 'taken', resumed: 'taken', withdrawn: 'taken', rejected: 'refused', failed: 'refused', unknown: 'unknown' };
+export const toldBy = (status: string | null | undefined) => (status && Object.hasOwn(TOLD, status) ? TOLD[status] : null);
+// The same of the answer to a send; a call that failed is a refusal.
+export const answerTold = (result: Result<unknown>) => (result.ok ? toldBy((result.value as Partial<Receipt> | null | undefined)?.status) : 'refused');
 
 // Why a session was cut off without the owner's stop, by the code its provider's connection gave; any other reason as reasonWords tells it.
 const CUT_OFF_WORDS: Record<string, string> = {

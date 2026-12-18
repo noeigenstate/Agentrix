@@ -5,17 +5,29 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { fork } = require('node:child_process');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
-const { once } = require('node:events');
+const { once, EventEmitter } = require('node:events');
+const { PassThrough } = require('node:stream');
+const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
+const { createAgyRuntime } = require('../electron/features/agy-acp/index.cjs');
+const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
+const { fakeProcess, recordSession } = require('./helpers/agy-runtime.cjs');
 const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
+const { createRoomHost } = require('../electron/app/room-host.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
-const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createNativeHost, launchRemote } = require('../electron/features/native-session/host.cjs');
+const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+const { bindRoleConversation, roleConversation } = require('../electron/features/agents/lead-runs.cjs');
+const { sameDirectory } = require('../electron/session-files.cjs');
+const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
@@ -74,15 +86,17 @@ function fakeProvider(fixture) {
       async start() {
         state('starting');
         if (spec.agent === 'agy' && fixture.targetFailure) throw Object.assign(new Error('Authentication required'), { code: fixture.targetFailure });
+        if (fixture.connect) record.bindHost = (await fixture.connect(spec)).bindHost;
         const stage = fixture.stage;
         if (stage?.agent === spec.agent) { stage.started.resolve(record); await stage.ready.promise; }
         api.provider(provider);
         state(fixture.restored && spec.agent === 'codex' ? 'running' : 'idle');
         return { providerSessionId: provider };
       },
-      resume() { return this.start(); },
+      resume() { if (fixture.failResume) throw new Error('resume_unavailable'); return this.start(); },
       prepareResume: async () => ({ providerSessionId: provider }),
       activity: () => ({ known: true, count: 0 }), snapshot: api.snapshot,
+      applyRouting: async options => options,
       send(message) {
         sent.push(message);
         const turn = record.turn = randomUUID();
@@ -161,13 +175,13 @@ function setupHost(f, project, root, runtimeDir, memory) {
     launchCommand: () => 'fake-claude', isTerminalResponse: () => false, acceptDispatchEvent: () => false,
     pty: { spawn: () => ({ onData() {}, onExit() {}, kill() {}, write() {} }) },
     dashboard: { run() {}, quota() {} }, createNativeUsage: () => ({ apply() {} }),
-    refreshRemoteRouting: () => null, send(channel, event) {
+    refreshRemoteRouting, send(channel, event) {
       if (channel !== 'native:event') return;
       f.events.push(event);
       f.onNativeEvent?.(event);
       if (event.type !== 'switch.updated' || event.payload.phase !== 'preparing') return;
       queueMicrotask(() => host.nativeSessions.answer('pane', event.runtimeSessionId, 'draft', {
-        handoff: { changeId: event.payload.changeId, draft: { version: 0, text: '', images: [], undelivered: [] } },
+        handoff: { changeId: event.payload.changeId, draft: f.draft ?? { version: 0, text: '', images: [], undelivered: [] } },
       }));
     },
   };
@@ -190,7 +204,7 @@ function roomReader(f, host, memory) {
     publish: packet => (f.cleared ??= []).push(packet) });
 }
 
-async function fixture(t, { kind = 'local', conductor = true, initialSeat, restore } = {}) {
+async function fixture(t, { kind = 'local', conductor = true, initialSeat, initialRoles, restore, switchOptions, agent = 'codex', runtime } = {}) {
   const parent = path.resolve(__dirname, '../.test-output');
   fs.mkdirSync(parent, { recursive: true });
   const root = fs.realpathSync(fs.mkdtempSync(path.join(parent, 'cross-cli-main-')));
@@ -207,6 +221,9 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
   const memory = createMainMemory({ userData: root, report: reason => f.memoryErrors.push(reason) });
   const host = setupHost(f, project, root, runtimeDir, memory);
   const provider = fakeProvider(f), presentation = createSessionPresentation(host), reconciles = [];
+  const { codex, ...providers } = { agy: provider, claude: provider, codex: provider, [agent]: runtime?.(root) ?? provider };
+  host.roomHost = createRoomHost({ history: host.rooms, memory, routing: () => host.routing, send: host.send, report: assert.fail,
+    translate: host.t, claimModeNote: presentation.claimModeNote });
   let router;
   const routing = host.routing = new RoutingStore({ dataDir: root, guideFile: path.resolve(__dirname, '../resources/routing/model-routing.md'),
     getProjects: () => [project], getAgents: host.agents.getState, changed: presentation.refreshRoutingNotes, report: assert.fail });
@@ -214,31 +231,35 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
   const save = (seat, enabled = true, roles = { developer: { enabled: true }, qa: { enabled: true }, researcher: { enabled: true }, designer: { enabled: true } }) => {
     const current = routing.seatsInfo(project.id);
     const config = { conductor: enabled, roles: { ...roles, orchestrator: seat } };
-    assert.deepEqual(routing.setRouting('project', project.id, config, current.routing.digest ?? null), { ok: true });
+    assert.equal(routing.setRouting('project', project.id, config, current.routing.digest ?? null).ok, true);
   };
   t.after(async () => {
     routing.close();
     await router?.close();
+    await providers.claude.close?.();
     await host.rooms.flush();
     for (const session of host.sessions.values()) session.activityMonitor?.stop();
     await memory.flush();
     assert.equal(path.dirname(root), fs.realpathSync(parent));
     await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 5 });
   });
-  save(initialSeat ?? CODEX, conductor);
-  router = createRouter({ ...host.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
+  save(initialSeat ?? CODEX, conductor, initialRoles);
+  if (runtime) host.nativeEnvironment = () => ({ CODEX_HOME: runtimeDir });
+  router = createRouter({ ...host.nativeRouterOptions(root, codex, provider, providers), switchOptions,
+    ...(kind === 'ssh' && { sendSwitchHandoff: async () => {}, reconnectOptions: { delays: [0] } }),
     activateNative: (...args) => f.beforeActivateNative ? f.beforeActivateNative(...args).then(() => host.activateNative(...args)) : host.activateNative(...args),
     settings: { get: () => ({}) } });
   host.nativeSessions = { ...router, reconcileLead(id, terminals) { reconciles.push(id); return router.reconcileLead(id, terminals); } };
   if (restore) host.store.setRestore('pane', restore);
   const { runtimeSessionId } = restore ? await host.restoreTerminal('pane') :
-    await router.start('pane', { agent: 'codex' });
+    await router.start('pane', { agent });
   const settle = async () => {
     await Promise.resolve();
     await router.settled();
   };
   return Object.assign(f, setupRoles(root, project), { host, memory, router, save, settle, reconciles, runtimeSessionId,
     active: () => host.sessions.get('pane'), source: f.runtimes[0],
+    owner: text => router.send('pane', host.sessions.get('pane').nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner'),
     async switchToAgy() { save(AGY); await settle(); },
     getHandoff() {
       const file = this.active().nativeSpec.handoffFile;
@@ -251,6 +272,28 @@ async function fixture(t, { kind = 'local', conductor = true, initialSeat, resto
       return db.prepare('SELECT kind, speaker_kind, body FROM timeline ORDER BY seq').all();
     },
   });
+}
+
+function codexServer() {
+  const child = Object.assign(new EventEmitter(), { stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
+  const waiting = Promise.withResolvers(), turns = [], thread = { id: randomUUID() };
+  const write = packet => child.stdout.write(JSON.stringify(packet) + '\n');
+  child.stdin.on('data', line => {
+    const { id, method, params } = JSON.parse(line);
+    if (id == null) return;
+    const answer = result => write({ id, result });
+    if (method === 'initialize') return answer({ userAgent: 'codex_cli_rs/0.166.0' });
+    // The capability probe checks that thread and turn methods reject empty parameters.
+    if (/^(thread|turn)\//.test(method) && !Object.keys(params).length) return write({ id, error: { code: -32602, message: 'Invalid params' } });
+    if (method === 'thread/start') return answer({ thread, model: params.model, reasoningEffort: 'high', sandbox: { type: 'dangerFullAccess' } });
+    if (method === 'thread/settings/update') return waiting.resolve(refuse => refuse ? write({ id, error: { code: -32000, message: 'settings refused' } }) : answer({}));
+    if (method === 'turn/start') return answer({ turn: { id: 'turn-' + turns.push(params) } });
+    answer({ data: [], config: {}, rateLimits: {} });
+  });
+  const codex = createCodexRuntime({ spawnProcess: () => child, resolveExecutable: () => 'fixture', stopChild: async () => {} });
+  return { codex, turns, waiting, finish() {
+    write({ method: 'turn/completed', params: { threadId: thread.id, turn: { id: 'turn-' + turns.length, status: 'completed' } } });
+  } };
 }
 
 async function startRole(f, title = 'Build a fixture', seat = 'developer') {
@@ -421,6 +464,359 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.active().terminalId, 'pane');
     assert.equal(f.host.store.findTerminal().record.restore.threadId, f.runtimes.at(-1).provider);
     assert.equal(f.runtimes.at(-1).sent.length, 0);
+  });
+
+  const receivedGuide = note => fs.readFileSync(note.split(', read ').at(-1).split(' when you need them.')[0], 'utf8');
+
+  test('a restored lead hears the team it missed after takeover even when its launch has been retired', limits, async t => {
+    const f = await fixture(t);
+    await f.owner('first');
+    assert.equal(f.source.sent.at(-1).roomNote, undefined);
+    f.save(AGY, true, { reviewer: { enabled: true } });
+    await f.settle();
+    assert.equal(f.router.switchState('pane').outcome, 'switched');
+    f.runtimes.at(-1).state('disconnected');
+    await f.settle();
+    assert.deepEqual([f.router.switchState('pane').outcome, f.runtimes.at(-1).provider], ['restored', f.source.provider]);
+    await f.owner('next');
+    await f.owner('again');
+    const [first, second] = f.runtimes.at(-1).sent;
+    assert.match(first.roomNote, /reviewer = /);
+    assert.equal(second.roomNote, undefined);
+  });
+
+  for (const refuse of [false, true]) test('Codex gets the first worker guide before the settings reply' +
+    (refuse ? ' and the next input corrects a rollback' : ''), limits, async t => {
+    const server = codexServer(), seat = { model: 'gpt-5.4', effort: 'medium' };
+    const f = await fixture(t, { runtime: () => server.codex, initialRoles: {} });
+    await f.owner('first');
+    server.finish();
+    const claim = t.mock.method(f.host.roomHost, 'claimNote');
+    const failures = [];
+    if (refuse) f.host.report = error => failures.push(error);
+    f.save(seat, true, { reviewer: { enabled: true } });
+    const confirm = await server.waiting.promise, sending = f.owner('next');
+    assert.equal(claim.mock.callCount(), 1);
+    confirm(refuse);
+    await sending;
+    const { model, effort, input } = server.turns[1];
+    assert.deepEqual({ model, effort }, refuse ? CODEX : seat);
+    assert.match(receivedGuide(input.at(-1).text), /^\| orchestrator \|.*Codex.*\| gpt-5\.4 · medium \| this session \|/m);
+    server.finish();
+    if (refuse) {
+      assert.equal(failures.length, 1);
+      await f.owner('correct');
+      assert.match(receivedGuide(server.turns.at(-1).input.at(-1).text), /gpt-6\.2-sol · high \| this session \|/);
+      server.finish();
+    }
+    await f.owner('again');
+    assert.deepEqual(server.turns.at(-1).input.map(part => part.text), ['again']);
+    server.finish();
+  });
+
+  test('a duplicate Codex input before its first receipt keeps the original decision to send no note', limits, async t => {
+    const server = codexServer(), seat = { model: 'gpt-5.4', effort: 'medium' };
+    const f = await fixture(t, { runtime: () => server.codex, initialRoles: {} });
+    await f.owner('first');
+    server.finish();
+    f.save(seat, true, {});
+    const confirm = await server.waiting.promise, message = { clientMessageId: randomUUID(), text: 'held' };
+    const submit = () => f.router.send('pane', f.runtimeSessionId, message, 'owner');
+    const original = submit();
+    f.save(seat, true, { reviewer: { enabled: true } });
+    const duplicate = submit();
+    confirm();
+    await Promise.all([original, duplicate]);
+    server.finish();
+    for (const text of ['next', 'again']) { await f.owner(text); server.finish(); }
+    assert.deepEqual(server.turns.map(turn => turn.input[0].text.split('\n')[0]), ['first', 'held', 'next', 'again']);
+    assert.deepEqual(server.turns.map(turn => turn.input.some(part => /reviewer = /.test(part.text))), [false, false, true, false]);
+  });
+
+  const nextEvent = (f, type, match = () => true) => new Promise(resolve => {
+    f.onNativeEvent = event => { if (event.type === type && match(event.payload)) resolve(event); };
+  });
+  async function ownerEvent(f, text, type = 'turn.completed') {
+    const event = nextEvent(f, type);
+    await f.owner(text);
+    return event;
+  }
+  const developer = { developer: { enabled: true } };
+  function checkGuide(text, seat, role = 'developer') {
+    assert.deepEqual(text.match(/(?:developer|reviewer) = /g), [role + ' = ']);
+    assert.ok(receivedGuide(text).includes(`| ${seat.model} · ${seat.effort} | this session |`));
+  }
+
+  const receipts = (f, id) => f.events.filter(event => event.type === 'input.receipt' && event.payload.clientMessageId === id).map(event => event.payload.status);
+  test('Claude keeps the team at submission on a queued message and gets the new team on the next one', limits, async t => {
+    const fake = fakeSdk({ source: 'none', preflightSource: 'none', tokenSource: 'claude.ai' }), query = fake.sdk.query;
+    const read = Promise.withResolvers(), applied = Promise.withResolvers();
+    async function* pause(prompt) {
+      const iterator = prompt[Symbol.asyncIterator]();
+      yield (await iterator.next()).value;
+      await read.promise;
+      yield* iterator;
+    }
+    fake.sdk.query = input => Object.assign(query({ ...input, prompt: pause(input.prompt) }), {
+      async setModel() {}, async applyFlagSettings() { applied.resolve(); },
+    });
+    const f = await fixture(t, { agent: 'claude', initialSeat: CLAUDE, initialRoles: {}, runtime: directory =>
+      createClaudeRuntime({ directory, loadSdk: async () => fake.sdk, resolveExecutable: async () => 'fixture' }) });
+    await ownerEvent(f, 'first');
+    f.save(CLAUDE, true, { reviewer: { enabled: true } });
+    assert.equal((await f.owner('OK')).status, 'queued');
+    const seat = { model: 'claude-haiku-5-5', effort: 'low' }, sent = nextEvent(f, 'turn.completed');
+    f.save(seat, true, developer);
+    await applied.promise;
+    read.resolve();
+    await sent;
+    checkGuide(fake.inputs[1].message.content, CLAUDE, 'reviewer');
+    await ownerEvent(f, 'next');
+    checkGuide(fake.inputs[2].message.content, seat);
+    await ownerEvent(f, 'again');
+    assert.equal(fake.inputs[3].message.content, 'again');
+  });
+
+  const flash = { model: 'gemini-3.8-flash', effort: 'low' }, neon = { model: 'gemini-4-neon', effort: 'high' };
+  async function agySession(t, reply, conductor = true) {
+    const applying = Promise.withResolvers();
+    const f = await fixture(t, { agent: 'agy', initialSeat: flash, initialRoles: {}, conductor, runtime(root) {
+      const factory = createAgyRuntime({ resolveExecutable: () => 'fake-agy', spawnProcess: fakeProcess(path.join(root, 'trace.jsonl'), 'owner', reply) });
+      return { create(spec, emit) {
+        const runtime = factory.create(Object.assign(spec, { geminiDir: path.join(root, 'profile'), permissions: 'ask' }), emit);
+        const apply = runtime.applyRouting.bind(runtime);
+        t.mock.method(runtime, 'applyRouting', seat => { applying.resolve(); return apply(seat); });
+        return runtime;
+      } };
+    } });
+    const inputs = () => fs.readFileSync(path.join(f.root, 'trace.jsonl'), 'utf8').trim().split('\n').map(JSON.parse)
+      .filter(row => row.method === 'session/prompt').map(row => row.params.prompt);
+    return { f, inputs, prompts: () => inputs().map(prompt => prompt[0].text), applying: applying.promise };
+  }
+
+  test('Antigravity hears the next team even before it consumes a delivered mode change', limits, async t => {
+    const { f, prompts } = await agySession(t, {}, false);
+    await ownerEvent(f, 'first');
+    const delivered = nextEvent(f, 'input.receipt', row => row.status === 'delivered');
+    f.save(flash, true, { reviewer: { enabled: true } });
+    const { payload } = await delivered;
+    f.save(flash, true, developer);
+    assert.deepEqual(receipts(f, payload.clientMessageId), ['queued', 'delivered']);
+    const following = nextEvent(f, 'input.receipt', row => row.clientMessageId !== payload.clientMessageId && row.status === 'consumed');
+    await f.owner('following');
+    await following;
+    await ownerEvent(f, 'again');
+    assert.deepEqual(prompts().map(text => text.match(/(reviewer|developer) = /)?.[1]), [undefined, 'reviewer', 'developer', undefined]);
+  });
+
+  for (const mode of [false, true]) test('Antigravity refuses a written ' + (mode ? 'mode' : 'team') + ' note and hears it on retry once', limits, async t => {
+    const reply = {}, { f, prompts } = await agySession(t, reply);
+    await ownerEvent(f, 'first');
+    reply.next = { error: { code: -32603, message: 'Internal error' } };
+    const failed = nextEvent(f, 'turn.completed');
+    f.save(flash, !mode, { reviewer: { enabled: true } });
+    if (!mode) await f.owner('refused');
+    const { turnId } = await failed;
+    const id = f.events.find(event => event.type === 'turn.started' && event.turnId === turnId).payload.clientMessageId;
+    assert.deepEqual(receipts(f, id), ['queued', 'delivered', 'rejected']);
+    await ownerEvent(f, 'retry');
+    await ownerEvent(f, 'again');
+    assert.deepEqual(prompts().slice(1).map(text => (mode ? /in native mode/ : /reviewer = /).test(text)), [true, true, false]);
+  });
+
+  for (const stop of [false, true]) test('Antigravity queues owner input during a save ' +
+    (stop ? 'and returns it on stop even at capacity' : 'ahead of later system input'), limits, async t => {
+    const { f, applying, inputs, prompts } = await agySession(t);
+    const { payload } = await ownerEvent(f, 'ALLOW', 'request.opened');
+    f.save(neon, true, developer);
+    await applying;
+    const message = { clientMessageId: randomUUID(), text: 'OK', images: ['data:image/png;base64,AQID'] };
+    const send = (input, source) => f.router.send('pane', f.runtimeSessionId, input, source);
+    const owner = send(message, 'owner'), duplicate = send(message, 'owner');
+    const system = send({ clientMessageId: 'system', text: 'system' }, 'system');
+    if (stop) {
+      const rest = Array.from({ length: 30 }, () => send({ clientMessageId: randomUUID(), text: 'wake' }, 'system'));
+      const overflow = f.owner('overflow'), idle = nextEvent(f, 'session.state', row => row.state === 'idle');
+      await f.router.interrupt('pane', f.runtimeSessionId);
+      const batch = await Promise.all([owner, duplicate, system, ...rest, overflow]);
+      assert.deepEqual(batch.map(row => row.status), [...Array(33).fill('queued'), 'rejected']);
+      assert.deepEqual(receipts(f, message.clientMessageId), ['queued', 'rejected']);
+      assert.deepEqual(f.events.find(event => event.payload.content?.unsent && event.itemId === message.clientMessageId)?.payload.content, { ...message, unsent: true });
+      await idle;
+      await ownerEvent(f, 'OK');
+      assert.equal(prompts().length, 2);
+    } else {
+      const sent = nextEvent(f, 'input.receipt', row => row.clientMessageId === 'system' && row.status === 'consumed');
+      await f.router.answer('pane', f.runtimeSessionId, payload.requestId, { decision: 'allow' });
+      await Promise.all([owner, duplicate, system, sent]);
+      assert.equal(prompts()[2], 'system');
+      assert.equal(inputs()[1][1].data, 'AQID');
+    }
+    checkGuide(prompts()[1], neon);
+  });
+
+  for (const move of [false, true]) test('Antigravity keeps the submitted note and the next input gets a later change' +
+    (move ? ' across a lead switch and disconnect' : ''), limits, async t => {
+    const { f, prompts } = await agySession(t);
+    const { payload, providerSessionId } = await ownerEvent(f, 'ALLOW', 'request.opened');
+    f.save(flash, true, { reviewer: { enabled: true } });
+    const queued = await f.owner('OK');
+    assert.equal(queued.status, 'queued');
+    f.save(neon, true, developer);
+    if (move) {
+      await recordSession(path.join(f.root, 'profile'), providerSessionId);
+      f.save(CODEX, true, developer); await f.settle();
+      assert.equal(f.router.switchState('pane').phase, 'waiting-turn');
+    }
+    const sent = nextEvent(f, 'input.receipt', row => row.clientMessageId === queued.clientMessageId && row.status === 'consumed');
+    await f.router.answer('pane', f.runtimeSessionId, payload.requestId, { decision: 'allow' });
+    await sent;
+    checkGuide(prompts()[1], flash, 'reviewer');
+    if (move) {
+      await f.settle();
+      assert.equal(f.router.switchState('pane').outcome, 'switched');
+      f.runtimes.at(-1).state('disconnected'); await f.settle();
+      assert.equal(f.router.switchState('pane').outcome, 'restored');
+      const restored = await ownerEvent(f, 'continue');
+      assert.equal(restored.providerSessionId, providerSessionId);
+      assert.match(prompts().at(-1), /^continue\n\n[\s\S]*developer = /);
+    } else {
+      await ownerEvent(f, 'next');
+      checkGuide(prompts()[2], neon);
+    }
+    await ownerEvent(f, 'again');
+    assert.equal(prompts().at(-1), 'again');
+  });
+
+  for (const failedSwitch of [false, true]) test('SSH rechecks unsent team changes at reconnect' + (failedSwitch ? ' after a failed move' : ''), limits, async t => {
+    const f = await fixture(t, { kind: 'ssh', initialRoles: {} }), { host, source } = f;
+    f.project.ssh = { host: 'fixture' };
+    f.active().remoteConnection = { connected: true, appliedRouting: host.routing.seatsInfo(f.project.id), async request() {} };
+    const applied = Promise.withResolvers();
+    const refresh = host.refreshRemoteRouting;
+    host.refreshRemoteRouting = (...args) => {
+      const result = refresh(...args);
+      applied.resolve(result);
+      return result;
+    };
+    f.connect = spec => launchRemote({ ...host, prepareAskpass: () => '', createRemoteCodexProcess() {}, refreshHandoff: null,
+      RemoteConnection: class {
+        constructor(_, options) { this.ready = Promise.resolve({ cwd: spec.cwd }); Object.assign(this, options); }
+        connected = true;
+        async request() { assert.fail('the channel opened with the current team'); }
+      } }, spec, {});
+    await f.owner('first');
+    const seat = { model: 'gpt-5.4', effort: 'medium' };
+    f.save(seat, true, { reviewer: { enabled: true } });
+    await applied.promise;
+    source.state('disconnected');
+    if (failedSwitch) f.targetFailure = 'agy_auth_required';
+    f.save(failedSwitch ? AGY : seat, true, { developer: { enabled: true } });
+    await f.settle();
+    if (failedSwitch) assert.equal(f.router.switchState('pane').outcome, 'failed');
+    assert.match(f.active().remoteConnection.readingNote, /developer = /);
+    for (let i = 0; i < 3; i++) {
+      const current = f.runtimes.find(run => run.spec.runtimeSessionId === f.active().nativeRuntimeSessionId);
+      assert.equal(current.provider, source.provider);
+      await f.owner('continue');
+      const note = current.sent.at(-1).roomNote;
+      if (!i) {
+        assert.match(note, /developer = /);
+        assert.doesNotMatch(note, /reviewer = /);
+      } else assert.equal(note, undefined);
+      if (i < 2) { current.state('disconnected'); await f.settle(); }
+    }
+  });
+
+  for (const kind of ['local', 'ssh']) test(kind + ' team changes reach only the remaining lead once after a failed switch and a takeover', limits, async t => {
+    const f = await fixture(t, { kind }), { host } = f;
+    const send = text => f.router.send('pane', f.active().nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner');
+    const initial = host.routing.sessionSnapshot(f.project.id, f.source.spec.sessionId).guide;
+    const remote = { connected: true, appliedRouting: { conductor: true }, async request(_op, body) { this.guide = body.guide; } };
+    if (kind === 'ssh') {
+      f.active().remoteConnection = remote;
+      f.project.ssh = { host: 'fixture' };
+      f.connect = spec => launchRemote({ ...host, prepareAskpass: () => '', createRemoteAgyProcess() {}, refreshHandoff: null,
+        RemoteConnection: class {
+          constructor(_, options) { this.ready = Promise.resolve({ nativeAgent: spec.agent, cwd: spec.cwd }); Object.assign(this, options); }
+        } }, spec, {});
+    }
+    f.save(CODEX, true, {});
+    await f.settle();
+    await send('first');
+    f.targetFailure = 'agy_auth_required';
+    f.save(AGY, true, { reviewer: { enabled: true, model: 'sonnet', effort: 'high' } });
+    await f.settle();
+    assert.equal(f.router.switchState('pane').outcome, 'failed');
+    await send('next');
+    const note = f.source.sent.at(-1).roomNote;
+    assert.match(note, /reviewer = /);
+    await send('again');
+    assert.equal(f.source.sent.at(-1).roomNote, undefined);
+    const guide = kind === 'ssh' ? remote.guide.text : receivedGuide(note);
+    assert.match(guide, /^\| orchestrator \|.*Codex.*\| gpt-6\.2-sol · high \| this session \|/m);
+    assert.match(guide, /^\| reviewer \|.*\| sonnet · high \|/m);
+    if (kind === 'local') assert.equal(fs.readFileSync(initial.path, 'utf8'), initial.text);
+    f.targetFailure = null;
+    f.source.state('running');
+    f.save(AGY, true, { backend: { enabled: true } });
+    await f.settle();
+    await send('during');
+    assert.equal(f.source.sent.at(-1).roomNote, undefined);
+    await f.settle();
+    const next = f.runtimes.at(-1), channel = f.active().remoteConnection;
+    const context = kind === 'ssh' ? channel.readingNote : next.spec.context;
+    assert.match(context, /backend = /);
+    assert.match(kind === 'ssh' ? channel.guide.text : receivedGuide(context), /^\| orchestrator \|.*Antigravity.*\| gemini-3\.1-pro · high \| this session \|/m);
+    await send('continue');
+    assert.deepEqual(next.sent.map(input => input.roomNote), [undefined]);
+  });
+
+  for (const note of ['mode', 'first worker']) test('local ' + note + ' notes use the model applied in the running conversation', limits, async t => {
+    const f = await fixture(t), seat = { model: 'gpt-5.4', effort: 'medium' };
+    const send = text => f.router.send('pane', f.runtimeSessionId, { clientMessageId: randomUUID(), text }, 'owner');
+    if (note === 'first worker') f.save(CODEX, true, {});
+    await send('first');
+    f.source.applyRouting = async options => options;
+    const apply = t.mock.method(f.host.nativeSessions, 'applyRouting'), notify = t.mock.method(f.host, 'tellMode');
+    f.save(seat);
+    await apply.mock.calls.at(-1).result;
+    assert.equal(f.source.spec.model, seat.model);
+    if (note === 'first worker') await send('next');
+    else for (const conductor of [false, true]) {
+      f.save(seat, conductor);
+      await notify.mock.calls.at(-1).result;
+    }
+    const message = f.source.sent.at(-1);
+    assert.match(receivedGuide(message.roomNote ?? message.text), /^\| orchestrator \|.*Codex.*\| gpt-5\.4 · medium \| this session \|/m);
+  });
+
+  test('switch drafts stay in memory only', limits, async t => {
+    const f = await fixture(t);
+    f.draft = { version: 1, text: 'edit first', images: ['data:image/png;base64,AA=='], undelivered: [] };
+    await f.switchToAgy();
+    const folder = path.join(f.root, 'switch-drafts');
+    assert.deepEqual([f.router.snapshot('pane').handoff.draft, fs.existsSync(folder)], [f.draft, false]);
+  });
+
+  test('exhausted recovery saves the original thread before stopping and never disables its restart', limits, async t => {
+    const f = await fixture(t, { switchOptions: { maxRetries: 1 } });
+    await f.switchToAgy();
+    const writes = t.mock.method(f.host.store, 'setRestore'), stopped = [];
+    f.onNativeEvent = event => {
+      if (event.type === 'session.state' && event.payload.state === 'stopped') stopped.push(f.host.store.findTerminal().record.restore.threadId);
+    };
+    f.failResume = true;
+    f.runtimes.at(-1).state('disconnected');
+    await f.settle();
+    assert.equal(f.router.switchState('pane').outcome, 'stopped');
+    assert.deepEqual([stopped, writes.mock.calls.some(call => call.arguments[1].terminal === false)], [[f.source.provider], false]);
+    f.host.quitting = true;
+    await f.router.close();
+    f.workspace.projects = [{ ...f.project, id: 'pane', restore: f.host.store.findTerminal().record.restore }];
+    f.workspace.save();
+    const { terminal, codex, agent = 'codex', threadId } = new WorkspaceStore(f.workspace.filename).findTerminal('pane').record.restore;
+    assert.deepEqual([terminal, codex, agent, threadId], [true, true, 'codex', f.source.provider]);
   });
 
   test('the handoff contains inherited roles, Git totals and the whole owner and reply pair', limits, async t => {
@@ -758,6 +1154,63 @@ if (process.argv[2] === 'lead-role-peer') {
       });
     } finally { exited.resolve(); }
   });
+
+  for (const kind of ['ssh', 'local']) test(`${kind} role lost after /new ends only for the conversation that launched it`, limits, async t => {
+    const f = await fixture(t, { kind }), { host, project, source } = f, old = f.active(), id = randomUUID();
+    const refused = [], exits = [];
+    Object.assign(host, { AgentCalls, dispatchRefused: value => refused.push(value) }, createDispatchIntake(host));
+    t.after(() => { host.disposeDispatchInbox(); old.calls?.dispose(); });
+    if (kind === 'ssh') {
+      old.remoteConnection = { onExit: callback => exits.push(callback) };
+      const close = source.close;
+      source.close = () => { close(); for (const exit of exits) exit(); };
+    }
+    const requested = { model: CODEX.model, effort: 'high', fast: false };
+    host.acceptDispatchEvent(old, project, { type: 'dispatch-declared', id, sessionKey: old.sessionKey, projectId: 'pane', source: 'dispatch',
+      agent: 'codex', role: '执行', title: 'Work', cwd: project.path, worktree: project.path, helperPid: 1, requested, at: Date.now() });
+    const call = old.calls.byId('dispatch:' + id);
+    assert.ok(call?.starting);
+    const next = await f.router.newConversation('pane', old.nativeRuntimeSessionId);
+    if (kind === 'local') await old.calls.dispatchLost({ type: 'dispatch-end', id, reason: 'error', ...requested });
+    await f.router.send('pane', next.runtimeSessionId, { clientMessageId: randomUUID(), text: 'unrelated' }, 'owner');
+    await host.flushRoleEnds('pane');
+    assert.deepEqual([call.done, f.runtimes.at(-1).sent.map(m => m.text), refused.map(r => r.id)], [true, ['unrelated'], [id]]);
+  });
+
+  for (const [kind, fresh] of [['local', true], ['local', false], ['ssh', true]]) {
+    test(`${kind} developer handback follows the lead switch once ${fresh ? 'after /new' : 'in the original conversation'}`, limits, async t => {
+      const f = await fixture(t, { kind }), { host, project, router } = f, old = f.active(), marked = new Set();
+      Object.assign(host, createDispatchIntake(host), { AgentCalls, bindRoleConversation, sameDirectory, dispatchRefused: assert.fail,
+        hasRoleNotice: (_, key) => marked.has(key.id), markRoleNotice: (_, key) => marked.add(key.id) });
+      t.after(() => { host.disposeDispatchInbox(); f.active().calls?.dispose(); });
+      host.bindRoleDelivery(old, project, f.source.provider);
+      const original = old.roleDeliveryId;
+      if (fresh) await router.newConversation('pane', f.runtimeSessionId);
+      const send = text => router.send('pane', f.active().nativeRuntimeSessionId, { clientMessageId: randomUUID(), text }, 'owner');
+      await send('build');
+      const lead = f.active();
+      const id = kind === 'local' ? (await startRole(f)).id : randomUUID();
+      if (kind === 'ssh') {
+        host.acceptDispatchEvent(lead, project, { type: 'dispatch-declared', id, sessionKey: lead.sessionKey, projectId: 'pane', source: 'dispatch',
+          agent: 'codex', role: '执行', seat: 'developer', title: 'Build', cwd: project.path, worktree: project.path, helperPid: 1, requested: { ...CODEX, fast: false }, at: Date.now() });
+        assert.ok(lead.calls.byId('dispatch:' + id)?.starting);
+      }
+      await f.switchToAgy();
+      assert.equal(f.active().agent, 'agy', router.switchState('pane')?.cause);
+      await send('continue');
+      if (kind === 'local') f.finishRole(id);
+      const end = { id, reason: 'exit', exitCode: 0 };
+      await host.roleEnded(lead, project, end);
+      await host.roleEnded(f.active(), project, end);
+      await host.flushRoleEnds('pane');
+      assert.deepEqual(f.runtimes.map(run => run.sent.filter(m => m.clientMessageId === id).length), fresh ? [0, 0, 1] : [0, 1]);
+      if (kind === 'local') {
+        assert.equal(old.roleDeliveryId, original);
+        assert.ok(lead.roleDeliveryId && (!fresh || lead.roleDeliveryId !== original));
+        assert.equal(roleConversation(f.active().bootstrapFile, project.path)?.id, lead.roleDeliveryId);
+      }
+    });
+  }
 
   test('starting a new conversation in the same pane does not inherit the previous roles', limits, async t => {
     const f = await fixture(t), role = await startRole(f);

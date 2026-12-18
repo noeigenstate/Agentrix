@@ -100,7 +100,7 @@ const CEILING = {
   'native-rate-real-cli.test.cjs': { 'fixed-sleep': 1 },
   'native-router-runtime.test.cjs': { setImmediate: 1 },
   'native-router-worker.test.cjs': { setImmediate: 1 },
-  'native-session-ui.test.cjs': { 'fixed-sleep': 9, setImmediate: 2 },
+  'native-session-ui.test.cjs': { 'fixed-sleep': 7, setImmediate: 2 },
   'native-switch-long-thread.test.cjs': { setImmediate: 1 },
   'native-switch-router.test.cjs': { setImmediate: 1 },
   'native-switch-structured.test.cjs': { setImmediate: 1 },

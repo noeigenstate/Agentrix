@@ -11,7 +11,7 @@ import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
-import { type MemberPresence, memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
+import { memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
 import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
@@ -20,7 +20,7 @@ import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
 import { TeamButton, failureText, lateNotice, rateValue } from './AgentCalls';
-import { useMainTurn } from './MainModel';
+import { useLeadSwitch, useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
@@ -139,11 +139,11 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
 // The Orchestrator's card, always first: the only part of the tab that follows the terminal's screen, so a frame redraws it alone. Once the team's
 // lead seat is known it has the menu, like any member, and the hover @ while there is a member to address beside it (alone: main lists nobody).
 // Its mark follows the members' one rule: a round in progress first, then main's presence of the lead (offline: the clock and why).
-function LeadCard({ terminal, presence, now, onOpen, seat, alone, act }: {
-  terminal: ProjectTerminal | undefined; presence: MemberPresence | null; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null;
+function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
+  terminal: ProjectTerminal | undefined; info: SeatsInfo | null; now: number; onOpen: (opener: HTMLElement) => void; seat: Member | null;
   alone: boolean; act: Actions;
 }) {
-  const turn = useMainTurn(terminal);
+  const turn = useMainTurn(terminal), presence = leadPresence(info), switching = useLeadSwitch(terminal, info);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
   const name = model ? modelName(model) : null;
   const mark = memberMark({ awaiting: !!turn?.cli.waiting, working: turn?.activity === 'working', presence });
@@ -161,8 +161,10 @@ function LeadCard({ terminal, presence, now, onOpen, seat, alone, act }: {
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
-    label={[t('总指挥'), t(STATUS_WORDS[status]), preview].join('，')} onOpen={onOpen}
-    onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />} />;
+    label={[t('总指挥'), t(STATUS_WORDS[status]), preview, switching].filter(Boolean).join('，')} onOpen={onOpen}
+    onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />}>
+    {switching && <p className="team-member-notice" role="status">{switching}</p>}
+  </Card>;
 }
 
 // When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
@@ -242,7 +244,7 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
     <section className="team-directory-members" aria-labelledby={`team-members-${projectId}`}>
       <h3 id={`team-members-${projectId}`}>{t('团队成员 ({count})', { count: members.filter(member => !member.temporary).length + 1 })}</h3>
       <ul className="team-directory-list">
-        <LeadCard terminal={lead} presence={leadPresence(info)} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
+        <LeadCard terminal={lead} info={info} now={now} onOpen={() => void toRoom()} seat={leadSeat} alone={alone} act={act} />
         {members.map(member => <MemberCard key={member.seat} member={member} info={info} now={now} labels={labels} projectId={projectId} act={act} />)}
       </ul>
       {alone && <p className="team-config-hint" data-team-hint>{t('现在只有总指挥。点「团队与模型」添加成员。')}</p>}

@@ -358,7 +358,7 @@ test('routing changes still deliver immediately on owner save and on fs.watch fi
   const beforeSave = changes.length;
   const info = store.seatsInfo(local.id);
   const saved = store.setRouting('project', local.id, { conductor: true, roles: { qa: { enabled: false } } }, info.routing.digest);
-  assert.deepEqual(saved, { ok: true });
+  assert.equal((saved).ok, true);
   assert.equal(changes.length, beforeSave + 1, 'owner save must publish immediately without polling');
 
   const beforeSsh = changes.length;

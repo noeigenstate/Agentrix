@@ -373,6 +373,23 @@ test('Docker uses pinned images without mounts, bounds exec, preserves task exit
   await assert.rejects(unavailable.docker.forRun(randomUUID()).create(config), error => error.infrastructure === true);
 });
 
+test('failed Docker startup cleans up by its own name on invalid output and retains ownership until removal succeeds', async () => {
+  const calls = [], id = 'c'.repeat(64);
+  let output = 'unrelated', refuse = true;
+  const run = tools.createTools({ installId: randomUUID(), command: async (_file, args) => {
+    calls.push(args);
+    if (args[0] === 'create') return { code: 0, stdout: output };
+    return { code: args[0] === 'start' || args.at(-1) === id && refuse ? 1 : 0, stderr: '' };
+  } }).docker.forRun(randomUUID());
+  const config = { image: 'example/task', digest: 'sha256:' + 'd'.repeat(64), workdir: '/workspace', network: 'none' };
+  await assert.rejects(run.create(config), { infrastructure: true });
+  output = id;
+  await assert.rejects(run.create(config), { infrastructure: true });
+  refuse = false;
+  await run.close();
+  assert.deepEqual(calls.filter(args => args[0] === 'rm').map(args => args.at(-1)), [calls[0][calls[0].indexOf('--name') + 1], id, id]);
+});
+
 test('generic references and the runner use the provider context and bind the broker to its container', async t => {
   const root = await temporary(t), id = randomUUID(), controller = new AbortController(), events = [];
   const brokerSignal = new AbortController().signal;
@@ -430,6 +447,12 @@ test('generic references and the runner use the provider context and bind the br
   const invalidId = randomUUID();
   const invalid = await runTask({ ...common, reference, run: { id: invalidId, arm: 'sonnet' }, directory: path.join(root, 'runs', invalidId) });
   assert.equal(invalid.state, 'error'); assert.match(invalid.error, /评分结果/);
+
+  const lateId = randomUUID();
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  provider.grade = async () => { t.mock.timers.tick(1000); return { passed: true, score: 1, testsPassed: null, testsTotal: null, evidence: null }; };
+  const late = await runTask({ ...common, reference, run: { id: lateId, arm: 'sonnet' }, directory: path.join(root, 'runs', lateId), timeoutMs: 1000 });
+  assert.equal(late.state, 'error'); assert.match(late.error, /超时/);
 });
 
 test('an orchestrated run times its phases from metered workers when the sandbox has no journal.jsonl', async t => {

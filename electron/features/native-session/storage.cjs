@@ -56,4 +56,5 @@ function writeJson(file, value) {
     throw error;
   }
 }
+
 module.exports = { readJson, writeJson, recoveryWarnings };

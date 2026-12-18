@@ -79,7 +79,7 @@ test('team defaults and the other-family lead are available for each provider', 
   assert.deepEqual(store.setRouting('template', null, { roles: { orchestrator: claude } }, null), { ok: true });
   assert.deepEqual(store.leadOptions('p', 'claude'), claude);
   const codex = { model: 'gpt-6.1-sol', effort: 'low', fast: false };
-  assert.deepEqual(store.setRouting('project', 'p', { roles: { orchestrator: codex } }, null), { ok: true });
+  assert.equal((store.setRouting('project', 'p', { roles: { orchestrator: codex } }, null)).ok, true);
   assert.deepEqual(store.leadOptions('p', 'claude'), { model: 'opus', effort: 'high' });
   assert.deepEqual(store.leadOptions('p', 'codex'), codex);
   assert.equal(start('claude').model, 'opus'); assert.equal(start('codex', true).effort, 'low');

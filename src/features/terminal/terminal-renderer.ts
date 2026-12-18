@@ -5,6 +5,7 @@ import { terminalFontFamily } from './terminal-font';
 import { terminalOptions, terminalTheme } from './terminal-theme';
 import { keepDomSelectionCleared, keepPausedScroll } from './terminal-selection';
 import { keepTerminalContrast } from './terminal-contrast';
+import { measureLettersTogether } from './terminal-measure';
 
 // Which renderer draws the terminals. The GPU renderer (WebGL) draws text from a glyph atlas: a working agent
 // redraws its screen ten times a second, and with the DOM renderer every redraw is rows of HTML to lay out
@@ -65,7 +66,7 @@ function beforeOpen(terminal: Terminal, ready: () => void) {
 function whenOpen(terminal: Terminal, started: () => void) { beforeOpen(terminal, () => queueMicrotask(started)); }
 
 // The guards on the DOM renderer, for the one open() built or the one a released GPU renderer leaves.
-function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(terminal); keepTerminalContrast(terminal); }
+function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(terminal); keepTerminalContrast(terminal); measureLettersTogether(terminal); }
 
 // Draws a terminal on the GPU until disposed. A lost context (a driver reset, the machine waking from sleep)
 // returns the terminal to the DOM renderer and calls lost, which may try again. Returns null when the GPU

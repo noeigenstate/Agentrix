@@ -85,8 +85,9 @@ test('a pending or unproved stop leaves the previous conversation alone', async 
 
 test('records the original owner text and targets before delivering a marked follow-up', async () => {
   const api = setup([{ id: runId, seat: 'review', state: 'running' }]);
-  const targets = [{ runId }, { seat: 'missing' }];
-  const result = await api.send('project', 'pane', { text: '请看进度', targets });
+  const targets = [{ runId }, { seat: 'missing' }], messageId = randomUUID();
+  const result = await api.send('project', 'pane', { text: '请看进度', targets, messageId });
+  assert.equal(result.messageId, messageId);
   assert.equal(api.stored[0].speaker.kind, 'owner');
   assert.equal(api.stored[0].blocks[0].text, '请看进度');
   assert.deepEqual(api.stored[0].targets, targets);
@@ -95,6 +96,27 @@ test('records the original owner text and targets before delivering a marked fol
   assert.match(api.sent[0][2], new RegExp(`^\\[Agentrix\\] 主人 @你（message_id=${result.messageId}）：\\n`));
   assert.deepEqual(result.deliveries.map(item => item.status), ['delivered', 'failed']);
   assert.ok(result.deliveries[1].reason);
+});
+
+test('invalid message IDs are rejected before recording or delivering', async () => {
+  const api = setup();
+  for (const messageId of [undefined, null, [runId], '', runId.slice(1), runId.toUpperCase(), `../${runId}`, `..\\${runId}`]) {
+    await assert.rejects(api.send('project', 'pane', { messageId, text: '请复查', targets: [{ seat: 'review' }] }), /留言编号格式无效/);
+  }
+  assert.deepEqual([api.stored.length, api.launched.length], [0, 0]);
+});
+
+test('a concurrent send cannot reuse an ID until the first call settles', async () => {
+  const saved = Promise.withResolvers(), messageId = randomUUID();
+  let writes = 0;
+  const api = setup([], { record: () => ++writes === 1 ? saved.promise : true });
+  const send = () => api.send('project', 'pane', { messageId, text: '请复查', targets: [{ seat: 'review' }] });
+  const first = send();
+  await assert.rejects(send(), /留言编号重复/);
+  saved.resolve(false);
+  await assert.rejects(first, /无法保存消息/);
+  assert.deepEqual([writes, api.launched.length], [1, 0]);
+  assert.equal((await send()).messageId, messageId);
 });
 
 test('running and newly launched roles receive the validated room attachments', async () => {
@@ -255,10 +277,14 @@ test('offline mail keeps its reason and original image through recovery; expiry 
   const sender = setup([], options), targets = [{ seat: 'docs' }, { seat: 'review' }];
   const result = await sender.send('p', 't', { targets, text: '看原图', images });
   assert.deepEqual(result.deliveries.map(item => [item.status, item.reason, item.expiresAt]), Array(2).fill(['waiting', '它用的命令行工具没登录', 86400100]));
+  team[2].presence = { state: 'online' };
   const recovered = setup([], options);
+  for (const api of [recovered, sender]) {
+    await assert.rejects(api.send('p', 't', { messageId: result.messageId, targets, text: '不能覆盖原文' }), /留言编号重复/);
+    assert.deepEqual([api.stored.length, api.launched.length, changes.length], [api === sender ? 1 : 0, 0, 1]);
+  }
   await assert.rejects(recovered.withdraw('wrong', 't', result.messageId, targets[0]));
   await recovered.withdraw('p', 't', result.messageId, targets[1]);
-  team[2].presence = { state: 'online' };
   await Promise.all([recovered.refreshRoom('p', 't'), recovered.refreshRoom('p', 't')]);
   assert.deepEqual(recovered.launched.map(item => [item.options.images, item.options.readOnly]), [[images, true]]);
   assert.equal(changes.at(-1).id, result.messageId);
@@ -268,6 +294,51 @@ test('offline mail keeps its reason and original image through recovery; expiry 
   await recovered.refreshRoom('p', 't');
   assert.deepEqual(changes.at(-1), { id: expiring.messageId, deliveries: [{ target: targets[1], runId: null, status: 'failed', reason: '等了 24 小时仍未上线' }] });
   assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('a recovered uppercase message ID reserves its lowercase ID through withdrawal and restart', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'room-pending-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const team = roles.map(role => ({ ...role, presence: { state: 'offline' } }));
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: team, runs: [], conductor: true };
+  const options = { scope: () => room, pendingDirectory: directory, scheduleTimer: () => ({}) };
+  const targets = [{ seat: 'review' }, { seat: 'docs' }];
+  const sender = setup([], options);
+  await sender.send('p', 't', { messageId: runId, text: '原文', targets });
+  sender.dispose();
+  const file = path.join(directory, runId + '.json');
+  const record = JSON.parse(fs.readFileSync(file, 'utf8'));
+  fs.unlinkSync(file);
+  record.entry.id = runId.toUpperCase();
+  fs.writeFileSync(path.join(directory, record.entry.id + '.json'), JSON.stringify(record), { mode: 0o600 });
+  for (const target of targets) {
+    const recovered = setup([], options);
+    await assert.rejects(recovered.send('p', 't', { messageId: runId, text: '不能覆盖原文', targets }), /留言编号重复/);
+    await recovered.withdraw('p', 't', runId, target);
+    recovered.dispose();
+  }
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('offline retries during SSH image upload and launch keep the first 24-hour deadline', async () => {
+  const role = { ...roles[2], presence: { state: 'offline', reason: 'not_logged_in' } };
+  const room = { project: { id: 'p', kind: 'ssh' }, terminalId: 't', segmentId: 's', roles: [role], runs: [], conductor: true };
+  let now = 100, latest, uploaded = false;
+  const api = setup([], { scope: () => room, now: () => now,
+    uploadRemoteImages: () => uploaded ? { status: 'ok', imageIds: ['image'] } : { status: 'offline', reason: 'ssh' },
+    launch: () => ({ offline: 'not_logged_in' }), completeTargets: (_room, _entry, items) => { latest = items[0]; } });
+  const { deliveries: [waiting] } = await api.send('p', 't', { text: '看图', images: ['data:image/png;base64,iVBORw0KGgoA'], targets: [{ seat: role.id }] });
+  role.presence.state = 'online';
+  now = waiting.expiresAt - 2;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual(latest, { ...waiting, reason: '远程电脑连不上' });
+  uploaded = true;
+  now++;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual(latest, waiting);
+  now++;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual([latest.status, latest.reason], ['failed', '等了 24 小时仍未上线']);
 });
 
 test('reopened offline mail resolves seat and run aliases once, including an interrupted delivery', async t => {
@@ -295,7 +366,8 @@ test('reopened offline mail resolves seat and run aliases once, including an int
     await recovered.refreshRoom('p', 't');
     assert.equal(recovered.launched.length, interrupted ? 0 : 1);
     assert.deepEqual(latest.map(item => item.target), targets);
-    assert.deepEqual(latest.map(item => item.status), Array(2).fill(interrupted ? 'failed' : 'started'));
+    assert.deepEqual(latest.map(item => item.status), Array(2).fill(interrupted ? 'unknown' : 'started'));
+    if (interrupted) assert.equal(latest[0].reason, '上次投递中断，无法确认是否送达。');
     assert.deepEqual(fs.readdirSync(directory), []);
   }
 });
@@ -338,6 +410,40 @@ test('does not deliver when the project record and queue both reject the owner m
   const api = setup([], { record: async () => false });
   await assert.rejects(api.send('project', 'pane', { text: '保留内容', targets: [{ seat: 'docs' }] }), /记录/);
   assert.equal(api.launched.length, 0);
+});
+
+test('a failed queue write fails only unsaved recipients and leaves no work for refresh or restart', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-queue-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+  const pendingDirectory = path.join(root, 'pending'), published = [];
+  const docs = { ...roles[2], presence: { state: 'offline' } };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [roles[1], docs, { ...docs, id: 'writer', presence: null }],
+    conductor: true, runs: [{ id: runId, seat: 'review', state: 'running' }] };
+  let writable = false;
+  const options = { scope: () => room, pendingDirectory, scheduleTimer: () => ({}),
+    completeTargets(_room, _entry, items) {
+      if (!writable) throw new Error('receipt unavailable');
+      published.push(items);
+    } };
+  const api = setup([], { ...options, launch: () => ({ blockedBy: { seat: 'review', name: '审查' } }) });
+  await api.refreshRoom('p', 't');
+  fs.writeFileSync(pendingDirectory, '');
+  const send = (...targets) => api.send('p', 't', { text: '请复查', targets });
+  const failed = seat => ({ target: { seat }, runId: null, status: 'failed', reason: '没能存下待投递留言。' });
+  assert.deepEqual((await send({ seat: 'docs' })).deliveries, [failed('docs')]);
+  writable = true;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual(published, [[failed('docs')]]);
+  const result = await send({ seat: 'review' }, { seat: 'docs' }, { seat: 'writer' });
+  assert.deepEqual(result.deliveries, [{ target: { seat: 'review' }, runId, status: 'delivered' }, failed('docs'), failed('writer')]);
+  assert.deepEqual(published.at(-1), result.deliveries);
+  fs.unlinkSync(pendingDirectory);
+  docs.presence.state = 'online';
+  await api.refreshRoom('p', 't');
+  api.dispose();
+  const reopened = setup([], options);
+  await reopened.refreshRoom('p', 't');
+  assert.deepEqual([api.sent.length, published.length, reopened.launched.length], [1, 2, 0]);
 });
 
 test('a seat with an older running role and newer completed role uses the running role', async () => {

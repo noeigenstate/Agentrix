@@ -1,4 +1,5 @@
 const conversationKey = s => s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId;
+const changingLead = state => state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
 
 function snapshotHasConversation(snapshot) {
   if (!snapshot) return null;
@@ -24,86 +25,111 @@ function hasConversation(host, s) {
   return !policy?.newConversationIdentity && !!s.nativeSpec?.providerSessionId;
 }
 
-// A mode note waits for the owner's next message while the conversation has none; a change of a conductor's roles always waits for
-// it, so a running turn is never stopped for it. `told` keeps the roles' line each conversation was last told (routing teamChange).
+// Only the request to change mode may wait. Build the note from the saved team and the
+// conversation's target settings when the router hands the owner input to the provider.
 function createPendingModeNotes(host) {
-  const pending = new Map(), teams = new Map(), told = new Map();
-  const sameSession = (s, projectId, key) => !!s?.nativeStructured && s.status !== 'exited' && s.projectId === projectId && conversationKey(s) === key;
-  const project = projectId => host.store?.projects?.find(item => item.id === projectId);
-  const known = (s, key) => told.get(s.terminalId)?.key === key ? told.get(s.terminalId).team : undefined;
-  // The mode a conversation was just told carries its roles as they are now.
-  const toldMode = (s, item) => {
-    const key = conversationKey(s), change = key && host.routing?.teamChange?.(item, key, null);
-    if (change) told.set(s.terminalId, { key, team: change.team }); else told.delete(s.terminalId);
-  };
-  const sendable = (s, text) => host.adapterOf?.(s.agent)?.notes?.message?.(text)?.send ?? text;
+  const pending = new Map();
   return {
-    defer(s, item) {
-      const key = conversationKey(s);
-      if (key) { pending.set(s.terminalId, { projectId: item.id, key }); teams.delete(s.terminalId); }
-    },
-    told: toldMode,
-    // The owner changed the roles of a conductor whose mode stayed: the new line rides the next message, unless a mode note waits.
-    team(s, item) {
-      const key = conversationKey(s);
-      if (!key || pending.has(s.terminalId)) return;
-      const before = known(s, key), change = host.routing?.teamChange?.(item, key, before);
-      if (!change) { told.delete(s.terminalId); teams.delete(s.terminalId); return; }
-      if (change.note) { teams.set(s.terminalId, { projectId: item.id, key, team: change.team, text: change.note }); return; }
-      teams.delete(s.terminalId);
-      if (before === undefined) told.set(s.terminalId, { key, team: change.team });
-    },
-    forget(terminalId) { pending.delete(terminalId); teams.delete(terminalId); },
+    defer(s) { pending.set(s.terminalId, conversationKey(s)); },
+    forget(terminalId) { pending.delete(terminalId); },
     claim(projectId, terminalId) {
-      const entry = pending.get(terminalId), team = teams.get(terminalId);
-      if (!entry && !team) return null;
-      pending.delete(terminalId); teams.delete(terminalId);
-      const s = host.sessions.get(terminalId), item = project(projectId);
-      if (!item) return null;
-      if (entry) {
-        if (!sameSession(s, projectId, entry.key) || !host.routing?.modeNote) return null;
-        const sendText = sendable(s, host.routing.modeNote(item, entry.key, s.agent, false));
-        if (!sendText) return null;
-        toldMode(s, item);
-        return {
-          text: sendText,
-          restore() {
-            if (!pending.has(terminalId) && sameSession(host.sessions.get(terminalId), projectId, entry.key)) pending.set(terminalId, entry);
-          },
-        };
-      }
-      if (!sameSession(s, projectId, team.key)) return null;
-      const sendText = sendable(s, team.text);
-      if (!sendText) return null;
-      const before = told.get(terminalId);
-      told.set(terminalId, { key: team.key, team: team.team });
-      return {
-        text: sendText,
-        restore() {
-          if (teams.has(terminalId) || !sameSession(host.sessions.get(terminalId), projectId, team.key)) return;
-          teams.set(terminalId, team);
-          if (before) told.set(terminalId, before); else told.delete(terminalId);
-        },
-      };
+      const s = host.sessions.get(terminalId), input = s?.routingInput;
+      if (!input || s.projectId !== projectId || !s.nativeStructured || s.status === 'exited') return null;
+      if (changingLead(host.nativeSessions?.switchState?.(terminalId) || s.switchState)) return null;
+      const project = host.store.projects.find(item => item.id === projectId);
+      const key = conversationKey(s), history = s.routingHistory;
+      if (!project || !key || !history || s.routingMode?.applying || !host.routing?.noticeState) return null;
+      const spec = input.spec, { routing } = host;
+      try {
+        const saved = routing.seatsInfo(project.id);
+        // A remote mode switch still belongs to the server until it acknowledges the change.
+        const applied = project.kind === 'ssh' && s.remoteConnection?.appliedRouting;
+        const info = applied && applied.conductor !== saved?.conductor ? applied : saved;
+        if (!info) return null;
+        const state = routing.noticeState(projectId, spec, info);
+        const deferred = pending.get(terminalId) === key;
+        const previous = history.expected;
+        const mode = deferred && previous === history.last || previous && previous.conductor !== state.conductor;
+        const text = mode ? routing.modeNote(project, key, s.agent, false, spec, info)
+          : routing.teamChange(project, key, previous, spec, info, state)?.note;
+        if (!text) return null;
+        const send = host.adapterOf?.(s.agent)?.notes?.message?.(text)?.send ?? text;
+        if (!send) return null;
+        input.state = state;
+        if (deferred) input.delivered = () => { if (pending.get(terminalId) === key) pending.delete(terminalId); };
+        return { text: send, restore() {
+          if (deferred && history.last === state && !pending.has(terminalId) && host.sessions.get(terminalId) === s) pending.set(terminalId, key);
+        } };
+      } catch (error) { host.report(error); return null; }
     },
+  };
+}
+
+function createRemoteRefresh(host, deliverMode) {
+  const waiting = new WeakMap();
+  return function refreshRemote(s, project, info, reconnected, lead, applied) {
+    const { sessions, routing, report, refreshRemoteRouting, tellRemoteRouting, send, t } = host;
+    const remote = s.remoteConnection;
+    if (!remote?.request || remote.closed) return;
+    const bound = () => sessions.get(s.terminalId) === s && s.remoteConnection === remote;
+    const refresh = { seatsMap: routing.dispatchSeats(project.id) ?? {}, conductor: info?.conductor === true };
+    const write = () => {
+      // A guide too large for the channel is left out: the seats still apply, and a role whose card is missing says so.
+      let guide = null;
+      try { guide = routing.remoteGuide?.(project.id, s.agent, s.nativeSpec) ?? null; } catch (error) { report(error); }
+      // A save while the channel opens can change the guide alone, even with the same seats and mode.
+      if (reconnected && remote.appliedRouting?.conductor === refresh.conductor && remote.openedGuideKey === guide?.key
+        && JSON.stringify(remote.openedSeats) === JSON.stringify(refresh.seatsMap)) return;
+      const leaving = () => changingLead(host.nativeSessions?.switchState?.(s.terminalId) || s.switchState);
+      return refreshRemoteRouting(remote, refresh, info, {
+        guide, bound,
+        changed: modeChanged => {
+          if (modeChanged && s.cliActive) deliverMode(s, leaving(), () => tellRemoteRouting(s, project, true, refresh.conductor));
+          send('routing:changed');
+        },
+        // A retrying save says so in its own words; a host that never connected has only the plain failure.
+        failed: error => report(error || new Error(t('远程请求失败。'))), t,
+      });
+    };
+    // Render and compare the guide only once the runtime knows its model. A newer save replaces a waiting write.
+    const previous = waiting.get(remote), spec = s.nativeSpec;
+    if (!previous && (!lead || lead.model === spec?.model && lead.effort === spec?.effort && (lead.fast ?? false) === (spec?.fast ?? false))) return write();
+    const next = (applied || previous).then(() => {
+      if (waiting.get(remote) !== next) return;
+      waiting.delete(remote);
+      if (bound()) return write();
+    });
+    waiting.set(remote, next);
+    return next;
   };
 }
 
 // What a routing save changes in the sessions already running. `host` is the app shell (main.cjs), read on every call.
 function createSessionPresentation(host) {
   const modes = createPendingModeNotes(host);
-  const deliverMode = (s, project, leaving, notify) => {
-    if (leaving || hasConversation(host, s)) { modes.forget(s.terminalId); modes.told(s, project); notify(); }
-    else modes.defer(s, project);
+  const checkRouting = id => refreshRoutingNotes(undefined, undefined, id);
+  const deliverMode = (s, leaving, notify) => {
+    if (leaving || !hasConversation(host, s)) {
+      modes.defer(s);
+      if (leaving) notify();
+      return;
+    }
+    modes.forget(s.terminalId);
+    notify();
   };
+  const refreshRemote = createRemoteRefresh(host, deliverMode);
 
   // A routing save reaches every running native lead: its model, its mode and the seats its role tools read.
-  function refreshRoutingNotes(leadMoves = new Set(), savedProjectId) {
-    const { sessions, store, nativeSessions, routing, report, refreshRemoteRouting, tellRemoteRouting, send, t,
+  function refreshRoutingNotes(leadMoves = new Set(), savedProjectId, reconnected) {
+    const { sessions, store, nativeSessions, routing, report,
       updateDispatchSeats, updateBootstrapMode, tellMode, adapterOf, updateBootstrapLead } = host;
     const remoteWrites = [], reconcile = new Map();
     for (const s of sessions.values()) {
-      if (s.status === 'exited' || !s.nativeStructured) continue;
+      if (!s.nativeStructured || reconnected && s.terminalId !== reconnected) continue;
+      // While the old host is marked exited, the replacement may already have opened with the previous settings.
+      if (s.nativeSpec?.kind === 'ssh' && nativeSessions?.deferReconnectRouting?.(s.terminalId,
+        () => refreshRoutingNotes(leadMoves, savedProjectId, s.terminalId), checkRouting)) continue;
+      if (s.status === 'exited') continue;
       const project = store.projects.find(project => project.id === s.projectId);
       if (!project) continue;
       const remoteSeat = project.kind === 'ssh' && adapterOf(s.agent)?.nativePolicy?.rememberModelOptions;
@@ -118,7 +144,7 @@ function createSessionPresentation(host) {
       const elsewhere = !!nativeSessions?.reconcileLead && s.cliActive && !!s.agent && !!info?.leadAgent && info.leadAgent !== s.agent;
       const moving = elsewhere && (savedProjectId === project.id || leadMoves.has(project.id) && launched?.configuredLead === s.agent);
       const state = nativeSessions?.switchState?.(s.terminalId) || s.switchState;
-      const changing = state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
+      const changing = changingLead(state);
       const retry = savedProjectId === project.id && state?.outcome === 'failed' && state.fromAgent === s.agent
         && state.toAgent === info?.leadAgent;
       if (changing || moving || retry) {
@@ -126,26 +152,10 @@ function createSessionPresentation(host) {
         if (moving) reconcile.get(project.id).add(s.terminalId);
       }
       const lead = nativeSessions && owns(s.agent) && routing.leadOptions(project.id, s.agent, { remote: !!remoteSeat });
-      if (lead) nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false }).catch(report);
+      const applied = lead && nativeSessions.applyRouting(s.terminalId, { model: lead.model, effort: lead.effort, fast: lead.fast ?? false }).catch(report);
       if (project.kind === 'ssh') {
-        const remote = s.remoteConnection;
-        if (remote?.request && !remote.closed) {
-          const refresh = { seatsMap: routing.dispatchSeats(project.id) ?? {}, conductor: info?.conductor === true };
-          // A guide too large for the channel is left out: the seats still apply, and a role whose card is missing says so.
-          let guide = null;
-          try { guide = routing.remoteGuide?.(project.id, s.agent) ?? null; } catch (error) { report(error); }
-          const update = refreshRemoteRouting(remote, refresh, info, {
-            guide,
-            bound: () => sessions.get(s.terminalId) === s && s.remoteConnection === remote,
-            changed: modeChanged => {
-              if (modeChanged && s.cliActive) deliverMode(s, project, false, () => tellRemoteRouting(s, project, true));
-              else if (s.cliActive) modes.team(s, project);
-              send('routing:changed');
-            },
-            failed: () => report(new Error(t('远程请求失败。'))),
-          });
-          if (update) remoteWrites.push(update);
-        }
+        const update = refreshRemote(s, project, info, reconnected, lead, applied);
+        if (update) remoteWrites.push(update);
         continue;
       }
       if (s.bootstrapFile) {
@@ -153,8 +163,8 @@ function createSessionPresentation(host) {
           updateDispatchSeats(s.bootstrapFile, routing.dispatchSeats(project.id) ?? {});
           if (updateBootstrapMode(s.bootstrapFile, info?.conductor) && s.cliActive) {
             const leaving = !!(moving || changing);
-            deliverMode(s, project, leaving, () => tellMode(s, project, leaving));
-          } else if (s.cliActive && !moving && !changing) modes.team(s, project);
+            deliverMode(s, leaving, () => tellMode(s, project, leaving));
+          }
         } catch (error) { report(error); }
         if (lead && adapterOf(s.agent)?.nativePolicy?.bootstrapLead) {
           try { updateBootstrapLead(s.bootstrapFile, lead); } catch (error) { report(error); }

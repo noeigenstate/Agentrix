@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { execFile, spawn } = require('node:child_process');
+const { Transform } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
 const { createAgyRuntime } = require('../../electron/features/agy-acp/index.cjs');
@@ -55,9 +56,27 @@ function recordSession(profile, sessionId) {
   return fs.promises.mkdir(path.join(profile, 'antigravity-cli', 'brain', sessionId), { recursive: true });
 }
 
-function fakeProcess(trace, scenario) {
+// reply.next replaces the next prompt's stop reason or answers that prompt with a protocol error.
+function fakeProcess(trace, scenario, reply) {
   const server = path.resolve(__dirname, '../fixtures/agy-acp/server.cjs');
-  return (file, args, options) => spawn(process.execPath, [server, trace, scenario, ...args], options);
+  return (file, args, options) => {
+    const child = spawn(process.execPath, [server, trace, scenario, ...args], options);
+    if (!reply) return child;
+    let buffer = '';
+    child.stdout = child.stdout.pipe(new Transform({ transform(chunk, _encoding, done) {
+      buffer += chunk;
+      const lines = buffer.split('\n');
+      buffer = lines.pop();
+      done(null, lines.map(line => {
+        const message = JSON.parse(line), change = reply.next;
+        if (!change || typeof message.result?.stopReason !== 'string') return line + '\n';
+        reply.next = null;
+        return JSON.stringify(change.error ? { jsonrpc: '2.0', id: message.id, error: change.error }
+          : { ...message, result: { ...message.result, stopReason: change.stopReason } }) + '\n';
+      }).join(''));
+    } }));
+    return child;
+  };
 }
 
 async function projectExtensions(cwd, evidence = cwd) {

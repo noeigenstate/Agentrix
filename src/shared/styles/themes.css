@@ -28,6 +28,8 @@
   --text-1: #f2f2f2; --text-2: #b5b5b5; --text-3: #999999; --text-disabled: #777777;
   --button-primary: #e5e5e5; --button-primary-text: #181818; --focus-ring: #d0d0d0;
   --success: #70bfa4; --success-text: var(--success); --running: #78a8cc; --warning: #d8ae67; --danger: #de7878; --usage: #68b8ae;
+  /* Failure as words (a reply's red marks and callouts): #de7878 is 4.2:1 on the hover grey, #e88a8a is 4.5:1 or more on every surface and its callout tint. */
+  --danger-text: #e88a8a;
   --release-highlight-text: #baff45; --release-highlight-bg: transparent; --release-highlight-glow: 0 0 6px rgb(from var(--release-highlight-text) r g b / .35);
   /* The agents' own colours, on their marks and status dots only: Claude Code's orange, Codex's green and Antigravity's blue; and the app icon's coral, on the logo's fourth square only. */
   --agent-claude: #d97757; --agent-claude-text: var(--agent-claude); --agent-codex: #34d5a5; --agent-agy: #3186ff; --brand-coral: #ef7681;
@@ -37,6 +39,11 @@
   --accent-fill: #5686c4; --accent-text: #8fb4dc;
   /* A raised panel's shadow and edge (in dark the shadow alone does not part a panel from the canvas, so a hairline does), and the soft well inside a panel. */
   --lift: 0 1px 2px rgb(0 0 0 / .3), 0 4px 12px rgb(0 0 0 / .2); --lift-edge: var(--divider); --soft: #2a2a2a;
+  /* A reply's diagrams (diagram-look.ts): eight muted hues for boxes and series, each 3:1 or more on every surface; a box is its hue's --diagram-tint
+     over the surface under the primary text (4.5:1 or more), a pie slice or bar its --diagram-solid; lines are --diagram-line. */
+  --diagram-blue: #6b9bd6; --diagram-green: #56b38e; --diagram-purple: #9d8ff0; --diagram-amber: #d4a253;
+  --diagram-teal: #4fb0b0; --diagram-rose: #d07aa3; --diagram-slate: #8f9bb0; --diagram-red: #dc7c7c;
+  --diagram-line: #8a9099; --diagram-tint: 16%; --diagram-solid: 38%;
 }
 
 /* The workbench (the project grid and a project in focus) is staged darker, on the layout that holds it so the title bar, the decision page, Settings and dialogs keep the set above:
@@ -60,7 +67,7 @@
   --bg-hover: #f3f5f7; --bg-selected: #e9ebef; --border: #e4e7eb; --border-hover: #a8b7c9; --divider: #ecedf0;
   --text-1: #24272d; --text-2: #5a626e; --text-3: #69717d; --text-disabled: #9aa1ab;
   --button-primary: #24272d; --button-primary-text: #ffffff; --focus-ring: #3c4043;
-  --success: #438f73; --success-text: #37745e; --running: #386687; --warning: #825b05; --danger: #a34346; --usage: #136e66;
+  --success: #438f73; --success-text: #37745e; --running: #386687; --warning: #825b05; --danger: #a34346; --usage: #136e66; --danger-text: var(--danger);
   --release-highlight-text: var(--text-1); --release-highlight-bg: #d5ff5c; --release-highlight-glow: none;
   /* Claude Code keeps its brand #d97757 (3.1:1 on white). Codex's green (4.1:1) and Antigravity's blue (4.7:1) are darkened on white; --select-bar is the dark ink of a selected row's bar. */
   --agent-codex: #0d8f6a; --agent-agy: #2570e0; --select-bar: #4a4f57; --brand-coral: #cc3f52;
@@ -72,6 +79,10 @@
   /* File and folder icon tones (file-icons.css): content colour, 3:1 or more on the sidebar and on a selected row. */
   --fi-slate: #6b7f9e; --fi-blue: #427ed3; --fi-green: #258f59; --fi-yellow: #9e7900;
   --fi-orange: #c1661a; --fi-red: #d25743; --fi-purple: #8b6bd8;
+  /* The diagrams' hues darkened for white (3:1 or more on every light surface), a paler tint under the ink. */
+  --diagram-blue: #4a7ed6; --diagram-green: #2f9b73; --diagram-purple: #6d5fd8; --diagram-amber: #b47a17;
+  --diagram-teal: #23908f; --diagram-rose: #c0508a; --diagram-slate: #66768d; --diagram-red: #c94f4f;
+  --diagram-line: #7f8a9c; --diagram-tint: 8%; --diagram-solid: 26%;
 }
 
 /* On a selected row text-3 is the main text colour: #69717d is 4.1:1 on the selected fill. Redefining the token on the row carries it to every descendant.
@@ -97,10 +108,14 @@
 :root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel { box-sizing: border-box; border: 1px solid var(--border); }
 :root[data-theme="light"] :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-hover); --flow-inset: var(--bg-selected); }
 :root[data-theme="light"] .reading-tools-head:hover { background: var(--bg-selected); }
-:root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background: var(--bg-hover); }
+/* The current top tab: the selected grey, not a white card with a shadow on the light canvas. */
+:root[data-theme="light"] .home-nav button[aria-current="page"] { background: var(--bg-selected); box-shadow: none; }
+/* --bg-input is lighter than the light sidebar, so a settings row under the pointer keeps the hover grey there. */
+:root[data-theme="light"] .settings-nav button:hover:not([aria-current]) { background: var(--bg-hover); }
+:root[data-theme="light"] :is(.markdown-body blockquote, .markdown-body pre, .markdown-body th, .git-diff-note, .editor-message, .workspace-warning) { background-color: var(--bg-hover); }
 /* The wells that paint --bg-input take the hover grey here by redefining the token for themselves, so their own hover, picked and answered states keep working. */
 :root[data-theme="light"] :is(.decision-option, .file-card-name,
-  .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-markdown th, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
+  .reading-jump.icon-button, .reading-unseen, .reading-markdown :not(pre) > code, .reading-question-tab, .reading-question-review > div, .reading-generating-bar,
   .voice-halo.is-near, .voice-overlay-keys kbd, .theme-option, .panel-name small, .panel-error, .explorer-tab-count, .git-hunk-bar, .markdown-body :not(pre) > code) { --bg-input: var(--bg-hover); }
 :root[data-theme="light"] :is(.decision-option, .file-card-name, .theme-option, .reading-jump.icon-button):hover { --bg-hover: var(--bg-selected); }
 

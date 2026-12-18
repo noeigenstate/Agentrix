@@ -17,8 +17,8 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
   // always: ask even with nothing running (removing a project by its shortcut).
   async function confirmTerminalClose(id, verb, all = false, always = false) {
     const project = findProject(id);
-    const chosen = all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
-    const live = chosen.filter(item => item.status !== 'exited'), count = live.length;
+    const selected = () => all ? [...sessions.values()].filter(item => item.projectId === project.id) : [sessions.get(id)].filter(Boolean);
+    const chosen = selected(), live = chosen.filter(item => item.status !== 'exited'), count = live.length;
     if (!count && !always) return true;
     const result = await dialog.showMessageBox(getWindow(), {
       type: 'question', title: t(`${verb}${all ? '项目' : '终端'}`),
@@ -26,7 +26,8 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
       detail: count ? ended(live) : t('项目文件会保留，以后可以重新添加。'),
       buttons: [t('取消'), t(`确认${verb}`)], defaultId: 0, cancelId: 0,
     });
-    return result.response === 1;
+    // A restored or restarted session can take the same pane while the dialog is open.
+    return result.response === 1 && selected().every(item => chosen.includes(item));
   }
 
   let quitRequest;
@@ -126,27 +127,34 @@ function restoreTerminal(deps, id) {
   reconcileLead();
 }
 
+function localDirectory(fs, folder) {
+  try { return fs.statSync(folder, { throwIfNoEntry: false })?.isDirectory(); }
+  catch (error) { if (error.code !== 'ENOTDIR') throw error; return false; }
+}
+
 function terminalStartPath(deps, project, id) {
   const plan = deps.restorePlans.get(id);
   const saved = deps.store.findTerminal(id)?.record.restore?.cwd;
   const startPath = plan?.cwd || saved || project.path;
-  if (project.kind === 'ssh' || startPath === project.path) return startPath;
-  try {
-    if (deps.fs.statSync(startPath, { throwIfNoEntry: false })?.isDirectory()) return startPath;
-  } catch (error) { if (error.code !== 'ENOTDIR') throw error; }
+  if (project.kind === 'ssh' || startPath === project.path || localDirectory(deps.fs, startPath)) return startPath;
   if (plan) delete plan.cwd;
   deps.store.setRestore(id, { cwd: null });
   return project.path;
 }
 
+function assertTerminalAvailable(deps) {
+  if (deps.quitting) throw new Error(translateOf(deps)('没有启动成功。'));
+}
+
 function startTerminal(deps, shellCache, id) {
+  assertTerminalAvailable(deps);
   const process = deps.process || globalThis.process;
   const project = deps.findProject(id);
   const old = deps.sessions.get(id);
   if (old && old.status !== 'exited' || deps.sshViewOpening?.(id)) return;
   if (old) disposeTerminal(deps, id, { preserveCalls: true });
   if (!['win32', 'darwin', 'linux'].includes(process.platform)) throw new Error('此版本的终端集成面向 Windows 10/11、macOS 和 Linux。');
-  if (project.kind !== 'ssh' && !deps.fs.existsSync(project.path)) throw new Error('项目目录不存在，请重新添加。');
+  if (project.kind !== 'ssh' && !localDirectory(deps.fs, project.path)) throw new Error('项目目录不存在，请重新添加。');
   const sessionId = deps.randomUUID(), sessionKey = deps.randomUUID();
   const startPath = terminalStartPath(deps, project, id);
   // Local terminals use the shell chosen in settings; SSH projects always run Bash on the server.
@@ -163,7 +171,7 @@ function startTerminal(deps, shellCache, id) {
   }
   const s = {
     terminal: spawned.terminal, terminalId: id, projectId: project.id, sessionId, sessionKey, bootstrapFile, shellKind,
-    status: 'starting', ready: false, cliActive: false, codexAvailable: null, seq: 0, chunks: [], bytes: 0, pending: '', flushTimer: null, error: null,
+    status: 'starting', ready: false, cliActive: false, codexAvailable: null, seq: 0, chunks: [], startupDeadlines: [], bytes: 0, pending: '', flushTimer: null, error: null,
     // Command Prompt reports its prompts through markers in its output instead of the event pipe.
     prompts: shellKind === 'cmd' ? new deps.PromptMarkers() : null,
     codexOnPath: shellKind === 'cmd' ? deps.onPath('codex', spawned.env) : null,
@@ -179,17 +187,21 @@ function bindTerminalInput(deps, s) {
   const { terminal, terminalId: id } = s;
   s.gate = new deps.InputGate(data => {
     if (deps.sessions.get(id) === s && s.status !== 'exited') terminal.write(data);
-  }, { shellOwnsInput: () => true });
+  }, { hasView: () => !!s.replyView });
 }
 
 function bindTerminalEvents(deps, s, project, env) {
   const { terminal, terminalId: id, sessionId, sessionKey } = s;
-  deps.store.setRestore(id, { terminal: true, ...(deps.restorePlans.has(id) ? {} : { codex: false }) });
+  // A local shell replaces the pane's earlier conversation. An SSH shell may still reopen its saved one.
+  const local = project.kind !== 'ssh';
+  if (local) deps.restorePlans.delete(id);
+  deps.store.setRestore(id, { terminal: true, ...(!deps.restorePlans.has(id) && { codex: false }), ...(local && { nativeTransport: null }) });
   deps.startupErrors.delete(id);
   const flush = () => {
     clearTimeout(s.flushTimer); s.flushTimer = null;
     if (!s.pending) return;
-    deps.send('terminal:data', { id, sessionId, seq: ++s.seq, data: s.pending });
+    const seq = ++s.seq;
+    deps.send('terminal:data', { id, sessionId, seq, data: s.pending, replyView: s.replyView, needsAck: s.gate.ackSeq === seq });
     s.pending = '';
   };
   s.flush = flush;
@@ -199,9 +211,13 @@ function bindTerminalEvents(deps, s, project, env) {
       deps.onEvent({ projectId: id, sessionKey, type: 'shell-prompt', sequence: (s.lastShellEventSequence || 0) + 1, cwd, codexAvailable: s.codexOnPath,
         codexHome: env.CODEX_HOME || deps.path.join(deps.os.homedir(), '.codex') });
     }
-    s.gate.output(data);
+    const deadline = s.gate.output(data, s.seq + 1);
+    s.startupDeadlines?.push(deadline);
     s.chunks.push(data); s.bytes += data.length; s.pending += data;
-    while (s.bytes > 1024 * 1024 && s.chunks.length > 1) s.bytes -= s.chunks.shift().length;
+    while (s.bytes > 1024 * 1024 && s.chunks.length > 1) {
+      s.bytes -= s.chunks.shift().length;
+      s.startupDeadlines?.shift();
+    }
     if (s.pending.length > 65536) flush();
     else if (!s.flushTimer) s.flushTimer = setTimeout(flush, 16);
   });
@@ -260,6 +276,8 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (preserveCalls && !preserveSwitch) (s?.calls || deps.AgentCalls.forTerminal(deps.sessions, id))?.endSession();
   if (!preserveNative && !preserveSwitch) void deps.nativeSessions?.forget(id).catch(deps.report);
   if (!preserveSwitch && !preserveCalls) {
+    // An explicit close cancels a pending restart even if the primary already carried an earlier close flag.
+    RESTARTING.get(deps.sessions)?.delete(id);
     deps.rooms?.forgetTerminal?.(id);
     deps.roomHost?.forgetTerminal?.(id);
     deps.forgetRoleNotices?.(id);
@@ -381,10 +399,13 @@ async function reopenConversation(host, id, conversation) {
   return true;
 }
 
-async function runPaneRestart(host, id, { terminalExitTimeoutMs = TERMINAL_EXIT_TIMEOUT_MS } = {}) {
+async function runPaneRestart(host, id, isCurrent, { terminalExitTimeoutMs = TERMINAL_EXIT_TIMEOUT_MS } = {}) {
   const project = host.findProject(id);
   const record = host.store.findTerminal(id)?.record;
   const s = host.sessions.get(id);
+  // A new conversation can be live before its first message updates the primary's restore record.
+  const wasClosed = record?.primaryTerminalClosed;
+  if (host.quitting || !record || wasClosed && (!s || s.status === 'exited')) return false;
   const conversation = captureConversation(host, s, record);
   const exitWait = waitTerminalExit([s], terminalExitTimeoutMs);
   host.restorePlans?.delete(id);
@@ -396,8 +417,11 @@ async function runPaneRestart(host, id, { terminalExitTimeoutMs = TERMINAL_EXIT_
     catch (error) { host.report?.(error); }
   }
   await exitWait.wait();
-  const current = host.sessions.get(id);
-  if (host.quitting || !host.store.findTerminal(id) || current && current !== s) return false;
+  const current = host.sessions.get(id), pane = host.store.findTerminal(id)?.record;
+  if (host.quitting || !isCurrent() || !pane || !wasClosed && pane.primaryTerminalClosed || current && current !== s) {
+    host.broadcast?.();
+    return false;
+  }
   try {
     // An SSH pane reopens as it opens: its terminal, the look at the server's network, then the view on the conversation kept
     // here, which waits for the owner (a restart the owner asked for carries no interrupted turn on).
@@ -413,7 +437,8 @@ function restartPane(host, id, options) {
   if (!inflight) { inflight = new Map(); RESTARTING.set(host.sessions, inflight); }
   const current = inflight.get(id);
   if (current) return current;
-  const task = runPaneRestart(host, id, options).finally(() => { if (inflight.get(id) === task) inflight.delete(id); });
+  const isCurrent = () => inflight.get(id) === task;
+  const task = runPaneRestart(host, id, isCurrent, options).finally(() => { if (isCurrent()) inflight.delete(id); });
   inflight.set(id, task);
   return task;
 }
@@ -425,7 +450,7 @@ function createTerminalLifecycle(deps) {
     remoteFor: remoteFor.bind(null, deps),
     localShell: localShell.bind(null, deps, shellCache),
     restoreTerminal: restoreTerminal.bind(null, deps),
-    startTerminal: startTerminal.bind(null, deps, shellCache),
+    startTerminal: Object.assign(startTerminal.bind(null, deps, shellCache), { assertAvailable: assertTerminalAvailable.bind(null, deps) }),
     disposeTerminal: disposeTerminal.bind(null, deps),
     cleanupTerminalFiles: cleanupTerminalFiles.bind(null, deps),
     restartPane: restartPane.bind(null, deps),

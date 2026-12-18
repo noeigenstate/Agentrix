@@ -882,3 +882,49 @@ test('a long reply reads at a comfortable measure, its headings by size and spac
   const url = 'https://example.com/' + 'a'.repeat(200) + '?q=1&r=2';
   assert.match(readingMarked.parse(url), new RegExp(`href="${url.replace(/[?&]/g, match => match === '&' ? '&amp;' : '\\?')}"`), 'a bare address keeps its whole href');
 });
+
+// From 150% scale Chromium composites every scroller; text on a layer with no opaque background of its own loses its sub-pixel (ClearType) edges.
+test('every scroller of words paints an opaque background that scrolls with its content, so its text keeps sub-pixel edges at any scale', () => {
+  const reading = readCss('src/features/reading/reading.css'), flow = readCss('src/features/reading/reading-flow.css');
+  for (const [sheet, selector] of [[reading, '.reading-scroll'], [reading, '.reading-markdown table'], [reading, '.reading-code pre'], [reading, '.reading-choice'],
+    [reading, '.reading-choice-context'], [reading, '.reading-commands.is-inline'], [reading, '.reading-composer textarea'], [reading, '.reading-outbox > :is(ul, ol)'],
+    [flow, '.reading-tools-tree li > .reading-tool-output']]) {
+    const rule = sheet.rule(selector), paint = `${rule.background} ${rule['background-attachment'] ?? ''}`;
+    assert.match(paint, /\blocal\b/, `${selector} scrolls its background with its words`);
+    assert.doesNotMatch(paint, /transparent/, `${selector} has a background of its own`);
+  }
+  // The fades over the conversation's edges are the surface's colour: the card's over a project in focus washed its top lines grey.
+  assert.match(reading.rule('.reading-scroll-area::before').background, /^linear-gradient\(var\(--reading-surface\), transparent\).+linear-gradient\(transparent, var\(--reading-surface\)\)/);
+  assert.equal(reading.rule('.reading-view').background, 'var(--reading-surface)');
+  assert.equal(reading.rule('.focus-mode .reading-view')['--reading-surface'], 'var(--bg-app)');
+});
+
+test('a table and a code block are one kind of well: the same edge and radius, a head band, aligned digits, and words at 4.5:1 in every theme', () => {
+  const reading = readCss('src/features/reading/reading.css'), themes = readCss('src/shared/styles/themes.css');
+  const table = reading.rule('.reading-markdown table'), code = reading.rule('.reading-code');
+  assert.deepEqual([table.border, table['border-radius']], [code.border, code['border-radius']]);
+  assertRule(reading, '.reading-markdown table', { width: 'fit-content', 'overflow-x': 'auto', 'border-collapse': 'separate', 'font-variant-numeric': 'tabular-nums' });
+  assertRule(reading, '.reading-markdown th', { 'font-weight': 'var(--fw-strong)', 'white-space': 'nowrap', background: 'var(--table-head)' });
+  assert.match(table['--table-head'], /^color-mix\(in srgb, var\(--accent-fill\) \d+%, var\(--reading-surface, var\(--bg-card\)\)\)$/);
+  assert.equal(reading.rule('.reading-markdown th')['text-align'], undefined, 'a head keeps its column\'s alignment (align="right" over numbers)');
+  assertRule(reading, '.reading-code-bar', { background: 'var(--bg-hover)' });
+  const hex = (value, tokens) => { const name = /^var\((--[\w-]+)\)$/.exec(value)?.[1]; return name ? hex(tokens[name], tokens) : value; };
+  const lum = value => value.slice(1).match(/../g).map(c => parseInt(c, 16) / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4)
+    .reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const workbench = '.workspace-layout:not(:has(> .home-layer))';
+  for (const theme of ['', ':root[data-theme="light"] ']) {
+    const tokens = { ...themes.rule(':root'), ...themes.rule(theme.trim() || ':root'), ...themes.rule(theme + workbench) };
+    for (const [ink, ground] of [['--text-1', '--bg-hover'], ['--text-2', '--bg-hover'], ['--text-1', '--bg-app'], ['--text-1', '--bg-card']]) {
+      const value = ratio(hex(`var(${ink})`, tokens), hex(`var(${ground})`, tokens));
+      assert.ok(value >= 4.5, `${theme || 'dark '}${ink} on ${ground}: ${value.toFixed(2)}:1`);
+    }
+  }
+});
+
+test('the type stacks put each system\'s Latin face before its Chinese one, and a reply spaces Chinese from Latin written against it', () => {
+  const root = readCss('src/shared/styles/typography.css').rule(':root');
+  assert.match(root['--font-ui'], /^'Segoe UI Variable Text'.*-apple-system.*'Microsoft YaHei UI'.*'PingFang SC'.*'Noto Sans'.*'Noto Sans CJK SC'.*sans-serif$/s);
+  assert.match(root['--font-mono'], /^'Cascadia Code'.*Menlo.*'Microsoft YaHei UI'.*'Noto Sans Mono CJK SC'.*monospace$/s);
+  assertRule(readCss('src/features/reading/reading.css'), '.reading-markdown', { 'text-autospace': 'normal' });
+});

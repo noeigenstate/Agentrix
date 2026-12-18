@@ -36,7 +36,8 @@ class LlamaAsrProvider {
     const response = await server.request('/v1/audio/transcriptions', { body: form, signal: AbortSignal.timeout(this.timeout) });
     if (!response.ok) throw new Error(`llama-server transcription failed (HTTP ${response.status}).`);
     const body = await response.json();
-    return cleanAsrText(body?.text);
+    if (typeof body?.text !== 'string') throw new Error('Invalid llama-server transcription.');
+    return cleanAsrText(body.text);
   }
 }
 

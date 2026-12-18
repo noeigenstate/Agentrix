@@ -4,6 +4,27 @@ const validWait = wait => typeof wait?.id === 'string' && wait.id && timestamp(w
   && Number.isFinite(wait.minutes) && wait.minutes > 0 && (wait.endedAt === null || timestamp(wait.endedAt) && wait.endedAt >= wait.startedAt);
 const live = entry => entry.active && !entry.call.done && !entry.call.reviewed;
 
+// A missing file reads as []. Give a lost list or a clock rollback one poll to recover.
+// A replacement list can omit earlier waits, so compare only registrations it still contains.
+function rememberWaits(entry, waits, at) {
+  if (!Array.isArray(waits) || !waits.every(validWait)) return;
+  const current = new Map(waits.map(({ id, startedAt, minutes, endedAt }) => [id, { startedAt, minutes, endedAt }]));
+  if (current.size !== waits.length) return;
+  const uncertain = !current.size && entry.waits.size > 0 || waits.some(row => {
+    const previous = entry.waits.get(row.id);
+    return row.startedAt > at || row.endedAt > at || previous && (row.startedAt !== previous.startedAt
+      || row.minutes !== previous.minutes || previous.endedAt !== null && row.endedAt !== previous.endedAt);
+  });
+  if (uncertain) {
+    if (!entry.waitsPaused) { entry.waitsPaused = true; return; }
+    entry.waits.clear();
+    return [];
+  }
+  entry.waitsPaused = false;
+  entry.waits = current;
+  return waits;
+}
+
 // Charge the gaps between waits. Moving the cursor only forward counts nested and overlapping waits once.
 function workingTime(start, at, waits) {
   let cursor = start, worked = 0;
@@ -38,11 +59,11 @@ async function restoreCommands(entry, deps) {
   entry.observed = null;
 }
 
-async function deliver(entry, deps, key, text, toRole) {
+async function deliver(entry, deps, key, text, { toRole, expired } = {}) {
   const { terminalId, project, runId } = entry;
   const notice = { id: key, kind: 'system' };
   if (deps.hasRoleNotice?.(terminalId, notice)) return;
-  if (!toRole) return deps.wakeLead(terminalId, project, { key, text: `[Agentrix] Role wait ${runId}: ${text}.`, expired: () => !live(entry) });
+  if (!toRole) return deps.wakeLead(terminalId, project, { key, text: `[Agentrix] Role wait ${runId}: ${text}.`, expired: () => !live(entry) || expired?.() === true });
   const result = await deps.remindRole(terminalId, `dispatch:${runId}`, `[Agentrix] ${text}.`);
   // The native host journals lead inputs itself. The worker has its own key in the same per-pane journal.
   if (live(entry) && result?.status !== 'rejected') deps.markRoleNotice?.(terminalId, notice);
@@ -69,18 +90,24 @@ async function waitFacts(entry, wait, deps) {
 
 async function checkTimers(entry, deps, receipt, waits, at) {
   let next = at + POLL;
-  const due = (id, deadline, text, toRole = false) => {
+  const due = (id, deadline, text, options) => {
     if (deadline > at) { next = Math.min(next, deadline); return; }
     if (!live(entry) || entry.sent.has(id)) return;
     entry.sent.add(id);
     const key = `role-wait:${entry.runId}:${id}`;
-    void deliver(entry, deps, key, text, toRole).catch(error => deps.report?.(error));
+    void deliver(entry, deps, key, text, options).catch(error => deps.report?.(error));
+  };
+  // A queued notice can outlive its command or the wait it describes. Check the latest registrations again at delivery.
+  const covered = start => {
+    for (const wait of entry.waits.values()) if (wait.endedAt === null || wait.endedAt > start) return true;
+    return false;
   };
   for (const [id, start] of entry.commands) {
     // The wait file has no command IDs. Registration before launch and registration mid-command both cover the overlap.
-    if (waits.some(wait => wait.startedAt <= at && (wait.endedAt === null || wait.endedAt > start))) continue;
-    due('worker:' + id, start + 5 * MINUTE, 'A command has run for at least 5 minutes without a registered wait. Register it with long_wait or narrow the scope', true);
-    due('command:' + id, start + 10 * MINUTE, 'a command has run for at least 10 minutes without a registered wait');
+    if (covered(start)) continue;
+    due('worker:' + id, start + 5 * MINUTE, 'A command has run for at least 5 minutes without a registered wait. Register it with long_wait or narrow the scope', { toRole: true });
+    due('command:' + id, start + 10 * MINUTE, 'a command has run for at least 10 minutes without a registered wait',
+      { expired: () => entry.commands.get(id) !== start || covered(start) });
   }
   const start = receipt.startedAt ?? entry.call.startedAt;
   if (entry.fresh && timestamp(start) && !entry.sent.has('review')) {
@@ -92,7 +119,7 @@ async function checkTimers(entry, deps, receipt, waits, at) {
     const id = 'wait:' + wait.id;
     if (wait.endedAt !== null || entry.sent.has(id) || !live(entry)) continue;
     const deadline = Math.floor(wait.startedAt + wait.minutes * 1.5 * MINUTE) + 1;
-    if (at >= deadline) due(id, deadline, await waitFacts(entry, wait, deps));
+    if (at >= deadline) due(id, deadline, await waitFacts(entry, wait, deps), { expired: () => entry.waits.get(wait.id)?.endedAt !== null });
     else {
       next = Math.min(next, deadline);
       if (wait.log && !entry.sizes.has(wait.id)) {
@@ -134,13 +161,15 @@ function createRoleWaits(deps) {
       if (receipt.ended || receipt.settled || receipt.endedAt != null || receipt.startFailed) return stop(entry);
       const folder = receipt.roleArtifacts?.folder;
       if (!folder || receipt.helperPid != null && await deps.processAlive(receipt.helperPid) !== true) return;
-      const waits = await deps.readRoleWaits(folder, entry.runId);
-      if (!live(entry) || !Array.isArray(waits) || !waits.every(validWait)) return;
-      next = await checkTimers(entry, deps, receipt, waits, now());
+      const rows = await deps.readRoleWaits(folder, entry.runId);
+      if (!live(entry)) return;
+      const at = now(), waits = rememberWaits(entry, rows, at);
+      if (!waits) return;
+      next = await checkTimers(entry, deps, receipt, waits, at);
     } catch { /* An unreadable receipt or wait list cannot prove that a command is unregistered. */ }
     finally {
       if (!live(entry)) stop(entry);
-      else schedule(entry, next == null ? POLL : Math.max(1, next - now()));
+      else schedule(entry, next == null ? POLL : Math.min(POLL, Math.max(1, next - now())));
     }
   }
   function observeSteps({ terminalId, project, call, steps = [] }) {
@@ -153,7 +182,7 @@ function createRoleWaits(deps) {
       if (!team?.conductor) return;
       const role = (team.currentRoles ?? team.roles)?.find(row => row.id === (call.baseSeat ?? call.seat));
       entry = { key, runId, terminalId, project, call, cwd: call.cwd || project.path, active: true, fresh: role?.enabled !== false && role?.fresh === true,
-        commands: new Map(), sizes: new Map(), sent: new Set(), observed: deps.readRunView && call.startedAt < openedAt ? new Set() : null };
+        commands: new Map(), waits: new Map(), sizes: new Map(), sent: new Set(), observed: deps.readRunView && call.startedAt < openedAt ? new Set() : null };
       watches.set(key, entry);
       schedule(entry, 0);
     }

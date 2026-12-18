@@ -1,7 +1,10 @@
 /* Dialogs and Settings: a dialog is a card with radius 16 over a flat scrim; its fields take the input colour with a border, its sidebar of categories
    the sidebar colour and shows its selection by a fill, and a switch is a pill that turns from outline to the primary text colour. */
 dialog { color: var(--text-1); }
-.settings-dialog { width: 510px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); padding: 0; overflow: auto; border: 1px solid var(--border); border-radius: 16px; color: var(--text-1); background: var(--bg-card); }
+/* A dialog, the settings pane and the agreement's text scroll: each paints its colour, plain (files.css's tree says why), so their words keep sub-pixel edges
+   from 150% scale, where Chromium composites every scroller. */
+.settings-dialog { width: 510px; max-width: calc(100vw - 40px); max-height: calc(100vh - 40px); padding: 0; overflow: auto; border: 1px solid var(--border); border-radius: 16px;
+  color: var(--text-1); background: var(--bg-card); }
 .settings-dialog::backdrop { background: color-mix(in srgb, var(--bg-app) 80%, transparent); }
 .settings-dialog::-webkit-scrollbar-track { margin-block: 16px; }
 /* A dialog opens with its scrim fading in and the card growing from just under its size; a category shown fades in. Opacity and transform only. */
@@ -40,7 +43,7 @@ dialog { color: var(--text-1); }
 .settings-section h3 { margin: 20px 0 8px; font-size: 14px; font-weight: 600; }
 .agent-setting .setting-row { align-items: flex-start; padding: 12px 0 8px; border-bottom: 0; }
 .agent-setting .agent-info { display: block; flex: 1; min-width: 0; }
-.agent-setting-label { display: flex; align-items: center; gap: 8px; }
+.setting-row b.agent-setting-label { display: flex; align-items: center; gap: 8px; }
 .agent-setting .agent-info small { overflow-wrap: anywhere; }
 .agent-setting .agent-status { color: var(--text-1); }
 .agent-setting .agent-path + .agent-path { margin-top: 0; }
@@ -75,7 +78,8 @@ dialog { color: var(--text-1); }
 .summary-status.is-error { font-weight: 600; }
 .summary-settings > .setting-row { align-items: flex-start; }
 .summary-settings > .setting-row .select-trigger { flex: none; width: 250px; max-width: 46%; }
-.setting-row.terminal-font-row input { width: 220px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
+/* Wide enough for the longer font hint beside the list arrow the browser keeps room for. */
+.setting-row.terminal-font-row input { width: 250px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
 .setting-row.terminal-font-row input::placeholder { color: var(--text-2); opacity: 1; }
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
@@ -89,8 +93,9 @@ dialog { color: var(--text-1); }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; }
 .settings-nav button { display: flex; align-items: center; gap: 12px; width: 100%; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 13px; text-align: left; color: var(--text-2); background: transparent; }
 .settings-nav button svg { flex: none; }
-.settings-nav button:hover { color: var(--text-1); background: var(--bg-hover); }
-.settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); }
+/* Hover takes a lighter fill than the current page, which is also semibold, so the two stay apart on the dark sidebar. */
+.settings-nav button:hover:not([aria-current]) { color: var(--text-1); background: var(--bg-input); }
+.settings-nav button[aria-current="page"] { color: var(--text-1); background: var(--bg-selected); font-weight: 600; }
 .settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--divider); }
 .settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 8px; padding: 8px 8px; font-size: 12px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
@@ -98,7 +103,7 @@ dialog { color: var(--text-1); }
 .settings-main-head h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 32px; }
 .settings-main-head p { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .settings-close { position: absolute; top: 16px; right: 24px; }
-.settings-pane { flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; }
+.settings-pane { flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; background: var(--bg-card); }
 .settings-pane > * { max-width: 800px; margin-inline: auto; }
 /* Buttons in Settings are 36px (the app's own are 32); the categories' rows already are. */
 .settings-paned .button { height: 36px; }

@@ -23,7 +23,7 @@
 .native-panel-title { font-size: 15px; font-weight: 600; }
 .native-panel-cmd { padding: 4px 8px; border-radius: 999px; background: var(--bg-selected); color: var(--text-2); font: 12px/1 var(--font-mono); }
 .native-panel-spacer { flex: 1; }
-.native-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px 6px; }
+.native-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px 6px; background: var(--bg-menu); }
 .native-panel-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px 12px 18px; border-top: 1px solid var(--divider); color: var(--text-3); font-size: 12px; }
 .native-panel-foot kbd { padding: 2px 5px; border-bottom-width: 2px; color: var(--text-2); font-weight: 400; }
 

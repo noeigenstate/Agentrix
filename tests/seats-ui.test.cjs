@@ -423,6 +423,7 @@ test('a file-watch refresh does not replace a draft’s compare-and-swap digest'
   byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
   h.deliver({ ...info, routing: source({ digest: 'fresh' }) });
   await settle();
+  assert.ok(byAttr(h.render(), 'data-reload-routing'), 'the watch warns about the conflict before the next save');
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
   assert.deepEqual(h.calls, [['project', 'p1', { roles: {
@@ -654,32 +655,36 @@ test('the 更换 menu shows 关 / 快速 / 极速 for an ultrafast row, keeps th
   assert.deepEqual(h.calls.at(-1)[2].roles.developer, { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' });
 });
 
-test('every effort shown for Claude, Codex and Antigravity saves through the dialog and reads back from the project file', async t => {
+// A project's routing file behind main's own store and calls.
+function routingFile(t, getModels) {
   const root = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-seat-effort-')));
   const project = { id: 'p1', path: path.join(root, 'project') };
   t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
   fs.mkdirSync(project.path);
+  const store = new RoutingStore({
+    guideFile: path.join(__dirname, '../resources/routing/model-routing.md'), dataDir: path.join(root, 'profile'),
+    getProjects: () => [project], getAgents: () => ({ claude: { installed: true }, codex: { installed: true }, agy: { installed: true } }), getModels,
+  });
+  t.after(() => store.close());
+  const handlers = new Map();
+  registerRoutingIpc({ handle: (name, fn) => handlers.set(name, fn), routing: store });
+  return { store, project, handlers, read: () => handlers.get('routing:seats')(project.id),
+    readDisk: () => JSON.parse(fs.readFileSync(path.join(project.path, '.agentrix', 'routing.json'), 'utf8')) };
+}
+
+test('every effort shown for Claude, Codex and Antigravity saves through the dialog and reads back from the project file', async t => {
   const cases = [
     ['orchestrator', 'claude-fable-5-2', CLAUDE_EFFORTS],
     ['backend', 'gpt-6.2-sol', [...GPT_EFFORTS, 'max', 'ultra']],
     ['architect', 'gemini-4-carbon', ['low', 'medium', 'high']],
     ['qa', 'gemini-4-neon', GPT_EFFORTS],
   ];
-  const store = new RoutingStore({
-    guideFile: path.join(__dirname, '../resources/routing/model-routing.md'), dataDir: path.join(root, 'profile'),
-    getProjects: () => [project], getAgents: () => ({ claude: { installed: true }, codex: { installed: true }, agy: { installed: true } }),
-    getModels: () => cases.map(([, model, efforts]) => ({ model, efforts, fast: model === 'gpt-6.2-sol' })),
-  });
-  t.after(() => store.close());
+  const { store, project, handlers, read, readDisk } = routingFile(t, () => cases.map(([, model, efforts]) => ({ model, efforts, fast: model === 'gpt-6.2-sol' })));
   const roles = Object.fromEntries(cases.map(([slot, model]) => [slot, { model, effort: 'high' }]));
   // Only enabled members keep an order; with no team set up every role but the lead starts in the library.
   for (const slot of ['backend', 'qa', 'architect']) roles[slot].enabled = true;
   const seed = { roles, conductor: true, order: ['backend', 'qa', 'architect'] };
-  assert.deepEqual(store.setRouting('project', project.id, seed, null), { ok: true });
-  const handlers = new Map();
-  registerRoutingIpc({ handle: (name, fn) => handlers.set(name, fn), routing: store });
-  const read = () => handlers.get('routing:seats')(project.id);
-  const readDisk = () => JSON.parse(fs.readFileSync(path.join(project.path, '.agentrix', 'routing.json'), 'utf8'));
+  assert.equal(store.setRouting('project', project.id, seed, null).ok, true);
   const order = readDisk().order;
   assert.deepEqual(order.slice(0, seed.order.length), seed.order);
   for (const [slot, model, efforts] of cases) {
@@ -697,8 +702,8 @@ test('every effort shown for Claude, Codex and Antigravity saves through the dia
       assert.equal(save.props.disabled, false);
       save.props.onClick();
       assert.ok(saved, 'the dialog sent the draft to main');
-      assert.deepEqual(await saved, { ok: true });
       const file = readDisk(), info = read();
+      assert.deepEqual(await saved, { ok: true, digest: info.routing.digest }, 'main answers with the file it wrote');
       assert.equal(file.roles[slot].effort, effort);
       assert.deepEqual(file.order, order);
       assert.equal(info.routing.state, 'trusted');
@@ -909,6 +914,14 @@ test('the card, banner, palette and menu name a Claude model by its release, and
   assert.equal(byAttr(menu, 'data-assign', 'claude-opus-5-5').props['aria-checked'], true);
   const css = readCss('src/features/agents/seats-dialog.css');
   assertRule(css, '.seats-gem-name, .seats-gem-summary', { 'text-overflow': 'ellipsis' });
+});
+
+// Measured in the window: 当前 was 4.1:1 on its row's fill in both themes, the line over the settings 51 on 48 in dark, and 新实例 started 4px right of 强度.
+test('the model menu’s 当前 reads on its filled row, its settings stand under a line one can see, and every setting’s name starts on one edge', () => {
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-menu-item[aria-checked="true"] small', { color: 'var(--text-2)' });
+  assertRule(css, '.seats-menu-settings', { 'border-top': '1px solid var(--border)' });
+  assertRule(css, '.seats-switch', { padding: '0' }, 'no padding before the name of a switch, as before 强度 and 速度');
 });
 
 // ---- layout A (round cat-r2): effort on the tile, menus that close, the grouped 模型盘 ----
@@ -1265,7 +1278,248 @@ test('org chart uses fixture order and gives each seat its own model, effort and
   }
 });
 
+// A save main has not answered yet: the test answers it.
+function heldSave(t, info, props = {}) {
+  const sent = [], save = (...args) => new Promise(resolve => { sent.push({ config: args[2], base: args[3], resolve }); });
+  const h = dialogHarness(t, info, { ...props, api: { ...props.api, saveRouting: save } });
+  const pick = (slot, model) => { byAttr(openMenu(h, slot), 'data-assign', model).props.onClick(); return h.render(); };
+  const status = () => textOf(byAttr(h.render(), 'data-routing-status')), seat = slot => textOf(byAttr(h.render(), 'data-pick', slot));
+  return Object.assign(h, { sent, pick, status, seat, save: () => byAttr(h.render(), 'data-save').props.onClick() });
+}
+
+for (const concurrent of [true, false]) test(`a role opened during save uses the version it shows ${concurrent ? 'despite another writer' : 'after its own save'}`, async t => {
+  const file = routingFile(t, () => []), id = 'x-ab';
+  const role = description => ({ name: '旧', definition: { description, access: 'read' } });
+  const write = (roles, base) => file.store.setRouting('project', 'p1', { roles, conductor: true }, base);
+  write({ [id]: role('old') }, null);
+  const h = heldSave(t, file.read(), { api: { routingSeats: async () => file.read() } });
+  const action = key => {
+    byAttr(h.render(), 'data-role-more', id).props.onClick(pickButton(id));
+    byAttr(h.render(), key, id).props.onClick();
+  };
+  action('data-spawn-same-role');
+  h.save();
+  const first = h.sent[0], written = write(first.config.roles, first.base);
+  if (concurrent) {
+    write({ ...first.config.roles, [id]: role('B') }, written.digest);
+    h.deliver(file.read()); await settle();
+  }
+  action('data-edit-role');
+  first.resolve(written); await settle();
+  const editor = find(h.render(), node => node.type?.name === 'RoleEditor').props;
+  editor.save(id, { ...editor.initial, name: '改名' });
+  const conflict = !!byAttr(h.render(), 'data-reload-routing');
+  h.save();
+  const next = h.sent[1], result = write(next.config.roles, next.base);
+  assert.deepEqual([next.base, result.ok, file.readDisk().roles[id].definition.description], [written.digest, !concurrent, concurrent ? 'B' : 'old']);
+  assert.equal(conflict, concurrent);
+});
+
+test('undoing the last change releases the draft and the next edit includes intervening changes', async t => {
+  const h = heldSave(t, seatsInfo({ project: {} }));
+  h.pick('architect', 'haiku'); h.pick('architect', 'opus');
+  const qa = { model: 'haiku', effort: 'high' };
+  h.deliver(seatsInfo({ project: { qa }, routing: source({ digest: 'new' }) })); await settle();
+  h.pick('designer', 'haiku'); h.save();
+  assert.deepEqual([h.sent[0].base, h.sent[0].config.roles.qa], ['new', qa]);
+});
+
+test('a digestless read after saving keeps the written version for a fresh edit unless the file was deleted', async t => {
+  for (const deleted of [false, true]) {
+    const h = heldSave(t, seatsInfo({ project: {} }));
+    h.pick('architect', 'haiku'); h.save();
+    const routing = source({ digest: null, ...(deleted && { layer: 'template', state: 'absent', notice: 'file-deleted' }) });
+    h.deliver(seatsInfo({ project: deleted ? null : h.sent[0].config.roles, routing }));
+    h.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+    h.pick('designer', 'haiku'); h.save();
+    assert.deepEqual([h.sent[1].base, h.sent[1].config.roles.architect?.model], deleted ? [null, undefined] : ['written', 'haiku']);
+  }
+});
+
+test('保存 says it is saving in the click’s own render, and a pick made meanwhile stays a draft on top of what was saved', async t => {
+  const h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh' });
+  h.pick('architect', 'haiku');
+  byAttr(h.render(), 'data-save').props.onClick();
+  const tree = h.render(), save = byAttr(tree, 'data-save');
+  assert.equal(textOf(byAttr(tree, 'data-routing-status')), '正在保存…');
+  assert.deepEqual([save.props.disabled, save.props['aria-busy']], [true, true]);
+  assert.equal(find(tree, node => node.props['aria-label'] === '关闭').props.disabled, false, 'a save that takes long never holds the dialog');
+  assert.match(textOf(byAttr(h.pick('designer', 'haiku'), 'data-pick', 'designer')), /^Haiku/, 'the pick shows at once');
+  const applied = seatsInfo({ project: h.sent[0].config.roles, routing: source({ digest: 'saved' }) });
+  h.deliver(applied);
+  h.sent[0].resolve({ ok: true, digest: 'saved' });
+  await settle();
+  assert.equal(h.status(), '●1 处改动未保存');
+  assert.deepEqual([h.seat('architect'), h.seat('designer')].map(name => name.slice(0, 5)), ['Haiku', 'Haiku']);
+  byAttr(h.render(), 'data-save').props.onClick();
+  assert.deepEqual([h.sent[0].base, h.sent[1].base], ['at-open', 'saved'], 'the next save is based on the file the first one wrote');
+  assert.deepEqual(Object.keys(h.sent[1].config.roles).sort(), ['architect', 'designer']);
+  h.sent[1].resolve({ ok: false, code: 'file-changed', message: 'changed' });
+  await settle();
+  assert.equal(h.status(), '●1 处改动未保存', 'a refused save gives the draft back');
+  assert.match(textOf(h.render()), /没有保存：/);
+});
+
+test('another window’s change between a save and its read back is a conflict: the next save never writes over it', async t => {
+  const { store, project, handlers, read, readDisk } = routingFile(t, () => [{ model: 'claude-haiku-5-5', efforts: ['low', 'high'] }, { model: 'claude-sonnet-5-5', efforts: ['low', 'high'] }]);
+  const seat = model => ({ enabled: true, model, effort: 'high' }), team = { architect: seat('claude-sonnet-5-5'), designer: seat('claude-sonnet-5-5'), qa: seat('claude-sonnet-5-5') };
+  store.setRouting('project', project.id, { conductor: true, roles: team }, null);
+  const answered = Promise.withResolvers();
+  const h = dialogHarness(t, read(), { language: 'zh', api: { routingSeats: async () => read(),
+    saveRouting: async (...args) => { const result = await handlers.get('routing:save')(...args); await answered.promise; return result; } } });
+  const pick = slot => { byAttr(openMenu(h, slot), 'data-assign', 'claude-haiku-5-5').props.onClick(); h.render(); };
+  const save = async () => { byAttr(h.render(), 'data-save').props.onClick(); await settle(); h.render(); };
+  const model = slot => readDisk().roles[slot].model;
+  pick('architect'); await save();
+  pick('designer');
+  const { config, routing } = read();
+  assert.equal(store.setRouting('project', project.id, { ...config, roles: { ...config.roles, qa: seat('claude-haiku-5-5') } }, routing.digest).ok, true);
+  answered.resolve(); await settle();
+  assert.ok(byAttr(h.render(), 'data-reload-routing'), 'the conflict is told as soon as the file is read back');
+  assert.match(textOf(byAttr(h.render(), 'data-pick', 'designer')), /^Haiku/, 'the draft stays');
+  await save();
+  assert.deepEqual(['architect', 'designer', 'qa'].map(model), ['claude-haiku-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5']);
+  byAttr(h.render(), 'data-reload-routing').props.onClick(); await settle();
+  pick('designer'); await save();
+  assert.deepEqual(['architect', 'designer', 'qa'].map(model), Array(3).fill('claude-haiku-5-5'), 'after a reload the edit goes on top of both');
+});
+
+test('a save that cannot be read back, or reads back without a digest, leaves the next one based on the file it wrote', async t => {
+  for (const back of [null, seatsInfo({ project: { architect: { model: 'haiku', effort: 'high' } }, routing: source({ digest: null }) })]) {
+    const h = heldSave(t, seatsInfo({ project: {} }), { api: { routingSeats: async () => back } }), save = () => byAttr(h.render(), 'data-save').props.onClick();
+    h.pick('architect', 'haiku'); save(); h.pick('designer', 'haiku');
+    h.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+    h.render(); save();
+    assert.deepEqual([h.sent[1].base, Object.keys(h.sent[1].config.roles).sort()], ['written', ['architect', 'designer']]);
+  }
+  const h = heldSave(t, seatsInfo({ project: {} }), { api: { routingSeats: async () => null } });
+  h.pick('architect', 'haiku'); byAttr(h.render(), 'data-save').props.onClick();
+  h.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+  assert.match(h.seat('architect'), /^Haiku/, 'what was saved stays on screen');
+  h.pick('designer', 'haiku'); byAttr(h.render(), 'data-save').props.onClick();
+  assert.deepEqual([h.sent[1].base, Object.keys(h.sent[1].config.roles).sort()], ['written', ['architect', 'designer']]);
+});
+
+const closings = {
+  Esc: h => byAttr(h.render(), 'aria-labelledby', 'seats-title').props.onKeyDown(keyEvent('Escape')),
+  'the X': h => byAttr(h.render(), 'aria-label', '关闭').props.onClick(),
+  'the backdrop': h => { const overlay = byAttr(h.render(), 'className', 'seats-overlay'), node = {}; overlay.props.onMouseDown({ target: node, currentTarget: node }); },
+};
+for (const stage of ['save', 'read']) test(`a stalled ${stage} lets the owner wait or close and still reports the answer`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const messages = [], read = Promise.withResolvers();
+  const h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh', api: { routingSeats: () => read.promise },
+    dialog: { onError: message => messages.push(message), onSaved: () => messages.push('saved') } });
+  h.pick('architect', 'haiku'); h.save();
+  if (stage === 'read') { h.sent[0].resolve({ ok: true, digest: 'one' }); await settle(); }
+  closings.Esc(h);
+  t.mock.timers.tick(8000);
+  assert.equal(h.status(), '保存还没有结果');
+  for (const close of Object.values(closings)) {
+    close(h);
+    const prompt = byAttr(h.render(), 'role', 'alertdialog');
+    assert.match(textOf(prompt), /这次改动可能还没存上，结果出来后会另行提示。/);
+    byAttr(prompt, 'data-keep').props.onClick();
+  }
+  assert.deepEqual([h.closed, h.sent.length], [[], 1]);
+  closings.Esc(h);
+  byAttr(h.render(), 'data-discard').props.onClick();
+  assert.deepEqual(h.closed, [true]);
+  h.unmount();
+  if (stage === 'read') read.resolve(seatsInfo({ project: h.sent[0].config.roles, routing: source({ digest: 'one' }) }));
+  else h.sent[0].resolve({ ok: false, message: 'disk full' });
+  await settle();
+  assert.deepEqual(messages, stage === 'read' ? ['saved'] : ['没有保存：disk full']);
+});
+
+test('waiting for a slow save still accepts a late success and clears the warning', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh' });
+  h.pick('architect', 'haiku'); h.save();
+  t.mock.timers.tick(8000);
+  closings.Esc(h);
+  byAttr(h.render(), 'data-keep').props.onClick();
+  h.deliver(seatsInfo({ project: h.sent[0].config.roles, routing: source({ digest: 'done' }) }));
+  h.sent[0].resolve({ ok: true, digest: 'done' }); await settle();
+  assert.deepEqual([h.closed, h.status(), h.seat('architect').slice(0, 5)], [[], '✓已保存，立即生效', 'Haiku']);
+});
+
+for (const [name, close] of Object.entries(closings)) test(`${name} while a save runs closes the dialog once it is saved; a save that fails keeps it, with the draft and the reason`, async t => {
+  const started = () => { const h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh' }); h.pick('architect', 'haiku'); byAttr(h.render(), 'data-save').props.onClick(); close(h); return h; };
+  const saved = started();
+  assert.deepEqual([saved.closed, saved.status()], [[], '正在保存…'], 'it waits for main’s answer');
+  saved.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+  assert.deepEqual(saved.closed, [true]);
+  for (const [answer, reason] of [[{ ok: false, message: 'disk full' }, /没有保存：disk full/], [{ ok: false, code: 'file-changed', message: '' }, /没有保存：文件已在磁盘上更改/]]) {
+    const h = started();
+    h.sent[0].resolve(answer); await settle();
+    assert.deepEqual([h.closed, h.status()], [[], '●1 处改动未保存']);
+    assert.match(textOf(h.render()), reason);
+    assert.match(h.seat('architect'), /^Haiku/);
+    assert.equal(!!byAttr(h.render(), 'data-reload-routing'), answer.code === 'file-changed');
+  }
+});
+
+test('closing while a save runs asks only about what that save does not carry, and an edit after it takes the close back', async t => {
+  const start = () => { const h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh' }); h.pick('architect', 'haiku'); byAttr(h.render(), 'data-save').props.onClick(); return h; };
+  const asked = h => { closings.Esc(h); return !!byAttr(h.render(), 'role', 'alertdialog'); };
+  const back = start();
+  back.pick('architect', 'opus');
+  assert.equal(asked(back), true, 'the old model picked again is a change of what is being saved');
+  byAttr(back.render(), 'data-discard').props.onClick();
+  assert.deepEqual(back.closed, [], 'the save still decides');
+  back.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+  assert.deepEqual(back.closed, [true]);
+  const same = start();
+  same.pick('architect', 'sonnet'); same.pick('architect', 'haiku');
+  assert.equal(asked(same), false, 'back at what was sent');
+  same.pick('designer', 'haiku');
+  same.deliver(seatsInfo({ project: same.sent[0].config.roles, routing: source({ digest: 'written' }) }));
+  same.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
+  assert.deepEqual([same.closed, same.status()], [[], '●1 处改动未保存']);
+});
+
+test('a save that fails after the dialog is gone is told by the app', async t => {
+  const errors = [], h = heldSave(t, seatsInfo({ project: {} }), { language: 'zh', dialog: { onError: message => errors.push(message) } });
+  h.pick('architect', 'haiku');
+  byAttr(h.render(), 'data-save').props.onClick();
+  h.unmount();
+  h.sent[0].resolve({ ok: false, message: 'disk full' });
+  await settle();
+  assert.deepEqual(errors, ['没有保存：disk full']);
+});
+
+test('a routing answer asked for earlier never puts the old model back, and a save overtaken by a change never shows it', async t => {
+  const old = seatsInfo({ project: {} }), next = seatsInfo({ project: { architect: { model: 'haiku', effort: 'high' } } }), reads = [];
+  const h = dialogHarness(t, old, { api: { routingSeats: () => new Promise(resolve => { reads.push(resolve); }) } });
+  const seat = () => textOf(byAttr(h.render(), 'data-pick', 'architect'));
+  h.render();
+  h.deliver(old); h.deliver(next);
+  reads[1](next); await settle();
+  assert.match(seat(), /^Haiku/);
+  reads[0](old); await settle();
+  assert.match(seat(), /^Haiku/, 'the late answer is dropped');
+  byAttr(openMenu(h, 'architect'), 'data-assign', 'sonnet').props.onClick();
+  byAttr(h.render(), 'data-save').props.onClick();
+  await settle();
+  h.deliver(next);
+  const saved = seatsInfo({ project: { architect: { model: 'sonnet', effort: 'high' } } });
+  reads[2](saved); await settle();
+  assert.match(seat(), /^Sonnet/, 'the draft goes only once the saved seats are on screen');
+});
+
+test('focus stays in the dialog when the button it is on is disabled by its own click', t => {
+  const h = dialogHarness(t, seatsInfo({ project: {} })), focused = [];
+  byAttr(openMenu(h, 'architect'), 'data-assign', 'haiku').props.onClick();
+  h.render(tree => { byAttr(tree, 'aria-labelledby', 'seats-title').props.ref.current = { focus: () => focused.push('dialog'), contains: () => true }; });
+  document.activeElement = { matches: selector => selector === ':disabled' };
+  byAttr(h.render(), 'data-save').props.onClick();
+  h.render();
+  assert.deepEqual(focused, ['dialog'], 'Esc and Tab still reach the dialog');
+});
+
 test('the app seats host opens only when main supplies routing info', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const window = new EventTarget();
   let answer = null;
   window.agentrix = { routingSeats: async () => answer };
@@ -1274,14 +1528,30 @@ test('the app seats host opens only when main supplies routing info', async t =>
   const HTMLElement = globalThis.HTMLElement;
   globalThis.HTMLElement = class {};
   t.after(() => { globalThis.HTMLElement = HTMLElement; });
-  const h = mount(t, 'SeatsHost.tsx', 'SeatsHost', {});
+  const errors = [], h = mount(t, 'SeatsHost.tsx', 'SeatsHost', { onError: message => errors.push(message) });
   const show = () => window.dispatchEvent(new CustomEvent('agentrix:open-seats', { detail: { projectId: 'p1', terminalId: 't1' } }));
   assert.equal(h.render(), null);
   show(); await settle(); assert.equal(h.render(), null, 'routing is disabled');
+  assert.deepEqual(errors, [en['无法读取模型路由状态']], 'a click that opens nothing says why');
   answer = seatsInfo(); show(); await settle();
+  assert.equal(errors.length, 1);
   const dialog = find(h.render(), node => node.props.info).props;
   assert.equal(dialog.info, answer);
   assert.deepEqual([dialog.projectId, dialog.terminalId], ['p1', 't1']);
+  dialog.onClose(); dialog.onSaved();
+  assert.equal(textOf(byAttr(h.render(), 'role', 'status')), en['团队设置已保存。'] ?? '团队设置已保存。');
+  t.mock.timers.runAll();
+  assert.equal(h.render(), null);
+  dialog.onSaved(); h.render(); t.mock.timers.tick(9999);
+  const first = byAttr(h.render(), 'role', 'status').key;
+  dialog.onSaved(); h.render(); t.mock.timers.tick(1);
+  const second = byAttr(h.render(), 'role', 'status');
+  assert.notEqual(second.key, first, 'a second save is told anew, not merged into the first notice');
+  t.mock.timers.tick(9998);
+  assert.ok(byAttr(h.render(), 'role', 'status'), 'and stays for its own full time');
+  t.mock.timers.tick(1);
+  assert.equal(h.render(), null);
+  assertRule(readCss('src/features/agents/seats-dialog.css'), 'body:has(.seats-overlay) .notice-toast', { 'z-index': '401' }, 'a late notice shows above a reopened dialog');
 });
 
 test('the activity key is a read-only summary with a row for each role, its model and setting', async t => {
@@ -1459,7 +1729,7 @@ for (const action of ['disable', 'delete']) test(`role menu ${action} keeps Esca
   const custom = action === 'delete' ? { 'x-build': { from: 'developer', name: 'Builder', duty: 'Build features' } } : null;
   const id = custom ? 'x-build' : 'designer';
   const h = dialogHarness(t, seatsInfo({ project: custom }));
-  const focusable = () => ({ isConnected: true, getClientRects: () => [true], focus() {
+  const focusable = () => ({ isConnected: true, getClientRects: () => [true], matches: () => false, focus() {
     document.activeElement = this.isConnected ? this : document.body;
   } });
   document.body = {};

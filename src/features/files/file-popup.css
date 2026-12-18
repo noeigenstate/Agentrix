@@ -26,7 +26,8 @@
 .file-popup-video { display: grid; place-items: center; background: var(--bg-app); }
 .file-popup-video video { display: block; max-width: calc(100vw - 64px); max-height: calc(100vh - 124px); }
 .file-popup-document { display: flex; flex-direction: column; flex: 1; min-height: 0; }
-.file-popup-folder { display: flex; flex-direction: column; min-width: min(520px, calc(100vw - 64px)); max-height: calc(100vh - 124px); padding: 8px; overflow: auto; }
+.file-popup-folder { display: flex; flex-direction: column; min-width: min(520px, calc(100vw - 64px)); max-height: calc(100vh - 124px); padding: 8px; overflow: auto;
+  background: var(--bg-card); }
 .file-popup-folder button { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 12px; border: 0; border-radius: 8px; background: none; color: var(--text-1); font: 400 13px var(--font-ui); text-align: left; cursor: pointer; }
 .file-popup-folder button:hover, .file-popup-folder button:focus-visible { background: var(--bg-hover); }
 .file-popup-folder svg { flex: none; color: var(--text-2); }

@@ -622,11 +622,13 @@ function allowedSnapshots(cwd, allow) {
 // Claude role gets as its system prompt's addition. The role's own part (`body`) follows, ending with its task.
 function briefSections(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
   const handsBack = !!(options.ledger || team || options.small || options.toOwner);
+  let shared;
+  try { if (options.shared) shared = fs.readFileSync(options.shared, 'utf8').trim(); } catch { /* An unreadable shared part is none. */ }
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
     ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
       + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : []),
-    reportRules(options.language ?? reportLanguage(brief, options.roleCard))];
-  try { if (options.shared) fixed.push(fs.readFileSync(options.shared, 'utf8').trim()); } catch { /* An unreadable shared part is none. */ }
+    reportRules(options.language ?? reportLanguage(brief, options.roleCard), options.roleCard, shared)];
+  if (shared !== undefined) fixed.push(shared);
   if (options.roleCard) fixed.push(options.roleCard);
   const parts = [];
   const contextBudget = Math.max(0, (options.small ? 1536 : 4096) - Buffer.byteLength(options.roleCard || ''));

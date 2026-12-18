@@ -3,6 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
+const { RemoteConnection } = require('../electron/remote-connection.cjs');
+const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
 
 function pythonProbe(t, script, timeout = 20_000) {
   const envelope = require('../integration/shims/intercept.cjs').runtimeFiles()['shims/launchers.cjs'];
@@ -268,9 +270,8 @@ with tempfile.TemporaryDirectory(prefix='ssh-launch-seats-') as directory:
 });
 
 test('routing saves queue only the latest connecting-host update and bound ready-host requests', async () => {
-  const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
   const ready = Promise.withResolvers(), changed = Promise.withResolvers(), requests = [];
-  const remote = { connected: false, ready: ready.promise, request: async (...args) => requests.push(args) };
+  const remote = { connected: false, ready: ready.promise, request: async (op, data, { timeout }) => requests.push([op, data, { timeout }]) };
   const callbacks = { bound: () => true, changed: changed.resolve, failed: () => assert.fail('unexpected routing failure') };
   const old = { seatsMap: { designer: { model: 'opus' } } }, next = { seatsMap: { designer: { model: 'sonnet' } } };
   const routing = { effective: next.seatsMap, roles: [] };
@@ -288,13 +289,12 @@ test('routing saves queue only the latest connecting-host update and bound ready
   assert.deepEqual(requests.at(-1), ['claude-lead', { claudeLead: next, guide }, { timeout: 15000 }]);
   requests.pop();
 
-  const receipt = Promise.withResolvers(), failed = [];
+  const receipt = Promise.withResolvers();
   remote.request = () => receipt.promise;
-  const pending = refreshRemoteRouting(remote, old, null, { ...callbacks, failed: () => failed.push('failed') });
+  const pending = refreshRemoteRouting(remote, old, null, callbacks);
   assert.ok(pending instanceof Promise);
   receipt.reject(new Error('synthetic timeout'));
   await pending;
-  assert.deepEqual(failed, ['failed']);
   assert.deepEqual(remote.appliedRouting, routing);
 
   const modeChanges = [];
@@ -302,4 +302,61 @@ test('routing saves queue only the latest connecting-host update and bound ready
   const modeCallbacks = { ...callbacks, changed: modeChanged => modeChanges.push(modeChanged) };
   for (const conductor of [false, true, true, false]) await refreshRemoteRouting(remote, { ...next, conductor }, routing, modeCallbacks);
   assert.deepEqual(modeChanges, [false, true, false, true]);
+});
+
+function routingChannel(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const requests = [], changed = [], errors = [];
+  let result;
+  const reply = (id, ok = true) => remote.receive({ type: 'response', id, ok, value: ok });
+  const link = { attach: () => 1, detach() {}, send(message) {
+    if (message.op === 'open') return;
+    requests.push(message);
+    if (result === 'timeout') t.mock.timers.tick(15000);
+    else reply(message.id, result);
+  } };
+  const remote = new RemoteConnection({ id: 'p', path: '/project' }, { integrationDir: path.join(__dirname, '../integration') }, () => link);
+  t.after(() => remote.close());
+  remote.receive({ type: 'ready', info: { root: '/project' } });
+  const save = async (model, outcome) => {
+    result = outcome;
+    const seatsMap = { reviewer: { model } };
+    await refreshRemoteRouting(remote, { conductor: true, seatsMap }, { effective: seatsMap }, {
+      bound: () => true, changed: () => changed.push(remote.appliedRouting.effective.reviewer.model),
+      t: text => 'translated ' + text, failed: error => errors.push(error), guide: { key: 'a'.repeat(64), text: 'Guide' },
+    });
+    return requests.at(-1).id;
+  };
+  const retry = (ms, ok) => { result = ok; t.mock.timers.tick(ms); return remote.routingPending.attempt; };
+  return { remote, requests, save, reply, retry, changed, errors };
+}
+
+test('a late SSH routing success updates the seats once and never rolls back a newer save', async t => {
+  const f = routingChannel(t);
+  const first = await f.save('opus', 'timeout');
+  assert.equal(f.remote.pending.size, 0);
+  f.reply(first); f.reply(first);
+  assert.deepEqual([f.changed, f.errors], [['opus'], []]);
+  const second = await f.save('sonnet', 'timeout');
+  await f.save('opus', true);
+  f.reply(second);
+  t.mock.timers.tick(60000);
+  assert.deepEqual([f.changed, f.requests.length], [['opus', 'opus'], 3]);
+});
+
+test('rejected SSH routing retries back off, report once and stop on replacement or close', async t => {
+  const f = routingChannel(t);
+  await f.save('sonnet', false);
+  await f.save('opus', false);
+  await f.retry(500, false);
+  assert.deepEqual({ ...f.requests[2], id: 0 }, { ...f.requests[1], id: 0 });
+  assert.match(f.errors[0]?.message ?? '', /^translated .*服务器/);
+  await f.retry(999, false);
+  assert.equal(f.requests.length, 3);
+  await f.retry(1, true);
+  assert.deepEqual([f.changed, f.errors.length], [['opus'], 1]);
+  await f.save('sonnet', false);
+  f.remote.close();
+  t.mock.timers.tick(60000);
+  assert.equal(f.remote.routingPending, undefined);
 });

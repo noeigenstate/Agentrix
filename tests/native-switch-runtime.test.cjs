@@ -74,6 +74,10 @@ test('I3/I7: switch state updates and replay do not arm completion or expand a p
   assert.equal(calls.length, 0);
   context.structuredEvent('t', { type: 'switch.updated', payload: state, runtimeSessionId: 'r' });
   assert.deepEqual(calls, ['state']); assert.equal(host.switchState, state);
+  // With the window's broadcast at hand a live switch step is shown at once, not after the coalescing delay.
+  context.broadcast = () => calls.push('now');
+  context.structuredEvent('t', { type: 'switch.updated', payload: { ...state, phase: 'committing' }, runtimeSessionId: 'r' });
+  assert.deepEqual(calls, ['state', 'now']);
 });
 
 test('a new conversation or CLI drops native input holds but keeps risk checks and unrelated holds', () => {

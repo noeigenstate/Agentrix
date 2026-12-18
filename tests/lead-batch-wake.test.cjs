@@ -115,6 +115,17 @@ test('an app restart loses no batch: the ends its outbox gives back wait again a
   }
 });
 
+test('a restarted batch keeps the interruption reason from a receipt settled without a provider', async t => {
+  const h = nativeLead(t, 'codex'), id = randomUUID();
+  await h.batch([id]);
+  h.restart();
+  const end = { reason: 'restart-interrupted', exitCode: 1 };
+  h.receipts.set(id, { ended: { ...end, agent: null }, settled: true, exitCode: 1 });
+  await h.deps.resumeRoleBatches(h.s, h.project);
+  await h.deps.resumeRoleBatches(h.s, h.project);
+  assert.deepEqual(h.texts(), [told([id, end])]);
+});
+
 test('a lead restarted or switching while its batch runs is woken once, by its current session', async t => {
   for (const agent of AGENTS) {
     const h = nativeLead(t, agent), [a, b, c, d] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
@@ -134,6 +145,33 @@ test('a lead restarted or switching while its batch runs is woken once, by its c
     await h.deps.flushRoleEnds(h.s.terminalId);
     assert.deepEqual(h.texts().slice(1), [told([c], [d])], `${agent}: once the switch settles, once`);
   }
+});
+
+test('a handback read spanning a complete switch follows the same conversation only, once', async t => {
+  for (const same of [true, false]) {
+    const h = nativeLead(t, 'codex'), id = randomUUID(), result = Promise.withResolvers();
+    h.s.roleDeliveryId = randomUUID();
+    h.deps.readLeadHandback = () => result.promise;
+    const reading = h.ended(id);
+    const next = { ...h.s, nativeRuntimeSessionId: 'next', roleDeliveryId: same ? h.s.roleDeliveryId : randomUUID() };
+    h.deps.sessions.set('pane', next);
+    result.resolve({ answer: 'Needs a decision.' });
+    await reading;
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual(h.sent.map(message => message.runtime), same ? ['next'] : []);
+  }
+});
+
+test('overlapping mode changes tell the final mode once, keeping the interrupted turn', async t => {
+  const h = nativeLead(t, 'codex'), done = Promise.withResolvers();
+  let first = true;
+  h.deps.nativeSessions.applyMode = async () => { const stopped = first; first = false; return stopped; };
+  h.deps.adapterOf = () => ({ notes: { message: send => ({ send }) } });
+  h.deps.routing.modeNote = (project, session, agent, stopped) => stopped ? 'continue' : 'changed';
+  h.deps.nativeSessions.send = async (id, runtime, message) => { h.sent.push(message); done.resolve(); };
+  for (let i = 0; i < 3; i++) h.deps.tellMode(h.s, h.project);
+  await done.promise;
+  assert.deepEqual(h.texts(), ['continue']);
 });
 
 test('a batch the run list no longer describes, or one never listed, lets its ends go one by one', async t => {
@@ -210,6 +248,83 @@ test('an SSH lead, whose run list stays on the server, is woken by each end as b
   await h.ended(a);
   await h.ended(b);
   assert.deepEqual(h.texts(), [told([a]), told([b])]);
+});
+
+test('an SSH role still reaches its lead while a mode save is pending and after it takes effect', async t => {
+  const h = nativeLead(t, 'claude', { kind: 'ssh' });
+  h.deps.routing.seatsInfo = () => ({ conductor: false });
+  h.s.remoteConnection = { appliedRouting: { conductor: true } };
+  const before = randomUUID(), after = randomUUID();
+  await h.ended(before, { needsDecision: true });
+  h.s.remoteConnection.appliedRouting.conductor = false;
+  await h.ended(after, { needsDecision: true });
+  assert.deepEqual(h.sent.map(item => item.clientMessageId), [before, after]);
+});
+
+test('an SSH role held through a cancelled switch reaches the same conversation once without a local run list', async t => {
+  const h = nativeLead(t, 'claude', { kind: 'ssh' }), id = randomUUID();
+  delete h.s.bootstrapFile;
+  h.state.phase = 'waiting-turn';
+  await h.ended(id, { needsDecision: true });
+  h.state.phase = 'stable';
+  await h.deps.flushRoleEnds('pane');
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual(h.sent.map(item => item.clientMessageId), [id]);
+  await h.ended(id);
+  h.state.phase = 'waiting-turn';
+  const late = randomUUID(), discarded = [];
+  h.deps.dispatchRefused = value => discarded.push(value.id);
+  await h.ended(late);
+  h.state.phase = 'stable';
+  h.deps.sessions.set('pane', { ...h.s, nativeSpec: { leadScope: randomUUID() } });
+  await h.deps.flushRoleEnds('pane');
+  assert.equal(h.sent.length, 1, 'a new conversation cannot inherit a previous role');
+  assert.deepEqual(discarded, [late]);
+});
+
+test('an SSH lead keeps every held end across the local outbox limit and a refused delivery', async t => {
+  const h = nativeLead(t, 'claude', { kind: 'ssh' }), ids = Array.from({ length: 129 }, () => randomUUID());
+  h.state.phase = 'waiting-turn';
+  for (const id of ids) await h.ended(id);
+  h.state.phase = 'stable';
+  h.state.status = 'rejected';
+  await h.deps.flushRoleEnds('pane');
+  h.state.status = 'consumed';
+  h.sent.length = 0;
+  await h.deps.flushRoleEnds('pane');
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual(h.sent.map(message => message.clientMessageId), ids);
+});
+
+test('an SSH reconnect delivers both a role end and a system notice received during replacement startup', async t => {
+  const { createRouter } = require('../electron/features/native-session/router.cjs');
+  const { createEventStream } = require('../electron/features/native-session/events.cjs');
+  const h = nativeLead(t, 'codex', { kind: 'ssh' }), id = randomUUID(), streams = [];
+  delete h.s.bootstrapFile;
+  const provider = { create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    streams.push(stream);
+    return { start() {
+      stream.publish('session.state', { state: 'starting', reason: null });
+      stream.publish('session.state', { state: 'idle', reason: null });
+    }, snapshot: stream.snapshot, close() {}, send(input) { h.sent.push(input); return { status: 'consumed' }; } };
+  } };
+  const router = createRouter({ codex: provider, claude: {}, settings: { get: () => ({}) }, reconnectOptions: { delays: [0] },
+    resolveSpec: () => ({ owner: 'gui', kind: 'ssh', projectId: h.project.id, terminalId: 'pane', sessionKey: h.s.sessionKey }),
+    settleLeadSwitch: h.deps.nativeRouterOptions(null, provider, provider).settleLeadSwitch,
+    emit(event) {
+      if (event.type !== 'session.state' || event.payload.state !== 'starting' || streams.length !== 2) return;
+      const next = { ...h.s, nativeRuntimeSessionId: event.runtimeSessionId };
+      h.deps.sessions.set('pane', next);
+      void h.ended(id, { needsDecision: true }, next);
+      void h.deps.deliverSystemNotice(next, h.project, { key: 'watch', text: 'check done' });
+    } });
+  t.after(() => router.close());
+  h.deps.nativeSessions = router;
+  await router.start('pane', { agent: 'codex' });
+  streams[0].publish('session.state', { state: 'disconnected', reason: 'connection_lost' });
+  await router.settled();
+  assert.deepEqual(h.texts().sort(), [told([id, { needsDecision: true }]), 'check done'].sort());
 });
 
 test('a member the pane\'s own check finds stuck lets the held ends go at once, naming it; its own end comes later on its own', async t => {

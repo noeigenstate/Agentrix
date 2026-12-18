@@ -39,45 +39,51 @@ let lastTerminal: string | null = null;
 // once and takes the correction in its place later. A box that cannot gets only the finished words.
 // write's focus is false for a correction that arrives by itself, so it never takes the focus from wherever the owner went; read gives the
 // box's text as it is now, before its change has been reported, so words typed a moment ago are never overwritten.
-type Inserted = { at: number; value: string };
-type Write = (value: string, caret: number, focus?: boolean) => void;
-type Composer = { insert: (text: string) => Inserted | void; available: () => boolean; sessionId?: string; write?: Write; read?: () => string };
+// A box that keeps several drafts says which one the words went into (draft). The correction and 恢复原稿 are then for that draft alone, wherever it is
+// by then and whatever the box holds: read and write get it back, read gives null once it is sent or gone, and shows says whether it is in the box.
+type Inserted = { at: number; value: string; draft?: string };
+type Write = (value: string, caret: number, focus?: boolean, draft?: string) => void;
+type BoxOptions = { sessionId?: string; write?: Write; read?: (draft?: string) => string | null; shows?: (draft: string) => boolean };
+type Composer = BoxOptions & { insert: (text: string) => Inserted | void; available: () => boolean };
 const composers = new Map<string, Composer>();
 export function dictateInto(id: string, insert: (text: string) => Inserted | void,
-  options: { available?: () => boolean; sessionId?: string; write?: Write; read?: () => string } = {}) {
-  const composer: Composer = { insert, available: options.available ?? (() => true), sessionId: options.sessionId, write: options.write, read: options.read };
+  { available = () => true, ...options }: BoxOptions & { available?: () => boolean } = {}) {
+  const composer: Composer = { ...options, insert, available };
   composers.set(id, composer);
   return () => {
     if (composers.get(id) === composer) composers.delete(id);
     if (target?.composer === composer) void cancelDictation();
-    if (placed?.composer === composer || waiting?.placed.composer === composer) forgetCorrection(id);
+    if (placed?.composer === composer || waiting?.placed.composer === composer && !waiting.placed.draft) forgetCorrection(id);
   };
 }
 
 // The words dictation last put into one box: where they start, the words now there, the raw recognition, and the box's whole text
 // right after — its version: any other text means the owner edited it (or sent it), and the record is gone.
-type Placed = { id: string; composer: Composer; at: number; text: string; rawText: string; value: string };
+type Placed = Inserted & { id: string; composer: Composer; text: string; rawText: string };
 const UNDO_MS = 5000, LATE_MS = 1500;
 let placed: Placed | null = null, waiting: { correctionId: string; placed: Placed } | null = null, correctionSeq = 0;
 function forgetCorrection(id: string) {
   if (waiting?.placed.id === id) waiting = null;
   if (placed?.id === id) { placed = null; set({ corrected: null }); }
 }
-// The box reports every change of its text; one that is not the text dictation left ends the offer to restore and drops a late correction.
+// The box reports every change of its text; one that is not the text dictation left ends the offer to restore and drops a late correction, unless the words
+// went into a draft that is out of the box with them.
 export function voiceBoxChanged(id: string, value: string) {
-  if (placed?.id === id && placed.value !== value || waiting?.placed.id === id && waiting.placed.value !== value) forgetCorrection(id);
+  const late = waiting?.placed.id === id ? waiting.placed : null, aside = late?.draft && !late.composer.shows?.(late.draft) ? late.draft : null;
+  if (placed?.id === id && placed.value !== value || late && (aside ? late.composer.read?.(aside) : value) !== late.value) forgetCorrection(id);
 }
 export const dismissVoiceCorrection = forgetCorrection;
 const live = (record: Placed) => composers.get(record.id) === record.composer && record.composer.available();
 // A box whose text is no longer what dictation left keeps it: the swap is dropped.
 function swap(record: Placed, text: string, focus: boolean): Placed | null {
-  if (record.composer.read && record.composer.read() !== record.value) return null;
+  if (record.composer.read && record.composer.read(record.draft) !== record.value) return null;
   const value = record.value.slice(0, record.at) + text + record.value.slice(record.at + record.text.length);
-  record.composer.write!(value, record.at + text.length, focus);
+  record.composer.write!(value, record.at + text.length, focus, record.draft);
   return { ...record, text, value };
 }
-// For five seconds 恢复原稿 puts the raw words back where the corrected ones are.
+// For five seconds 恢复原稿 puts the raw words back where the corrected ones are; the line stands over the box, so only for words that are in it.
 function offerUndo(record: Placed) {
+  if (record.draft && !record.composer.shows?.(record.draft)) return;
   placed = record; const seq = ++correctionSeq;
   set({ corrected: { id: record.id, seq } });
   setTimeout(() => { if (placed === record) forgetCorrection(record.id); }, UNDO_MS);
@@ -94,7 +100,7 @@ function corrected(event: VoiceCorrectedEvent) {
   if (!held || held.correctionId !== event.id) return;
   waiting = null;
   const text = event.text.trim();
-  if (!event.corrected || !text || text === held.placed.text || !live(held.placed)) return;
+  if (!event.corrected || !text || text === held.placed.text || !held.placed.draft && !live(held.placed)) return;
   const swapped = swap(held.placed, text, false);
   if (swapped) offerUndo(swapped);
 }
@@ -102,7 +108,7 @@ function put(id: string, composer: Composer, said: VoiceTranscript) {
   forgetCorrection(id);
   const text = said.text.trim(), rawText = said.rawText?.trim() || text, spot = composer.insert(text);
   if (!spot || !composer.write) return;
-  const record: Placed = { id, composer, at: spot.at, text, rawText, value: spot.value };
+  const record: Placed = { ...spot, id, composer, text, rawText };
   if (said.pendingCorrectionId) {
     const held = waiting = { correctionId: said.pendingCorrectionId, placed: record };
     setTimeout(() => { if (waiting === held) waiting = null; }, LATE_MS);

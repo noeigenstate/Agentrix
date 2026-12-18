@@ -227,10 +227,10 @@ test('SSH running intervention wakes Claude via pushControl, falls back to queue
   assert.match(pushRejected.deliveries[0].reason, /结束前未收到消息/);
   assert.ok(!pushRejected.deliveries[0].reason.includes('worker_ended_before_read'));
 
-  // 5. Disconnect/timeout on dispatch-intervene -> treated as queued, not misjudged as failed.
+  // 5. A disconnect before dispatch-intervene confirms the inbox write leaves delivery unknown.
   remoteReply = async () => { throw new Error('SSH 连接已断开，请重新连接。'); };
   const dropped = await f.host.send(f.project.id, f.terminalId, { text: '断连中发送', targets: [{ seat: 'review' }] });
-  assert.equal(dropped.deliveries[0].status, 'queued');
+  assert.equal(dropped.deliveries[0].status, 'unknown');
 });
 
 test('SSH dispatch-launch failure codes and empty blockedBy title fall back cleanly in Chinese', async t => {
@@ -431,9 +431,9 @@ test('SSH offline waiting supports withdraw, delivers on reconnect, and never du
     report: assert.fail,
   });
   await recovered.refreshRoom(f.project.id, f.terminalId);
-  const failedInFlight = f.pushed.findLast(entry => entry.id === stuckMsgId);
-  assert.equal(failedInFlight.deliveries[0].status, 'failed');
-  assert.match(failedInFlight.deliveries[0].reason, /上次投递中断/);
+  const interrupted = f.pushed.findLast(entry => entry.id === stuckMsgId);
+  assert.equal(interrupted.deliveries[0].status, 'unknown');
+  assert.match(interrupted.deliveries[0].reason, /上次投递中断/);
 });
 
 test('SSH fallback owner-reply reads event.answer when reply_owner was not called and deduplicates if reply_owner arrived', async t => {

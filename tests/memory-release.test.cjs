@@ -6,7 +6,7 @@ const path = require('node:path');
 const { test } = require('node:test');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createMemoryOperations, createMainMemory } = require('../electron/features/memory/ipc.cjs');
-const { createBackupScheduler } = require('../electron/features/memory/backup.cjs');
+const { createBackupScheduler, exportBackupJsonl } = require('../electron/features/memory/backup.cjs');
 
 const real = require('../electron/features/memory/db.cjs'), write = require('../electron/features/memory/write.cjs');
 const leadId = 'a'.repeat(64);
@@ -15,7 +15,7 @@ const leadId = 'a'.repeat(64);
 async function project(t, modules = {}) {
   const cwd = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-memory-release-'));
   initMemoryTestGit(cwd);
-  const opened = [], listed = [], watches = [], realWatch = fs.watch, recovered = Promise.withResolvers();
+  const opened = [], listed = [], watches = [], realWatch = fs.watch, recovered = Promise.withResolvers(), failed = Promise.withResolvers();
   fs.watch = (...args) => {
     const handle = realWatch(...args), close = handle.close.bind(handle);
     handle.close = () => { handle.released = true; close(); };
@@ -29,7 +29,10 @@ async function project(t, modules = {}) {
   const operate = createMemoryOperations(path.join(cwd, 'app'), { storage, ...write, ...require('../electron/features/memory/query.cjs'),
     ...require('../electron/features/memory/backup.cjs'), ...require('../electron/features/memory/import-legacy.cjs'),
     ...require('../electron/features/memory/legacy-files.cjs'), ...require('../electron/features/memory/legacy-cleanup.cjs'), ...modules },
-  message => { if (message.includes('已恢复')) recovered.resolve(); });
+  message => {
+    if (message.includes('已恢复')) recovered.resolve();
+    if (message.includes('未能恢复')) failed.resolve();
+  });
   t.after(async () => {
     fs.watch = realWatch;
     await operate('flush', 1000);
@@ -39,7 +42,7 @@ async function project(t, modules = {}) {
   const location = real.resolveDbPath(cwd, { create: true });
   const helper = runId => write.createMemoryWriter(null, { spoolDir: location.dir })
     .createRun({ run_id: runId, title: 'Queued', seat: 'backend', agent: 'codex', lead_id: leadId, started_at: 1 });
-  return { operate, scope: { projectId: 'fixture', cwd, folder: cwd, remote: false }, location, opened, listed, watches, helper, recovered: recovered.promise,
+  return { operate, scope: { projectId: 'fixture', cwd, folder: cwd, remote: false }, location, opened, listed, watches, helper, recovered: recovered.promise, failed: failed.promise,
     writable: () => opened.filter(db => db.available && !db.readOnly), readers: () => opened.filter(db => db.available && db.readOnly) };
 }
 
@@ -193,6 +196,34 @@ test('corruption during a query blocks both projects from reopening the shared d
   assert.deepEqual(during, [false, 1, true, 1]);
   assert.ok(results.every(result => !result.available && result.reason === 'memory_db_recovering'));
   assert.equal((await query(child)).view?.runId, 'queued');
+});
+
+test('a blocked replacement and rollback leave both projects waiting for the backup and replay their writes once in order', async t => {
+  const p = await project(t), child = subproject(p.scope), { dbPath, dir } = p.location;
+  const entry = body => ({ body, kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send' });
+  const send = (scope, body) => p.operate('write', { entries: [entry(body)] }, scope);
+  {
+    using db = real.openMemoryDb(dbPath);
+    write.createMemoryWriter(db, { spoolDir: null }).appendTimeline(entry('saved'));
+    await exportBackupJsonl(db);
+  }
+  fs.writeFileSync(dbPath, 'Damaged');
+  const rename = fs.renameSync;
+  const lock = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to === dbPath) throw Object.assign(new Error('Destination busy'), { code: 'EBUSY' });
+    return rename(from, to);
+  });
+  await send(p.scope, 'first');
+  await p.failed;
+  lock.mock.restore();
+  await send(child, 'second');
+  const later = Date.now() + 60_001;
+  t.mock.method(Date, 'now', () => later);
+  assert.equal((await send(p.scope, 'third')).spooled, true);
+  await p.recovered;
+  await p.operate('rules', {}, child);
+  const rows = p.writable()[0].prepare("SELECT body FROM timeline WHERE kind='owner_ask' ORDER BY seq").all();
+  assert.deepEqual([rows.map(row => row.body), pending(dir)], [['saved', 'first', 'second', 'third'], false]);
 });
 
 test('recovery waits for a CI write using the shared connection and closes it before rebuilding', async t => {

@@ -7,43 +7,19 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
-const { spawn } = require('node:child_process');
-const { Transform } = require('node:stream');
 const { randomUUID } = require('node:crypto');
 const { createAgyRuntime } = require('../electron/features/agy-acp/index.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { readLeadTurn, leadTurnFile } = require('../electron/features/agents/lead-runs.cjs');
-const { temporary, recordEvents } = require('./helpers/agy-runtime.cjs');
+const { temporary, recordEvents, fakeProcess } = require('./helpers/agy-runtime.cjs');
 const { waitFor } = require('../scripts/wait.mjs');
 
 const SOON = 5000;
-const server = path.resolve(__dirname, 'fixtures/agy-acp/server.cjs');
-
-// The fake agy, its next prompt reply changed by `reply`: { stopReason } replaces the stop reason, { error } answers with that error.
-function agyProcess(trace, reply) {
-  return (_file, args, options) => {
-    const child = spawn(process.execPath, [server, trace, 'owner', ...args], options);
-    let buffer = '';
-    child.stdout = child.stdout.pipe(new Transform({ transform(chunk, _encoding, done) {
-      buffer += chunk;
-      const lines = buffer.split('\n');
-      buffer = lines.pop();
-      done(null, lines.map(line => {
-        const message = JSON.parse(line), change = reply.next;
-        if (!change || typeof message.result?.stopReason !== 'string') return line + '\n';
-        reply.next = null;
-        return JSON.stringify(change.error ? { jsonrpc: '2.0', id: message.id, error: change.error }
-          : { ...message, result: { ...message.result, stopReason: change.stopReason } }) + '\n';
-      }).join(''));
-    } }));
-    return child;
-  };
-}
 
 async function agyLead(t, { corrupt = false } = {}) {
   const cwd = await temporary(t), bootstrap = path.join(cwd, 'pane.json'), sessionKey = randomUUID(), reply = { next: null };
   fs.writeFileSync(bootstrap, JSON.stringify({ sessionKey }), { mode: 0o600 });
-  const factory = createAgyRuntime({ resolveExecutable: () => 'fake-agy', spawnProcess: agyProcess(path.join(cwd, 'protocol.jsonl'), reply) });
+  const factory = createAgyRuntime({ resolveExecutable: () => 'fake-agy', spawnProcess: fakeProcess(path.join(cwd, 'protocol.jsonl'), 'owner', reply) });
   // `corrupt`: the turn ends the session reports carry a status the router refuses.
   const runtimes = { ...factory, create: (spec, emit) => factory.create(spec, event => emit(corrupt && event.type === 'turn.completed'
     ? { ...event, payload: { ...event.payload, status: 'finished' } } : event)) };

@@ -554,7 +554,10 @@ function publishRebuild(dbPath, temp, backupDir) {
     try {
       fs.writeFileSync(marker, 'Memory database recovery in progress\n', { mode: 0o600, flush: true });
       return { alreadyRecovered: false, corruptCopy: moveCorrupt(dbPath, temp, backupDir) };
-    } finally { fs.rmSync(marker, { force: true }); }
+    } finally {
+      // If even the rollback could not put the original back, an unmarked path would open as a new, empty database.
+      if (fs.existsSync(dbPath)) fs.rmSync(marker, { force: true });
+    }
   } finally { unlock(); }
 }
 

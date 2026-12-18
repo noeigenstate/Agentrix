@@ -39,6 +39,10 @@ async function ownerPane(t, history = []) {
     if (params.input) {
       sent.set(params.clientUserMessageId, params.input);
       if (params.clientUserMessageId.startsWith('refused')) return send({ id, error: { code: -32000 } });
+      if (params.clientUserMessageId === 'echo-before-loss') {
+        send({ method: 'item/completed', params: { turnId: params.expectedTurnId, item: { type: 'userMessage', id: 'accepted', content: params.input } } });
+        return child.stdout.end();
+      }
       return send({ id, result: method === 'turn/steer' ? { turnId: params.expectedTurnId } : { turn: { id: 'turn' } } });
     }
     send({ id, result: {} });
@@ -118,6 +122,16 @@ test('a successful Codex resend retires one matching refusal from replay, once p
   await f.send('retry', 'Again', [picture]);
   const old = f.snapshot().find(e => e.itemId === 'refused-a');
   assert.deepEqual([unsent(), old.payload.content], [['refused-b'], { clientMessageId: 'refused-a', text: '', images: [], unsent: false, discarded: true }]);
+});
+
+test('a Codex resend confirmed by its completed item retires one draft even if the steer response is lost', async t => {
+  const f = await ownerPane(t);
+  await f.send('start', 'Start');
+  for (const id of ['refused-a', 'refused-b']) await f.send(id, 'Retry');
+  await f.send('echo-before-loss', 'Retry');
+  const snapshot = f.snapshot();
+  assert.equal(snapshot.find(e => e.type === 'input.receipt' && e.payload.clientMessageId === 'echo-before-loss')?.payload.status, 'consumed');
+  assert.deepEqual(snapshot.filter(e => e.payload.content?.unsent).map(e => e.itemId), ['refused-b']);
 });
 
 test('a stop timeout preserves both the original startup error and the failed session state', async () => {

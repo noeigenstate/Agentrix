@@ -19,12 +19,12 @@ function fixture(t) {
 test('this conversation keeps its running lead when the orchestrator seat moves to another CLI', t => {
   const { store, save } = fixture(t);
   store.seatSession = () => ({ projectId: 'p', sessionId: 'running' });
-  assert.deepEqual(save('p', { model: 'claude-sonnet-5-5', effort: 'medium' }), { ok: true });
+  assert.equal((save('p', { model: 'claude-sonnet-5-5', effort: 'medium' })).ok, true);
   store.launch(store.getProjects()[0], false, 'running', { agent: 'claude', started: true });
   const lead = () => { const { model, effort } = store.seatsInfo('p', 'terminal').current.orchestrator; return [model, effort]; };
   assert.deepEqual(lead(), ['claude-sonnet-5-5', 'medium']);
-  assert.deepEqual(save('p', { model: 'claude-sonnet-5-5', effort: 'high' }), { ok: true });
+  assert.equal((save('p', { model: 'claude-sonnet-5-5', effort: 'high' })).ok, true);
   assert.deepEqual(lead(), ['claude-sonnet-5-5', 'high'], 'the same CLI still shows the seat it switches to');
-  assert.deepEqual(save('p', { model: 'gpt-6.2-sol', effort: 'high' }), { ok: true });
+  assert.equal((save('p', { model: 'gpt-6.2-sol', effort: 'high' })).ok, true);
   assert.equal(lead()[0], 'claude-sonnet-5-5', 'not Claude’s default: the model this conversation runs');
 });

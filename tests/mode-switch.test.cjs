@@ -6,7 +6,8 @@ const path = require('node:path');
 const { updateBootstrapMode, updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 const { modeNote, launchNote, routingChangeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { createRoleTools } = require('../integration/role-tools.cjs');
-const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { startupNote } = require('../electron/features/agents/handoff.cjs');
+const { createNativeHost, launchRemote } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
@@ -81,17 +82,18 @@ test('a running conductor is told changed roles once; native mode, an unchanged 
   assert.equal(store.teamChange(project, 'session', undefined), null, 'native mode tells no seats');
   const orchestrator = { model: 'claude-fable-5-2', effort: 'medium' };
   const save = (orchestrator, roles = {}) => store.setRouting('project', 'p', { roles: { orchestrator, ...roles }, conductor: true }, store.seatsInfo('p').routing.digest);
-  assert.deepEqual(save(orchestrator), { ok: true });
+  assert.equal(save(orchestrator).ok, true);
   const solo = store.teamChange(project, 'session', undefined);
-  assert.deepEqual(solo, { team: '', note: null }, 'a conversation with no start of its own knows the team it has');
-  assert.deepEqual(save(orchestrator, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
+  assert.match(solo.note, /only the orchestrator/i, 'without a receipt even a solo team is not presumed known');
+  assert.equal(save(orchestrator, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }).ok, true);
+  assert.match(store.teamChange(project, 'session', undefined).note, /reviewer = /);
   const first = store.teamChange(project, 'session', solo.team);
   assert.match(first.note, /^Agentrix: the owner changed this team's roles\. These seats replace the ones you were told before, including the table in the routing guide: see below\. /);
   assert.match(first.note, /in conductor mode: forget how you used to work.*Your team \(seat = name \(permissions\): duty\): reviewer = 审查 \(read-only\): /);
   assert.doesNotMatch(first.note, /orchestrator =|claude-haiku|claude-fable/, 'the table lists workers without models');
   assert.doesNotMatch(first.note, /only the orchestrator is on this team/i);
   assert.equal(store.teamChange(project, 'session', first.team).note, null, 'an unchanged team is not told again');
-  assert.deepEqual(save({ ...orchestrator, effort: 'high' }, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }), { ok: true });
+  assert.equal(save({ ...orchestrator, effort: 'high' }, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } }).ok, true);
   assert.equal(store.teamChange(project, 'session', first.team).note, null, 'the orchestrator seat moves the session instead');
 });
 
@@ -127,10 +129,10 @@ test('solo conductor mode notes, dynamic role removal, and start_role refusal te
   }
 
   // Enabling a role switches back to normal team routing, and removing the last worker emits the solo notice again.
-  assert.deepEqual(store.setRouting('project', 'p', { conductor: true, roles: { architect: { enabled: true } } }, null), { ok: true });
+  assert.equal(store.setRouting('project', 'p', { conductor: true, roles: { architect: { enabled: true } } }, null).ok, true);
   const withWorker = store.teamChange(project, 's2', '');
   assert.doesNotMatch(withWorker.note, /only the orchestrator is on this team right now/i);
-  assert.deepEqual(store.setRouting('project', 'p', { conductor: true, roles: {} }, store.seatsInfo('p').routing.digest), { ok: true });
+  assert.equal(store.setRouting('project', 'p', { conductor: true, roles: {} }, store.seatsInfo('p').routing.digest).ok, true);
   const backToSolo = store.teamChange(project, 's2', withWorker.team);
   assert.match(backToSolo.note, /only the orchestrator is on this team right now/i);
   assert.match(backToSolo.note, /do not call start_role/i);
@@ -164,6 +166,7 @@ function fakeModeProvider(state) {
     const runtime = {
       spec, sent: [], turns: 0,
       async open(resuming) {
+        if (state.connect) runtime.bindHost = (await state.connect(spec)).bindHost;
         const providerId = resuming ? spec.providerSessionId : `${spec.agent}-fresh-${++state.seq}`;
         stream.provider(providerId);
         stream.publish('session.state', { state: 'starting', reason: null });
@@ -202,10 +205,13 @@ function fakeModeProvider(state) {
         return { clientMessageId: input.clientMessageId, status: 'consumed' };
       },
       async close() { stream.publish('session.state', { state: 'stopped', reason: null }); },
+      disconnect() { stream.publish('session.state', { state: 'disconnected', reason: 'connection lost' }); },
+      receipt(clientMessageId, status) { stream.publish('input.receipt', { clientMessageId, status }); },
       snapshot: stream.snapshot,
       activity: () => ({ known: true, count: 0 }),
       applyRouting: async () => {},
-      interrupt: async () => {},
+      begin() { stream.turn('active'); stream.publish('turn.started', { origin: 'user', clientMessageId: 'active' }); },
+      async interrupt() { stream.publish('turn.completed', { status: 'interrupted' }); stream.turn(null); },
     };
     state.runtimes.push(runtime);
     return runtime;
@@ -214,51 +220,23 @@ function fakeModeProvider(state) {
 }
 
 function trackModeDelivery(router, nativeHost) {
-  const inFlight = new Set(), awaitingSend = [];
+  const inFlight = new Set();
   const track = promise => {
     inFlight.add(promise);
     const done = () => inFlight.delete(promise);
     promise.then(done, done);
     return promise;
   };
-  const expectModeSend = () => {
-    const wait = Promise.withResolvers();
-    awaitingSend.push(wait);
-    track(wait.promise);
-  };
-  const settleModeSend = (error = null) => {
-    const wait = awaitingSend.shift();
-    if (wait) error ? wait.reject(error) : wait.resolve();
-  };
   const sessions = {
     ...router,
     applyRouting: (...args) => track(router.applyRouting(...args)),
-    applyMode: (...args) => router.applyMode(...args).then(stopped => {
-      if (stopped === null) settleModeSend();
-      return stopped;
-    }, error => { settleModeSend(error); throw error; }),
-    send: (...args) => {
-      const result = router.send(...args);
-      if (args[3] === 'system' && awaitingSend.length) {
-        const wait = awaitingSend.shift();
-        result.then(wait.resolve, wait.reject);
-      }
-      return result;
-    },
-  };
-  const tellMode = (s, project, leaving = false) => {
-    if (s.nativeStructured && s.nativeRuntimeSessionId && !leaving) expectModeSend();
-    nativeHost.tellMode(s, project, leaving);
-  };
-  const tellRemoteRouting = (s, project, modeChanged) => {
-    if (s.cliActive && s.nativeStructured && s.nativeRuntimeSessionId && modeChanged) expectModeSend();
-    nativeHost.tellRemoteRouting(s, project, modeChanged);
   };
   const settle = async () => { while (inFlight.size) await Promise.all([...inFlight]); };
-  return { sessions, tellMode, tellRemoteRouting, settle };
+  return { sessions, tellMode: (...args) => track(nativeHost.tellMode(...args)),
+    tellRemoteRouting: (...args) => track(nativeHost.tellRemoteRouting(...args)), settle };
 }
 
-async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = false, resumeId = null, replayOnResume = false } = {}) {
+async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = false, resumeId = null, replayOnResume = false, applyRemote = refreshRemoteRouting } = {}) {
   const { RoutingStore } = require('../electron/features/routing/store.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-mode-defer-'));
   const project = kind === 'ssh' ? { id: 'p', kind: 'ssh', name: 'Remote', path: '/srv/app', ssh: { host: 'srv' } }
@@ -288,6 +266,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
     activateNative(spec) { specs.set(spec.terminalId, spec); },
     structuredEvent(id, event) {
       if (event.type === 'turn.started' && event.payload.origin === 'user') store.expectCompletion(project.id);
+      if (event.type === 'session.state' && event.payload.state === 'disconnected') Object.assign(sessions.get(id), { status: 'exited', cliActive: false });
       const spec = specs.get(id);
       if (!sessions.has(id) || sessions.get(id).nativeRuntimeSessionId !== event.runtimeSessionId) {
         const s = { terminalId: id, projectId: project.id, agent: spec.agent, sessionId: spec.sessionId, skillSessionId: spec.skillSessionId,
@@ -296,39 +275,205 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
         sessions.set(id, s);
       }
     },
-    nativeSpec(id, selected, resume) {
+    nativeSpec(id, selected, resume, validateOnly) {
+      if (validateOnly) return;
       const sessionId = randomUUID();
-      const spec = { agent: selected, owner: 'gui', kind, projectId: project.id, terminalId: id, cwd: project.path,
+      routing.launch(project, kind === 'ssh', sessionId, { agent: selected, started: true, spec: seatOf });
+      if (remote) remote.appliedRouting = routing.seatsInfo(project.id);
+      const spec = { agent: selected, owner: 'gui', kind, projectId: project.id, terminalId: id, cwd: project.path, ...seatOf,
         sessionId, sessionKey: 'k', bootstrapFile, providerSessionId: resume ? resumeId : null };
       specs.set(id, spec);
       return spec;
     } };
   const nativeHost = createNativeHost(deps);
-  const router = createRouter({ ...nativeHost.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider, settings: { get: () => ({}) } });
+  const router = createRouter({ ...nativeHost.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
+    reconnectOptions: { delays: [0] }, settings: { get: () => ({}) } });
   const delivery = trackModeDelivery(router, nativeHost);
   deps.nativeSessions = delivery.sessions;
   presentation = createSessionPresentation({
-    adapterOf, sessions, store, routing, nativeSessions: delivery.sessions, report: assert.fail, refreshRemoteRouting,
+    adapterOf, sessions, store, routing, nativeSessions: delivery.sessions, report: assert.fail, refreshRemoteRouting: applyRemote,
     updateDispatchSeats, updateBootstrapMode, updateBootstrapLead: () => {}, send() {}, t: s => s,
     tellMode: delivery.tellMode, tellRemoteRouting: delivery.tellRemoteRouting,
   });
   const save = async (conductor, roles = { backend: { enabled: true } }) => {
     const digest = routing.seatsInfo(project.id).routing.digest ?? null;
-    assert.deepEqual(routing.setRouting('project', project.id, { conductor, roles: { orchestrator: seatOf, ...roles } }, digest), { ok: true });
+    assert.equal(routing.setRouting('project', project.id, { conductor, roles: { orchestrator: seatOf, ...roles } }, digest).ok, true);
     await presentation.refreshRoutingNotes(new Set(), project.id);
     await delivery.settle();
   };
-  assert.deepEqual(routing.setRouting('project', project.id, { conductor: initialConductor, roles: { orchestrator: seatOf } }, null), { ok: true });
+  assert.equal(routing.setRouting('project', project.id, { conductor: initialConductor, roles: { orchestrator: seatOf } }, null).ok, true);
   if (bootstrapFile) updateBootstrapMode(bootstrapFile, initialConductor);
   const opened = await router.start('pane', { agent, resume: !!resumeId });
   t.after(async () => { await router.close(); await rooms.flush(); routing.close(); fs.rmSync(root, { recursive: true, force: true }); });
   return {
-    router, save, state, sessions, remote, opened, routing, project,
+    router, save, state, sessions, remote, opened, routing, project, deps,
     runtime: () => state.runtimes.at(-1),
     completionArmed: () => completionArmed,
     sendOwner: (text, id = randomUUID()) => router.send('pane', sessions.get('pane').nativeRuntimeSessionId, { clientMessageId: id, text }, 'owner'),
   };
 }
+
+function connectSsh(f, RemoteConnection) {
+  const deps = { ...f.deps, RemoteConnection, startupNote, prepareAskpass: () => '', createRemoteCodexProcess() {} };
+  f.state.connect = spec => launchRemote(deps, spec, {});
+}
+
+test('SSH reconnect opens with the saved team and the original launch seats without resending the guide', async t => {
+  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
+  const initial = f.routing.launch(f.project, true, f.runtime().spec.sessionId, { agent: 'codex', started: true });
+  await f.save(true, { developer: { enabled: true } });
+  const saved = f.remote.requests[0].body, opened = [], writes = [];
+  connectSsh(f, class {
+    constructor(_, options) { opened.push(options); }
+    connected = true;
+    ready = Promise.resolve({ cwd: f.project.path });
+    async request(op) { writes.push(op); }
+  });
+  for (let turn = 0; turn < 3; turn++) {
+    await f.sendOwner('continue');
+    f.runtime().disconnect();
+    await f.router.settled();
+  }
+  assert.equal(opened.length, 3);
+  assert.deepEqual(writes, []);
+  for (const { claudeLead, guide, readingNote } of opened) {
+    assert.deepEqual(claudeLead.launchSeatsMap, initial.agentSeats);
+    assert.equal(guide.key, saved.guide.key);
+    assert.match(readingNote, /developer = /);
+  }
+});
+
+test('SSH reconnect describes the original lead with the latest workers while its replacement has not taken over', async t => {
+  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
+  const source = { model: 'gpt-6.2-sol', effort: 'medium', fast: 'ultrafast' };
+  await f.save(true, { orchestrator: source });
+  await f.sendOwner('first');
+  const guides = [], writes = [];
+  connectSsh(f, class {
+    constructor(_, { guide }) { guides.push(guide.text); }
+    connected = true;
+    ready = Promise.resolve({ cwd: f.project.path });
+    async request(op, { guide }) { writes.push([op, guide.text, !!this.routingPending]); }
+  });
+  const orchestrator = { model: 'gemini-3.1-pro', effort: 'high' };
+  f.runtime().disconnect();
+  await f.save(true, { orchestrator, reviewer: { enabled: true, model: 'sonnet', effort: 'high' } });
+  await f.router.settled();
+  assert.match(guides[0].split('\n').find(line => line.includes('| this session |')), /Codex.*\| gpt-6\.2-sol · medium · ultrafast \|/);
+  assert.match(guides[0], /^\| reviewer \|.*\| sonnet · high \|/m);
+  assert.deepEqual(writes, []);
+  await f.save(true, { orchestrator, developer: { enabled: true } });
+  assert.deepEqual(writes.map(([op, text, pending]) => [op, text.includes('gpt-6.2-sol · medium · ultrafast | this session'), pending]), [['claude-lead', true, true]]);
+});
+
+for (const change of ['seat', 'mode', 'guide', 'lead', 'unchanged']) test(`SSH reconnect reconciles saves made between open and ready (${change})`, async t => {
+  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
+  const reviewer = model => ({ reviewer: { enabled: true, model, effort: 'high' } });
+  const sonnet = 'claude-sonnet-4-6', opus = 'claude-opus-4-6';
+  await f.save(true, reviewer(sonnet));
+  const opened = Promise.withResolvers(), ready = Promise.withResolvers(), writes = [];
+  class Channel {
+    constructor(_, { claudeLead }) { this.ready = ready.promise; opened.resolve(claudeLead); }
+    connected = true;
+    async request(op, { claudeLead, guide }) { this.guide = guide; writes.push([op, claudeLead, guide?.key, !!this.routingPending]); }
+  }
+  connectSsh(f, Channel);
+  f.runtime().disconnect();
+  assert.equal((await opened.promise).seatsMap.reviewer.model, sonnet);
+  const orchestrator = { model: 'gpt-6.2-sol', effort: 'medium', fast: 'ultrafast' };
+  if (change === 'lead') await f.save(true, { ...reviewer(sonnet), orchestrator });
+  else {
+    await f.save(true, reviewer(opus));
+    if (change === 'guide') f.routing.routingNote = () => 'Give review more weight.';
+    if (change !== 'seat') await f.save(change !== 'mode', reviewer(sonnet));
+  }
+  ready.resolve({ cwd: f.project.path });
+  await f.router.settled();
+  const remote = f.sessions.get('pane').remoteConnection;
+  if (change === 'lead') {
+    assert.equal(f.runtime().spec.model, orchestrator.model);
+    assert.match(remote.guide.text, /^\| orchestrator \|.*Codex.*\| gpt-6\.2-sol · medium · ultrafast \| this session \|/m);
+  }
+  const latest = { seatsMap: f.routing.dispatchSeats('p'), conductor: change !== 'mode' };
+  assert.deepEqual(writes, change === 'unchanged' ? [] : [['claude-lead', latest, f.routing.remoteGuide('p', 'codex', f.sessions.get('pane').nativeSpec)?.key, true]]);
+  assert.deepEqual([remote.appliedRouting.effective.reviewer.model, remote.appliedRouting.conductor, !!remote.routingPending],
+    [change === 'seat' ? opus : sonnet, change !== 'mode', false]);
+});
+
+test('SSH reconnect restores missing role definitions after a failed write without another save', async t => {
+  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
+  const opened = Promise.withResolvers(), ready = Promise.withResolvers(), writes = [];
+  class Channel {
+    constructor(_, { claudeLead, guide }) {
+      this.seats = claudeLead.seatsMap;
+      this.guide = guide;
+      this.ready = ready.promise;
+      opened.resolve(this);
+    }
+    connected = true;
+    onExit(cancel) { this.exit = cancel; return { dispose() {} }; }
+    async request(op, { guide }) {
+      writes.push([op, !!this.routingPending]);
+      if (writes.length === 1) throw new Error('disconnected before write');
+      this.guide = guide;
+    }
+  }
+  connectSsh(f, Channel);
+  f.runtime().disconnect();
+  const first = await opened.promise;
+  await f.save(true, { developer: { enabled: true } });
+  ready.resolve({ cwd: f.project.path });
+  await f.router.settled();
+  assert.ok(first.routingPending);
+  await f.sendOwner('continue');
+  first.exit();
+  f.runtime().disconnect();
+  await f.router.settled();
+  const next = f.sessions.get('pane').remoteConnection;
+  assert.ok(next.guide.text.includes('<!-- agentrix:role:' + next.seats.developer.card + ' '));
+  assert.deepEqual([writes, !!next.routingPending], [[['claude-lead', true]], false]);
+});
+
+test('overlapping SSH saves tell the lead each applied mode once', async t => {
+  const replies = [];
+  const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'ssh', initialConductor: true,
+    applyRemote(remote, refresh, info, { changed }) {
+      const reply = Promise.withResolvers();
+      replies.push(reply.resolve);
+      return reply.promise.then(() => { remote.appliedRouting = info; changed(true); });
+    } });
+  await f.sendOwner('first');
+  f.runtime().begin();
+  const saves = [f.save(false), f.save(true), f.save(false), f.save(false)];
+  for (const [index, reply] of replies.entries()) { reply(); await saves[index]; }
+  assert.deepEqual(f.runtime().sent.slice(1).map(input => /in conductor mode:/.test(input.text)), [false, true, false]);
+  assert.match(f.runtime().sent[1].text, /stopped your running turn to apply this: carry that work on in this mode/);
+});
+
+test('a deferred SSH mode note uses the applied mode and team while a later save is pending', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'claude', kind: 'ssh' });
+  await f.save(true, {});
+  const reply = Promise.withResolvers();
+  f.remote.request = () => reply.promise;
+  const saving = f.save(false);
+  await f.sendOwner('first');
+  reply.resolve({ ok: true });
+  await saving;
+  assert.match(f.runtime().sent[0].roomNote, /in conductor mode.*only the orchestrator is on this team right now/i);
+});
+
+test('an SSH owner input takes the saved team before the channel confirms the write', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'ssh', initialConductor: true });
+  const reply = Promise.withResolvers();
+  f.remote.request = () => reply.promise;
+  const saving = f.save(true, { reviewer: { enabled: true } });
+  await f.sendOwner('first');
+  reply.resolve({ ok: true });
+  await saving;
+  await f.sendOwner('again');
+  assert.match(f.runtime().sent[0].roomNote, /reviewer = /);
+  assert.equal(f.runtime().sent[1].roomNote, undefined);
+});
 
 for (const kind of ['local', 'ssh']) {
   for (const agent of ['claude', 'codex', 'agy']) {
@@ -395,10 +540,78 @@ for (const kind of ['local', 'ssh']) {
   }
 }
 
+test('a queued note needs a delivery receipt and an unconfirmed one leaves the old team known', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', initialConductor: true });
+  await f.save(true, { reviewer: { enabled: true } });
+  const runtime = f.runtime(), id = randomUUID(), send = runtime.send;
+  runtime.send = async input => { runtime.sent.push(input); return { status: 'queued' }; };
+  await f.sendOwner('pending', id);
+  runtime.send = send;
+  runtime.receipt(id, 'unknown');
+  await f.sendOwner('next');
+  await f.sendOwner('again');
+  assert.deepEqual(runtime.sent.map(input => !!input.roomNote), [true, true, false]);
+});
+
+async function overlappingNotes(t) {
+  const f = await modeSwitchFixture(t, { agent: 'codex', initialConductor: true });
+  const runtime = f.runtime(), send = runtime.send, first = randomUUID(), second = randomUUID();
+  runtime.send = async input => { runtime.sent.push(input); return { status: 'queued' }; };
+  const reviewer = { reviewer: { enabled: true } }, developer = { developer: { enabled: true } };
+  await f.save(true, reviewer);
+  await f.sendOwner('first', first);
+  await f.save(true, developer);
+  await f.sendOwner('second', second);
+  runtime.send = send;
+  return { f, runtime, first, second, reviewer, developer };
+}
+
+test('overlapping notes keep their own receipts and a late rejection restores the preceding delivery', async t => {
+  const { f, runtime, first, second, reviewer, developer } = await overlappingNotes(t);
+  runtime.receipt(first, 'delivered');
+  runtime.receipt(second, 'delivered');
+  runtime.receipt(first, 'consumed');
+  await f.sendOwner('unchanged');
+  runtime.receipt(second, 'rejected');
+  await f.save(true, reviewer);
+  await f.sendOwner('previous');
+  await f.save(true, developer);
+  await f.sendOwner('retry');
+  assert.deepEqual(runtime.sent.map(input => input.roomNote?.match(/(reviewer|developer) = /)?.[1]),
+    ['reviewer', 'developer', undefined, undefined, 'developer']);
+});
+
+for (const reverse of [false, true]) test('rejecting both delivered notes restores the launch team, ' + (reverse ? 'newest' : 'oldest') + ' first', async t => {
+  const { f, runtime, first, second, reviewer } = await overlappingNotes(t);
+  const order = reverse ? [second, first] : [first, second];
+  await f.sendOwner('pending');
+  for (const id of order) runtime.receipt(id, 'delivered');
+  await f.sendOwner('unchanged');
+  for (const id of order) runtime.receipt(id, 'rejected');
+  await f.save(true, reviewer);
+  await f.sendOwner('retry');
+  await f.sendOwner('again');
+  assert.deepEqual(runtime.sent.map(input => input.roomNote?.match(/(reviewer|developer) = /)?.[1]),
+    ['reviewer', 'developer', undefined, undefined, 'reviewer', undefined]);
+});
+
+test('the last delivery before the bounded history becomes the baseline when all 256 later notes are rejected', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', initialConductor: true });
+  const runtime = f.runtime(), send = runtime.send, ids = [];
+  runtime.send = async ({ clientMessageId }) => { ids.push(clientMessageId); return { status: 'delivered' }; };
+  for (let i = 0; i <= 256; i++) {
+    await f.save(true, { [i % 2 ? 'developer' : 'reviewer']: { enabled: true } });
+    await f.sendOwner('change');
+  }
+  runtime.send = send;
+  for (const id of ids.slice(1)) runtime.receipt(id, 'rejected');
+  await f.sendOwner('unchanged');
+  assert.equal(runtime.sent.at(-1).roomNote, undefined);
+});
+
 test('a conductor started with its roles hears a role added later', async t => {
   const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'local', initialConductor: true });
-  // The launch the host freezes for the conversation (host-inputs.cjs): its roles are the team the lead was told.
-  f.routing.launch(f.project, false, f.sessions.get('pane').sessionId, { agent: 'codex', started: true });
+  // The launch the host froze for the conversation is the team the lead was told.
   await f.sendOwner('hello');
   assert.equal(f.runtime().sent.at(-1).roomNote, undefined);
   await f.save(true, { reviewer: { enabled: true, model: 'claude-haiku-5-5', effort: 'low' } });

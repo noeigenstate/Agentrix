@@ -6,7 +6,6 @@ const { setTimeout: delay } = require('node:timers/promises');
 const { createRoomEntries } = require('./room-entries.cjs');
 const { createRoomSend } = require('./room-send.cjs');
 const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName } = require('./room-launch.cjs');
-const { pendingDelivery } = require('./room-pending.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
 const { roomRecord, roomTargetRecord, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
@@ -28,53 +27,104 @@ function deliveryName(room, { target, runId }) {
   return roomSeatName(room, seat) ?? seat ?? '角色';
 }
 
+function inConversation(history, projectId, terminalId, segmentId) {
+  try { return history.context(projectId, terminalId).segmentIds.includes(segmentId); }
+  catch (error) {
+    if (isRoomClosed(error) || error?.notReady) return false;
+    throw error;
+  }
+}
+
+function appendNote(pending, message) {
+  const prior = pending.messages.get(message.id);
+  if (prior) {
+    if (message.recipients) for (const name of message.recipients) prior.recipients.add(name);
+    return;
+  }
+  if (pending.messages.size >= 8) { pending.omitted++; return; }
+  pending.messages.set(message.id, message);
+}
+
 function createRoomNotes(history) {
   const conversations = new Map();
-  function say(room, message) {
-    let recentNotes = conversations.get(room.terminalId);
+  const emptyBatch = () => ({ messages: new Map(), omitted: 0 });
+  function notesFor(room, segmentId) {
+    if (!inConversation(history, room.project.id, room.terminalId, segmentId)) return null;
+    let notes = conversations.get(room.terminalId);
     const thread = room.segmentIds[0];
-    if (recentNotes?.thread !== thread) {
-      recentNotes = { thread, messages: new Map(), omitted: 0 };
-      bounded(conversations, room.terminalId, recentNotes, 128);
+    if (notes?.thread !== thread) {
+      notes = { thread, pending: emptyBatch(), reported: new Map() };
+      bounded(conversations, room.terminalId, notes, 128);
     }
-    if (recentNotes.messages.has(message.id)) return;
-    if (recentNotes.messages.size >= 8) { recentNotes.omitted++; return; }
-    recentNotes.messages.set(message.id, message);
+    return notes;
+  }
+  // A receipt can be replayed after the lead has claimed the batch that mentioned it.
+  function firstDelivery(notes, id, recipient) {
+    const seen = notes.reported.get(id) ?? new Set();
+    if (seen.has(recipient)) return false;
+    seen.add(recipient);
+    bounded(notes.reported, id, seen, 512);
+    return true;
   }
   function delivered(room, entry, deliveries) {
-    say(room, { id: entry.id, at: entry.at, from: { kind: 'owner' },
-      to: { seatName: [...new Set(deliveries.map(item => deliveryName(room, item)))].join('、') }, text: entry.blocks[0].text });
+    // A message in a running role's inbox counts as taken: nothing later tells this room more about it.
+    const confirmed = deliveries.filter(item => ['delivered', 'started', 'resumed'].includes(item.status) || item.status === 'queued' && !item.blockedBy);
+    if (!confirmed.length) return;
+    const notes = notesFor(room, entry.segmentId);
+    if (!notes) return;
+    // A lead addressed directly already has the original message.
+    if (!entry.withLead) {
+      const recipients = new Set();
+      for (const item of confirmed) {
+        const key = item.target.runId ? 'run:' + item.target.runId : 'seat:' + item.target.seat;
+        if (firstDelivery(notes, entry.id, key)) recipients.add(deliveryName(room, item));
+      }
+      if (recipients.size) appendNote(notes.pending, { id: entry.id, at: entry.at, from: { kind: 'owner' }, recipients, text: entry.blocks[0].text });
+    }
+    for (const item of confirmed.filter(item => ['started', 'resumed'].includes(item.status))) {
+      const id = 'start:' + item.runId;
+      if (!firstDelivery(notes, id, 'lead')) continue;
+      appendNote(notes.pending, { id, at: Date.now(), from: { seatName: deliveryName(room, item) }, to: room.lead,
+        text: `已开始处理主人的消息：${entry.blocks[0].text}` });
+    }
   }
-  return { say, delivered,
+  return { delivered,
+    say(room, message) {
+      const notes = notesFor(room, room.segmentId);
+      if (notes) appendNote(notes.pending, message);
+    },
     forgetTerminal(terminalId) { conversations.delete(terminalId); },
     claimNote(projectId, terminalId) {
-      const pending = conversations.get(terminalId);
-      if (!pending) return null;
-      conversations.delete(terminalId);
-      if (history.context(projectId, terminalId).segmentIds[0] !== pending.thread) return null;
+      const notes = conversations.get(terminalId);
+      if (!notes?.pending.messages.size) return null;
+      if (history.context(projectId, terminalId).segmentIds[0] !== notes.thread) {
+        conversations.delete(terminalId);
+        return null;
+      }
+      const pending = notes.pending;
+      notes.pending = emptyBatch();
       const lines = [...pending.messages.values()].sort((a, b) => a.at - b.at)
-        .map(({ from, to, text }) => {
+        .map(({ from, to, recipients, text }) => {
           const clean = scrubText(text, { secretsOnly: true }).text.replace(/\s+/g, ' ').trim();
-          return `${label(from)} 对 ${label(to)}：${clean.slice(0, 150)}`;
+          return `${label(from)} 对 ${recipients ? [...recipients].join('、') : label(to)}：${clean.slice(0, 150)}`;
         });
       if (pending.omitted) lines.push(`另有 ${pending.omitted} 条，请查项目记录。`);
+      let restored = false;
       return { text: `你不在场时的对话\n${lines.join('\n')}`, restore() {
+        if (restored || conversations.get(terminalId) !== notes) return;
         try {
-          if (history.context(projectId, terminalId).segmentIds[0] !== pending.thread) return;
+          if (history.context(projectId, terminalId).segmentIds[0] !== notes.thread) return;
         } catch { return; } // The pane may have closed while the response was in flight.
-        const next = conversations.get(terminalId);
-        if (!next) bounded(conversations, terminalId, pending, 128);
-        else if (next.thread === pending.thread) {
-          const combined = new Map([...pending.messages, ...next.messages]);
-          next.messages = new Map([...combined].slice(0, 8));
-          next.omitted += pending.omitted + Math.max(0, combined.size - 8);
-        }
+        restored = true;
+        for (const message of notes.pending.messages.values()) appendNote(pending, message);
+        pending.omitted += notes.pending.omitted;
+        notes.pending = pending;
       } };
     },
   };
 }
 
-function createRoomStorage(memory, send, { say }, getObserver) {
+function createRoomStorage(history, memory, send, { say }, getObserver) {
   const recent = new Map();
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
   const write = async (room, row) => accepted(await memory.openProjectMemory(room.project, 'write', { entries: [row] }, room.cwd));
@@ -98,7 +148,10 @@ function createRoomStorage(memory, send, { say }, getObserver) {
       if (local) return [local.entry];
       return (await read(room, 'room-records', { key }))?.entries ?? [];
     },
-    publish: packet => send('room:entries', packet), said: say,
+    publish(packet, writingSegmentId) {
+      if (inConversation(history, packet.projectId, packet.terminalId, writingSegmentId)) send('room:entries', packet);
+    },
+    said: say,
     ownerMention: (room, info) => getObserver()?.observe?.(room.project, room.terminalId, info),
   });
   async function entries(room) {
@@ -303,7 +356,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   let decisionObserver = ownerDecision;
   const sshRuns = createSshRunStore(history.pendingDirectory, report);
   const ownerRuns = createOwnerRunRegistry(sshRuns), messages = new Map(), notes = createRoomNotes(history);
-  const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(memory, send, notes, () => decisionObserver);
+  const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(history, memory, send, notes, () => decisionObserver);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
     return { ...room, ...teamFor(room, routing(), memberPresence), provesTarget: async (messageId, runId, entry) => {
@@ -384,13 +437,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
         ? readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)
         : readReceipt(cwd, id)),
     async completeTargets(room, entry, deliveries) {
-      const delivered = deliveries.filter(item => !pendingDelivery(item) && !['failed', 'withdrawn'].includes(item.status));
-      // A message the lead got as well needs no note of it for the lead's next input: the lead read it, with every mark, itself.
-      if (delivered.length && !entry.withLead) notes.delivered(room, entry, delivered);
-      for (const item of delivered.filter(item => ['started', 'resumed'].includes(item.status))) {
-        notes.say(room, { id: 'start:' + item.runId, at: Date.now(), from: { seatName: deliveryName(room, item) }, to: room.lead,
-          text: `已开始处理主人的消息：${entry.blocks[0].text}` });
-      }
+      notes.delivered(room, entry, deliveries);
       const updated = { ...entry, deliveries, ...(deliveries.every(item => item.status === 'failed') && { delivery: 'failed' }) };
       if (!await feed.put(room, updated, { updateDelivery: true })) throw new Error('项目记录暂时无法保存送达状态。');
     },

@@ -262,6 +262,25 @@ test('a registration main verifies within 2 s succeeds: neither the helper wait 
   assert.equal(client.connected, true);
 });
 
+test('a disconnected helper cannot interrupt worker cleanup when the runtime publishes its stopping state', async t => {
+  const { registerClaudeWorker } = require('../electron/features/native-session/worker.cjs');
+  const transport = registrationChannel(), ready = Promise.withResolvers(), closed = Promise.withResolvers();
+  const run = { runId: randomUUID(), projectId: 'p', cwd: os.tmpdir(), agent: 'claude', allow: [] };
+  const control = transport.createDispatchControl({ resolveRun: () => run });
+  t.after(() => control.close());
+  registerClaudeWorker({ control, env: () => ({}), claude: { apiState: () => ({ status: 'ready' }), route: () => ({ billing: 'subscription' }),
+    create: (_, emit) => ({ start() {}, send() { ready.resolve(); return { status: 'queued' }; },
+      close() {
+        try { emit({ type: 'session.state', payload: { state: 'stopping' } }); closed.resolve(); }
+        catch (error) { closed.reject(error); }
+      } }) } });
+  const { address } = await control.listen(), client = await transport.connectDispatchControl({ address, ...run });
+  const result = assert.rejects(client.request('claude-sdk.run', { prompt: 'Work' }), /control_disconnected/);
+  await ready.promise;
+  client.close();
+  await Promise.all([closed.promise, result]);
+});
+
 test('a disconnected in-flight push reports unknown and never resends automatically', async t => {
   const id = randomUUID(), control = createDispatchControl({ resolveRun: () => ({ runId: id, projectId: 'p', cwd: os.tmpdir(), allow: [] }) });
   const { address } = await control.listen(); t.after(() => control.close());

@@ -98,9 +98,9 @@ test('fresh projects default to orchestrator only without creating a routing fil
     assert.equal(role(info, id).source, 'library');
     assert.equal(role(info, id).enabled, false);
   }
-  assert.deepEqual(store.setRouting('project', project.id, {
+  assert.equal(store.setRouting('project', project.id, {
     roles: { architect: { enabled: true, ...seat('haiku') }, gameplay: { enabled: true } },
-  }, info.routing.digest), { ok: true });
+  }, info.routing.digest).ok, true);
   const document = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(document.version, 2);
   assert.equal(Object.hasOwn(document, 'preset'), false);
@@ -131,7 +131,7 @@ test('fresh projects default to orchestrator only without creating a routing fil
   assert.equal(Object.hasOwn(loaded.config, 'preset'), false);
   assert.deepEqual(loaded.seats, v1DefaultSeats);
   assert.equal(role(loaded, 'devops').enabled, false);
-  assert.deepEqual(migrated.setRouting('project', project.id, loaded.config, loaded.routing.digest), { ok: true });
+  assert.equal((migrated.setRouting('project', project.id, loaded.config, loaded.routing.digest)).ok, true);
   const resaved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(resaved.version, 2);
   assert.equal(Object.hasOwn(resaved, 'preset'), false);
@@ -174,7 +174,7 @@ test('retired seats survive explicit enablement and model changes while untouche
   assert.equal(role(info, 'researcher'), undefined);
   assert.equal(role(info, 'ai'), undefined);
   assert.equal(fs.readFileSync(file, 'utf8'), bytes);
-  assert.deepEqual(store.setRouting('project', project.id, info.config, info.routing.digest), { ok: true });
+  assert.equal((store.setRouting('project', project.id, info.config, info.routing.digest)).ok, true);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(saved.version, 2);
   assert.equal(Object.hasOwn(saved, 'preset'), false);
@@ -204,7 +204,7 @@ test('legacy copy sources fill missing definitions and detach on save with their
   assert.equal(info.effective['x-research'].model, 'sonnet');
   assert.ok(!info.seats.includes('docs'));
   assert.equal(fs.readFileSync(file, 'utf8'), bytes);
-  assert.deepEqual(store.setRouting('project', project.id, info.config, info.routing.digest), { ok: true });
+  assert.equal((store.setRouting('project', project.id, info.config, info.routing.digest)).ok, true);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8')), current = store.seatsInfo(project.id);
   assert.equal(saved.roles['x-docs'].from, undefined);
   assert.equal(saved.roles['x-research'].from, undefined);
@@ -257,7 +257,7 @@ test('library moves and retired definition migration keep trusted legacy files a
   }
   const info = store.seatsInfo(project.id);
   const disabled = { ...info.config, roles: { ...info.config.roles, devops: seat('haiku') } };
-  assert.deepEqual(store.setRouting('project', project.id, disabled, digest), { ok: true });
+  assert.equal((store.setRouting('project', project.id, disabled, digest)).ok, true);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(Object.hasOwn(saved, 'preset'), false);
   assert.deepEqual(saved.roles.devops, { enabled: false, ...seat('haiku') });
@@ -280,7 +280,7 @@ test('history keeps unconfigured DevOps and Security enabled without changing th
     }
   } finally { db.close(); }
 
-  assert.deepEqual(open().setRouting('project', project.id, { roles: {} }, null), { ok: true });
+  assert.equal((open().setRouting('project', project.id, { roles: {} }, null)).ok, true);
   const bytes = fs.readFileSync(file, 'utf8');
   const openWithHistory = () => open({ getUsedSeats: createRunFacts({}).readUsedSeats, getProjects: () => [project, unrelated] });
   const store = openWithHistory(), info = store.seatsInfo(project.id);
@@ -294,7 +294,7 @@ test('history keeps unconfigured DevOps and Security enabled without changing th
 
   // The dialog omits a library role it has disabled and keeps other enabled roles in the payload.
   const disabled = { roles: { security: { enabled: true } } };
-  assert.deepEqual(store.setRouting('project', project.id, disabled, info.routing.digest), { ok: true });
+  assert.equal((store.setRouting('project', project.id, disabled, info.routing.digest)).ok, true);
   assert.deepEqual(JSON.parse(fs.readFileSync(file, 'utf8')).roles, { devops: { enabled: false }, security: { enabled: true } });
   const reopened = openWithHistory().seatsInfo(project.id);
   assert.equal(reopened.routing.state, 'trusted');
@@ -447,7 +447,7 @@ test('untouched legacy JSON definitions on the four verification roles upgrade a
   assert.deepEqual(role(store.seatsInfo('ssh'), 'security').definition, factory.security.zh);
   assert.equal(info.template.roles.qa?.definition, undefined);
 
-  assert.deepEqual(store.setRouting('project', project.id, info.config, digest), { ok: true });
+  assert.equal((store.setRouting('project', project.id, info.config, digest)).ok, true);
   const saved = JSON.parse(fs.readFileSync(file, 'utf8'));
   assert.equal(saved.roles.qa?.definition, undefined);
   assert.equal(saved.roles.reviewer?.definition, undefined);

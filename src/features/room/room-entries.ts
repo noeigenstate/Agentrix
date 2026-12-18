@@ -6,7 +6,7 @@ import type { AgentProvider } from '../../shared/agent-events';
 import type { RoomAgentSpeaker, RoomBlock, RoomDelivery, RoomDeliveryStatus, RoomEntry, RoomHistoryPage, RoomTarget } from '../../shared/room-types';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelName } from '../../shared/model-name.ts';
-import { roomKey, settledItems, type LiveEntry, type LiveItem } from './room-live';
+import { inPlaceOf, roomKey, settledItems, type LiveEntry, type LiveItem } from './room-live';
 
 // active: the current conversation's older records (main's activeEntries), drawn after the earlier segments with no switch line; what the live room
 // holds of them is left to it (withLive).
@@ -109,7 +109,7 @@ export const historyIds = (groups: readonly RoomGroup[]) => groups.flatMap(group
 
 // Main's newest word on the history's records, from what it pushed since a page was read (room:entries): a changed receipt, a run that ended or an
 // answer that came replaces the record it names or joins its segment by time, so a receipt drawn above the switch line is never stale and what a
-// segment said is drawn in it, never under the switch line. A group nothing changed is the same group.
+// segment said is drawn in it, never under the switch line; a receipt is merged as a bubble's is (inPlaceOf). A group nothing changed is the same group.
 export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string, LiveEntry>): readonly RoomGroup[] {
   if (!live.size) return groups;
   const pushed = new Map<string, Map<string, RoomEntry>>();
@@ -129,7 +129,7 @@ export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string,
     }
     const newer = new Map(pushed.get(group.segment.id));
     if (!newer.size) return group;
-    const entries = group.entries.map(entry => { const key = roomKey(entry.id), update = newer.get(key); newer.delete(key); return update ?? entry; });
+    const entries = group.entries.map(entry => { const key = roomKey(entry.id), update = newer.get(key); newer.delete(key); return update ? inPlaceOf(entry, update) : entry; });
     // Main's order: by time, a record with none first; records of one time keep theirs.
     if (newer.size) {
       entries.push(...newer.values());

@@ -22,7 +22,7 @@ const { ConversationLog } = require('../electron/conversation.cjs');
 
 const translate = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 
-function createFakeProvider(agent, { onStart, onClose, failNext } = {}) {
+function createFakeProvider(agent, { onStart, onClose, failNext, newSessionId = randomUUID } = {}) {
   const created = [];
   let nextFailure = failNext || null;
   const provider = {
@@ -45,7 +45,7 @@ function createFakeProvider(agent, { onStart, onClose, failNext } = {}) {
           throw error;
         }
         if (onStart) await onStart(entry, stream);
-        const id = spec.providerSessionId || randomUUID();
+        const id = spec.providerSessionId || newSessionId();
         entry.openedSessionId = id;
         stream.provider(id);
         // Replay a finished historical turn to prove replay never triggers completion notifications.
@@ -210,6 +210,7 @@ function createHarness(t, { claudePath = 'api-only', onStart, onClose, providers
   return {
     root, store, project, sessions, nativeSpecs, restorePlans, launchPlans, startupErrors,
     claude, codex, agy, router, host, publicState, startedTerminals, broadcasts, notifications, restore: id => lifecycle.restoreTerminal(id),
+    close: id => handlers.get('terminal:close')(id),
     restart: id => handlers.get('terminal:restart')(id),
     restartProject: id => handlers.get('terminal:restartProject')(id),
   };
@@ -265,6 +266,23 @@ test('restarting native Claude, Codex and Antigravity panes waits for old close 
   assert.equal(f.startedTerminals.length, 0, 'none of the native panes turned into a plain terminal');
   assert.deepEqual(f.notifications, [], 'history replay during restart never triggers completion notifications');
   assert.equal(f.project.unread, 0, 'history replay never triggers unread breathing glow');
+});
+
+test('pane and project restart reopen a fresh conversation in a previously closed primary before its first message', async t => {
+  const claude = createFakeProvider('claude', { newSessionId: () => null });
+  const f = createHarness(t, { providers: { claude } }), id = f.project.id;
+  f.host.startTerminal(id);
+  await f.close(id);
+  await f.restartProject(id);
+  assert.equal(f.sessions.has(id), false, 'the closed primary stays closed');
+  await f.router.start(id, { agent: 'claude' });
+  for (const restart of [f.restart, f.restartProject]) {
+    const before = f.sessions.get(id).nativeRuntimeSessionId;
+    await restart(id);
+    const pane = f.broadcasts.at(-1).projects[0].terminals[0];
+    assert.ok(pane.agent === 'claude' && pane.nativeRuntimeSessionId && pane.nativeRuntimeSessionId !== before);
+    assert.equal(pane.nativeRuntimeSessionId, f.sessions.get(id)?.nativeRuntimeSessionId);
+  }
 });
 
 test('restarting an owner plain terminal keeps it a plain terminal and never launches an agent', async t => {
@@ -393,6 +411,7 @@ test('a restart racing application quit closes the old session and never reopens
   assert.equal(f.router.has(f.project.id), false);
   assert.equal(f.sessions.has(f.project.id), false);
   assert.equal(f.codex.created.length, 1, 'never reopened while the application quits');
+  assert.equal(f.broadcasts.at(-1)?.projects[0].terminals[0].nativeRuntimeSessionId, null);
 });
 
 test('main hands the restart a readable quitting flag, so a restart during quit cannot open a new session', () => {

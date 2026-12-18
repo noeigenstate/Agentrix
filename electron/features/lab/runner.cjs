@@ -175,6 +175,7 @@ async function runTask(options) {
     const diff = await captureDiff(workspace, reference.diffFiles || reference.files?.map(entry => entry.file), control.signal);
     await fs.writeFile(path.join(artifacts, 'change.patch'), diff, { mode: 0o600 }); captured = true;
     const grade = await provider.grade(task, scope, ctx);
+    control.signal.throwIfAborted();
     if (!grade || typeof grade.passed !== 'boolean' || grade.score !== null &&
       !(Number.isFinite(grade.score) && grade.score >= 0 && grade.score <= 1) ||
       ![grade.testsPassed, grade.testsTotal].every(value => value === null || Number.isInteger(value) && value >= 0) ||
@@ -193,6 +194,7 @@ async function runTask(options) {
       result.reviewIssues = await gradeReview({
         task, diff, directory: artifacts, session, usage, signal: control.signal, timeoutMs: reviewTimeoutMs,
       });
+      control.signal.throwIfAborted();
     }
   } catch (error) {
     failure = error;

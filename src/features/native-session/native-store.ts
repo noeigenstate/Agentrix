@@ -5,7 +5,7 @@
 // at once, with what waited before it.
 import { useSyncExternalStore } from 'react';
 import type { AgentEvent, NativeDraft, NativeHandoff, SwitchState } from '../../shared/agent-events';
-import { onWorkspaceGone, projectGone, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
+import { onWorkspaceGone, projectGone, showingOf, terminalGone, type Gone } from '../../shared/workspace-gone.ts';
 import { nativeBridge } from './native-bridge.ts';
 import { type NativeHistory, type NativeModel, applyEvents, emptyModel, fromSnapshot, isOver, keepEarlier, prependHistoryEvents } from './native-model.ts';
 
@@ -13,7 +13,7 @@ export type NativeEntry = {
   model: NativeModel;
   // The session the owner closed the finished view of: a different session shows again.
   dismissed: string | null;
-  // The draft the session this one replaced left for it (snapshot.handoff); taken once per change by `takeHandoff`.
+  // Main's copy of the owner's drafts from the last snapshot, until `takeHandoff` takes it off (draft-handoff.ts says when it is used).
   handoff: NativeHandoff | null;
 };
 
@@ -26,7 +26,7 @@ const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed',
 
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null;
 let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
-const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>(), takenHandoffs = new Map<string, number>();
+const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
 // Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there.
@@ -77,23 +77,20 @@ async function load(terminalId: string) {
   // What waited for the frame is newer than the model: it folds on top of the snapshot with what arrives meanwhile.
   const early = takeBatch(terminalId);
   if (early.length) waiting.set(terminalId, [...early, ...waiting.get(terminalId) ?? []]);
-  const result = await bridge.snapshot(terminalId).catch(() => null);
-  // A terminal forgotten meanwhile (closed, its project removed) takes no entry back.
-  if (!loading.delete(terminalId)) return;
+  const showing = showingOf(terminalId), result = await bridge.snapshot(terminalId).catch(() => null);
+  // A terminal forgotten meanwhile (closed, its project removed) takes no entry back, also when it shows again and is being read anew.
+  if (showingOf(terminalId) !== showing || !loading.delete(terminalId)) return;
   const known = entries.get(terminalId), asked = waiting.get(terminalId) ?? [];
   waiting.delete(terminalId);
   const snapshot = result?.ok && result.value ? fromSnapshot(result.value) : null;
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model, resync: again } = applyEvents(base, asked);
-  publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: newHandoff(terminalId, result?.ok ? result.value?.handoff : undefined) ?? known?.handoff ?? null });
+  publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null });
   if (again) {
     if (asked.some(leadBindingChanged)) void load(terminalId);
     else resync(terminalId);
   }
 }
-
-// A snapshot's handoff, unless this terminal already took that change's.
-const newHandoff = (terminalId: string, handoff: NativeHandoff | undefined) => (handoff && takenHandoffs.get(terminalId) !== handoff.changeId ? handoff : null);
 
 function onEvent(event: AgentEvent) {
   const terminalId = event.terminalId, known = entries.get(terminalId);
@@ -102,7 +99,7 @@ function onEvent(event: AgentEvent) {
   if (terminalGone(terminalId)) return;
   const rebound = leadBindingChanged(event);
   if (!known || loading.has(terminalId) || rebound) {
-    // A committed lead already has a complete new binding and the owner's draft in its snapshot.
+    // A committed lead already has a complete new binding in its snapshot.
     if (rebound) { clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId); }
     waiting.set(terminalId, [...waiting.get(terminalId) ?? [], event]);
     void load(terminalId);
@@ -126,8 +123,7 @@ function flush(terminalId: string) {
     void load(terminalId);
     return;
   }
-  // A change that has settled may have left a draft in the snapshot for this session to take.
-  if (again || events.some(event => !event.replay && event.type === 'switch.updated' && event.payload.phase === 'stable')) resync(terminalId);
+  if (again) resync(terminalId);
 }
 
 function listen() {
@@ -195,7 +191,8 @@ export function loadEarlierNativeHistory(terminalId: string): Promise<boolean> {
   const known = entries.get(terminalId), ask = nativeBridge()?.historyPage, sessionId = known?.model.identity?.runtimeSessionId, cursor = known?.model.history.cursor;
   if (!known || !ask || !sessionId || !cursor || !known.model.history.hasEarlier) return Promise.resolve(false);
   publish(terminalId, withHistory(known, { loading: true, error: null }));
-  const asking = ask(terminalId, sessionId, { cursor }).catch(failed).then(result => {
+  const showing = showingOf(terminalId), asking = ask(terminalId, sessionId, { cursor }).catch(failed).then(result => {
+    if (showingOf(terminalId) !== showing) return false;
     historyAsks.delete(terminalId);
     const now = entries.get(terminalId);
     if (!now || now.model.identity?.runtimeSessionId !== sessionId || now.model.history.cursor !== cursor) return false;
@@ -235,23 +232,21 @@ export function dismissSwitchNote(terminalId: string, state: SwitchState) {
   listeners.forEach(listener => listener());
 }
 
-// The draft the previous session left for this terminal's new one, once per change: it is gone from the entry when taken and a later snapshot
-// of the same change does not bring it back, so a remounted view never puts the same words back.
+// Main's copy of the drafts, taken off the entry: its pictures stay in memory no longer than it takes to read them.
 export function takeHandoff(terminalId: string): NativeDraft | null {
   const known = entries.get(terminalId), handoff = known?.handoff;
   if (!known || !handoff) return null;
-  takenHandoffs.set(terminalId, handoff.changeId);
   publish(terminalId, { ...known, handoff: null });
   return handoff.draft;
 }
 
-// Terminals the workspace no longer has (closed, or their project removed), and removed projects: their sessions, main's word on them, the drafts
-// they took, their timers and the projects' usage revisions go, so a long-lived window holds only what it still shows.
+// Terminals the workspace no longer has (closed, or their project removed), and removed projects: their sessions, main's word on them,
+// their timers and the projects' usage revisions go, so a long-lived window holds only what it still shows.
 function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
     takeBatch(id); clearTimeout(resyncing.get(id));
-    for (const held of [resyncing, waiting, mainSessions, takenHandoffs, historyAsks]) held.delete(id);
+    for (const held of [resyncing, waiting, mainSessions, historyAsks]) held.delete(id);
     loading.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
@@ -268,6 +263,6 @@ export function disposeNativeStore() {
   for (const timer of resyncing.values()) clearTimeout(timer);
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();
-  entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); takenHandoffs.clear(); projectRevisions.clear(); listeners.clear();
+  entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear(); listeners.clear();
   mainSessions.clear();
 }

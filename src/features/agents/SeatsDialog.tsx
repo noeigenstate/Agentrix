@@ -130,6 +130,7 @@ type SeatsDialogProps = {
   info: SeatsInfo; projectId?: string; terminalId?: string;
   onClose: () => void;
   onError: (message: string) => void;
+  onSaved?: () => void;
 };
 
 const remoteCatalogAgent = adapters().find(({ manifest }) => manifest.models.remoteCatalog)?.manifest.id;
@@ -160,6 +161,19 @@ export function useListAge(catalogAt: SeatsInfo['catalogAt']) {
   }, [due, woken]);
 }
 
+type Snapshot = { config: RoutingConfig; digest: string | null };
+type Write = { scope: Scope; config: RoutingConfig; base: string | null; digest?: string };
+
+// A missing read or an incomplete file snapshot cannot supply a new base. Keep a newer watch result, including a deletion,
+// or use the config and digest from the write together.
+function afterWrite(now: SeatsInfo, next: SeatsInfo | null, { scope, config, base, digest }: Write): SeatsInfo {
+  if (scope === 'template') return next ?? { ...now, template: config };
+  if (!digest) return next ?? { ...now, config };
+  if (next && (next.routing.digest || next.routing.state === 'absent' || next.routing.notice === 'file-deleted')) return next;
+  if (now.routing.digest !== base && (now.routing.digest || now.routing.notice === 'file-deleted')) return now;
+  return { ...(next ?? now), config, routing: { layer: 'file', state: 'trusted', remote: false, path: now.routing.path, digest, actions: [] } };
+}
+
 function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   const [notice, setNotice] = useState<Notice | null>(null);
   const [refreshed, setRefreshed] = useState<SeatsInfo | null>(null);
@@ -168,24 +182,31 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   const remote = given.routing?.remote === true;
   const reading = useRef<'dialog' | 'manual' | null>(null), queued = useRef(false), alive = useRef(true);
   const [moved, setMoved] = useState(() => given.defaultsMoved ?? []);
-  const readVersion = useRef(0);
+  const readVersion = useRef(0), shown = useRef({ version: 0, info: given });
   const rememberMoved = (next: SeatsInfo | null) => {
     if (alive.current && next?.defaultsMoved?.length) setMoved(next.defaultsMoved);
   };
-  const loadInfo = async () => {
-    if (!window.agentrix?.routingSeats) return;
-    const version = ++readVersion.current;
-    const next = await window.agentrix.routingSeats(projectId ?? null, terminalId).catch(() => null);
-    rememberMoved(next);
-    if (!next || !alive.current || version !== readVersion.current) return;
+  // Answers may come back out of order: one asked for before the answer on screen never takes its place.
+  const show = (version: number, next: SeatsInfo) => {
+    if (version < shown.current.version) return;
+    shown.current = { version, info: next };
     setRefreshed(next);
-    return next;
+  };
+  // Returns the newest state known once this read is answered; nothing when it failed.
+  const loadInfo = async (write?: Write) => {
+    const version = ++readVersion.current;
+    const next = await window.agentrix?.routingSeats?.(projectId ?? null, terminalId).catch(() => null) ?? null;
+    rememberMoved(next);
+    const snapshot = write ? afterWrite(shown.current.info, next, write) : next;
+    if (!alive.current || !snapshot) return;
+    show(version, snapshot);
+    return shown.current.info;
   };
   useEffect(() => {
     alive.current = true;
     void refresh(true);
     const off = window.agentrix?.onRouting?.(() => { void loadInfo(); });
-    return () => { alive.current = false; readVersion.current++; off?.(); };
+    return () => { alive.current = false; off?.(); };
   }, []);
   useEffect(() => { setRefreshed(null); rememberMoved(given); }, [given]);
 
@@ -215,9 +236,9 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
       const [next] = await Promise.all([window.agentrix.refreshRouting(projectId ?? null, terminalId ?? null, opening ? 'dialog' : 'manual'), remoteRead]);
       // Main reports moves once. Keep the receipt even if another read wins the data refresh.
       rememberMoved(next);
-      if (!alive.current || version !== readVersion.current) return;
+      if (!alive.current) return;
       if (next) {
-        setRefreshed(next);
+        show(version, next);
         if (!opening) setNotice({ kind: 'ok', text: t('模型列表已刷新') });
       }
       else if (!opening) setNotice({ kind: 'error', text: t('没有刷新：没有可用的座位信息') });
@@ -233,34 +254,116 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
     remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
-type ScopeDraft = { config: RoutingConfig; base: string | null };
+type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean };
+type Drafts = Partial<Record<Scope, ScopeDraft>>;
+type Sending = { scope: Scope; config: RoutingConfig; result: ReturnType<typeof saveSeats> } | null;
 
-function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
+// How many roles, with the mode and the order, differ between two cleaned drafts.
+function differences(a: RoutingConfig, b: RoutingConfig) {
+  const ids = new Set([...Object.keys(a.roles), ...Object.keys(b.roles)]);
+  return [...ids].filter(id => !sameRoleConfig(a.roles[id], b.roles[id])).length + Number(!!a.conductor !== !!b.conductor)
+    + Number(String(a.order ?? '') !== String(b.order ?? ''));
+}
+
+// A draft's unsaved changes: against what is on its way to main while a save runs, else against what is saved.
+function unsavedIn(info: SeatsInfo, draft?: ScopeDraft, sending?: RoutingConfig) {
+  if (!draft) return 0;
+  return differences(cleanDraft(info, draft.config), sending ?? cleanDraft(info, draft.base.config));
+}
+
+// The editor still holds the displayed role even if the rest of the draft just finished saving.
+function keepDraft(info: SeatsInfo, draft: ScopeDraft) {
+  return draft.editing || unsavedIn(info, draft) ? draft : undefined;
+}
+
+// Saves the scope's draft, and holds a close asked for meanwhile until main answers: saved, the dialog goes; not saved, it stays with the
+// draft and the reason. `stay` takes that close back: the owner went on editing.
+function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (previous: Drafts) => Drafts) => void, { projectId, onError, onSaved, onClose }: SeatsDialogProps) {
+  const { info, alive, setNotice, loadInfo } = source;
+  const [sending, setSending] = useState<Sending>(null), [conflict, setConflict] = useState(false);
+  const [slow, setSlow] = useState(false), [discarding, setDiscarding] = useState(false);
+  const leaving = useRef(false), detached = useRef(false);
+  const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
+  useEffect(() => () => clearTimeout(timer.current), []);
+  const watch = () => {
+    clearTimeout(timer.current);
+    timer.current = setTimeout(() => setSlow(true), 8000);
+  };
+  const stay = () => { leaving.current = false; };
+  const leave = () => {
+    setDiscarding(false);
+    if (sending && !slow) { leaving.current = true; return; }
+    if (sending) {
+      detached.current = true;
+      // A successful write may already be waiting on a read that never finishes.
+      void sending.result.then(result => { if (result.ok) onSaved?.(); });
+    }
+    onClose();
+  };
+  const send = async (scope: Scope, config: RoutingConfig, draft: ScopeDraft) => {
+    setNotice(null);
+    const base = draft.base.digest;
+    setDrafts(previous => ({ ...previous, [scope]: draft }));
+    const request = saveSeats(window.agentrix, scope, projectId ?? null, config, base);
+    setSending({ scope, config, result: request });
+    watch();
+    const result = await request;
+    const failure = result.ok ? '' : t('没有保存：{message}', { message: result.error ? routingError(result.error) : result.message });
+    if (result.ok && alive.current && !detached.current && !leaving.current) {
+      watch();
+      await loadInfo({ scope, config, base, digest: result.digest });
+    }
+    clearTimeout(timer.current);
+    if (!alive.current || detached.current) { if (failure) onError(failure); return; }
+    if (result.ok && leaving.current) { onClose(); return; }
+    if (!result.ok) {
+      stay();
+      setNotice({ kind: 'error', text: failure });
+    }
+    if (scope === 'project') setConflict(!result.ok && result.error?.code === 'file-changed');
+    setDrafts(previous => {
+      const current = previous[scope];
+      if (!current) return previous;
+      const updated = result.ok ? { ...current, base: { config, digest: result.digest ?? base } } : current;
+      return { ...previous, [scope]: keepDraft(info, updated) };
+    });
+    setDiscarding(false);
+    setSlow(false);
+    setSending(null);
+  };
+  return { sending, conflict, setConflict, send, leave, stay, slow, discarding, setDiscarding };
+}
+
+function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps) {
   const { info, catalog, alive, setNotice, loadInfo } = source;
-  const [scope, setScope] = useState<Scope>(() => startScope(info, projectId));
-  const [drafts, setDrafts] = useState<Partial<Record<Scope, ScopeDraft>>>({});
-  const [saving, setSaving] = useState(false);
-  const [discarding, setDiscarding] = useState(false);
-  const [stale, setStale] = useState(false);
-  const original = configFor(info, scope), current = drafts[scope], config = current?.config ?? original;
+  const [scope, setScope] = useState<Scope>(() => startScope(info, props.projectId));
+  const [drafts, setDrafts] = useState<Drafts>({});
+  const { sending, conflict, setConflict, send, leave, stay, slow, discarding, setDiscarding } = useSave(source, setDrafts, props);
+  const original = configFor(info, scope);
+  const current = drafts[scope] ?? { config: original, base: { config: original, digest: info.routing.digest } };
+  const { config } = current;
+  // A watch can see our own write before its reply identifies the new digest.
+  const stale = scope === 'project' && (conflict || sending?.scope !== 'project' && current.base.digest !== info.routing.digest);
   const roles = draftRoles(info, config), working = resolveDraftSeats(info.defaults, roles, config), baseline = baselineFor(info, scope);
   const enabled = roles.filter(role => role.enabled), live = Object.fromEntries(enabled.flatMap(role => working[role.id] ? [[role.id, working[role.id]]] : []));
   const team = enabled.filter(role => role.kind !== 'lead').map(role => role.id);
   const clean = cleanDraft(info, config);
-  const saved = cleanDraft(info, original);
-  const roleIds = new Set([...Object.keys(clean.roles), ...Object.keys(saved.roles)]);
-  const count = [...roleIds].filter(id => !sameRoleConfig(clean.roles[id], saved.roles[id])).length + Number(!!clean.conductor !== !!saved.conductor)
-    + Number(String(clean.order ?? '') !== String(saved.order ?? ''));
-  const dirty = !!current && count > 0;
+  const changes = (key: Scope) => unsavedIn(info, drafts[key], sending?.scope === key ? sending.config : undefined);
+  const unsaved = { project: changes('project'), template: changes('template') };
+  const count = unsaved[scope], dirty = count > 0;
   const teamError = checkTeamRules(roles);
   const refusal = firstRefusal(live, catalog);
   const createFile = scope === 'project' && !info.routing.remote && info.routing.state === 'absent';
   const { state: routingState, actions } = info.routing;
   const mayOverwrite = scope === 'template' || routingState === 'trusted' || routingState === 'absent' ||
     routingState === 'rejected' && actions.includes('overwrite');
-  const setConfig = (next: RoutingConfig, base = info.routing.digest) => setDrafts(previous => ({
-    ...previous, [scope]: { config: next, base: previous[scope] ? previous[scope]!.base : base },
-  }));
+  const setConfig = (next: RoutingConfig, editing = false) => {
+    stay();
+    const draft = { config: next, base: current.base, editing };
+    const kept = sending?.scope === scope ? draft : keepDraft(info, draft);
+    if (!kept && scope === 'project') setConflict(false);
+    setDrafts(previous => ({ ...previous, [scope]: kept }));
+  };
   const setDraft = (next: SeatMap) => setConfig(updateDraftSeats(config, working, next));
   const reset = () => {
     setConfig({ roles: {} });
@@ -269,32 +372,18 @@ function useDraft(source: ReturnType<typeof useCatalog>, projectId?: string) {
   };
   const reload = async () => {
     if (!await loadInfo() || !alive.current) return;
-    setDrafts(previous => ({ ...previous, project: undefined }));
-    setStale(false);
+    setDrafts(previous => previous.project === drafts.project ? { ...previous, project: undefined } : previous);
+    setConflict(false);
     setNotice({ kind: 'ok', text: t('已重新载入配置') });
   };
   const save = async () => {
-    if ((!dirty && !createFile) || refusal || teamError || saving || !mayOverwrite) return;
-    setNotice(null);
-    setSaving(true);
-    const result = await saveSeats(window.agentrix, scope, projectId ?? null, clean, current ? current.base : info.routing.digest);
-    if (!alive.current) return;
-    if (result.ok) {
-      await loadInfo();
-      if (!alive.current) return;
-      setDrafts(previous => ({ ...previous, [scope]: undefined }));
-    }
-    setSaving(false);
-    if (result.ok) return;
-    if (result.error?.code === 'file-changed') setStale(true);
-    const message = result.error ? routingError(result.error) : result.message;
-    setNotice({ kind: 'error', text: t('没有保存：{message}', { message }) });
+    if ((dirty || createFile) && !refusal && !teamError && !sending && mayOverwrite) await send(scope, clean, current);
   };
   return {
-    baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving, createFile, mayOverwrite, stale, reload,
-    hasDrafts: dirty || !!drafts[scope === 'project' ? 'template' : 'project'],
+    baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving: !!sending, createFile, mayOverwrite, stale, reload,
+    hasDrafts: unsaved.project + unsaved.template > 0,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
-    discardShown: discarding, setDiscarding, setDraft, setConfig, changeScope: setScope, reset, save,
+    discardShown: discarding, setDiscarding, setDraft, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
   };
 }
 
@@ -307,7 +396,7 @@ function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<t
   return { seatName };
 }
 
-function usePanels({ dirty, discardShown, setDiscarding }: ReturnType<typeof useDraft>, onClose: () => void) {
+function usePanels({ hasDrafts, saving, canReset, stale, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
   const [query, setQuery] = useState('');
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [nowOpen, setNowOpen] = useState(false);
@@ -339,9 +428,16 @@ function usePanels({ dirty, discardShown, setDiscarding }: ReturnType<typeof use
     }
     (panel.querySelector<HTMLElement>('button:not(:disabled)') ?? panel).focus({ preventScroll: true });
   }, [discardShown]);
+  // A focused button that becomes disabled or goes away (保存路由, 恢复默认, 重新载入配置) leaves the focus on the page, where Esc and Tab miss the dialog.
+  useLayoutEffect(() => {
+    const active = document.activeElement;
+    if (active && (active === document.body || active.matches(':disabled'))) dialog.current?.focus({ preventScroll: true });
+  }, [saving, canReset, stale]);
   // Closing with an unsaved draft asks once, inline.
   const close = () => {
-    if (!dirty || discardShown) { onClose(); return; }
+    if (!slow && (!hasDrafts || discardShown)) { leave(); return; }
+    if (discardShown) return;
+    stay();
     const panel = dialog.current, active = document.activeElement;
     beforeDiscard.current = panel && active !== panel && panel.contains(active) ? active as HTMLElement : null;
     setDiscarding(true);
@@ -408,7 +504,7 @@ function choiceActions(
   source: ReturnType<typeof useCatalog> & ReturnType<typeof routingNames>, draft: ReturnType<typeof useDraft>, popup: ReturnType<typeof useMenu>,
 ) {
   const { label, seatName, catalog, setNotice } = source;
-  const { working, setDraft, setDiscarding, saving } = draft;
+  const { working, setDraft, setDiscarding } = draft;
   const { custom, setCustom, closeMenu } = popup;
   const modelReason = (slot: SlotId, model?: string) => model && draft.enabled.some(role => role.id === slot && role.kind === 'lead')
     && !canLead(adapterOfModel(model).manifest) ? t('此 CLI 当前只能用于被派出的角色。') : undefined;
@@ -418,7 +514,6 @@ function choiceActions(
     return t(REFUSALS[result.reason]);
   };
   const apply = (result: Edit, success: string, model = '') => {
-    if (saving) return;
     if (result.ok) { setDraft(result.map); setDiscarding(false); setNotice({ kind: 'info', text: success }); return; }
     const text = refusalText(result, model);
     if (text) setNotice({ kind: 'error', text });
@@ -445,7 +540,7 @@ function choiceActions(
     apply(result, t('草稿 · {seat} 换成 {model}', { seat: seatName(slot), model: label(model) }));
     closeMenu();
   };
-  const edit = (result: Edit) => { if (!saving && result.ok) { setDraft(result.map); setDiscarding(false); } };
+  const edit = (result: Edit) => { if (result.ok) { setDraft(result.map); setDiscarding(false); } };
   return { assign, drop, submitCustom, edit };
 }
 
@@ -488,7 +583,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
   return { over, ghost, startDrag, dragged };
 }
 
-type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole; idLocked?: boolean; base: string | null };
+type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole; idLocked?: boolean };
 
 function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType<typeof useDraft>, { dialog }: ReturnType<typeof usePanels>) {
   const [editor, setEditor] = useState<EditorState | null>(null);
@@ -497,9 +592,10 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     ...Object.keys(draft.config.roles), ...Object.keys(source.info.template.roles), ...Object.keys(source.info.config?.roles ?? {}),
     ...(source.info.currentRoles ?? []).map(role => role.id),
   ])];
-  const open = (next: Omit<EditorState, 'base'>) => {
+  const open = (next: EditorState) => {
     if (!editor) opener.current = document.activeElement as HTMLElement | null;
-    setEditor({ ...next, base: source.info.routing.digest });
+    draft.setConfig(draft.config, true);
+    setEditor(next);
   };
   useEffect(() => {
     if (editor || opener.current === undefined) return;
@@ -507,7 +603,7 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     target?.focus({ preventScroll: true });
     opener.current = undefined;
   }, [editor]);
-  const close = () => setEditor(null);
+  const close = () => { draft.setConfig(draft.config); setEditor(null); };
   const edit = (role: TeamRole) => open({
     id: role.id, existing: role, idLocked: Object.hasOwn(configFor(source.info, draft.scope).roles, role.id),
     initial: role.source === 'custom' ? draft.config.roles[role.id] : { name: role.name, definition: roleDefinition(role) },
@@ -515,12 +611,12 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
   const customFull = draft.roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
   // 新建角色 starts blank in the editor.
   const create = () => {
-    if (draft.saving || customFull) return;
+    if (customFull) return;
     open({ id: nextRoleId('role', taken), initial: { name: '', definition: blankDefinition(), enabled: true } });
   };
   // 派遣同角色 adds a numbered, enabled copy right after its source without opening the editor.
   const spawn = (from: TeamRole) => {
-    if (draft.saving || customFull || draft.enabled.length >= MAX_ENABLED_ROLES) return;
+    if (customFull || draft.enabled.length >= MAX_ENABLED_ROLES) return;
     const id = nextRoleId(from.source === 'custom' ? from.from ?? 'role' : from.id, taken), own = draft.config.roles[from.id];
     const seat = own?.model && own.effort ? { model: own.model, effort: own.effort, fast: own.fast } : getSlot(draft.working, from.id);
     const value = spawnRole(id, from, draft.roles, seat && { ...seat, fresh: own?.fresh });
@@ -538,8 +634,8 @@ function useRoleActions(source: ReturnType<typeof useCatalog>, draft: ReturnType
     if (renamed) delete roles[renamed];
     // A renamed role keeps that card's place.
     const order = draft.config.order?.map(item => item === renamed ? id : item);
-    draft.setConfig({ ...draft.config, roles, ...(order && { order }) }, editor?.base);
-    close();
+    draft.setConfig({ ...draft.config, roles, ...(order && { order }) });
+    setEditor(null);
   };
   const remove = (role: TeamRole) => {
     const roles = { ...draft.config.roles };
@@ -599,9 +695,9 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
 }
 
 function useDialogState(props: SeatsDialogProps) {
-  const catalog = useCatalog(props), draft = useDraft(catalog, props.projectId);
+  const catalog = useCatalog(props), draft = useDraft(catalog, props);
   const source = { ...catalog, ...routingNames(catalog, draft) };
-  const panels = usePanels({ ...draft, dirty: draft.hasDrafts }, props.onClose), popup = useMenu(source, panels);
+  const panels = usePanels(draft), popup = useMenu(source, panels);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
   useEffect(() => {
     if (!review.visible) return;
@@ -610,7 +706,7 @@ function useDialogState(props: SeatsDialogProps) {
   const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
   const [tab, setTab] = useState<Tab>('team'), [memoryCount, setMemoryCount] = useState<number>();
   const switchTab = (next: Tab) => { popup.setMenu(null); panels.setPaletteOpen(false); setTab(next); };
-  const reorder = useReorder(!!draft.config.conductor && !draft.saving && tab === 'team' && !review.visible, draft.scope, draft.team,
+  const reorder = useReorder(!!draft.config.conductor && tab === 'team' && !review.visible, draft.scope, draft.team,
     ids => { roles.arrange(ids); return Promise.resolve(); }, ROLE_CARDS);
   const { dialog, nowOpen, nowButton, paletteOpen, paletteButton, setNowOpen, setPaletteOpen, close } = panels;
   const { menu, closeMenu } = popup;
@@ -675,7 +771,7 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
 }
 
 function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; library?: boolean }) {
-  const { saving, enabled, roles, team } = state.draft, { edit, spawn, change, remove, move } = state.roles;
+  const { enabled, roles, team } = state.draft, { edit, spawn, change, remove, move } = state.roles;
   const place = library ? -1 : team.indexOf(role.id);
   const lock = role.locked.includes('enabled');
   const full = enabled.length >= MAX_ENABLED_ROLES, copiesFull = roles.filter(role => role.source === 'custom').length >= MAX_CUSTOM_ROLES;
@@ -692,26 +788,26 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
   const reasonId = `seats-${role.id}-${library ? 'library' : 'menu'}-lock`;
   const spawnReasonId = library ? copiesFull ? 'seats-library-custom-limit' : 'seats-library-enabled-limit' : 'seats-menu-spawn-limit';
   return <div className={library ? 'seats-role-actions' : 'seats-menu-list'}>
-    <button type="button" className={cls} role={itemRole} data-edit-role={role.id} disabled={saving} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
-    <button type="button" className={cls} role={itemRole} data-toggle-role={role.id} disabled={saving || !!library && !!toggleReason}
+    <button type="button" className={cls} role={itemRole} data-edit-role={role.id} onClick={() => run(() => edit(role))}>{t('角色设置')}</button>
+    <button type="button" className={cls} role={itemRole} data-toggle-role={role.id} disabled={!!library && !!toggleReason}
       aria-disabled={!!toggleReason || undefined} aria-describedby={toggleReason ? reasonId : undefined}
       onClick={() => { if (!toggleReason) membership(() => change(role, { enabled: !role.enabled })); }}>
       {t(role.enabled ? library ? '移出团队' : '停用' : '加入团队')}
     </button>
     {toggleReason && <span id={reasonId} className="seats-role-reason" data-role-lock="membership">{toggleReason}</span>}
     {canSpawn && <>
-      <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id} disabled={saving || !!library && !!spawnReason}
+      <button type="button" className={cls} role={itemRole} data-spawn-same-role={role.id} disabled={!!library && !!spawnReason}
         aria-disabled={!!spawnReason || undefined} aria-describedby={spawnReason ? spawnReasonId : undefined}
         onClick={() => { if (!spawnReason) run(() => spawn(role)); }}>{t('派遣同角色')}</button>
       {!library && spawnReason && <span id={spawnReasonId} className="seats-role-reason" data-role-lock="spawn">{spawnReason}</span>}
     </>}
-    {custom && <button type="button" className={cls} role={itemRole} disabled={saving || !!library && lock}
+    {custom && <button type="button" className={cls} role={itemRole} disabled={!!library && lock}
       aria-disabled={lock || undefined} aria-describedby={lock ? reasonId : undefined}
       onClick={() => { if (!lock) membership(() => remove(role)); }}>{t('删除角色')}</button>}
     {place >= 0 && <>
-      <button type="button" className={cls} role={itemRole} data-move-role="-1" disabled={saving || place === 0}
+      <button type="button" className={cls} role={itemRole} data-move-role="-1" disabled={place === 0}
         onClick={() => run(() => move(role, -1))}>{t('前移')}</button>
-      <button type="button" className={cls} role={itemRole} data-move-role="1" disabled={saving || place === team.length - 1}
+      <button type="button" className={cls} role={itemRole} data-move-role="1" disabled={place === team.length - 1}
         onClick={() => run(() => move(role, 1))}>{t('后移')}</button>
     </>}
   </div>;
@@ -720,7 +816,7 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
 function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart & {
   query: string; setQuery: (value: string) => void; filter: string; setFilter: (value: string) => void;
 }) {
-  const { roles, enabled, saving } = state.draft;
+  const { roles, enabled } = state.draft;
   const customCount = roles.filter(role => role.source === 'custom').length;
   const search = query.trim().toLocaleLowerCase();
   // Every role Agentrix ships is built in, the library's included; only the owner's own roles are not.
@@ -740,7 +836,7 @@ function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart &
       <span>{t('自定义 {custom}/{limit} · 已启用 {enabled}/{total}', {
         custom: customCount, limit: MAX_CUSTOM_ROLES, enabled: enabled.length, total: MAX_ENABLED_ROLES,
       })}</span>
-      <button type="button" className="seats-btn" data-new-role disabled={saving || customCount >= MAX_CUSTOM_ROLES}
+      <button type="button" className="seats-btn" data-new-role disabled={customCount >= MAX_CUSTOM_ROLES}
         onClick={() => state.roles.create()}>{t('新建角色')}</button>
       {(enabled.length >= MAX_ENABLED_ROLES || customCount >= MAX_CUSTOM_ROLES) && <div className="seats-library-limits">
         {enabled.length >= MAX_ENABLED_ROLES && <p id="seats-library-enabled-limit" data-role-limit="enabled">{enabledLimit()}</p>}
@@ -771,7 +867,7 @@ function RetiredTag({ state, role, stop }: DialogPart & { role: TeamRole; stop?:
   const heir = state.draft.roles.find(item => item.id === role.deprecated!.replacement), words = t('已下线，建议改用「{role}」', { role: heir ? roleName(heir) : role.deprecated.replacement });
   return <>
     <span className="seats-tag is-retired" title={words} data-role-retired={role.id}>{t('已下线')}<span className="seats-sr-only">{words}</span></span>
-    {stop && role.enabled && <button type="button" className="seats-btn is-small" data-retire-role={role.id} disabled={state.draft.saving} title={words}
+    {stop && role.enabled && <button type="button" className="seats-btn is-small" data-retire-role={role.id} title={words}
       onClick={() => state.roles.change(role, { enabled: false })}>{t('停用')}</button>}
   </>;
 }
@@ -813,7 +909,7 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
     </div>
     {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
     {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
-      aria-pressed={!!state.draft.config.conductor} disabled={state.draft.saving}
+      aria-pressed={!!state.draft.config.conductor}
       onClick={() => state.draft.setConfig({ ...state.draft.config, conductor: !state.draft.config.conductor })}>
       <i className="seats-conductor-knob" aria-hidden="true" />{t(state.draft.config.conductor ? '指挥家模式：开' : '指挥家模式：关')}</button>}
     <SeatPicker state={state} role={role} />
@@ -910,10 +1006,10 @@ function ModelPalette({ state }: DialogPart) {
 }
 
 function RoutingStatus({ state }: DialogPart) {
-  const { info } = state.source, { scope, dirty, count } = state.draft;
+  const { info } = state.source, { scope, dirty, count, saving, slow } = state.draft;
   const reviewStatus = state.review.visible && (info.routing.state === 'pending' ? '等你确认' : info.routing.state === 'invalid' ? '文件未应用' : null);
   return <span className="seats-effective" data-routing-status role="status">
-    {reviewStatus ? t(reviewStatus) : dirty ? <>
+    {saving ? t(slow ? '保存还没有结果' : '正在保存…') : reviewStatus ? t(reviewStatus) : dirty ? <>
       <span aria-hidden="true">●</span>{count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
     </> : <>
       <span aria-hidden="true">✓</span>{t(scope === 'project' ? '已保存，立即生效' : '已保存')}
@@ -928,7 +1024,7 @@ function DialogHeader({ state }: DialogPart) {
   const { projectId } = state.props;
   const { routing } = info;
   const switchScope = (scope: Scope) => { state.switchTab('team'); changeScope(scope); };
-  const busy = saving || state.review.busy;
+  const { busy } = state.review;
   const saveLabel = createFile ? '为本项目创建配置' : scope === 'template' ? '保存模板' : '保存路由';
   const createHint = t('创建 .agentrix/routing.json。');
   const projectScope = t(routing.remote ? '本项目' : '本项目 .agentrix/routing.json');
@@ -949,8 +1045,8 @@ function DialogHeader({ state }: DialogPart) {
       onClick={() => { state.popup.setMenu(null); state.draft.reset(); }}>
       <ArrowCounterClockwise size={16} aria-hidden="true" />{t('恢复默认')}
     </button>
-    <button type="button" className={`seats-btn${dirty && !state.review.visible ? ' is-primary' : ''}`} data-save
-      disabled={(!dirty && !createFile) || !!refusal || !!teamError || busy || !mayOverwrite || state.review.visible}
+    <button type="button" className={`seats-btn${(dirty || saving) && !state.review.visible ? ' is-primary' : ''}`} data-save aria-busy={saving}
+      disabled={(!dirty && !createFile) || !!refusal || !!teamError || saving || busy || !mayOverwrite || state.review.visible}
       title={createFile ? createHint : undefined} aria-describedby={createFile ? 'seats-create-hint' : undefined} onClick={() => { void save(); }}>{t(saveLabel)}</button>
     {createFile && <span id="seats-create-hint" className="seats-sr-only">{createHint}</span>}
     <button type="button" className="seats-btn is-icon" aria-label={t('关闭')} disabled={busy} onClick={close}><X size={16} aria-hidden="true" /></button>
@@ -1010,10 +1106,10 @@ function ConversationChoices({ state }: DialogPart) {
 }
 
 function DialogStrip({ state }: DialogPart) {
-  const { moved, label, seatName, notice, info } = state.source;
-  const { count, scope, saving, refusal, discardShown, setDiscarding, teamError, stale, reload } = state.draft;
+  const { moved, label, seatName, info } = state.source;
+  const { count, scope, saving, slow, refusal, discardShown, setDiscarding, teamError, stale, reload, leave, hasDrafts } = state.draft;
+  const notice = stale && state.source.notice?.kind !== 'error' ? { kind: 'error', text: routingError({ code: 'file-changed' }) } : state.source.notice;
   const { keepButton } = state.panels;
-  const { onClose } = state.props;
   const english = currentLanguage() === 'en';
   const movedText = moved.map(({ seat, from, to }) =>
     `${seatName(seat)}${english ? ': ' : '：'}${label(from)} → ${label(to)}`).join(english ? '; ' : '；');
@@ -1031,11 +1127,11 @@ function DialogStrip({ state }: DialogPart) {
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={14} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refusal && <div className="seats-banner is-bad" role="alert"><Prohibit size={14} aria-hidden="true" /><span>{routingError(refusal)}</span></div>}
-      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t('放弃未保存的修改？')}><Warning size={14} aria-hidden="true" />
-        <span> {count ? t('有 {count} 个座位的修改还没保存，关闭会丢掉它们。', { count }) :
-          t('关闭会丢掉未保存的修改。')}</span>
-        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t('继续编辑')}</button>
-        <button type="button" className="seats-btn" data-discard onClick={onClose}>{t('放弃修改')}</button></div>}
+      {discardShown && <div className="seats-banner is-warn" role="alertdialog" aria-label={t(slow ? '保存还没有结果' : '放弃未保存的修改？')}><Warning size={14} aria-hidden="true" />
+        <span>{(!slow || hasDrafts) && (count ? t('有 {count} 个座位的修改还没保存，关闭会丢掉它们。', { count }) : t('关闭会丢掉未保存的修改。'))}
+          {slow && t('这次改动可能还没存上，结果出来后会另行提示。')}</span>
+        <button ref={keepButton} type="button" className="seats-btn" data-keep onClick={() => setDiscarding(false)}>{t(slow ? '继续等' : '继续编辑')}</button>
+        <button type="button" className="seats-btn" data-discard onClick={leave}>{t(slow ? '直接关闭' : '放弃修改')}</button></div>}
       <p className="seats-notice" role="status" aria-live="polite" data-kind={notice?.kind}>
         {notice?.kind === 'ok' && <CheckCircle size={14} aria-hidden="true" />}{notice?.text}</p>
     </section>
@@ -1043,7 +1139,7 @@ function DialogStrip({ state }: DialogPart) {
 }
 
 function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
-  const { catalog, seatName } = state.source, { working, saving } = state.draft;
+  const { catalog, seatName } = state.source, { working } = state.draft;
   const { edit } = state.edits;
   const slot = role.id, seat = getSlot(working, slot);
   if (!seat) return null;
@@ -1060,32 +1156,31 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
     <div className="seats-picker-efforts" data-effort={slot} data-tile-effort={slot} role="group" aria-label={t('{seat}的推理强度', { seat: seatName(slot) })}>
       <span>{t('强度')}</span>
       {(model?.efforts ?? [seat.effort]).map(effort => <button key={effort} type="button" className="seats-btn is-small"
-        data-pop-effort={effort} aria-pressed={effort === seat.effort} disabled={saving}
+        data-pop-effort={effort} aria-pressed={effort === seat.effort}
         onClick={() => edit(setEffort(working, slot, effort, catalog))}>{effort}</button>)}
     </div>
-    {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={fastValue(seat.fast)} label={fastLabel} note={fastNote}
-      disabled={saving} choose={chooseFast} />}
+    {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={fastValue(seat.fast)} label={fastLabel} note={fastNote} choose={chooseFast} />}
     {showFast && tiers.length <= 2 && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(seat.fast)} data-fast={slot} data-tile-fast={slot}
-      disabled={saving || !model?.fast && !isFast(seat.fast)} aria-label={fastLabel} title={fastNote}
+      disabled={!model?.fast && !isFast(seat.fast)} aria-label={fastLabel} title={fastNote}
       onClick={() => chooseFast(!isFast(seat.fast))}>{t('快速')}<i /></button>}
     {showUltracode && <button type="button" className="seats-switch" role="switch" aria-checked={!!seat.ultracode} data-ultracode={slot}
-      disabled={saving} aria-describedby="seats-ultracode-note"
+      aria-describedby="seats-ultracode-note"
       onClick={() => edit({ ok: true, map: withSlot(working, slot, { ...seat, ultracode: !seat.ultracode }) })}>Ultracode<i /></button>}
     {role.kind !== 'lead' && <button type="button" className="seats-switch" role="switch" aria-checked={role.fresh} data-fresh={slot}
-      disabled={saving} onClick={() => state.roles.change(role, { fresh: !role.fresh })}>{t('新实例')}<i /></button>}
+      onClick={() => state.roles.change(role, { fresh: !role.fresh })}>{t('新实例')}<i /></button>}
     {fastNote && fastNote !== ultracodeNote && <small className="seats-menu-note" data-fast-note>{fastNote}</small>}
     {ultracodeNote && <small className="seats-menu-note" id="seats-ultracode-note">{ultracodeNote}</small>}
   </div>;
 }
 
 // Off, fast and ultrafast for a model whose row offers ultrafast: one pressed choice, in the effort row's own buttons.
-function FastTiers({ slot, tiers, value, label, note, disabled, choose }: {
-  slot: SlotId; tiers: FastMode[]; value: FastMode; label: string; note?: string; disabled: boolean; choose: (fast: FastMode) => void;
+function FastTiers({ slot, tiers, value, label, note, choose }: {
+  slot: SlotId; tiers: FastMode[]; value: FastMode; label: string; note?: string; choose: (fast: FastMode) => void;
 }) {
   return <div className="seats-picker-efforts" data-fast-tiers={slot} data-tile-fast={slot} role="group" aria-label={label} title={note}>
     <span>{t('速度')}</span>
     {tiers.map(tier => <button key={String(tier)} type="button" className="seats-btn is-small" data-pop-fast={String(tier)}
-      aria-pressed={tier === value} disabled={disabled} onClick={() => choose(tier)}>{fastWord(tier, t, t('关'))}</button>)}
+      aria-pressed={tier === value} onClick={() => choose(tier)}>{fastWord(tier, t, t('关'))}</button>)}
   </div>;
 }
 

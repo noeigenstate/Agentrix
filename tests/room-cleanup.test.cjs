@@ -81,6 +81,22 @@ test('a message queued behind a writer fails after 24 hours instead of waiting f
   assert.deepEqual(fs.readdirSync(f.directory), []);
 });
 
+test('a failed rename after delivery keeps the receipt in memory and never repeats the delivery', async t => {
+  let sent = 0;
+  const f = pendingFixture(t, { async retry(_room, _item, _record, claim) {
+    await claim();
+    sent++;
+    t.mock.method(fs.promises, 'rename', async () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); }, { times: 1 });
+    return { status: 'delivered', runId: 'run' };
+  } });
+  const id = await f.add('pane', f.waiting);
+  const refresh = () => f.pending.refreshRoom('p', 'pane');
+  await assert.rejects(refresh(), { code: 'ENOSPC' });
+  assert.equal(JSON.parse(fs.readFileSync(path.join(f.directory, id + '.json'), 'utf8')).inFlight, 0);
+  await Promise.all([refresh(), refresh()]);
+  assert.deepEqual([sent, f.published.map(entry => entry.deliveries[0].status), fs.readdirSync(f.directory)], [1, ['waiting', 'delivered'], []]);
+});
+
 test('a disposed pending store stops its retry timer and arms no new one', async t => {
   let armed = 0, cancelled = 0;
   const f = pendingFixture(t, { scheduleTimer: () => { armed++; return {}; }, cancelTimer: () => { cancelled++; } });

@@ -158,14 +158,14 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-finished-head[aria-expanded="true"] svg { transform: rotate(90deg); }
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-finished-head svg { transition: none; } }
 
-/* A read-only card like the usage card above it; its 8px title gap overrides the pane's 4px card gap. */
+/* A read-only card like the usage card above it; its 10px title gap overrides the pane's 4px card gap. */
 .activity-card.activity-routing-key {
-  display: grid; gap: 8px; min-height: 32px; padding: 4px 0 4px; margin-top: 4px; color: var(--flow-ink);
+  display: grid; gap: 10px; min-height: 32px; padding: 4px 0 4px; margin-top: 4px; color: var(--flow-ink);
 }
 .activity-routing-title { display: flex; align-items: center; gap: 8px; }
 .activity-routing-title [data-routing-pending] { margin-inline-start: auto; color: var(--warning); font-size: 14px; }
 .activity-routing-rows {
-  --routing-label-width: 88px; --routing-row-height: 28px;
+  --routing-label-width: 88px; --routing-row-height: 24px;
   display: grid; grid-template-columns: minmax(0, 1fr); min-width: 0;
 }
 .activity-routing-rows:lang(en) { --routing-label-width: 128px; }
@@ -176,7 +176,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 .activity-routing-row {
   display: grid; grid-template-columns: var(--routing-label-width) minmax(0, 1fr) max-content;
   grid-template-rows: minmax(var(--routing-row-height), auto); column-gap: 8px; align-items: center;
-  font-size: 14px; line-height: 20px; color: var(--flow-muted);
+  font-size: 13px; line-height: 20px; color: var(--flow-muted);
 }
 .activity-routing-role { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .activity-routing-model { display: flex; align-items: center; gap: 4px; min-width: 0; }

@@ -1,0 +1,336 @@
+import { currentTheme } from '../../shared/themes.ts';
+import { observeMotion } from '../../shared/motion.ts';
+import type { Painter } from './diagram-stage-gl.ts';
+
+// The moving layer over a drawn flowchart (markdown-diagram.ts): a soft shadow under each box, light flowing along each
+// line in its direction in the colour of the box it leaves, the boxes appearing in the flow's order and a slight depth
+// while the pointer is over it. Only the places and paint of the sanitized drawing's boxes, lines and labels are read; its
+// words stay the drawing's own vector text. The layer lies beside the drawing in the picture's shadow root
+// (markdown-diagram.ts), styled by diagram-look.ts.
+// One WebGL context serves the whole window (terminals draw on WebGL too, and Chromium keeps 16): each frame draws a
+// diagram's layer there and copies it onto that diagram's plain 2D canvas. A diagram moves only while it is on screen, the
+// window is in front and shown, motion is on, the GPU renderer is chosen, WebGL works and frames stay in budget; otherwise
+// the drawing is the still picture it was before.
+export type Shape = { x: number; y: number; hw: number; hh: number; kind: number; radius: number; at: number };
+// A line's points every step px from its start, and the colour (0-1 rgb) of the box it leaves, which its lights take.
+export type Route = { points: Float32Array; mask: Float32Array; length: number; step: number; at: number; ink: number[] };
+export type Layout = { width: number; height: number; shapes: Shape[]; routes: Route[]; settled: number };
+type Entry = {
+  picture: HTMLElement; svg: SVGSVGElement; key: string; source: string; visible: boolean; lift: string;
+  canvas?: HTMLCanvasElement; paint?: CanvasRenderingContext2D; shadow: number[]; aim: number[]; tilt: number[];
+};
+// A drawing being read, a little each turn: svg is its picture now in place, which a growing reply replaces in between.
+type Reading = { key: string; svg: SVGSVGElement; steps: Generator<void, Layout | null> };
+
+// SAMPLE: a line's points, every this many pixels along it at the finest; a diagram whose lines are long is read coarser, up
+// to COARSEST px, its lights placed between the points. ENTER: one box's appearing (ms), as the picture's sheet (diagram-look.ts).
+// MARGIN: how far the layer reaches past the drawing on every side (px), so a shadow at its edge fades out whole: a diamond's
+// falls 18 px below its tip, 8 of them inside the drawing. Within the picture's own padding (reading-marks.css).
+export const SAMPLE = 2, ENTER = 420, MARGIN = 12;
+// SAMPLES: the most points a diagram's lines are read at; each costs the window's thread 20-50 µs. SLICE: how long one turn
+// reads (ms), POINTS a line's points at a time, before the window's other work has its turn. LARGEST: a layer's longest side in
+// device pixels; a longer one is drawn at fewer and stretched, which its soft light and shadows do not show. The drawing is vector.
+const KEPT = 60, STEP = 120, SPREAD = 900, LIFT = 2, SHADE = 1.5, DROP = 3, BUDGET = 4, LARGEST = 4096, SAMPLES = 1000, COARSEST = 12;
+const SLICE = 4, POINTS = 8;
+// A piece is known by the group it stands in: the diagram's text can give a box or a line any class.
+const NODE = ':scope > .nodes > .node', EDGE = ':scope > .edgePaths > g', LABEL = ':scope > .edgeLabels > g', REDUCED = '(prefers-reduced-motion: reduce)';
+
+const entries = new Map<HTMLElement, Entry>();
+// Kept by drawing, so a reply that grows never measures or builds its diagrams again; entrances by source, so a theme
+// change does not play them again.
+const layouts = new Map<string, Layout | null>(), entrances = new Map<string, number>();
+let observer: IntersectionObserver | undefined, gl: WebGL2RenderingContext | null | undefined, painter: Painter | undefined;
+let loading: Promise<void> | undefined, broken = false, focused = false, raf = 0, turn = 0, reading: Reading | undefined, last = 0, spent = 0, frames = 0, measured = 0;
+
+// The system's "reduce motion" stops diagrams whatever the app's animation setting, as does that setting's "off".
+const stopped = () => broken || !focused || document.visibilityState !== 'visible' || document.documentElement.dataset.renderer === 'dom'
+  || document.documentElement.dataset.motion === 'off' || matchMedia(REDUCED).matches;
+
+function keep<T>(map: Map<string, T>, key: string, value: T) {
+  map.set(key, value);
+  if (map.size <= KEPT) return;
+  const oldest = map.keys().next().value!;
+  map.delete(oldest); painter?.forget(oldest);
+}
+
+const nearest = (shapes: Shape[], x: number, y: number) => shapes.reduce((best, shape, index) => {
+  const far = Math.hypot(Math.max(Math.abs(x - shape.x) - shape.hw, 0), Math.max(Math.abs(y - shape.y) - shape.hh, 0));
+  return far < best[1] ? [index, far] : best;
+}, [0, Infinity])[0];
+
+// A box's outline: a rectangle (with its rounding), an ellipse, or a diamond when its corner and the quarter of its top
+// lie outside the fill.
+function shapeOf(node: SVGGElement, box: DOMRect): Shape {
+  const body = node.querySelector<SVGGeometryElement>('rect, circle, ellipse, path, polygon'), rect = (body ?? node).getBoundingClientRect();
+  const hw = rect.width / 2, hh = rect.height / 2, shape = { x: rect.left - box.left + hw, y: rect.top - box.top + hh, hw, hh, kind: 0, radius: 0, at: 0 };
+  if (body instanceof SVGRectElement) shape.radius = Math.min(parseFloat(getComputedStyle(body).rx) || 0, hw, hh);
+  else if (body instanceof SVGCircleElement || body instanceof SVGEllipseElement) shape.kind = 1;
+  else if (body) {
+    const bound = body.getBBox(), inside = (x: number, y: number) => body.isPointInFill(new DOMPoint(bound.x + bound.width * x, bound.y + bound.height * y));
+    if (!inside(.02, .02)) Object.assign(shape, inside(.25, .04) ? { radius: Math.min(hw, hh) } : { kind: 2 });
+  }
+  return shape;
+}
+
+// A line's points from its start (the box it leaves) to its end, every step px, with the stretches under a label masked out.
+// The place of both the line and the drawing is asked again after every pause, in which the conversation may have scrolled.
+function* routeOf(path: () => SVGPathElement | null, length: number, step: number, corner: () => DOMRect, labels: DOMRect[]): Generator<void, Route> {
+  if (length < SAMPLE) return { points: new Float32Array(0), mask: new Float32Array(0), length: 0, step, at: 0, ink: [] };
+  const count = Math.ceil(length / step) + 1, points = new Float32Array(count * 2), mask = new Float32Array(count);
+  for (let start = 0; start < count; start += POINTS) {
+    yield;
+    const line = path()!, matrix = line.getScreenCTM()!, box = corner();
+    for (let index = start; index < Math.min(start + POINTS, count); index++) {
+      const at = line.getPointAtLength(Math.min(index * step, length)).matrixTransform(matrix), x = at.x - box.left, y = at.y - box.top;
+      points.set([x, y], index * 2);
+      mask[index] = labels.some(label => x > label.left - 3 && x < label.right + 3 && y > label.top - 3 && y < label.bottom + 3) ? 0 : 1;
+    }
+  }
+  return { points, mask, length, step, at: 0, ink: [] };
+}
+
+// A painted colour as 0-1 rgb; the fallback when it is none.
+const rgb = (color: string, fallback: number[]) => /^rgb/.test(color) ? color.match(/[\d.]+/g)!.slice(0, 3).map(channel => Number(channel) / 255) : fallback;
+
+// Each box's step in the flow: the boxes nothing leads to first, then each box one after the first that leads to it;
+// a box only a loop reaches starts after all of them.
+function ranks(count: number, links: number[][]) {
+  const next = Array.from({ length: count }, () => [] as number[]), led = new Array(count).fill(false), rank = new Array(count).fill(-1);
+  for (const [from, to] of links) if (from !== to) { next[from].push(to); led[to] = true; }
+  const queue: number[] = [], visit = (node: number, depth: number) => { if (rank[node] < 0) { rank[node] = depth; queue.push(node); } };
+  led.forEach((has, node) => { if (!has) visit(node, 0); });
+  for (let read = 0; ;) {
+    while (read < queue.length) { const node = queue[read++]; for (const to of next[node]) visit(to, rank[node] + 1); }
+    const left = rank.indexOf(-1);
+    if (left < 0) return rank;
+    visit(left, Math.max(...rank) + 1);
+  }
+}
+
+// Where each box, line and label of a drawn flowchart is, in pixels from the drawing's corner, and when each appears:
+// a box at its step in the flow, a line half a step before the later of its two boxes. The lines are read at SAMPLES
+// points in all, never closer than SAMPLE px. None for a drawing whose lines are too long to read even COARSEST px apart: it
+// stays still. Read in small steps, the picture found anew in each.
+function* measure(reading: Reading): Generator<void, Layout | null> {
+  const all = (pieces: string) => reading.svg.querySelectorAll<SVGGElement>(pieces), corner = () => reading.svg.getBoundingClientRect();
+  const { width, height } = corner(), count = all(EDGE).length, shapes: Shape[] = [], inks: number[][] = [], labels: DOMRect[] = [], lengths: number[] = [], routes: Route[] = [];
+  if (!all(NODE).length) return null;
+  const path = (edge: number) => all(EDGE)[edge].querySelector<SVGPathElement>(':scope > path:not(.marker)');
+  for (let edge = 0; edge < count; edge++) { lengths.push(path(edge)?.getTotalLength() ?? 0); yield; }
+  // Each line takes up to two points beyond its length's share: its last and the one its rounding adds.
+  const step = Math.max(SAMPLE, lengths.reduce((sum, length) => sum + length, 0) / Math.max(1, SAMPLES - 2 * count));
+  if (step > COARSEST) return null;
+  // A line's lights are the colour of the box it leaves (diagram-look.ts colours a box by its place in the flow).
+  const fallback = rgb(getComputedStyle(reading.svg).color, [1, 1, 1]);
+  for (let index = 0; index < all(NODE).length; index++) {
+    const node = all(NODE)[index];
+    shapes.push(shapeOf(node, corner()));
+    inks.push(rgb(getComputedStyle(node.querySelector(':scope > :is(rect, circle, ellipse, path, polygon)') ?? node).stroke, fallback));
+    yield;
+  }
+  for (const label of all(LABEL)) {
+    const rect = label.getBoundingClientRect(), box = corner();
+    if (rect.width) labels.push(new DOMRect(rect.x - box.x, rect.y - box.y, rect.width, rect.height));
+  }
+  for (let edge = 0; edge < count; edge++) routes.push(yield* routeOf(() => path(edge), lengths[edge], step, corner, labels));
+  yield;
+  measured++;
+  const ends = routes.map(({ points: p }) => p.length ? [nearest(shapes, p[0], p[1]), nearest(shapes, p[p.length - 2], p[p.length - 1])] : [0, 0]);
+  const rank = ranks(shapes.length, ends), gap = Math.min(STEP, SPREAD / Math.max(1, ...rank));
+  shapes.forEach((shape, index) => { shape.at = rank[index] * gap; });
+  routes.forEach((route, index) => {
+    route.at = Math.max(0, Math.max(...ends[index].map(end => shapes[end].at)) - gap / 2);
+    route.ink = inks[ends[index][0]];
+  });
+  return { width, height, shapes, routes, settled: Math.max(...shapes.map(shape => shape.at)) + ENTER };
+}
+
+function settle(picture: HTMLElement) { picture.classList.remove('is-entering'); picture.style.removeProperty('--entered'); }
+
+// The boxes and lines appear in the flow's order the first time a diagram is seen moving; a new picture of the same
+// diagram (the reply grew) carries on from where the last one was.
+function enter(entry: Entry, layout: Layout) {
+  const now = performance.now(), start = entrances.get(entry.source) ?? now;
+  if (!entrances.has(entry.source)) keep(entrances, entry.source, now);
+  if (now - start >= layout.settled) return settle(entry.picture);
+  const lines = new Map<string, number>(), at = (element: SVGElement, time: number) => element.style.setProperty('--enter-at', `${time}ms`);
+  entry.svg.querySelectorAll<SVGElement>(NODE).forEach((node, index) => at(node, layout.shapes[index]?.at ?? 0));
+  entry.svg.querySelectorAll<SVGElement>(EDGE).forEach((edge, index) => { at(edge, layout.routes[index]?.at ?? 0); lines.set(edge.dataset.id ?? '', layout.routes[index]?.at ?? 0); });
+  entry.svg.querySelectorAll<SVGElement>(LABEL).forEach(label => at(label, lines.get(label.dataset.id ?? '') ?? 0));
+  entry.picture.style.setProperty('--entered', `${now - start}ms`);
+  entry.picture.classList.add('is-entering');
+}
+
+function mount(entry: Entry, layout: Layout) {
+  const canvas = document.createElement('canvas');
+  canvas.className = 'reading-diagram-stage'; canvas.setAttribute('aria-hidden', 'true');
+  Object.assign(canvas.style, { width: `${layout.width + 2 * MARGIN}px`, height: `${layout.height + 2 * MARGIN}px`, margin: `${-MARGIN}px` });
+  entry.svg.parentElement!.append(canvas);
+  entry.canvas = canvas; entry.paint = canvas.getContext('2d')!;
+  // The shadow takes the theme's depth.
+  entry.shadow = currentTheme() === 'light' ? [20 / 255, 30 / 255, 50 / 255, .12] : [0, 0, 0, .55];
+  enter(entry, layout);
+}
+
+// Shows a diagram's layer; false when it stays still (not read yet, or no box or lines to read).
+function stage(entry: Entry) {
+  const layout = layouts.get(entry.key);
+  if (!layout) return false;
+  if (!entry.canvas) mount(entry, layout);
+  entry.canvas!.hidden = false;
+  return true;
+}
+
+// A diagram on screen that could move but has no layer yet.
+function waits(entry: Entry) {
+  const layout = layouts.get(entry.key);
+  return entry.visible && entry.picture.isConnected && layout !== null && !(entry.canvas && layout);
+}
+
+// Diagrams seen for the first time get their layers one after another, each turn reading for SLICE ms or putting one
+// layer in place, so however many come into view at once the window answers in between; until its turn each is the still
+// drawing. One left half read goes on where it was, unless another was read since.
+function prepare() {
+  turn = 0;
+  if (stopped()) return;
+  const until = performance.now() + SLICE;
+  // A drawing without a size is folded away: the observer tells when it is back.
+  const waiting = [...entries.values()].filter(entry => waits(entry) && entry.svg.getBoundingClientRect().width > 0);
+  const entry = waiting.find(({ key }) => key === reading?.key) ?? waiting[0];
+  if (!entry) return;
+  if (layouts.has(entry.key)) { stage(entry); return update(); }
+  if (reading?.key !== entry.key) { reading = { key: entry.key, svg: entry.svg } as Reading; reading.steps = measure(reading); }
+  reading.svg = entry.svg;
+  let read = reading.steps.next();
+  while (!read.done && performance.now() < until) read = reading.steps.next();
+  if (read.done) { keep(layouts, entry.key, read.value); reading = undefined; }
+  turn = window.setTimeout(prepare);
+}
+
+// The still picture: the layer hidden, the drawing back in place, an entrance cut short ends shown in full.
+function rest(entry: Entry) {
+  if (entry.canvas) entry.canvas.hidden = true;
+  entry.svg.style.translate = entry.lift = '';
+  entry.tilt = [0, 0];
+  if (!entry.picture.classList.contains('is-entering')) return;
+  entrances.set(entry.source, -Infinity); settle(entry.picture);
+}
+
+// A drawing half read is let go with the last picture of it: a growing reply's next picture, in place by then, is read on.
+function forget(entry: Entry) {
+  entry.canvas?.remove(); observer?.unobserve(entry.picture); entries.delete(entry.picture);
+  if (![...entries.values()].some(({ key }) => key === reading?.key)) reading = undefined;
+  if (entry.picture.isConnected) settle(entry.picture);
+}
+
+function context() {
+  if (gl === undefined) {
+    const canvas = document.createElement('canvas');
+    gl = canvas.getContext('webgl2', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, powerPreference: 'low-power' });
+    canvas.addEventListener('webglcontextlost', () => { broken = true; update(); });
+    if (!gl) broken = true;
+  }
+  return !broken;
+}
+
+function load() {
+  loading ??= import('./diagram-stage-gl.ts').then(({ createPainter }) => createPainter(gl!.canvas as HTMLCanvasElement, gl!))
+    .then(made => { painter = made; }, () => { broken = true; update(); });
+}
+
+function update() {
+  const live = !stopped() && context();
+  let moving = false;
+  for (const entry of [...entries.values()]) {
+    if (!entry.picture.isConnected) forget(entry);
+    else if (live && entry.visible && entry.canvas && stage(entry)) moving = true;
+    else rest(entry);
+  }
+  if (live && [...entries.values()].some(waits)) turn ||= window.setTimeout(prepare);
+  if (moving) { load(); raf ||= requestAnimationFrame(frame); }
+}
+
+function draw(entry: Entry, layout: Layout, now: number, step: number) {
+  const ease = 1 - Math.exp(-step / 120), ratio = devicePixelRatio, canvas = entry.canvas!;
+  entry.tilt = entry.tilt.map((tilt, axis) => tilt + (entry.aim[axis] - tilt) * ease);
+  // The drawing rises over its shadows by whole device pixels, so its words stay sharp.
+  const [x, y] = entry.tilt.map(tilt => Math.round(-tilt * LIFT * ratio) / ratio), lift = x || y ? `${x}px ${y}px` : '';
+  if (lift !== entry.lift) entry.svg.style.translate = entry.lift = lift;
+  const wide = layout.width + 2 * MARGIN, tall = layout.height + 2 * MARGIN, scale = Math.min(ratio, LARGEST / Math.max(wide, tall));
+  const width = Math.round(wide * scale), height = Math.round(tall * scale);
+  if (canvas.width !== width || canvas.height !== height) { canvas.width = width; canvas.height = height; }
+  painter!.paint(entry.key, layout, entry.paint!, {
+    time: Math.min(now - (entrances.get(entry.source) ?? -Infinity), 1e6), clock: now, ratio: scale, lift: [x, y],
+    shade: [entry.tilt[0] * SHADE, DROP + entry.tilt[1] * SHADE], shadow: entry.shadow,
+  });
+}
+
+function frame(now: number) {
+  raf = 0;
+  if (stopped()) return update();
+  const started = performance.now(), step = now - (last || now);
+  let moving = 0;
+  for (const entry of [...entries.values()]) {
+    if (!entry.picture.isConnected) { forget(entry); continue; }
+    const layout = layouts.get(entry.key);
+    if (!entry.visible || !entry.canvas || entry.canvas.hidden || !layout) continue;
+    moving++;
+    if (entry.picture.classList.contains('is-entering') && now - (entrances.get(entry.source) ?? -Infinity) >= layout.settled) settle(entry.picture);
+    if (painter) draw(entry, layout, now, step);
+  }
+  // Frames that keep costing more than the budget would slow the conversation's scrolling: the diagrams go still.
+  if (painter && moving) spent = frames++ ? spent * .95 + (performance.now() - started) * .05 : performance.now() - started;
+  if (frames > 60 && spent > BUDGET) { broken = true; return update(); }
+  last = moving ? now : 0;
+  if (moving) raf = requestAnimationFrame(frame);
+}
+
+function aimAt(event: PointerEvent) {
+  const over = (event.target as Element).closest?.('.reading-diagram');
+  for (const entry of entries.values()) {
+    const box = entry.picture === over && entry.canvas && !entry.canvas.hidden ? entry.canvas.getBoundingClientRect() : null;
+    const unit = (at: number, from: number, size: number) => Math.max(-1, Math.min(1, (at - from) / size * 2 - 1));
+    entry.aim = box ? [unit(event.clientX, box.left, box.width), unit(event.clientY, box.top, box.height)] : [0, 0];
+  }
+}
+
+function watch() {
+  if (observer) return;
+  observer = new IntersectionObserver(seen => {
+    for (const { target, isIntersecting } of seen) { const entry = entries.get(target as HTMLElement); if (entry) entry.visible = isIntersecting; }
+    update();
+  });
+  focused = document.hasFocus();
+  addEventListener('focus', () => { focused = true; update(); });
+  addEventListener('blur', () => { focused = false; update(); });
+  document.addEventListener('visibilitychange', update);
+  observeMotion(update);
+  new MutationObserver(update).observe(document.documentElement, { attributes: true, attributeFilter: ['data-renderer'] });
+  addEventListener('pointermove', aimAt, { passive: true });
+  document.documentElement.addEventListener('pointerleave', () => entries.forEach(entry => { entry.aim = [0, 0]; }));
+}
+
+// Called with each picture markdown-diagram.ts puts in place. still: the block was written "mermaid static". Only a
+// flowchart moves; other kinds of diagram stay still.
+export function stageDiagram(picture: HTMLElement, key: string, source: string, still: boolean) {
+  const prior = [...entries.values()].find(entry => entry.key === key && !entry.picture.isConnected);
+  const shown = entries.get(picture), svg = picture.shadowRoot?.querySelector<SVGSVGElement>('.drawing > svg');
+  if (shown) forget(shown);
+  if (still || !svg || !/^flowchart/.test(svg.getAttribute('aria-roledescription') ?? '')) return;
+  watch();
+  const entry: Entry = { picture, svg, key, source, visible: prior?.visible ?? false, lift: '', shadow: [], aim: prior?.aim ?? [0, 0], tilt: prior?.tilt ?? [0, 0] };
+  entries.set(picture, entry); observer!.observe(picture);
+  // The reply's other diagrams still to come find their own last pictures; the frame and update() sweep the rest.
+  if (prior) forget(prior);
+  // A reply that grows is laid out anew: the new picture of a moving diagram takes its last frame at once, never blinking still.
+  if (!prior?.canvas || prior.canvas.hidden || stopped() || !stage(entry)) return;
+  Object.assign(entry.canvas!, { width: prior.canvas.width, height: prior.canvas.height });
+  entry.paint!.drawImage(prior.canvas, 0, 0);
+  entry.svg.style.translate = entry.lift = prior.lift;
+}
+
+// What the window's diagrams are doing, for the tests and the measurements.
+export const diagramStageState = () => ({
+  contexts: gl ? 1 : 0, layouts: measured, scenes: painter?.built() ?? 0, running: raf !== 0, frameMs: spent,
+  moving: [...entries.values()].filter(entry => entry.canvas && !entry.canvas.hidden).length,
+});

@@ -297,7 +297,10 @@ test('main starts an SSH Claude role only for an unfinished run its pane declare
   assert.equal((await declaredRun({ done: true }).resolve()).refused, 'dispatch.unknown_run', 'a finished run');
   assert.equal((await declaredRun({ sourceAgent: 'codex' }).resolve()).refused, 'dispatch.control_unbound', 'another CLI');
   assert.equal((await declaredRun({ seat: 'outsider' }).resolve()).refused, 'dispatch.off_team');
-  assert.equal((await declaredRun({ offTeam: true }).resolve()).refused, 'dispatch.off_team');
+  const legacy = declaredRun({ offTeam: true });
+  assert.equal((await legacy.resolve()).run?.seat, 'developer', 'the confirmed team supersedes the old off-team flag');
+  legacy.connection.appliedRouting = teamOf(['reviewer']);
+  assert.equal((await legacy.resolve()).refused, 'dispatch.off_team', 'the confirmed team disabled the developer');
   assert.equal((await declaredRun({ requested: { model: 'claude-sonnet-5-5' } }).resolve()).refused, 'dispatch.off_team');
   const reviewer = await declaredRun({ seat: 'reviewer' }).resolve();
   assert.equal(reviewer.run.readOnly, true, 'a reviewer seat stays read-only');
@@ -314,6 +317,18 @@ test('a declaration that comes after main’s wait for it binds nothing; one wit
     const result = await resolveRemoteRegistration(deps, d.registration);
     assert.equal(result.refused, refused, `a declaration at ${arrives} ms`);
   }
+});
+
+test('malformed worker control data closes only the affected helper stream', () => {
+  const streams = [], sent = [], connection = { events: new (require('node:events').EventEmitter)(), send: message => sent.push(message) };
+  const tunnels = createControlTunnels({ accept: stream => streams.push(stream) });
+  const roleTools = { command: '/bin/node', script: '/dispatch.cjs', path: '/bin' };
+  for (const id of [1, 2]) tunnels.receive({ type: 'control-open', connection: id, register: { type: 'register' }, roleTools }, connection);
+  tunnels.receive({ type: 'control-data', connection: 1, data: 'Y!Q==' }, connection);
+  tunnels.receive({ type: 'control-data', connection: 2, data: 'YQ==' }, connection);
+  assert.deepEqual(sent, [{ op: 'control-close', connection: 1 }]);
+  assert.deepEqual([streams[0].destroyed, streams[1].read().toString()], [true, 'a']);
+  connection.events.emit('exit');
 });
 
 test('an SSH run is bound once: after its helper’s connection closes, a second registration for it is refused', async () => {

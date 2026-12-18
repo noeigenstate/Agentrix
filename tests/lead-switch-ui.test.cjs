@@ -1,0 +1,152 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const React = require('react');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
+
+// The lead changing its model or CLI, as the sidebar and the conversation's box show it: at once, without a blank in between, and with nothing lost.
+
+const REAL = /^\.{1,2}\/(?!.*\.(?:json|css)$)/;
+const none = () => null, icons = new Proxy({}, { get: () => none });
+const words = { currentLanguage: () => 'zh', t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name] ?? '') };
+const settle = async () => { for (let round = 0; round < 6; round++) await null; };
+const elements = node => Array.isArray(node) ? node.flatMap(elements) : React.isValidElement(node) ? [node, ...elements(node.props.children)] : [];
+
+// Real hooks with their effects, one set of slots per mounted view; a draw ends once no effect changed a state. box: the text box the view's own gets.
+function runtime() {
+  let view = null;
+  const same = (a, b) => !!a && a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const slot = make => { const index = view.cursor++; return view.slots[index] ??= make(); };
+  const memo = (make, deps) => { const kept = slot(() => ({})); if (!same(kept.deps, deps)) Object.assign(kept, { value: make(), deps }); return kept.value; };
+  const effect = (run, deps) => {
+    const kept = slot(() => ({}));
+    if (!deps || !same(kept.deps, deps)) view.effects.push(() => { kept.stop?.(); Object.assign(kept, { deps, stop: run() }); });
+  };
+  const hooks = { ...React, useMemo: memo, useCallback: (callback, deps) => memo(() => callback, deps), useEffect: effect, useLayoutEffect: effect, useId: () => 'id',
+    useRef: current => slot(() => ({ current })), useSyncExternalStore: (_subscribe, read) => read(), lazy: () => none,
+    useState(initial) {
+      const own = view, kept = slot(() => ({ value: typeof initial === 'function' ? initial() : initial }));
+      return [kept.value, next => { const value = typeof next === 'function' ? next(kept.value) : next; own.dirty ||= !Object.is(value, kept.value); kept.value = value; }];
+    } };
+  const mount = (component, box) => {
+    const own = { slots: [] };
+    const draw = props => {
+      let tree;
+      do {
+        view = Object.assign(own, { cursor: 0, effects: [], dirty: false }); tree = component(props);
+        if (box) elements(tree).find(node => node.type === 'textarea').props.ref.current = box;
+        own.effects.forEach(run => run());
+      } while (own.dirty);
+      return tree;
+    };
+    return Object.assign(draw, { leave: () => own.slots.forEach(slot => slot?.stop?.()) });
+  };
+  return { hooks, mount };
+}
+
+function bridge(t, agentrix) {
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
+  Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: { agentrix } });
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'window', saved); else delete globalThis.window; });
+}
+
+const catalog = [{ model: 'gpt-6.2-sol', family: 'codex', label: 'GPT-6.2-Sol' }];
+const leads = { claude: { model: 'opus', effort: 'high' }, codex: { model: 'gpt-6.2-sol', effort: 'high' } };
+const moved = { conductor: true, leadAgent: 'codex', leads, catalog, roles: [{ id: 'lead', name: '总指挥', source: 'custom' }], effective: {} };
+const terminal = { id: 't1', sessionId: 's1', agent: 'claude', cliActive: true, prompts: [], agentUsage: { model: 'claude-fable-5-2' } };
+
+function mainModel(run, entry = () => undefined) {
+  const { resolveSwitch } = rendererLoader({}, REAL)('src/features/native-session/native-store.ts');
+  return rendererLoader({ react: run.hooks, './i18n': words, '@phosphor-icons/react': icons, './AgentCalls': { CALL_STATES: { running: {} }, ModelHead: none, TaskList: none, taskRow: none },
+    './Metric': { resetTime: none }, './action-text': { actionText: none }, './native-store.ts': { resolveSwitch, useNativeEntry: entry } }, REAL)('src/features/agents/MainModel.tsx');
+}
+
+test('the lead’s switch is told from the conversation’s own events, in the words of its phase, until the terminal has its new CLI', () => {
+  const state = (phase, changeId = 2) => ({ changeId, phase, fromAgent: 'claude', toAgent: 'codex' });
+  const told = (events, own) => {
+    const run = runtime(), model = { session: { state: 'running' }, switchState: events };
+    const { useLeadSwitch } = mainModel(run, () => events && { model });
+    return run.mount(() => useLeadSwitch({ ...terminal, switchState: own }, moved))({});
+  };
+  const waiting = '总指挥已改为 Codex · GPT-6.2-Sol，空闲后切换', going = '正在切换到 Codex · GPT-6.2-Sol';
+  assert.equal(told(state('waiting-turn')), waiting, 'before the terminal’s state comes');
+  assert.equal(told(null, state('waiting-turn')), waiting);
+  for (const phase of ['preparing', 'switching']) assert.equal(told(state(phase), state('waiting-turn')), going);
+  assert.equal(told(state('stable'), state('switching')), going, 'the old name is still on show: the switch is not over here');
+  assert.equal(told(state('stable'), state('stable')), null);
+  assert.equal(told(state('rolling-back'), state('switching')), null, 'a switch that failed goes nowhere');
+});
+
+test('the heading and the model routing card keep what they show while a switch starts a new session, and drop it for another terminal', async t => {
+  const reads = [];
+  bridge(t, { onRouting: () => none, routingSeats: () => new Promise(resolve => { reads.push(resolve); }) });
+  const run = runtime(), heading = run.mount(mainModel(run).MainModelGroup);
+  const { RoutingKeyCard } = rendererLoader({ react: run.hooks, './i18n': words, '@phosphor-icons/react': icons }, REAL)('src/features/agents/RoutingKeyCard.tsx');
+  const card = run.mount(RoutingKeyCard);
+  const draw = (id, sessionId) => [heading({ terminal: { ...terminal, id, sessionId } }).props.seats, card({ projectId: 'p1', terminalId: id, sessionId })];
+  draw('t1', 's1');
+  reads.splice(0).forEach(resolve => resolve(moved)); await settle();
+  draw('t1', 's1');
+  const [seats, shown] = draw('t1', 's2');
+  assert.equal(seats, moved, 'the heading never falls back to the one without a team');
+  assert.ok(shown, 'the card stays');
+  assert.equal(reads.length, 2, 'both ask again for the new session');
+  assert.deepEqual(draw('t2', 's3'), [null, null]);
+});
+
+test('a late answer asked for before conductor mode changed never puts the old mode back', async t => {
+  const reads = []; let changed;
+  bridge(t, { onRouting: listener => { changed = listener; return none; }, routingSeats: () => new Promise(resolve => { reads.push(resolve); }) });
+  const { followTeamMode, teamMode } = rendererLoader({}, REAL)('src/features/agents/team-mode.ts');
+  t.after(followTeamMode('p1'));
+  changed();
+  reads[1]({ conductor: true }); await settle();
+  reads[0]({ conductor: false }); await settle();
+  assert.equal(teamMode('p1'), true);
+});
+
+test('the draft stays in the box with its quote and @ marks when a switch starts another conversation, and typing goes on where it was', async t => {
+  bridge(t, {});
+  const saved = Object.getOwnPropertyDescriptor(globalThis, 'document'), page = { activeElement: null };
+  Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
+  t.after(() => { if (saved) Object.defineProperty(globalThis, 'document', saved); else delete globalThis.document; });
+  const run = runtime(), QuoteChip = () => null, marks = [];
+  const { applyEvents, emptyModel } = rendererLoader({}, REAL)('src/features/native-session/native-model.ts');
+  const real = rendererLoader({}, REAL)('src/features/reading/message-quote.ts'), feed = { ConversationDecorations: { Provider: () => null }, ConversationFeed: none, RoleStepLabel: none,
+    latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', detail: null, mark: null, lead: '总指挥', members: [] }) };
+  const parts = { ...real, QuoteChip, AgentMark: none, MentionPalette: none, MentionTargets: none, OwnerDecisionLine: none, PendingPromptEntries: none, ResultActions: none, ResultChecks: none,
+    ResultLead: none, ResultStatus: none, TimelineStep: none, UserImages: none, WorkingLine: none, commandList: none, latestResult: none, turnOpen: () => false, opensRound: () => false,
+    composerAria: () => ({}), isCommandDraft: () => false, blocks: entries => entries, useComposerHistory: () => ({ forget() {} }), useCommandPalette: () => ({ dismiss() {} }),
+    useMentions: ({ targets, onTargets }) => { marks.push({ targets, onTargets }); return { addressed: { lead: true, roles: [] } }; },
+    useStickToBottom: () => ({ stuck: true, unseen: 0, ready: true, toBottom() {} }), useVisibleTail: () => ({ earlier: 0, hasEarlier: false }) };
+  const { NativeSession } = rendererLoader({ react: run.hooks, './i18n': words, '@phosphor-icons/react': icons, './feed-parts': parts, './ConversationFeed': feed,
+    './native-store.ts': { nativeShown: () => true, useNativeEntry: none, resolveSwitch: state => state }, './action-text': { actionText: none },
+    './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: () => '' }, './voice-input': { dictateInto: () => none, useVoice: () => ({ recording: null }), voiceBoxChanged: none },
+    './VoiceButton': { VoiceButton: none }, './VoiceUndoBar': { VoiceUndoBar: none }, './useNativeCommands.ts': { useNativeCommands: () => [] },
+    './useComposerActions.ts': { useComposerActions: () => ({ forget() {}, close() {} }) }, './NativeCutOff': { NativeCutOff: none }, './NativeRequestCard': { NativeRequestCard: none },
+    './NativePanel': { NativePanel: none }, './NativeToast': { NativeToast: none },
+    './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none } }, REAL)('src/features/native-session/NativeSessionView.tsx');
+  const view = runtimeSessionId => {
+    const moved = [], box = { focus() { moved.push('focus'); page.activeElement = box; }, setSelectionRange: (...at) => moved.push(at) };
+    const draw = run.mount(NativeSession, box), { model } = applyEvents(emptyModel(), [{ sequence: 1, connectionEpoch: 'e', provider: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId: 't1',
+      runtimeSessionId, type: 'session.state', payload: { state: 'idle', reason: null } }]);
+    const show = handoff => {
+      const all = elements(draw({ terminalId: 't1', projectId: 'p1', entry: { model }, autoFocus: false, switchState: null,
+        handoff: { locked: false, incoming: null, offer() {}, take: () => handoff.incoming, ...handoff } }));
+      const { props } = all.find(node => node.type === 'textarea');
+      return { text: props.value, type: value => props.onChange({ target: { value } }), quote: all.find(node => node.type === QuoteChip)?.props.quote,
+        pick: all.find(node => node.type === feed.ConversationDecorations.Provider)?.props.value.quote.pick, targets: marks.at(-1).targets };
+    };
+    return { show, box, moved, leave: draw.leave };
+  };
+  const mark = { seat: 'qa', name: '测试' }, copy = { version: 1, text: 'main’s copy', images: [], undelivered: [] }, old = view('old');
+  old.show({}).type('and this'); old.show({}).pick('后端', 'the plan'); marks.at(-1).onTargets([mark]);
+  const read = ({ text, quote, targets }) => [text, quote, targets], whole = ['and this', { who: '后端', excerpt: 'the plan' }, [mark]];
+  assert.deepEqual(read(old.show({})), whole);
+  Object.assign(old.box, { selectionStart: 3, selectionEnd: 3 }); page.activeElement = old.box; old.leave();
+  const next = view('new');
+  assert.deepEqual([read(next.show({ incoming: copy })), next.moved], [whole, ['focus', [3, 3]]]);
+  // A view that comes later, not in the same commit, leaves the focus where it is.
+  next.leave(); await settle();
+  const later = view('later');
+  assert.deepEqual([read(later.show({})), later.moved], [whole, []]);
+});

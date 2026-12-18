@@ -289,11 +289,14 @@ function createTools({ command = hostCommand, get = https.get, now = () => new D
           '--network', network, '--workdir', workdir, '--cap-drop=ALL', '--security-opt=no-new-privileges:true',
           '--pids-limit=256', '--entrypoint', '/bin/sh', image + '@' + digest,
           '-c', "trap 'exit 0' TERM INT; while :; do sleep 60; done"]);
-        id = result.stdout.trim();
-        if (!/^[a-f0-9]{12,64}$/.test(id)) throw infrastructure('Docker 操作失败。');
+        const created = result.stdout.trim();
+        if (!/^[a-f0-9]{12,64}$/.test(created)) throw infrastructure('Docker 操作失败。');
+        id = created;
         containers.set(id, owner); await checkedDocker(['start', id]); return id;
       } catch (error) {
-        await dockerCommand(['rm', '--force', id || name]).catch(() => {}); if (id) containers.delete(id); throw error;
+        // Until create returns a valid ID only our generated name is safe. A failed removal stays tracked for close().
+        await (id ? docker.remove(id, owner) : dockerCommand(['rm', '--force', name])).catch(() => {});
+        throw error;
       }
     },
     // A failed, timed-out or cancelled command ends only its own exec; the task container stays for the run.

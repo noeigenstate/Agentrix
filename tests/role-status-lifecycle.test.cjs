@@ -132,6 +132,25 @@ test('abnormal worker exit ends the record with a reason, stops the room running
   }
 });
 
+test('a recovered end closes the card and wakes the lead once for a lost helper or an interrupted restart', async t => {
+  for (const reason of ['lost', 'restart-interrupted']) {
+    const h = leadFixture(t, 'codex'), id = randomUUID(), endedAt = h.now() + 50;
+    h.deps.acceptDispatchEvent(h.s, h.project, { type: 'dispatch-start', id, projectId: h.s.terminalId, sessionKey: h.s.sessionKey,
+      agent: 'agy', role: '审查', title: 'Review', cwd: h.project.path, brief: 'brief', out: 'out', model: 'gemini-test',
+      effort: null, fast: null, sessionId: randomUUID(), helperPid: 4321, startedAt: h.now() });
+    if (reason === 'lost') h.deps.readLeadHandback = async () => ({ id, state: 'ended', reason, exitCode: 1, endedAt: new Date(endedAt).toISOString() });
+    else h.deps.readRoleReceipt = async () => ({ id, settled: true, endedAt, ended: { agent: null, reason, exitCode: 1, detail: '应用重启时中断' } });
+    h.setAlive(false);
+    await h.poll(id);
+    h.tick(1050);
+    await h.poll(id);
+    await h.poll(id);
+    const call = h.calls.byId('dispatch:' + id);
+    assert.deepEqual([call.done, call.failure?.reason, call.finishedAt], [true, reason === 'lost' ? 'error' : reason, endedAt]);
+    assert.deepEqual(h.sent.map(item => item.clientMessageId), [id]);
+  }
+});
+
 test('startup failure before confirmation marks the role failed with a reason, stops the room clock, and notifies Claude, Codex and Antigravity leads once', async t => {
   for (const agent of ['claude', 'codex', 'agy']) {
     const h = leadFixture(t, agent, { completionArmed: false });

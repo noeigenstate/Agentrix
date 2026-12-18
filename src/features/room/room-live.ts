@@ -3,7 +3,8 @@
 // changes in place (never a second bubble), each role holds at most one item in progress, and tool steps never enter. The roles' talk among themselves is
 // private: it goes to the member windows of its two runs (runTalk), and only its words that call the owner (@主人) are said in the room, with one quiet
 // line when a role woke an idle colleague to ask it (WakeItem). Pure, so the views and their tests share it.
-import type { RoomAgentSpeaker, RoomBlock, RoomDelivery, RoomDeliveryStatus, RoomEntry, RoomSpeaker, RoomTarget } from '../../shared/room-types';
+import { mergeWords, type RoomAgentSpeaker, type RoomBlock, type RoomDelivery, type RoomDeliveryStatus, type RoomEntry, type RoomSpeaker, type RoomTarget,
+  type RoomTold } from '../../shared/room-types.ts';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 
 export type RunState = 'running' | 'waiting' | 'done' | 'failed' | 'stopped';
@@ -55,8 +56,24 @@ export const roomKey = (id: string) => { const at = id.lastIndexOf(':room:'); re
 const usable = (entry: unknown): entry is LiveEntry => !!entry && typeof (entry as LiveEntry).id === 'string' && Array.isArray((entry as LiveEntry).blocks)
   && !!(entry as LiveEntry).speaker && typeof (entry as LiveEntry).speaker === 'object';
 
-// A packet's entries into their pane, each id once (the newest wins); a packet with nothing usable gives back the same panes. A replacing packet
-// stands for the pane's whole cache: its usable entries alone, none clearing the pane.
+// What a packet says of the owner's messages to members, by the message's id, those the lead got as well included, and that another conversation began (a
+// replacing packet); null when it says neither. The send records and the bubbles take it as it comes (ROOM_TOLD), before the pane does.
+export function toldBy(packet: unknown): RoomTold | null {
+  const { projectId, terminalId, entries, replace } = (packet ?? {}) as Partial<RoomEntriesPacket>;
+  if (typeof projectId !== 'string' || typeof terminalId !== 'string' || !Array.isArray(entries)) return null;
+  const messages = entries.filter(usable).flatMap(({ id, speaker, deliveries }) => speaker.kind === 'owner' && deliveries?.length ? [{ messageId: roomKey(id), deliveries }] : []);
+  return messages.length || replace === true ? { terminalId, messages, renewed: replace === true } : null;
+}
+
+// An entry that came in place of the one held: main's receipts are merged member by member, as a bubble's are, so an older push that comes late takes none back.
+const sameTarget = (a: RoomDelivery, b: RoomDelivery) => 'seat' in a.target ? 'seat' in b.target && a.target.seat === b.target.seat
+  : 'runId' in b.target && a.target.runId === b.target.runId;
+export function inPlaceOf<T extends { deliveries?: RoomDelivery[] }>(held: T | undefined, entry: T): T {
+  return held?.deliveries ? { ...entry, deliveries: [...mergeWords(held.deliveries, entry.deliveries ?? [], sameTarget)] } : entry;
+}
+
+// A packet's entries into their pane, each id once (the newest wins, but for its receipts: inPlaceOf); a packet with nothing usable gives back the same panes.
+// A replacing packet stands for the pane's whole cache: its usable entries alone, none clearing the pane.
 export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveEntry>>, packet: unknown): ReadonlyMap<string, ReadonlyMap<string, LiveEntry>> {
   const { projectId, terminalId, entries, replace } = (packet ?? {}) as Partial<RoomEntriesPacket>;
   if (typeof projectId !== 'string' || typeof terminalId !== 'string' || !Array.isArray(entries)) return panes;
@@ -64,7 +81,7 @@ export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveE
   if (replace === true) return !fresh.length && !panes.get(key)?.size ? panes : new Map(panes).set(key, new Map(fresh.map(entry => [entry.id, entry])));
   if (!fresh.length) return panes;
   const pane = new Map(panes.get(key));
-  for (const entry of fresh) pane.set(entry.id, entry);
+  for (const entry of fresh) pane.set(entry.id, inPlaceOf(pane.get(entry.id), entry));
   return new Map(panes).set(key, pane);
 }
 
@@ -195,18 +212,11 @@ function sayItems(entries: readonly LiveEntry[]): SayItem[] {
   });
 }
 
-// The owner's messages this window sent and still draws as its own bubbles (with their receipts and pictures): the room's copy of one is left out. Before
-// main answers, the bubble has no message id yet, and the room's copy is the owner's record with the same words.
-export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ messageId: string | null; text: string }>): LiveItem[] {
-  if (!sent.length) return [...items];
-  const ids = new Set(sent.flatMap(message => message.messageId ? [message.messageId] : [])), sending = new Set(sent.flatMap(message => message.messageId ? [] : [message.text]));
-  return items.filter(item => item.kind !== 'say' || item.speaker.kind !== 'owner' || !ids.has(roomKey(item.key)) && !sending.has(item.text));
-}
-
-// The receipts main pushed for the owner's messages, by main's message id: a bubble this window still draws takes them (an offline member came online,
-// a queued role started, a message was withdrawn), since the room leaves its own copy out.
-export function sentReceipts(items: readonly LiveItem[]): ReadonlyMap<string, readonly SeatDelivery[]> {
-  return new Map(items.flatMap(item => item.kind === 'say' && item.speaker.kind === 'owner' && item.deliveries.length ? [[roomKey(item.key), item.deliveries] as const] : []));
+// The owner's messages this window sent and still draws as its own bubbles (with their receipts and pictures): the room's copy of one, by the
+// message's id, is left out.
+export function withoutSent(items: readonly LiveItem[], sent: ReadonlyArray<{ messageId: string }>): LiveItem[] {
+  const ids = new Set(sent.map(message => message.messageId));
+  return items.filter(item => item.kind !== 'say' || item.speaker.kind !== 'owner' || !ids.has(roomKey(item.key)));
 }
 
 // A role that woke an idle colleague to ask it something, by main's own mark on the talk (woke), never by its words.

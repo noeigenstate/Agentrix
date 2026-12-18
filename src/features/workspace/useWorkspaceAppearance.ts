@@ -12,7 +12,8 @@ export function useWorkspaceAppearance(workspace: Workspace | null) {
   useLayoutEffect(() => { setUserAvatar(settings?.userAvatar ?? ''); }, [settings?.userAvatar]);
   useEffect(() => { applyMotion(settings?.focusAnimation || 'smooth'); }, [settings?.focusAnimation]);
   useEffect(() => { applyTheme(settings?.theme); }, [settings?.theme]);
-  useEffect(() => { setTerminalRenderer(settings?.terminalRenderer || 'gpu'); }, [settings?.terminalRenderer]);
+  // The reading view's moving diagrams stay still with the compatible renderer: they read this attribute.
+  useEffect(() => { setTerminalRenderer(settings?.terminalRenderer || 'gpu'); document.documentElement.dataset.renderer = settings?.terminalRenderer || 'gpu'; }, [settings?.terminalRenderer]);
   useEffect(() => { document.documentElement.dataset.terminalWeight = String(settings?.terminalFontWeight || 400); }, [settings?.terminalFontWeight]);
   useEffect(() => {
     document.documentElement.dataset.terminalFontFamily = terminalFontFamily(settings?.terminalFontFamily, settings?.terminalCjkFontFamily);

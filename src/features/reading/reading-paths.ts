@@ -16,27 +16,46 @@ const previews = (path: string) => isPicture(path) || isGeneratedPicture(path);
 export const pathTooltip = (path = '') => previews(path) ? t(isMac ? '⌘+点击 预览图片' : 'Ctrl+点击 预览图片')
   : t(isMac ? '⌘+点击 在访达中显示' : isWindows ? 'Ctrl+点击 在文件资源管理器中显示' : 'Ctrl+点击 在文件管理器中显示');
 
-// The file's name a path ends with, for a path shown short; a bare name stays as it is.
-const shortName = (shown: string) => /[\\/]/.test(shown.replace(/[\\/]+$/, '')) ? shown.replace(/[\\/]+$/, '').split(/[\\/]/).pop()! : null;
+// The file's name a path ends with, for a path shown short; a bare name stays as it is. Read from the end: a pattern for
+// the closing slashes starts again at each slash of a long run of them.
+function shortName(shown: string) {
+  let end = shown.length;
+  while (end && '/\\'.includes(shown[end - 1])) end--;
+  const path = shown.slice(0, end), slash = Math.max(path.lastIndexOf('/'), path.lastIndexOf('\\'));
+  return slash < 0 ? null : path.slice(slash + 1);
+}
+
+// Marked per call: each path in the words becomes an element of its own, so a reply of nothing but paths would hold the
+// window's thread; the rest stay plain words, as do those past so many text nodes that may hold a path (a reply of tens of
+// thousands of "*,/*"). A run of slashes and dots names nothing and is no path here.
+const MARKED = 2000, READ = 20_000, NAMELESS = /^[\s\\/.]+$/;
+export const pathsToMark = (text: string, literal: boolean, most = MARKED) =>
+  findPathCandidates(text, literal).filter(link => !NAMELESS.test(link.target)).slice(0, most);
 
 // short: a path in the words shows its file's name (reading-path-short), the path as written on hover; the modifier click still takes the full path.
 export function markReadingPaths(root: HTMLElement, short = false) {
+  let left = MARKED;
   for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
     let href = link.getAttribute('href')!;
     // marked URL-encodes link destinations. Keep the original href for plain click; only reveal uses its path text.
     if (!/^file:\/\//i.test(href)) { try { href = decodeURIComponent(href); } catch { /* keep literal percent signs */ } }
     if (/^(?:https?:\/\/|www\.|#)/i.test(href) || /^[a-z][\w+.-]*:/i.test(href) && !/^(?:file:\/\/|[a-z]:[\\/])/i.test(href) && !FILE_POSITION.test(href)) continue;
+    if (!left--) return;
     link.dataset.readingPath = href;
     link.title = `${href}\n${pathTooltip(href)}`;
   }
   const walker = document.createTreeWalker(root, NodeFilter.SHOW_TEXT), nodes: Text[] = [];
-  while (walker.nextNode()) {
+  while (nodes.length < READ && walker.nextNode()) {
     const node = walker.currentNode as Text;
+    // Words without a dot, a slash or code ticks hold no path, unless they are a code span's own.
+    if (NAMELESS.test(node.data) || !/[./\\`]/.test(node.data) && node.parentElement?.tagName !== 'CODE') continue;
     if (!node.parentElement?.closest(unlinkedText)) nodes.push(node);
   }
   for (const node of nodes) {
-    const text = node.data, links = findPathCandidates(text, node.parentElement?.tagName === 'CODE' && !node.parentElement.closest('pre'));
+    if (!left) return;
+    const text = node.data, links = pathsToMark(text, node.parentElement?.tagName === 'CODE' && !node.parentElement.closest('pre'), left);
     if (!links.length) continue;
+    left -= links.length;
     const fragment = document.createDocumentFragment();
     let offset = 0;
     for (const link of links) {

@@ -395,11 +395,21 @@ for (const fault of ['timeout', 'reject', 'empty', 'unreadable', 'blank']) test(
   await started.promise;
   if (fault === 'timeout') t.mock.timers.tick(12);
   await pending;
-  if (['blank', 'unreadable'].includes(fault)) await f.transfer();
+  if (['blank', 'unreadable'].includes(fault)) await f.transfer(ownerDraft);
   assert.equal(f.state().outcome, 'failed');
   assert.equal(f.state().cause, 'handoff_file_unavailable');
   assert.equal(f.source.closed, false);
   assert.ok(f.runtimes.slice(1).every(run => run.closed));
+  if (['blank', 'unreadable'].includes(fault)) {
+    const send = clientMessageId => f.router.send('pane', f.source.spec.runtimeSessionId,
+      { clientMessageId, text: ownerDraft.text, images: ownerDraft.images }, 'owner');
+    const reject = t.mock.method(f.source, 'send', () => ({ status: 'rejected' }));
+    await send('refused');
+    assert.deepEqual(f.router.snapshot('pane').handoff.draft, ownerDraft);
+    reject.mock.restore();
+    assert.equal((await send('accepted')).status, 'delivered');
+    assert.equal(f.router.snapshot('pane').handoff, null);
+  }
   completion.resolve(f.handoff);
 });
 
@@ -587,6 +597,14 @@ for (const [from, to] of [[codex, agy], [sdk, codex], [agy, sdk]]) test(`early d
   assert.ok(f.handed.length >= 1);
   await f.router.reconcile();
   assert.equal(f.state().outcome, 'restored');
+  const restored = f.runtimes.at(-1);
+  const send = text => f.router.send('pane', restored.spec.runtimeSessionId, { clientMessageId: text, text }, 'owner');
+  const reject = t.mock.method(restored, 'send', () => ({ status: 'rejected' }));
+  await send('refused');
+  assert.equal(f.router.snapshot('pane').handoff.draft.text, 'draft after disconnect');
+  reject.mock.restore();
+  await send('accepted');
+  assert.equal(f.router.snapshot('pane').handoff, null);
 });
 
 test('a sent owner message ends automatic recovery eligibility', async t => {
@@ -594,6 +612,7 @@ test('a sent owner message ends automatic recovery eligibility', async t => {
   await f.route(agy); await f.transfer();
   const id = f.router.snapshot('pane').runtimeSessionId;
   await f.router.send('pane', id, { clientMessageId: 'owner-message', text: 'continue' }, 'owner');
+  assert.equal(f.router.snapshot('pane').handoff, null);
   f.runtimes.at(-1).state('disconnected');
   await f.router.settled();
   assert.equal(f.router.snapshot('pane').state, 'disconnected');

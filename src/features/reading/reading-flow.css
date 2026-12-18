@@ -90,7 +90,7 @@
    --flow-card is the panel itself once the conversation is a raised panel). */
 .reading-user { display: flex; flex-direction: column; gap: var(--space-1); padding: var(--space-2) var(--space-4);
   border-radius: var(--radius-panel); background: var(--bg-hover); }
-.reading-user > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--flow-ink); }
+.reading-user > p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; color: var(--flow-ink); text-autospace: normal; }
 
 /* The agent's answer: plain text on the page, no card; the spacing, the weight and the node on the rail set it apart. It keeps the 16px the card's text began at, so the column
    holds its left edge. Pictures and cards it names sit under it. */
@@ -139,7 +139,7 @@
 .reading-tools-tree li > small { grid-column: 3; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--flow-faint); overflow-wrap: anywhere; }
 /* What a step printed, under its line, in a well: a split's steps, and the card of a "!" line the owner ran. */
 .reading-tools-tree li > .reading-tool-output { grid-column: 1 / -1; margin: 4px 0 0; padding: 8px 12px; max-height: 240px; overflow: auto; border-radius: var(--radius-control);
-  background: var(--bg-app);
+  background: var(--bg-app) local;
   color: var(--flow-ink); font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.6 var(--font-mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 /* A sub-agent's role ("general-purpose") is one word: one line with an ellipsis, never broken letter by letter; its title says it whole. */
 .reading-tools-tree li.reading-tool-agent > small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

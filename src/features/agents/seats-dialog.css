@@ -1,6 +1,6 @@
 /* Shared routing surfaces and controls. */
 .seats-overlay { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg-app) 72%, transparent); -webkit-app-region: no-drag; }
-body:has(.seats-overlay) .error-toast { z-index: 401; }
+body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog { --seats-shadow: 0 16px 40px rgb(0 0 0 / .22); position: relative; display: flex; flex-direction: column; width: min(1560px, 100%); height: min(100%, 1000px);
   border: 1px solid var(--border); border-radius: 16px; background: var(--bg-menu); color: var(--text-1);
   box-shadow: var(--seats-shadow); outline: none; font-size: 14px; line-height: 20px; overflow: hidden; }
@@ -31,7 +31,9 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-tag { background: var(--bg-selected); color: var(--text-2); }
 .seats-chg { border: 1px solid var(--border-hover); color: var(--text-1); }
 
-/* Notices and validation below the two header bars. */
+/* Notices and validation below the two header bars (a scroller in a short window).
+   Every scroller of words in the dialog paints its surface's colour, plain (files.css's tree says why), so its words keep sub-pixel edges from 150% scale, where
+   Chromium composites every scroller; the dialog and the menus clip them to their corners. */
 .seats-strip { display: flex; flex: none; flex-direction: column; gap: 8px; padding: 8px 20px; background: var(--bg-app); }
 .seats-strip:not(:has(p:not(:empty), .seats-banner, button)) { display: none; }
 .seats-grow { flex: 1; }
@@ -85,7 +87,7 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-tag.is-retired { background: none; border: 1px solid var(--warning); color: var(--text-1); }
 .seats-btn.seats-conductor { flex: none; align-self: flex-start; border-radius: 999px; }
 .seats-conductor-knob { flex: none; width: 8px; height: 8px; border-radius: 999px; background: var(--text-3); }
-.seats-btn.seats-conductor.is-on { border-color: var(--text-1); color: var(--text-1); }
+.seats-btn.seats-conductor.is-on { border-color: var(--border-hover); color: var(--text-1); background: var(--bg-selected); }
 .seats-btn.seats-conductor.is-on .seats-conductor-knob { background: var(--running); }
 /* As many squares in a row as fit, three at most, centred under the lead: the lead's square stands over the middle column. The grid takes the whole
    row under the caption, and its side padding leaves room for three columns only. */
@@ -154,7 +156,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 /* The 更换 menu: model, effort, fast. */
 .seats-menu { position: fixed; z-index: 460; display: flex; flex-direction: column; gap: 4px; box-sizing: border-box; padding: 8px;
   border: 1px solid var(--border); border-radius: 12px; background: var(--bg-menu); box-shadow: var(--seats-shadow); }
-.seats-menu-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain; }
+.seats-menu-list { display: flex; flex: 0 1 auto; flex-direction: column; gap: 4px; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  background: var(--bg-menu); }
 .seats-menu-list :focus-visible { outline-offset: -2px; }
 .seats-model-list { scroll-padding-block-start: 28px; }
 .seats-picker-family > span { position: sticky; top: 0; z-index: 1; display: block; padding: 4px 8px; background: var(--bg-menu); color: var(--text-2); }
@@ -168,14 +171,16 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-menu-item[aria-checked="true"] { background: var(--bg-selected); font-weight: 600; }
 .seats-menu-item:is(:disabled, [aria-disabled="true"]) { color: var(--text-disabled); cursor: not-allowed; }
 .seats-menu-item small { margin-left: auto; font-size: 14px; color: var(--text-3); white-space: nowrap; }
+/* On the current row's fill the third text colour is 4.1:1. */
+.seats-menu-item[aria-checked="true"] small { color: var(--text-2); }
 .seats-menu-item > * { pointer-events: none; }
 .seats-menu-model { min-width: 0; overflow-wrap: anywhere; }
 .seats-menu-details { display: grid; margin-inline-start: auto; max-width: 48%; text-align: end; }
 .seats-menu-details small { white-space: normal; overflow-wrap: anywhere; }
-.seats-menu-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 0; border-top: 1px solid var(--divider); }
+.seats-menu-settings { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin-top: 4px; padding: 8px 8px 4px; border-top: 1px solid var(--border); }
 .seats-picker-efforts { display: flex; flex: 1 0 100%; flex-wrap: wrap; align-items: center; gap: 4px; }
 .seats-picker-efforts > span { margin-inline-end: 4px; }
-.seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0 4px; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 14px; cursor: pointer; }
+.seats-switch { display: inline-flex; align-items: center; gap: 8px; height: 32px; padding: 0; padding-inline-end: 8px; border: 0; background: transparent; color: var(--text-2); font: inherit; font-size: 14px; cursor: pointer; }
 .seats-switch i { position: relative; width: 38px; height: 22px; border: 1px solid var(--border); border-radius: 999px; background: var(--bg-input); }
 .seats-switch i::before { content: ''; position: absolute; left: 2px; top: 2px; width: 16px; height: 16px; border-radius: 999px; background: var(--text-3);
   transition: transform var(--motion-fast) var(--ease-out); }
@@ -186,8 +191,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-menu-custom { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; padding: 4px 0 0; }
 .seats-menu-custom input { flex: 1; min-width: 0; height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; background: var(--bg-input); color: var(--text-1); font: inherit; font-size: 14px; }
 .seats-menu-custom input:focus-visible { outline: 2px solid var(--border-hover); outline-offset: 1px; }
-.seats-menu-error { flex-basis: 100%; font-size: 14px; line-height: 16px; color: var(--danger); }
-.seats-menu-note { flex-basis: 100%; font-size: 14px; line-height: 16px; color: var(--text-3); }
+.seats-menu-error { flex-basis: 100%; font-size: 14px; line-height: 20px; color: var(--danger); }
+.seats-menu-note { flex-basis: 100%; font-size: 14px; line-height: 20px; color: var(--text-3); }
 .seats-switch:disabled { color: var(--text-disabled); cursor: not-allowed; }
 .seats-menu-item small[data-unlisted] { font-style: italic; }
 
@@ -201,7 +206,8 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-search input { flex: 1; min-width: 0; height: 100%; padding: 0; border: 0; outline: 0; background: transparent; color: var(--text-1); font: inherit; }
 .seats-search:focus-within { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-search input:focus-visible { outline: none; }
-.seats-groups { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; }
+/* The tray is the app colour beside the chart and the menu colour when it opens over it: its groups take whichever it has. */
+.seats-groups { display: flex; flex-direction: column; gap: 16px; min-height: 0; overflow: auto; overscroll-behavior: contain; background: inherit; }
 .seats-group { display: flex; flex-direction: column; gap: 10px; }
 .seats-group + .seats-group { padding-top: 16px; border-top: 1px solid var(--divider); }
 .seats-group h4 { display: flex; align-items: center; gap: 8px; margin: 0; font-size: 14px; line-height: 20px; font-weight: 600; color: var(--text-1); }
@@ -384,4 +390,4 @@ body:has(.seats-overlay) .error-toast { z-index: 401; }
 .seats-add-role { display: flex; width: fit-content; height: 36px; margin: 16px auto 0; padding: 0 16px; border: 1px dashed var(--border-hover); border-radius: 999px; }
 .seats-add-role span { font-weight: 400; color: var(--text-3); }
 .seats-library-card[data-enabled="true"] { background: var(--bg-selected); }
-.seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; }
+.seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg-menu); }

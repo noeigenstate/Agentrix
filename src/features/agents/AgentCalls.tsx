@@ -200,6 +200,8 @@ function TeamSeats({ projectId, terminals, children }: {
   projectId: string; terminals: readonly ProjectTerminal[]; children: (info: TeamInfo) => ReactNode;
 }) {
   const [info, setInfo] = useState<TeamInfo>({});
+  // A new session keeps the last teams until its own come.
+  useEffect(() => setInfo({}), [projectId]);
   const sessions = JSON.stringify(terminals.map(terminal => [terminal.id, terminal.sessionId, terminal.nativeRuntimeSessionId]));
   useEffect(() => {
     const api = window.agentrix;
@@ -210,7 +212,7 @@ function TeamSeats({ projectId, terminals, children }: {
       const entries = await Promise.all(terminals.map(async ({ id }) => [id, await api.routingSeats(projectId, id).catch(() => null)] as const));
       if (active && request === mine) setInfo(Object.fromEntries(entries));
     };
-    setInfo({}); void load();
+    void load();
     const off = api.onRouting?.(load);
     return () => { active = false; off?.(); };
   }, [projectId, sessions]);

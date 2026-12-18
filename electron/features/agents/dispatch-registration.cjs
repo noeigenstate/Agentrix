@@ -1,9 +1,9 @@
 const path = require('node:path');
 const { realpath } = require('node:fs/promises');
 const { createHash } = require('node:crypto');
-const { isDispatchAgent } = require('./dispatch-events.cjs');
+const { isDispatchAgent, validSeat } = require('./dispatch-events.cjs');
 const { workerOf, agentOfModel } = require('../cli-adapters/workers.cjs');
-const { canonicalSeat, replicaOfSeat, MAX_SEAT_REPLICAS } = require('./call-seat.cjs');
+const { canonicalSeat, launchCandidates, replicaOfSeat, MAX_SEAT_REPLICAS } = require('./call-seat.cjs');
 
 const samePath = (left, right) => typeof left === 'string' && typeof right === 'string' && path.isAbsolute(left) && path.isAbsolute(right)
   && (process.platform === 'win32' ? path.resolve(left).toLowerCase() === path.resolve(right).toLowerCase() : path.resolve(left) === path.resolve(right));
@@ -12,7 +12,7 @@ const validScope = allow => Array.isArray(allow) && allow.length <= 256 && allow
 
 // How an SSH helper's declaration names the role's file scope (integration/dispatch.cjs): the digest of its globs, as declared.
 const scopeDigest = allow => createHash('sha256').update(JSON.stringify(allow)).digest('hex');
-// How long an SSH run's request waits for its declaration, which comes over the same channel by another connection.
+// An SSH registration has one budget for the applied team and the declaration carried by another connection.
 const RECORD_WAIT_MS = 1500;
 
 const inside = (root, folder) => {
@@ -39,13 +39,8 @@ async function resolveLeadRegistration({ sessions, store, locateTeam, routing },
   return { lead: { projectId: registration.projectId, project, cwd: registration.cwd, leadMode: mode, local: true } };
 }
 
-// The pane's team as this computer saved it: what the pane's channel was last sent (its applied routing), else the project's.
-const paneTeam = (connection, routing, projectId) => {
-  const applied = connection?.appliedRouting, saved = routing?.seatsInfo?.(projectId);
-  return { conductor: (applied?.conductor ?? saved?.conductor) === true, roles: applied?.roles ?? saved?.roles ?? [],
-    effective: applied?.effective ?? saved?.effective ?? {} };
-};
-const teamMembers = team => team.roles.filter(role => role && typeof role === 'object' && role.enabled && role.kind !== 'lead');
+const teamMembers = team => (team.roles ?? []).filter(role => role && typeof role === 'object' && role.enabled && role.kind !== 'lead');
+const readOnlyRole = role => role.definition?.access === 'read' || role.kind === 'reviewer';
 
 function registeredSeat(spelling, enabled) {
   const baseSeat = canonicalSeat(spelling, enabled);
@@ -58,11 +53,11 @@ function registeredSeat(spelling, enabled) {
 // and model, and a seat whose role reads only (or a reviewer) runs read-only whatever was declared. The folder must be the
 // declared one, and the files a writable role may change are the declared ones (their digest): main has no record of its own of
 // those. Only a role whose model runs through main (`sshBroker`) binds here.
-async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now },
+async function resolveRemoteRegistration({ sessions, store, callsOf, wait = ms => new Promise(resolve => setTimeout(resolve, ms)), now = Date.now },
   registration) {
   const { connection, channel } = registration.via;
   const session = sessions.get(registration.projectId), project = store.findTerminal(registration.projectId)?.project;
-  const bound = () => !!session && sessions.get(registration.projectId) === session && project?.kind === 'ssh'
+  const bound = () => !!connection && !connection.closed && !connection.exited && !!session && sessions.get(registration.projectId) === session && project?.kind === 'ssh'
     && store.findTerminal(registration.projectId)?.project === project && (session.remoteConnection || session.terminal) === connection;
   if (!bound()) return { refused: 'dispatch.session_mismatch' };
   const leadMode = workerOf(session.agent)?.leadMode?.(session.nativeStructured) ?? (session.agent ? null : 'codex');
@@ -70,23 +65,43 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
   const refuse = code => ({ refused: code, leadMode });
   const worker = isDispatchAgent(registration.agent) ? workerOf(registration.agent) : null;
   if (!worker?.sshBroker) return refuse('dispatch.remote_project');
-  if (!paneTeam(connection, routing, project.id).conductor) return refuse('dispatch.conductor_off');
   if (typeof registration.cwd !== 'string' || !path.isAbsolute(registration.cwd) || !validScope(registration.allow)) return refuse('dispatch.control_unbound');
   const started = now();
-  let call;
-  while (!(call = callsOf?.(session, project)?.byId(`dispatch:${registration.runId}`)) && now() - started < RECORD_WAIT_MS && bound()) await wait(25);
-  if (!bound()) return { refused: 'dispatch.session_mismatch' };
-  if (!call?.dispatch || call.done) return refuse('dispatch.unknown_run');
+  let call, team;
+  for (;;) {
+    // A save may also start while the declaration is in transit. Never fill gaps with this computer's saved team.
+    if (!connection.routingPending) {
+      team = connection.appliedRouting;
+      if (!team) return refuse('dispatch.control_unbound');
+      if (team.conductor !== true) return refuse('dispatch.conductor_off');
+      call = callsOf?.(session, project)?.byId(`dispatch:${registration.runId}`);
+      if (call) break;
+    }
+    if (now() - started >= RECORD_WAIT_MS) return refuse(connection.routingPending ? 'dispatch.control_unbound' : 'dispatch.unknown_run');
+    await wait(25);
+    if (!bound()) return { refused: 'dispatch.session_mismatch' };
+  }
+  if (!call.dispatch || call.done) return refuse('dispatch.unknown_run');
   if (call.sourceAgent !== registration.agent || call.cwd !== registration.cwd || typeof call.readOnly !== 'boolean'
     || call.allowDigest !== scopeDigest(registration.allow)) return refuse('dispatch.control_unbound');
-  const team = paneTeam(connection, routing, project.id), members = teamMembers(team);
-  const slot = registeredSeat(call.seat, members.map(member => member.id));
-  const role = call.seatSource === 'declared' && !call.offTeam ? members.find(member => member.id === (slot.baseSeat ?? slot.seat)) : null;
-  const choice = role && team.effective[role.id];
-  if (!team.conductor) return refuse('dispatch.conductor_off');
+  // The call's display seat and offTeam describe the team at arrival, before a pending save was confirmed.
+  const spelling = call.declaredSpelling ?? (call.seatSource === 'declared' ? call.seat : null);
+  if (!validSeat(spelling)) return refuse('dispatch.off_team');
+  const members = teamMembers(team);
+  const slot = registeredSeat(spelling, members.map(member => member.id));
+  const role = members.find(member => member.id === (slot.baseSeat ?? slot.seat));
+  const choice = role && team.effective?.[role.id];
   if (!choice || typeof choice.model !== 'string' || agentOfModel(choice.model) !== registration.agent
     || call.requested?.model !== choice.model) return refuse('dispatch.off_team');
-  const readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || role.definition?.access === 'read' || role.kind === 'reviewer';
+  let readOnly = call.readOnly || ['调查', '审查'].includes(call.role) || readOnlyRole(role);
+  // Falling back to an enabled seat must never lift the declared specialty's restrictions.
+  const [preferred] = launchCandidates(spelling);
+  if (preferred !== role.id) {
+    const original = team.roles.find(member => member?.id === preferred);
+    if (!original || original.kind === 'lead') return refuse('dispatch.off_team');
+    readOnly ||= readOnlyRole(original);
+    if (!readOnly && !original.definition?.access) return refuse('dispatch.off_team');
+  }
   return {
     run: { runId: registration.runId, projectId: registration.projectId, agent: call.sourceAgent, cwd: call.cwd, worktree: call.cwd,
       allow: readOnly ? [] : [...registration.allow], readOnly, local: false, leadMode, remote: channel, ...slot },
@@ -96,7 +111,7 @@ async function resolveRemoteRegistration({ sessions, store, routing, callsOf, wa
 
 // Main supplies the current terminal, project and asynchronous team lookup; credentials never enter the run binding.
 async function resolveRegistration({ sessions, store, locateTeam, routing, callsOf }, registration) {
-  if (registration.via) return resolveRemoteRegistration({ sessions, store, routing, callsOf }, registration);
+  if (registration.via) return resolveRemoteRegistration({ sessions, store, callsOf }, registration);
   const session = sessions.get(registration.projectId), project = store.findTerminal(registration.projectId)?.project;
   const refusal = () => {
     if (!session || !project || sessions.get(registration.projectId) !== session || !registration.sessionKey || session.sessionKey !== registration.sessionKey

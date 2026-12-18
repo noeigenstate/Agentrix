@@ -406,6 +406,14 @@ test('cancellation removes the private verifier and prevents a pass', async t =>
   assert.ok([...f.docker.containers.values()].filter(container => container.config.image === 'fixture/verifier').every(container => container.removed));
 });
 
+test('cancellation while copying the final reward prevents a late pass', async t => {
+  const f = await fixture(t, { reward: '1' }), task = await f.fetch(), copy = f.docker.copyFrom;
+  await f.provider.prepare(task, f.canonical.scope, f.runCtx);
+  f.docker.copyFrom = async (...args) => { await copy(...args); f.controller.abort(); };
+  await assert.rejects(f.provider.grade(task, f.canonical.scope, f.runCtx), { name: 'AbortError' });
+  assert.equal(f.docker.calls.filter(([operation]) => operation === 'remove').length, 1);
+});
+
 test('AA references refresh only in fetch, map exact identities, never compare the subset or expose a key', async t => {
   const f = await fixture(t, { key: 'synthetic-fixture-key' });
   assert.equal((await f.provider.describe(f.ctx)).published, null);

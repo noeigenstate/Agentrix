@@ -17,8 +17,7 @@ import { t } from '../../shared/i18n';
 // The handoff is read again on any native session's news; it and the view under it stay the same objects until one of its own values changes (`take`
 // only hands over `incoming`), so another session's news draws nothing here.
 function WithHandoff({ terminal, children }: { terminal: ProjectTerminal; children: (handoff: Handoff) => ReactNode }) {
-  const surface = terminal.nativeMode === 'claude-sdk' ? 'api' : terminal.nativeMode ? 'native' : null;
-  const read = useHandoff(terminal.id, terminal.nativeRuntimeSessionId ?? null, terminal.switchState, surface);
+  const read = useHandoff(terminal.id, terminal.nativeRuntimeSessionId ?? null, terminal.switchState);
   const handoff = useMemo(() => read, [read.locked, read.offer, read.incoming]); // eslint-disable-line react-hooks/exhaustive-deps -- take follows incoming
   return <>{useMemo(() => children(handoff), [children, handoff])}</>;
 }

@@ -1,6 +1,8 @@
 /* The Agent tab's member directory (TeamDirectory.tsx): the members scrolling above, 团队与模型 fixed at the bottom. Fits the 284px bar and the 248px narrow one: names and lines cut with an ellipsis, never wrap. */
 .team-directory { display: flex; flex: 1; flex-direction: column; min-height: 0; margin: -4px -8px -16px; }
-.team-directory-members { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 8px; }
+/* The members and a stuck member's last words scroll: each paints its surface's colour, plain (files.css's tree says why), so their words keep sub-pixel edges from
+   150% scale, where Chromium composites every scroller. The foot keeps the list off the sidebar's rounded corner. */
+.team-directory-members { flex: 1; min-height: 0; overflow-y: auto; padding: 0 0 8px; background: var(--bg-sidebar); }
 /* The group name sits 16px under the tabs (their 8px margin and this one), in the meta size and the tertiary grey. */
 .team-directory-members h3 { margin: var(--space-2) var(--space-2) var(--space-1); color: var(--text-3); font-size: var(--fs-meta); font-weight: var(--fw-regular); line-height: var(--lh-meta); }
 .team-directory-list { list-style: none; margin: 0; padding: 0; }
@@ -40,7 +42,7 @@
 .stuck-facts dt { color: var(--text-2); }
 .stuck-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .stuck-facts dd.is-bad { color: var(--danger); }
-.stuck-said { max-height: 120px; overflow-y: auto; white-space: pre-wrap; }
+.stuck-said { max-height: 120px; overflow-y: auto; white-space: pre-wrap; background: var(--bg-card); }
 .stuck-dialog .dialog-footer { flex-wrap: wrap; gap: 8px; }
 .stuck-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; }
 
@@ -54,6 +56,8 @@
 
 /* The 15-second notice of a worker that has not confirmed it started, under its card. */
 .team-member-notice { margin: 0 var(--space-2) var(--space-1) calc(var(--space-2) + var(--avatar) + var(--space-3)); }
+/* The Orchestrator's own line: the switch it is on its way to. */
+p.team-member-notice { color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
 
 /* The bottom: 团队与模型, a 44px band under a line across the whole panel. */
 .team-directory-foot { flex: none; display: flex; flex-direction: column; max-height: 50%; margin: 0 calc(-1 * var(--space-2)); padding: var(--space-1) var(--space-2);

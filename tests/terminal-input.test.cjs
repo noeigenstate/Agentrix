@@ -33,7 +33,7 @@ test('terminal protocol responses do not dirty an empty shell prompt', () => {
     '', '\x1b[1;1R', '\x1b[?1;2c', '\x1b[>0;276;0c', '\x1b[0n',
     '\x1b[8;24;80t', '\x1b[I', '\x1b[O', '\x1b[1;1R\x1b[?1;2c',
     '\x1b]10;rgb:ffff/ffff/ffff\x07', '\x1b]11;rgb:0000/0000/0000\x1b\\',
-    '\x1bP1+r544e=787465726d\x1b\\',
+    '\x1bP1+r544e=787465726d\x1b\\', '\x1b[?1004;1$y', '\x1bP1$r0m\x1b\\',
   ]) assert.equal(isTerminalResponse(response), true, JSON.stringify(response));
 });
 
@@ -61,23 +61,83 @@ test('Command Prompt prompt markers report the directory, even when split across
   assert.deepEqual(markers.write('\x1b]0;title\x07plain output'), [], 'other OSC sequences are ignored');
 });
 
+function answer(gate, seq, data) {
+  gate.input(data, { seq, needsAck: true });
+  gate.parsed(seq);
+}
+
 test('input waits while PowerShell asks where the cursor is, then goes in order', () => {
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 0; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now, wait: 1500 });
   gate.input('a'); assert.deepEqual(written, ['a'], 'nothing asked: input goes at once');
-  gate.output('PS> \x1b[6n');
+  gate.output('PS> \x1b[6n', 1);
   gate.input('c'); gate.input('odex\r');
   assert.deepEqual(written, ['a'], 'keys wait for the answer');
-  gate.input('\x1b[4;86R');
+  gate.input('\x1b[4;86R', { seq: 1, needsAck: true });
+  assert.deepEqual(written, ['a', '\x1b[4;86R'], 'the answer does not finish the packet');
+  gate.parsed(1);
   assert.deepEqual(written, ['a', '\x1b[4;86R', 'c', 'odex\r'], 'the answer first, then the keys in order');
-  gate.output('\x1b[6n'); now = 100; gate.input('x');
+  gate.output('\x1b[6n', 2); now = 100; gate.input('x');
   now = 1700; gate.input('y');
-  assert.deepEqual(written.slice(4), [], 'still held in order behind x');
-  gate.release();
-  assert.deepEqual(written.slice(4), ['x', 'y']);
-  gate.output('\x1b[6n'); now = 5000; gate.input('z');
+  assert.deepEqual(written.slice(4), ['x', 'y'], 'the next key releases held input in order after expiry');
+  gate.output('\x1b[6n', 3); now = 5000; gate.input('z');
   assert.deepEqual(written.slice(6), ['z'], 'an old unanswered question no longer holds input');
+  gate.dispose();
+});
+
+test('cursor waits expire on time even without more output, replies or keys', t => {
+  const { InputGate } = require('../electron/terminal-input.cjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let now = 0; const written = [];
+  const gate = new InputGate(data => written.push(data), { now: () => now });
+  const advance = time => { now += time; t.mock.timers.tick(time); };
+  gate.output('\x1b[6n', 1); advance(200); gate.output('\x1b[?', 2); gate.output('6n', 3); gate.input('a');
+  advance(200); gate.output('PS', 4);
+  assert.equal(gate.open, 1);
+  advance(200);
+  assert.deepEqual(written, ['a']);
+  gate.dispose();
+});
+
+for (const acknowledge of [true, false]) test('ten seconds of overlapping cursor queries cannot hold Ctrl+C, receipts=' + acknowledge, t => {
+  const { InputGate } = require('../electron/terminal-input.cjs');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const keys = [], gate = new InputGate(data => { if (!isTerminalResponse(data)) keys.push(data); });
+  t.after(() => gate.dispose());
+  gate.output('\x1b[6n', 1); gate.input('ok'); gate.input('\x03');
+  for (let seq = 1; seq <= 100; seq++) {
+    t.mock.timers.tick(100);
+    gate.output('\x1b[6n', seq + 1);
+    if (seq === 1) gate.input('z');
+    gate.input('\x1b[1;1R', { seq, needsAck: true });
+    if (acknowledge) gate.parsed(seq);
+    if (seq === (acknowledge ? 1 : 4)) assert.deepEqual(keys, ['ok', '\x03']);
+  }
+  assert.deepEqual(keys, ['ok', '\x03', 'z']);
+});
+
+test('each unanswered packet releases just its own waiting keys even if the stream stops', t => {
+  const { InputGate } = require('../electron/terminal-input.cjs');
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'] });
+  const written = [], gate = new InputGate(data => written.push(data));
+  gate.output('\x1b[6n', 1); gate.input('a'); t.mock.timers.tick(350);
+  gate.output('\x1b[6n', 2); gate.input('\x03'); t.mock.timers.tick(1);
+  assert.deepEqual(written, ['a']);
+  t.mock.timers.tick(350);
+  assert.deepEqual(written, ['a', '\x03']);
+  gate.dispose();
+});
+
+test('disconnect releases keys immediately and keeps the partial query in the output stream', t => {
+  const { InputGate } = require('../electron/terminal-input.cjs');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const written = [], gate = new InputGate(data => written.push(data));
+  gate.output('\x1b[6n\x1b[6', 1); gate.input('a'); gate.input('b');
+  gate.disconnect(); gate.disconnect(); gate.output('n', 2);
+  assert.deepEqual([written, gate.open, gate.ackSeq], [['a', 'b'], 1, 2]);
+  t.mock.timers.runAll();
+  assert.deepEqual(written, ['a', 'b']);
   gate.dispose();
 });
 
@@ -88,14 +148,14 @@ test('three cursor answers delayed over 700 ms are dropped before restoring the 
   const gate = new InputGate(data => written.push(data), { now: () => now });
   const advance = time => { const elapsed = time - now; now = time; t.mock.timers.tick(elapsed); };
   const command = 'claude --resume abc "继续"\r';
-  gate.output('\x1b[6n');
-  advance(580); gate.output('\x1b[6n');
-  advance(833); gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  advance(580); gate.output('\x1b[6n', 2);
+  advance(833); answer(gate, 1, '\x1b[1;1R');
   assert.equal(gate.open, 1);
-  advance(1172); gate.output('\x1b[6n');
-  advance(1394); gate.input('\x1b[1;1R');
+  advance(1172); gate.output('\x1b[6n', 3);
+  advance(1394); answer(gate, 2, '\x1b[1;1R');
   assert.equal(gate.open, 1);
-  advance(1895); gate.input('\x1b[1;1R');
+  advance(1895); answer(gate, 3, '\x1b[1;1R');
   assert.equal(gate.open, 0, 'the final late answer is dropped without another re-ask');
   assert.deepEqual(written, []);
   gate.afterPrompt(command);
@@ -111,12 +171,12 @@ test('a late first answer is dropped and a timely second answer precedes the who
   const gate = new InputGate(data => written.push(data), { now: () => now });
   const advance = time => { const elapsed = time - now; now = time; t.mock.timers.tick(elapsed); };
   const command = 'claude --resume abc "继续"\r';
-  gate.output('\x1b[6n');
-  advance(1509); gate.output('\x1b[6n');
-  advance(1552); gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  advance(1509); gate.output('\x1b[6n', 2);
+  advance(1552); answer(gate, 1, '\x1b[1;1R');
   assert.deepEqual(written, [], 'the answer 552 ms after its question does not reach the prompt');
   assert.equal(gate.open, 1, 'the current question still needs its own answer');
-  advance(1668); gate.input('\x1b[1;1R');
+  advance(1668); answer(gate, 2, '\x1b[1;1R');
   assert.deepEqual(written, ['\x1b[1;1R'], 'the answer 159 ms after its question is forwarded');
   assert.equal(gate.open, 0);
   gate.afterPrompt(command);
@@ -130,8 +190,8 @@ test('a cursor answer 300 ms after its question is forwarded', () => {
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now });
-  gate.output('\x1b[6n');
-  now = 1300; gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  now = 1300; answer(gate, 1, '\x1b[1;1R');
   assert.deepEqual(written, ['\x1b[1;1R']);
   assert.equal(gate.open, 0);
   gate.dispose();
@@ -141,51 +201,53 @@ test('two open cursor questions asked 100 ms apart both receive their answers', 
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now });
-  gate.output('\x1b[6n');
-  now = 1100; gate.output('\x1b[6n');
-  now = 1300; gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  now = 1100; gate.output('\x1b[6n', 2);
+  now = 1300; answer(gate, 1, '\x1b[1;1R');
   assert.equal(gate.open, 1);
-  now = 1400; gate.input('\x1b[2;1R');
+  now = 1400; answer(gate, 2, '\x1b[2;1R');
   assert.deepEqual(written, ['\x1b[1;1R', '\x1b[2;1R']);
   assert.equal(gate.open, 0);
   gate.dispose();
 });
 
-test('Codex receives a cursor answer even when it is 2 s late', () => {
+test('an interactive program gets its longer wait, but an expired packet still drops cursor positions', () => {
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now, shellOwnsInput: () => false });
-  gate.output('\x1b[6n');
-  now = 3000; gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  now = 1700; answer(gate, 1, '\x1b[1;1R');
+  gate.output('\x1b[6n', 2);
+  now = 3700; answer(gate, 2, '\x1b[2;2R');
   assert.deepEqual(written, ['\x1b[1;1R']);
   assert.equal(gate.open, 0);
   gate.dispose();
 });
 
-test('a chunk drops its late answer and forwards other responses and the timely answer in order', () => {
+test('an expired packet drops all cursor positions while other responses and the next packet pass', () => {
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now });
-  gate.output('\x1b[6n');
-  now = 1509; gate.output('\x1b[6n');
+  gate.output('\x1b[6n', 1);
+  now = 1509; gate.output('\x1b[6n', 2);
   now = 1552;
-  gate.input('\x1b[1;1R\x1b[?1;2c\x1b[?2;3R\x1b[O');
-  assert.deepEqual(written, ['\x1b[?1;2c\x1b[?2;3R\x1b[O']);
+  answer(gate, 1, '\x1b[1;1R\x1b[?1;2c\x1b[?2;3R\x1b[O');
+  answer(gate, 2, '\x1b[?2;3R');
+  assert.deepEqual(written, ['\x1b[?1;2c\x1b[O', '\x1b[?2;3R']);
   assert.equal(gate.open, 0);
   gate.dispose();
 });
 
-test('pushing questions prunes unanswered questions older than 30 s', () => {
+test('a single packet spanning reads waits once even for multiple queries, and a very late packet cannot take its place', () => {
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now });
-  gate.output('\x1b[6n');
-  now = 31000; gate.output('\x1b[6n');
-  assert.equal(gate.open, 2, 'a question exactly 30 s old is retained');
-  now = 31001; gate.output('\x1b[6n\x1b[?6n');
-  assert.equal(gate.open, 3, 'only the older question is pruned and each new question is queued');
-  now = 31100; gate.input('\x1b[1;1R\x1b[2;1R\x1b[?3;1R');
-  assert.deepEqual(written, ['\x1b[1;1R\x1b[2;1R\x1b[?3;1R'], 'the missing answer no longer misaligns later answers');
+  gate.output('\x1b[6n', 1);
+  now = 31001; gate.output('\x1b[6n', 2); gate.output('\x1b[6n\x1b[?6n', 2);
+  gate.input('x'); answer(gate, 1, '\x1b[1;1R');
+  assert.equal(gate.open, 1);
+  now = 31100; answer(gate, 2, '\x1b[1;1R\x1b[2;1R\x1b[?3;1R');
+  assert.deepEqual(written, ['\x1b[1;1R\x1b[2;1R\x1b[?3;1R', 'x']);
   assert.equal(gate.open, 0);
   gate.dispose();
 });
@@ -196,8 +258,8 @@ test('a dropped final answer settles a restored command and releases held keys i
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now });
   gate.afterPrompt('claude --resume abc\r'); gate.input('x');
-  gate.output('\x1b[6n');
-  now = 1700; t.mock.timers.tick(700); gate.input('\x1b[1;1R');
+  gate.output('\x1b[6n', 1);
+  now = 1700; t.mock.timers.tick(700); answer(gate, 1, '\x1b[1;1R');
   assert.equal(gate.open, 0);
   t.mock.timers.tick(149); assert.deepEqual(written, []);
   t.mock.timers.tick(1); assert.deepEqual(written, ['claude --resume abc\r', 'x']);
@@ -208,11 +270,11 @@ test('cursor answers at the stale boundary or without a queued question are forw
   const { InputGate } = require('../electron/terminal-input.cjs');
   let now = 1000; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now, stale: 600 });
-  gate.output('\x1b[6n');
-  now = 1600; gate.input('\x1b[1;1R');
-  gate.output('\x1b[6n');
-  now = 2201; gate.input('\x1b[2;1R');
-  gate.input('\x1b[3;1R');
+  gate.output('\x1b[6n', 1);
+  now = 1600; answer(gate, 1, '\x1b[1;1R');
+  gate.output('\x1b[6n', 2);
+  now = 2201; answer(gate, 2, '\x1b[2;1R');
+  gate.input('\x1b[3;1R', { seq: 3, needsAck: false });
   assert.deepEqual(written, ['\x1b[1;1R', '\x1b[3;1R']);
   assert.equal(gate.open, 0);
   gate.dispose();
@@ -223,12 +285,12 @@ test('an answer that arrives after the gate stopped waiting for it is still drop
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let now = 0; const written = [];
   const gate = new InputGate(data => written.push(data), { now: () => now, wait: 1500 });
-  gate.output('\x1b[6n'); gate.input('x');               // held behind the open question
+  gate.output('\x1b[6n', 1); gate.input('x');            // held behind the open question
   now = 1500; t.mock.timers.tick(1500);                   // the gate gives up waiting and lets the key through
   assert.deepEqual(written, ['x']); assert.equal(gate.open, 0);
-  now = 1700; gate.input('\x1b[3;1R');                    // the window's answer, far too late
+  now = 1700; answer(gate, 1, '\x1b[3;1R');              // the window's answer, far too late
   assert.deepEqual(written, ['x'], 'not taken for an answer to nothing and forwarded as keys');
-  now = 2000; gate.output('\x1b[6n'); now = 2100; gate.input('\x1b[3;2R');
+  now = 2000; gate.output('\x1b[6n', 2); now = 2100; answer(gate, 2, '\x1b[3;2R');
   assert.deepEqual(written, ['x', '\x1b[3;2R'], 'the next question still gets its own answer');
   gate.dispose();
 });
@@ -241,16 +303,16 @@ test('a command restored at a prompt waits for that prompt\'s question and answe
   // The prompt event comes before the prompt is drawn: nothing is asked yet, and still the command waits.
   gate.afterPrompt('claude --continue\r');
   assert.deepEqual(written, [], 'held before the question is asked');
-  gate.output('PS C:\\p> \x1b[6n'); gate.input('\x1b[5;12R');
+  gate.output('PS C:\\p> \x1b[6n', 1); answer(gate, 1, '\x1b[5;12R');
   assert.deepEqual(written, ['\x1b[5;12R'], 'after the answer, a moment more');
   // A second question in that moment holds the command until its own answer.
-  t.mock.timers.tick(100); gate.output('\x1b[6n');
+  t.mock.timers.tick(100); gate.output('\x1b[6n', 2);
   t.mock.timers.tick(200); assert.deepEqual(written, ['\x1b[5;12R']);
-  gate.input('\x1b[5;12R');
+  answer(gate, 2, '\x1b[5;12R');
   assert.deepEqual(written, ['\x1b[5;12R', '\x1b[5;12R', 'claude --continue\r'], 'whole, with its first letter');
   // Keys typed while a restored command waits go after it.
   gate.afterPrompt('codex resume abc\r'); gate.input('x');
-  gate.output('\x1b[6n'); gate.input('\x1b[1;1R'); t.mock.timers.tick(150);
+  gate.output('\x1b[6n', 3); answer(gate, 3, '\x1b[1;1R'); t.mock.timers.tick(150);
   assert.deepEqual(written.slice(3), ['\x1b[1;1R', 'codex resume abc\r', 'x']);
   // A shell that never asks (or a window not showing the terminal) holds it no longer than wait.
   gate.afterPrompt('codex\r'); t.mock.timers.tick(1499);
@@ -258,11 +320,11 @@ test('a command restored at a prompt waits for that prompt\'s question and answe
   assert.deepEqual(written.slice(6), ['codex\r']);
   // A busy window (many terminals starting at once) may answer late: a restored command waits up to patience
   // for an open question, though typed keys would have gone after wait.
-  gate.afterPrompt('claude --continue\r'); gate.output('\x1b[6n'); t.mock.timers.tick(5000);
+  gate.afterPrompt('claude --continue\r'); gate.output('\x1b[6n', 4); t.mock.timers.tick(5000);
   assert.equal(written.length, 7, 'still waiting for the late answer');
-  gate.input('\x1b[2;1R'); t.mock.timers.tick(150);
+  answer(gate, 4, '\x1b[2;1R'); t.mock.timers.tick(150);
   assert.deepEqual(written.slice(7), ['\x1b[2;1R', 'claude --continue\r']);
-  gate.afterPrompt('codex\r'); gate.output('\x1b[6n'); t.mock.timers.tick(7999);
+  gate.afterPrompt('codex\r'); gate.output('\x1b[6n', 5); t.mock.timers.tick(7999);
   assert.equal(written.length, 9); t.mock.timers.tick(1);
   assert.deepEqual(written.slice(9), ['codex\r'], 'an answer that never comes holds it no longer than patience');
   gate.dispose();

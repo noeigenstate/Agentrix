@@ -446,6 +446,26 @@ test('the window draws only with theme colours, and the directory no longer uses
   assertRule(directory, '.team-member-main:focus-visible', { outline: '2px solid var(--focus-ring)' }, 'a focused card shows the focus ring');
 });
 
+// The dim around the window is see-through: its words keep their sub-pixel edges from 150% scale only over a plain box of the window's colour, under no
+// round clip (seen in the window: grey as soon as one of these is missing).
+test('the window clips nothing to its round corners: its words lie on a plain sheet of its colour, and what reaches the bottom has the corners itself', () => {
+  const css = readCss('src/features/agents/member-window.css'), sheet = { content: "''", position: 'absolute', 'z-index': '-1', background: 'var(--bg-card)' };
+  assertRule(css, '.member-window', { 'border-radius': '16px', background: 'var(--bg-card)', isolation: 'isolate', 'min-height': '0' });
+  assert.equal(css.rule('.member-window').overflow, undefined);
+  assertRule(css, '.member-window::before', { ...sheet, inset: '5px' }, 'the sheet stays inside the 16px corners');
+  for (const part of ['.member-window-head', '.member-window-top', '.member-window-idle']) assertRule(css, part, { overflow: 'clip' });
+  for (const part of ['.member-window-tasks', '.member-window-log']) {
+    assertRule(css, `${part}::before`, { ...sheet, inset: '0' });
+    assertRule(css, part, { 'overflow-y': 'auto', isolation: 'isolate', background: 'var(--bg-card)' });
+  }
+  assertRule(css, '.member-window-tasks', { 'border-bottom-left-radius': '15px' });
+  assertRule(css, '.is-single .member-window-log', { 'border-bottom-left-radius': '15px' }, 'without the task column the log reaches both corners');
+  assertRule(css, '.member-window-log', { 'border-bottom-right-radius': '15px' });
+  assertRule(css, '.member-window-log:focus-visible', { 'outline-offset': '-2px' }, 'its focus ring stays inside the window, which would not cut it off');
+  assertRule(css, '.member-window-top', { background: 'var(--bg-card)' });
+  assertRule(css, '.member-window-overlay', { background: 'color-mix(in srgb, var(--bg-app) 64%, transparent)' }, 'what lies behind still shows, dimmed');
+});
+
 // The owner saw a running task's card carry "已等 15 秒仍未确认" that belonged to another run of the same member, still starting.
 test('a member card names the run its 15-second notice is about, not the run the card speaks for', async t => {
   const running = task('r', 'frontend'), starting = task('s', 'frontend', { state: 'starting', notice: 'unconfirmed', startedAt: NOW - 16_000 });

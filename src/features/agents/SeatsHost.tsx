@@ -1,5 +1,6 @@
 import { lazy, Suspense, useEffect, useState } from 'react';
 import type { SeatsInfo } from '../../shared/types';
+import { t } from '../../shared/i18n';
 import { OPEN_SEATS, type SeatsRequest, type SeatsTarget } from '../../shared/routing-command.ts';
 
 // The module loader keeps one load of the dialog's code: an early load and the lazy mount share it.
@@ -10,6 +11,13 @@ type OpenDialog = SeatsTarget & { info: SeatsInfo; opener: HTMLElement | null; r
 
 export function SeatsHost({ onError }: { onError: (message: string) => void }) {
   const [dialog, setDialog] = useState<OpenDialog | null>(null);
+  // Counts the saves told so far while the notice shows, so a second success shows anew for its own full time.
+  const [saved, setSaved] = useState(0);
+  useEffect(() => {
+    if (!saved) return;
+    const timer = setTimeout(() => setSaved(0), 10000);
+    return () => clearTimeout(timer);
+  }, [saved]);
   useEffect(() => {
     let request = 0;
     const open = async (event: Event) => {
@@ -19,12 +27,18 @@ export function SeatsHost({ onError }: { onError: (message: string) => void }) {
       // The dialog's code loads while its data is read. A failed load still reaches the dialog's mount, as before.
       loadDialog().catch(() => {});
       const seats = info ?? await window.agentrix?.routingSeats?.(projectId, terminalId).catch(() => null);
-      if (request === mine && seats) setDialog({ projectId, terminalId, info: seats, opener, request: mine });
+      if (request !== mine) return;
+      if (seats) setDialog({ projectId, terminalId, info: seats, opener, request: mine });
+      else onError(t('无法读取模型路由状态'));
     };
     window.addEventListener(OPEN_SEATS, open);
     return () => { request++; window.removeEventListener(OPEN_SEATS, open); };
   }, []);
 
-  return dialog && <Suspense fallback={null}><SeatsDialog key={dialog.request} info={dialog.info} projectId={dialog.projectId}
-    terminalId={dialog.terminalId} onError={onError} onClose={() => { setDialog(null); dialog.opener?.focus(); }} /></Suspense>;
+  if (!dialog && !saved) return null;
+  return <>
+    {dialog && <Suspense fallback={null}><SeatsDialog key={dialog.request} info={dialog.info} projectId={dialog.projectId}
+      terminalId={dialog.terminalId} onError={onError} onSaved={() => setSaved(count => count + 1)} onClose={() => { setDialog(null); dialog.opener?.focus(); }} /></Suspense>}
+    {saved > 0 && <div key={saved} className="notice-toast" role="status">{t('团队设置已保存。')}</div>}
+  </>;
 }

@@ -1,0 +1,126 @@
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { readCss } = require('./helpers/css-rules.cjs');
+const { THEMES } = require('../src/shared/themes.ts');
+const { markdownTitle, readingMarked } = require('../src/features/reading/markdown-escape.ts');
+
+const parse = (text, options) => readingMarked.parse(text, options);
+const marks = html => [...html.matchAll(/<mark class="reading-mark is-(\w+)">(.*?)<\/mark>/g)].map(([, tone, words]) => [tone, words]);
+
+test('the four paired marks colour the words they hug, and **bold** stays plain', () => {
+  const html = parse('本轮 ==3 项== 改动，!!构建失败!!，++测试通过++，??要你决定??，**粗体**。');
+  assert.deepEqual(marks(html), [['key', '3 项'], ['risk', '构建失败'], ['done', '测试通过'], ['open', '要你决定']]);
+  assert.match(html, /<strong>粗体<\/strong>/);
+  assert.deepEqual(marks(parse('==`npm test` **全部**==')), [['key', '<code>npm test</code> <strong>全部</strong>']]);
+});
+
+test('bold and the marks take words that begin or end with Chinese punctuation, in prose, lists and tables', () => {
+  // The owner's sample showed **“…”** as stars around quoted words.
+  const cases = [
+    ['现在采用**“全分辨率物理计算 + 轻量化标准网格回传”**的双层策略', '<strong>“全分辨率物理计算 + 轻量化标准网格回传”</strong>的'],
+    ['用**“文字”**后文', '用<strong>“文字”</strong>后文'], ['**‘单引’**，然后', '<strong>‘单引’</strong>，然后'],
+    ['前文==“文字”==后文', '前文<mark class="reading-mark is-key">“文字”</mark>后文'],
+    ['完成!!文字！!!，然后', '完成<mark class="reading-mark is-risk">文字！</mark>，然后'],
+    ['结果++“通过”++。', '结果<mark class="reading-mark is-done">“通过”</mark>。'], ['等你??（决定）??', '等你<mark class="reading-mark is-open">（决定）</mark>'],
+    ['==「结论」==：好', '<mark class="reading-mark is-key">「结论」</mark>：好'], ['!!“错误”!!', '<mark class="reading-mark is-risk">“错误”</mark>'],
+    ['- **“要点”**：说明', '<li><strong>“要点”</strong>：说明</li>'], ['| 结论 |\n| --- |\n| ==“通过”== ✅ |', '<td><mark class="reading-mark is-key">“通过”</mark> ✅</td>'],
+  ];
+  for (const [source, expected] of cases) {
+    const html = parse(source);
+    assert.ok(html.includes(expected), `${source}\n${html}`);
+    assert.doesNotMatch(html, /\*\*|==|!!|\+\+|\?\?/, source);
+  }
+});
+
+test('a callout has a 3px edge, a 0 10px 10px 0 radius, 8px 14px of padding, and an icon before its title', () => {
+  const callout = sheet.rule('.reading-markdown blockquote.reading-alert');
+  assert.deepEqual([callout['border-left'], callout['border-radius'], callout.padding], ['3px solid var(--mark-tone)', '0 10px 10px 0', '8px 14px']);
+  assert.equal(sheet.rule('.reading-alert-title::before').background, 'currentColor');
+  for (const kind of ['note', 'tip', 'important', 'warning', 'caution']) assert.match(sheet.rule(`.reading-alert.is-${kind}`)['--alert-icon'], /^url\("data:image\/svg\+xml,/);
+});
+
+test('ordinary symbols stay text: spaces inside, a word character outside, a line break, repeats and code', () => {
+  for (const source of ['a ?? b', 'x == y == z', 'i++ and j++', 'C++和C++11', 'Wow!! Great!!', 'a==b==c', '== a==', '==a ==', '=====', '+++x+++',
+    '++a\nb++', '`==x==`', '==a `b== c`', '\\==x==', 'see https://a.com/?q==x== ok', 'C:\\proj\\c++\\a++b.ts', '$a==b==c$']) {
+    assert.deepEqual(marks(parse(source)), [], source);
+  }
+  assert.deepEqual(marks(parse('```\n==x==\n```')), []);
+  assert.deepEqual(marks(parse('=='.repeat(3000))), [], 'a long run of symbols stays text');
+});
+
+test('a pair late in a long paragraph is still found, and a long line keeps its hard break', () => {
+  for (const prose of ['w `x` a1 '.repeat(3000), '长段落没有标点'.repeat(400), 'word '.repeat(2000)]) assert.deepEqual(marks(parse(prose + ' ==结论==')), [['key', '结论']]);
+  assert.match(parse('word '.repeat(2000) + 'a  \nb', { breaks: false }), /a<br>b/);
+});
+
+test('formulas and titles keep their meaning beside a mark', () => {
+  const html = parse('$a+b$ 是 ==结论==');
+  assert.match(html, /class="katex"/);
+  assert.deepEqual(marks(html), [['key', '结论']]);
+  assert.equal(markdownTitle('==结论==：!!失败!!'), '结论：失败');
+});
+
+test('a quote opening with one of the five markers alone on its line becomes a titled callout', () => {
+  for (const kind of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) {
+    assert.equal(parse(`> [!${kind}]\n> 内容`), `<blockquote class="reading-alert is-${kind.toLowerCase()}">\n<p class="reading-alert-title"></p>\n<p>内容</p>\n</blockquote>\n`);
+  }
+  assert.match(parse('> [!warning]\n>\n> 段落'), /^<blockquote class="reading-alert is-warning">\n<p class="reading-alert-title"><\/p>\n<p>段落<\/p>/);
+  assert.match(parse('> [!TIP]\n> 内容', { breaks: false }), /<p class="reading-alert-title"><\/p>\n<p>内容<\/p>/);
+  for (const source of ['> [!NOTE] 同一行', '> [!NOTE]**x**', '> [!INFO]\n> x', '> 普通引用', '```\n> [!NOTE]\n```']) assert.doesNotMatch(parse(source), /reading-alert/, source);
+});
+
+test('a mermaid fence is marked for drawing only once its closing fence has arrived', () => {
+  const closed = '```mermaid\nflowchart LR\nA-->B\n```';
+  assert.match(parse(closed), /^<pre class="reading-diagram-source"><code class="language-mermaid">/);
+  assert.match(parse('~~~mermaid\nA\n~~~~\n\n后文'), /<pre class="reading-diagram-source">/);
+  for (const growing of ['```mermaid\nflowchart LR\nA-->B', '```mermaid\nflowchart LR\nA-->B\n', '```mermaid\nA\n~~~', '```mermaid\nA\n``']) {
+    assert.doesNotMatch(parse(growing), /reading-diagram-source/, growing);
+  }
+  assert.doesNotMatch(parse('```js\nA\n```'), /reading-diagram-source/);
+});
+
+test('the Markdown worker lays out marks, callouts and diagrams as the quick parser does', t => {
+  const previous = globalThis.self;
+  t.after(() => { if (previous === undefined) delete globalThis.self; else globalThis.self = previous; });
+  const replies = [];
+  globalThis.self = { postMessage: message => replies.push(message) };
+  require('../src/features/reading/markdown.worker.ts');
+  const text = '长回复。'.repeat(1500) + '\n\n==结论==\n\n> [!NOTE]\n> 说明\n\n```mermaid\nflowchart LR\nA-->B\n```';
+  globalThis.self.onmessage({ data: { id: 7, text, softBreaks: false } });
+  assert.deepEqual(replies, [{ id: 7, html: parse(text) }]);
+  assert.match(replies[0].html, /reading-mark is-key[\s\S]+reading-alert is-note[\s\S]+reading-diagram-source/);
+});
+
+const themes = readCss('src/shared/styles/themes.css'), sheet = readCss('src/features/reading/reading-marks.css');
+const workbench = '.workspace-layout:not(:has(> .home-layer))';
+const rgb = (value, tokens) => {
+  const variable = /^var\((--[\w-]+)\)$/.exec(value);
+  if (variable) return rgb(tokens[variable[1]], tokens);
+  assert.match(value, /^#[\da-f]{6}$/i, value);
+  return value.slice(1).match(/../g).map(channel => parseInt(channel, 16) / 255);
+};
+const luminance = color => color.map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+const contrast = (a, b) => { const [x, y] = [luminance(a), luminance(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+
+test('every tone reads at 4.5:1 or more on the reply surfaces and its callout tint in both themes, and is bold', () => {
+  const tones = ['.reading-mark.is-key', '.reading-mark.is-risk', '.reading-mark.is-done', '.reading-mark.is-open', '.reading-alert.is-note']
+    .map(selector => sheet.rule(selector)['--mark-tone']);
+  const tint = Number(/(\d+)%/.exec(sheet.rule('.reading-markdown blockquote.reading-alert').background)[1]) / 100;
+  for (const { id } of THEMES) {
+    const theme = `:root[data-theme="${id}"]`;
+    for (const tokens of [{ ...themes.rule(':root'), ...themes.rule(theme) },
+      { ...themes.rule(':root'), ...themes.rule(theme), ...themes.rule(workbench), ...themes.rule(`${theme} ${workbench}`) }]) {
+      for (const tone of tones) {
+        for (const surface of ['--bg-card', '--bg-app', '--bg-input', '--bg-hover']) {
+          const ground = rgb(tokens[surface], tokens), ink = rgb(tone, tokens);
+          const tinted = ground.map((channel, index) => channel * (1 - tint) + ink[index] * tint);
+          assert.ok(contrast(ink, ground) >= 4.5, `${id} ${tone} on ${surface}`);
+          // A callout stands in a reply or a message bubble: the input grey in the dark theme, the hover grey in the light one.
+          if (surface !== '--bg-hover' || id === 'light') assert.ok(contrast(ink, tinted) >= 4.5, `${id} ${tone} on the ${surface} callout`);
+        }
+      }
+    }
+  }
+  assert.equal(sheet.rule('.reading-markdown mark.reading-mark')['font-weight'], 'var(--fw-strong)');
+  assert.equal(sheet.rule('.reading-markdown .reading-alert-title')['font-weight'], 'var(--fw-strong)');
+});

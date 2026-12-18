@@ -246,11 +246,26 @@ async function pastePicture(page, box) {
   }, svg);
 }
 
-// What the box still holds after a send: the words, the picture and the member it goes to.
+// What the box holds: the words, the picture and the member they go to.
 async function composerHolds(page, words) {
   const box = page.locator('.reading-composer textarea');
   return { words: await box.inputValue() === words, picture: await page.locator('.reading-attachments .reading-user-image img').count() === 1,
     target: await page.locator('.reading-mention-target').filter({ hasText: '产品' }).count() === 1 };
+}
+
+// The message a role refused waits whole among the unsent ones, once, with the box left empty; 取回 (takeBack) brings all of it into the box again.
+async function waitsUnsent(page, words) {
+  const item = page.locator('.reading-outbox li');
+  await item.waitFor();
+  const held = await composerHolds(page, ''), said = await item.locator('.reading-notice-text').innerText(), about = await item.locator(':scope > span:not(.reading-notice-text)').innerText();
+  return [check('整条在未发送的消息里，只有一份', await item.count() === 1 && said === words && about === '发给 产品 · 1 张图片', said + ' / ' + about),
+    check('输入框已清空', held.words && !held.picture && !held.target, JSON.stringify(held))];
+}
+async function takeBack(page, words) {
+  await page.locator('.reading-outbox').getByRole('button', { name: '取回', exact: true }).click();
+  await page.locator('.reading-outbox').waitFor({ state: 'detached' });
+  const held = await composerHolds(page, words);
+  return check('取回后文字、图片和收件人都回到输入框', held.words && held.picture && held.target, JSON.stringify(held));
 }
 
 // One message with a picture to one role, three times: main refuses it, main's receipt says the role never got it, main takes it.
@@ -273,31 +288,31 @@ async function pictureMention({ app, page, shot }) {
     return check('请求带着图片和收件人', sent.length === 1 && input.images.length === 1 && /^data:image\/png;base64,.{100}/.test(image)
       && JSON.stringify(input.targets) === '[{"seat":"product"}]' && input.text === words, sent.length + ' 次 · ' + image.slice(0, 22) + ' · ' + JSON.stringify(input?.targets));
   };
-  const kept = held => check('文字、图片和收件人留在输入框', held.words && held.picture && held.target, JSON.stringify(held));
+  const unsent = [label('未发送的原文', '.reading-outbox .reading-notice-text'), label('收件人和图片', '.reading-outbox li > span:not(.reading-notice-text)'),
+    button('取回', '.reading-outbox button')];
 
   const thrown = await sendAs('thrown'), told = page.locator('.native-error');
   await told.filter({ hasText: refusals.thrown }).waitFor();
-  await page.waitForFunction(words => document.querySelector('.reading-composer textarea')?.value === words, words);
-  await shot('refused', page.locator('body'), [label('拒收原因', '.native-error'), field('附加的图片', '.reading-attachments .reading-user-image'),
-    label('收件人', '.reading-mention-target'), field('输入框', '.reading-composer textarea')],
-  [thrown, kept(await composerHolds(page, words)), check('没有留下发出的气泡', await page.locator('.reading-room-sent').count() === 0),
+  await shot('refused', page.locator('body'), [label('拒收原因', '.native-error'), ...unsent, field('输入框', '.reading-composer textarea')],
+  [thrown, ...await waitsUnsent(page, words), check('没有留下发出的气泡', await page.locator('.reading-room-sent').count() === 0),
     await standsAbove(page, '.reading-composer', '.native-error')]);
 
-  const failed = await sendAs('failed'), lost = page.locator('.reading-room-sent.is-undelivered');
+  const back = await takeBack(page, words), failed = await sendAs('failed'), lost = page.locator('.reading-room-sent.is-undelivered');
   await lost.waitFor();
-  await page.waitForFunction(words => document.querySelector('.reading-composer textarea')?.value === words, words);
   await lost.scrollIntoViewIfNeeded();
   const reason = lost.locator('.reading-undelivered small');
   await shot('undelivered', lost, [field('图片', '.reading-user-image img'), label('收件人', '.reading-room-mark'), label('未送达原因', '.reading-undelivered small')],
-    [failed, kept(await composerHolds(page, words)), check('显示主进程给的原因', (await reason.innerText()).trim() === '未送达：' + refusals.failed, await reason.innerText()),
+    [back, failed, ...await waitsUnsent(page, words), check('气泡上没有重新发送', await lost.getByRole('button', { name: '重新发送' }).count() === 0),
+      check('显示主进程给的原因', (await reason.innerText()).trim() === '未送达：' + refusals.failed, await reason.innerText()),
       ...await quietWarning(reason)]);
 
-  const taken = await sendAs(null), bubble = page.locator('.reading-room-sent:not(.is-undelivered)');
+  const again = await takeBack(page, words), taken = await sendAs(null), bubble = page.locator('.reading-room-sent:not(.is-undelivered)');
   await bubble.locator('small[role=status]').filter({ hasText: '已送达' }).waitFor();
   await bubble.scrollIntoViewIfNeeded();
   const held = await composerHolds(page, '');
   await shot('sent', bubble, [field('图片', '.reading-user-image img'), label('收件人', '.reading-room-mark'), label('原文', 'p'), label('送达状态', 'small[role=status]')],
-    [taken, check('图片已显示', await bubble.locator('.reading-user-image img').evaluate(img => img.complete && img.naturalWidth > 0)),
+    [again, taken, check('没有留下未发送的消息', await page.locator('.reading-outbox').count() === 0),
+      check('图片已显示', await bubble.locator('.reading-user-image img').evaluate(img => img.complete && img.naturalWidth > 0)),
       check('送达状态', (await bubble.locator('small[role=status]').innerText()).trim() === '已送达'),
       check('输入框已清空', held.words && !held.picture && !held.target, JSON.stringify(held))]);
 }

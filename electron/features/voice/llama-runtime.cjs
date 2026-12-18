@@ -101,11 +101,12 @@ function childEnv(directory, platform) {
 class LlamaServer {
   constructor({ binary, args, spawn = childProcess.spawn, fetch = globalThis.fetch, platform = process.platform, startTimeout = START_TIMEOUT, kill = killPid }) {
     Object.assign(this, { binary, args, spawnProcess: spawn, fetch, platform, startTimeout, kill });
+    this.lifetime = new AbortController();
   }
   start() { this.ready ??= this.launch(); return this.ready; }
   async launch() {
     this.port = await freePort();
-    if (this.stopped) throw new Error('llama-server stopped while starting.');
+    if (this.stopping) throw new Error('llama-server stopped while starting.');
     this.key = randomBytes(32).toString('hex');
     const args = ['--host', '127.0.0.1', '--port', String(this.port), '--api-key', this.key, ...this.args];
     const child = this.child = this.spawnProcess(this.binary, args, { cwd: path.dirname(this.binary), env: childEnv(path.dirname(this.binary), this.platform),
@@ -115,29 +116,34 @@ class LlamaServer {
     let log = '';
     child.stderr?.on('data', chunk => { log = (log + chunk).slice(-2000); });
     // A program that cannot be started (ENOENT, EACCES, ENOEXEC) ends the start at once, like an exit.
-    const exited = new Promise((_, reject) => {
-      const end = error => { live.delete(child.pid); this.exited = true; reject(error); };
-      child.once('exit', code => end(new Error(`llama-server exited (${code}): ${log.slice(-300)}`)));
-      child.once('error', error => end(new Error(`llama-server could not start (${error?.code || error?.message}).`)));
-    });
-    exited.catch(() => {});
-    try { await Promise.race([this.waitHealthy(), exited]); return this; }
-    catch (error) { await this.stop(); throw error; }
+    const end = error => { live.delete(child.pid); this.exited = true; this.lifetime.abort(error); };
+    child.once('exit', code => end(new Error(`llama-server exited (${code}): ${log.slice(-300)}`)));
+    child.once('error', error => end(new Error(`llama-server could not start (${error?.code || error?.message}).`)));
+    const { signal } = this.lifetime;
+    const stopped = new Promise((_, reject) => signal.addEventListener('abort', () => reject(signal.reason), { once: true }));
+    try {
+      await Promise.race([this.waitHealthy(), stopped]);
+      signal.throwIfAborted();
+      return this;
+    } catch (error) { await this.stop(); throw error; }
   }
   async waitHealthy() {
     const deadline = Date.now() + this.startTimeout;
-    while (!this.exited && !this.stopped) {
+    while (!this.lifetime.signal.aborted) {
       try { if ((await this.request('/health', { method: 'GET', signal: AbortSignal.timeout(2000) })).ok) return; } catch { }
+      this.lifetime.signal.throwIfAborted();
       if (Date.now() > deadline) throw new Error('llama-server did not start in time.');
       await new Promise(resolve => setTimeout(resolve, 250));
     }
     throw new Error('llama-server stopped while starting.');
   }
   request(pathname, { method = 'POST', headers = {}, body, signal } = {}) {
+    signal = signal ? AbortSignal.any([signal, this.lifetime.signal]) : this.lifetime.signal;
     return this.fetch(`http://127.0.0.1:${this.port}${pathname}`, { method, body, signal, headers: { ...headers, Authorization: `Bearer ${this.key}` } });
   }
-  async stop() {
-    this.stopped = true;
+  stop() { return this.stopping ??= this.terminate(); }
+  async terminate() {
+    this.lifetime.abort(new Error('llama-server stopped.'));
     const pid = this.child?.pid;
     if (!pid || this.exited) return;
     await this.kill(pid, { platform: this.platform });

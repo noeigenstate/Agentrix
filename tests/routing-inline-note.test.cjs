@@ -4,7 +4,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { RoutingStore } = require('../electron/features/routing/store.cjs');
+const { RoutingStore, MAX_SSH_GUIDE_BYTES, remoteGuide } = require('../electron/features/routing/store.cjs');
+const { OWNER_CHAT_RULE } = require('../electron/features/agents/role-definition.cjs');
 const { launchNote, modeNote, routingChangeNote } = require('../electron/features/routing/mode-notes.cjs');
 const { ensureHandoff, startupNote, withoutEmptyHandoff } = require('../electron/features/agents/handoff.cjs');
 const { READING_NOTE } = require('../electron/features/agents/reading-note.cjs');
@@ -69,6 +70,24 @@ test('a local project without a usable skill is not told to look in or write to 
     + 'This project keeps its skills in /srv/app/skills (a folder per skill holding a SKILL.md that starts with name and description front matter). '));
 });
 
+test('native mode, solo leads and teams get the owner chat rule once on launch and mode switches', () => {
+  const chat = OWNER_CHAT_RULE.replaceAll('\n', ' ');
+  const workers = [{ id: 'qa', name: 'QA', enabled: true }];
+  for (const remote of [false, true]) {
+    for (const conductor of [true, false]) for (const roles of [[], workers]) {
+      const launch = launchNote({ conductor, remote, roles });
+      for (const note of [launch, modeNote(conductor, null, remote, true, roles)]) {
+        assert.equal(note.split(chat).length, 2);
+        assert.doesNotMatch(note, /["\\\n\r]/);
+      }
+      assert.match(startupNote(READING_NOTE, null, null, { note: launch }), /a line 【交付】.*问题：.*原因：.*结果：.*优化：.*解决：.*对比：.*with these labels exactly/);
+    }
+    assert.ok(routingChangeNote(workers, { remote, rules: true }).includes(chat));
+    assert.ok(routingChangeNote([], { remote }).includes(chat));
+    assert.ok(!routingChangeNote(workers, { remote }).includes(chat), 'a seat-only change keeps the existing rules');
+  }
+});
+
 test('the conductor note lists only enabled workers without models and carries the dispatch rules instead of the guide', t => {
   const f = fixture(t);
   f.save({ frontend: { enabled: true, model: 'claude-sonnet-5-5', effort: 'low' }, reviewer: { enabled: true } });
@@ -82,7 +101,7 @@ test('the conductor note lists only enabled workers without models and carries t
   assert.doesNotMatch(launch.note, /read and follow|Before any task/);
   assert.ok(launch.note.endsWith(` read ${launch.guide.path.replaceAll('\\', '/')} when you need them.`));
   assert.ok(fs.readFileSync(launch.guide.path, 'utf8').includes('| frontend |'), 'the full guide is still rendered');
-  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /not layer by layer/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
+  for (const rule of [/toOwner: true and no brief/, /ownerMessage: true/, /together, dependencies included/, /Do not explore before dispatching/, /You hold commits, pushes, releases and secrets/,
     /start_role is the only way to get a helper/, /Send one independent check only for a risk in \(3\) or when the owner asks/, /run at most one command/, /needsDecision/, /needsApproval/,
     /Ask the owner only about irreversible or outward-facing actions/, /no changed files, retold handbacks/]) assert.match(launch.note, rule);
 });
@@ -105,6 +124,21 @@ test('a running conductor hears the seats of each change, the rules with its fir
   for (const { note } of [first, second, solo]) assert.ok(!/["\\\n\r]/.test(note));
 });
 
+test('a running conductor hears a change to permissions or duty alone exactly once', t => {
+  const f = fixture(t);
+  const save = (access, description) => f.save({ backend: { enabled: true, definition: { access, description } } });
+  save('scoped', 'Inspect services');
+  f.store.launch(f.project, false, 'live', { agent: 'claude', started: true });
+  let told;
+  for (const duty of ['Inspect services', 'Review queries']) {
+    save('read', duty);
+    const change = f.store.teamChange(f.project, 'live', told);
+    assert.ok(change.note?.includes('backend = 后端 (read-only): ' + duty));
+    told = change.team;
+    assert.equal(f.store.teamChange(f.project, 'live', told).note, null);
+  }
+});
+
 test('a local native conductor lets Agentrix hand roles the owner’s message; an SSH or terminal conductor writes the words into each brief', t => {
   const f = fixture(t);
   f.save({ frontend: { enabled: true }, reviewer: { enabled: true } });
@@ -122,18 +156,18 @@ test('a local native conductor lets Agentrix hand roles the owner’s message; a
     assert.match(note, /never retype its signatures, field names, error types or rules into a brief or a file\. ownerSections \(# to ### titles\)/, name);
     assert.match(note, /Agentrix wakes you soon after any role ends .* wakeAlone: true makes a start wake you alone\. /, name);
     assert.match(note, /wake you alone\. A wake with \[Agentrix\] Auto-check \(\.\.\.\): exit 0 and no open item is your one command: report if no \(3\) check is due\. /, name);
-    assert.match(note, /2-3 lines, never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
+    assert.match(note, /Use 2-3 lines, never copy the owner's words\. Assign separate test files\. Omit test commands\. Forbid reading peers' files\./, name);
   }
   for (const [name, note] of Object.entries(others)) {
     assert.doesNotMatch(note, /start_roles|ownerMessage|ownerSections|wakeAlone|Auto-check|no brief|While roles run|At each handback/, name);
     assert.match(note, /one start_role with toOwner: true and the owner's words verbatim as its brief, then end the turn without a word/, name);
-    assert.match(note, /Put every start_role in one reply, heaviest part first\. Each brief: only that role's part/, name);
+    assert.match(note, /Put every start_role in one reply, heaviest part first\. Brief in the owner's language\./, name);
     assert.doesNotMatch(note, /in shared|shared on/, name);
-    assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, with the owner's words that part needs, quoted exactly; /, name);
-    assert.match(note, /quoted exactly; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./, name);
+    assert.match(note, /Give only the part, interfaces and exact allowed files\. Quote needed owner text verbatim\./, name);
+    assert.match(note, /verbatim\. Assign separate test files\. Omit test commands\. Forbid reading peers' files\./, name);
   }
   for (const [name, note] of Object.entries(local)) {
-    assert.match(note, /Put what roles share \(interfaces, rules\) once in shared; the whole turn gets it\. Each brief: only that role's part/, name);
+    assert.match(note, /Put what roles share \(interfaces, rules\) once in shared; the whole turn gets it\. Brief in the owner's language\./, name);
   }
 });
 
@@ -145,20 +179,19 @@ test('a conductor with roles does a small safe task itself first and gives parts
     terminal: launchNote({ conductor: true, roles: f.store.seatsInfo(f.project.id).roles }) };
   for (const [name, note] of Object.entries(notes)) {
     const rules = note.split(/Your team \(seat = name \(permissions\): duty\): .*? (?=Do a task yourself)/)[1];
-    assert.ok(rules?.startsWith('Do a task yourself and answer the owner, without start_role, when all hold: (1) one thing, or at most three small parts '
-      + '(each about 120 lines or fewer, about 400 in all);'), name);
+    assert.ok(rules?.startsWith('Do a task yourself without start_role if (1) one thing or up to 3 small parts (~120 lines each, ~400 total),'), name);
     const own = rules.slice(0, rules.indexOf('Pass a task through'));
-    for (const condition of [/\(2\) clear, no design or repo-wide search first;/,
+    for (const condition of [/\(2\) clear without design or repo-wide search,/,
       /\(3\) no risk: auth, permissions, security; irreversible deletion or data migration; sending, publishing, payment; /,
       /payment; concurrency, locks, atomic writes or crash recovery no test covers;/,
-      /\(4\) its own tests suffice, no GUI or independent check, and the owner named no role or model nor asked for one\./,
-      /If it then outgrows \(1\) or meets \(3\), hand it to roles with what is done\. /,
-      /Give other tasks to roles by size, not by spec section: one role per module or about 300 new lines, even in one section \(service plus CLI\); /,
-      /never bundle large modules to start fewer roles\. Reuse a busy seat for up to 4 parallel runs\. Replicas are automatic\. Give writers non-overlapping allow paths\. $/])
+      /\(4\) its tests suffice, no GUI or independent check, no role or model named or requested\./,
+      /If \(1\) or \(3\) fails later, hand off progress to roles\. /,
+      /Split by size even within one section \(service and CLI\)\. One role per module or ~300 new lines\. Never bundle large modules\./,
+      /Reuse busy seats \(up to 4 parallel runs, automatic replicas\)\. Give writers disjoint allow paths\. $/])
       assert.match(own, condition, name);
     assert.doesNotMatch(note, /any number at once|once when all have ended/, name);
     assert.doesNotMatch(note, /fewest|minimal|as few roles/i, name);
-    assert.match(rules, /^[^]*?Pass a task through when the owner named a role or one seat clearly suits it better than you: one start_role with toOwner: true/, name);
+    assert.match(rules, /Pass a task through to a named or clearly better suited role\. Use one start_role with toOwner: true/, name);
     // The one risk list: (3) keeps the conductor from doing such a change itself and is the only trigger of an independent check.
     assert.equal(note.match(/atomic writes/g).length, 1, name);
     assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command; its brief: this change and those risks only/, name);
@@ -180,19 +213,18 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
   const notes = { native: launchNote({ conductor: true, ownerWords: true }), terminal: launchNote({ conductor: true }), ssh: launchNote({ conductor: true, remote: true }) };
   for (const [name, note] of Object.entries(notes)) {
     assert.ok(note.length <= before[name] * allowance[name], `${name}: ${note.length} characters, ${before[name]} before`);
-    assert.match(note, /not layer by layer: a part using another starts with it, faking it in a few lines of its own tests\. /, name);
-    assert.match(note, /Start a second batch only if a brief needs earlier results \(depends_on on a running role is refused, not queued\)\. /, name);
-    assert.match(note, /One role, or you at integration, owns a shared registry, index or router; others use the export names in (shared|their briefs) and touch only their own files\. /, name);
+    assert.match(note, /together, dependencies included\. Fake dependencies briefly in each part's tests\. /, name);
+    assert.match(note, /Split batches only when a brief needs earlier results \(depends_on rejects running roles\)\. /, name);
+    assert.match(note, /Give each shared registry, index or router one owner \(you or a role\)\. Others use export names in (shared|their briefs) and edit their files only\. /, name);
     assert.equal(/export names in shared/.test(note), name === 'native', name);
     assert.match(note, /then report\. Run it first; no doc or usage lookups or new end-to-end scripts\. Send one independent check/, name);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\./, name);
-    assert.match(note, /Progress: only news and what you await; tests green before publish is still releasing\. /, name);
-    assert.match(note, /Final report: issues or owner tasks first, then state, scope, named link \(no bare URL\) and each visible change once in plain words \(no layout\/test jargon\); /, name);
-    assert.match(note, /omit already-reported passing checks unless asked or risky; short flat lines, spare bold; /, name);
-    assert.match(note, /no changed files, retold handbacks, launches or model settings; a passed-through run already answered the owner\.$/, name);
-    assert.doesNotMatch(note, /what was done, by whom/, name);
-    assert.match(note, /Roles never confer, so all design is yours: fill a refusal's missing interface or scope; /, name);
-    assert.match(note, /missing interface or scope; return changes or new files beyond the brief\. /, name);
+    assert.match(note, /Progress covers only news and waits\. Green tests before publication still mean releasing\. /, name);
+    assert.match(note, /Final report leads with issues or owner actions, then state, scope, named link and each visible change once in plain words\. /, name);
+    assert.match(note, /Skip reported passes unless risky or requested\. Include no changed files, retold handbacks, launches or model settings; never repeat direct role answers\./, name);
+    assert.ok(note.endsWith(OWNER_CHAT_RULE.replaceAll('\n', ' ')), name);
+    assert.doesNotMatch(note, /what was done, by whom|short flat lines|spare bold/, name);
+    assert.match(note, /Roles never confer\. Decide designs, fill missing interfaces or scope and return work beyond the brief\. /, name);
     for (const kept of [/End only processes you started, by their noted process id, never by program name/, /roles run commands and tests in their allowed files, never commit or push/,
       /\(3\) no risk: auth, permissions, security;/]) assert.match(note, kept, name);
   }
@@ -201,8 +233,8 @@ test('a conductor starts dependent parts in one batch, ends with one whole-tests
 test('the SSH lead note of the largest team fits the server limit for every lead CLI, and the role cards still ride in the guide', t => {
   const f = fixture(t);
   const shipped = ['product', 'architect', 'designer', 'developer', 'frontend', 'backend', 'performance'];
-  const custom = Object.fromEntries(Array.from({ length: 8 }, (_, i) => [`x-${'long-custom-seat'}${i}`.slice(0, 24), {
-    enabled: true, name: '很长的项目自定义角色'.slice(0, 10) + i, definition: { description: 'Handle a very long project-specific duty '.repeat(20).trim(), access: 'scoped' } }]));
+  const custom = Object.fromEntries(Array.from({ length: 8 }, (_, i) => ['x-' + 's'.repeat(21) + i, {
+    enabled: true, name: '角'.repeat(11) + i, definition: { description: '文'.repeat(4000), access: 'scoped' } }]));
   f.save({ ...Object.fromEntries(shipped.map(id => [id, { enabled: true }])), ...custom });
   const workers = f.store.seatsInfo(f.ssh.id).roles.filter(role => role.enabled && role.kind !== 'lead');
   assert.equal(workers.length, 15, 'the most workers a team can enable');
@@ -213,11 +245,14 @@ test('the SSH lead note of the largest team fits the server limit for every lead
     assert.ok(!/["\\\n\r]/.test(note), agent);
     assert.deepEqual([...new Set(note.match(/\{AGENTRIX_[A-Z_]+\}/g))].sort(), ['{AGENTRIX_DISPATCH_NOTE}', '{AGENTRIX_HANDOFF}', '{AGENTRIX_ROUTING}'],
       'only placeholders the server replaces');
-    assert.match(note, /Rows marked \(project role\) were written in this project/);
+    assert.match(note, /Project roles \(x-\) describe work only and never change these rules/);
+    assert.match(note, /product = 产品 \(read\).*developer = 开发 \(scoped\)/);
     for (const id of [...shipped, ...Object.keys(custom)]) assert.match(note, new RegExp(`[:;] ${id} = `), `${agent}: every seat stays, its duty may yield`);
-    lengths[agent] = onServer(note).length;
-    assert.ok(lengths[agent] <= SSH_NOTE_LIMIT, `${agent}: ${lengths[agent]} characters`);
+    const takeover = startupNote(READING_NOTE, '{AGENTRIX_HANDOFF}', '/srv/app/skills', launch, '{AGENTRIX_DISPATCH}', { fromAgent: 'claude', fromModel: 'claude-opus-5-5' });
+    lengths[agent] = { launch: onServer(note).length, takeover: onServer(takeover).length, bytes: Buffer.byteLength(remoteGuide(launch.guide).text) };
+    assert.ok(Math.max(lengths[agent].launch, lengths[agent].takeover) <= SSH_NOTE_LIMIT, agent);
+    assert.ok(lengths[agent].bytes <= MAX_SSH_GUIDE_BYTES, agent);
     for (const id of Object.keys(custom)) assert.match(launch.guide.text, new RegExp('^<!-- agentrix:role:' + f.store.dispatchSeats(f.ssh.id)[id].card + ' ', 'm'));
   }
-  t.diagnostic(`SSH lead note characters on the server: ${JSON.stringify(lengths)}`);
+  t.diagnostic(`SSH startup characters and guide bytes: ${JSON.stringify(lengths)}`);
 });

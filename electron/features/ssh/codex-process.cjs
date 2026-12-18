@@ -1,6 +1,7 @@
 const { EventEmitter } = require('node:events');
 const { PassThrough, Writable } = require('node:stream');
 const { randomUUID } = require('node:crypto');
+const { CHUNK_BYTES, decodeWorkerBytes } = require('./worker-bytes.cjs');
 
 // A ChildProcess-shaped byte transport. Remote PIDs never enter local kill APIs.
 function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions }) {
@@ -21,8 +22,10 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
   };
   const receive = message => {
     if (message.processId !== processId) return;
-    if (message.type === `${protocol}-exit`) finish(message.code);
-    else (message.stream === 'stderr' ? child.stderr : child.stdout).write(Buffer.from(message.data, 'base64'));
+    if (message.type === `${protocol}-exit`) return finish(message.code);
+    const bytes = decodeWorkerBytes(message.data);
+    if (!bytes) { child.kill(); return finish(255); }
+    (message.stream === 'stderr' ? child.stderr : child.stdout).write(bytes);
   };
   const disconnected = () => finish(255);
   connection.events.on(`${protocol}-process`, receive); connection.events.on('exit', disconnected);
@@ -32,8 +35,8 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
   child.stdin = new Writable({
     write(chunk, _encoding, done) {
       void opened.then(async () => {
-        for (let at = 0; at < chunk.length; at += 32768) await request('input', {
-          data: chunk.subarray(at, at + 32768).toString('base64'),
+        for (let at = 0; at < chunk.length; at += CHUNK_BYTES) await request('input', {
+          data: chunk.subarray(at, at + CHUNK_BYTES).toString('base64'),
         });
       }).then(() => done(), done);
     },
@@ -41,7 +44,7 @@ function createRemoteProcess(connection, { protocol, timeoutMessage, openOptions
   });
   // A write or end can fail before its reader is attached (a pane closed right after the start): the channel's end ends the process.
   child.stdin.on('error', () => {});
-  void opened.catch(error => { child.emit('error', error); finish(1); });
+  void opened.catch(error => { if (!ended) { child.emit('error', error); finish(1); } });
   child.stop = () => opened.then(() => request('close'));
   child.kill = () => { child.killed = true; void child.stop().catch(() => finish(255)); return true; };
   return child;

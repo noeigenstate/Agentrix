@@ -341,7 +341,8 @@ function structuredEvent(deps, id, event, autoContinue) {
   if (event.type === 'switch.updated') {
     const s = deps.sessions.get(id);
     if (s && (!s.nativeRuntimeSessionId || s.nativeRuntimeSessionId === event.runtimeSessionId)) { s.switchState = event.payload; s.nativePathReason = event.payload.reason; }
-    deps.scheduleState(); return;
+    // The sidebar names the lead's model and CLI from this state, so a switch step shows at once instead of after the coalescing delay.
+    (deps.broadcast || deps.scheduleState)(); return;
   }
   const spec = deps.nativeSpecs.get(id), project = deps.store.findTerminal(id)?.project;
   if (!spec || !project) return;
@@ -405,7 +406,7 @@ function structuredEvent(deps, id, event, autoContinue) {
       s.nativeMessages.clear();
       s.calls?.endSession();
       s.status = 'exited'; s.cliActive = false;
-      if (event.payload.state === 'stopped') deps.store.setRestore(id, { terminal: false, codex: false });
+      if (event.payload.state === 'stopped' && !s.keepRestoreOnStop) deps.store.setRestore(id, { terminal: false, codex: false });
     }
     if (event.payload.state === 'failed') s.error = event.payload.reason;
   }

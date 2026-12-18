@@ -38,7 +38,9 @@ function teamRows(shipped, library, roles, spec, summary) {
   const specialties = roles.filter(role => role.inherits === 'developer' && !role.deprecated && role.id !== 'performance').map(role => role.id);
   const rows = roles.flatMap(role => {
     const { id, name } = role, old = known.get(id);
-    const seat = resolveSeat(Object.hasOwn(map, id) ? map[id] : null, Object.hasOwn(defaults, id) ? defaults[id] : null, installed, catalog, id === lead, spec.routing?.remote);
+    // A running lead already has its own settings, even while a different CLI is warming up.
+    const current = id === lead && spec.sessionLead;
+    const seat = current || resolveSeat(Object.hasOwn(map, id) ? map[id] : null, Object.hasOwn(defaults, id) ? defaults[id] : null, installed, catalog, id === lead, spec.routing?.remote);
     if (!seat) return old ? [old] : [];
     const model = modelWords(seat), launch = launchWords(id, lead, specialties);
     summary.push((role.source === 'custom' ? id : name) + ' ' + model);
@@ -51,7 +53,8 @@ function teamRows(shipped, library, roles, spec, summary) {
     const definition = role.definitionEnglish ?? role.definition;
     const cells = definition ? definitionCells(definition) : shipped?.slice(1);
     if (cells && id === lead) cells[1] = 'full access';
-    return cells ? ['| ' + [id, label + freshness, ...cells, model, launch].join(' | ') + ' |'] : [];
+    const title = current ? `${label} (${current.cli})` : label;
+    return cells ? ['| ' + [id, title + freshness, ...cells, model, launch].join(' | ') + ' |'] : [];
   });
   const enabled = new Set(ids);
   const head = shipped.filter(line => line.startsWith('|') && !enabled.has(rowId(line)) && !/^\| [a-z][a-z0-9-]* \|/.test(line));

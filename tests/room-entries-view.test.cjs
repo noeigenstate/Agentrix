@@ -78,6 +78,10 @@ test('a new conversation forgets the pane at once: a read of the old entries sti
     window.dispatchEvent(new CustomEvent('agentrix:new-conversation', { detail: { projectId: 'p', terminalId: 't' } }));
     reads[0].done({ ok: true, value: [dispatch('run-old', 'backend', 'running')] }); await reads[0].read;
     assert.deepEqual([useRoomLive('p', 't'), reads.length], [[], 2], 'nothing of the old conversation, and the next view asks main again');
+    // A push that says another conversation began does the same to the second read, and stands for the pane whole: nothing is asked again.
+    pushed[0]({ projectId: 'p', terminalId: 't', entries: [dispatch('run-n', 'frontend', 'running')], replace: true });
+    reads[1].done({ ok: true, value: [dispatch('run-old', 'backend', 'running')] }); await reads[1].read;
+    assert.deepEqual([kinds(useRoomLive('p', 't')), reads.length], [[['run', 'run:run-n']], 2]);
   } finally { delete globalThis.window; }
 });
 
@@ -496,11 +500,10 @@ test('the owner’s message to a role says whom it went to (→ 前端), and the
     'the quote above, then "@前端 @后端 @角色" before the words in one paragraph');
   assert.match(bubble, /图片已省略，文字仍然保留。/);
   const keys = sent => live.withoutSent(items, sent).map(item => item.key);
-  assert.deepEqual(keys([{ messageId: 'm1', text: 'x' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'main’s record id is the message’s');
-  assert.deepEqual(keys([{ messageId: null, text: '> 上一句\n\n按钮用什么颜色？' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'before main answered, by its words');
+  assert.deepEqual(keys([{ messageId: 'm1' }]).filter(key => key.startsWith('s:room:m')), ['s:room:m2'], 'main’s record id is the message’s');
   assert.equal(keys([]).length, items.length);
   const reply = entry('s:room:reply:r1', 7, fe, { kind: 'text', text: '按钮用什么颜色？' });
-  assert.deepEqual(live.withoutSent(live.liveItems([reply]), [{ messageId: null, text: '按钮用什么颜色？' }]).map(item => item.key), ['s:room:reply:r1'], 'a role’s words are never the owner’s');
+  assert.deepEqual(live.withoutSent(live.liveItems([reply]), [{ messageId: 'reply:r1' }]).map(item => item.key), ['s:room:reply:r1'], 'a role’s words are never the owner’s');
   // The lead got it as well: the lead's conversation draws the one message with every mark, so the room never draws its record a second time.
   const both = { ...entry('s:room:m3', 8, { kind: 'owner' }, { kind: 'text', text: '目前还有遗留问题吗' }, { targets: [{ seat: 'test' }] }), withLead: true };
   assert.deepEqual(live.liveItems([both, owner]).filter(item => item.kind === 'say').map(item => item.key), ['s:room:m1']);
@@ -514,10 +517,12 @@ test('the owner’s message to roles, drawn from the room’s record once the wi
   const [say] = live.liveItems([dispatch('run-b', 'backend', 'running'), sent]).filter(item => item.kind === 'say');
   assert.deepEqual(say.deliveries, [{ seat: 'frontend', status: 'resumed' }, { seat: 'backend', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }],
     'a run’s receipt by its seat, main’s reason as main gave it');
-  const bubble = html(React.createElement(view.RoomLiveItem, { item: say, projectId: 'p', terminalId: 't', onError() {} }));
+  const draw = recorded => html(React.createElement(view.RoomLiveItem, { item: say, projectId: 'p', terminalId: 't', onError() {}, resend: { recorded: new Map(recorded), send() {} } }));
+  const bubble = draw([['m5', ['backend']]]);
   assert.match(bubble, /<small role="status">前端 已接着上次的会话<\/small>/);
   assert.match(bubble, /<div class="reading-undelivered" role="alert"><small>后端 未送达：远程项目暂不支持从群聊直接发送给角色。<\/small><button type="button" class="text-button">重新发送<\/button><\/div>/,
     'the owner may send it again to the role it never reached');
+  assert.match(draw([['m4', ['backend']]]), /未送达：远程项目暂不支持从群聊直接发送给角色。<\/small><\/div>/, 'a send record of this window stands for that role: its draft is the one way');
   assert.match(bubble, /<img src="data:image\/jpeg;base64,AA"/, 'its picture stays');
   const words = entry('s:room:reply:r2', 6, fe, { kind: 'text', text: '收到' }, { deliveries: sent.deliveries });
   assert.deepEqual(live.liveItems([words])[0].deliveries, [], 'a role’s words carry no receipt');
@@ -548,11 +553,17 @@ test('a message waiting for an offline role says so in the quiet line with 撤�
   assert.match(html(React.createElement(view.RoomLiveItem, { item: items[1], projectId: 'p', terminalId: 't', onError() {} })),
     /<small role="status">排队中：前端正在改文件 · 这次只读：没有给它指定可改的文件范围<\/small>/);
   const started = owner('m6', 9, [{ target: { seat: 'frontend' }, runId: 'run-f', status: 'started' }]);
-  const receipts = live.sentReceipts(live.liveItems([started, queued]));
-  assert.deepEqual([receipts.get('m6'), receipts.get('m7')], [[{ seat: 'frontend', status: 'started' }],
-    [{ seat: 'backend', status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }]], 'by main’s message id, for the bubble sent from here');
-  const said = live.liveItems([entry('s:room:reply:r3', 7, fe, { kind: 'text', text: '收到' })]);
-  assert.equal(live.sentReceipts(said).size, 0, 'a role’s words are no receipt');
+  const packet = (entries, more) => ({ projectId: 'p', terminalId: 't', entries, ...more });
+  assert.deepEqual(live.toldBy(packet([started, queued])), { terminalId: 't', renewed: false, messages: [{ messageId: 'm6', deliveries: started.deliveries },
+    { messageId: 'm7', deliveries: queued.deliveries }] }, 'by main’s message id, for the send records and the bubbles');
+  const reply = entry('s:room:reply:r3', 7, fe, { kind: 'text', text: '收到' }, { deliveries: started.deliveries });
+  assert.equal(live.toldBy(packet([reply, null])), null, 'a role’s words are no receipt');
+  assert.deepEqual([live.toldBy(packet([], { replace: true })).renewed, live.toldBy({ terminalId: 't', replace: true })], [true, null]);
+  // The room's own copy, drawn when this window holds no bubble, keeps main's last word on each member as a bubble does.
+  const late = [[started], [waiting], [queued], [owner('m7', 6, [{ target: { seat: 'test' }, runId: null, status: 'failed' }])]]
+    .reduce((panes, entries) => live.mergePacket(panes, packet(entries)), new Map()).get(live.paneKey('p', 't'));
+  assert.deepEqual([...late.values()].map(({ deliveries }) => deliveries.map(({ target, status }) => [target.seat, status])),
+    [[['frontend', 'started']], [['backend', 'queued'], ['test', 'failed']]]);
 });
 
 // A role that woke an idle colleague to ask it: one quiet line of who asked whom, by main's woke mark; the talk itself stays in the member windows.
@@ -750,7 +761,7 @@ test('a message queued while the lead works stays above what came after it: 17:3
     node: React.createElement(PendingPromptEntries, { prompts: [prompt], queued: () => true, lead: '总指挥' }) });
   const answer = live.liveItems([{ ...entry('s:room:reply:t1', 0, role('tester', 'run-t'), { kind: 'text', text: '登录测试全部通过。' }), at: clock(35) }]);
   const room = withRoomSent(answer.map(item => ({ key: item.key, at: item.at, node: React.createElement(view.RoomLiveItem, { item, projectId: 'p', terminalId: 't', onError() {} }) })),
-    [{ id: 'r1', messageId: 'm1', at: clock(34), text: '跑一下登录测试', to: ['测试'], state: 'answered', deliveries: [{ name: '测试', status: 'delivered' }] }]);
+    [{ messageId: 'm1', at: clock(34), text: '跑一下登录测试', to: ['测试'], state: 'answered', deliveries: [{ name: '测试', status: 'delivered' }] }]);
   const drawn = (inserts, start = 0) => renderToStaticMarkup(React.createElement(ConversationDecorations.Provider, { value: { ...decorations, start, anchor: undefined, running: true } },
     React.createElement(ConversationFeed, { entries, agent: 'claude', projectId: 'p', live: true, onError() {}, inserts }, React.createElement('p', { className: 'after-feed' }, '正在思考'))));
   // The view hands the room's items first and the waiting messages after them; the time alone decides.

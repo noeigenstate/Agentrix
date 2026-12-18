@@ -1694,6 +1694,24 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertFalse(list(out.iterdir()))
 
 
+    def test_bad_worker_replies_never_break_the_shared_stream(self):
+        note = self.root / "note.md"
+        note.write_bytes(b"x" * remote.MAX_MESSAGE)
+        def serve(_read, write, _channels):
+            channel = remote.Channel(1, write)
+            try:
+                with mock.patch.object(remote, "open", lambda *_: note.open("rb"), create=True):
+                    channel.dispatch({"op": "document", "path": "/note.md", "length": remote.MAX_MESSAGE, "id": 7})
+                channel.worker.emit({"type": "response", "ok": True, "id": 8, "value": float("nan")})
+                write({"channel": 2, "type": "response", "ok": True, "id": 7, "value": "ok"})
+            finally: channel.close()
+        with contextlib.redirect_stdout(io.StringIO()) as output, mock.patch.multiple(remote, signal=mock.Mock(), shutdown_handler=mock.Mock(), serve=serve):
+            remote.main()
+        lines = output.getvalue().splitlines()
+        self.assertLessEqual(max(map(len, lines)), remote.MAX_MESSAGE)
+        replies = [json.loads(line[len(remote.PREFIX):]) for line in lines]
+        self.assertEqual([(r["channel"], r["id"], r["ok"]) for r in replies], [(1, 7, False), (1, 8, False), (2, 7, True)])
+
     def test_terminals_on_the_host_are_channels_of_one_worker(self):
         import queue
         import threading

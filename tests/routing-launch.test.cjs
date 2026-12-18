@@ -88,7 +88,7 @@ test('native launch has only its mode sentence and a conductor reads one rendere
   assert.match(native.note, /^Agentrix runs this session in native mode:/);
   assert.doesNotMatch(native.note, /read and follow|weights/);
   const team = { developer: { enabled: true } };
-  assert.deepEqual(f.store.setRouting('project', f.project.id, { conductor: true, roles: team }, f.store.seatsInfo(f.project.id).routing.digest), { ok: true });
+  assert.equal((f.store.setRouting('project', f.project.id, { conductor: true, roles: team }, f.store.seatsInfo(f.project.id).routing.digest)).ok, true);
   assert.deepEqual(f.save(team), { ok: true });
   const claude = f.launch('claude'), remote = f.store.launch(f.remote, true, 'remote', { started: true });
   assert.match(claude.note, / read .*\/routing\/rendered\/[0-9a-f]{32}\.md when you need them\.$/);
@@ -114,7 +114,7 @@ test('a running Claude or Codex launch keeps the guide and seats it was given wh
   const claude = f.launch('claude'), codex = f.launch('codex', 'codex');
   const latest = f.store.seatsInfo(f.project.id);
   const roles = { architect: { enabled: true, model: 'opus', effort: 'high' } };
-  assert.deepEqual(f.store.setRouting('project', f.project.id, { conductor: true, roles }, latest.routing.digest), { ok: true });
+  assert.equal((f.store.setRouting('project', f.project.id, { conductor: true, roles }, latest.routing.digest)).ok, true);
   assert.equal(f.store.dispatchSeats(f.project.id).architect.model, 'opus');
   for (const [agent, started] of [['claude', claude], ['codex', codex]]) {
     const pinned = f.launch(agent, agent);

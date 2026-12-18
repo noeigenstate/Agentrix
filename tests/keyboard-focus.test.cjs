@@ -36,7 +36,9 @@ test('for one Tab press a small card takes what its conversation hides out of th
 
 test('the conversation shows a focus ring when Tab reaches it; a row not in effect keeps the secondary ink, never faded', () => {
   const reading = readCss('src/features/reading/reading.css');
-  assert.deepEqual(reading.rule('.reading-scroll:focus-visible'), { outline: '2px solid var(--focus-ring)', 'outline-offset': '-2px' });
+  assert.equal(reading.rule('.reading-scroll:focus-visible'), undefined, 'the scroller draws no outline its scrollbars or clipping could hide');
+  assert.deepEqual(reading.rule('.reading-scroll-area:has(> .reading-scroll:focus-visible)::after'), { content: "''", position: 'absolute', inset: '2px', 'z-index': '2',
+    border: '2px solid var(--focus-ring)', 'border-radius': '10px', 'pointer-events': 'none' }, 'the ring sits on the area, above the fades, on all four edges');
   const pane = readCss('src/features/agents/activity-pane.css');
   assert.equal(pane.rule('.activity-routing-row.is-unavailable'), undefined, 'no opacity takes the row below its ink');
   assert.deepEqual(pane.rule('.activity-routing-row.is-unavailable .activity-routing-model'), { color: 'var(--flow-muted)', 'font-weight': '400' },

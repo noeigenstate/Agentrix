@@ -3,13 +3,25 @@
    a card's state reads from its tag and its edge, by colour and by shape, so it also reads in grayscale:
      working  running-colour 2px edge, filled tag, filled dot   |   round complete  no edge, plain tag, filled dot
      finished, not yet seen  white breath from the edge inward, outlined tag, hollow dot   |   error  danger edge, plain tag, square dot. */
-.grid-area { flex: 1; min-height: 0; overflow: auto; padding: 12px; }
+/* The grid and the dialogs' lists scroll: each paints its surface's colour, plain (files.css's tree says why), so their words keep sub-pixel edges from 150% scale,
+   where Chromium composites every scroller. The grid's is the main area's own (the card colour in focus, where that area draws its round corners over it). */
+.grid-area { flex: 1; min-height: 0; overflow: auto; padding: 12px; background: var(--bg-app); }
 /* An expanded project is the page itself: it runs to the edges of the main area, so the activity pane docks to them like the explorer on the left. */
 .focus-mode .grid-area { padding: 0; }
 .app-shell[data-focus-motion] .grid-area { overflow: visible; }
 .empty-area { display: flex; align-items: center; justify-content: center; }
 .agentrix { position: relative; display: grid; grid-template-columns: repeat(var(--columns), minmax(0, 1fr)); grid-template-rows: repeat(var(--rows), minmax(140px, 1fr)); gap: 12px; height: 100%; min-height: 0; }
 .focus-mode .agentrix { grid-template-columns: 1fr; grid-template-rows: minmax(0, 1fr); }
+/* Sizes and offsets a moving card (a flight, a drag) writes on itself, read by its own rules only. Inherited, as custom properties are by default, each
+   write restyled every element inside the card: about 9 ms for an open project as its flight started and again as it ended, and on every pointer move of a drag. */
+@property --focus-width { syntax: '*'; inherits: false; }
+@property --focus-height { syntax: '*'; inherits: false; }
+@property --drag-x { syntax: '*'; inherits: false; }
+@property --drag-y { syntax: '*'; inherits: false; }
+@property --drag-left { syntax: '*'; inherits: false; }
+@property --drag-top { syntax: '*'; inherits: false; }
+@property --drag-width { syntax: '*'; inherits: false; }
+@property --drag-height { syntax: '*'; inherits: false; }
 .project-slot { position: relative; min-width: 0; min-height: 0; container-type: size; container-name: project-slot; }
 .project-slot:has(> [data-focus-flight]) { z-index: 50; }
 .project-slot > .project-panel { height: 100%; }
@@ -113,7 +125,9 @@
   .focus-mode:has(.focus-sidebar:not(.is-collapsed)) .project-panel.has-activity:has(.reading-view) .panel-terminal-area { margin-top: calc(-1 * var(--pane-top)); }
   .focus-mode:has(.focus-sidebar:not(.is-collapsed)) .project-panel.has-activity:has(.reading-view) .panel-header { pointer-events: none; }
 }
-.focus-mode .project-panel:has(.reading-view) .panel-header > * { pointer-events: auto; }
+/* Its own controls take clicks wherever the header lets them through. Not conditioned on :has(.reading-view): a :has() ahead of "> *" made every
+   node added anywhere in the panel restyle the whole window (about 9 ms each, several times as a project opens). */
+.focus-mode .project-panel .panel-header > * { pointer-events: auto; }
 .terminal-host { position: absolute; inset: 10px 7px 5px 11px; overflow: hidden; }
 .focus-mode .terminal-host { inset: 16px 12px 10px 18px; }
 .has-splits .terminal-host { inset: 8px 7px 4px 10px; }
@@ -196,7 +210,7 @@
 .recent-projects { margin: 16px 0 4px; }
 .recent-heading { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; font-size: 12px; font-weight: 600; }
 .recent-heading > span { display: inline-flex; align-items: center; gap: 8px; }
-.recent-projects ul { max-height: 264px; overflow-y: auto; margin: 0; padding: 0; list-style: none; }
+.recent-projects ul { max-height: 264px; overflow-y: auto; margin: 0; padding: 0; list-style: none; background: var(--bg-card); }
 .recent-projects li { display: flex; align-items: center; gap: 4px; border-radius: 8px; }
 .recent-projects li:hover { background: var(--bg-hover); }
 .recent-open { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; padding: 8px 8px 8px 12px; border: 0; border-radius: 8px; background: transparent; color: inherit; text-align: left; }
@@ -211,5 +225,6 @@
 .form-error { font-size: 12px; line-height: 20px; color: var(--danger); font-weight: 600; }
 .ssh-auth-dialog h2 { display: flex; align-items: center; gap: 8px; }
 .ssh-auth-host { margin-top: 20px; font-size: 13px; color: var(--text-2); }
-.ssh-auth-message { max-height: 230px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/1.8 var(--font-mono); color: var(--text-1); }
+.ssh-auth-message { max-height: 230px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; font: 400 12px/1.8 var(--font-mono); color: var(--text-1);
+  background: var(--bg-card); }
 .agents-intro, .agents-message { margin: 8px 0 12px; font-size: 12px; line-height: 20px; color: var(--text-2); }

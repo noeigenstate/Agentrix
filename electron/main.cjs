@@ -22,7 +22,7 @@ const { createMemberAvailability, withMemberPresence } = require('./features/nat
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
 const { createCloseGuards, createTerminalLifecycle, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
-const { registerTerminalIpc } = require('./features/terminal/ipc.cjs');
+const { registerTerminalIpc, detachTerminalViews } = require('./features/terminal/ipc.cjs');
 const { registerNativeIpc } = require('./features/terminal/native-ipc.cjs');
 const { createSwitchHost } = require('./features/terminal/switch-host.cjs');
 const { createShellEvents } = require('./features/terminal-events/shell-events.cjs');
@@ -552,7 +552,7 @@ if (!app.requestSingleInstanceLock()) {
       takeLaunchProject: () => { const id = launchProjectId; launchProjectId = null; return id; }, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
-      saveTarget, adapterOf, folderHistory, registerTerminalIpc, nativeSpecs,
+      saveTarget, adapterOf, folderHistory, registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => window.webContents }), nativeSpecs,
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,
@@ -568,7 +568,7 @@ if (!app.requestSingleInstanceLock()) {
       t, send, broadcast, appUserModelId, relaunchDisplayName, app, root, registerWindowZoom, screen, createDashboard, BrowserWindow,
       ipcMain, devUrl, dashboard, windowBackgroundColor, createLab, integrationDir, registerWindowContents, Menu,
       clipboard, previewResources, pictureFrom, registerWindowLifecycle, requestQuit, report, updateIndicators,
-      resetRenderer: () => { activeTerminal = null; activeFileTree = null; resetEditor(); },
+      resetRenderer: page => { detachTerminalViews(sessions, page); activeTerminal = null; activeFileTree = null; resetEditor(); },
       showRendererFailure: () => dialog.showErrorBox(t('Agentrix 窗口反复崩溃'), t('已停止自动重载。请退出并重新打开 Agentrix。')),
       Tray, trayImage, trayMenu, showWindow, macMenu, captureBranch,
       get window() { return window; }, set window(value) { window = value; },

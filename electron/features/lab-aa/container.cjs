@@ -25,12 +25,14 @@ async function checked(ctx, id, argv) {
 async function withContainer(ctx, environment, action) {
   ctx.signal?.throwIfAborted();
   const id = await ctx.tools.docker.create({ ...environment, network: 'none' });
-  let removing;
+  let removing, result;
   const remove = () => removing ||= ctx.tools.docker.remove(id);
   const abort = () => { void remove().catch(() => {}); };
   ctx.signal?.addEventListener('abort', abort, { once: true });
-  try { ctx.signal?.throwIfAborted(); return await action(id); }
+  try { ctx.signal?.throwIfAborted(); result = await action(id); }
   finally { ctx.signal?.removeEventListener('abort', abort); await remove(); }
+  ctx.signal?.throwIfAborted();
+  return result;
 }
 
 // Strip privilege bits before untrusted outputs enter the separate verifier.

@@ -2,7 +2,8 @@
 // data; the view is the reading view's own: the conversation is native-entries.ts's ConversationEntry[] drawn by ConversationFeed, with the same
 // scroll, working line, result card and message box. Only what a terminal session does not have is added at the end of the timeline: the requests
 // waiting on the owner and the question about a run-mode change.
-import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent, type RefObject } from 'react';
+import { lazy, memo, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent,
+  type RefObject } from 'react';
 import { isRoutingCommand } from '../../shared/routing-command.ts';
 import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -12,19 +13,20 @@ import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFitt
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { actionText } from '../agents/action-text';
 import { roleOf, roleRuns } from '../../shared/role-steps.ts';
-import { dictateInto, voiceBoxChanged } from '../voice/voice-input';
+import { dictateInto, useVoice, voiceBoxChanged } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, missedWords, MentionTargets, OwnerDecisionLine, pastedPicture,
   PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
-  useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type MentionTarget, type MessageQuote, type PendingPrompt } from '../reading/feed-parts';
-import type { RoomMember } from '../../shared/room-types.ts';
+  useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
+import { conversationIn, deliveryTold } from '../../shared/room-types.ts';
 import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
-import { nativeBridge, type NativePendingInput, type SwitchState } from './native-bridge.ts';
-import type { Handoff } from './draft-handoff.ts';
+import { nativeBridge, type SwitchState } from './native-bridge.ts';
+import { answerSend, asDraft, blankDraft, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
+  leaveConversation, loseTouch, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeUnsent, watchDrafts, writeBox, type Draft, type Handoff, type Sent } from './draft-handoff.ts';
 import { takeFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
@@ -40,7 +42,7 @@ import { fastFallbackText, NativeToast } from './NativeToast';
 import { useComposerActions } from './useComposerActions.ts';
 import { useNativeCommands } from './useNativeCommands.ts';
 import { asksChoice, asksMode, ModeQuestion, SwitchLine, SwitchQuestion } from './SwitchNotice';
-import { consoleCheck, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, sentence, switchLine, turnFacts, turnFailed } from './native-words';
+import { answerTold, consoleCheck, noticeTold, noticeWords, oneMessagePerTurn, queuedNote, reasonWords, refusalWords, sentence, switchLine, toldBy, turnFacts, turnFailed } from './native-words';
 import './native-session.css';
 // The room's earlier conversations load as a chunk of their own, so the history never stands between a new session and its message box.
 // Both are skipped while their props stay the same: typing in the box or the session's own news redraws neither.
@@ -49,7 +51,6 @@ const RoomLiveSource = lazy(() => import('../room/RoomLive').then(module => ({ d
 
 const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 const failure = (error: unknown) => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) });
-const NO_PICTURES: string[] = [];
 // The routing notice each session last told, by sequence: kept past a view's remount, so one notice pops once.
 const toldRouting = new Map<string, number>();
 
@@ -96,7 +97,8 @@ function useNewRequests(ids: readonly string[], restoring: boolean) {
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
   pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; speaker: ReturnType<typeof useLeadSpeaker>;
-  open: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
+  // open: a message can go; writable: the draft can be changed, also while a switch takes no message.
+  open: boolean; writable: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
   errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
   // Still replayed or restored (nothing enters with motion), and the requests that came while the session was shown (each rises in once).
   restoring: boolean; newRequests: ReadonlySet<string>;
@@ -152,13 +154,42 @@ function conversationOf(view: ConversationView) {
   return <ConversationDecorations.Provider value={{ start: view.start, hasEarlier: view.earlier, restoring: view.restoring,
     status: statusInTurn ? status : null, running: working, anchor: result?.anchor, ended: resultStatus,
     asks: result?.asks, beforeResult: result && <ResultLead result={result} />, afterResult: resultActions,
-    quote: { disabled: open ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
+    quote: { disabled: view.writable ? null : t('输入框暂时不可用，等它可用后再引用'), pick: view.quoteMessage },
     frame: { ref: view.content, style: { visibility: entries.length && !view.ready ? 'hidden' : undefined }, before: <>
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
       {pages.error && <p role="status">{pages.error}</p>}
       {opening && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>}</> } }}>
     <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!view.settled} inserts={inserts} onError={view.onError} onOpenLink={view.onOpenLink}>{afterFeed}</ConversationFeed>
   </ConversationDecorations.Provider>;
+}
+
+// The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn.
+function useDrafts(terminalId: string, handoff: Handoff) {
+  const read = () => draftsOf(terminalId);
+  useLayoutEffect(() => { const copy = handoff.incoming && handoff.take(); if (copy) restoreDrafts(terminalId, copy); }, [handoff.incoming]);
+  return useSyncExternalStore(watchDrafts, read, read);
+}
+
+// Where the owner was typing in the box of a view that goes. Another session's view that takes its place in the same commit goes on from there, so a key
+// typed as a switch ends lands where the last one did.
+let typingAt: { terminalId: string; start: number; end: number } | null = null;
+function useTypingPlace(terminalId: string, input: RefObject<HTMLTextAreaElement | null>) {
+  useLayoutEffect(() => {
+    if (typingAt?.terminalId === terminalId) { input.current?.focus(); input.current?.setSelectionRange(typingAt.start, typingAt.end); }
+    return () => {
+      const box = input.current;
+      if (!box || document.activeElement !== box) return;
+      const left = typingAt = { terminalId, start: box.selectionStart, end: box.selectionEnd };
+      queueMicrotask(() => { if (typingAt === left) typingAt = null; });
+    };
+  }, []);
+}
+
+// Says when a dictation into this terminal's box begins, on its own, so the voice's news never draws the session view.
+function DictationStart({ terminalId, onStart }: { terminalId: string; onStart: () => void }) {
+  const recording = useVoice().recording === terminalId;
+  useLayoutEffect(() => { if (recording) onStart(); }, [recording]);
+  return null;
 }
 
 type SessionProps = {
@@ -172,46 +203,46 @@ type SessionProps = {
 export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
-  const [text, setText] = useState(''), [sent, setSent] = useState<SentMessage[]>([]), [discarded, setDiscarded] = useState<ReadonlySet<string>>(new Set()), [error, setError] = useState<string | null>(null);
-  // What a switch carries in: pictures that go with the next message, and messages the previous session never delivered. Neither is ever sent by itself.
-  const [carried, setCarried] = useState<string[]>([]), [unsent, setUnsent] = useState<NativePendingInput[]>([]);
-  // One quoted message waits for the next message; the newest wins.
-  const [quote, setQuote] = useState<MessageQuote | null>(null);
+  const { box, unsent, hidden, rooms } = useDrafts(terminalId, handoff), { images: carried, quote, targets } = box, write = (patch: Partial<Draft>) => writeBox(terminalId, patch);
+  // A sent message ↑ brought is shown over the draft's own words, which stay until it is edited or sent.
+  const [walked, setWalked] = useState<string | null>(null), text = walked ?? box.text;
+  const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
   // A file is being dragged over the view (the box takes it as a picture).
   const [dropping, setDropping] = useState(false);
   // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
   const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]);
-  const box = useRef<HTMLTextAreaElement>(null), scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
+  const input = useRef<HTMLTextAreaElement>(null), scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
   const caret = useRef<number | null>(null);
-  useLayoutEffect(() => { if (caret.current !== null) { box.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
+  useLayoutEffect(() => { if (caret.current !== null) { input.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
-  const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''), restore: words => setText(current => current || words), onError: setError });
+  const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''),
+    restore: (words, here) => { if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words }]); }, onError: setError });
   const routingNote = useRoutingNote(sessionId, model.routingNotice);
-  const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, over = isOver(model);
+  const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
   const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
-  const pending = useMemo(() => nativePending(model, sent, discarded), [model, sent, discarded]);
+  const pending = useMemo(() => nativePending(model, sent, hidden), [model, sent, hidden]);
   const cutOff = isCutOff(model), closedHint = cutOff ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
-  const hint = useFittingHint(box, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
+  const hint = useFittingHint(input, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
   // a terminal, and "@" for a file. Nothing opens while the box is shut. Every change of the box's words that is not the owner's walk through the
   // history goes through edit, which leaves that walk and opens the list again.
   const sentRef = useRef<string[]>([]);
   sentRef.current = useMemo(() => sentTexts(entries, pending.prompts), [entries, pending]);
-  const recall = useComposerHistory({ messages: () => sentRef.current, draft: text, setDraft: setText, input: box });
+  const recall = useComposerHistory({ messages: () => sentRef.current, draft: text, setDraft: value => { setWalked(recall.recalled() ? value : null); }, input });
   // Model routing owns /model, /effort and /fast in a native session, so its list never offers them.
   const listed = useNativeCommands(terminalId, sessionId, open && text.startsWith('/'), model.session?.state);
   const commands: readonly ListLine[] = useMemo(() => listed.filter(command => !isRoutingCommand(command.name)), [listed]);
   const palette = useCommandPalette({ id: terminalId, commands, draft: text, blocked: !open, recalled: recall.recalled, showEmpty: false, menu: actions.menu,
     note: open && composerAction(text, kind)?.kind === 'shell' ? { name: '!', description: t('运行命令，输出会进入对话'), source: 'builtin' } : null,
-    complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); box.current?.focus(); }, send: () => void send(), close: actions.close });
-  const edit = (value: string) => { setText(value); palette.dismiss(false); recall.forget(); actions.forget(); };
-  // The members the next message goes to (none: the lead), and the messages sent to members from this terminal's box.
-  const [targets, setTargets] = useState<MentionTarget[]>([]);
-  const mentions = useMentions({ projectId, terminalId, draft: text, input: box, disabled: !open || isCommandDraft(text), edit, onError: setError, targets, onTargets: setTargets,
-    reveal: () => toBottom() });
+    complete: command => { if (actions.menu) { actions.choose(command.name); return; } edit(`${command.name} `); input.current?.focus(); }, send: () => void send(), close: actions.close });
+  const settle = () => { setWalked(null); palette.dismiss(false); recall.forget(); actions.forget(); };
+  const edit = (value: string) => { write({ text: value }); settle(); };
+  const mentions = useMentions({ projectId, terminalId, draft: text, input, disabled: !writable || isCommandDraft(text), edit, onError: setError, targets,
+    onTargets: marks => write({ targets: marks }), reveal: () => toBottom(),
+    holdTargets: () => { const id = holdBox(terminalId); return change => reviseDraft(terminalId, id, ({ targets: marks }) => ({ targets: [...change(marks)] })); } });
 
   // New steps keep the end in view while the owner is at the end; scrolling up pauses that until they come back. A new request waits at the end of the
   // conversation, so it pulls the view down to it.
@@ -234,44 +265,70 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   }, [sessionId, tail.hasEarlier, tail.earlier, pages.loading, stuck]);
   const asked = model.requests.length + (asksChoice(change) ? 1 : 0) + (asksMode(model.modeChange) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
-  useEffect(() => { if (autoFocus && open) box.current?.focus(); }, [autoFocus, sessionId, open]);
+  useTypingPlace(terminalId, input);
+  useEffect(() => { if (autoFocus && writable) input.current?.focus(); }, [autoFocus, sessionId, writable]);
 
-  // The draft goes to main when a switch prepares: the words, the pictures, and the messages never delivered: those carried in and those main refused.
-  // One it has queued or read is its own and never offered again.
-  // Compared by identity, not by content: a key typed beside an attached picture never writes the picture out again.
-  const refused = useMemo(() => pending.prompts.filter(prompt => pending.lost.has(prompt.id)).map(prompt => ({ clientMessageId: prompt.id, text: prompt.text, images: prompt.images })), [pending]);
-  useEffect(() => { handoff.offer({ text, images: carried, undelivered: [...unsent, ...refused] }); }, [text, carried, unsent, refused]);
-  // A draft that came with the session goes into the box, or beside what was already typed there. One that came back to the box it left (a switch
-  // that failed) is there already: it is shown once.
-  useEffect(() => {
-    const draft = handoff.incoming && handoff.take();
-    if (!draft) return;
-    const typed = text.trim(), words = draft.text.trim() ? { clientMessageId: crypto.randomUUID(), text: draft.text } : null;
-    if (words && !typed) edit(draft.text);
-    setCarried(list => [...list, ...draft.images.filter(image => !list.includes(image))]);
-    setUnsent(list => [...list, ...(words && typed && typed !== draft.text.trim() ? [words] : []),
-      ...draft.undelivered.filter(message => !pending.lost.has(message.clientMessageId) && !list.some(held => held.clientMessageId === message.clientMessageId))]);
-  }, [handoff.incoming]);
+  // Main's copy of the drafts: the words, the pictures, and the messages never delivered, the unsent ones and those shown here as cards. One it has queued
+  // or read is its own and never offered again, and one still being sent is not offered yet. Compared by identity, not by content: a key typed beside an
+  // attached picture never writes the picture out again. A message sent from this window is told by its record (draft-handoff.ts), never by its card.
+  const refused = useMemo(() => pending.prompts.filter(prompt => pending.lost.has(prompt.id) && !isRecorded(terminalId, prompt.id))
+    .map(prompt => ({ clientMessageId: prompt.id, text: prompt.text, images: prompt.images })), [pending]);
+  // Before anything is drawn, so a message main refuses, or may not have got to the lead, is its send's draft and never a card beside it.
+  useLayoutEffect(() => {
+    hearLead(terminalId, id => toldBy(model.receipts[id]) ?? (pending.lost.has(id) ? 'refused' : null));
+    if (cutOff) loseTouch(terminalId, send => send.session === sessionId, LEAD);
+  }, [pending, model.receipts, cutOff]);
+  // Before the room below asks main for its entries (an effect), so a new conversation's first read is already counted as its own.
+  useLayoutEffect(() => keepCards(terminalId, sessionId, refused), [terminalId, sessionId, refused]);
+  useEffect(() => { handoff.offer({ text: box.text, images: box.images, undelivered: [...forMain(unsent), ...refused] }); }, [box.text, box.images, unsent, refused]);
 
-  // The message goes to the main process as it is; one it refuses is shown no more as sent.
-  const post = async (value: string, pictures: string[]) => {
-    const bridge = nativeBridge(), id = crypto.randomUUID();
-    if (!bridge) return false;
+  // The message goes to the main process as it is, and what its answer says of it comes back; one it refuses is shown no more as sent.
+  const post = async (value: string, pictures: string[], id: string) => {
+    const bridge = nativeBridge();
+    if (!bridge) return 'refused';
     setError(null); setSent(list => [...list, { id, text: value, images: pictures.length ? pictures : undefined, at: Date.now() }]);
-    const result = await bridge.send(terminalId, sessionId, id, value, pictures.length ? pictures : undefined).catch(failure);
-    if (!result.ok) { setSent(list => list.filter(message => message.id !== id)); setError(result.error); }
-    return result.ok;
+    const result = await bridge.send(terminalId, sessionId, id, value, pictures.length ? pictures : undefined).catch(failure), problem = refusalWords(result);
+    if (problem !== null) { setSent(list => list.filter(message => message.id !== id)); setError(problem); }
+    return answerTold(result);
+  };
+  // A message for the lead alone that does not come from the box, sent as it is and recorded as any other.
+  const tellLead = async (draft: Draft) => {
+    const sending = sendOut(terminalId, sessionId, draft);
+    answerSend(sending, LEAD, await post(draft.text, draft.images, sending.messageId));
   };
   // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages;
-  // one refused comes back to the box.
+  // one refused waits among the unsent drafts.
   useEffect(() => {
     const first = open ? takeFirstMessage(terminalId) : null;
-    if (first) void post(first.text, NO_PICTURES).then(sent => { if (!sent) setText(current => current || first.text); });
+    if (first) void tellLead({ ...blankDraft(), text: first.text });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once, when the box opens
+  // The members main's room names in its answer, each by itself; one whose word comes later, or came first, is told by the room (draft-handoff.ts). A role that never got a message
+  // the lead got too is named here, since no bubble of its own does.
+  const talk = async (sending: Sent, words: string, pictures: string[], roles: readonly MentionTarget[], withLead = false) => {
+    const { error: problem, deliveries, missed } = await sendToRoom({ projectId, terminalId, messageId: sending.roomId, text: words, images: pictures, targets: roles, withLead });
+    if (problem || missed.length) setError(problem ?? missedWords(missed));
+    for (const delivery of deliveries) if (delivery.seat) answerSend(sending, delivery.seat, deliveryTold(delivery));
+    return deliveries.some(({ status }) => status !== 'failed');
+  };
+  // A bubble's 重新发送, there only for members no record stands for (the window was loaded again since): a send of its own to them, recorded as any other.
+  // The records stand for them from then on, so the button goes, a second click finds nobody left and one who refuses again waits among the unsent drafts.
+  // The message belongs to the conversation it was clicked in: once that is another while the team is read, nothing goes out.
+  const resendRoom = useSteady(async (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[]) => {
+    const conversation = conversationIn(terminalId), team = await mentions.readTeam();
+    if (!team || conversationIn(terminalId) !== conversation) return;
+    const left = failed.filter(({ seat }) => seat && !draftsOf(terminalId).rooms.get(messageId)?.includes(seat));
+    const roles = team.filter(({ seat }) => left.some(note => note.seat === seat)), seats = roles.map(({ seat }) => seat), gone = left.filter(({ seat }) => !seats.includes(seat!));
+    if (left.length) setError(gone.length ? missedWords(gone) : null);
+    if (!roles.length) return;
+    standFor(terminalId, messageId, seats);
+    const draft = { ...blankDraft(), text: message.text, images: [...message.images], targets: roles };
+    await talk(sendOut(terminalId, sessionId, draft, seats), draft.text, draft.images, roles);
+  });
+  const resendable = useMemo(() => ({ recorded: rooms, send: resendRoom }), [rooms, resendRoom]);
   // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " and the roles' marks before the words, as
   // the box showed them: the lead's message is the send's one message), and the marked roles get it through main's room at once, even while the lead
-  // works; each way goes on its own. When neither took it, the words, pictures, quote and marks come back, unless something new was put there
-  // meanwhile. Pictures alone are a message too.
+  // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
+  // Pictures alone are a message too.
   const send = async () => {
     const value = text.trim(), pictures = carried, quoted = quote;
     if (!(value || pictures.length) || !open) return;
@@ -279,46 +336,54 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (action) { void actions.run(action, value); return; }
     const to = targets, { lead, roles } = mentions.addressed, words = withQuote(quoted?.excerpt, value, quoted?.who);
     const marked = withQuote(quoted?.excerpt, leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value), quoted?.who);
-    edit(''); setCarried([]); setQuote(null); setTargets([]); setError(null);
-    const [led, talked] = await Promise.all([lead || !roles.length ? post(marked, pictures) : false, roles.length ? talk(words, pictures, roles, lead) : false]);
+    const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)];
+    const sending = sendOut(terminalId, sessionId, { ...draftsOf(terminalId).box, text }, ways);
+    emptyBox(terminalId); settle(); setError(null);
+    const led = async () => { const told = await post(marked, pictures, sending.messageId); answerSend(sending, LEAD, told); return told !== 'refused'; };
     // What was sent and the reply to it are shown, even when the owner had scrolled up to read.
-    if (led || talked) { toBottom(); return; }
-    setText(current => current || value); setCarried(current => current.length ? current : pictures); setQuote(current => current ?? quoted);
-    setTargets(current => current.length ? current : to);
+    if ((await Promise.all([ways.includes(LEAD) && led(), roles.length > 0 && talk(sending, words, pictures, roles, lead)])).some(Boolean)) toBottom();
   };
-  const talk = async (words: string, pictures: string[], roles: readonly RoomMember[], withLead: boolean) => {
-    const sent = await sendToRoom({ projectId, terminalId, text: words, images: pictures, targets: roles, withLead });
-    const said = sent.error ?? (sent.missed.length ? missedWords(sent.missed) : null);
-    if (said) setError(said);
-    return sent.delivered || sent.waiting;
-  };
-  const voiceInput = useRef({ open, edit });
-  voiceInput.current = { open, edit };
+  const voiceInput = useRef({ writable, edit, walked });
+  voiceInput.current = { writable, edit, walked };
+  // The draft in the box when a dictation began: the words are its own, also when another one is in the box by the time they are recognized.
+  const dictated = useRef<string | null>(null);
   useLayoutEffect(() => {
     let current = true;
+    const shows = (draft: string) => current && voiceInput.current.walked === null && draftsOf(terminalId).box.id === draft;
     // A correction that follows swaps the words in place (write); the caret goes after them. One that arrives by itself (focus false) leaves
     // the focus where the owner put it; read is the box's text as it is now, ahead of the state, so words typed a moment ago are never overwritten.
-    const write = (value: string, at: number, focus = true) => {
-      if (!current || !voiceInput.current.open) return;
+    // Both follow the draft the words went to: one that is not in the box any more is read and changed where it is.
+    const write = (value: string, at: number, focus = true, draft?: string) => {
+      if (draft && !shows(draft)) { reviseDraft(terminalId, draft, () => ({ text: value })); return; }
+      if (!current || !voiceInput.current.writable) return;
       caret.current = at; voiceInput.current.edit(value);
-      if (focus) box.current?.focus();
+      if (focus) input.current?.focus();
     };
     const unregister = dictateInto(terminalId, words => {
-      const node = box.current;
-      if (!current || !voiceInput.current.open || !node) return;
+      const node = input.current, begun = dictated.current;
+      if (!current || !voiceInput.current.writable || !node) return;
+      dictated.current = null;
+      const draft = begun ?? holdBox(terminalId), aside = draft === holdBox(terminalId) ? null : draftOf(terminalId, draft);
+      if (aside !== null) {
+        if (!aside) return;
+        const value = aside.text + words;
+        write(value, value.length, false, draft);
+        return { at: aside.text.length, value, draft };
+      }
       const here = document.activeElement === node, at = here ? node.selectionStart : node.value.length, end = here ? node.selectionEnd : node.value.length;
       const value = node.value.slice(0, at) + words + node.value.slice(end);
       write(value, at + words.length);
-      return { at, value };
-    }, { available: () => current && voiceInput.current.open, sessionId, write, read: () => box.current?.value ?? '' });
+      return { at, value, draft };
+    }, { available: () => current && voiceInput.current.writable, sessionId, write, shows,
+      read: draft => draft && !shows(draft) ? draftOf(terminalId, draft)?.text ?? null : input.current?.value ?? '' });
     return () => { current = false; unregister(); };
   }, [terminalId, sessionId]);
   // Any change of the box that dictation did not make (typing, sending, taking a message back) ends the offer to restore the raw words.
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
   const attach = async (files: File[]) => {
-    const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - carried.length);
-    setCarried(list => [...list, ...pictures.filter(picture => !list.includes(picture))].slice(0, MAX_PICTURES));
+    const id = holdBox(terminalId), { pictures, error: problem } = await readPictures(files, MAX_PICTURES - carried.length);
+    reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES) }));
     setError(problem);
   };
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
@@ -327,18 +392,18 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     event.preventDefault(); void attach([file]);
   };
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
-  const dragOver = (event: DragEvent) => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = open ? 'copy' : 'none'; setDropping(open); } };
+  const dragOver = (event: DragEvent) => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = writable ? 'copy' : 'none'; setDropping(writable); } };
   const drop = (event: DragEvent) => {
     if (!carriesFiles(event)) return;
     event.preventDefault(); setDropping(false);
-    if (open) void attach([...event.dataTransfer.files]);
+    if (writable) void attach([...event.dataTransfer.files]);
   };
-  // A message that was never delivered is sent again only by the owner's click; its card goes, and comes back if this one is refused too.
-  const discard = (prompt: PendingPrompt) => setDiscarded(list => new Set(list).add(prompt.id));
-  const resend = async (prompt: PendingPrompt) => {
+  // A refused message of a conversation this window did not send it in is a card; it is sent again only by the owner's click, and then the card goes.
+  const discard = (prompt: PendingPrompt) => hideCard(terminalId, prompt.id);
+  const resend = (prompt: PendingPrompt) => {
     if (!open) return;
     discard(prompt);
-    if (!await post(prompt.text, prompt.images ?? NO_PICTURES)) setDiscarded(list => { const rest = new Set(list); rest.delete(prompt.id); return rest; });
+    void tellLead(asDraft({ clientMessageId: prompt.id, text: prompt.text, images: prompt.images }));
   };
   // The owner's stop (Esc or the button) ends the reply and clears the queue; a queued card's 立刻发 ends only the reply, so the queue goes on with it.
   const interrupt = async (options?: { keepQueue: true }) => {
@@ -356,8 +421,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     if (event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault(); void send();
   };
-  // An unsent message returns to the box by the owner's click, when the box is empty; nothing takes it from here.
-  const take = (item: NativePendingInput) => { edit(item.text); setCarried(list => [...list, ...item.images ?? []]); setUnsent(list => list.filter(held => held !== item)); };
+  // An unsent draft returns to the box whole, by the owner's click; what the box holds then takes its place among the unsent ones.
+  const take = (id: string) => { takeUnsent(terminalId, id); settle(); };
 
   // The working line and a request card speak as the conversation's turns do: the lead's role and the model's mark. The same speaker while what
   // names it stays, so the conversation is not made again for it.
@@ -381,9 +446,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     [entries, settled, stopped, failed, unknown, why, facts]);
   // The handlers the conversation calls keep one identity and run the newest closure, so a key typed in the box gives the conversation nothing new.
   // Only the owner's click on a message's 引用 gets to quoteMessage.
-  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { setQuote({ who, excerpt }); box.current?.focus(); } });
-  const continueWith = useSteady((prefill?: string) => { if (prefill && !text.trim()) edit(prefill); box.current?.focus(); });
-  const retry = useSteady((request: string) => void post(request, NO_PICTURES)), resendPrompt = useSteady((prompt: PendingPrompt) => void resend(prompt));
+  const quoteMessage = useSteady((who: string, words: string) => { const excerpt = quoteExcerpt(words); if (excerpt) { write({ quote: { who, excerpt } }); input.current?.focus(); } });
+  const continueWith = useSteady((prefill?: string) => { if (prefill && !text) edit(prefill); input.current?.focus(); });
+  const retry = useSteady((request: string) => void tellLead({ ...blankDraft(), text: request })), resendPrompt = useSteady(resend);
   const discardPrompt = useSteady(discard), sendNow = useSteady(() => void interrupt({ keepQueue: true }));
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
@@ -399,44 +464,57 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const replies = useMemo(() => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []), [entries]);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
-  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, working, waiting,
+  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, writable, working, waiting,
     settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, restoring, newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content,
     onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
   const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps
 
+  // Whom an unsent draft was for, what goes with its words, and that somebody may have got it already.
+  const aboutUnsent = (draft: Draft) => [t('发给 {names}', { names: draft.targets.map(target => target.name).join('、') || speaker.name }),
+    draft.images.length > 0 && t('{count} 张图片', { count: draft.images.length }), draft.quote && t('带引用'),
+    isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复')].filter(Boolean).join(' · ');
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
         <Suspense fallback={null}><RoomHistory projectId={projectId} terminalId={terminalId} session={sessionId} scroller={scroller} held={earlier} autoLoad={!stuck}
           onError={onError} onOpenLink={onOpenLink} /></Suspense>
         {conversation}
-        <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts} /></Suspense>
+        <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts}
+          resend={resendable} /></Suspense>
       </div>
       {!stuck && <div className="reading-latest">
         {unseen > 0 && <span className="reading-unseen" role="status">{t('{count} 条新消息', { count: unseen })}</span>}
         <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')} onClick={() => toBottom('smooth')}><ArrowDown size={18} /></button>
       </div>}
-      {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) box.current?.focus(); }} onRefresh={actions.refresh} />
+      {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote && <NativeToast text={routingNote.text} onDismiss={routingNote.dismiss} />}
     </div>
     {error && <p className="form-error native-error" role="alert">{error}</p>}
     {cutOff ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={model.session?.reason ?? null} conversation={model.conversation} />
       : over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>
-      <button type="button" className="button secondary small" disabled={actions.renewing} onClick={() => dismissNative(terminalId)}>{t('开始新的对话')}</button>
+      <button type="button" className="button secondary small" disabled={actions.renewing}
+        onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>
     </div>}
-    {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}<UserImages images={carried} onRemove={index => setCarried(list => list.filter((_, at) => at !== index))} /></div>}
-    {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => <li key={item.clientMessageId}><span className="reading-notice-text" title={item.text}>{item.text}</span>
-      <div className="reading-notice-actions"><button type="button" className="button small" disabled={!!text.trim() || locked} onClick={() => take(item)}>{t('取回')}</button></div></li>)}</ul></div>}
-    {quote && <QuoteChip quote={quote} onRemove={() => { setQuote(null); box.current?.focus(); }} />}
+    {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}
+      <UserImages images={carried} onRemove={index => write({ images: carried.filter((_, at) => at !== index) })} /></div>}
+    {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => {
+      const words = item.text || item.quote?.excerpt;
+      return <li key={item.id}>
+        {words && <span className="reading-notice-text" title={words}>{words}</span>}
+        <span>{aboutUnsent(item)}</span>
+        <div className="reading-notice-actions"><button type="button" className="button small" disabled={!writable} onClick={() => take(item.id)}>{t('取回')}</button></div></li>;
+    })}</ul></div>}
+    {quote && <QuoteChip quote={quote} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />
     <div className="reading-composer">
       <MentionPalette mentions={mentions} />
-      {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { setTargets(list => list.filter(member => member.seat !== seat)); box.current?.focus(); }} />}
-      <textarea ref={box} rows={1} value={text} disabled={!open} aria-label={t('给 {name} 发消息', { name: agent })} {...composerAria(palette, mentions)} placeholder={hint} {...fullHint}
-        onChange={event => edit(event.target.value)} onKeyDown={onKeyDown} onSelect={mentions.trackCaret} onPaste={pasteImage} />
-      <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={15} disabled={!open} onError={setError} />
+      {targets.length > 0 && <MentionTargets targets={targets} onRemove={seat => { write({ targets: targets.filter(member => member.seat !== seat) }); input.current?.focus(); }} />}
+      <textarea ref={input} rows={1} value={text} disabled={!writable} aria-label={t('给 {name} 发消息', { name: agent })} {...composerAria(palette, mentions)} placeholder={hint} {...fullHint}
+        onChange={event => edit(event.target.value)} onFocus={mentions.focused} onKeyDown={onKeyDown} onSelect={mentions.trackCaret} onPaste={pasteImage} />
+      <VoiceButton terminalId={terminalId} sessionId={null} name={agent} size={15} disabled={!writable} onError={setError} />
+      <DictationStart terminalId={terminalId} onStart={() => { dictated.current = holdBox(terminalId); }} />
       {fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shownHints[0]}</span>}
       {working && <button type="button" className="icon-button" disabled={!open} title={t('中断（Esc）')} aria-label={t('中断（Esc）')} onClick={() => void stop()}><Stop size={15} weight="fill" /></button>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!open || !(text.trim() || carried.length)} onClick={() => void send()}><PaperPlaneRight size={15} weight="fill" /></button>

@@ -37,7 +37,11 @@
 @media (hover: none) { .explorer-tools { opacity: 1; } }
 /* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }
-.file-tree { min-height: 0; flex: 1; overflow: auto; padding: 4px 8px 20px; user-select: none; }
+/* From 150% scale Chromium composites every scroller, and words on a layer without an opaque background of their own lose their sub-pixel edges: so each
+   scroller of words paints its surface's colour. Plain, never "local": Chromium then paints it with the content and under the scrollbar alike, where "local"
+   leaves a strip of what lies behind. The tree and the Git panel reach the sidebar's rounded bottom-left corner (the sidebar clips nothing), so their colour keeps that corner, inside the sidebar's 1px edge. */
+.file-tree { min-height: 0; flex: 1; overflow: auto; padding: 4px 8px 20px; user-select: none; background: var(--bg-sidebar);
+  border-bottom-left-radius: calc(var(--radius-panel) - 1px); }
 .tree-row { display: flex; gap: 6px; align-items: center; width: 100%; height: 28px; padding: 0 12px 0 0; border: 0; border-radius: var(--radius-control); background: transparent;
   color: var(--text-1); font-size: 13px; text-align: left; }
 .tree-row:hover { background: var(--bg-hover); }
@@ -93,7 +97,8 @@
 .remote-files-crumbs button { max-width: 240px; overflow: hidden; text-overflow: ellipsis; padding: 2px 4px; border: 0; border-radius: 6px; background: transparent; color: inherit; font: inherit; }
 .remote-files-crumbs button:hover, .remote-files-crumbs button[aria-current] { color: var(--text-1); }
 .remote-files-crumbs button:hover { background: var(--bg-hover); }
-.remote-files-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--divider); border-radius: 8px; }
+.remote-files-list { flex: 1; min-height: 0; overflow: auto; margin: 0; padding: 4px; list-style: none; border: 1px solid var(--divider); border-radius: 8px;
+  background: var(--bg-card); }
 .remote-files-row { display: grid; grid-template-columns: minmax(0, 1fr) 72px 128px 88px; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px; border-radius: 8px; font-size: 12px; }
 .remote-files-row:hover { background: var(--bg-hover); }
 .remote-files-name { display: flex; align-items: center; gap: 6px; min-width: 0; padding: 0; border: 0; background: transparent; color: var(--text-1); font: inherit; text-align: left; }

@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import createDOMPurify, { type Config } from 'dompurify';
 import { readingMarked } from './markdown-escape';
 import { allowReadingMath, mathDisplayClass, mathSourceAttribute, readingMathAttributes } from './markdown-math-sanitize.ts';
@@ -7,7 +7,10 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
+import { subscribeTheme } from '../../shared/themes.ts';
+import { drawDiagrams, hasDiagrams, leaveDiagrams } from './markdown-diagram.ts';
 import './owner-ask.css';
+import './reading-marks.css';
 
 // How a path in the words is shown: as written, or by its file's short name.
 type PathNames = 'full' | 'short';
@@ -20,7 +23,7 @@ const DOCUMENT = /^(?:markdown|md|mdx)$/i, DOCUMENT_LIMIT = 20000;
 // answer has no business loading anything), and links open outside through the window's link handler.
 export function sanitizeReadingHtml(parsed: string) {
   const options: Config = {
-    ALLOWED_TAGS: ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr', 'br', 'em', 'strong', 's', 'del', 'input', 'kbd'],
+    ALLOWED_TAGS: ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr', 'br', 'em', 'strong', 's', 'del', 'input', 'kbd', 'mark'],
     ALLOWED_ATTR: ['href', 'class', 'type', 'checked', 'disabled', 'start', 'align'],
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
     // Preserve file/drive references and a file with its line (README.md:10) as well as DOMPurify's usual safe links; scripts remain disallowed.
@@ -57,8 +60,36 @@ function finish(parsed: string, nested = false, paths: PathNames = 'full'): stri
     bar.insertBefore(toggle, bar.querySelector('[data-copy-code]'));
     frame.classList.add('is-document'); frame.insertBefore(doc, pre);
   }
+  markAlerts(root);
+  markShortColumns(root);
   markReadingPaths(root, paths === 'short');
   return root.innerHTML;
+}
+
+// A table's short columns, none of whose cells is longer than SHORT em (a CJK character an em, any other about half), never wrap
+// (reading.css), so the long ones take the width left.
+const SHORT = 12;
+function isShort(text: string) {
+  let ems = 0;
+  for (const char of text) if ((ems += char.codePointAt(0)! > 0x2e7f ? 1 : .55) > SHORT) return false;
+  return true;
+}
+function markShortColumns(root: ParentNode) {
+  for (const table of root.querySelectorAll('table')) {
+    const rows = [...table.rows].map(row => [...row.cells]), columns = rows.reduce((most, row) => Math.max(most, row.length), 0);
+    for (let column = 0; column < columns; column++) {
+      const cells = rows.flatMap(row => row[column] ?? []);
+      if (cells.every(cell => isShort(cell.textContent ?? ''))) for (const cell of cells) cell.classList.add('is-short');
+    }
+  }
+}
+
+// A callout's title (markdown-marks.ts marks the quote), in the window's language.
+function markAlerts(root: HTMLElement) {
+  const titles: Record<string, string> = { note: t('说明'), tip: t('建议'), important: t('重要'), warning: t('注意'), caution: t('警告') };
+  for (const [kind, text] of Object.entries(titles)) {
+    for (const title of root.querySelectorAll(`blockquote.reading-alert.is-${kind} > .reading-alert-title`)) title.textContent = text;
+  }
 }
 
 const safely = (make: () => string) => { try { return make(); } catch { return null; } };
@@ -99,6 +130,15 @@ function MarkdownText({ text, softBreaks, paths }: { text: string; softBreaks: b
     [text, language, short, softBreaks, paths]);
   const long = useLongMarkdown(text, short, softBreaks);
   const html = useMemo(() => short ? quick : long == null ? null : safely(() => finish(long, false, paths)), [short, quick, long, language, paths]);
+  // Diagrams go in before the paint, so a reply growing under a drawn one never shows its source in between.
+  const reply = useRef<HTMLDivElement>(null), diagrams = hasDiagrams(html);
+  const draw = () => drawDiagrams(reply.current!, { source: t('源码'), heavy: t('这张图太大或太复杂，按源码显示'), kind: t('这种图不在这里绘制，按源码显示') });
+  useLayoutEffect(() => { if (diagrams) draw(); }, [html, diagrams]);
+  useEffect(() => {
+    if (!diagrams) return;
+    const shown = reply.current!, stop = subscribeTheme(draw);
+    return () => { stop(); leaveDiagrams(shown); };
+  }, [diagrams]);
   if (html == null) return <p className="reading-plain"><PathText text={text} /></p>;
-  return <div className="reading-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div ref={reply} className="reading-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
 }

@@ -116,6 +116,11 @@ test('recognition uses the graphics card when usable, falls back to the processo
   assert.equal(await cpu.transcribe(audio), 'heard'); assert.equal((await cpu.getState()).active, 'sensevoice');
 });
 
+test('a malformed recognition response falls back to the processor instead of typing an object', async t => {
+  const voice = gpuManager(t, () => ({ request: async () => Response.json({ text: {} }) }));
+  assert.equal(await voice.transcribe(wavFromSamples(new Float32Array(16000).fill(.2))), 'heard');
+});
+
 test('after the idle time a graphics recognition releases the recognizer and corrector servers', async t => {
   const stopped = [];
   t.mock.timers.enable({ apis: ['setTimeout'] });

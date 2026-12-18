@@ -532,6 +532,27 @@ test('the Orchestrator’s card wears the members’ clock and why while main sa
   seats = team();
 });
 
+test('the Orchestrator’s card says the switch it is on its way to, under the model it still runs', async t => {
+  const leads = { claude: { model: 'sonnet', effort: 'high' }, codex: { model: 'gpt-6.2-sol', effort: 'high' } };
+  const chosen = leadAgent => team({ leadAgent, leads, catalog: [{ model: 'gpt-6.2-sol', family: 'codex', label: 'GPT-6.2-Sol' }] });
+  const lead = { ...workTerminal([]), cliActive: true, agent: 'claude', agentUsage: { model: 'claude-fable-5-2', calls: [] }, mainTurn: { state: 'complete' } };
+  seats = chosen('claude');
+  const view = await directory(t, 'lead-switch', []);
+  const line = () => view.html().match(/<p class="team-member-notice" role="status">([^<]*)</)?.[1];
+  const label = () => view.nodes().find(node => node.type === 'button' && String(node.props['aria-label']).startsWith('总指挥，')).props['aria-label'];
+  view.state.terminals = [lead];
+  assert.match(view.html(), /待命 · Fable 5\.2</, 'the model it runs now');
+  assert.equal(line(), '正在切换到 Sonnet');
+  assert.ok(label().endsWith('，正在切换到 Sonnet'), 'a screen reader hears it with the card');
+  view.state.terminals = [{ ...lead, agentUsage: { model: 'claude-sonnet-5-5', calls: [] } }];
+  assert.equal(line(), undefined, 'arrived');
+  seats = chosen('codex');
+  view.nodes(); await settled();
+  view.state.terminals = [{ ...lead, switchState: { changeId: 1, phase: 'waiting-turn', fromAgent: 'claude', toAgent: 'codex' } }];
+  assert.equal(line(), '总指挥已改为 Codex · GPT-6.2-Sol，空闲后切换');
+  seats = team();
+});
+
 // A temporary replica (seat-rules.mjs, <seat>#2..#4) is its base seat's extra instance: it counts on that member and sits in its role group.
 test('a temporary replica joins its base member’s card: its ×N, its amber dot, and no temporary or ghost card', async t => {
   const replica = task('dispatch:d2', 'designer#2', { title: '核对键盘操作', awaiting: true, baseSeat: 'designer', replica: 2 });

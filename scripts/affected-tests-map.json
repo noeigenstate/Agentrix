@@ -164,6 +164,9 @@
       "src/features/room/BOUNDARY.md",
       "src/features/reading/BOUNDARY.md"
     ],
+    "tests/text-sharpness.test.cjs": [
+      "src/features/room/BOUNDARY.md"
+    ],
     "tests/speaker-names.test.cjs": [
       "src/features/reading/BOUNDARY.md",
       "src/features/native-session/BOUNDARY.md",
@@ -530,15 +533,27 @@
     }
   },
   "dynamicLoads": {
+    "src/features/reading/markdown-diagram.ts": {
+      "digest": "e6a62691543d7f81af2ffd7317685b91d7c8ee9ec50bfca725c95997be52621b",
+      "targets": [],
+      "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
+    },
+    "src/features/reading/diagram-stage.ts": {
+      "digest": "b8496ec868e51ed9b09cf2fab86b8268bcbcde25d38b35749c09ba6fb2c0926d",
+      "targets": [
+        "src/features/reading/diagram-stage-gl.ts"
+      ],
+      "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
+    },
     "electron/app/room-host.cjs": {
-      "digest": "5fc859ec81daef8ab1955bc5fce951fe85949848689e272bc941d49cd49a834f",
+      "digest": "eabd97fe85cd47c659470bbf6a67a1d09b97d0c8cf04d93c1a169629eab3a6bd",
       "targets": [
         "integration/dispatch.cjs"
       ],
       "reason": "Reads and reconciles local role receipts through the dispatch helper in the installed integration directory."
     },
     "src/features/agents/SeatsHost.tsx": {
-      "digest": "f5cc21b00541974120737c97538e692ac7505cefe0726c867dc7f610f13ebca6",
+      "digest": "120c6c8d0b1c869c591d444a54ef120e950acd208e4c4567e664f447a6bbf145",
       "targets": [
         "src/features/agents/SeatsDialog.tsx"
       ],
@@ -612,7 +627,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "6c8f6f41b2af2ac2e2446576f3e473859c16fde49d6e6afffedc49d4ed530e14",
+      "digest": "9b8da141521618bfdd1b4fb3f0dfa1feb40ae9046f2119509fe2169e00f4281e",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -631,7 +646,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "f5ee20c5cec21eb016a45827b6b07d1242c8101295e8fc6f60a01355a6a0776b",
+      "digest": "033c9296a6d328e36b3aafd22239d9707707e782a0d918ef7cddf8711831051c",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -675,7 +690,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "b5444471ec48a252f03010fc132e6134314607df37ec357e464a20f76a3bd8e1",
+      "digest": "ccee0086d976017d7b5797424b257a6e8a230fa1de635ce8bef22eb5210c4a01",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -687,7 +702,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "7469596727273c25643eb31ae93f87c693014a28008165eca153415d47be8b74",
+      "digest": "a117cd4a56cc5d4f31fcfe54fdb8ced641ddc06c40aac3674989e66d88bd763d",
       "targets": [
         "integration/shims/intercept.cjs"
       ],

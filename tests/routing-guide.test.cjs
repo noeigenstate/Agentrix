@@ -120,6 +120,9 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /state each user-visible change\s+once in plain words/);
     assert.match(rendered, /A failure, block or task for the owner comes first, with its next step; successes never bury it\./);
     assert.match(rendered, /Omit already-reported passing build or test steps from the final report;/);
+    assert.match(rendered, /Prefer diagrams and tables.*both progress and final reports/);
+    assert.match(rendered, /```mermaid\r?\nflowchart LR[\s\S]*?\r?\n```/);
+    assert.doesNotMatch(rendered, /One point per paragraph|short bullets/);
     assert.match(rendered, /telling the new version from the old one; no bare long URLs\./);
     assert.doesNotMatch(rendered, /You do not carry out the tasks|run the tests at most once/);
     assert.doesNotMatch(rendered, /message unchanged as\s+`?brief/);
@@ -155,8 +158,8 @@ test('conductor launch and mode changes enforce short turns and risk-based check
     assert.match(note, /and give the rest to the seats a wake frees\. Agentrix wakes you soon/);
     assert.match(note, /At each handback, check its reported export signatures, error types and behaviour against the owner's message and return a mismatch; /);
     assert.match(note, /report only when every part of that message was built and handed back\. /);
-    assert.match(note, /Each brief: only that role's part, its interfaces and exact allowed files, 2-3 lines, never a copy of the owner's words;/);
-    assert.match(note, /never a copy of the owner's words; when parts share a test file, allow each role its own; no test commands; tell it not to read other roles' files\./);
+    assert.match(note, /Give only the part, interfaces and exact allowed files\. Use 2-3 lines, never copy the owner's words\./);
+    assert.match(note, /Assign separate test files\. Omit test commands\. Forbid reading peers' files\./);
     assert.match(note, /start_role is the only way to get a helper\./);
     assert.match(note, /Agentrix wakes you soon after any role ends \(ends close together merge briefly; urgent or last ends at once\): /);
     assert.match(note, /start any remaining task on the idle roles at once without waiting for slower ones, and end the turn\. wakeAlone: true makes a start wake you alone\./);
@@ -168,8 +171,8 @@ test('conductor launch and mode changes enforce short turns and risk-based check
   for (const note of [...local, launchNote({ conductor: true }), launchNote({ conductor: true, remote: true }), modeNote(true, null, true)]) {
     assert.match(note, /In the shared group chat, after any other start, @ each assigned role in the conversation language/);
     assert.match(note, /start_role with toOwner: true.* then end the turn without a word; the role answers the owner\./);
-    assert.match(note, /Start parts with written interfaces and separate files all at once, not layer by layer: a part using another starts with it/);
-    assert.match(note, /touch only their own files\. Do not explore before dispatching unless the split needs it\./);
+    assert.match(note, /Start parts with written interfaces and separate files together, dependencies included/);
+    assert.match(note, /edit their files only\. Do not explore before dispatching unless the split needs it\./);
     assert.match(note, /Once every role has handed back with tests passing and no overlapping files, run at most one command /);
     assert.match(note, /run at most one command \(the whole tests, any end-to-end check in it\) and no other check as you integrate, then report\. Run it first; no doc or usage lookups/);
     assert.match(note, /Send one independent check only for a risk in \(3\) or when the owner asks, started as you run that command;/);

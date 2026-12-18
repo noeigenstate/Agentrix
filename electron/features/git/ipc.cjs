@@ -12,8 +12,12 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
   // Keeps (stages) or undoes (reverse) a hunk's patch; an editor holding the file must agree first.
   handle('project:git-apply', async (id, patch, options = {}) => {
     const relative = typeof options?.path === 'string' ? options.path : '';
-    if (relative && affectsEditor(id, [relative]) && !await allowEditorClose()) return { applied: false };
-    return projectGit.read(findProject(id), 'apply', { patch, reverse: options?.reverse === true, cached: options?.cached === true });
+    let project = findProject(id);
+    if (relative && affectsEditor(project.id, [relative], project.kind !== 'ssh')) {
+      if (!await allowEditorClose()) return { applied: false };
+      project = findProject(id);
+    }
+    return projectGit.read(project, 'apply', { patch, reverse: options?.reverse === true, cached: options?.cached === true });
   });
   handle('project:git-confirm-revert', async (id, relative, count) => {
     findProject(id);

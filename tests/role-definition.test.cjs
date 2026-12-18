@@ -9,7 +9,7 @@ const path = require('node:path');
 const { renderRoutingGuide } = require('../electron/features/routing/guide-render.cjs');
 const { briefOf, argumentsOf, commandOf } = require('../integration/dispatch.cjs');
 const { queryOptions } = require('../electron/features/claude-sdk/query.cjs');
-const { roleDefinitionText, roleCardKey, permissionWords, REPORT_RULE, ROLE_ANSWER_RULE, reportRules, briefLanguage } = require('../electron/features/agents/role-definition.cjs');
+const { roleDefinitionText, roleCardKey, permissionWords, OWNER_CHAT_RULE, REPORT_RULE, ROLE_ANSWER_RULE, reportRules, briefLanguage } = require('../electron/features/agents/role-definition.cjs');
 const { readRouting, writeRouting } = require('../electron/features/routing/project-routing.cjs');
 const { workerRefusal, workerToolArgs, readOnlyNotice } = require('../electron/features/cli-adapters/workers.cjs');
 const {
@@ -140,6 +140,45 @@ test('reading a legacy routing file preserves its bytes and a save stores the no
   assert.deepEqual(readRouting(cwd, entry, [], defaults).config, config);
 });
 
+test('stored default reports upgrade in both languages and edits to wording or access survive', () => {
+  const legacy = require('./fixtures/legacy-report-roles.json');
+  const current = require('../electron/features/routing/role-defaults.json');
+  const stored = (id, definition) => cleanConfig({ roles: { [id]: { definition } } }, entry, undefined, { stored: true }).config;
+  for (const [id, card] of Object.entries(legacy)) for (const lang of ['zh', 'en']) {
+    const old = card[lang];
+    if (id !== 'orchestrator' && old.access !== 'scoped') continue;
+    const upgraded = resolveTeam(entry, stored(id, old), defaults).roles.find(role => role.id === id);
+    assert.deepEqual(lang === 'zh' ? upgraded.definition : upgraded.definitionEnglish, current[id][lang], id);
+    for (const edited of [{ ...old, description: old.description + '!' }, { ...old, access: 'all' }]) {
+      assert.deepEqual(stored(id, edited).roles[id].definition, edited);
+    }
+  }
+});
+
+test('owner chat shares diagram, table, callout and inline examples across reports and worker answers', () => {
+  assert.match(OWNER_CHAT_RULE, /Owner chat only.*code, commit messages, files, role briefs and fixed formats/);
+  assert.match(OWNER_CHAT_RULE, /Prefer ```mermaid.*flows\/causes beyond 1–2 sentences.*Markdown tables.*3\+ items, lists or before\/after data/);
+  for (const example of ['> [!NOTE] (blue info)', '[!TIP] (green done)', '[!IMPORTANT] (accent key)', '[!WARNING] (amber risk)', '[!CAUTION] (red block)',
+    'Color key words only, tight on one line', '==key==', '!!risk!!', '++done++', '??decide??', '**Bold** is plain']) assert.ok(OWNER_CHAT_RULE.includes(example), example);
+  for (const lang of ['zh', 'en']) {
+    assert.equal(REPORT_RULE[lang].split(OWNER_CHAT_RULE).length, 2);
+    const brief = reportRules(lang);
+    for (const example of ['Prefer ```mermaid for flows/causes', 'Tables for comparisons.', 'Quote line 1 is just > [!NOTE]', '[!TIP]', '[!IMPORTANT]', '[!WARNING]', '[!CAUTION]',
+      'Color key words only, tight on one line', '==key==', '!!risk!!', '++done++', '??decide??']) assert.equal(brief.split(example).length, 2, example);
+    for (const rule of [REPORT_RULE[lang], brief]) assert.doesNotMatch(rule, /short bullets|at most one table|最多一张|代码块、JSON/);
+  }
+});
+
+test('a role card or shared brief with the report rule keeps one copy of the owner formats', t => {
+  const cwd = temporary(t), shared = path.join(cwd, 'shared.md');
+  writeFileSync(shared, REPORT_RULE.en);
+  for (const source of [{ shared }, { roleCard: REPORT_RULE.zh }]) {
+    const brief = briefOf({ cwd, agent: 'codex', allow: [], toOwner: true, ...source }, Buffer.from('Explain.')).toString();
+    assert.ok(brief.includes(OWNER_CHAT_RULE) && brief.includes(ROLE_ANSWER_RULE.en));
+    for (const example of ['```mermaid', '[!TIP]', '==key==']) assert.equal(brief.split(example).length, 2, example);
+  }
+});
+
 test('orchestrator uses the single report rule and default roles omit file lists, path templates, and jargon', () => {
   const factory = require('../electron/features/routing/role-defaults.json');
   const retired = require('../electron/features/routing/retired-roles.json');
@@ -149,10 +188,10 @@ test('orchestrator uses the single report rule and default roles omit file lists
   assert.ok(factoryDefinition(entry, 'orchestrator', 'zh').description.includes(REPORT_RULE.zh));
   assert.ok(factoryDefinition(entry, 'orchestrator', 'en').description.includes(REPORT_RULE.en));
   assert.ok([...REPORT_RULE.zh].length <= 600 && [...REPORT_RULE.en].length <= 600, 'unified report rules stay within the 600-char limit');
-  assert.match(REPORT_RULE.zh, /言简意赅.*短要点.*只讲关键信息.*不讲技术细节/s);
-  assert.match(REPORT_RULE.en, /concisely.*short bullets.*key info only.*no technical details.*finish_role\.findings/is);
+  assert.match(REPORT_RULE.zh, /大白话先说结论.*技术细节只放进交回工具的发现字段/);
+  assert.match(REPORT_RULE.en, /plain result first.*technical details in finish_role\.findings/i);
   assert.match(REPORT_RULE.zh, /单独成段.*@主人.*选项.*建议和理由.*不需要主人决定时不要 @/);
-  assert.match(REPORT_RULE.en, /separate paragraph.*@Owner.*options.*recommendation.*never @ otherwise/i);
+  assert.match(REPORT_RULE.en, /start a paragraph with @Owner only for decisions.*options, recommendation, why/i);
   assert.ok(text.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
   const pathTemplate = new RegExp([
     '## 改动文件', '## Changed Files', '改动文件：', 'Changed Files:', '<路径>', '<path>',
@@ -200,19 +239,20 @@ test('orchestrator uses the single report rule and default roles omit file lists
 
 test('every role kind, CLI, and brief size carries the single unified reporting rule and shared rules', t => {
   assert.match(ROLE_ANSWER_RULE.zh, /首句.*做成了没有或通过没有.*最多 4 条.*每条一句.*300 个汉字/);
-  assert.match(ROLE_ANSWER_RULE.en, /success or failure first.*at most 4 one-sentence points.*300 Chinese characters/);
-  assert.match(ROLE_ANSWER_RULE.zh, /不用圆点、嵌套列表、缩进或标题.*粗体.*多行数据.*最多一张/);
-  assert.match(ROLE_ANSWER_RULE.en, /no bullets, nested lists, indents or headings.*bold.*at most one table.*multi-row comparisons/i);
+  assert.match(ROLE_ANSWER_RULE.en, /Override templates\. Results only\. Pass\/fail first\..*owner chat.*Add ≤4 one-sentence points.*~300 Chinese chars/s);
+  for (const rule of Object.values(ROLE_ANSWER_RULE)) assert.match(rule, /Plain except owner chat \(reply_owner, finish_role\.answer\)\./);
   assert.match(ROLE_ANSWER_RULE.zh, /省略过程和尝试.*文件路径、命令、代码名.*findings 或 verification.*通过、失败数量只放进 verification.*选项只放进 needsDecision/);
-  assert.match(ROLE_ANSWER_RULE.en, /Omit process and attempts.*paths, commands and code names.*findings or verification/i);
-  assert.match(ROLE_ANSWER_RULE.en, /check details and pass\/fail counts only in verification,\s+decisions and options only in needsDecision/);
+  assert.match(ROLE_ANSWER_RULE.en, /Paths\/commands\/code names in findings\/verification\./);
+  assert.match(ROLE_ANSWER_RULE.en, /Checks, pass\/fail counts only in verification\. Decisions\/options only in needsDecision\./);
   // The plain-reply skill's wording joined the rule, so a brief says it once.
   assert.match(ROLE_ANSWER_RULE.zh, /大白话.*不用自造标签、内部名称、任务编号或模块名.*生僻术语在首次出现的句子里解释/);
-  assert.match(ROLE_ANSWER_RULE.en, /Everyday words, no internal labels, task numbers or module names; explain an unfamiliar term where it first appears/);
+  assert.match(ROLE_ANSWER_RULE.en, /Plain words\. Define jargon on first use\. No internal labels, task IDs or module names\./);
   assert.match(ROLE_ANSWER_RULE.zh, /截图或页面.*最多附 2 个完整路径.*末尾.*各占一行/);
-  assert.match(ROLE_ANSWER_RULE.en, /end with up to 2 full screenshot or page paths, one per line/);
+  assert.match(ROLE_ANSWER_RULE.en, /May end with ≤2 full screenshot\/page paths, one per line\./);
   const cwd = temporary(t);
   const factory = require('../electron/features/routing/role-defaults.json');
+  const direct = briefOf({ cwd, agent: 'codex', toOwner: true, allow: [] }, Buffer.from('Compare three choices.')).toString();
+  assert.ok(direct.includes('# Your answer goes to the owner') && direct.includes(reportRules('en')));
   const cards = [
     ['builtin-architect', roleDefinitionText({ name: '架构师', definition: factory.architect.zh })],
     ['library-backend', roleDefinitionText({ name: '后端', definition: factory.backend.zh })],

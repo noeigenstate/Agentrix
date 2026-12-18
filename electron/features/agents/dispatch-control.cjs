@@ -216,18 +216,26 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
           if (!makeReceiptRoom(client.delivered, 2000)) throw new Error('control_limit');
           return rememberReceipt(client.delivered, payload.messageId, signature, Promise.resolve().then(() => client.control(payload)));
         } : handlers.get(value.method);
-        try {
-          if (!handler) return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
-          const result = await handler(client.run, value.payload, {
-            supportsFinish: client.supportsFinish,
-            emit: event => send({ type: 'event', requestId: value.requestId, event }),
-            onControl(fn) { client.control = fn; return () => { if (client.control === fn) client.control = null; }; },
-          });
-          send({ type: 'result', requestId: value.requestId, ok: true, value: result });
-        } catch (error) { send({ type: 'result', requestId: value.requestId, ok: false, ...failedResult(error) }); }
-        finally { request.settled = true; if (broker) client.control = null; }
+        return respond(value, handler, request, broker);
       }
     };
+    async function respond({ requestId, payload }, handler, request, broker) {
+      try {
+        if (!handler) return send({ type: 'result', requestId, ok: false, error: 'unsupported_request' });
+        const result = await handler(client.run, payload, {
+          supportsFinish: client.supportsFinish,
+          // Closing an existing runtime publishes its last events even after the helper has disconnected.
+          emit(event) { if (!socket.destroyed) send({ type: 'event', requestId, event }); },
+          onControl(fn) {
+            if (socket.destroyed) throw new Error('control_disconnected');
+            client.control = fn;
+            return () => { if (client.control === fn) client.control = null; };
+          },
+        });
+        if (!socket.destroyed) send({ type: 'result', requestId, ok: true, value: result });
+      } catch (error) { if (!socket.destroyed) send({ type: 'result', requestId, ok: false, ...failedResult(error) }); }
+      finally { request.settled = true; if (broker) client.control = null; }
+    }
     async function registerLead(value) {
       registering = true;
       // Credentials are consumed by main's resolver, never retained.

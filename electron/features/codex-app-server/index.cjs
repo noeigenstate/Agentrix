@@ -804,6 +804,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       function inputReceipt(id, status, turnId = events.binding.turnId) {
         const entry = receipts.get(id);
         if (entry?.status === 'consumed') return;
+        // A completed item can confirm the resend before the RPC replies, even if that reply is lost.
+        if (entry?.ownerInput && entry.status === 'queued' && ['delivered', 'consumed'].includes(status)) replaceUnsent(entry.fingerprint);
         if (entry) entry.status = status;
         events.publish('input.receipt', { clientMessageId: id, status }, { turnId });
       }
@@ -823,7 +825,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         delete entry.input;
         const status = error.uncertain ? 'unknown' : 'rejected';
         // The queued receipt already reached the router, so its fallback for a refusal without a receipt cannot retain this draft.
-        if (status === 'rejected' && spec.owner !== 'dispatch' && !input.internal && entry.status !== 'consumed') {
+        if (status === 'rejected' && entry.ownerInput && entry.status !== 'consumed') {
           entry.unsent = true;
           const content = { ...userContent(input.text, id, input.images), unsent: true };
           events.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content }, { itemId: id });
@@ -894,14 +896,13 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             }
             if (newTurn) started(result.turn);
             else if (result?.turnId !== events.binding.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
-            if (owned && !input.internal) replaceUnsent(fingerprint);
             // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
             const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
             inputReceipt(clientId, status);
             return { clientMessageId: clientId, status };
           } catch (error) { return failedInput(input, error); }
         });
-        const entry = { fingerprint, promise, settled: false, roomNote: input.roomNote };
+        const entry = { fingerprint, promise, settled: false, roomNote: input.roomNote, ownerInput: owned && !input.internal };
         receipts.set(input.clientMessageId, entry);
         // A refused local control never reached the provider. It may be corrected
         // and retried by the caller; accepted/uncertain requests stay deduplicated.
@@ -928,6 +929,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         const previous = changingOptions;
         const task = previous.catch(() => {}).then(async () => {
+          const prior = { model: spec.model, effort: spec.effort, fast: spec.fast }, priorFast = requestedFast;
           requestedFast = fast;
           Object.assign(spec, { model, effort, fast });
           if (closed || !rpc || !events.binding.providerSessionId) return optionsSnapshot();
@@ -948,7 +950,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
                   return optionsSnapshot();
                 }
               }
-              catch (error) { if (![-32601, -32602].includes(error?.code)) throw error; }
+              catch (error) {
+                if (![-32601, -32602].includes(error?.code)) {
+                  if (settingsUpdateSeq === seq) {
+                    requestedFast = priorFast;
+                    Object.assign(spec, prior);
+                  }
+                  throw error;
+                }
+              }
             }
           }
           if (!closed && settingsUpdateSeq === seq) {

@@ -127,6 +127,58 @@ test('read failures do not imply absent waits, dead processes or unchanged outpu
   assert.match(h.notices[0].text, /process status unknown, output growth unknown\.$/);
 });
 
+test('a wait list missing for one poll or a clock briefly behind registration does not trigger a reminder', async t => {
+  for (const missing of [true, false]) {
+    const h = harness(t), id = h.start(), record = wait(5, { startedAt: missing ? 0 : 5.25 * minute });
+    h.steps(id, command());
+    if (missing) h.waits.set(id, [record]);
+    await h.advance(4.75 * minute);
+    if (missing) h.waits.delete(id);
+    else h.waits.set(id, [record]);
+    await h.advance(5 * minute);
+    assert.deepEqual([h.reminders, h.notices], [[], []]);
+    h.waits.set(id, [record]);
+    await h.advance(20 * minute);
+    assert.deepEqual([h.reminders, h.notices.map(n => n.key)], [[], ['role-wait:' + id + ':wait:' + record.id]]);
+  }
+});
+
+test('a persistently missing wait list or clock rollback delays overdue reminders by only one poll', async t => {
+  for (const missing of [true, false]) {
+    const h = harness(t), id = h.start(), record = wait(12);
+    h.steps(id, command());
+    h.waits.set(id, [record]);
+    await h.advance(10 * minute);
+    if (missing) h.waits.delete(id);
+    else h.waits.set(id, [{ ...record, endedAt: 20 * minute, outcome: 'done' }]);
+    await h.advance(12 * minute);
+    assert.deepEqual([h.reminders.map(r => r.at), h.notices.map(n => [n.at, n.expired()])], [[10.5 * minute], [[10.5 * minute, false]]]);
+  }
+});
+
+test('a replacement wait list drops the old wait and reports the new one when overdue', async t => {
+  const h = harness(t), id = h.start(), replacement = wait(1, { startedAt: 5 * minute });
+  h.steps(id, command());
+  h.waits.set(id, [wait(12)]);
+  await h.advance(5 * minute);
+  h.waits.set(id, [replacement]);
+  await h.advance(12 * minute);
+  assert.deepEqual([h.reminders, h.notices.map(n => [n.key, n.at])], [[], [['role-wait:' + id + ':wait:' + replacement.id, 6.5 * minute + 1]]]);
+});
+
+test('a queued reminder expires if its command finishes, registers a wait or finishes the wait while the role keeps working', async t => {
+  const h = harness(t), finished = h.start(), registered = h.start(), waiting = h.start(), record = wait(5);
+  for (const id of [finished, registered]) h.steps(id, command());
+  h.waits.set(waiting, [record]);
+  await h.advance(11 * minute);
+  assert.deepEqual(h.notices.map(n => n.expired()), [false, false, false]);
+  h.steps(finished, command({ status: 'ok', endedAt: 11 * minute }));
+  h.waits.set(registered, [wait(10, { startedAt: 11 * minute })]);
+  h.waits.set(waiting, [{ ...record, endedAt: 11 * minute, outcome: 'done' }]);
+  await h.advance(12 * minute);
+  assert.deepEqual(h.notices.map(n => n.expired()), [true, true, true]);
+});
+
 test('distinct waits report an exited process, unchanged output and missing evidence independently', async t => {
   const h = harness(t, { fileSize: () => 0 }), id = h.start();
   h.waits.set(id, [wait(3, { pid: 43 }), wait(4, { pid: null, log: null }), wait(1, { endedAt: minute, outcome: 'done' })]);
