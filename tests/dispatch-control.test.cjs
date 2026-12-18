@@ -1,6 +1,6 @@
 const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 require('./fixtures/team-isolation.cjs');
-const { test, resources } = require('./fixtures/codex-app-server-lifecycle.cjs');
+const { test, resources, codexReadDelayEnv } = require('./fixtures/codex-app-server-lifecycle.cjs');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const fs = require('node:fs');
@@ -317,7 +317,9 @@ test('M9: SDK execution is limited to one request on its verified Claude run bin
   assert.equal(requests, 1);
 });
 
-for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${action} to a fake app-server before its turn ends`, { timeout: 15000, skip: action === 'npm' && process.platform !== 'win32' }, async t => {
+for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${action} to a fake app-server before its turn ends`, {
+  timeout: 15000, skip: action === 'npm' && process.platform !== 'win32',
+}, async t => {
   const lifetime = resources(t);
   const root = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-native-dispatch-'))), repo = path.join(root, 'repo'); fs.mkdirSync(repo);
   t.after(async () => { await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
@@ -338,30 +340,38 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
   const { address } = await control.listen();
   lifetime.defer('close control', () => control.close());
   fs.writeFileSync(bootstrap, JSON.stringify({ pipeName: address + '-unused', controlAddress: address, controlCapability: 'synthetic-capability', projectId: 'p', sessionKey: 'synthetic-key' }));
+  const started = Promise.withResolvers(), ready = Promise.withResolvers();
   let stdout = '', finished = false;
   const result = run(['codex', '--role', 'exec', '--title', 'Synthetic native', '--model', 'synthetic-model', '--effort', 'high', '--fast',
     '--cwd', repo, '--brief', brief, '--out', out, '--allow', 'src/**'], {
-    env: { PATH: action === 'npm' ? bin : '', CODEX_HOME: path.join(root, 'home'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
+    env: codexReadDelayEnv({ PATH: action === 'npm' ? bin : '', CODEX_HOME: path.join(root, 'home'), CLAUDE_CONFIG_DIR: path.join(root, 'claude'),
       AGENTRIX_BOOTSTRAP: bootstrap, ANTHROPIC_API_KEY: 'synthetic-injected',
       SYNTHETIC_CODEX_MODE: action === 'npm' ? 'normal' : 'worker',
-      ...(action === 'npm' ? { AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_GUI_CODEX_RPC: path.join(__dirname, 'fixtures/codex-app-server.cjs') } : {}) },
+      ...(action === 'npm' ? { AGENTRIX_FAKE_NODE: process.execPath, AGENTRIX_GUI_CODEX_RPC: path.join(__dirname, 'fixtures/codex-app-server.cjs') } : {}) }),
     stdout: { write: text => { stdout += text; } },
+    onEvent: ({ type, id }) => { if (type === 'dispatch.started') started.resolve(id); },
     // The npm case searches the fake bin with the real locator, by name; the others inject their resolver.
     locate: locateCodex,
     ...(action === 'npm' ? {} : { resolveExecutable: (_agent, args) => ({ file: process.execPath, args: [path.join(__dirname, 'fixtures/codex-app-server.cjs'), ...args] }) }),
-    launch: (file, args, options) => lifetime.child(spawn(file, args, options)),
+    launch(file, args, options) {
+      if (action === 'npm') return lifetime.child(spawn(file, args, options));
+      const peer = lifetime.child(spawn(file, args, { ...options, stdio: [...options.stdio, 'ipc'] }));
+      peer.once('message', message => { if (message === 'turn-ready') ready.resolve(peer); });
+      return peer;
+    },
   }).finally(() => { finished = true; });
   lifetime.defer('finish Codex helper', async () => {
     if (!finished) for (const worker of team.live()) await team.queueControl(worker.id, { id: randomUUID(), type: 'stop', at: Date.now(), noResume: true }).catch(() => {});
     await result;
   });
-  for (let n = 0; !stdout.includes('[dispatch] started') && n < 400 && !finished; n++) await new Promise(resolve => setTimeout(resolve, 10));
-  assert.match(stdout, /\[dispatch\] started/);
+  // The helper can announce the turn while the peer is still starting up. Keep that work outside the push deadline.
+  const active = Promise.all([started.promise, action === 'npm' ? null : ready.promise]);
+  const [id, peer] = await Promise.race([active, result.then(() => [])]);
+  assert.ok(id && stdout.includes(`[dispatch] started ${id} `), stdout);
   if (action === 'npm') {
     assert.equal(await result, 0); assert.doesNotMatch(stdout, /fallback/);
     assert.equal(fs.readFileSync(out, 'utf8'), 'final answer'); return;
   }
-  const id = /\[dispatch\] started ([\w-]+)/.exec(stdout)[1];
   const project = { kind: 'local', path: repo };
   const memory = createMainMemory({ userData: path.join(root, 'profile') });
   lifetime.defer('flush project memory', () => memory.flush());
@@ -370,7 +380,8 @@ for (const action of ['intervene', 'stop', 'npm']) test(`helper delivers ${actio
     route: 'dispatch', runId: id, title: 'Synthetic native', cwd: repo, projectPath: repo, local: true }),
     facts, pushControl: control.pushControl });
   const receipt = action === 'intervene' ? await api.interveneAgent('t', `dispatch:${id}`, 'Owner correction') : await api.stopAgent('t', `dispatch:${id}`);
-  assert.ok((action === 'intervene' ? ['delivered', 'consumed'] : ['delivered']).includes(receipt.status));
+  assert.ok((action === 'intervene' ? ['delivered', 'consumed'] : ['delivered']).includes(receipt.status), `receipt=${JSON.stringify(receipt)}\n${stdout}`);
+  if (action === 'intervene') peer.send('complete-turn');
   assert.equal(await result, action === 'intervene' ? 0 : 1);
   if (action === 'intervene') assert.equal(fs.readFileSync(out, 'utf8'), 'Owner correction');
   assert.match(stdout, /intervention .* (?:delivered|consumed)/); assert.doesNotMatch(stdout, /fallback|resume failed/);

@@ -105,7 +105,8 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
         process.once('message', command => { if (command === 'complete-turn') completeTurn(); });
       });
     } else if (mode === 'quick-usage' || mode === 'skill-catalog') completeTurn();
-    else if (!['hold', 'approval', 'worker', 'unread-worker'].includes(mode)) setTimeout(completeTurn, 60);
+    else if (mode === 'worker') process.send?.('turn-ready');
+    else if (!['hold', 'approval', 'unread-worker'].includes(mode)) setTimeout(completeTurn, 60);
     return;
   } else if (request.method === 'turn/steer') {
     if (mode === 'disconnect') return process.exit(1);
@@ -116,11 +117,16 @@ readline.createInterface({ input: process.stdin }).on('line', line => {
       notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'old-answer', text: 'Old answer', phase: 'final_answer' } });
       notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
     }, 20);
-    if (mode === 'worker') setTimeout(() => {
-      notify('item/completed', { turnId, item: { type: 'userMessage', id: 'steered-input', clientId: params.clientUserMessageId, content: params.input } });
-      notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'message-1', text: params.input[0].text, phase: 'final_answer' } });
-      notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
-    }, 20);
+    if (mode === 'worker') {
+      const complete = () => {
+        notify('item/completed', { turnId, item: { type: 'userMessage', id: 'steered-input', clientId: params.clientUserMessageId, content: params.input } });
+        notify('item/completed', { turnId, item: { type: 'agentMessage', id: 'message-1', text: params.input[0].text, phase: 'final_answer' } });
+        notify('turn/completed', { turn: { id: turnId, status: 'completed' } });
+      };
+      // The local control test acknowledges its receipt over IPC. The SSH fixture has no IPC channel.
+      if (process.send) process.once('message', command => { if (command === 'complete-turn') complete(); });
+      else setTimeout(complete, 20);
+    }
   } else if (request.method === 'turn/interrupt') {
     notify('turn/completed', { turn: { id: turnId, status: 'interrupted' } });
   } else if (request.method === 'skills/list' && mode === 'missing-skills') return send({ id: request.id, error: { code: -32601, message: 'Unsupported method' } });

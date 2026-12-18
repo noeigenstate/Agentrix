@@ -5,6 +5,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
 
 const root = path.resolve(__dirname, '..');
 
@@ -254,7 +255,8 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     for (const [name, sources, refused] of cases) {
       const ms = await longest(sources, refused);
       t.diagnostic(`${name}: longest task ${Math.round(ms)} ms`);
-      assert.ok(ms < 120, `${name}: ${ms} ms`);
+      // The runner's two slow cores take a known multiple of a desk machine's time (the workflow's scale).
+      assert.ok(ms < 120 * timeoutScale, `${name}: ${ms} ms`);
     }
     // Kept drawings go back at once; the seventh diagram of a reply stays code.
     await page.evaluate(text => window.harness.show(text), fences(everyday));
