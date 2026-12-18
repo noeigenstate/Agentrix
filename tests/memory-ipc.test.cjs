@@ -912,6 +912,30 @@ test('a failed database rebuild backs off before retrying and reports its outcom
   }, clock);
 });
 
+test('direct reads leave a locked database alone and recover a damaged one once from its backup', async () => {
+  await withMemory(async (memory, project, warnings) => {
+    const { dir, dbPath } = resolveDbPath(project.path, { create: true });
+    const runId = 'backed-up';
+    {
+      using db = openMemoryDb(dbPath);
+      createMemoryWriter(db, { spoolDir: null }).createRun({ run_id: runId, title: runId });
+      await require('../electron/features/memory/backup.cjs').exportBackupJsonl(db, path.join(dir, 'backups'));
+      db.exec('PRAGMA journal_mode = DELETE');
+    }
+    const read = op => memory.openProjectMemory(project, op, { runId, terminalId: 'pane', segmentId: 'segment' });
+    await withDatabaseLock(dbPath, 'BEGIN EXCLUSIVE', async () => {
+      assert.equal((await whileLocked(read('run-view'))).available, false);
+      assert.deepEqual(warnings, []);
+    });
+    fs.writeFileSync(dbPath, Buffer.alloc(4096, 1));
+    await Promise.all(['room-records', 'run-view', 'room-records'].map(read));
+    assert.equal(warnings.filter(message => message.includes('已损坏')).length, 1);
+    await waitFor(() => warnings.some(message => message.includes('已恢复')), 'the direct read recovers memory', 5000);
+    assert.equal((await read('run-view')).view.runId, runId);
+    assert.equal(warnings.length, 2);
+  });
+});
+
 test('a damaged database gives localized detection and recovery notices and preserves the reply', async () => {
   await withMemory(async (memory, project, warnings) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });

@@ -8,23 +8,27 @@ function createSwitchHost(deps) {
     target.leadScope ??= target.nativeSpec?.leadScope ?? source.leadScope;
     if (target.leadScope === (source.leadScope ?? source.nativeSpec?.leadScope)) target.inheritedRoleDelivery = source.roleDeliveryId;
     for (const key of ['sessionKey', 'controlCapability', 'calls', 'completionWork', 'promptQueue', 'lastCompletedAt', 'lastTask', 'lastTaskSummary', 'lastTaskTitle',
-      'activityInputAt', 'activityConfirmedInputAt', 'activityPromptAt', 'nativeMessages', 'switchState']) {
+      'switchState']) {
       if (source[key] !== undefined) target[key] = source[key];
     }
     if (target.agent && source.agent && target.agent !== source.agent) target.calls?.endSession?.();
-    if (target.completionWork) target.completionWork.reading = false;
+    // Only native input receipts belong to the retiring runtime. Role delivery and risk checks keep their own holds.
+    const work = target.completionWork;
+    work.reading = false;
+    for (const key of work.notifications || []) if (typeof key === 'string' && key.startsWith('native-input:')) work.notifications.delete(key);
     const refreshCompletion = () => {
       if (sessions.get(target.terminalId) !== target || !target.cliActive) return;
       const snapshot = target.activityRawSnapshot || target.activitySnapshot;
       if (snapshot) applyActivity(findProject(target.terminalId), target, snapshot, { replay: true });
     };
-    target.completionWork.changed = refreshCompletion;
+    work.changed = refreshCompletion;
     target.promptQueue.changed = expired => {
       if (sessions.get(target.terminalId) !== target) return;
       if (expired?.length) target.activityInputAt = Math.max(target.activityConfirmedInputAt || 0, ...target.promptQueue.items.map(item => item.at));
       scheduleState();
-      if (expired?.length || target.activitySnapshot?.state === 'complete') queueMicrotask(refreshCompletion);
+      if (expired?.length || ['complete', 'interrupted'].includes(target.activitySnapshot?.state)) queueMicrotask(refreshCompletion);
     };
+    if (target.promptQueue.items?.length) target.promptQueue.reset();
   }
   function activateNative(spec) {
     const old = deps.sessions.get(spec.terminalId);

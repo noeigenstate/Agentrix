@@ -551,10 +551,10 @@ function publishRebuild(dbPath, temp, backupDir) {
     if (!['memory_db_missing', 'memory_db_corrupt'].includes(current.reason)) {
       throw current.error ?? memoryError('memory.recovery_unavailable', 'Memory database could not be checked before recovery');
     }
-    fs.writeFileSync(marker, 'Memory database recovery in progress\n', { mode: 0o600, flush: true });
-    const corruptCopy = moveCorrupt(dbPath, temp, backupDir);
-    fs.rmSync(marker, { force: true });
-    return { alreadyRecovered: false, corruptCopy };
+    try {
+      fs.writeFileSync(marker, 'Memory database recovery in progress\n', { mode: 0o600, flush: true });
+      return { alreadyRecovered: false, corruptCopy: moveCorrupt(dbPath, temp, backupDir) };
+    } finally { fs.rmSync(marker, { force: true }); }
   } finally { unlock(); }
 }
 

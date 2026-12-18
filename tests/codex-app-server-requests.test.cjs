@@ -63,6 +63,15 @@ test('questions validate without consuming invalid answers, preserve secret meta
   assert.equal(JSON.stringify(f.events).includes('synthetic-answer'), false);
 });
 
+test('declining a Codex question cancels it once and resumes the turn', () => {
+  const f = fixture();
+  f.open('item/tool/requestUserInput', { questions: [{ id: 'q', question: 'Continue?' }] });
+  const { requestId } = f.api.snapshot()[0];
+  f.api.answer(requestId, { decision: 'deny' });
+  assert.deepEqual([f.writes, f.events.at(-1).payload.resolution, f.states], [[{ id: 1, result: { answers: {} } }], 'cancelled', ['waiting', 'running']]);
+  assert.throws(() => f.api.answer(requestId, { decision: 'deny' }), /request_expired/);
+});
+
 test('permissions grant only the requested profile and URL elicitation needs an explicit answer', () => {
   const f = fixture(), permissions = { network: { enabled: true }, fileSystem: null };
   f.open('item/permissions/requestApproval', { permissions }); f.api.answer(f.api.snapshot()[0].requestId, { decision: 'allow' });

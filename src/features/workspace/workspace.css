@@ -81,8 +81,10 @@
 /* The activity pane is docked to the panel's right edge and bottom, from where the output starts, and scrolls only inside its own box. The panel's ::before is the same
    column above it, up to the title bar (same colour, same divider, ending exactly where the pane starts), so the header's right cluster sits on the pane's background in one
    unbroken column. The header stays in flow above both (z-index 2, transparent): nothing paints over the output, and only the output narrows, to the divider. */
-.project-panel.has-activity .panel-terminal-area { margin-right: calc(340px - var(--panel-pad)); }
-.activity-pane, .project-panel.has-activity::before { position: absolute; right: 0; z-index: 1; box-sizing: border-box; width: 340px; border-left: 1px solid var(--divider); background: var(--bg-aside); }
+/* The pane is 340px wide, and narrower with the window down to 260px (34% of the slot), so a 1024px window keeps a usable conversation. */
+.project-panel { --activity-width: clamp(260px, 34cqi, 340px); }
+.project-panel.has-activity .panel-terminal-area { margin-right: calc(var(--activity-width) - var(--panel-pad)); }
+.activity-pane, .project-panel.has-activity::before { position: absolute; right: 0; z-index: 1; box-sizing: border-box; width: var(--activity-width); border-left: 1px solid var(--divider); background: var(--bg-aside); }
 .activity-pane { top: var(--pane-top); bottom: 0; display: flex; flex-direction: column; min-height: 0; }
 .project-panel.has-activity::before { content: ''; top: 0; height: var(--pane-top); }
 /* In focus with the pane open, the pane rises to the header's row: its first line (the 「运行方式与额度」 title) is centred on the 「···」 button (panel pad + 10px padding + half its 20px
@@ -94,7 +96,7 @@
   .focus-mode .project-panel.has-activity .panel-header > * { pointer-events: auto; }
   .focus-mode .project-panel.has-activity .panel-header > .status-badge { display: none; }
   .focus-mode .project-panel.has-activity .panel-menu-anchor { margin-right: calc(6.6px - var(--panel-pad)); }
-  .focus-mode .project-panel.has-activity .panel-name { flex: 0 1 auto; max-width: calc(100% - 332px); margin-right: auto; }
+  .focus-mode .project-panel.has-activity .panel-name { flex: 0 1 auto; max-width: calc(100% - var(--activity-width) + 8px); margin-right: auto; }
   .focus-mode .project-panel.has-activity .activity-pane { top: var(--panel-pad); padding-top: 10px; --activity-head-end: 36px; }
   .focus-mode .project-panel.has-activity::before { height: var(--panel-pad); }
 }

@@ -65,7 +65,7 @@ export function useHandoff(terminalId: string, sessionId: string | null, switchS
   // and only while preparing does a change wake the sender below.
   // `given` is the draft as the view last stated it, so an unchanged one skips the picture checks in `carriable` as well.
   const offered = useRef<{ draft: DraftOffer; given: DraftOffer; version: number }>({ draft: NO_DRAFT, given: NO_DRAFT, version: 0 });
-  const preparing = useRef(false), sent = useRef('');
+  const preparing = useRef(false), sent = useRef(''), taken = useRef('');
   const [accepted, setAccepted] = useState<number | null>(null), [edits, edited] = useState(0);
   preparing.current = changeId !== null;
   const offer = useCallback((draft: DraftOffer) => {
@@ -76,10 +76,11 @@ export function useHandoff(terminalId: string, sessionId: string | null, switchS
     offered.current = { draft: next, given: draft, version: known.version + 1 };
     if (preparing.current) edited(count => count + 1);
   }, []);
-  // Sent once per version while preparing; one main did not accept is offered again with the next update of the switch.
+  // Sent once per version while preparing; one main did not accept is offered again with the next update of the switch. A message refused after
+  // main took the draft makes a newer version, which replaces the one it holds: the box is shut by then, so the owner could not send it again.
   useEffect(() => {
     const bridge = nativeBridge(), current = offered.current;
-    if (changeId === null || accepted === changeId || !bridge) return;
+    if (changeId === null || taken.current === `${changeId}/${current.version}` || !bridge) return;
     const key = `${runtimeId}/${changeId}/${current.version}`;
     if (sent.current === key) return;
     sent.current = key;
@@ -87,7 +88,9 @@ export function useHandoff(terminalId: string, sessionId: string | null, switchS
       .then(result => {
         if (sent.current !== key) return;
         const receipt = result.ok ? receiptOf(result.value) : null;
-        if (receipt?.accepted && receipt.changeId === changeId && receipt.version === offered.current.version) setAccepted(changeId);
+        if (receipt?.accepted && receipt.changeId === changeId && receipt.version === offered.current.version) {
+          taken.current = `${changeId}/${receipt.version}`; setAccepted(changeId);
+        }
         else if (!receipt?.accepted) sent.current = '';
       }).catch(() => { if (sent.current === key) sent.current = ''; });
   }, [changeId, runtimeId, accepted, state, edits]);

@@ -14,6 +14,6 @@
    views, code) sits flush on the white (or dark card) panel. */
 .focus-mode .main-workspace { --bg-app: var(--bg-card); }
 /* With the activity pane open, the output (conversation, terminal, file view) stops the panel's 12px gap short of the pane's divider, as it does from the
-   sidebar's on the left, so the input sits evenly between the two lines: the 340px pane plus the 12px gap, less the panel's own 12px padding. Only where
+   sidebar's on the left, so the input sits evenly between the two lines: the pane's width plus the 12px gap, less the panel's own 12px padding. Only where
    the pane is shown (workspace.css hides it at 1000px and narrower, and the output takes the full width there). */
-@media (min-width: 1001px) { .focus-mode .project-panel.has-activity .panel-terminal-area { margin-right: 340px; } }
+@media (min-width: 1001px) { .focus-mode .project-panel.has-activity .panel-terminal-area { margin-right: var(--activity-width); } }

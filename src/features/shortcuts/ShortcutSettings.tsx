@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { DEFAULT_SHORTCUTS, SHORTCUT_ACTIONS, shortcutFromEvent, shortcutLabel, type ShortcutAction } from './shortcuts';
+import { DEFAULT_SHORTCUTS, EDITOR_KEYS, SHORTCUT_ACTIONS, shortcutFromEvent, shortcutLabel, type ShortcutAction } from './shortcuts';
 import { t } from '../../shared/i18n';
 import type { Settings } from '../../shared/types';
 
@@ -18,7 +18,8 @@ export function ShortcutSettings({ settings, update }: { settings: Settings; upd
       const value = shortcutFromEvent(event);
       if (!value) { setMessage(t('请按包含 Ctrl 或 Alt 的组合键，或 F1–F12。')); return; }
       const owner = SHORTCUT_ACTIONS.find(action => action.id !== recording && keys[action.id] === value);
-      if (owner) { setMessage(t('{key} 已用于「{action}」', { key: shortcutLabel(value), action: t(owner.label) })); return; }
+      const editor = Object.hasOwn(EDITOR_KEYS, value) ? `${t('文件编辑器')} · ${t(EDITOR_KEYS[value])}` : '';
+      if (owner || editor) { setMessage(t('{key} 已用于「{action}」', { key: shortcutLabel(value), action: owner ? t(owner.label) : editor })); return; }
       const next = { ...settings.shortcuts, [recording]: value };
       if (value === DEFAULT_SHORTCUTS[recording]) delete next[recording];
       update({ shortcuts: next }); setRecording(null); setMessage('');
@@ -26,6 +27,12 @@ export function ShortcutSettings({ settings, update }: { settings: Settings; upd
     window.addEventListener('keydown', record, true);
     return () => window.removeEventListener('keydown', record, true);
   }, [recording, settings.shortcuts]);
+  // Main lets every key through while recording (Ctrl+Shift+C included), and edits as usual again once it ends or the settings close.
+  useEffect(() => {
+    if (!recording) return;
+    window.agentrix.shortcutRecording(true);
+    return () => window.agentrix.shortcutRecording(false);
+  }, [recording]);
   return <section className="settings-section" id="settings-shortcuts" aria-label={t('键盘快捷键')}><div className="shortcut-settings">
     <div className="update-heading"><span className="shortcut-note">{t('点击按键后按下新的组合；Esc 取消。')}</span><button type="button" className="text-button" disabled={!Object.keys(settings.shortcuts).length} onClick={() => { setRecording(null); setMessage(''); update({ shortcuts: {} }); }}>{t('恢复默认')}</button></div>
     <div className="shortcut-list">{SHORTCUT_ACTIONS.map(action => <div className="shortcut-row" key={action.id}>

@@ -126,13 +126,12 @@ test('Antigravity renders in colour with ids no other icon shares, in every them
     assert.equal(icons.length, 3);
     for (const icon of icons) {
       assert.deepEqual(geometry(icon), { viewBox: marks.antigravity.viewBox, path: marks.antigravity.path });
-      for (const colour of ['#3186FF', '#FC413D', '#FFE432', '#00B95C', '#FBBC04']) assert.ok(icon.includes(`fill="${colour}"`), colour);
       assert.doesNotMatch(icon, /fill="#(?:202124|ffffff|000000)"/i);
       assert.match(icon, /style="mask-type:alpha"/);
-      assert.doesNotMatch(icon, /<(?:image|script|foreignObject)|(?:href|src)=/);
+      assert.doesNotMatch(icon, /<(?:script|foreignObject)|src=|href="(?!data:image\/webp;base64,)/);
       // Every url(#…) points at an id defined inside the same icon.
       const ids = [...icon.matchAll(/ id="([^"]+)"/g)].map(match => match[1]);
-      assert.equal(ids.length, 1 + marks.antigravity.layers.length);
+      assert.equal(ids.length, 1);
       assert.deepEqual([...new Set([...icon.matchAll(/url\(#([^)]+)\)/g)].map(match => match[1]))].sort(), [...ids].sort());
       for (const id of ids) assert.match(id, /^[\w-]+$/);
     }

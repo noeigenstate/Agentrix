@@ -5,7 +5,7 @@ const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir, tmpdir } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
-const { createEvents, itemPayload, settleReplayed, turnCompletion } = require('./events.cjs');
+const { createEvents, itemPayload, settleReplayed, turnCompletion, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
 const { assertCompatible, probeCapabilities, commandName, builtinCommands, unsupported } = require('./compatibility.cjs');
@@ -154,6 +154,14 @@ function lastError(stderr, hosts) {
 
 const occupied = new Map();
 const MAX_SCOPES = 64;
+const inputFingerprint = (text, images) => createHash('sha256').update(JSON.stringify([text, images || []])).digest('hex');
+
+function echoFingerprint(parts) {
+  const text = parts.filter(part => part.type === 'text').map(part => part.text).join('\n');
+  const images = parts.filter(part => part.type === 'image' || part.type === 'localImage').map(part => part.type === 'image' ? part.url : part.path);
+  return inputFingerprint(text, images);
+}
+
 function releaseTurnInputs(entries, retry) {
   for (const entry of entries) if (entry !== retry) delete entry.input;
   entries.clear();
@@ -337,6 +345,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
         if (finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
+        const entry = receipts.get(clientMessageId);
+        if (entry) entry.turnId = turn.id;
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
       }
       function publishRouting(effective) {
@@ -360,6 +370,37 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           publishRouting({ model: threadResponse.model ?? null, effort: threadResponse.reasoningEffort ?? null, fast: fastFromTier(serviceTier) });
         }
         return result;
+      }
+      // Steered items can omit clientId. Match within the named turn, in send order for identical inputs, and keep
+      // the item binding across started/completed and duplicate notices. A later send must not claim an earlier echo.
+      function echoedEntry(item, turnId) {
+        if (item.clientId) {
+          const entry = receipts.get(item.clientId);
+          if (!entry?.turnId || entry.turnId === turnId) return entry;
+          return;
+        }
+        let match, key;
+        for (const entry of receipts.values()) {
+          if (!entry.id || entry.turnId !== turnId || ['rejected', 'unknown'].includes(entry.status)) continue;
+          if (entry.itemId === item.id) return entry;
+          if (entry.itemId || match) continue;
+          key ??= echoFingerprint(item.content || []);
+          if (entry.echoFingerprint === key) match = entry;
+        }
+        return match;
+      }
+      function userMessage(method, params) {
+        const { item } = params;
+        const entry = echoedEntry(item, params.turnId ?? events.binding.turnId);
+        if (!entry?.id || ['rejected', 'unknown'].includes(entry.status)) return events.notification(method, params);
+        entry.itemId = item.id;
+        let content = item.content;
+        if (entry.roomNote && Array.isArray(content)) {
+          const note = content.findLastIndex(part => part.type === 'text' && part.text === entry.roomNote);
+          if (note !== -1) { content = content.slice(); content.splice(note, 1); }
+        }
+        events.notification(method, { ...params, item: { ...item, content, clientId: entry.id } });
+        if (method === 'item/completed') inputReceipt(entry.id, 'consumed', entry.turnId);
       }
       function notification(method, params) {
         if (closed) return;
@@ -429,21 +470,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         } else {
           if (spec.owner === 'dispatch') requests.observeFileChange(method, params);
           if (manualCommand === 'compact' && params.item?.type === 'contextCompaction') params = { ...params, item: { ...params.item, trigger: 'manual' } };
-          if (params.item?.type === 'userMessage') {
-            const entry = receipts.get(params.item.clientId ?? clientMessageId);
-            if (entry?.roomNote && Array.isArray(params.item.content)) {
-              const content = params.item.content.slice();
-              const note = content.findLastIndex(part => part.type === 'text' && part.text === entry.roomNote);
-              if (note !== -1) {
-                content.splice(note, 1);
-                params = { ...params, item: { ...params.item, content } };
-              }
-            }
-          }
+          if (params.item?.type === 'userMessage' && typeof params.item.id === 'string') return userMessage(method, params);
           events.notification(method, params);
-          // The receipt follows the message it names: the host matches a taken-up prompt by that item's text, and a
-          // receipt it cannot match leaves the prompt queued and the card working after the turn has ended.
-          if (method === 'item/completed' && params.item?.type === 'userMessage' && receipts.has(params.item.clientId)) inputReceipt(params.item.clientId, 'consumed');
         }
       }
       async function resetLimit(entry, failedTurnId) {
@@ -773,20 +801,47 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         return { events: collected.reverse(), nextCursor };
       }
-      function inputReceipt(id, status) {
+      function inputReceipt(id, status, turnId = events.binding.turnId) {
         const entry = receipts.get(id);
         if (entry?.status === 'consumed') return;
         if (entry) entry.status = status;
-        events.publish('input.receipt', { clientMessageId: id, status });
+        events.publish('input.receipt', { clientMessageId: id, status }, { turnId });
+      }
+      // A resend has a new ID. Retire one matching owner draft only after Codex accepts the new input.
+      function replaceUnsent(fingerprint) {
+        for (const [id, entry] of receipts) {
+          if (!entry.unsent || entry.fingerprint !== fingerprint) continue;
+          delete entry.unsent;
+          events.publish('item.upsert', { kind: 'user-message', status: 'interrupted',
+            content: { clientMessageId: id, text: '', images: [], unsent: false, discarded: true } }, { itemId: id });
+          return;
+        }
+      }
+      function failedInput(input, error) {
+        const { clientMessageId: id } = input, entry = receipts.get(id);
+        turnEntries.delete(entry);
+        delete entry.input;
+        const status = error.uncertain ? 'unknown' : 'rejected';
+        // The queued receipt already reached the router, so its fallback for a refusal without a receipt cannot retain this draft.
+        if (status === 'rejected' && spec.owner !== 'dispatch' && !input.internal && entry.status !== 'consumed') {
+          entry.unsent = true;
+          const content = { ...userContent(input.text, id, input.images), unsent: true };
+          events.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content }, { itemId: id });
+        }
+        inputReceipt(id, status);
+        if (error.uncertain) setState('disconnected', 'input_delivery_unknown');
+        return { clientMessageId: id, status, ...(!error.uncertain && error.code === -32602 ? { reason: 'worker_ended' } : {}) };
       }
       function send(input) {
-        const imageValid = value => typeof value === 'string' && (spec.owner === 'dispatch' && path.isAbsolute(value) || /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value));
-        if (!input || typeof input.clientMessageId !== 'string' || !/^[\w:.-]{1,160}$/.test(input.clientMessageId) || typeof input.text !== 'string' || !input.text.trim() && !input.images?.length || input.text.length > 1024 * 1024 || input.images && (!Array.isArray(input.images) || input.images.length > 8 || input.images.some(x => !imageValid(x)))) return Promise.reject(new Error('invalid_input'));
+        const imageValid = value => inlineImage(value) || spec.owner === 'dispatch' && typeof value === 'string' && path.isAbsolute(value);
+        if (!input || typeof input.clientMessageId !== 'string' || !/^[\w:.-]{1,160}$/.test(input.clientMessageId)
+          || typeof input.text !== 'string' || !input.text.trim() && !input.images?.length || input.text.length > 1024 * 1024
+          || input.images && (!Array.isArray(input.images) || input.images.length > 8 || input.images.some(x => !imageValid(x)))) return Promise.reject(new Error('invalid_input'));
         // Only the owner's own session reads a leading "/" or "!" as a command. A dispatched worker's text is never one: it goes to the model as written.
         const owned = spec.owner !== 'dispatch', name = owned ? commandName(input.text) : null;
         if (routingCommand(name)) return Promise.reject(routingOwned());
         if (['status', 'usage'].includes(name)) return observe(input, name);
-        const fingerprint = createHash('sha256').update(JSON.stringify([input.text, input.images || []])).digest('hex'), prior = receipts.get(input.clientMessageId);
+        const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId);
         if (prior) return prior.fingerprint === fingerprint ? prior.promise : Promise.reject(new Error('message_id_conflict'));
         if (receipts.size >= 2000) {
           const oldest = [...receipts].find(([, entry]) => entry.settled && !entry.input && !turnEntries.has(entry));
@@ -817,6 +872,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             }
             const steering = active;
             const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
+            if (steering) entry.turnId = events.binding.turnId;
+            entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
             if (canReset) entry.input = userInput;
             clientMessageId = clientId; origin = 'user';
             const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
@@ -837,18 +894,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             }
             if (newTurn) started(result.turn);
             else if (result?.turnId !== events.binding.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
-            // An Agentrix notice the running turn accepted is taken: Codex gives the message it adds no client ID, so no later receipt
-            // would say so. The owner's message keeps its receipt on that message, which the view matches by its text.
+            if (owned && !input.internal) replaceUnsent(fingerprint);
+            // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
             const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
             inputReceipt(clientId, status);
             return { clientMessageId: clientId, status };
-          } catch (error) {
-            const entry = receipts.get(clientId); turnEntries.delete(entry); delete entry.input;
-            const status = error.uncertain ? 'unknown' : 'rejected';
-            inputReceipt(clientId, status);
-            if (error.uncertain) setState('disconnected', 'input_delivery_unknown');
-            return { clientMessageId: clientId, status, ...(!error.uncertain && error.code === -32602 ? { reason: 'worker_ended' } : {}) };
-          }
+          } catch (error) { return failedInput(input, error); }
         });
         const entry = { fingerprint, promise, settled: false, roomNote: input.roomNote };
         receipts.set(input.clientMessageId, entry);

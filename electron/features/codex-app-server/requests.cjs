@@ -70,7 +70,7 @@ function createRequests(rpc, events, state, isActive = () => true) {
     answer(requestId, answer) {
       const task = pending.get(requestId);
       if (!task) throw new Error('request_expired');
-      if (answer?.decision === 'deny' && task.kind === 'elicitation') return cancel(requestId);
+      if (answer?.decision === 'deny' && ['question', 'elicitation'].includes(task.kind)) return cancel(requestId);
       if (task.kind === 'question' || task.kind === 'elicitation' && task.params.mode !== 'url') {
         const supplied = answer?.answers;
         if (!supplied || typeof supplied !== 'object' || Array.isArray(supplied)) throw new Error('invalid_answer');

@@ -113,6 +113,8 @@ const LEAD_MEMORY = [...MEMORY_READS, proposeMemory(true),
   }, ['bug_id']),
   definition('sync_ci', 'Fetch GitHub Actions results for a commit using the local gh installation.', { commit_sha: str, limit: integer(1, 30) }),
 ];
+const WAIVE = definition('waive_check', 'Record why these high-risk handbacks need no further check in this owner task.',
+  { runIds: listOf(words(36), 100, 1), reason: words(1000) }, ['runIds', 'reason']);
 const CI_WATCH_TOOLS = [
   definition('watch_ci', 'Watch GitHub Actions for a commit (default HEAD) in the background and end your turn. Agentrix wakes you once when it ends.',
     { commit_sha: str, timeout_seconds: integer(60, 7200), limit: integer(1, 30) }),
@@ -193,6 +195,7 @@ const TOOLS = [
     inputSchema: { type: 'object', required: ['id'], properties: { id: text('The run id start_role returned') } } },
   ...LEAD_MEMORY,
   ...CI_WATCH_TOOLS,
+  WAIVE,
 ].map(tool => tool._meta ? tool : { ...tool, _meta: { 'anthropic/alwaysLoad': false } });
 
 const leadActor = Object.freeze({ kind: 'orchestrator' });
@@ -1092,7 +1095,8 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       if (toOwner === true) release = claimOwnerTurn(owner.turn);
       if (worktree !== undefined) checkout = await createWorktree(cwd, worktree, folder, from, lastRoleCwd);
       const work = checkout?.cwd ?? (folder || cwd);
-      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }) };
+      const binding = { agent, allow, readOnly, cwd: work, origin: 'lead', ...(toOwner === true && { toOwner, ownerTurn: owner.turn?.id }),
+        ...(owner.turn && { ownerRound: owner.turn.ownerRound, leadTurn: owner.turn.id, fresh: choice.fresh }) };
       const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
       const register = (runId, extra) => {
@@ -1269,9 +1273,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     sync_ci: (memory, folder, input) => syncCi(memory, folder, input, gitExec) };
   Object.assign(tools, checkedMemoryTools(LEAD_MEMORY, { cwd, env, ssh, openMemory, fingerprint, conductor, gitTools }),
     ciWatchTools({ cwd, env, ssh, conductor, gitExec, control }));
+  if (!ssh) tools.waive_check = async args => {
+    if (!validInput(args, WAIVE.inputSchema) || !args.reason.trim() || !args.runIds.every(runId)) throw new Error('Invalid waive_check arguments');
+    if (!conductor()) throw new Error('Conductor mode is off: waive_check is unavailable.');
+    await loadRuns();
+    // A read run can age out of the manifest. The desktop verifies every id against this conversation's risk records.
+    for (const id of args.runIds) if (runs.has(id) || !channel) controlled(id);
+    return control(env.AGENTRIX_BOOTSTRAP, { cwd, leadControl: true }, 'risk.waive', args)
+      .catch(error => ({ ...memoryStatus('risk_check_control_unavailable'), code: error.category }));
+  };
   // Every lead lists them, on this computer or a server, and they refuse while its mode is native: a CLI reads the list once, at its
   // start, so a lead started in native mode can call roles once the owner switches it.
-  return { tools, list: () => TOOLS };
+  return { tools, list: () => ssh ? TOOLS.filter(tool => tool.name !== WAIVE.name) : TOOLS };
 }
 
 function taskArguments(taskId, parentTaskId, dependsOn) {

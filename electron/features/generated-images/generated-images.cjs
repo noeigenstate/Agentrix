@@ -80,9 +80,19 @@ function remoteImage(connection, file) {
   });
 }
 
-// A WebP picture's own bytes for the browser to show, where this computer's image decoder returns nothing.
-const rawPicture = (bytes, limit = Infinity) => bytes.length <= limit && bytes.subarray(0, 4).toString('latin1') === 'RIFF' && bytes.subarray(8, 12).toString('latin1') === 'WEBP'
-  ? `data:image/webp;base64,${bytes.toString('base64')}` : null;
+// Only these raster formats can go straight to the browser. The name alone cannot identify the bytes.
+function rawPictureType(bytes) {
+  const header = bytes.toString('latin1', 0, 12);
+  if (/^GIF8[79]a/.test(header)) return 'gif';
+  if (header.startsWith('BM')) return 'bmp';
+  if (header.startsWith('RIFF') && header.slice(8) === 'WEBP') return 'webp';
+  return null;
+}
+
+function rawPicture(bytes, limit = Infinity) {
+  const type = bytes.length <= limit && rawPictureType(bytes);
+  return type ? `data:image/${type};base64,${bytes.toString('base64')}` : null;
+}
 
 // A picture a native Codex session generated, as its conversation shows it. mode: 'live' for one generated now (copied
 // into the project), 'history' for one of a resumed conversation's newest pictures (read back, its copy only looked
@@ -119,4 +129,4 @@ function createGeneratedImages({ findProject, remoteFor, preview, shrinkBytes, t
   };
 }
 
-module.exports = { createGeneratedImages, projectCopy, remoteImage, rawPicture };
+module.exports = { createGeneratedImages, projectCopy, remoteImage, rawPicture, rawPictureType };

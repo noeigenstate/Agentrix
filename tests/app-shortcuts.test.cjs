@@ -113,3 +113,56 @@ test('a removed project with an open editor asks the navigation guard once acros
   assert.equal(confirms, 1);
   assert.equal(app.render().find(node => node.props?.registerGuard)?.props.filePath, 'draft.txt');
 });
+
+// Main's edit keys (Ctrl+Shift+C copies, Ctrl+Shift+V pastes as plain text, Ctrl+Shift+Z redoes) give way to the settings page while it records.
+test('while a shortcut is recorded every key reaches the page; the end of the recording or a reload brings the edit keys back', () => {
+  const { EventEmitter } = require('node:events');
+  const { registerWindowContents, setShortcutRecording } = require('../electron/app/window-events.cjs');
+  const done = [], contents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
+  for (const action of ['copy', 'pasteAndMatchStyle', 'redo']) contents[action] = () => done.push(action);
+  registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => null, getActiveFileTree: () => null, getShortcuts: () => ({}) });
+  const press = key => { const event = { prevented: false, preventDefault() { this.prevented = true; } };
+    contents.emit('before-input-event', event, { type: 'keyDown', key, control: true, meta: false, shift: true, alt: false, code: `Key${key.toUpperCase()}` }); return event.prevented; };
+  assert.deepEqual(['c', 'v', 'z'].map(press), [true, true, true]);
+  setShortcutRecording(contents, true);
+  assert.deepEqual(['c', 'v', 'a', 'x', 'z', 'y'].map(press), [false, false, false, false, false, false], 'the page records them');
+  setShortcutRecording(contents, false);
+  assert.equal(press('c'), true);
+  setShortcutRecording(contents, true); contents.emit('did-navigate');
+  assert.equal(press('v'), true, 'a reloaded page is not recording');
+  assert.deepEqual(done, ['copy', 'pasteAndMatchStyle', 'redo', 'copy', 'pasteAndMatchStyle']);
+});
+
+test('the file editor keeps Ctrl+S and Ctrl+F when a shortcut takes them; elsewhere the shortcut runs', () => {
+  const load = rendererLoader({}, /\/shortcuts$/), { handleAppShortcut } = load('src/app-commands.ts');
+  load('src/features/shortcuts/shortcuts.ts').applyShortcuts({ search: 'Ctrl+F', addProject: 'Ctrl+S' });
+  const document = { querySelector: () => null }, calls = [];
+  const inside = selector => ({ closest: wanted => wanted.includes('input, textarea') ? { value: '', classList: { contains: () => false }, closest: () => selector } : null });
+  const press = (code, target) => { const event = { code, ctrlKey: true, target, preventDefault() { this.prevented = true; }, stopPropagation() {} };
+    handleAppShortcut(document, event, action => calls.push(action)); return !!event.prevented; };
+  assert.equal(press('KeyS', inside({})), false, 'the editor saves');
+  assert.equal(press('KeyF', inside({})), false, 'the editor finds');
+  assert.equal(press('KeyF', inside(null)), true, 'another text box searches the projects');
+  assert.equal(press('KeyS', { closest: () => null }), true);
+  assert.deepEqual(calls, ['search', 'addProject']);
+});
+
+test('recording Ctrl+S or Ctrl+F is refused with the conflict note, and main hears when the recording starts and ends', t => {
+  const { hookHarness } = require('./helpers/hook-harness.cjs');
+  const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+  let record; const told = [], updates = [];
+  stubGlobals(t, { window: { agentrix: { shortcutRecording: active => told.push(active) }, addEventListener: (_type, listener) => { record = listener; }, removeEventListener() {} } });
+  const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
+  const h = hookHarness('src/features/shortcuts/ShortcutSettings.tsx', { './i18n': { t: fill }, './shortcuts': rendererLoader()('src/features/shortcuts/shortcuts.ts') });
+  const props = { settings: { shortcuts: {} }, update: patch => updates.push(patch) };
+  const find = (node, test) => !node || typeof node !== 'object' ? null : test(node) ? node : [].concat(node.props?.children ?? []).reduce((hit, child) => hit || find(child, test), null);
+  const tree = () => h.render('ShortcutSettings', props).result;
+  find(tree(), node => node.props?.['aria-label'] === '搜索项目的快捷键').props.onClick(); tree();
+  const key = code => record({ key: code.slice(3).toLowerCase(), code, ctrlKey: true, preventDefault() {}, stopPropagation() {} });
+  key('KeyS'); key('KeyF');
+  assert.equal(find(tree(), node => node.props?.role === 'alert').props.children, 'Ctrl+F 已用于「文件编辑器 · 查找」');
+  assert.deepEqual(updates, [], 'nothing is saved');
+  assert.deepEqual(told, [true]);
+  h.dispose();
+  assert.deepEqual(told, [true, false], 'closing the settings ends the recording in main');
+});

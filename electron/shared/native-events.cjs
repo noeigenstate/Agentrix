@@ -2,11 +2,12 @@ const { randomUUID } = require('node:crypto');
 
 const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'mode.updated', 'request.opened']);
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
-const isHistoryEvent = event => event.type === 'item.upsert' || event.type === 'context.compacted' || event.type === 'item.dropped';
+const NOTICE_TYPES = new Set(['context.compacted', 'item.dropped', 'session.notice']);
+const isHistoryEvent = event => event.type === 'item.upsert' || NOTICE_TYPES.has(event.type);
 const isUnsentUser = event => event.type === 'item.upsert' && event.payload?.kind === 'user-message' && event.payload.content?.unsent === true;
 
 function isVisibleHistoryEvent(event) {
-  if (event.type === 'context.compacted' || event.type === 'item.dropped') return true;
+  if (NOTICE_TYPES.has(event.type)) return true;
   if (event.type !== 'item.upsert') return false;
   const { kind, content } = event.payload || {};
   if (content?.discarded === true) return false;
@@ -66,6 +67,8 @@ function createEventStream(spec, emit, now = Date.now) {
   const events = new Map(), epoch = randomUUID();
   const sizes = new Map(); let bytes = 0;
   function publish(type, payload, { itemId = null, replay = false, occurredAtMs = null, silent = false } = {}) {
+    const notice = type === 'session.notice' && `notice:${payload.code}:${payload.reason ?? payload.path ?? ''}`;
+    if (notice && events.has(notice)) return events.get(notice);
     payload = capPayloadImages(type, payload);
     const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, connectionEpoch: epoch,
       provider, transport,
@@ -75,7 +78,7 @@ function createEventStream(spec, emit, now = Date.now) {
     if (type === 'turn.started' && !replay) {
       for (const field of ['plan.updated', 'turn.diff']) { events.delete(field); bytes -= sizes.get(field) || 0; sizes.delete(field); }
     }
-    const key = ['context.compacted', 'item.dropped'].includes(type) ? `notice:${sequence}`
+    const key = NOTICE_TYPES.has(type) ? notice || `notice:${sequence}`
       : type.startsWith('item.') ? `item:${itemId}` : type.startsWith('request.') ? `request:${payload.requestId}` : type === 'input.receipt' ? `input:${payload.clientMessageId}` : type;
     if (type === 'item.delta') {
       const previous = events.get(key);

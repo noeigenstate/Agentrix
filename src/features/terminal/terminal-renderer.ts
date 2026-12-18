@@ -1,6 +1,8 @@
 import { useSyncExternalStore } from 'react';
-import type { IDisposable, Terminal } from '@xterm/xterm';
+import { Terminal, type IDisposable } from '@xterm/xterm';
 import { WebglAddon } from '@xterm/addon-webgl';
+import { terminalFontFamily } from './terminal-font';
+import { terminalOptions, terminalTheme } from './terminal-theme';
 import { keepDomSelectionCleared, keepPausedScroll } from './terminal-selection';
 import { keepTerminalContrast } from './terminal-contrast';
 
@@ -50,32 +52,58 @@ function keepDefaultBackgroundClear(addon: WebglAddon) {
   };
 }
 
+type OpenEvents = { _core?: { onWillOpen?: (listener: () => void) => IDisposable } };
+// Runs ready as open() starts, before it settles on a renderer (at once when the terminal is already open). Unopened, xterm never
+// builds the DOM renderer when ready sets one.
+function beforeOpen(terminal: Terminal, ready: () => void) {
+  if (terminal.element) { ready(); return; }
+  const once = (terminal as unknown as OpenEvents)._core?.onWillOpen?.(() => { once?.dispose(); ready(); });
+}
+
+// Runs started once the terminal is open: right after open() returns (a microtask), when xterm has its render service, viewport
+// and whichever renderer it settled on.
+function whenOpen(terminal: Terminal, started: () => void) { beforeOpen(terminal, () => queueMicrotask(started)); }
+
+// The guards on the DOM renderer, for the one open() built or the one a released GPU renderer leaves.
+function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(terminal); keepTerminalContrast(terminal); }
+
 // Draws a terminal on the GPU until disposed. A lost context (a driver reset, the machine waking from sleep)
 // returns the terminal to the DOM renderer and calls lost, which may try again. Returns null when the GPU
-// renderer is not available (no WebGL, or the limit reached); the terminal then keeps the DOM renderer.
-function attachGpuRenderer(terminal: Terminal, lost: () => void): IDisposable | null {
+// renderer is not available (no WebGL, or the limit reached); the terminal then keeps the DOM renderer. Set
+// before open(), the GPU renderer is the one open() starts with; WebGL that fails to start there calls failed,
+// and open() builds the DOM renderer instead.
+function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => void): IDisposable | null {
   if (active >= GPU_LIMIT) return null;
-  let addon: WebglAddon;
-  try { addon = new WebglAddon(); terminal.loadAddon(addon); keepDefaultBackgroundClear(addon); keepTerminalContrast(terminal); } catch { return null; }
+  const addon = new WebglAddon();
   active++;
   // WebGL rasterizes glyphs over the transparent background, where their antialiased edges add up to visibly heavier
   // strokes than the DOM renderer draws at the same weight. A slightly lighter weight of the variable terminal font
   // makes the two look alike; the DOM renderer gets its own weight back when the GPU one is released.
   drawnOnGpu.add(terminal); terminal.options.fontWeight = weightFor(terminal);
   let released = false;
-  const release = () => { if (released) return; released = true; active--; drawnOnGpu.delete(terminal); try { addon.dispose(); } catch { /* Already gone with its terminal. */ } try { terminal.options.fontWeight = weightFor(terminal); } catch { /* Disposed. */ } };
+  const release = () => {
+    if (released) return; released = true; active--; drawnOnGpu.delete(terminal);
+    try { addon.dispose(); } catch { /* Already gone with its terminal. */ }
+    try { terminal.options.fontWeight = weightFor(terminal); keepDomRendererGuards(terminal); } catch { /* Disposed. */ }
+  };
   addon.onContextLoss(() => { release(); lost(); });
+  // Loaded here rather than through xterm's own wait for open(), so a WebGL that fails to start is caught here and not reported as an error.
+  const load = () => {
+    if (released) return false;
+    try { terminal.loadAddon(addon); } catch { release(); return false; }
+    keepDefaultBackgroundClear(addon); keepTerminalContrast(terminal); return true;
+  };
+  if (terminal.element) return load() ? { dispose: release } : null;
+  beforeOpen(terminal, () => { if (!released && !load()) failed(); });
   return { dispose: release };
 }
 
 // The GPU renderer of one terminal, switched on or off as the setting changes. A lost context is tried again a
-// few times, a moment later. Switch it on right after the terminal opens, before any output is parsed: starting
-// it takes the window a moment, and answers the terminal owes the shell must not wait behind that. The scrollbar
-// guard sits in xterm's viewport, which both renderers share.
+// few times, a moment later. Create it and set it before terminal.open(): open() then starts on the renderer
+// chosen, and answers the terminal owes the shell never wait behind a renderer switch. The scrollbar guard sits
+// in xterm's viewport, which both renderers share.
 export function gpuRenderer(terminal: Terminal) {
-  keepDomSelectionCleared(terminal);
-  keepPausedScroll(terminal);
-  keepTerminalContrast(terminal);
+  whenOpen(terminal, () => { keepDomRendererGuards(terminal); keepPausedScroll(terminal); });
   let gpu: IDisposable | null = null, wanted = false, retries = 0, timer = 0;
   const attach = () => {
     timer = 0;
@@ -83,10 +111,29 @@ export function gpuRenderer(terminal: Terminal) {
     gpu = attachGpuRenderer(terminal, () => {
       gpu = null;
       if (wanted && retries++ < 3) timer = window.setTimeout(attach, 2000);
-    });
+    }, () => { gpu = null; });
   };
   return {
     set(enabled: boolean) { wanted = enabled; clearTimeout(timer); timer = 0; if (enabled) attach(); else { gpu?.dispose(); gpu = null; } },
     dispose() { wanted = false; clearTimeout(timer); gpu?.dispose(); gpu = null; },
   };
+}
+
+// The first terminal on the GPU paid, in its opening frame, for what a window does once: looking up the terminal font and compiling the
+// renderer's shaders, about 40 of its 90 ms. Once the settings are in and the window is idle, a small terminal opened out of sight does both
+// beforehand and is disposed in the next idle moment; not when the DOM renderer is chosen or a terminal already draws on the GPU.
+let warmed = false;
+export function warmGpuRenderer() {
+  if (warmed || typeof requestIdleCallback !== 'function') return;
+  warmed = true;
+  requestIdleCallback(() => {
+    if (current !== 'gpu' || active) return;
+    const host = document.body.appendChild(document.createElement('div'));
+    host.setAttribute('aria-hidden', 'true');
+    host.style.cssText = 'position:fixed;left:-10000px;top:0;width:320px;height:80px;contain:strict;visibility:hidden;pointer-events:none';
+    const terminal = new Terminal({ fontFamily: document.documentElement.dataset.terminalFontFamily || terminalFontFamily(), fontSize: 13, lineHeight: 1.3,
+      ...terminalOptions, allowTransparency: true, theme: terminalTheme() });
+    try { terminal.loadAddon(new WebglAddon()); terminal.open(host); } catch { /* Without WebGL there is nothing to start. */ }
+    requestIdleCallback(() => { terminal.dispose(); host.remove(); });
+  });
 }

@@ -9,6 +9,11 @@ const { createCodexRuntime, replaceContextCwd, releaseTurnInputs } = require('..
 const { createRpc, MAX_FRAME } = require('../electron/features/codex-app-server/codex-rpc.cjs');
 const { mergeLimits, tokenUsage } = require('../electron/features/codex-app-server/account.cjs');
 const { createEvents } = require('../electron/features/codex-app-server/events.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
+const { PromptQueue } = require('../electron/prompt-queue.cjs');
+const { CompletionWork } = require('../electron/completion-work.cjs');
 
 function memoryServer(reply) {
   const child = new EventEmitter();
@@ -21,6 +26,99 @@ function memoryServer(reply) {
   } });
   return child;
 }
+
+const picture = 'data:image/png;base64,AA==';
+async function ownerPane(t, history = []) {
+  const spec = { agent: 'codex', owner: 'gui', projectId: 'p', terminalId: 't', providerSessionId: 'thread', cwd: os.tmpdir(), env: { CODEX_HOME: os.tmpdir() } };
+  const sent = new Map(), events = [], project = { id: 'p' };
+  const child = memoryServer(({ id, method, params }, send) => {
+    if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.166.0' } });
+    if (!params.threadId) return send({ id, error: { code: -32602 } });
+    if (method === 'thread/resume') return send({ id, result: { thread: { id: 'thread' }, sandbox: { type: 'dangerFullAccess' } } });
+    if (method === 'thread/turns/list') return send({ id, result: { data: [{ id: 'old', items: history }] } });
+    if (params.input) {
+      sent.set(params.clientUserMessageId, params.input);
+      if (params.clientUserMessageId.startsWith('refused')) return send({ id, error: { code: -32000 } });
+      return send({ id, result: method === 'turn/steer' ? { turnId: params.expectedTurnId } : { turn: { id: 'turn' } } });
+    }
+    send({ id, result: {} });
+  });
+  let armed = false, alerts = 0;
+  const host = { sessions: new Map(), nativeSpecs: new Map([['t', spec]]), PromptQueue, CompletionWork, ActionLog: class {}, ConversationLog: class {},
+    store: { findTerminal: () => ({ project }), setRestore() {}, expectCompletion: (_, value = true) => { armed = value; },
+      complete() { if (!armed) return false; armed = false; return true; } },
+    notifyCompletion() { alerts++; }, createNativeUsage: () => ({ apply() {} }), bindDispatchInbox() {}, scheduleState() {}, broadcast() {}, summarizeTask() {}, async scrubProjectSkills() {} };
+  Object.assign(host, createTurnActivity(host), createShellEvents(host));
+  const codex = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+  const router = createRouter({ codex, claude: { facts: () => [] }, settings: { get: () => ({}) }, resolveSpec: () => spec, emit: event => events.push(event),
+    changed: (id, event) => { if (event) host.structuredEvent(id, event); }, rememberNativeInput: host.rememberNativeInput });
+  t.after(() => router.close());
+  const { runtimeSessionId } = await router.start('t', { agent: 'codex', resume: true });
+  const notify = (method, params) => child.stdout.write(JSON.stringify({ method, params: { turnId: 'turn', ...params } }) + '\n');
+  return { events, pane: host.sessions.get('t'), alerts: () => alerts, snapshot: () => router.snapshot('t').events,
+    send: (clientMessageId, text, images, source = 'owner') => router.send('t', runtimeSessionId, { clientMessageId, text, images }, source),
+    echo(key, clientId) {
+      for (const method of ['item/started', 'item/completed']) notify(method, { item: { type: 'userMessage', id: 'item-' + key, clientId, content: sent.get(key) } });
+    },
+    end: () => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }) };
+}
+
+test('Codex owner echoes without client IDs settle the right inputs and complete the steered turn once', async t => {
+  const f = await ownerPane(t);
+  await f.send('first', 'Start'); f.echo('first');
+  await f.send('next', 'Check'); await f.send('last', 'Explain');
+  f.echo('last'); f.echo('next'); f.echo('next');
+  assert.deepEqual(f.events.filter(e => e.type === 'input.receipt' && e.payload.status === 'consumed').map(e => e.payload.clientMessageId), ['first', 'last', 'next']);
+  assert.deepEqual(f.snapshot().filter(e => e.payload.kind === 'user-message').map(e => e.payload.content.clientMessageId), ['first', 'last', 'next']);
+  f.end(); f.end(); await Promise.resolve();
+  assert.deepEqual([f.pane.promptQueue.list(), f.pane.nativeMessages.size, f.pane.codexActivity, f.alerts()], [[], 0, 'complete', 1]);
+});
+
+test('Codex owner echoes arriving after a completed steer cannot keep it working or rearm completion', async t => {
+  const f = await ownerPane(t);
+  await f.send('first', 'Start'); f.echo('first', 'first');
+  await f.send('late', 'Check'); f.end();
+  assert.deepEqual([f.pane.codexActivity, f.alerts()], ['complete', 1]);
+  f.echo('late'); f.end(); await Promise.resolve();
+  assert.deepEqual([f.pane.promptQueue.list(), f.pane.nativeMessages.size, f.pane.codexActivity, f.alerts()], [[], 0, 'complete', 1]);
+});
+
+test('Codex owner pictures survive replay and a live picture alone waits from the send', async t => {
+  const f = await ownerPane(t, [
+    { type: 'userMessage', id: 'caption', content: [{ type: 'text', text: 'Look' }, { type: 'image', url: picture }] },
+    { type: 'userMessage', id: 'local', content: [{ type: 'localImage', path: 'private.png' }] },
+    { type: 'userMessage', id: 'large', content: [{ type: 'image', url: 'data:image/png;base64,' + 'A'.repeat(5 * 1024 * 1024) }] },
+  ]);
+  const content = id => f.snapshot().find(e => e.itemId === id)?.payload.content;
+  assert.deepEqual([content('caption')?.images, content('local')?.imagesOmitted, content('large')?.imagesOmitted], [[picture], true, true]);
+  await f.send('picture', '', [picture]);
+  assert.equal(f.pane.promptQueue.list()[0]?.summary, '（图片）');
+  f.echo('picture', 'picture'); f.end();
+  assert.deepEqual([content('item-picture').images, f.pane.promptQueue.list(), f.alerts()], [[picture], [], 1]);
+});
+
+test('Codex owner refusals retain one resendable item in the pane snapshot, excluding system notices', async t => {
+  const f = await ownerPane(t);
+  for (let i = 0; i < 2; i++) assert.equal((await f.send('refused', 'Retry me', [picture])).status, 'rejected');
+  await f.send('refused-note', 'Notice', [], 'system');
+  assert.deepEqual(f.snapshot().filter(e => e.payload.content?.unsent).map(e => [e.itemId, e.payload]), [['refused', {
+    kind: 'user-message', status: 'interrupted', content: { clientMessageId: 'refused', text: 'Retry me', images: [picture], unsent: true },
+  }]]);
+  assert.deepEqual([f.pane.promptQueue.list(), f.alerts()], [[], 0]);
+});
+
+test('a successful Codex resend retires one matching refusal from replay, once per owner send', async t => {
+  const f = await ownerPane(t);
+  const unsent = () => f.snapshot().filter(e => e.payload.content?.unsent).map(e => e.itemId);
+  for (const id of ['refused-a', 'refused-b']) await f.send(id, 'Again', [picture]);
+  await f.send('notice', 'Again', [picture], 'system');
+  await f.send('different', 'Again', ['data:image/png;base64,AQ==']);
+  assert.deepEqual(unsent(), ['refused-a', 'refused-b']);
+  await f.send('retry', 'Again', [picture]); f.echo('retry', 'retry');
+  await f.send('retry', 'Again', [picture]);
+  const old = f.snapshot().find(e => e.itemId === 'refused-a');
+  assert.deepEqual([unsent(), old.payload.content], [['refused-b'], { clientMessageId: 'refused-a', text: '', images: [], unsent: false, discarded: true }]);
+});
 
 test('a stop timeout preserves both the original startup error and the failed session state', async () => {
   const events = [];

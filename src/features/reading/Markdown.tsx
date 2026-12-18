@@ -4,7 +4,7 @@ import { readingMarked } from './markdown-escape';
 import { allowReadingMath, mathDisplayClass, mathSourceAttribute, readingMathAttributes } from './markdown-math-sanitize.ts';
 import { QUICK, useLongMarkdown } from './useLongMarkdown';
 import { currentLanguage, t } from '../../shared/i18n';
-import { markReadingPaths } from './reading-paths';
+import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import './owner-ask.css';
@@ -23,8 +23,8 @@ export function sanitizeReadingHtml(parsed: string) {
     ALLOWED_TAGS: ['p', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'blockquote', 'ul', 'ol', 'li', 'pre', 'code', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'a', 'hr', 'br', 'em', 'strong', 's', 'del', 'input', 'kbd'],
     ALLOWED_ATTR: ['href', 'class', 'type', 'checked', 'disabled', 'start', 'align'],
     ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
-    // Preserve file/drive references as well as DOMPurify's usual safe links; scripts remain disallowed.
-    ALLOWED_URI_REGEXP: /^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix):|[a-z]:(?:[\\/]|%5c|%2f)|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/i,
+    // Preserve file/drive references and a file with its line (README.md:10) as well as DOMPurify's usual safe links; scripts remain disallowed.
+    ALLOWED_URI_REGEXP: new RegExp(`${/^(?:(?:(?:f|ht)tps?|file|mailto|tel|callto|sms|cid|xmpp|matrix):|[a-z]:(?:[\\/]|%5c|%2f)|[^a-z]|[a-z+.\-]+(?:[^a-z+.\-:]|$))/.source}|${FILE_POSITION.source}`, 'i'),
   };
   const containsMath = parsed.includes(mathSourceAttribute + '="') || parsed.includes('class="' + mathDisplayClass + '"');
   if (!containsMath || !purifier.isSupported) return purifier.sanitize(parsed, options);

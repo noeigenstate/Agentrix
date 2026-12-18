@@ -36,7 +36,7 @@ const markdownStands = {
   '@phosphor-icons/react': icons, dompurify: { __esModule: true, default: () => ({ sanitize: html => html, isSupported: true }) },
   './markdown-escape': { readingMarked: { parse: text => text } }, './useLongMarkdown': { QUICK: 1e6, useLongMarkdown: () => undefined },
   './markdown-math-sanitize.ts': { allowReadingMath() {}, mathDisplayClass: 'math-display', mathSourceAttribute: 'data-math', readingMathAttributes: [] },
-  './reading-paths': { markReadingPaths() {} }, './PathText': { PathText: ({ text }) => text },
+  './reading-paths': { FILE_POSITION: /^$/, markReadingPaths() {} }, './PathText': { PathText: ({ text }) => text },
 };
 
 const MESSAGE = ['先说进展：接口已经写好。', '', '@主人 默认超时用 30 秒还是 60 秒？', '建议 30 秒。', '', '```', '@主人 这一行在代码里', '```', '',

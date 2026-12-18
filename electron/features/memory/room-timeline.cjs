@@ -9,9 +9,7 @@ const present = `NOT EXISTS (SELECT 1 FROM timeline newer WHERE newer.supersedes
   AND (body<>'' OR (${inputKinds} AND ${imageCount}>0))`;
 // Older records saved wake-ups and unpaired queue rows before they were marked. Their machine prefixes identify them,
 // also when Claude Code stored a long typed notice batch inside its paste wrapper. New rows carry internalKind instead.
-const notices = ['[Agentrix] Role run ', '[Agentrix] CI watch '];
-const wrapped = prefix => `(instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), '<pasted_content')=1
-  AND instr(body, '>' || char(10) || '${prefix}')=instr(body, '>'))`;
+const notices = ['[Agentrix] Role run ', '[Agentrix] CI watch ', '[Agentrix] Role wait ', '[Agentrix] Risk check ', '[Agentrix] A command has run '];
 // A handback notice (lead-runs.cjs roleEndText) heads its text with one line, `[Agentrix] <seat> (<uuid>) · <outcome>`, the seat
 // optionally carrying a specialty and replica number, the outcome one of dispatch-events.cjs ROLE_OUTCOMES. A terminal's echo may wrap it in
 // Claude Code's paste block and start it with the notice's id tag (`[Agentrix notice <uuid>] `); both are taken off first.
@@ -23,11 +21,12 @@ const echoed = `CASE WHEN instr(ltrim(COALESCE(body, ''), char(9, 10, 13, 32)), 
   AND instr(body, '>' || char(10))=instr(body, '>') THEN substr(body, instr(body, '>') + 2) ELSE COALESCE(body, '') END`;
 const untagged = `CASE WHEN e GLOB '[[]Agentrix notice ${uuid}] *' THEN substr(e, 56) ELSE e END`;
 const headed = `SELECT t, instr(t, ' (') AS p FROM (SELECT ${untagged} AS t FROM (SELECT ${echoed} AS e))`;
-const handbackBody = `EXISTS (SELECT 1 FROM (SELECT t, p, substr(t, p + 42) AS r FROM (${headed}))
-  WHERE t GLOB '[[]Agentrix] [a-zA-Z]*' AND p BETWEEN 13 AND 71 AND substr(t, 12, p - 12) NOT GLOB '*[^a-zA-Z0-9/#-]*'
-  AND substr(t, p, 42) GLOB ' (${uuid}) · ' AND rtrim(substr(r, 1, instr(r || char(10), char(10)) - 1), char(13)) IN (${OUTCOMES}))`;
-const legacyPrefixes = [...notices, "Agentrix: the owner has just switched this conversation''s mode", '<task-notification', '<scheduled-task', '<cron-trigger']
-  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).concat(notices.map(wrapped), handbackBody).join(' OR ');
+const noticeBody = `EXISTS (SELECT 1 FROM (SELECT t, p, substr(t, p + 42) AS r FROM (${headed}))
+  WHERE ${notices.map(prefix => `instr(t, '${prefix}')=1`).join(' OR ')}
+  OR (t GLOB '[[]Agentrix] [a-zA-Z]*' AND p BETWEEN 13 AND 71 AND substr(t, 12, p - 12) NOT GLOB '*[^a-zA-Z0-9/#-]*'
+  AND substr(t, p, 42) GLOB ' (${uuid}) · ' AND rtrim(substr(r, 1, instr(r || char(10), char(10)) - 1), char(13)) IN (${OUTCOMES})))`;
+const legacyPrefixes = ["Agentrix: the owner has just switched this conversation''s mode", '<task-notification', '<scheduled-task', '<cron-trigger']
+  .map(prefix => `instr(COALESCE(body, ''), '${prefix}')=1`).concat(noticeBody).join(' OR ');
 // No-change self-check replies and unpaired queue operations stay out of the room while still claiming their snapshot copy.
 const suppressed = `json_extract(${metadata}, '$.suppressedNoChange') IS 1
   OR (kind='session_input' AND turn_id IS NULL AND id GLOB 'terminal-in:claude:*:queue-operation:*')`;

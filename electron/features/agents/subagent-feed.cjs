@@ -65,7 +65,8 @@ class SubagentFeeds {
     if (!id || entry.replies.size >= 4096 && !entry.replies.has(id)) { entry.usageUnknown = true; entry.replies.clear(); return; }
     const input = count(usage?.input_tokens), output = count(usage?.output_tokens);
     const cached = usage ? count(usage.cache_read_input_tokens ?? 0) : null, written = usage ? count(usage.cache_creation_input_tokens ?? 0) : null;
-    entry.replies.set(id, { input: input === null || cached === null || written === null ? null : input + cached + written, cached, output });
+    // Run records charge cache writes as input and cache reads separately.
+    entry.replies.set(id, { input: input === null || written === null ? null : input + written, cached, output });
   }
   totals(call) {
     const entry = this.owned(call), result = { inputTokens: null, cachedTokens: null, totalOutputTokens: null };

@@ -8,6 +8,7 @@ const test = require('node:test');
 const { Worker } = require('node:worker_threads');
 const { waitFor } = require('../scripts/wait.mjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
+const { standaloneReceiptDirectory } = require('../electron/session-files.cjs');
 const { openMemoryDb, resolveDbPath } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const { createMainMemory, ORPHAN_END_REASON } = require('../electron/features/memory/ipc.cjs');
@@ -31,6 +32,40 @@ function seed(dbPath, now) {
 }
 
 const nudge = id => ({ entries: [{ id, kind: 'orchestrator_reply', speaker_kind: 'orchestrator', body: id, provenance: 'native_event' }] });
+
+for (const git of [true, false]) test(`opening a ${git ? 'Git' : 'standalone'} project settles receipts without closing a living helper`, async t => {
+  const cwd = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-ended-runs-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  if (git) initMemoryTestGit(cwd);
+  const { dbPath, teamDir } = resolveDbPath(cwd, { create: true });
+  const dir = git ? path.join(teamDir, 'detached') : standaloneReceiptDirectory(cwd, { create: true });
+  if (git) fs.mkdirSync(dir);
+  else t.after(() => { fs.rmSync(dir, { recursive: true }); fs.rmdirSync(path.dirname(dir)); });
+  using db = openMemoryDb(dbPath);
+  const writer = createMemoryWriter(db, { spoolDir: null });
+  const ended = id => ({ type: 'dispatch.ended', id, at: 20, reason: 'killed', stoppedBy: 'owner', exitCode: 1 });
+  const seedRun = (id, receipt, pid) => {
+    const { task_id } = writer.createRun({ run_id: id, title: id, cwd, helper_pid: pid, started_at: 10 });
+    fs.writeFileSync(path.join(dir, id + '.json'), JSON.stringify({ id, ...receipt }), { mode: 0o600 });
+    return task_id;
+  };
+  const task = seedRun('done', { ended: ended('done') });
+  writer.saveRunHandback({ run_id: 'done', task_id: task, calls: 1, answer: 'Kept' });
+  seedRun('timeout', { settled: true, startFailed: { type: 'dispatch.start-failed', id: 'timeout', code: 'timeout', at: 21, message: 'Late' }, endedAt: 22 });
+  seedRun('alive', { argv: [], ended: ended('alive') }, process.pid);
+  seedRun('invalid', { argv: [], endedAt: 20, ended: ended('other') });
+  seedRun('pending', { argv: [], settled: false, startFailed: { id: 'pending', type: 'dispatch.start-failed', code: 'timeout' } });
+  if (git) {
+    board(teamDir, 'registered', process.pid);
+    seedRun('registered', { argv: [], settled: true, endedAt: 20, startFailed: { id: 'registered', type: 'dispatch.start-failed', code: 'spawn' } });
+  }
+  const memory = createMainMemory({ userData: path.join(cwd, 'app'), report: assert.ifError });
+  try { await memory.openProjectMemory({ kind: 'local', path: cwd }, 'handoff', {}); }
+  finally { await memory.flush(2000); }
+  const closed = db.prepare('SELECT id,ended_at,end_reason,stopped_by,answer_text,end_detail FROM runs WHERE ended_at IS NOT NULL ORDER BY id').all();
+  assert.deepEqual(closed.map(Object.values), [['done', 20, 'killed', 'owner', 'Kept', null], ['timeout', 22, 'unconfirmed', null, null, 'Late']]);
+  assert.equal(writer.createRun({ run_id: 'retry', task_id: task }).task_id, task);
+});
 
 test('startup uses the registered process of a standalone local role when its receipt directory is gone', async t => {
   const dir = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-standalone-role-'));

@@ -23,16 +23,18 @@ import uuid
 from contextlib import contextmanager
 
 PAGE_BYTES = 256 * 1024
+LOCKED_BYTES = 4 * 1024 * 1024
+FILE_CHANGED = "文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。"
 MAX_READ = 256 * 1024
 MAX_MESSAGE = 2 * 1024 * 1024
 # The initial request carries more source than commands or replies do.
-MAX_OPEN_MESSAGE = 2560 * 1024
+MAX_OPEN_MESSAGE = 2688 * 1024
 # The open message carries the dispatch helper, its runtime modules and the rendered routing guide.
 # Leave room for JSON escaping and the envelope. tests/boundary-dispatch.test.cjs reads these names.
 DISPATCH_HELPER_BYTES = 440 * 1024
 DISPATCH_MODULE_COUNT = 96
 EVENT_CONNECTION_LIMIT = 32
-DISPATCH_MODULE_BYTES = 960 * 1024
+DISPATCH_MODULE_BYTES = 1024 * 1024
 AGY_USAGE_SECONDS = 10
 # How long a role helper has, once its lead's channel went away, to record its run's end and stop its role (end_tree).
 CHANNEL_HANGUP_SECONDS = 5
@@ -1659,19 +1661,65 @@ class Worker:
     def file_revision(info):
         return "%s:%s:%s:%s:%s" % (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
 
+    # Matches lockedRange in electron/project-files.cjs: a save answers with the bytes it wrote and a revision naming
+    # them, "<file revision>#<start>-<end>-<crlf>", and the editor's next save replaces exactly those bytes.
+    def locked_range(self, relative, revision):
+        match = re.fullmatch(r"([^#]+)#([0-9]+)-([0-9]+)-([01])", revision)
+        if not match: return None
+        byte_start, byte_end = int(match.group(2)), int(match.group(3))
+        filename = self.resolve(relative)
+        with open(filename, "rb") as source:
+            # The revision is taken by path, as preview takes it: Windows reports another change time through an open handle.
+            info = os.stat(filename)
+            if not stat.S_ISREG(info.st_mode) or self.file_revision(info) != match.group(1): raise ValueError(FILE_CHANGED)
+            head = source.read(64)
+            extension = os.path.splitext(relative)[1].lower()
+            if image_type(head) or extension in IMAGE_TYPES or extension in VIDEO_TYPES: raise ValueError("此文件不支持文本编辑。")
+            encoding, bom = "utf-8", 0
+            if head.startswith(b"\xff\xfe"): encoding, bom = "utf-16le", 2
+            elif head.startswith(b"\xfe\xff"): encoding, bom = "utf-16be", 2
+            elif head.startswith(b"\xef\xbb\xbf"): bom = 3
+            unit = 1 if encoding == "utf-8" else 2
+            # A first page saved with U+FEFF typed at its start now begins with a UTF-8 BOM that is part of the written range.
+            first = 0 if encoding == "utf-8" and byte_start == 0 else bom
+            if byte_start < first or byte_end < byte_start or byte_end > info.st_size or byte_end - byte_start > LOCKED_BYTES \
+                    or (byte_start - bom) % unit or (byte_end - byte_start) % unit: raise ValueError("请重新读取文件后编辑。")
+            source.seek(byte_start)
+            data = source.read(byte_end - byte_start)
+        # The range must still be whole characters of a text file: one cut inside a character is refused.
+        try:
+            if len(data) != byte_end - byte_start or (encoding == "utf-8" and b"\0" in data): raise UnicodeError("not text")
+            data.decode(encoding)
+        except UnicodeError: raise ValueError("请重新读取文件后编辑。")
+        kind = "html" if extension in (".html", ".htm") else "markdown" if extension in (".md", ".markdown", ".mdown", ".mkd") else "text"
+        return {"kind": kind, "revision": match.group(1), "crlf": match.group(4) == "1", "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
+
     def save_file(self, relative, page_index, revision, data):
+        if type(page_index) is not int or page_index < 0: raise ValueError("无效的文件页码。")
         content_bytes = base64.b64decode(data, validate=True)
         if len(content_bytes) > 1024 * 1024: raise ValueError("本次编辑内容超过 1 MB，请分段保存。")
         content = content_bytes.decode("utf-8")
-        preview = self.preview(relative, page_index)
+        if not isinstance(revision, str): raise ValueError("请重新读取文件后编辑。")
+        locked = self.locked_range(relative, revision)
+        preview = locked or self.preview(relative, page_index)
         if preview["kind"] not in ("text", "html", "markdown"): raise ValueError("此文件不支持文本编辑。")
-        if preview["revision"] != revision: raise ValueError("文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。")
+        expected = locked["revision"] if locked else revision
+        if preview["revision"] != expected: raise ValueError(FILE_CHANGED)
         filename = self.resolve(relative)
         temporary = None
+        # Textareas normalize line endings; retain the source file's convention.
+        crlf = locked["crlf"] if locked else "\r\n" in preview["content"]
+        if crlf: content = re.sub(r"\r?\n", "\r\n", content)
+        byte_start, byte_end, encoding = preview["page"]["byteStart"], preview["page"]["byteEnd"], preview["page"]["encoding"]
+        encoded = content.encode(encoding)
         with open(filename, "r+b") as source:
             info, opened = os.stat(filename), os.fstat(source.fileno())
-            if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino) or self.file_revision(info) != revision: raise ValueError("文件已变化，请刷新后重新编辑。")
-            if "\r\n" in preview["content"]: content = re.sub(r"\r?\n", "\r\n", content)
+            if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino) or self.file_revision(info) != expected: raise ValueError("文件已变化，请刷新后重新编辑。")
+            head = source.read(3)
+            source.seek(byte_end)
+            # The BOM of the file as written: text saved at the start of the file can add or remove one.
+            written_head = (head[:byte_start] + encoded + source.read(3))[:3]
+            bom = 2 if encoding != "utf-8" else 3 if written_head == b"\xef\xbb\xbf" else 0
             descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-edit-", dir=os.path.dirname(filename))
             try:
                 with os.fdopen(descriptor, "wb") as destination:
@@ -1684,17 +1732,27 @@ class Worker:
                             if not chunk: raise ValueError("保存时文件发生变化，请刷新后重试。")
                             destination.write(chunk)
                             remaining -= len(chunk)
-                    copy_range(0, preview["page"]["byteStart"])
-                    destination.write(content.encode(preview["page"]["encoding"]))
-                    copy_range(preview["page"]["byteEnd"], info.st_size)
+                    copy_range(0, byte_start)
+                    destination.write(encoded)
+                    copy_range(byte_end, info.st_size)
                     destination.flush(); os.fsync(destination.fileno())
+                    written = os.fstat(destination.fileno())
                 source.close()
-                if self.file_revision(os.stat(filename)) != revision: raise ValueError("文件已被其他程序修改，本次保存已取消。")
+                if self.file_revision(os.stat(filename)) != expected: raise ValueError("文件已被其他程序修改，本次保存已取消。")
                 os.replace(temporary, filename)
                 temporary = None
             finally:
                 if temporary and os.path.exists(temporary): os.unlink(temporary)
-        return self.preview(relative, page_index)
+        after = os.stat(filename)
+        # Another program replaced the file right after this save: it is read again, without a written range to keep.
+        if (after.st_ino, after.st_size, after.st_mtime_ns) != (written.st_ino, written.st_size, written.st_mtime_ns): return self.preview(relative, page_index)
+        # The page shown is the one holding the written text, even when emptying the last page left it past the new end.
+        index = max(0, (byte_start - bom) // PAGE_BYTES)
+        count = max(index + 1, (after.st_size - bom + PAGE_BYTES - 1) // PAGE_BYTES)
+        written_end = byte_start + len(encoded)
+        return {"path": relative, "name": os.path.basename(filename), "size": after.st_size, "modifiedAt": int(after.st_mtime * 1000),
+                "revision": "%s#%d-%d-%d" % (self.file_revision(after), byte_start, written_end, 1 if crlf else 0), "kind": preview["kind"], "content": content,
+                "page": {"index": index, "count": count, "byteStart": byte_start, "byteEnd": written_end, "encoding": encoding}}
 
     def handoff_path(self):
         """Where this terminal's handoff of the folder's earlier work lies on this computer: a private temporary folder."""

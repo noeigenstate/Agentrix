@@ -279,7 +279,41 @@ test('a WebP picture this computer cannot decode is shown from its own bytes, wi
   const webp = Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBPVP8 ')]);
   assert.equal(rawPicture(webp), `data:image/webp;base64,${webp.toString('base64')}`);
   assert.equal(rawPicture(webp, 4), null, 'larger than the limit');
-  assert.equal(rawPicture(Buffer.from('\x89PNG\r\n\x1a\n')), null, 'only WebP');
+  assert.equal(rawPicture(Buffer.from('\x89PNG\r\n\x1a\n')), null, 'PNG uses the native decoder');
+});
+
+const bmp = Buffer.from('424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000000000ff00', 'hex');
+test('the picture popup uses the GIF and BMP headers and keeps both frames even with a native GIF decoder', async t => {
+  const { project } = generatedFolder(t), { registerImageIpc } = require('../electron/app/images.cjs'), handlers = {};
+  const gif = Buffer.from('47494638396101000100800000000000ffffff21f904000a0000002c000000000100010000020244010021f904000a0000002c00000000010001000002024c01003b', 'hex');
+  const native = () => ({ isEmpty: () => false, getSize: () => ({ width: 1, height: 1 }), toDataURL: () => 'still' });
+  registerImageIpc({ handle: (name, fn) => { handlers[name] = fn; }, findProject: kind => ({ kind, path: project }), isGeneratedImage,
+    nativeImage: { createFromPath: native, createFromBuffer: native }, remoteImage: async () => gif });
+  const open = handlers['agent:image'], animated = 'data:image/gif;base64,' + gif.toString('base64');
+  fs.writeFileSync(path.join(project, 'motion.png'), gif);
+  assert.equal((await open('motion.png', 'local')).url, animated);
+  assert.equal((await open('motion.gif', 'ssh')).url, animated);
+  const old = Buffer.from(gif); old.write('GIF87a');
+  assert.equal(rawPicture(old), 'data:image/gif;base64,' + old.toString('base64'));
+  assert.equal(rawPicture(bmp, bmp.length), 'data:image/bmp;base64,' + bmp.toString('base64'));
+  for (const bytes of [gif, bmp]) assert.equal(rawPicture(bytes, bytes.length - 1), null);
+  assert.equal(rawPicture(Buffer.from('GIF88a')), null);
+});
+
+test('the picture popup falls back to BMP bytes and refuses oversized local files before decoding', async t => {
+  const { project } = generatedFolder(t), { registerImageIpc } = require('../electron/app/images.cjs'), handlers = {};
+  const file = path.join(project, 'drawing.bmp');
+  fs.writeFileSync(file, bmp);
+  let decodes = 0;
+  const decode = () => { decodes++; return { isEmpty: () => true }; };
+  registerImageIpc({ handle: (name, fn) => { handlers[name] = fn; }, isGeneratedImage, nativeImage: { createFromPath: decode, createFromBuffer: decode } });
+  assert.equal((await handlers['agent:image'](file)).url, 'data:image/bmp;base64,' + bmp.toString('base64'));
+  fs.writeFileSync(file, 'unknown');
+  await assert.rejects(handlers['agent:image'](file), /无法读取/);
+  const before = decodes;
+  fs.truncateSync(file, 50 * 1024 * 1024 + 1);
+  await assert.rejects(handlers['agent:image'](file), /图片太大/);
+  assert.equal(decodes, before);
 });
 
 test('the picture popup refuses a network path before it touches the file system', async t => {

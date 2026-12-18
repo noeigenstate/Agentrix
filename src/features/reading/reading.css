@@ -30,6 +30,8 @@
 .reading-scroll { flex: 1; min-width: 0; min-height: 0; overflow: auto; scrollbar-gutter: stable both-edges; padding: 14px var(--reading-pad-right) 8px var(--reading-pad-left); display: flex;
   flex-direction: column; font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/1.7 var(--font-ui); color: var(--text-1); overscroll-behavior: contain; overflow-anchor: none;
   outline: none; }
+/* Reached by Tab, the conversation (scrolled by the arrow keys) shows the focus ring inside its own edge, where the card's clipping keeps it. */
+.reading-scroll:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 .reading-content { flex: 1 0 auto; min-width: 0; display: flex; flex-direction: column; }
 .reading-earlier.text-button { align-self: center; flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); }
 .reading-latest { position: absolute; right: 18px; bottom: 12px; display: flex; align-items: center; gap: 8px; }

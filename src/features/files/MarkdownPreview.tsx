@@ -8,6 +8,9 @@ import { markdownEmphasis } from '../../shared/markdown-emphasis';
 const purifier = createDOMPurify(window);
 const previewMarked = new Marked(markdownEmphasis, { async: false, gfm: true });
 
+// Markdown writes 100%.png as it is: a lone "%" is escaped before parsing, and a correct escape (%25, %20) is kept as is.
+const escapePercent = (value: string) => value.replace(/%(?![0-9a-f]{2})/gi, '%25');
+const headingSlug = (text: string) => text.trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
 const remoteImage = (source: string) => /^https?:/i.test(source.trim().replace(/[\t\r\n]/g, ''));
 
 export function deferMarkdownImages(fragment: ParentNode) {
@@ -35,7 +38,7 @@ function renderMarkdown(content: string, baseUrl: string) {
   const root = document.createElement('div'); root.append(fragment);
   const base = new URL(baseUrl);
   const localUrl = (value: string) => {
-    const result = new URL(value, base);
+    const result = new URL(escapePercent(value), base);
     return result.protocol === 'project-preview:' && result.hostname === base.hostname && !result.username && !result.password ? result : null;
   };
   for (const node of root.querySelectorAll('[class]')) {
@@ -45,7 +48,7 @@ function renderMarkdown(content: string, baseUrl: string) {
   }
   const slugs = new Map<string, number>();
   for (const heading of root.querySelectorAll<HTMLElement>('h1,h2,h3,h4,h5,h6')) {
-    const slug = (heading.textContent || '').trim().toLowerCase().replace(/[^\p{L}\p{N}\s_-]/gu, '').replace(/\s+/g, '-');
+    const slug = headingSlug(heading.textContent || '');
     const count = slugs.get(slug) || 0; slugs.set(slug, count + 1);
     heading.dataset.mdAnchor = count ? `${slug}-${count}` : slug;
   }
@@ -53,7 +56,7 @@ function renderMarkdown(content: string, baseUrl: string) {
   for (const link of root.querySelectorAll('a')) {
     const href = link.getAttribute('href') || '';
     try {
-      if (href.startsWith('#')) link.dataset.mdFragment = decodeURIComponent(href.slice(1));
+      if (href.startsWith('#')) link.dataset.mdFragment = decodeURIComponent(escapePercent(href.slice(1)));
       else if (/^https?:\/\//i.test(href)) { link.dataset.mdTarget = href; link.rel = 'noreferrer noopener'; }
       else {
         const url = localUrl(href);
@@ -100,7 +103,11 @@ export function MarkdownPreview({ content, baseUrl, onOpenLink }: { content: str
     const link = target.closest<HTMLAnchorElement>('a');
     if (!link || !root.current?.contains(link)) return;
     event.preventDefault();
-    if (link.dataset.mdFragment !== undefined) [...root.current.querySelectorAll<HTMLElement>('[data-md-anchor]')].find(node => node.dataset.mdAnchor === link.dataset.mdFragment)?.scrollIntoView({ block: 'start' });
+    // A fragment written as its heading's text (#100%) finds the heading by the same slug the heading got.
+    if (link.dataset.mdFragment !== undefined) {
+      const fragment = link.dataset.mdFragment, anchors = [...root.current.querySelectorAll<HTMLElement>('[data-md-anchor]')];
+      (anchors.find(node => node.dataset.mdAnchor === fragment) || anchors.find(node => node.dataset.mdAnchor === headingSlug(fragment)))?.scrollIntoView({ block: 'start' });
+    }
     else if (link.dataset.mdTarget) onOpenLink(link.dataset.mdTarget);
   }} dangerouslySetInnerHTML={{ __html: rendered.html }} />;
 }

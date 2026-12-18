@@ -6,6 +6,7 @@ const path = require('node:path');
 const vm = require('node:vm');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { FINAL_LIMIT, FINAL_TTL } = require('../electron/features/agents/subagent-feed.cjs');
+const { estimateCost } = require('../electron/features/dashboard/cost.cjs');
 const { encodeClaudeCwd, findClaudeSession } = require('../electron/claude-sessions.cjs');
 const { containedFile, findRolloutSession } = require('../electron/session-files.cjs');
 const { ConversationLog, claudeConversation } = require('../electron/conversation.cjs');
@@ -422,6 +423,17 @@ test('rate-only notifications respect the per-call limit across consecutive seco
   }
 });
 
+test('Claude subagent costs include cache writes in input and charge cache reads only once', async t => {
+  const f = await fixture(t), records = childRecords();
+  Object.assign(records[1].message.usage, { cache_creation_input_tokens: 2, cache_read_input_tokens: 1_000_000 });
+  await task(f, 'cached', records);
+  f.calls.apply(notice('cached')); await f.calls.work;
+  const { event } = f.finished[0];
+  const prices = { models: { [event.model]: { currency: 'USD', inputPerM: 15, cachedInputPerM: 1, outputPerM: 30 } } };
+  assert.deepEqual([event.inputTokens, event.cachedTokens, event.totalOutputTokens], [10, 1_000_000, 20]);
+  assert.equal(estimateCost(event, prices).usd, (10 * 15 + 1_000_000 + 20 * 30) / 1e6);
+});
+
 test('Claude completion records drain the last reply, deduplicate usage and notifications, and preserve success/failure/stop', async t => {
   const f = await fixture(t);
   for (const status of ['completed', 'failed', 'killed']) {
@@ -433,7 +445,7 @@ test('Claude completion records drain the last reply, deduplicate usage and noti
     const receipt = f.finished.at(-1);
     assert.equal(receipt.event.source, 'subagent'); assert.equal(receipt.event.id, `agent:${id}`);
     assert.equal(receipt.call.sourceAgent, 'claude'); assert.equal(receipt.event.model, 'claude-sonnet-5-5');
-    assert.equal(receipt.event.totalOutputTokens, 25); assert.equal(receipt.event.inputTokens, 11); assert.equal(receipt.event.cachedTokens, 3);
+    assert.equal(receipt.event.totalOutputTokens, 25); assert.equal(receipt.event.inputTokens, 8); assert.equal(receipt.event.cachedTokens, 3);
     assert.equal(receipt.event.outputTokens, 25); assert.equal(receipt.event.activeMs, 2000);
     assert.equal(receipt.event.reason, status === 'completed' ? 'exit' : status === 'killed' ? 'killed' : 'error');
     assert.equal(receipt.event.exitCode, status === 'completed' ? 0 : null);
@@ -473,7 +485,7 @@ test('resumed subagent metrics exclude earlier replies while the feed retains it
   f.calls.apply({ ...start('resumed', f.cwd), timestamp: iso(5) }); await f.calls.work;
   f.calls.apply(notice('resumed')); await f.calls.work;
   assert.equal(f.finished[0].event.totalOutputTokens, 20); assert.equal(f.finished[0].event.activeMs, 2000);
-  assert.equal(f.finished[0].event.inputTokens, 11);
+  assert.equal(f.finished[0].event.inputTokens, 8);
   const feed = await f.calls.feed('agent:resumed');
   assert.ok(feed.entries.some(entry => entry.text === 'Synthetic finding-old.'));
   assert.ok(feed.entries.some(entry => entry.text === 'Synthetic finding-new.'));

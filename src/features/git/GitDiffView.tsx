@@ -57,7 +57,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
     {hunks.map((hunk, index) => <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} disabled={busy || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
-      onKeep={() => void keep(hunk.patch)} onRevert={() => void revert(hunk.patch, 1)} />)}
+      onKeep={() => void keep(hunk.patch)} onRevert={staged ? undefined : () => void revert(hunk.patch, 1)} />)}
   </div>;
 
   return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
@@ -77,8 +77,9 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
 }
 
 function HunkView({ hunk, index, disabled, keepLabel, keepTitle, revertTitle, onKeep, onRevert }: {
-  hunk: GitHunk; index: number; disabled: boolean; keepLabel: string; keepTitle: string; revertTitle: string; onKeep: () => void; onRevert: () => void;
+  hunk: GitHunk; index: number; disabled: boolean; keepLabel: string; keepTitle: string; revertTitle: string; onKeep: () => void; onRevert?: () => void;
 }) {
+  // A staged hunk has no 还原: reversing its patch would rewrite the working tree, not the index (as 全部还原 above).
   let oldLine = hunk.oldStart, newLine = hunk.newStart;
   let removed = 0, added = 0;
   for (const line of hunk.lines) {
@@ -90,7 +91,7 @@ function HunkView({ hunk, index, disabled, keepLabel, keepTitle, revertTitle, on
     <div className="git-hunk-bar">
       <span title={hunk.header}>{title} · {t('原第 {line} 行起', { line: hunk.oldStart })} · <b className="git-added">+{added}</b> <b className="git-deleted">−{removed}</b></span>
       <button type="button" className="git-hunk-action git-keep" disabled={disabled} title={keepTitle} aria-label={`${keepLabel} ${title}`} onClick={onKeep}><Check size={13} weight="bold" />{keepLabel}</button>
-      <button type="button" className="git-hunk-action git-revert" disabled={disabled} title={revertTitle} aria-label={`${t('还原')} ${title}`} onClick={onRevert}><ArrowCounterClockwise size={13} weight="bold" />{t('还原')}</button>
+      {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} title={revertTitle} aria-label={`${t('还原')} ${title}`} onClick={onRevert}><ArrowCounterClockwise size={13} weight="bold" />{t('还原')}</button>}
     </div>
     <div className="git-hunk-lines">
       {hunk.lines.map((line, at) => {

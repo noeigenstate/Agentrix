@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
-const { roomRecord, readRoomRecords, readRoomHandback } = require('../electron/features/memory/room-records.cjs');
+const { roomRecord, roomRunRecord, readRoomRecords, readRoomHandback } = require('../electron/features/memory/room-records.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'sonnet', modelVerified: true, runId: null };
 const role = runId => ({ kind: 'agent', role: 'role', seatId: 'backend', seatName: '后端', agent: 'codex', model: 'gpt-test', modelVerified: true, runId });
@@ -75,4 +75,33 @@ test('readRoomHandback and readRoomRecords expose taskId and next run for the sa
 
   const single = readRoomRecords(db, { terminalId: 'pane', key: `stop:${r1}` });
   assert.deepEqual(single.entries[0].blocks[0].next, { runId: r2, title: '改用缓存方案' });
+});
+
+test('room reads use the timeline id index and batch the next runs for a whole page', t => {
+  using db = openMemoryDb(':memory:');
+  db.exec(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n<20000)
+    INSERT INTO timeline(id,kind,speaker_kind,provenance,body,occurred_at,recorded_at)
+    SELECT 'history:'||n,'system_notice','system','native_event',printf('%02048d',n),n,n FROM rows`);
+  const writer = createMemoryWriter(db), { task_id } = writer.planTask({ title: 'Fallback' });
+  for (let i = 0; i <= 10; i++) {
+    const id = 'run-' + i;
+    writer.createRun({ task_id, run_id: id, started_at: 100 });
+    writer.finalizeRun({ run_id: id, reason: 'killed', ended_at: 101 });
+    if (i < 10) writer.appendTimeline(roomRecord('pane', stopEntry(id, { startedAt: 100, endedAt: 101 })));
+  }
+  for (const title of ['First', 'Latest']) writer.appendTimeline(roomRunRecord('pane', { id: 'run-1', segmentId: 'segment', title, startedAt: 100 }));
+  const queries = [], traced = { prepare(sql) { queries.push(sql); return db.prepare(sql); } };
+  const read = params => readRoomRecords(traced, { terminalId: 'pane', segmentId: 'segment', ...params });
+  const start = performance.now(), { rows } = read(), page = performance.now(), pageQueries = queries.length;
+  const { entries } = read({ key: 'stop:run-0' });
+  t.diagnostic(`20k history rows, 10 stops: page ${(page - start).toFixed(2)} ms (${pageQueries} queries), key ${(performance.now() - page).toFixed(2)} ms`);
+  assert.deepEqual(rows.map(row => row.entry.blocks[0].next.runId), Array.from({ length: 10 }, (_, i) => 'run-' + (10 - i)));
+  assert.deepEqual(entries[0].blocks[0].next, { runId: 'run-1', title: 'Latest' });
+  read({ runSegments: ['segment'] });
+  read({ deferredAsk: 'ask' });
+  read({ askBudget: { pair: 'pair', round: 'round' } });
+  const plans = queries.flatMap(sql => db.prepare('EXPLAIN QUERY PLAN ' + sql).all().map(row => row.detail)).filter(detail => /\b(SEARCH|SCAN) timeline\b/.test(detail));
+  t.diagnostic([...new Set(plans)].join(', '));
+  assert.ok(plans.length && plans.every(plan => plan.startsWith('SEARCH timeline') && plan.includes('id>? AND id<?')));
+  assert.ok(pageQueries <= 3, 'a page does not look up each stop separately');
 });

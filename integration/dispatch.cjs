@@ -623,6 +623,8 @@ function allowedSnapshots(cwd, allow) {
 function briefSections(options, brief, team, { id, repo, before, memoryContext, env = process.env, git = true } = {}) {
   const handsBack = !!(options.ledger || team || options.small || options.toOwner);
   const fixed = [standingRules(options), handingBack(handsBack && !options.toOwner && !options.small, options.toOwner),
+    ...(id && !isSshDispatch(env) ? ['Before a command likely to exceed 5 minutes, register with long_wait (no id), run it in the background, then call it again with the returned id and doneFile.\n'
+      + 'Include risks in finish_role as [{kind, where, why}] for your own changes even if tested, or [] for no risk or no edits.'] : []),
     reportRules(options.language ?? reportLanguage(brief, options.roleCard))];
   try { if (options.shared) fixed.push(fs.readFileSync(options.shared, 'utf8').trim()); } catch { /* An unreadable shared part is none. */ }
   if (options.roleCard) fixed.push(options.roleCard);
@@ -1252,11 +1254,11 @@ function waitForWorkerClose(child) {
 }
 
 // Associate a provider echo with the input channel that supplied its identifier. Content never selects an origin.
-function workerInput(event, controls, resumeIds, resumeInputId, roomControls) {
+function workerInput(event, controls, resumeIds, resumeInputId, nonOwnerControls) {
   if (event.type !== 'item.upsert' || event.payload?.kind !== 'user-message' || event.replay || typeof event.itemId !== 'string') return null;
   const inputId = event.payload.content?.clientMessageId;
-  const direct = controls.has(inputId) && !roomControls?.has(inputId);
-  const ownerMessageIds = direct ? [inputId] : inputId === resumeInputId ? resumeIds.filter(id => !roomControls?.has(id)) : [];
+  const direct = controls.has(inputId) && !nonOwnerControls?.has(inputId);
+  const ownerMessageIds = direct ? [inputId] : inputId === resumeInputId ? resumeIds.filter(id => !nonOwnerControls?.has(id)) : [];
   return { entryId: `u:${event.itemId}`, inputId, origin: direct ? 'owner' : 'planner', ownerMessageIds };
 }
 
@@ -1765,7 +1767,7 @@ async function run(argv, deps = {}) {
     const memoryTools = createRoleMemoryTools({ binding, env, ssh, unavailable });
     const roomBinding = await readRoleRoomBinding(folder, runId).catch(() => null);
     const roomTools = createRoomRoleTools((name, input) => callRoomRole(roomBinding, name, input));
-    const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools,
+    const roles = createRoleResultTools({ runId, folder, memoryTools, roomTools, ssh, agent: binding?.agent, cwd: binding?.cwd,
       saveHandback: binding && (result => loadDispatchMemory().saveRoleHandback(binding, env, result)),
       checkHandback: binding && (() => loadDispatchMemory().checkRoleHandback(binding, env)),
       checkEvidence: binding && (checks => checkEvidenceAtHandback(binding, env, checks)) });
@@ -1992,7 +1994,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     detached?.refusals?.(refused);
   }
   const controlInputs = new Map(), retriedControls = new Set(), unreadControls = new Set();
-  const roomControls = new Set(), controlImages = new Map(), controlImageRefs = new Map(), earlyRoomInputs = [];
+  const nonOwnerControls = new Set(), controlImages = new Map(), controlImageRefs = new Map(), earlyRoomInputs = [];
   const stagedImageFiles = new Set(), stagedImageDirs = new Set();
   const deferredControlIds = [];
   let resumeControlIds = [], resumeInputId, resumeImages, resumeImageRefs;
@@ -2022,7 +2024,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     if (started) send(fact);
     recordRunFact(fact);
   }
-  const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds.filter(id => !roomControls.has(id)));
+  const cliInput = uuid => recordInput(`u:${uuid}`, uuid, 'planner', resumeControlIds.filter(id => !nonOwnerControls.has(id)));
   function recordReceipt(messageId, status, reason) {
     if (!['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(status)) status = 'unknown';
     const previous = controlReceipts.get(messageId)?.status;
@@ -2031,7 +2033,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     controlReceipts.set(messageId, { status, ...(status === 'rejected' && detail && { reason: detail }) });
     if (['queued', 'delivered'].includes(status)) unreadControls.add(messageId);
     if (['consumed', 'rejected'].includes(status)) unreadControls.delete(messageId);
-    if (roomControls.has(messageId) && status !== 'rejected') return;
+    if (nonOwnerControls.has(messageId) && status !== 'rejected') return;
     const receipt = { id, messageId, status, at: Date.now(), ...(detail && { reason: detail }) };
     emit(dispatchEvent('intervention', id, receipt));
     send({ type: 'dispatch-receipt', ...receipt });
@@ -2333,10 +2335,11 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         return;
       }
       for (const control of controls) {
+        const internal = !isSshDispatch(env) && control.text?.startsWith('[Agentrix] ');
+        if (control.room || internal) nonOwnerControls.add(control.id);
         if (ending) {
           if (control.type !== 'stop') {
             if (control.room?.imageFiles?.length) trackStagedImages(control.room.imageFiles, 'room-images');
-            if (control.room) roomControls.add(control.id);
             recordReceipt(control.id, 'rejected', 'worker_ended_without_resume');
           }
           continue;
@@ -2354,11 +2357,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             recordReceipt(control.id, status);
           }
         } else {
-          if (control.room) {
-            roomControls.add(control.id);
-            if (!roomRole) earlyRoomInputs.push(control);
-          }
-          else interventions++;
+          if (control.room && !roomRole) earlyRoomInputs.push(control);
+          if (!nonOwnerControls.has(control.id)) interventions++;
           roomRole?.observe(control);
           controlInputs.set(control.id, control.text);
           let images = control.room?.images, imageRef;
@@ -2378,20 +2378,20 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             controlReceipts.set(control.id, null);
             let receipt;
             try {
-              receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text,
+              receipt = await activeRuntime.send({ clientMessageId: control.id, text: control.text, ...(internal && { internal }),
                 ...(images?.length && { images }), ...(imageRef && { imageRef }) });
             }
             catch (error) { receipt = { status: error.message === 'control_unavailable' ? 'rejected' : 'unknown', reason: error.message }; }
             if (canQueueImages && receipt?.status === 'rejected' && ['worker_ended', 'control_unavailable'].includes(receipt.reason)) {
               messages.push(control.text); deferredControlIds.push(control.id); receipt.status = 'queued';
-              if (!control.room) notice('intervened', control.text);
+              if (!nonOwnerControls.has(control.id)) notice('intervened', control.text);
             }
             recordReceipt(control.id, receipt?.status, receipt?.reason);
           } else if (!canQueueImages) {
             recordReceipt(control.id, 'rejected', 'worker_attachments_unavailable');
           } else {
             messages.push(control.text); deferredControlIds.push(control.id);
-            if (!control.room) notice('intervened', control.text);
+            if (!nonOwnerControls.has(control.id)) notice('intervened', control.text);
             recordReceipt(control.id, 'queued');
           }
         }
@@ -2644,7 +2644,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       roleFolder = (roleArtifacts ?? localArtifacts).folder;
       roleServer = artifacts.roleResultServer(__filename, id, roleFolder, isSshDispatch(env));
       if (taskId && memory.dbPath) {
-        const binding = { runId: id, taskId, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
+        const binding = { runId: id, taskId, agent: options.agent, seat: memorySeat ?? null, dbPath: memory.dbPath, cwd: options.cwd, gitRoot: memory.gitRoot };
         try { await artifacts.writeRoleBinding(roleFolder, binding); }
         catch { notice('memory_write_unavailable', 'role_binding'); }
       }
@@ -2736,7 +2736,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
         if (resumeControlIds.length && !resumeInputId) resumeInputId = event.payload.clientMessageId;
       } else if (event.type === 'item.upsert' && event.payload.kind === 'user-message' && !event.replay) {
-        const fact = workerInput(event, controlInputs, resumeControlIds, resumeInputId, roomControls);
+        const fact = workerInput(event, controlInputs, resumeControlIds, resumeInputId, nonOwnerControls);
         if (fact) recordInput(fact.entryId, fact.inputId, fact.origin, fact.ownerMessageIds);
       } else if (event.type === 'routing.updated') {
         // Provider settings can arrive after the start was confirmed.
@@ -2923,7 +2923,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const codeState = memory?.reader ? readCodeFingerprint(options.cwd, env, memory.gitRoot) : null;
         const memoryContext = taskId && memory?.reader
           ? loadDispatchMemory().dispatchMemoryContext(memory, id, taskId, options, taskBrief, notice, codeState, recordRunFact) : '';
-        const additions = messages.splice(0).map((text, index) => roomControls.has(resumeControlIds[index])
+        const additions = messages.splice(0).map((text, index) => nonOwnerControls.has(resumeControlIds[index])
           ? text : `业主插话：${text}`).join('\n\n');
         sections = briefSections(options, Buffer.from(additions + '\n\n继续执行当前任务。'), team,
           { id, repo, before: checking ? before : undefined, memoryContext, env, git: teamIsGit });
@@ -3027,6 +3027,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           nativeBilling = 'api';
           activeRuntime = { send: async input => {
             const receipt = await controlClient.request('control.deliver', { messageId: input.clientMessageId, type: 'intervene', text: input.text,
+              ...(input.internal === true && { internal: true }),
               ...(input.images?.length && { images: input.images }), ...(input.imageRef && { imageRef: input.imageRef }) });
             return typeof receipt === 'string' ? { status: receipt } : receipt;
           },

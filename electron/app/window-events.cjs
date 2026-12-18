@@ -10,6 +10,14 @@ function isAppShortcut(input, shortcuts) {
   return Object.values({ ...DEFAULT_SHORTCUTS, ...shortcuts }).includes(pressed);
 }
 
+// The windows whose settings page is recording a new shortcut: every key reaches the page, which records it.
+// Main forgets it when the page says the recording ended and when the page reloads or its renderer goes.
+const recording = new WeakSet();
+function setShortcutRecording(contents, active) {
+  if (!contents) return;
+  if (active) recording.add(contents); else recording.delete(contents);
+}
+
 function registerWindowContents({ window, Menu, clipboard, previewResources, pictureFrom, devUrl, t, getActiveTerminal, getActiveFileTree, getShortcuts }) {
   const contents = window.webContents;
   contents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -35,8 +43,9 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
   });
   // A frameless window has no Edit menu accelerators. Explicitly retain
   // standard editing shortcuts for inputs, including SSH password fields.
+  for (const reset of ['did-navigate', 'render-process-gone']) contents.on(reset, () => recording.delete(contents));
   contents.on('before-input-event', (event, input) => {
-    if (input.type !== 'keyDown' || getActiveTerminal() || input.alt) return;
+    if (input.type !== 'keyDown' || recording.has(contents) || getActiveTerminal() || input.alt) return;
     // An app shortcut (Ctrl+Shift+N adds a project by default) reaches the window, which keeps the usual
     // editing meaning inside text boxes and runs the action elsewhere.
     if (isAppShortcut(input, getShortcuts())) return;
@@ -108,4 +117,4 @@ function registerWindowLifecycle({ window, getSettings, isQuitting, hasTray, req
   });
 }
 
-module.exports = { registerWindowContents, registerWindowLifecycle };
+module.exports = { registerWindowContents, registerWindowLifecycle, setShortcutRecording };

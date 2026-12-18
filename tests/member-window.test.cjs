@@ -549,6 +549,17 @@ test('an SSH run that ended when the connection went away, opened from the conve
   assert.equal(lost.ui.text(lost.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), '未完成');
 });
 
+// The owner: a role whose process went away read 已停止 in the list and its reason line, yet 未完成 in its window's head.
+test('a run whose process exited on its own reads 未完成 in its row, reason line and window head; one someone stopped reads 已停止 in each', async t => {
+  const lost = { reason: 'killed', exitCode: null, detail: '角色进程已意外退出。' }, stopped = { ...lost, detail: '负责人停止了它。', stoppedBy: 'lead' };
+  for (const [failure, word] of [[lost, '未完成'], [stopped, '已停止']]) {
+    const win = await open(t, { items: [task('x', 'frontend', { state: 'done', endedAt: NOW - 5_000, failure })], runs: { x: { remote: true } }, runId: 'x' });
+    assert.equal(win.ui.text(win.ui.byClass('member-window-tag')[0]).replace(/\d+:\d+$/, ''), word);
+    assert.equal(win.ui.text(win.ui.byClass('member-window-reason')[0]), `${word} · ${failure.detail}`);
+    assert.equal(win.source('features/agents/AgentCalls.tsx').failureWord(failure), word, 'the Agent tab’s rows say the same word');
+  }
+});
+
 test('a member whose run waits for the owner is amber with 等你确认 on its card, first in the list, and in its window head and task', async t => {
   const items = [task('w', 'designer', { awaiting: 'owner' }), task('r', 'frontend')];
   const win = await open(t, { items, runs: { w: view('w', []) }, seat: null, panel: true });

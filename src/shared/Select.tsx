@@ -97,7 +97,7 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
   return <>
     <button type="button" ref={trigger} className={`select-trigger ${className}`} role="combobox" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined}
       disabled={disabled} data-value={value} onClick={() => open ? close(false) : openMenu()} onKeyDown={onKeyDown}>
-      {icon}<span className="select-value">{options[selected]?.label ?? ''}</span><CaretDown size={12} aria-hidden="true" />
+      {icon}<span className="select-value" title={typeof options[selected]?.label === 'string' ? options[selected].label : undefined}>{options[selected]?.label ?? ''}</span><CaretDown size={12} aria-hidden="true" />
     </button>
     {open && createPortal(<ul ref={menu} id={id} role="listbox" aria-label={label} className="select-menu" data-side={place?.side}
       style={{ left: place?.left, width: 'max-content', minWidth: place?.minWidth, maxWidth: place?.maxWidth, top: place?.top, bottom: place?.bottom, maxHeight: place?.maxHeight, visibility: place ? undefined : 'hidden' }}>

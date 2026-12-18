@@ -9,6 +9,10 @@ const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { validEvent, validHandoff, validSwitchAnswer } = require('../electron/features/native-session/validate.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
+const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
+const { CompletionWork } = require('../electron/completion-work.cjs');
+const { PromptQueue } = require('../electron/prompt-queue.cjs');
 const { loadPreload } = require('./helpers/load-with-stubs.cjs');
 
 const draft = (version = 1) => ({ version, text: 'Owner draft', images: ['data:image/png;base64,AA=='],
@@ -70,6 +74,41 @@ test('I3/I7: switch state updates and replay do not arm completion or expand a p
   assert.equal(calls.length, 0);
   context.structuredEvent('t', { type: 'switch.updated', payload: state, runtimeSessionId: 'r' });
   assert.deepEqual(calls, ['state']); assert.equal(host.switchState, state);
+});
+
+test('a new conversation or CLI drops native input holds but keeps risk checks and unrelated holds', () => {
+  for (const agent of ['codex', 'claude']) {
+    const source = { agent: 'codex', nativeMessages: new Map([['m', 'Old']]), promptQueue: new PromptQueue(), completionWork: new CompletionWork() };
+    source.promptQueue.enqueue('Old', 1, 'm'); source.promptQueue.deliver('m'); source.promptQueue.enqueue('Old', 2, 'provider');
+    for (const key of ['native-input:m', 'agentrix-risk-check', 'other']) source.completionWork.notifications.add(key);
+    const target = { agent, nativeMessages: new Map(), promptQueue: new PromptQueue(), completionWork: new CompletionWork() };
+    createSwitchHost({ sessions: new Map() }).retainAgentState(target, source);
+    assert.deepEqual([target.nativeMessages.size, target.promptQueue.list(), [...target.completionWork.notifications]], [0, [], ['agentrix-risk-check', 'other']]);
+  }
+});
+
+test('cancelling the last queued input restores a stopped or failed turn without completion, including after a switch', async () => {
+  const project = { id: 'p' }, spec = { terminalId: 't', agent: 'claude', owner: 'gui', runtimeSessionId: 'first' };
+  let armed = false, at = 1;
+  const host = { sessions: new Map(), nativeSpecs: new Map([['t', spec]]), now: () => at, findProject: () => project,
+    store: { findTerminal: () => ({ project }), setRestore() {}, expectCompletion: (_, value = true) => { armed = value; }, complete: assert.fail },
+    PromptQueue, CompletionWork, ActionLog: class {}, ConversationLog: class {}, createNativeUsage: () => ({ apply() {} }),
+    bindDispatchInbox() {}, scheduleState() {}, broadcast() {}, summarizeTask() {}, async scrubProjectSkills() {}, notifyCompletion: assert.fail };
+  Object.assign(host, createTurnActivity(host), createShellEvents(host), createSwitchHost(host));
+  for (const [runtimeSessionId, status] of [['first', 'interrupted'], ['second', 'failed']]) {
+    if (runtimeSessionId === 'second') host.activateNative({ ...spec, runtimeSessionId });
+    const emit = (type, payload) => host.structuredEvent('t', { runtimeSessionId, type, payload, turnId: 'turn', receivedAtMs: ++at });
+    emit('session.state', { state: 'starting' });
+    const s = host.sessions.get('t');
+    emit('turn.started', { origin: 'user' });
+    host.rememberNativeInput(s.nativeSpec, { clientMessageId: 'next', text: 'Another task' }, 'owner');
+    emit('input.receipt', { clientMessageId: 'next', status: 'queued' });
+    emit('turn.completed', { status });
+    assert.equal(s.codexActivity, 'working');
+    emit('input.receipt', { clientMessageId: 'next', status: 'rejected' });
+    await Promise.resolve();
+    assert.deepEqual([s.promptQueue.list(), s.codexActivity, armed], [[], 'interrupted', false]);
+  }
 });
 
 test('I4: preparation failure retains the old path with a readable reason and never retries at idle', async t => {

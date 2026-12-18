@@ -226,15 +226,40 @@ function publishReplay(events, items, status, timing) {
       return;
     }
     const isText = Object.values(CHUNKS).includes(entry.kind);
-    const content = entry.chunks ? { text: bounded(entry.chunks.join('')) } : entry.content;
+    const content = entry.chunks ? { ...entry.content, text: bounded(entry.chunks.join('')) } : entry.content;
     const settled = ['in-progress', 'pending'].includes(entry.status)
       ? (status === 'completed' ? (isText ? 'completed' : 'unknown') : status) : entry.status;
     events.publish('item.upsert', { kind: entry.kind, status: settled, content }, { itemId, replay: true, occurredAtMs });
   });
 }
 
+// Bound pictures until the replay has its timestamps. Never follow a history URI.
+function replayPictures() {
+  const sizes = new Map();
+  let bytes = 0;
+  return (item, { mimeType, data }) => {
+    const content = item.content ??= { images: [] }, used = sizes.get(content) ?? 0;
+    if (!['image/png', 'image/jpeg', 'image/webp'].includes(mimeType) || typeof data !== 'string' || used + data.length > 1024 * 1024
+      || !/^[A-Za-z0-9+/]+={0,2}$/.test(data) || content.images.length >= 8) {
+      content.imagesOmitted = true;
+      return;
+    }
+    const image = `data:${mimeType};base64,${data}`;
+    content.images.push(image);
+    sizes.set(content, used + image.length);
+    bytes += image.length;
+    while (bytes > 4 * 1024 * 1024) {
+      const [oldest, size] = sizes.entries().next().value;
+      sizes.delete(oldest);
+      bytes -= size;
+      oldest.images = [];
+      oldest.imagesOmitted = true;
+    }
+  };
+}
+
 function turnItems(events, turnId, replay = false) {
-  const items = new Map();
+  const items = new Map(), picture = replay && replayPictures();
   let textKey = null, textIndex = 0, dropIndex = 0;
   function put(itemId, kind, status, content, occurredAtMs = null) {
     const item = { kind, status, content, occurredAtMs };
@@ -245,7 +270,8 @@ function turnItems(events, turnId, replay = false) {
     items.set(itemId, item);
     if (items.size > 1000) items.delete(items.keys().next().value);
   }
-  function chunk(kind, text, occurredAtMs) {
+  function chunk(kind, block, occurredAtMs) {
+    const { text } = block;
     if (replay) {
       if (items.get(textKey)?.kind !== kind) {
         textKey = `${turnId}:text:${++textIndex}`;
@@ -253,6 +279,7 @@ function turnItems(events, turnId, replay = false) {
       }
       const item = items.get(textKey);
       if (item.occurredAtMs === null && occurredAtMs !== null) item.occurredAtMs = occurredAtMs;
+      if (block.type === 'image') return picture(item, block);
       item.chunks.push(text);
       item.length += text.length;
       if (item.length > 524288) {
@@ -290,7 +317,8 @@ function turnItems(events, turnId, replay = false) {
   return {
     update(value, envelope) {
       const kind = CHUNKS[value.sessionUpdate], occurredAtMs = updateTimestamp(value, envelope);
-      if (kind && (replay || kind !== 'user-message') && value.content?.type === 'text' && typeof value.content.text === 'string') chunk(kind, value.content.text, occurredAtMs);
+      const block = value.content, text = block?.type === 'text' && typeof block.text === 'string';
+      if (kind === 'user-message' ? replay && (text || block?.type === 'image') : kind && text) chunk(kind, block, occurredAtMs);
       else if (['tool_call', 'tool_call_update'].includes(value.sessionUpdate)) tool(value, occurredAtMs);
     },
     drop(bytes) {

@@ -13,6 +13,7 @@ import { toggleDictation, useVoice } from '../voice/voice-input';
 import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
 import { ProjectImageDialog } from './ProjectImageDialog';
+import { skipUnseenOnTab } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
 
@@ -95,6 +96,15 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const [menuOpen, setMenuOpen] = useState(false);
   const [imageOpen, setImageOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
+  // Heard on the document, so a Tab into this card from the one before or after it also passes over what the card hides.
+  useEffect(() => {
+    const page = card.current?.ownerDocument;
+    if (focused || hidden || !page) return;
+    const onKey = (event: KeyboardEvent) => { if (event.key === 'Tab' && !event.defaultPrevented && card.current) skipUnseenOnTab(card.current); };
+    page.addEventListener('keydown', onKey, true);
+    return () => page.removeEventListener('keydown', onKey, true);
+  }, [focused, hidden]);
   const activeTerminalId = useActiveTerminal(project.id);
   const terminals = visibleTerminals(project.terminals, focused);
   const first = terminals[0];
@@ -153,7 +163,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
   const told = nativeTold || project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === error);
   const showActivity = focused && activityOpen;
   const recording = useVoice().recording === currentTerminal?.id;
-  return <article
+  return <article ref={card}
     className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${roundComplete ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
     tabIndex={-1}

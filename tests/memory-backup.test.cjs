@@ -493,6 +493,29 @@ test('rebuilding an old backup also cleans its derived search text', async t => 
   } finally { reopened.close(); }
 });
 
+test('a busy rename during replacement preserves the database and backup, clears the marker and permits a retry', async t => {
+  const { filename, backupDir } = location(t);
+  const db = openMemoryDb(filename);
+  timeline(createMemoryWriter(db, { spoolDir: null }), 'saved', 'From backup');
+  const { file } = await exportBackupJsonl(db);
+  db.close();
+  const backup = fs.readFileSync(file), damaged = Buffer.from('damaged database'), rename = fs.renameSync;
+  fs.writeFileSync(filename, damaged);
+  for (const busy of ['original', 'replacement']) {
+    const lock = t.mock.method(fs, 'renameSync', (from, to) => {
+      if (busy === 'original' ? from === filename : to === filename && path.basename(from).startsWith('memory.rebuild-')) {
+        throw Object.assign(new Error('File in use'), { code: 'EBUSY' });
+      }
+      return rename(from, to);
+    });
+    await assert.rejects(rebuildFromBackup(filename, backupDir), { code: 'EBUSY' });
+    lock.mock.restore();
+    assert.deepEqual([fs.readFileSync(filename), fs.readFileSync(file), fs.existsSync(filename + '.recovering')], [damaged, backup, false]);
+  }
+  const result = await rebuildFromBackup(filename, backupDir);
+  assert.deepEqual([result.usedBackup, fs.readFileSync(result.corruptCopy)], [file, damaged]);
+});
+
 test('an interrupted rebuild resumes from backup without creating an empty database', async t => {
   const { filename, backupDir } = location(t);
   const database = openMemoryDb(filename);

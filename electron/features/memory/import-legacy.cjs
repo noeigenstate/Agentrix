@@ -3,6 +3,7 @@ const path = require('node:path');
 const { execFile: execute } = require('node:child_process');
 const { isDeepStrictEqual, promisify } = require('node:util');
 const { createHash } = require('node:crypto');
+const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const {
   FINAL_STATES, batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable,
   legacyIncidentInfo, projectPath, runInTx, timelineId, updateRow,
@@ -118,24 +119,35 @@ function receiptArgs(argv = []) {
   return flags;
 }
 
-function endedEvent(receipt) {
-  const event = receipt?.ended;
-  return event?.type === 'dispatch.ended' && event.id === receipt.id ? event : null;
+// A failed start can precede a real end. Only a settled receipt proves that it was the final outcome.
+function detachedEnd(receipt, now) {
+  if (!receipt || receipt.format != null && (receipt.format !== 'agentrix.detached-run' || receipt.version !== 2)) return null;
+  const { id, ended, startFailed } = receipt;
+  if (ended != null) {
+    const at = number(ended.at) ?? time(receipt.endedAt);
+    return ended.type === 'dispatch.ended' && ended.id === id && at != null ? { ...ended, at } : null;
+  }
+  if (startFailed != null) {
+    if (receipt.settled !== true || !object(startFailed) || !string(startFailed.code, startFailed.message) || startFailed.id != null && startFailed.id !== id
+      || startFailed.type != null && startFailed.type !== 'dispatch.start-failed') return null;
+    return { at: time(receipt.endedAt, startFailed.at) ?? now, reason: startFailed.code === 'timeout' ? 'unconfirmed' : 'error',
+      detail: string(startFailed.message), exitCode: number(receipt.exitCode) ?? number(startFailed.exitCode) ?? 1 };
+  }
+  return time(receipt.endedAt) == null || receipt.format && !receipt.settled ? null : { at: receipt.endedAt, reason: receipt.endReason };
 }
-const detachedEndTime = receipt => time(endedEvent(receipt)?.at, receipt?.endedAt);
 
 function startedEvent(receipt) {
   const event = receipt?.started;
   return event?.type === 'dispatch.started' && event.id === receipt.id ? event : null;
 }
 
-function makeLegacyRun(journal, receipt, now, agentHint) {
+function makeLegacyRun(journal, receipt, ended, now, agentHint) {
   const id = journal?.id ?? receipt.id, flags = receiptArgs(receipt?.argv);
   const flag = name => flags.get(name)?.at(-1);
-  const started = startedEvent(receipt), ended = endedEvent(receipt);
+  const started = startedEvent(receipt);
   const at = time(receipt?.createdAt, receipt?.startedAt, started?.at);
   const began = time(receipt?.startedAt, started?.at);
-  const finished = detachedEndTime(receipt) ?? time(journal?.time);
+  const finished = ended?.at ?? time(journal?.time);
   const reason = string(ended?.reason, receipt?.endReason, journal?.reason);
   const status = finished != null || journal ? FINAL_STATES[reason] ?? 'handed_back' : started || receipt?.confirmedAt ? 'running' : 'queued';
   const origin = receipt ? 'legacy_detached' : 'legacy_journal';
@@ -180,9 +192,12 @@ function legacyRunEvent(db, task, run, from = null) {
   }, { duplicate: true });
 }
 
-function completeImportedRun(db, existing, task, run, receipt) {
+function completeImportedRun(db, existing, task, run, receipt, ended, teamDir) {
   const live = existing.origin_source === 'live';
-  if (live && (existing.ended_at != null || detachedEndTime(receipt) == null)) return existing;
+  if (live && (existing.ended_at != null || !ended)) return existing;
+  if (existing.ended_at == null && ended && (existing.helper_pid && processAlive(existing.helper_pid) !== false
+    || receipt.helperPid && processAlive(receipt.helperPid) !== false
+    || teamDir && runLiveness(path.join(teamDir, 'board'), existing.id) !== false)) return existing;
   if (existing.agent === 'unknown' && run.agent !== 'unknown') {
     updateRow(db, 'runs', existing.id, { agent: run.agent });
     existing = { ...existing, agent: run.agent };
@@ -192,7 +207,7 @@ function completeImportedRun(db, existing, task, run, receipt) {
   const values = Object.fromEntries(finishFields.filter(field => run[field] != null).map(field => [field, run[field]]));
   if (existing.provider_session_id == null && run.provider_session_id != null) values.provider_session_id = run.provider_session_id;
   if (run.observed_model !== 'unreported') values.observed_model = run.observed_model;
-  if (live && existing.pending_handback_json && endedEvent(receipt)) {
+  if (live && existing.pending_handback_json && ended) {
     applySpoolOperation(db, 'finalizeRun', { id: 'receipt:' + run.id, at: run.ended_at, args: [{ run_id: run.id, ...values }] });
     return getRow(db, 'runs', run.id);
   }
@@ -209,9 +224,7 @@ function completeImportedRun(db, existing, task, run, receipt) {
 const isJournalEnd = row => ROLES_ENDED.has(row.type) && !!string(row.id) && (row.type === 'end' || Object.hasOwn(row, 'session'));
 // A current-format receipt that has not ended belongs to a helper that records its own run, perhaps a moment after the
 // receipt appears. It is live, not history: claiming it gave that run a legacy task. The import takes it once it ends.
-const liveReceipt = receipt => receipt.format === 'agentrix.detached-run' && !receipt.settled && detachedEndTime(receipt) == null;
-
-function importRuns(db, journal, receipts, summary, now) {
+function importRuns(db, journal, receipts, summary, now, teamDir) {
   const ends = new Map(), hints = new Map(), byRun = new Map(), bySession = new Map();
   for (const row of journal) {
     if (isJournalEnd(row)) ends.set(row.id, row);
@@ -220,18 +233,23 @@ function importRuns(db, journal, receipts, summary, now) {
       hints.set(row.id, known === undefined || known === row.agent ? row.agent : null);
     }
   }
-  const detached = new Map(receipts.filter(receipt => ends.has(receipt.id) || !liveReceipt(receipt)).map(receipt => [receipt.id, receipt]));
+  const detached = new Map();
+  for (const receipt of receipts) {
+    const ended = detachedEnd(receipt, now);
+    if (!ended && receipt.format === 'agentrix.detached-run' && !ends.has(receipt.id)) continue;
+    detached.set(receipt.id, { receipt, ended });
+  }
   summary.detached_matched = [...detached.keys()].filter(id => ends.has(id)).length;
   for (const id of new Set([...ends.keys(), ...detached.keys()])) {
-    const end = ends.get(id), receipt = detached.get(id);
-    const { task, run } = makeLegacyRun(end, receipt, now, hints.get(id));
+    const end = ends.get(id), { receipt, ended } = detached.get(id) ?? {};
+    const { task, run } = makeLegacyRun(end, receipt, ended, now, hints.get(id));
     let existing = getRow(db, 'runs', id);
     if (!existing) {
       summary.tasks += insertRow(db, 'tasks', task, { duplicate: true });
       summary.runs += insertRow(db, 'runs', run, { duplicate: true });
       legacyRunEvent(db, task, run);
       existing = run;
-    } else existing = completeImportedRun(db, existing, task, run, receipt);
+    } else existing = completeImportedRun(db, existing, task, run, receipt, ended, teamDir);
     byRun.set(id, existing);
     const session = existing.provider_session_id, when = time(end?.time, existing.ended_at);
     if (end && session && when != null) {
@@ -374,9 +392,9 @@ function importMarkdown(db, sources, memory, importRow, now) {
   }
 }
 
-function importTeamSources(db, summary, now, sources, receipts) {
+function importTeamSources(db, summary, now, sources, receipts, teamDir) {
   const journal = sources.filter(file => file.kind === 'journal'), memory = sources.filter(file => file.kind === 'memory');
-  const links = importRuns(db, journal.flatMap(file => file.rows ?? []), receipts, summary, now);
+  const links = importRuns(db, journal.flatMap(file => file.rows ?? []), receipts, summary, now, teamDir);
   const accumulated = new Map();
   const importRow = row => importMemoryRow(db, summary, now, links, accumulated, row);
   for (const file of journal) for (const row of file.rows ?? []) file[importJournalRow(db, summary, now, links, row)]++;
@@ -566,7 +584,7 @@ async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, arch
   ]);
   const rounds = readLines(archive, summary);
   runInTx(db, () => {
-    importTeamSources(db, summary, now, sources, receipts);
+    importTeamSources(db, summary, now, sources, receipts, teamDir);
     batchChangedPaths(db, indexed => {
       importArchive(db, summary, now, rounds, archiveRoot, indexed);
       importGit(db, summary, git, indexed);
@@ -583,4 +601,4 @@ async function importLegacyProject(db, { teamDir, teamFiles, detachedFiles, arch
   return { ...summary, files: sources.map(({ rows, text, ...file }) => file), took_ms: performance.now() - start };
 }
 
-module.exports = { importLegacyProject, listDetachedFiles };
+module.exports = { importLegacyProject, listDetachedFiles, detachedEnd };

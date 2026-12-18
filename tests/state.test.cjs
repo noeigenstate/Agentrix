@@ -25,6 +25,44 @@ test('adding the same real folder twice keeps one project', t => {
   assert.equal(store.projects.length, 1);
 });
 
+test('failed workspace saves leave projects, both histories and terminal records intact', t => {
+  const { store, directory, project } = fixture(t);
+  const remote = store.addSSH({ host: 'fixture', path: '/work' }).project;
+  const owner = store.addTerminal(remote.id, { ownerShell: true }), other = store.addTerminal(remote.id);
+  store.removeTerminal(remote.id);
+  const split = store.findTerminal(owner).record;
+  const current = () => [store.projects, store.history, store.sshHistory, project, remote, split];
+  const before = structuredClone(current());
+  t.mock.method(store, 'save', () => { throw new Error('disk full'); });
+  for (const change of [
+    () => store.reorderProjects([remote.id, project.id]), () => store.add(directory), () => store.addSSH({ host: 'fixture', path: '/next' }),
+    () => store.remove(project.id), () => store.remove(remote.id), () => store.forget(project.path), () => store.clearHistory(),
+    () => store.forgetSSH(remote.ssh.host, remote.path), () => store.clearSSHHistory(),
+    () => store.addTerminal(project.id), () => store.setTerminalOrder(project.id, [project.id]), () => store.removeTerminal(other),
+  ]) {
+    assert.throws(change, /disk full/);
+    assert.deepEqual(current(), before, String(change));
+  }
+});
+
+test('failed workspace saves allow the same completion and acknowledgment to be retried without another alert', t => {
+  const { store, project } = fixture(t), { id } = project;
+  const fail = change => {
+    const before = structuredClone(project), save = t.mock.method(store, 'save', () => { throw new Error('disk full'); });
+    assert.throws(change, /disk full/);
+    save.mock.restore();
+    assert.deepEqual(project, before);
+  };
+  fail(() => store.expectCompletion(id));
+  fail(() => store.complete(id, 'idle'));
+  store.expectCompletion(id);
+  fail(() => store.complete(id, 'turn'));
+  assert.equal(store.complete(id, 'turn'), true);
+  fail(() => store.acknowledge(id));
+  store.acknowledge(id);
+  assert.equal(store.complete(id, 'background'), false);
+});
+
 test('E5 local project identity follows the filesystem spelling on case-insensitive volumes', t => {
   const { store, directory } = fixture(t);
   const folder = path.join(directory, 'Mixed Case'), alias = path.join(directory, 'mixed case');

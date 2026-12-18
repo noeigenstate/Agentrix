@@ -330,6 +330,25 @@ async function resumeScripted(t, spec = {}, scriptOptions = {}) {
   return { ...agy, runtime, events, resumed, ...(loaded ? { load: await loaded } : {}), ...(init ? { init: await init } : {}) };
 }
 
+test('agy owner replay keeps pictures with their text and keeps an unavailable picture as a message', async t => {
+  const { say, load, resumed, runtime } = await resumeScripted(t);
+  const chunk = (content, sessionUpdate = 'user_message_chunk') => say({ method: 'session/update', params: { sessionId: SESSION, update: { sessionUpdate, content } } });
+  const next = () => chunk({ type: 'text', text: 'OK' }, 'agent_message_chunk');
+  const image = { type: 'image', mimeType: 'image/png', data: 'AQID' };
+  chunk({ type: 'text', text: 'look ' }); chunk(image); chunk({ type: 'text', text: 'here' });
+  chunk({ ...image, mimeType: 'image/webp', data: 'BAUG' }); next();
+  chunk(image); next(); chunk({ type: 'image', uri: 'file:///missing.png' }); next();
+  chunk({ ...image, data: 'bad@data' }); next(); chunk({ ...image, data: 'A'.repeat(1024 * 1024 + 4) });
+  say({ id: load.id, result: { sessionId: SESSION, configOptions: [{ id: 'mode', currentValue: 'default', options: [] }] } });
+  await resumed;
+  const items = runtime.snapshot().events.filter(event => event.payload.kind === 'user-message');
+  assert.deepEqual(items.map(event => event.payload.content), [
+    { text: 'look here', images: ['data:image/png;base64,AQID', 'data:image/webp;base64,BAUG'] },
+    { text: '', images: ['data:image/png;base64,AQID'] },
+    ...Array(3).fill({ text: '', images: [], imagesOmitted: true }),
+  ]);
+});
+
 test('a resume waits for agy as long as it replays, and fails once after a silence of thirty seconds without trying again', { timeout: 10000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const replaying = await resumeScripted(t);
@@ -803,6 +822,36 @@ test('throttles unwritten mid-turn probes, keeps turn-end fallback, and survives
   assert.equal(runtime.snapshot().events.find(event => event.type === 'routing.updated').payload.reason, 'model_unverified');
 });
 
+test('agy owner snapshots keep pictures, including pictures alone, and mark ones too large for the event', async t => {
+  const { runtime, events, say, until, update } = await startScriptedRole(t, { spec: { owner: 'gui' } });
+  const images = ['data:image/jpeg;base64,AQID'], caption = { ...input('look'), images }, picture = { ...input('', 'picture'), images };
+  const large = { ...input('', 'large'), images: ['data:image/png;base64,' + 'A'.repeat(1024 * 1024)] };
+  for (const message of [caption, picture, large]) {
+    const prompt = until('session/prompt'), idle = events.wait(event => event.payload.state === 'idle');
+    await runtime.send(message.text ? { ...message, roomNote: 'for the model only' } : message);
+    const { id } = await prompt;
+    update({ sessionUpdate: 'user_message_chunk', content: { type: 'image', mimeType: 'image/jpeg', data: 'AQID' } });
+    say({ id, result: { stopReason: 'end_turn' } });
+    await idle;
+  }
+  const items = runtime.snapshot().events.filter(event => event.payload.kind === 'user-message');
+  assert.deepEqual(items.map(event => event.payload.content), [caption, picture, { ...input('', 'large'), images: [], imagesOmitted: true }]);
+});
+
+test('an agy owner stop keeps each unstarted message once, including on disconnect, and never returns an internal message', async t => {
+  const { runtime, events, until, child } = await startScriptedRole(t, { spec: { owner: 'gui' } });
+  const prompt = until('session/prompt'), waiting = { ...input('later'), images: ['data:image/png;base64,AQID'] };
+  await runtime.send(input('first')); await prompt;
+  await runtime.send(waiting); await runtime.send({ ...input('wake'), internal: true });
+  await runtime.interrupt(); await runtime.interrupt();
+  assert.equal((await runtime.send(waiting)).status, 'rejected');
+  await runtime.send(input('last'));
+  child.emit('exit', 1);
+  const users = events.all.filter(event => event.payload.kind === 'user-message');
+  assert.deepEqual(users.map(event => event.payload.content), [input('first'), { ...waiting, unsent: true }, { ...input('last'), unsent: true }]);
+  assert.deepEqual(users.slice(1).map(event => [event.itemId, event.payload.status]), [['later', 'interrupted'], ['last', 'interrupted']]);
+});
+
 test('a plain stop rejects queued input, also while cancelling, and keepQueue goes on to the next prompt', { timeout: 10000 }, async t => {
   const { runtime, events, written, say, until, settle } = await startScriptedRole(t);
   const receipts = id => events.all.filter(event => event.type === 'input.receipt' && event.payload.clientMessageId === id).map(event => event.payload.status);
@@ -829,6 +878,7 @@ test('a plain stop rejects queued input, also while cancelling, and keepQueue go
   await idle;
   await settle();
   assert.deepEqual(prompts(), ['one', 'two']);
+  assert.ok(!events.all.some(event => event.payload.content?.unsent));
 });
 
 test('a cancel agy never answers disconnects the session with cancel_timeout and stops its process', { timeout: 10000 }, async t => {

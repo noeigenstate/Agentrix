@@ -307,6 +307,10 @@
     "tests/files-preview.test.cjs": [
       "electron/features/files/BOUNDARY.md"
     ],
+    "tests/remote-files.test.cjs": [
+      "electron/features/files/BOUNDARY.md",
+      "electron/features/ssh/BOUNDARY.md"
+    ],
     "tests/role-steps.test.cjs": [
       "src/features/reading/BOUNDARY.md",
       "src/features/native-session/BOUNDARY.md"
@@ -627,7 +631,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "638e41742d5879dd873a32674c77bf7fc075883ab983ba6aa39557020756a3b3",
+      "digest": "f5ee20c5cec21eb016a45827b6b07d1242c8101295e8fc6f60a01355a6a0776b",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

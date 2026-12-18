@@ -405,3 +405,38 @@ test('Markdown removes remote image sources before putting preview markup into t
     ]);
   } finally { if (saved === undefined) delete global.window; else global.window = saved; }
 });
+
+test('typing during a save that answers with a re-cut page follows onto it, or is refused when its text moved away', async t => {
+  const ui = editor(); t.after(() => ui.restore()); ui.render(); await ui.settle();
+  ui.edit('riginal'); ui.tick(); ui.edit('riginalX');
+  // The host answers with its fixed page: the deleted byte pulled "+" in from the next page.
+  ui.saves[0].resolve(preview('riginal+', 'r2')); await ui.settle();
+  assert.deepEqual(ui.saves[1].args, ['p', 'test.txt', 0, 'r2', 'riginalX+']);
+  assert.equal(textarea(ui).props.value, 'riginalX+');
+  ui.saves[1].resolve(preview('riginalX+', 'r3')); await ui.settle();
+  ui.edit('riginalX+E'); ui.tick(); ui.edit('riginalX+EF');
+  // Now "E" moved to the next page while "F" was typed after it: the draft is kept and never written over that page.
+  ui.saves[2].resolve(preview('riginalX+', 'r4')); await ui.settle(); ui.tick(); await ui.settle();
+  ui.save(); await ui.settle();
+  assert.equal(ui.saves.length, 3, 'no later save writes this draft'); assert.equal(textarea(ui).props.value, 'riginalX+EF');
+  assert.match(text(ui), /位置变了/); assert.equal(ui.dirties.at(-1), true);
+});
+
+test('text files keep refresh and copy while editing; refresh asks first when unsaved, and a save conflict offers it', async t => {
+  const reads = [], copies = [];
+  let answer = 'cancel';
+  const ui = editor(false, {
+    readFile: async (...args) => { reads.push(args); return preview(`v${reads.length}`); },
+    copy: async value => { copies.push(value); return { ok: true }; },
+    confirmEditorClose: async () => { ui.confirms.push(true); return { ok: true, value: answer }; },
+  });
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  assert.ok(textarea(ui), 'text opens in the editor');
+  ui.edit('draft'); await button(ui, '复制文件内容').props.onClick(); assert.deepEqual(copies, ['draft']);
+  button(ui, '刷新文件').props.onClick(); await ui.settle();
+  assert.equal(ui.confirms.length, 1); assert.equal(reads.length, 1); assert.equal(textarea(ui).props.value, 'draft');
+  ui.save(); ui.saves[0].resolve({ ok: false, error: '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。' }); await ui.settle();
+  const beside = find(ui, node => node.type === 'button' && node.props.className === 'text-button' && node.props.children === '刷新文件');
+  answer = 'discard'; beside.props.onClick(); await ui.settle();
+  assert.equal(ui.confirms.length, 2); assert.equal(reads.length, 2); assert.equal(textarea(ui).props.value, 'v2');
+});

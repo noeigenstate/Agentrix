@@ -77,7 +77,7 @@ const EDIT_TOOLS = ['Edit', 'Write', 'MultiEdit', 'NotebookEdit'];
 const WORKER_DENIED = ['EnterPlanMode', 'Agent', 'Task', 'ExitPlanMode', 'AskUserQuestion'];
 const READ_ONLY_DENIED = [...EDIT_TOOLS, ...WORKER_DENIED, 'mcp__*'];
 const ROLE_MCP_TOOLS = Object.freeze(['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get',
-  'task_board', 'file_history', 'check_result', 'reply_owner']);
+  'task_board', 'file_history', 'check_result', 'reply_owner', 'long_wait']);
 const roleResultConfig = ({ toolNames, ...server }) => ({ mcpServers: { agentrix_role: server } });
 
 const FORBIDDEN_GIT_OPERATIONS = ['commit', 'push', 'reset --hard'];
@@ -335,7 +335,7 @@ function workerRules(rules) {
 // `sshImages` names how an SSH project's room pictures reach the role: 'broker' keeps them in main for its broker run,
 // 'upload' sends them to the server as image IDs. `imageInputBySession` marks a CLI whose session decides image input.
 const claudeWorker = Object.freeze({
-  roomImages: true, sshImages: 'broker',
+  roomImages: true, sshImages: 'broker', longWaitMs: 45_000,
   // Every Claude role runs through main's SDK broker; only the Lab's sandbox, which has no broker, runs Claude Code itself.
   command: () => 'broker', labCommand: claudeCommand, policy: claudePolicy, validate: claudeOptions, ...workerOutput(claudeRecord),
   resultServer: roleResultConfig,
@@ -354,7 +354,7 @@ const claudeWorker = Object.freeze({
   }),
 });
 const codexWorker = Object.freeze({
-  roomImages: true, sshImages: 'upload',
+  roomImages: true, sshImages: 'upload', longWaitMs: 50_000,
   command: () => 'native', leadMode: () => 'codex', allowFastDowngrade: true,
   validate: options => { if (options.permission) throw new Error('--permission is only for Claude'); },
   ...workerOutput(codexRecord), roleArgs: readOnlyArgs,
@@ -369,6 +369,7 @@ const codexWorker = Object.freeze({
 
 const agyWorker = Object.freeze({
   roomImages: true, sshImages: 'upload', imageInputBySession: true,
+  longWaitMs: 120_000, // Measured on 1.5.25: the client ends an MCP call after 180 s.
   command: () => 'broker', leadMode: structured => structured ? 'native-independent' : null, brokerMethod: 'agy-acp.run', observedRouting: true, recoversDeniedTurn: true,
   sshRuntime: true,
   resultServer: agyBrokerRequired, cliEnvironment: agyBrokerRequired,
@@ -391,6 +392,9 @@ const agyWorker = Object.freeze({
 
 const workers = new Map([['claude', claudeWorker], ['agy', agyWorker], ['codex', codexWorker]]);
 const workerOf = id => workers.get(id);
+// A role without a memory binding may be using any client, also one whose call deadline nobody measured.
+const UNKNOWN_WAIT_MS = 15_000;
+const roleWaitLimit = id => workerOf(id)?.longWaitMs ?? UNKNOWN_WAIT_MS;
 const readOnlyNotice = access => access === 'read' ? 'The role definition permits read-only access. Any editable scope was ignored.' : undefined;
 const workerIds = () => [...workers.keys()];
 const brokerMethods = new Set([...workers.values()].map(worker => worker.brokerMethod).filter(Boolean));
@@ -415,7 +419,7 @@ function sameWorkerModel(left, right) {
 }
 
 module.exports = { workerOf, readOnlyNotice, workerIds, brokerMethods, claudeSettings, codexSettings, agentOfModel, manifestOfModel,
-  workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS,
+  workerManifest, workerLocalModel, workerModelKey, ROLE_MCP_TOOLS, roleWaitLimit,
   defaultWorkerRules: codexWorker.rules, isReadOnly, word, count,
   READ_ONLY_MODE, READ_TOOLS, EDIT_TOOLS, READ_ONLY_DENIED, WORKER_DENIED, workerToolArgs, workerToolEnvironment, forbiddenGit, workerRefusal, serverFile,
   killsByName, KILL_BY_NAME_HINT, KILL_BY_NAME_REFUSAL, refusalHint };

@@ -212,7 +212,7 @@ test('worktrees share team state and outside git the helper behaves as before', 
   assert.match(captured.brief.slice(context), /^## Your task\n- [\da-f-]+ \| queued \| Task A\n- Allowed files src\/a\.js/);
   assert.ok(context > 2 && scope > context);
   assert.equal(captured.brief.slice(0, context) + captured.brief.slice(scope),
-    briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n')).toString());
+    briefOf({ cwd: f.runtime, allow: ['src/a.js'] }, Buffer.from('Whole plan.\n'), null, { id: randomUUID() }).toString());
   assert.doesNotMatch(captured.brief, /# Project memory|# Working now|# Roundtable before work/);
   assert.match(briefOf({ cwd: f.runtime, allow: [] }, Buffer.from('plain')).toString(), /# Plain replies[\s\S]*# Task\n\nplain$/);
 });

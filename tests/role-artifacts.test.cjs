@@ -32,19 +32,20 @@ test('finish_role validates UTF-8 bytes, findings and nested fields before writi
     { answer: 'ok', needsDecision: null }, { answer: 'ok', needsDecision: [{ question: 'Q', options: [{ label: 'A' }], recommendation: 'A' }] },
     { answer: 'ok', needsApproval: [{ action: 'Publish' }] }, { answer: 'ok', unexpected: [] },
     { answer: 'ok', verification: { ran: [{ command: 'test', result: 'unknown', note: 'why' }], unverified: [] } },
-  ]) await assert.rejects(tools.finish_role({ deadEnds: [], ...args }), /Invalid finish_role arguments/);
+  ]) await assert.rejects(tools.finish_role({ deadEnds: [], risks: [], ...args }), /Invalid finish_role arguments/);
   assert.equal(await readRoleResultFile(folder, runId), null);
-  await tools.finish_role({ answer: 'a'.repeat(200 * 1024), findings: Array(20).fill('𠮷'.repeat(1000)), deadEnds: [] });
+  await tools.finish_role({ answer: 'a'.repeat(200 * 1024), findings: Array(20).fill('𠮷'.repeat(1000)), deadEnds: [], risks: [] });
   assert.equal((await readRoleResultFile(folder, runId)).calls, 1);
 });
 
-test('the role result MCP exposes one tool and stores a single versioned JSON line', async t => {
+test('the role result MCP exposes long_wait and stores a single versioned JSON line with risks', async t => {
   const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
   const roleServer = roleResultServer(path.join(root, 'dispatch.cjs'), runId, folder);
   assert.deepEqual(roleServer, { command: process.execPath, args: [path.join(root, 'dispatch.cjs'), 'mcp-role', runId, folder],
     env: { ELECTRON_RUN_AS_NODE: '1' }, toolNames: ROLE_MCP_TOOLS });
   const roles = createRoleResultTools({ folder, runId, now: () => 123 });
   const args = { answer: '# Answer\nA line', findings: ['checked'], deadEnds: [],
+    risks: ['access', 'data-loss', 'outward', 'concurrency', 'crash-recovery'].map(kind => ({ kind, where: 'src/item.js', why: 'Changed the workflow' })),
     needsDecision: [{ question: 'Proceed?', options: [{ label: 'Yes', effect: 'Publish' }], recommendation: 'Yes' }],
     needsApproval: [{ action: 'Publish', reason: 'Needs approval' }],
     verification: { ran: [{ command: 'node --test', result: 'pass', note: 'offline' }], unverified: ['production'] } };
@@ -55,7 +56,8 @@ test('the role result MCP exposes one tool and stores a single versioned JSON li
   const output = new Writable({ write(chunk, _encoding, done) { responses.push(JSON.parse(chunk)); done(); } });
   await serve({ roles, input, output, name: ROLE_RESULT_SERVER });
   assert.equal(responses[0].result.serverInfo.name, ROLE_RESULT_SERVER);
-  assert.deepEqual(responses[1].result.tools.map(tool => tool.name), ['finish_role']);
+  assert.deepEqual(responses[1].result.tools.map(tool => tool.name), ['finish_role', 'long_wait']);
+  assert.deepEqual(responses[1].result.tools[0].inputSchema.required, ['answer', 'deadEnds', 'risks']);
   assert.deepEqual(JSON.parse(responses[2].result.content[0].text), { saved: true, calls: 1 });
   const text = await fs.readFile(path.join(folder, 'result.json'), 'utf8');
   assert.equal(text.match(/\n/g).length, 1);
@@ -63,6 +65,21 @@ test('the role result MCP exposes one tool and stores a single versioned JSON li
   assert.deepEqual(JSON.parse(text), expected);
   assert.deepEqual(await readRoleResultFile(folder, runId), expected);
   await assert.rejects(readRoleResultFile(folder, randomUUID()), /different run/);
+});
+
+test('finish_role explains missing risks, rejects invalid entries and preserves the contract retry', async t => {
+  const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
+  let checks = 0;
+  const { tools } = createRoleResultTools({ folder, runId, checkHandback: () => ++checks === 1 && 'Contract changed' });
+  const input = { answer: 'Done', deadEnds: [] }, risk = { kind: 'access', where: 'login', why: 'Permission check' };
+  await assert.rejects(tools.finish_role(input), /needs risks.*kind, where, why.*risks: \[\].*call finish_role again/);
+  for (const item of [{ ...risk, kind: 'other' }, { ...risk, where: ' ' }, { ...risk, why: 0 }, { ...risk, extra: true }, { kind: risk.kind }]) {
+    await assert.rejects(tools.finish_role({ ...input, risks: [item] }), /Invalid finish_role arguments/);
+  }
+  await assert.rejects(tools.finish_role({ ...input, risks: [risk] }), /Contract changed/);
+  assert.equal(await readRoleResultFile(folder, runId), null);
+  assert.deepEqual(await tools.finish_role({ ...input, risks: [risk] }), { saved: true, calls: 1 });
+  assert.deepEqual((await settleRoleResult({ folder, runId, warnings: ['warning'] })).risks, [risk]);
 });
 
 test('Codex puts the result MCP in the read-only worker thread configuration', async t => {
@@ -90,12 +107,12 @@ test('Codex puts the result MCP in the read-only worker thread configuration', a
 test('finish_role serializes requests, replaces the answer and counts successful calls across server launches', async t => {
   const { root } = await fixture(t), { folder } = await createRoleArtifacts(root), runId = randomUUID();
   const { tools } = createRoleResultTools({ folder, runId });
-  const calls = await Promise.allSettled([tools.finish_role({ answer: 'first', findings: ['old'], deadEnds: [] }),
-    tools.finish_role({}), tools.finish_role({ answer: 'second', deadEnds: [] })]);
+  const calls = await Promise.allSettled([tools.finish_role({ answer: 'first', findings: ['old'], deadEnds: [], risks: [] }),
+    tools.finish_role({}), tools.finish_role({ answer: 'second', deadEnds: [], risks: [] })]);
   assert.deepEqual(calls.map(call => call.value?.calls ?? call.status), [1, 'rejected', 2]);
   assert.deepEqual((await readRoleResultFile(folder, runId)).findings, []);
   const next = createRoleResultTools({ folder, runId });
-  assert.equal((await next.tools.finish_role({ answer: 'last', deadEnds: [] })).calls, 3);
+  assert.equal((await next.tools.finish_role({ answer: 'last', deadEnds: [], risks: [] })).calls, 3);
   const result = await settleRoleResult({ folder, runId, answer: 'short acknowledgement', legacyDecision: () => assert.fail('already finished') });
   assert.equal(result.answer, 'last');
   assert.equal(roleNeedsDecision(result), false);
@@ -210,7 +227,7 @@ for (const expired of [false, true]) test(`role_result explains removal by ${exp
     engine: async (args, { onEvent, roleArtifacts }) => {
       if (args.includes('--detach')) {
         await fs.writeFile(path.join(roleArtifacts.folder, 'answer.md'), expired ? 'result' : 'fallback');
-        if (!expired) await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({ answer: 'result', findings: ['checked'], deadEnds: [] });
+        if (!expired) await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({ answer: 'result', findings: ['checked'], deadEnds: [], risks: [] });
         await stampRoleArtifacts(roleArtifacts, 'ended', now - 1);
         onEvent(started(runId, 'claude'));
       } else onEvent(ended(runId, 'exit', { agent: 'claude', result: { source: expired ? 'final-text' : 'finish-role', out: 'answer.md' } }));
@@ -247,7 +264,7 @@ test('handback rules and finish_role tell roles to send only a short confirmatio
   assert.match(tool.inputSchema.properties.deadEnds.description, /repo-relative.*src\/api\/\*\*.*temp script/i);
 
   const deadEnd = { tried: 'Temp probe script', failedBecause: 'Timed out', constraint: 'Use unit fixture', paths: ['tests/role-artifacts.test.cjs'] };
-  await roles.tools.finish_role({ answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd] });
+  await roles.tools.finish_role({ answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd], risks: [] });
   const settled = await settleRoleResult({ folder, runId, answer: 'Saved.' });
   assert.equal(settled.source, 'finish-role');
   assert.equal(settled.answer, 'Full saved handback');
@@ -261,7 +278,7 @@ test('handback rules and finish_role tell roles to send only a short confirmatio
     engine: async (args, { onEvent, roleArtifacts }) => {
       if (args.includes('--detach')) {
         await createRoleResultTools({ folder: roleArtifacts.folder, runId }).tools.finish_role({
-          answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd] });
+          answer: 'Full saved handback', findings: ['detail'], deadEnds: [deadEnd], risks: [] });
         await fs.writeFile(path.join(roleArtifacts.folder, 'answer.md'), 'Saved.');
         await stampRoleArtifacts(roleArtifacts, 'ended', Date.now() - 1);
         onEvent(started(runId, 'claude'));
@@ -281,7 +298,7 @@ test('finish_role refusal for invalid deadEnds paths gives the required format a
   const base = { tried: 'Run helper', failedBecause: 'Failed', constraint: 'Keep repo path' };
   for (const bad of ['/tmp/repro.js', 'C:\\temp\\repro.ps1', '../outside.js', '.', './', 'src/api/', 'src//a.js', 'src/./a.js', '   ', ' /tmp/a.js ']) {
     await assert.rejects(
-      tools.finish_role({ answer: 'Done', deadEnds: [{ ...base, paths: [bad] }] }),
+      tools.finish_role({ answer: 'Done', deadEnds: [{ ...base, paths: [bad] }], risks: [] }),
       /Handback refused: deadEnds paths are repository-relative paths or globs .*no leading \/, drive, \., \.\., or trailing \/.*src\/api\/\*\*.*temp script/i,
       `expected refusal format for ${JSON.stringify(bad)}`,
     );

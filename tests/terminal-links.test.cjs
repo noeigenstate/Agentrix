@@ -138,3 +138,20 @@ test('link resolution opens HTTP URLs and project files while rejecting executab
     await assert.rejects(resolveTerminalLink(project, target), target);
   }
 });
+
+// A root file with its line reads like a URL scheme (README.md:10): the places that tell a file from a protocol share one rule
+// (Markdown.tsx uses it too: tests/reading-paths.test.cjs).
+test('a root file with its line and column opens as a file in every link check; javascript, data and the like stay refused', async t => {
+  const { FILE_POSITION } = require('../electron/terminal-links.cjs');
+  const source = file => require('node:fs').readFileSync(path.join(__dirname, '..', file), 'utf8');
+  for (const file of ['src/features/terminal/TerminalPane.tsx', 'src/features/reading/reading-paths.ts']) assert.ok(source(file).includes(`FILE_POSITION = ${FILE_POSITION};`), file);
+  for (const value of ['README.md:10', 'package.json:5:2', 'Makefile:3']) assert.ok(FILE_POSITION.test(value), value);
+  for (const value of ['javascript:1', 'JavaScript:1:2', 'data:1', 'vbscript:1', 'javascript:alert(1)', 'data:text/html,hi', 'README.md:x', 'a b:1']) assert.ok(!FILE_POSITION.test(value), value);
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-root-links-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const project = { path: directory };
+  for (const name of ['README.md', 'package.json']) await fs.writeFile(path.join(directory, name), 'fixture');
+  assert.deepEqual(await resolveTerminalLink(project, 'README.md:10'), { kind: 'file', path: 'README.md' });
+  assert.deepEqual(await resolveTerminalLink(project, 'package.json:5:2'), { kind: 'file', path: 'package.json' });
+  for (const target of ['javascript:1', 'data:1', 'vbscript:1:2']) await assert.rejects(resolveTerminalLink(project, target), /只支持网页链接和项目内文件/, target);
+});

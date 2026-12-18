@@ -35,6 +35,8 @@ await fs.writeFile(path.join(profile, 'workspace.json'), JSON.stringify({ versio
 // (ASK), the fourth holds a long laid-out answer for the reading view (LONG).
 const env = { ...await offlineDesktopEnvironment(output), AGENTRIX_DATA_DIR: profile, AGENTRIX_TEST_HOME: '1', CODEX_HOME: path.join(output, 'codex-home') }; delete env.ELECTRON_RUN_AS_NODE; delete env.AGENTRIX_DEV_URL;
 const app = await electron.launch({ executablePath: require('electron'), args: [root], cwd: root, env, timeout: 30000 });
+// The probe closes a shell that is still running; nobody is there to answer the native confirmation.
+await app.evaluate(({ dialog }) => { dialog.showMessageBox = async () => ({ response: 1 }); });
 const page = await app.firstWindow(); const errors = [];
 page.on('pageerror', error => errors.push(error.message));
 const waitFor = async (check, what, tries = 150) => { for (let i = 0; i < tries; i++) { if (await check().catch(() => false)) return; await sleep(200); } throw new Error('timed out: ' + what); };

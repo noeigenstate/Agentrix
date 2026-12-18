@@ -170,7 +170,9 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 }
 .activity-routing-rows:lang(en) { --routing-label-width: 128px; }
 .activity-routing-rows[data-dense] { --routing-row-height: 24px; }
-.activity-routing-row.is-unavailable { opacity: 0.45; }
+/* Not in effect (the conversation runs without the team): the whole row, the model's name too, in the secondary ink at regular weight,
+   so it reads as off without fading below the contrast text needs. */
+.activity-routing-row.is-unavailable .activity-routing-model { color: var(--flow-muted); font-weight: 400; }
 .activity-routing-row {
   display: grid; grid-template-columns: var(--routing-label-width) minmax(0, 1fr) max-content;
   grid-template-rows: minmax(var(--routing-row-height), auto); column-gap: 8px; align-items: center;

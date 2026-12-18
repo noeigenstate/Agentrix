@@ -2623,6 +2623,22 @@ test('the draft goes to main once per version when a switch prepares, only an ac
   } finally { hook.done(); }
 });
 
+test('a message refused after main took the draft joins a newer version, and an unchanged draft is not sent again', async () => {
+  const seen = [], state = switchState({ phase: 'preparing' });
+  const hook = handoffHook({ answer: async (...args) => {
+    const { version, undelivered } = args[3].handoff.draft;
+    seen.push([version, undelivered.map(message => message.clientMessageId)]);
+    return { ok: true, value: { changeId: state.changeId, version, accepted: true } };
+  } }, { state });
+  try {
+    hook.render(); await settle(); assert.equal(hook.render().locked, true);
+    hook.render().offer({ text: '', images: [], undelivered: [{ clientMessageId: 'late', text: 'sent just before' }] });
+    hook.render(); await settle(); hook.render(); await settle();
+    assert.deepEqual(seen, [[0, []], [1, ['late']]]);
+    assert.equal(hook.render().locked, true);
+  } finally { hook.done(); }
+});
+
 test('typing beside a picture never serializes the picture: an unchanged draft is no new version, and main gets the same draft', async t => {
   const answers = [], picture = `data:image/png;base64,${'A'.repeat(4 * 1024 * 1024)}`;
   const refused = { ok: true, value: { changeId: 3, version: 0, accepted: false } };

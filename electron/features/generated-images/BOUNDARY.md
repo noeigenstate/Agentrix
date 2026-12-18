@@ -8,7 +8,7 @@ copied into the project's generated-images folder. Runs in the main process; the
 - `electron/features/generated-images/**`
 
 ## Interface
-- `createGeneratedImages` (`electron/features/generated-images/generated-images.cjs`) — render(item, spec, mode) and settle(item, spec, mode), the Codex runtime's renderImage and settleImage; also exports projectCopy, remoteImage (a picture on an SSH project's computer, read back whole) and rawPicture (a WebP picture's own bytes as a data URL)
+- `createGeneratedImages` (`electron/features/generated-images/generated-images.cjs`) — render(item, spec, mode) and settle(item, spec, mode), the Codex runtime's renderImage and settleImage; also exports projectCopy, remoteImage (a picture on an SSH project's computer, read back whole) rawPicture (a WebP picture's own bytes as a data URL) and rawPictureType (the picture type its bytes show)
 
 ## May import
 - `electron/generated-image-path.cjs`

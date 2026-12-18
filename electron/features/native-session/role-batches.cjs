@@ -114,6 +114,7 @@ function receiptEnd(id, receipt) {
   const end = receipt?.ended;
   if (end?.agent) {
     return { type: 'dispatch-end', id, reason: end.reason, exitCode: end.exitCode ?? null, ...(end.stoppedBy && { stoppedBy: end.stoppedBy }),
+      startedAt: receipt.startedAt, endedAt: receipt.endedAt ?? end.at,
       ...((end.needsDecision === true || receipt.needsDecision === true) && { needsDecision: true }),
       ...(count(end.refused) + count(receipt.refused) > 0 && { refused: end.refused ?? receipt.refused }) };
   }

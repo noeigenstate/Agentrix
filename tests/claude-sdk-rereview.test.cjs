@@ -31,6 +31,49 @@ function setup(t, options = {}) {
 const send = session => session.send({ clientMessageId: randomUUID(), text: 'offline work' });
 const result = (cost, extra = {}) => ({ type: 'result', uuid: randomUUID(), subtype: 'success', total_cost_usd: cost, modelUsage: {}, queued_turn_count: 0, ...extra });
 
+test('a Claude approval resumes a running turn but returns an idle background task to idle after the last answer', async t => {
+  const { fake, create } = setup(t), { session, events } = create();
+  await session.start(); await send(session); await until(() => fake.inputs.length === 1);
+  function ask() {
+    const answer = fake.calls[0].options.canUseTool('Bash', { command: 'echo test' }, { decisionReasonType: 'safetyCheck' });
+    const { requestId } = events.findLast(event => event.type === 'request.opened').payload;
+    return decision => { session.answer(requestId, { decision }); return answer; };
+  }
+  await ask()('allow');
+  assert.equal(session.snapshot().state, 'running');
+  fake.emit({ type: 'system', subtype: 'task_started', task_id: 'monitor', is_backgrounded: true });
+  fake.emit(result(0.1)); await until(() => session.snapshot().state === 'idle');
+  for (const decision of ['allow', 'deny']) {
+    const first = ask(), last = ask();
+    await first('deny');
+    assert.equal(session.snapshot().state, 'waiting');
+    assert.deepEqual([(await last(decision)).behavior, session.snapshot().state], [decision, 'idle']);
+  }
+  fake.emit({ type: 'system', subtype: 'task_notification', task_id: 'monitor' });
+  await until(() => session.activity().count === 0);
+});
+
+for (const frame of ['assistant', 'result']) test(`a delayed stop result leaves later input queued until the owner's ${frame} frame starts its turn`, async t => {
+  const { fake, create } = setup(t, { interruptResult: false }), { session, events } = create();
+  await session.start(); await send(session); await until(() => fake.inputs.length === 1);
+  const old = fake.inputs[0].uuid, internal = randomUUID(), next = randomUUID(), stop = session.interrupt();
+  await session.send({ clientMessageId: internal, text: 'wake', internal: true });
+  await session.send({ clientMessageId: next, text: 'next' });
+  await stop;
+  const reply = id => fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: id, message: { content: [{ type: 'text', text: 'ok' }] } });
+  fake.emit(result(0.1, { is_error: true, queued_turn_count: frame === 'assistant' ? 2 : 0 }));
+  await until(() => events.some(event => event.type === 'turn.completed'));
+  assert.equal(session.snapshot().state, 'running');
+  reply(internal); fake.emit(result(0.2, { user_message_uuid: internal, queued_turn_count: 1 }));
+  if (frame === 'assistant') reply(next);
+  fake.emit(result(0.3, { user_message_uuid: next, terminal_reason: 'completed' }));
+  reply(); fake.emit(result(0.4));
+  await until(() => events.filter(event => event.type === 'turn.completed').length === 4);
+  assert.deepEqual(events.filter(e => e.type === 'input.receipt' && e.payload.status === 'unknown').map(e => e.payload.clientMessageId), [old]);
+  assert.deepEqual(events.filter(e => e.type === 'turn.started').map(e => [e.payload.origin, e.payload.clientMessageId]),
+    [['user', old], ['automatic', internal], ['user', next], ['automatic', null]]);
+});
+
 test('N2 owner idle keeps the query and accepts a background automatic turn', async t => {
   const { fake, factory, create, ledger } = setup(t), { session, events } = create();
   await session.start(); await send(session); await until(() => fake.inputs.length === 1);

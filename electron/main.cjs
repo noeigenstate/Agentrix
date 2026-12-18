@@ -13,7 +13,7 @@ const { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings } = requ
 const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
 const { configureApplication, prepareWindowIcon, prepareShellIntegration } = require('./app/platform-startup.cjs');
-const { registerWindowContents, registerWindowLifecycle } = require('./app/window-events.cjs');
+const { registerWindowContents, registerWindowLifecycle, setShortcutRecording } = require('./app/window-events.cjs');
 const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
 const { createImageTools, registerImageIpc } = require('./app/images.cjs');
@@ -33,6 +33,7 @@ const { refreshRemoteRouting } = require('./features/ssh/routing.cjs');
 const { claudeBackgroundEnvironment } = require('./shared/claude-background.cjs');
 const { createNativeHost } = require('./features/native-session/host.cjs');
 const { createCiWatch } = require('./features/ci-watch/index.cjs');
+const { createRoleWaits } = require('./features/role-waits/index.cjs');
 const { createNativeSessions, createNativeUsage } = require('./features/native-session/index.cjs');
 const { createHostInputs } = require('./features/native-session/host-inputs.cjs');
 const { createProjectAccounts } = require('./features/native-session/project-accounts.cjs');
@@ -320,10 +321,9 @@ host.readLeadRoles = async (...args) => {
 Object.assign(host, createTurnActivity(host), createSwitchHost(host), createHostInputs(host), createDispatchIntake(host));
 Object.assign(host, createRoleNotices(host));
 Object.assign(host, createTerminalLifecycle(host), createShellEvents(host), createNativeHost(host), createSshView(host));
-// A conductor lead's background CI watch reads GitHub through project memory and wakes the pane's lead once.
-host.ciWatch = createCiWatch({ report,
-  syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd),
-  wakeLead: (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice) });
+const wakeLead = (terminalId, project, notice) => host.deliverSystemNotice(sessions.get(terminalId), project, notice);
+host.ciWatch = createCiWatch({ report, wakeLead,
+  syncCi: ({ project, cwd, sha, limit, details }) => memory.openProjectMemory(project, 'ci', { sha, limit, details }, cwd) });
 const { initializeNativeSessions, registerUnavailableNative, tellMode, tellRemoteRouting } = host;
 const { onEvent, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
   uploadRemoteImages, stashBrokerImages, clearBrokerImages } = host;
@@ -402,13 +402,31 @@ function publicState() {
   } };
 }
 
-const interventions = createInterventions({ resolve: resolveIntervention, facts: runFacts,
+const pushControl = (runId, control) => dispatchControl?.pushControl(runId, control);
+// Same non-stopping inbox as an intervention, without recording the program's input as the owner's words.
+const reminders = createInterventions({ resolve: resolveIntervention, pushControl });
+host.roleWaits = createRoleWaits({
+  teamOf: (projectId, terminalId) => routing.seatsInfo(projectId, terminalId),
+  readRoleReceipt, readRunView: host.readRunView, settleRoleDelivery: host.settleRoleDelivery,
+  readRoleWaits(folder, runId) {
+    // The project root comes from the admitted call, never from a file the role can edit.
+    for (const { calls } of sessions.values()) {
+      const call = calls?.local && calls.byId(`dispatch:${runId}`);
+      if (call) return require(path.join(integrationDir, 'role-artifacts.cjs')).readRoleWaits(folder, runId, call.cwd);
+    }
+  },
+  processAlive: AgentCalls.alive,
+  fileSize: file => require(path.join(integrationDir, 'role-artifacts.cjs')).roleLogSize(file),
+  remindRole: reminders.interveneAgent, wakeLead, hasRoleNotice: host.hasRoleNotice, markRoleNotice: host.markRoleNotice,
+  report: error => console.warn('Role wait notice failed:', error.code ?? error.message),
+});
+const interventions = createInterventions({ resolve: resolveIntervention, pushControl, facts: runFacts,
   noteInput: (target, messageId, message) => sessions.get(target.terminalId)?.calls?.ownerInput(target.callId, messageId, message),
   onControl: (target, receipt, stopping) => {
     const project = store.findTerminal(target.terminalId)?.project;
     if (project) memory.recordControl(project, target, receipt, stopping);
   },
-  pushControl: (runId, control) => dispatchControl?.pushControl(runId, control), stopRemote: stopRemoteRun, interveneRemote: interveneRemoteRun,
+  stopRemote: stopRemoteRun, interveneRemote: interveneRemoteRun,
   sendDirect: async () => { throw new Error('该子代理没有直达控制通道。'); } });
 host.memberPresence = (info, projectId, terminalId) => {
   const project = store?.projects.find(project => project.id === (projectId ?? store.findTerminal(terminalId)?.project?.id));
@@ -523,6 +541,7 @@ if (!app.requestSingleInstanceLock()) {
     const { listen, handle } = createIpcAdapter({ ipcMain, getWindow: () => window, devUrl, t, report });
     registerCliUpdatesIpc({ handle, cliUpdates });
     listen('app:role-permissions-notice-shown', terminalId => store.acknowledgeRolePermissionsNotice(terminalId));
+    listen('shortcuts:recording', active => setShortcutRecording(window?.webContents, active === true));
     registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,

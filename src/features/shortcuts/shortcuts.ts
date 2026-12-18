@@ -60,10 +60,15 @@ export function actionFor(event: KeyboardEvent): ShortcutAction | null {
 // arrow selects by word where there is text to select, and in an empty box moves between projects.
 const EDITING = new Set(['Ctrl+A', 'Ctrl+C', 'Ctrl+V', 'Ctrl+X', 'Ctrl+Z', 'Ctrl+Y']);
 const SELECTING = new Set(['Ctrl+Shift+Left', 'Ctrl+Shift+Right', 'Ctrl+Shift+Up', 'Ctrl+Shift+Down']);
+// The file editor's own keys (its text and its find box): saving and finding win over a shortcut given the same keys.
+// On macOS the editor answers ⌘ as well, which no shortcut can use.
+export const EDITOR_KEYS: Record<string, string> = { 'Ctrl+S': '保存', 'Ctrl+F': '查找' };
+const EDITOR = '.file-text-editor, .editor-find';
 export function editingKeyInField(event: KeyboardEvent) {
   const target = event.target as Element | null;
   const field = target?.closest?.('input, textarea, select, [contenteditable="true"]');
   if (!field || field.classList.contains('xterm-helper-textarea')) return false;
   const pressed = shortcutFromEvent(event) || '';
+  if (Object.hasOwn(EDITOR_KEYS, pressed) && field.closest(EDITOR)) return true;
   return EDITING.has(pressed) || (SELECTING.has(pressed) && !!('value' in field ? (field as HTMLInputElement).value : field.textContent));
 }

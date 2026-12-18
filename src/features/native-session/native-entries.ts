@@ -147,7 +147,7 @@ export function nativePending(model: NativeModel, sent: readonly SentMessage[], 
   const add = (id: string, prompt: Omit<PendingPrompt, 'id' | 'role'>) => { if (!discarded.has(id)) prompts.set(id, { id, role: 'user', ...prompt }); };
   for (const item of users) {
     const id = idOf(item);
-    if (held(model, item)) {
+    if (item.content.discarded !== true && held(model, item)) {
       (refused(model, item) ? lost : queued).add(id);
       add(id, { text: userText(item), at: item.at ?? 0, sending: false, images: picturesOf(item) });
     }

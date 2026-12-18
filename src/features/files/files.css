@@ -219,6 +219,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .editor-find .icon-button[aria-pressed="true"] { color: var(--text-1); background: var(--bg-selected); }
 .editor-message { padding: 8px 18px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
 .editor-error { font-weight: 600; color: var(--danger); }
+.editor-error .text-button { margin-left: 10px; font-weight: 600; }
 .file-code-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); }
 .file-code-page { position: relative; min-width: 100%; }
 .file-code-page .file-code { position: absolute; }

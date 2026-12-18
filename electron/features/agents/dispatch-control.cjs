@@ -8,6 +8,7 @@ const { accountKey: processAccountKey } = require('./codex-account-usage.cjs');
 const { workerOf, brokerMethods } = require('../cli-adapters/workers.cjs');
 const { diagnosticLine } = require('./start-failure.cjs');
 const { MAX_SEAT_REPLICAS, parseSeatReplica } = require('./call-seat.cjs');
+const { runId: roleId } = require('../team/inbox.cjs');
 
 /**
  * @typedef {{operation:'read'|'edit'|'command'|'network'|'other', toolName:string, cwd:string|null,
@@ -98,12 +99,20 @@ function resultError({ error, reason }) {
 
 const optional = (value, test) => value === undefined || test(value);
 const shortText = limit => value => typeof value === 'string' && value.length <= limit;
-const ciPayload = (method, payload = {}) => method === 'ci.watch'
-  ? optional(payload.commitSha, shortText(64)) && ['timeoutSeconds', 'limit'].every(key => optional(payload[key], Number.isSafeInteger))
-  : method === 'ci.cancel' && ['watchId', 'commitSha'].every(key => optional(payload[key], shortText(160)));
+function leadPayload(method, payload) {
+  if (method === 'risk.waive') {
+    return Array.isArray(payload.runIds) && payload.runIds.length > 0 && payload.runIds.length <= 100 && payload.runIds.every(roleId)
+      && typeof payload.reason === 'string' && !!payload.reason.trim() && [...payload.reason].length <= 1000 && Object.keys(payload).length === 2;
+  }
+  return method === 'ci.watch'
+    ? optional(payload.commitSha, shortText(64)) && ['timeoutSeconds', 'limit'].every(key => optional(payload[key], Number.isSafeInteger))
+    : method === 'ci.cancel' && ['watchId', 'commitSha'].every(key => optional(payload[key], shortText(160)));
+}
 
-// A lead control connection makes one CI watch request for its own pane; the pane and cwd come from main's binding.
-async function leadRequest(service, lead, { method, payload = {} }) {
+// A lead control connection makes one request for its own pane. Only the desktop can bind a waiver to its conversation.
+async function leadRequest(ciWatch, lead, { method, payload = {} }) {
+  if (method === 'risk.waive') return lead.waiveCheck?.(payload) ?? { available: false, reason: 'risk_check_unavailable' };
+  const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
   if (!service) return { available: false, reason: 'ci_watch_control_unavailable' };
   if (method === 'ci.cancel') return service.cancel({ terminalId: lead.projectId, watchId: payload.watchId, commitSha: payload.commitSha });
   return service.watch({ project: lead.project, terminalId: lead.projectId, cwd: lead.cwd, commitSha: payload.commitSha,
@@ -171,11 +180,11 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       if (client.lead) {
         if (value.type !== 'request' || !validId(value.requestId) || client.requested) return socket.destroy();
         client.requested = true;
-        if (!ciPayload(value.method, value.payload ?? {})) {
+        if (!leadPayload(value.method, value.payload ?? {})) {
           return send({ type: 'result', requestId: value.requestId, ok: false, error: 'unsupported_request' });
         }
-        const service = typeof ciWatch === 'function' ? ciWatch() : ciWatch;
-        const result = await leadRequest(service, client.lead, { method: value.method, payload: value.payload ?? {} }).catch(() => ({ available: false, reason: 'ci_watch_failed' }));
+        const result = await leadRequest(ciWatch, client.lead, { method: value.method, payload: value.payload ?? {} })
+          .catch(() => ({ available: false, reason: value.method === 'risk.waive' ? 'risk_check_failed' : 'ci_watch_failed' }));
         send({ type: 'result', requestId: value.requestId, ok: true, value: result });
         return;
       }
@@ -348,8 +357,7 @@ function connectDispatchControl({ address, runId, projectId, sessionKey, capabil
   });
 }
 
-// One request on a short control connection with the pane's credentials from its bootstrap file: ci.watch or ci.cancel
-// for a leadControl registration.
+// One request on a short control connection with the pane's credentials from its bootstrap file.
 async function requestControl(bootstrap, registration, method, payload) {
   if (!bootstrap || fs.statSync(bootstrap).size > 256 * 1024) throw new Error('Role control is unavailable.');
   const { controlAddress: address, projectId, sessionKey, controlCapability: capability } = JSON.parse(fs.readFileSync(bootstrap, 'utf8').replace(/^﻿/, ''));

@@ -1,0 +1,188 @@
+require('./fixtures/team-isolation.cjs');
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const { createRoleWaits } = require('../electron/features/role-waits/index.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+
+const minute = 60_000;
+const project = { id: 'project', kind: 'local', path: '/project' };
+const roles = [{ id: 'inspector', fresh: true, enabled: true }, { id: 'builder', fresh: false, enabled: true }];
+const route = { model: 'test', effort: null, fast: null };
+const wait = (minutes, patch) => ({ id: randomUUID(), what: 'build', minutes, done: 'exit', startedAt: 0, pid: 42, doneFile: null,
+  log: 'build.log', endedAt: null, outcome: null, ...patch });
+const command = (patch = {}) => ({ id: 'external', act: 'run', at: 0, endedAt: null, status: 'running', phase: 'command', count: 1,
+  area: null, phrase: null, check: null, items: [], said: null, detail: null, ...patch });
+
+function harness(t, { startAt = 0, journal = new Set(), ...overrides } = {}) {
+  let at = startAt;
+  const now = () => at, timers = new Set(), notices = [], reminders = [], ended = [], waits = new Map();
+  const roleWaits = createRoleWaits({
+    now, setTimeout(fn, ms) { const timer = { fn, at: at + ms }; timers.add(timer); return timer; },
+    clearTimeout: timer => timers.delete(timer), teamOf: () => ({ conductor: true, roles }),
+    readRoleReceipt: (cwd, id) => ({ id, roleArtifacts: { folder: cwd + '/' + id } }),
+    readRoleWaits: (folder, id) => folder === '/project/' + id ? waits.get(id) ?? [] : null,
+    fileSize: () => at, processAlive: pid => pid === 42,
+    remindRole: (terminal, call, text) => { reminders.push({ terminal, call, text, at }); return { status: 'queued' }; },
+    wakeLead: (terminal, project, notice) => { notices.push({ terminal, project, ...notice, at }); journal.add(notice.key); },
+    hasRoleNotice: (_, key) => journal.has(key.id), markRoleNotice: (_, key) => journal.add(key.id), ...overrides,
+  });
+  const calls = new AgentCalls({ local: false, roles: () => roles, now });
+  const s = { terminalId: 'pane', sessionKey: 'key', calls };
+  const intake = createDispatchIntake({ callsOf: () => calls, roleWaits, broadcast() {}, roleEnded: (_, _project, event) => ended.push(event.id) });
+  t.after(() => { intake.disposeDispatchInbox(); calls.dispose(); });
+  const send = (id, type, data) => intake.acceptDispatchEvent(s, project, { id, type, sessionKey: s.sessionKey, projectId: s.terminalId, ...data });
+  function start(seat = 'builder', id = randomUUID(), startedAt = at) {
+    send(id, 'dispatch-start', { agent: 'codex', role: '执行', title: 'Build', seat, cwd: project.path, brief: 'brief', out: 'result', sessionId: 'session', startedAt, ...route });
+    return id;
+  }
+  const steps = (id, ...steps) => send(id, 'dispatch-steps', { steps, at });
+  const end = id => send(id, 'dispatch-end', { ...route, reason: 'exit', exitCode: 0, endedAt: at, outputTokens: null, activeMs: null });
+  async function advance(until) {
+    for (;;) {
+      const timer = [...timers].sort((a, b) => a.at - b.at)[0];
+      if (!timer || timer.at > until) break;
+      timers.delete(timer);
+      at = timer.at;
+      await timer.fn();
+    }
+    at = until;
+  }
+  return { start, steps, end, advance, timers, notices, reminders, waits, ended, intake, calls, roleWaits };
+}
+
+test('a 12-minute wait leaves another role free to finish', async t => {
+  const h = harness(t), id = h.start(), peer = h.start();
+  h.waits.set(id, [wait(12)]);
+  h.steps(id, command());
+  await h.advance(minute);
+  h.end(peer);
+  assert.deepEqual(h.ended, [peer]);
+  await h.advance(12 * minute);
+  assert.deepEqual([h.calls.byId('dispatch:' + id).done, h.notices, h.reminders], [false, [], []]);
+  h.end(id);
+  assert.equal(h.timers.size, 0);
+});
+
+test('a five-minute estimate is exceeded strictly after seven and a half minutes', async t => {
+  const h = harness(t), id = h.start();
+  h.waits.set(id, [wait(5)]);
+  h.steps(id, command());
+  await h.advance(7.5 * minute);
+  assert.deepEqual([h.notices, h.reminders], [[], []]);
+  await h.advance(12 * minute);
+  assert.deepEqual(h.notices.map(n => n.at), [7.5 * minute + 1]);
+  assert.match(h.notices[0].text, new RegExp(`^\\[Agentrix\\] Role wait ${id}: .*process is running, output grew\\.$`));
+});
+
+test('unregistered commands remind the role at five minutes and the lead at ten', async t => {
+  const h = harness(t), id = h.start();
+  h.steps(id, command(), command({ id: 'read', act: 'read', phase: 'learn' }));
+  await h.advance(4 * minute);
+  h.steps(id, command());
+  await h.advance(12 * minute);
+  assert.deepEqual(h.reminders.map(r => [r.call, r.at]), [['dispatch:' + id, 5 * minute]]);
+  assert.match(h.reminders[0].text, /^\[Agentrix\] .*long_wait or narrow the scope\.$/);
+  assert.deepEqual(h.notices.map(n => [n.terminal, n.at, n.project]), [['pane', 10 * minute, project]]);
+});
+
+test('late registration covers a running check and a finished command cannot wake the lead', async t => {
+  const h = harness(t), id = h.start();
+  const check = command({ id: 'test', act: 'check', phase: 'check', check: { key: 'tests', passed: null, failed: null } });
+  h.steps(id, check, command());
+  await h.advance(5 * minute);
+  assert.equal(h.reminders.length, 2);
+  h.steps(id, command({ status: 'ok', endedAt: 5 * minute }));
+  h.waits.set(id, [wait(12, { startedAt: 5 * minute })]);
+  await h.advance(12 * minute);
+  assert.deepEqual(h.notices, []);
+});
+
+test('a fresh replica excludes overlapping waits once', async t => {
+  const h = harness(t), id = h.start('inspector#2');
+  h.start('builder');
+  const early = wait(12, { startedAt: minute }), late = wait(12, { startedAt: 3 * minute });
+  h.waits.set(id, [late, early]);
+  await h.advance(6 * minute);
+  Object.assign(early, { endedAt: 5 * minute, outcome: 'done' });
+  Object.assign(late, { endedAt: 6 * minute, outcome: 'done' });
+  await h.advance(19 * minute);
+  assert.deepEqual(h.notices.map(n => n.at), [15 * minute]);
+  assert.match(h.notices[0].text, /10 minutes excluding registered waits\.$/);
+});
+
+test('read failures do not imply absent waits, dead processes or unchanged output', async t => {
+  let readable = false;
+  const record = wait(5);
+  const h = harness(t, { readRoleWaits: () => { if (!readable) throw new Error('busy'); return [record]; },
+    fileSize: () => { throw new Error('busy'); }, processAlive: () => null });
+  h.steps(h.start(), command());
+  await h.advance(11 * minute);
+  assert.deepEqual([h.notices, h.reminders], [[], []]);
+  readable = true;
+  await h.advance(12 * minute);
+  assert.equal(h.notices.length, 1);
+  assert.match(h.notices[0].text, /process status unknown, output growth unknown\.$/);
+});
+
+test('distinct waits report an exited process, unchanged output and missing evidence independently', async t => {
+  const h = harness(t, { fileSize: () => 0 }), id = h.start();
+  h.waits.set(id, [wait(3, { pid: 43 }), wait(4, { pid: null, log: null }), wait(1, { endedAt: minute, outcome: 'done' })]);
+  await h.advance(12 * minute);
+  assert.equal(new Set(h.notices.map(n => n.key)).size, 2);
+  assert.deepEqual(h.notices.map(n => n.text.split('estimate, ')[1]), ['process is no longer running, output did not grow.', 'process status unknown, output growth unknown.']);
+});
+
+test('replayed starts recover commands without repeating a reminder', async t => {
+  const journal = new Set(), first = harness(t, { journal }), id = first.start();
+  first.steps(id, command());
+  await first.advance(6 * minute);
+  first.intake.disposeDispatchInbox();
+  const next = harness(t, { startAt: 6 * minute, journal, readRunView: () => ({ view: { runId: id, steps: [command(), command({ id: 'finished' })] } }) });
+  next.start('builder', id, 0);
+  next.steps(id, command({ id: 'finished', endedAt: 6 * minute, status: 'ok' }));
+  await next.advance(12 * minute);
+  assert.deepEqual([first.reminders.length, next.reminders.length, next.notices.map(n => n.at)], [1, 0, [10 * minute]]);
+});
+
+test('a lead switch releases a held wait only if its role is still running', async t => {
+  let phase = 'staged';
+  const sent = [], s = { terminalId: 'pane', nativeStructured: true, nativeRuntimeSessionId: 'runtime' };
+  const host = createNativeHost({ sessions: new Map([['pane', s]]), randomUUID, report: assert.ifError, routing: { seatsInfo: () => ({ conductor: true }) },
+    nativeSessions: { switchState: () => ({ phase }), send(_id, _runtime, message) { sent.push(message.text); return { status: 'consumed' }; } } });
+  const h = harness(t, { wakeLead: (_, project, notice) => host.deliverSystemNotice(s, project, notice) });
+  const ended = h.start(), running = h.start();
+  for (const id of [ended, running]) h.waits.set(id, [wait(5)]);
+  await h.advance(8 * minute);
+  assert.deepEqual(sent, []);
+  h.end(ended);
+  phase = 'stable';
+  await host.flushRoleEnds('pane'); await host.flushRoleEnds('pane');
+  assert.deepEqual(sent.map(text => text.includes(running)), [true]);
+});
+
+test('teardown wins over a pending read', async t => {
+  for (const close of [(h, id) => h.end(id), h => h.intake.disposeDispatchInbox('pane'), h => h.intake.clearDispatchAccount(project.id), h => h.intake.disposeDispatchInbox()]) {
+    const pending = Promise.withResolvers();
+    const h = harness(t, { startAt: 11 * minute, readRoleReceipt: () => pending.promise });
+    const id = h.start('inspector', randomUUID(), 0);
+    const reading = h.advance(11 * minute);
+    close(h, id);
+    pending.resolve({ roleArtifacts: { folder: '/project/' + id } });
+    await reading;
+    assert.deepEqual([h.timers.size, h.reminders, h.notices], [0, [], []]);
+  }
+});
+
+test('SSH and inactive roles never start timers, and a settled receipt clears one', async t => {
+  const h = harness(t, { readRoleReceipt: () => ({ settled: true }) });
+  const track = (kind, done) => h.roleWaits.observeSteps({ terminalId: 'pane', project: { ...project, kind }, call: { key: 'inactive', done } });
+  track('ssh', false);
+  track('local', true);
+  assert.equal(h.timers.size, 0);
+  h.start('inspector');
+  await h.advance(12 * minute);
+  assert.deepEqual([h.timers.size, h.notices], [0, []]);
+});

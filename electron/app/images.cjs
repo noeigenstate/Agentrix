@@ -2,11 +2,55 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { projectImageDimensions } = require('../features/workspace/project-images.cjs');
-const { isImageFile, REMOTE_IMAGE_BYTES } = require('../features/files/file-cards.cjs');
-const { rawPicture } = require('../features/generated-images/generated-images.cjs');
+const { isImageFile } = require('../features/files/file-cards.cjs');
+const { rawPicture, rawPictureType } = require('../features/generated-images/generated-images.cjs');
 const { resolveRevealPathText } = require('../terminal-links.cjs');
 
 const PICTURE_LIMIT = 50 * 1024 * 1024;
+const REMOTE_CHUNK = 256 * 1024;
+
+async function readRemotePicture(previews, src, { path, size, readChunk }) {
+  // resolve has already checked the preview grant. The worker's preview revision also detects same-size replacements.
+  const session = previews.sessions?.get(new URL(src).hostname);
+  const connection = session && previews.remote(session.project);
+  const inspect = () => connection ? connection.request('preview', { path }) : previews.resolve(src);
+  const before = await inspect();
+  if (before.size !== size) throw new Error('远程文件已变化，请刷新预览。');
+  const bytes = Buffer.alloc(size);
+  for (let offset = 0; offset < size; offset += REMOTE_CHUNK) {
+    const length = Math.min(REMOTE_CHUNK, size - offset);
+    const part = await readChunk(offset, length);
+    if (part.length !== length) throw new Error('远程文件已变化，请刷新预览。');
+    bytes.set(part, offset);
+  }
+  const after = await inspect();
+  if (after.size !== size || after.revision !== before.revision) throw new Error('远程文件已变化，请刷新预览。');
+  return bytes;
+}
+
+async function localPopupPicture(file, nativeImage) {
+  const stat = fs.statSync(file, { throwIfNoEntry: false });
+  if (!stat) throw new Error('找不到这张图片。');
+  if (!stat.isFile()) throw new Error('只能显示图片文件。');
+  if (stat.size > PICTURE_LIMIT) throw new Error('图片太大，无法预览。');
+  const handle = await fs.promises.open(file, 'r');
+  try {
+    const header = Buffer.alloc(12);
+    await handle.read(header, 0, header.length, 0);
+    const type = rawPictureType(header);
+    // Even a successful native decode of a GIF would turn the animation into a still.
+    const image = type === 'gif' ? null : nativeImage.createFromPath(file);
+    if (!type || image && !image.isEmpty()) return { image };
+    const bytes = Buffer.alloc(stat.size);
+    for (let offset = 0; offset < bytes.length;) {
+      const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+      if (!bytesRead) throw new Error('源文件已变化，请重试。');
+      offset += bytesRead;
+    }
+    return { bytes };
+  } finally { await handle.close(); }
+}
+
 async function readPictureResponse(response) {
   if (!response.body) return null;
   if (!response.ok || Number(response.headers.get('content-length')) > PICTURE_LIMIT) {
@@ -51,8 +95,8 @@ function createImageTools({ nativeImage, BrowserWindow, previewResources }) {
     let bytes, type;
     if (previewResources.hasUrl(src)) {
       const resource = await previewResources.resolve(src);
-      if (resource.size > PICTURE_LIMIT) return null;
-      bytes = resource.readChunk ? await resource.readChunk(0, resource.size) : await fs.promises.readFile(resource.path);
+      if (!Number.isSafeInteger(resource.size) || resource.size <= 0 || resource.size > PICTURE_LIMIT) return null;
+      bytes = resource.readChunk ? await readRemotePicture(previewResources, src, resource) : await fs.promises.readFile(resource.path);
       type = resource.mimeType;
     } else if (src.startsWith('data:')) {
       const match = /^data:([^;,]+)?(;base64)?,(.*)$/s.exec(src);
@@ -129,26 +173,24 @@ function registerImageIpc({ handle, app, findProject, getSession, clipboard, nat
   });
   // A picture the reading view shows (one Codex generated, an image file a card shows, or one a reply names, a relative
   // name starting at the project's folder), large enough to look at in its popup: at most 2400 pixels wide. Only an image
-  // file is read this way, never opened in another program; an SSH project's is read back over its connection. A WebP
-  // picture this computer cannot decode is shown by the page from its own bytes (up to what SSH reads back).
+  // file is read this way, never opened in another program; an SSH project's is read back over its connection. The page
+  // shows GIFs and pictures the native decoder cannot handle directly from their bytes.
   handle('agent:image', async (file, projectId) => {
     const project = typeof projectId === 'string' ? findProject(projectId) : null;
     let image, bytes;
-    if (project?.kind === 'ssh') image = nativeImage.createFromBuffer(bytes = await remoteImage(projectId, file));
-    else {
+    if (project?.kind === 'ssh') {
+      bytes = await remoteImage(projectId, file);
+      if (rawPictureType(bytes) !== 'gif') image = nativeImage.createFromBuffer(bytes);
+    } else {
       // The path is judged before the file system is touched: a network path (\\host\share) is refused unread, so a
       // link in a reply cannot make this computer authenticate to another. A name that starts with two slashes of either
       // kind is refused as written, on every system: POSIX would otherwise resolve //host/share to /host/share.
       if (/^[\\/]{2}/.test(file)) throw new Error('只能显示图片文件。');
       const local = project && !isGeneratedImage(file) ? resolveRevealPathText(project.path, file) : file;
       if (!(isGeneratedImage(local) || isImageFile(local) && path.isAbsolute(local))) throw new Error('只能显示图片文件。');
-      const stat = fs.statSync(local, { throwIfNoEntry: false });
-      if (!stat) throw new Error('找不到这张图片。');
-      if (!stat.isFile()) throw new Error('只能显示图片文件。');
-      image = nativeImage.createFromPath(local);
-      if (image.isEmpty() && stat.size <= REMOTE_IMAGE_BYTES) bytes = await fs.promises.readFile(local);
+      ({ image, bytes } = await localPopupPicture(local, nativeImage));
     }
-    if (image.isEmpty()) {
+    if (!image || image.isEmpty()) {
       const url = bytes && rawPicture(bytes);
       if (!url) throw new Error('无法读取这张图片。');
       return { url, width: 0, height: 0 };

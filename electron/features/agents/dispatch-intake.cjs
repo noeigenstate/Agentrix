@@ -218,8 +218,9 @@ function createDispatchIntake(deps) {
     if (channel.exited) brokerImages.clear(terminalId);
   }
 
-  function recordRunSteps(project, call, steps) {
+  function recordRunSteps(terminalId, project, call, steps) {
     if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length) return false;
+    deps.roleWaits?.observeSteps({ terminalId, project, call, steps });
     const runId = call.key, cwd = call.cwd || project.path;
     const publish = result => {
       if (!result || result.available === false || !Number.isSafeInteger(result.revision)) return;
@@ -289,6 +290,8 @@ function createDispatchIntake(deps) {
     return entry.inbox;
   }
   function disposeDispatchInbox(terminalId) {
+    if (terminalId === undefined) deps.roleWaits?.dispose();
+    else deps.roleWaits?.cancelTerminal(terminalId);
     const entries = terminalId === undefined ? [...inboxes.values()] : [inboxes.get(terminalId)].filter(Boolean);
     for (const { inbox, delivery } of entries) {
       delivery?.dispose();
@@ -315,6 +318,8 @@ function createDispatchIntake(deps) {
     const channel = deps.bindRoleConversation?.(s.bootstrapFile, s.agent, thread, s.inheritedRoleDelivery);
     if (!channel) return;
     delete s.inheritedRoleDelivery;
+    if (entry.conversation && entry.conversation !== channel.id) deps.roleWaits?.cancelTerminal(s.terminalId);
+    entry.conversation = channel.id;
     s.roleDeliveryId = channel.id;
     entry.delivery?.dispose();
     entry.thread = thread;
@@ -359,7 +364,7 @@ function createDispatchIntake(deps) {
     }
     if (event.type === 'dispatch-steps') {
       if (project.kind === 'ssh') return false;
-      return acceptDispatch(s, event, callsOf(s, project), (steps, call) => recordRunSteps(project, call, steps), admissionKey);
+      return acceptDispatch(s, event, callsOf(s, project), (steps, call) => recordRunSteps(s.terminalId, project, call, steps), admissionKey);
     }
     const calls = callsOf(s, project);
     const call = calls?.byId(`dispatch:${event.id}`);
@@ -378,7 +383,10 @@ function createDispatchIntake(deps) {
     if (!accepted) release?.(false);
     if (accepted) {
       if (event.type === 'dispatch-declared') followChannel(s, project, calls, event.id);
-      if (ending) brokerImages.clear(s.terminalId, event.id);
+      if (ending) {
+        brokerImages.clear(s.terminalId, event.id);
+        if (project.kind !== 'ssh') deps.roleWaits?.roleEnded(s.terminalId, event.id);
+      }
       if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
         deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
       }
@@ -395,6 +403,9 @@ function createDispatchIntake(deps) {
       }
       if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
         const updated = calls.byId(`dispatch:${event.id}`);
+        if (project.kind !== 'ssh' && event.type === 'dispatch-start' && !event.unconfirmed) {
+          deps.roleWaits?.observeSteps({ terminalId: s.terminalId, project, call: updated });
+        }
         if (ending && event.mentionsOwner === true) {
           ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
             key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
@@ -464,7 +475,10 @@ function createDispatchIntake(deps) {
     if (payload.state !== 'ready' || Date.now() - payload.observedAtMs <= staleAfterMs) return payload;
     return Object.defineProperty({ ...payload, state: 'stale' }, 'accountConnection', { value: payload.accountConnection });
   }
-  function clearDispatchAccount(projectId) { dispatchAccounts.delete(projectId); }
+  function clearDispatchAccount(projectId) {
+    dispatchAccounts.delete(projectId);
+    deps.roleWaits?.cancelProject(projectId);
+  }
 
   // The called models belong to the pane, so workers dispatched before the lead restarts stay visible; the lead's usage
   // shares them while it runs.

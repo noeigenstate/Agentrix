@@ -20,6 +20,24 @@ test('same-scope native and terminal watchers use one native read with the exist
   binding.dispose(); first.dispose(); second.dispose();
 });
 
+test('native quota windows prefer the codex bucket regardless of order and fall back when it is absent', async t => {
+  const extra = { primary: { usedPercent: 99, windowDurationMins: 300, resetsAtMs: 123000 } };
+  const codex = { primary: { usedPercent: 0, windowDurationMins: 300, resetsAtMs: 200000 },
+    secondary: { usedPercent: 42, windowDurationMins: 10080, resetsAtMs: null } };
+  for (const [limitsById, expected] of [
+    [{ extra, codex }, [{ minutes: 300, percent: 0, resetsAt: 200000 }, { minutes: 10080, percent: 42, resetsAt: null }]],
+    [{ extra }, [{ minutes: 300, percent: 99, resetsAt: 123000 }]],
+    [{}, undefined],
+  ]) {
+    const service = new CodexAccountUsage({ scope: async () => null });
+    t.after(() => service.dispose());
+    service.attachRuntime(options, { readLimits: async () => ({ limitsById, resetCredits: { availableCount: 0 }, observedAtMs: Date.now() }) });
+    const values = [];
+    service.watch(options, value => values.push(value)); await flush();
+    assert.deepEqual(values.at(-1).limits, expected);
+  }
+});
+
 test('native scope bindings isolate accounts and closed watchers drop late native replies', async t => {
   let resolveNative, nativeReads = 0, legacyReads = 0;
   const service = new CodexAccountUsage({ scope: async () => null, read: async () => { legacyReads++; return { resets: null, resetQuery: { state: 'unavailable' } }; } });

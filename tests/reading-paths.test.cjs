@@ -305,3 +305,17 @@ test('modifier styling follows keyboard, pointer and blur events without rerende
   assert.equal(renders.length, 1);
   harness.dispose(); assert.equal(handlers.size, 0);
 });
+
+test('a root file with its line keeps its Markdown link and reveals; javascript and data links are still dropped', t => {
+  stubGlobals(t, { document: { createTreeWalker: () => ({ nextNode: () => false }) }, NodeFilter: { SHOW_TEXT: 4 }, window: {} });
+  const targets = ['README.md:10', 'package.json:5:2', 'javascript:1', 'data:1', 'javascript:alert(1)'];
+  const links = targets.map(target => readingMarked.parse(`[f](${target})`).match(/href="([^"]+)"/)[1]).map(href => ({ getAttribute: () => href, dataset: {} }));
+  load('reading-paths.ts').markReadingPaths({ querySelectorAll: () => links });
+  assert.deepEqual(links.map(link => link.dataset.readingPath), ['README.md:10', 'package.json:5:2', undefined, undefined, undefined]);
+  let options;
+  const { sanitizeReadingHtml } = load('Markdown.tsx', undefined, { dompurify: { default: () => ({ isSupported: true, sanitize: (_html, given) => { options = given; return ''; } }) },
+    './useLongMarkdown': { QUICK: 0 }, './PathText': {}, './owner-ask.css': {}, './markdown-escape': {} });
+  sanitizeReadingHtml('<a href="README.md:10">f</a>');
+  assert.deepEqual(targets.map(href => options.ALLOWED_URI_REGEXP.test(href)), [true, true, false, false, false]);
+  assert.ok(options.ALLOWED_URI_REGEXP.test('src/App.tsx:142') && options.ALLOWED_URI_REGEXP.test('https://example.com'), 'the usual links still pass');
+});

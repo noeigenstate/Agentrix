@@ -528,6 +528,8 @@ type Bridge = {
   // Without options the paste renames on a name clash and answers { pasted } only.
   pasteEntries(id: string, directory: string, options?: { conflict?: TransferConflictMode }): Promise<Result<RemotePasteResult>>;
   fileTreeFocus(id: string, focused: boolean): void;
+  // While the settings page records a shortcut, main lets every key reach the page.
+  shortcutRecording(active: boolean): void;
   getFileProgress(): Promise<Result<FileProgress>>;
   onFileProgress(callback: (progress: FileProgress) => void): () => void;
   cancelFileOperation(): Promise<Result<void>>;

@@ -367,9 +367,12 @@ async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
   const entry = await findLeadRun(s.bootstrapFile, id);
   const stored = channel && await readStored(project, { id, leadId: channel.id }, entry?.cwd ?? project.path);
   const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? stored : null;
-  if (saved?.answer != null) return saved;
   if (entry && hasArtifactStamp(entry)) {
-    const result = await readArtifact(entry.artifacts.folder, id);
+    // Memory owns the saved answer, but only the run's own result file holds its risk declaration.
+    let result;
+    try { result = await readArtifact(entry.artifacts.folder, id); }
+    catch (error) { if (saved?.answer == null) throw error; }
+    if (saved?.answer != null) return Array.isArray(result?.risks) ? { ...saved, risks: result.risks } : saved;
     if (result) return { ...saved, ...result, seat: entry.seat };
   }
   return saved;
@@ -494,6 +497,7 @@ const noticeTag = id => `[Agentrix notice ${id}]`;
 const UUID = '[a-f\\d]{8}(?:-[a-f\\d]{4}){3}-[a-f\\d]{12}';
 const OUTCOMES = ROLE_OUTCOMES.map(text => text.replace(/[()]/g, '\\$&')).join('|');
 const NOTICE = [`\\[Agentrix\\] Role run ${UUID} has lost its receipt\\. Check it with role_result and report to the owner\\.`,
+  `\\[Agentrix\\] (?:Role wait|Risk check) ${UUID}: (?:(?!\\[Agentrix\\])[^\\r\\n])+?\\.`,
   `\\[Agentrix\\] Role run ${UUID} has ended \\([^\\r\\n()]+\\)\\. Read it with role_result and report to the owner\\.`
     + `(?: Outcome: (?:${OUTCOMES})\\.)?`,
   // The retired role-wait notice: only older transcripts hold it, and it still reads as Agentrix's own there.
@@ -523,6 +527,14 @@ const LEAD_TURN_LIMIT = 64 * 1024 * 1024;
 const OWNER_INPUT_LIMIT = 16;
 const SESSION_ENDS = ['stopped', 'failed', 'disconnected'];
 const leadTurnFile = bootstrap => bootstrap + '.turn.json';
+// The router also seals a batch on cancellation or disconnect. Only a real completion has an owner-facing stream.
+const completions = new WeakMap();
+function completedLeadTurn(spec, id) {
+  const turn = completions.get(spec);
+  if (turn?.id !== id) return;
+  completions.delete(spec);
+  return turn;
+}
 const turnSession = sessionKey => createHash('sha256').update(`agentrix.lead-turn:${sessionKey}`).digest('hex');
 
 // The owner's input of a lead session, kept until a turn takes it: `message` is what the owner sent, text and images.
@@ -541,6 +553,9 @@ function trackLeadTurn(record, event, { steered = false } = {}) {
   if (event.type === 'turn.completed' || event.type === 'session.state' && SESSION_ENDS.includes(event.payload.state)) {
     if (event.type === 'session.state') record.lastOwnerInput = null;
     if (!turn) return false;
+    if (record.spec && event.type === 'turn.completed' && event.payload.status === 'completed') {
+      completions.set(record.spec, { id: turn.id, ownerRound: record.ownerRound, stream: record.stream });
+    }
     for (const input of turn.inputs) owner.delete(input);
     record.leadTurn = null;
     return true;
@@ -554,7 +569,10 @@ function trackLeadTurn(record, event, { steered = false } = {}) {
     const sent = [...owner.keys()];
     record.leadTurn = { ...turn, state: 'owner', inputs: [...turn.inputs, id].sort((a, b) => sent.indexOf(a) - sent.indexOf(b)) };
   }
-  if (record.leadTurn.state === 'owner') record.lastOwnerInput = owner.get(record.leadTurn.inputs.at(-1));
+  if (record.leadTurn.state === 'owner') {
+    record.ownerRound = record.leadTurn.id;
+    record.lastOwnerInput = owner.get(record.leadTurn.inputs.at(-1));
+  }
   return true;
 }
 
@@ -564,6 +582,7 @@ function writeLeadTurn(bootstrap, record) {
   try {
     if (!turn || typeof sessionKey !== 'string' || !sessionKey) fs.rmSync(file, { force: true });
     else writePrivateJson(file, { format: LEAD_TURN_FORMAT, version: 1, session: turnSession(sessionKey), turn: turn.id, state: turn.state,
+      ownerRound: record.ownerRound,
       inputs: turn.state === 'automatic' && record.lastOwnerInput ? [record.lastOwnerInput] : turn.inputs.map(id => record.ownerInputs.get(id)) });
   } catch { try { fs.rmSync(file, { force: true }); } catch { /* A reader then finds no turn and asks for a brief. */ } }
 }
@@ -578,7 +597,7 @@ function readLeadTurn(bootstrap) {
       && value.format === LEAD_TURN_FORMAT && runId(value.turn) && ['owner', 'automatic', 'unknown'].includes(value.state)
       && Array.isArray(value.inputs) && value.inputs.every(input => typeof input?.text === 'string' && Array.isArray(input.images)
         && input.images.every(image => typeof image === 'string'));
-    return valid ? { id: value.turn, state: value.state, inputs: value.inputs } : null;
+    return valid ? { id: value.turn, state: value.state, inputs: value.inputs, ...(runId(value.ownerRound) && { ownerRound: value.ownerRound }) } : null;
   } catch { return null; }
 }
 
@@ -600,5 +619,5 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
 module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
   isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
-  rememberOwnerInput, trackLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
+  rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };
 

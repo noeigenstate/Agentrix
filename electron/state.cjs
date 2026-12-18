@@ -262,6 +262,33 @@ class WorkspaceStore {
     if (typeof message === 'string' && message && !this.warnings.includes(message)) this.warnings.push(message);
   }
 
+  // Synchronous edits must not leak into a later save. Replace fields, including arrays, so their old values stay intact.
+  // Session restore has its own retry and deliberately keeps the latest state in memory.
+  #saveChanges(record, changes) {
+    const previous = { ...record };
+    Object.assign(record, changes);
+    try { this.save(); }
+    catch (error) {
+      for (const key of Object.keys(changes)) {
+        if (Object.hasOwn(previous, key)) record[key] = previous[key];
+        else delete record[key];
+      }
+      throw error;
+    }
+  }
+
+  #saveProjects(projects, recent) {
+    const { projects: previous, history, sshHistory } = this;
+    try {
+      this.projects = projects;
+      if (recent) this.remember(recent);
+      this.save();
+    } catch (error) {
+      Object.assign(this, { projects: previous, history, sshHistory });
+      throw error;
+    }
+  }
+
   add(folder, name) {
     const canonical = fs.realpathSync.native(folder);
     const stat = fs.statSync(canonical);
@@ -279,9 +306,7 @@ class WorkspaceStore {
     });
     if (existing) return { project: existing, added: false };
     const project = { id: randomUUID(), name: String(name || path.basename(canonical) || canonical).slice(0, 120), path: canonical, kind: 'local', primaryTerminalClosed: false, restore: { terminal: false, codex: false }, unread: 0, lastCompletedAt: null, completionArmed: false, seenEvents: [] };
-    this.projects.push(project);
-    this.remember(project);
-    this.save();
+    this.#saveProjects([...this.projects, project], project);
     return { project, added: true };
   }
 
@@ -304,15 +329,21 @@ class WorkspaceStore {
 
   recentEntry(folder) { return typeof folder === 'string' ? this.history.find(item => folderKey(item.path) === folderKey(folder)) : undefined; }
   isRecent(folder) { return !!this.recentEntry(folder); }
-  forget(folder) { if (typeof folder !== 'string') return; this.history = this.history.filter(item => folderKey(item.path) !== folderKey(folder)); this.save(); }
-  clearHistory() { this.history = []; this.save(); }
+  forget(folder) {
+    if (typeof folder !== 'string') return;
+    this.#saveChanges(this, { history: this.history.filter(item => folderKey(item.path) !== folderKey(folder)) });
+  }
+  clearHistory() { this.#saveChanges(this, { history: [] }); }
   // SSH connections once opened that are not open as a project right now.
   recentSSH() {
     const open = new Set(this.projects.filter(p => p.kind === 'ssh').map(p => sshKey({ host: p.ssh.host, path: p.path })));
     return this.sshHistory.filter(item => !open.has(sshKey(item)));
   }
-  forgetSSH(host, folder) { this.sshHistory = this.sshHistory.filter(item => sshKey(item) !== sshKey({ host, path: folder })); this.save(); }
-  clearSSHHistory() { this.sshHistory = []; this.save(); }
+  forgetSSH(host, folder) {
+    const key = sshKey({ host, path: folder });
+    this.#saveChanges(this, { sshHistory: this.sshHistory.filter(item => sshKey(item) !== key) });
+  }
+  clearSSHHistory() { this.#saveChanges(this, { sshHistory: [] }); }
 
   addSSH(input) {
     const connection = normalizeSSH(input);
@@ -320,7 +351,8 @@ class WorkspaceStore {
     if (existing) return { project: existing, added: false };
     const base = path.posix.basename(connection.path);
     const project = { id: randomUUID(), name: String(input.name || (base === '~' ? connection.host : base) || connection.host).slice(0, 120), kind: 'ssh', path: connection.path, ssh: { host: connection.host, configFile: connection.configFile }, primaryTerminalClosed: false, restore: { terminal: false, codex: false }, unread: 0, lastCompletedAt: null, completionArmed: false, seenEvents: [] };
-    this.projects.push(project); this.remember(project); this.save(); return { project, added: true };
+    this.#saveProjects([...this.projects, project], project);
+    return { project, added: true };
   }
 
   setProjectImage(id, image, mode = image ? 'custom' : 'number') {
@@ -409,7 +441,8 @@ class WorkspaceStore {
     const project = this.projects.find(item => item.id === projectId);
     if (!project) throw new Error('项目不存在。');
     const terminal = { id: randomUUID(), restore: { terminal: true, codex: false, cwd: project.path }, ...(ownerShell === true ? { ownerShell: true } : {}) };
-    project.terminals ||= []; project.terminals.push(terminal); this.save(); return terminal.id;
+    this.#saveChanges(project, { terminals: [...(project.terminals || []), terminal] });
+    return terminal.id;
   }
 
   // The original pane lives on the project itself. Until it closes, one extra record means two panes.
@@ -427,43 +460,44 @@ class WorkspaceStore {
     if (!found) return;
     if (found.project.id === id) this.setRestore(id, { terminal: false, codex: false, threadId: null, primaryClosed: true });
     else {
-      found.project.terminals = found.project.terminals.filter(item => item.id !== id);
-      this.promoteSoleSshTerminal(found.project);
-      this.save();
+      const { project } = found, previous = project.terminals;
+      project.terminals = previous.filter(item => item.id !== id);
+      const promoted = this.promoteSoleSshTerminal(project);
+      try { this.save(); }
+      catch (error) {
+        if (promoted) project.terminals[0].ownerShell = true;
+        project.terminals = previous;
+        throw error;
+      }
     }
   }
 
   setTerminalOrder(projectId, ids) {
     const project = this.projects.find(item => item.id === projectId);
     if (!project) throw new Error('项目不存在。');
-    project.terminalOrder = [...ids]; this.save();
+    this.#saveChanges(project, { terminalOrder: [...ids] });
   }
 
   reorderProjects(ids) {
     const records = new Map(this.projects.map(project => [project.id, project]));
     if (!Array.isArray(ids) || ids.length !== this.projects.length || new Set(ids).size !== ids.length || ids.some(id => typeof id !== 'string' || !records.has(id))) throw new Error('项目列表已变化，请重新拖动排序。');
-    this.projects = ids.map(id => records.get(id));
-    this.save();
+    this.#saveProjects(ids.map(id => records.get(id)));
   }
 
   expectCompletion(id, expected = true) {
     const project = this.projects.find(p => p.id === id);
     if (!project || project.completionArmed === expected) return;
-    project.completionArmed = expected;
-    this.save();
+    this.#saveChanges(project, { completionArmed: expected });
   }
 
   complete(id, eventId, now = Date.now()) {
     const project = this.projects.find(p => p.id === id);
     if (!project || typeof eventId !== 'string' || !eventId || eventId.length > 256 || project.seenEvents.includes(eventId)) return false;
-    project.seenEvents = [...project.seenEvents, eventId].slice(-128);
+    const seenEvents = [...project.seenEvents, eventId].slice(-128);
     // Background callbacks can use a different thread/turn ID without any new
     // instruction. Remember those IDs too, but grant only one alert per input.
-    if (!project.completionArmed) { this.save(); return false; }
-    project.completionArmed = false;
-    project.unread += 1;
-    project.lastCompletedAt = now;
-    this.save();
+    if (!project.completionArmed) { this.#saveChanges(project, { seenEvents }); return false; }
+    this.#saveChanges(project, { seenEvents, completionArmed: false, unread: project.unread + 1, lastCompletedAt: now });
     return true;
   }
 
@@ -471,18 +505,16 @@ class WorkspaceStore {
     // Viewing a project already read writes nothing: each save rewrites the whole workspace, project pictures included.
     const project = this.projects.find(p => p.id === id);
     if (!project?.unread) return;
-    project.unread = 0;
-    this.save();
+    this.#saveChanges(project, { unread: 0 });
   }
 
   remove(id) {
     const project = this.projects.find(p => p.id === id);
-    if (project) this.remember(project);
-    this.projects = this.projects.filter(p => p.id !== id); this.save();
+    this.#saveProjects(this.projects.filter(p => p.id !== id), project);
   }
   updateSettings(patch) {
-    this.settings = cleanSettings({ ...this.settings, ...patch, rolePermissionsNoticeSeen: this.settings.rolePermissionsNoticeSeen });
-    this.save();
+    const settings = cleanSettings({ ...this.settings, ...patch, rolePermissionsNoticeSeen: this.settings.rolePermissionsNoticeSeen });
+    this.#saveChanges(this, { settings });
   }
   get pendingRolePermissionsNotice() {
     const terminalId = this.rolePermissionsNoticeTerminal;

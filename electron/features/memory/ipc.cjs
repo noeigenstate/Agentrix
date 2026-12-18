@@ -47,6 +47,7 @@ const isMemoryConflict = code => code === 'memory.conflicting_record' || code ==
 const controlWarning = '项目记录写入失败。插话或停止请求仍会尝试投递。';
 const token = value => typeof value === 'string' && /^[\w:.-]{1,400}$/.test(value);
 const unavailable = op => Object.hasOwn(readRunOps, op) ? { available: false, [readRunOps[op][1]]: [] } : { available: false, reason: 'memory_unavailable' };
+const recovering = op => ({ ...unavailable(op), reason: 'memory_db_recovering', ...(op === 'run-view' && { view: null }) });
 
 function writeWarning({ code, reason, errcode, syscall } = {}) {
   const sqlite = Number(errcode) & 255;
@@ -346,7 +347,7 @@ function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
   return restored;
 }
 
-function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report, onRecovery }) {
+function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
   const locations = new Map(), verified = new Map(), active = new Map(), warned = new Map(), touched = new Set(), retrying = new Set();
   // Worktrees and subdirectories share the same database. Even a project using only direct reads keeps it open.
   const projectKey = scope => scope.projectId ?? (scope.remote ? scope.folder : scope.cwd);
@@ -403,9 +404,27 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     verified.set(dbPath, identity);
   }
 
+  function recover(scope, location) {
+    const { dbPath } = location;
+    verified.delete(dbPath);
+    const state = remember(scope, location);
+    Object.assign(state, { lastWriter: projectKey(scope), busy: false, recovering: true });
+    touched.add(dbPath);
+    recovery.start(scope, location, state.spoolDir, path.join(state.spoolDir, 'backups'));
+  }
+
+  // The on-disk marker only covers the final rename. Protect the whole rebuild, including reads that replay queued writes.
+  function blockForRecovery(scope, location) {
+    const { dbPath } = location;
+    if (!recovery.waiting(dbPath) && dbs.get(dbPath)?.reason !== 'memory_db_corrupt') return false;
+    recover(scope, location);
+    return true;
+  }
+
   function open(scope, location = locate(scope), waitForLock = false) {
     if (!location) return null;
     const { dbPath } = location, spoolDir = spoolDirectory(scope, location);
+    if (blockForRecovery(scope, location)) return { db: { dbPath, ...recovering() }, location, spoolDir, fresh: false };
     const backupDir = path.join(spoolDir, 'backups');
     let db = dbs.get(dbPath), fresh = false;
     if (db?.available === false) { db.close(); dbs.delete(dbPath); db = undefined; }
@@ -419,17 +438,15 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
         recovery.clearFailure(dbPath);
         void backups.watch(dbPath);
         if (db.repairedInputs || db.repairedReplies) backups.markDirty(dbPath);
-      } else if (db.reason === 'memory_db_corrupt') {
-        onRecovery?.(dbPath);
-        recovery.start(scope, location, spoolDir, backupDir);
       }
     }
-    const busy = storage.isBusy(db.error) || db.error?.code === 'EBUSY', recovering = db.reason === 'memory_db_corrupt';
+    const busy = storage.isBusy(db.error) || db.error?.code === 'EBUSY';
     if (!busy) verified.delete(dbPath);
-    if (db.reason !== 'memory_db_self_guard') {
-      Object.assign(remember(scope, location), { lastWriter: projectKey(scope), busy, recovering });
+    if (db.reason === 'memory_db_corrupt') recover(scope, location);
+    else if (db.reason !== 'memory_db_self_guard') {
+      Object.assign(remember(scope, location), { lastWriter: projectKey(scope), busy, recovering: false });
       // A healthy open has nothing to retry: a write it queues is found by the queue probe after its request.
-      if (fresh || busy || recovering || !db.available) touched.add(dbPath);
+      if (fresh || busy || !db.available) touched.add(dbPath);
     }
     return { db, location, spoolDir, fresh };
   }
@@ -502,7 +519,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { open, replay, recoverHandbacks, sweep, needsRetry, placeOf, markQueued, remember, detach, forget };
+  return { open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, markQueued, remember, detach, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -708,32 +725,32 @@ function liveBoardRuns(teamDir, isAlive) {
   return live;
 }
 
-// Ends each run at the time it was found, through the writer like any other end, so every reader sees it closed.
-function closeOrphanRuns(db, place, rows, now, createMemoryWriter, restartBefore) {
+// A terminal receipt can also prove the end of a run recorded before helper PIDs were kept.
+function closeOrphanRuns(db, place, rows, now, { createMemoryWriter, isAlive = processAlive }, restartBefore) {
+  const { detachedEnd } = require('./import-legacy.cjs');
   const { spoolDir, teamDir } = place;
+  const live = liveBoardRuns(teamDir, isAlive);
   const writer = createMemoryWriter(db, { spoolDir });
   let closed = 0;
-  for (const { id, started_at, cwd } of rows) {
+  for (const { id, started_at, cwd, helper_pid } of rows) {
     try {
-      if (!/^[\w.-]{1,160}$/.test(id)) continue;
+      if (!/^[\w.-]{1,160}$/.test(id) || live?.has(id) || helper_pid && isAlive(helper_pid) !== false) continue;
       const directory = teamDir ? path.join(teamDir, 'detached') : standaloneReceiptDirectory(place.cwd);
       if (!teamDir && cwd && path.relative(place.cwd, cwd)) continue;
       const receiptFile = path.join(directory, id + '.json');
       const stat = fs.lstatSync(receiptFile, { throwIfNoEntry: false });
       if (stat && (!stat.isFile() || stat.size > 1024 * 1024)) continue;
       const receipt = stat && JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
-      if (receipt && receipt.id !== id) continue;
-      if (receipt?.ended || receipt?.settled) {
-        if (!teamDir && receipt.ended?.id === id && receipt.ended.type === 'dispatch.ended' && Number.isSafeInteger(receipt.ended.at)) {
-          const end = receipt.ended;
-          writer.finalizeRun({ run_id: id, ended_at: end.at, end_reason: end.reason, exit_code: end.exitCode,
-            end_detail: typeof end.detail === 'string' ? end.detail : null, stopped_by: ['lead', 'owner'].includes(end.stoppedBy) ? end.stoppedBy : null });
-          closed++;
-        }
-        continue;
+      if (receipt && (receipt.id !== id || receipt.helperPid && isAlive(receipt.helperPid) !== false)) continue;
+      const end = (receipt?.ended || receipt?.startFailed) && detachedEnd(receipt, now);
+      if (end) {
+        writer.finalizeRun({ run_id: id, ended_at: end.at, end_reason: end.reason, exit_code: end.exitCode ?? receipt.exitCode,
+          end_detail: typeof end.detail === 'string' ? end.detail : null, stopped_by: ['lead', 'owner'].includes(end.stoppedBy) ? end.stoppedBy : null });
+      } else {
+        if (receipt?.ended || receipt?.settled || receipt?.startFailed || !live && !helper_pid) continue;
+        const reason = started_at != null && started_at <= restartBefore ? RESTART_END_REASON : ORPHAN_END_REASON;
+        writer.finalizeRun({ run_id: id, end_reason: reason, ended_at: now, note: 'The run was found without a living worker.' });
       }
-      const reason = started_at != null && started_at <= restartBefore ? RESTART_END_REASON : ORPHAN_END_REASON;
-      writer.finalizeRun({ run_id: id, end_reason: reason, ended_at: now, note: 'The run was found without a living worker.' });
       closed++;
     } catch (error) { console.warn(`Memory left a run without a living worker open (${id}): ${error?.code ?? error?.message ?? error}`); }
   }
@@ -743,14 +760,11 @@ function closeOrphanRuns(db, place, rows, now, createMemoryWriter, restartBefore
 // Whether a role really runs in this project. An open run row counts only while its helper is alive. Rows whose helper
 // is gone are closed when found, unless the durable queue still holds writes that may carry their real end.
 // Standalone projects use the helper PID recorded on launch. An unknown probe leaves the run open.
-function roleRunLive(db, place, now, { storage, createMemoryWriter, isAlive = processAlive }, restartBefore = -1) {
+function roleRunLive(db, place, now, deps, restartBefore = -1) {
   const open = db.prepare('SELECT id,started_at,cwd,helper_pid FROM runs WHERE ended_at IS NULL').all();
   if (!open.length) return false;
-  if (!place || place.remote) return true;
-  const live = liveBoardRuns(place.teamDir, isAlive);
-  const orphans = open.filter(row => !live?.has(row.id) && (row.helper_pid ? isAlive(row.helper_pid) === false : live != null));
-  if (orphans.length && !storage.hasQueuedWrites(place.spoolDir)) closeOrphanRuns(db, place, orphans, now, createMemoryWriter, restartBefore);
-  return orphans.length < open.length;
+  if (!place || place.remote || deps.storage.hasQueuedWrites(place.spoolDir)) return true;
+  return closeOrphanRuns(db, place, open, now, deps, restartBefore) < open.length;
 }
 
 // The idle check. Once a project has had no write for idleMs and no request is in flight or arriving, ask whether a role
@@ -869,7 +883,7 @@ function createQueueProbe(storage) {
 
 function createMemoryOperations(userData, modules, report, options = {}) {
   const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
-    rebuildFromBackup, appendRunSteps } = modules;
+    rebuildFromBackup: rebuild, appendRunSteps } = modules;
   const dbs = new Map();
   const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
   const liveDeps = { storage, createMemoryWriter, isAlive: options.isAlive };
@@ -887,11 +901,25 @@ function createMemoryOperations(userData, modules, report, options = {}) {
   const imports = createLegacyImports(userData, modules, backups);
   const reads = createReadConnections(storage), queue = createQueueProbe(storage);
   const resolver = createMemoryScopeResolver({
-    userData, storage, dbs, backups, rebuildFromBackup, legacySources: imports.sources, applySpoolOperation, report, onRecovery: reads.drop,
+    userData, storage, dbs, backups, legacySources: imports.sources, applySpoolOperation, report,
+    async rebuildFromBackup(dbPath, ...args) {
+      reads.drop(dbPath);
+      const writer = dbs.get(dbPath);
+      dbs.delete(dbPath);
+      // Wait for existing users of the writer. Only a project release should wait for the rebuild itself.
+      const pending = pendingUses(dbPath);
+      const done = hold(dbPath);
+      try {
+        if (pending.length) await Promise.all(pending);
+        writer?.close();
+        return await rebuild(dbPath, ...args);
+      } finally { done(); }
+    },
   });
   const { open, replay, recoverHandbacks, sweep, needsRetry } = resolver;
   // The requests that hold each database's connection across an await. A release closes the connection only once none does.
   const holds = new Map();
+  const pendingUses = dbPath => [...(holds.get(dbPath) ?? []), ...imports.pending(dbPath)];
   function hold(dbPath) {
     let done;
     const held = new Promise(resolve => { done = resolve; });
@@ -927,6 +955,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     const waits = waitingWrites.has(op);
     const opened = open(scope, undefined, waits);
     if (!opened) return unavailable(op);
+    if (opened.db.reason === 'memory_db_recovering' && op !== 'write') return recovering(op);
     const done = hold(opened.db.dbPath);
     try { return await serve(op, data, scope, opened, waits); }
     finally {
@@ -1023,7 +1052,11 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
     if (!location) return unavailable(op);
     if (op !== 'room-handback' && queue.queued(spoolDirectory(scope, location))) writeQueued(scope, false);
-    return reads.read(location.dbPath, db => {
+    if (resolver.blockForRecovery(scope, location)) {
+      retry.sync();
+      return recovering(op);
+    }
+    const read = db => {
       if (db.available) resolver.remember(scope, location);
       if (op === 'lead-role-result') return db.available && !scope.remote ? createMemoryReader(db).leadRoleResult(data) : null;
       if (op === 'run-view') return { available: db.available, view: db.available ? require('./query.cjs').runView(db, data?.runId) : null };
@@ -1032,7 +1065,23 @@ function createMemoryOperations(userData, modules, report, options = {}) {
       if (op === 'room-timeline') return require('./room-timeline.cjs').readRoomTimeline(db, data);
       const { readRoomRecords, readRoomHandback } = require('./room-records.cjs');
       return op === 'room-records' ? readRoomRecords(db, data) : readRoomHandback(db, data);
-    });
+    };
+    try {
+      return reads.read(location.dbPath, db => {
+        const result = read(db);
+        // The reader can also mark an open connection corrupt when an individual query fails.
+        if (db.reason === 'memory_db_corrupt') recover();
+        return result;
+      });
+    } catch (error) {
+      if (!storage.isCorruption(error)) throw error;
+      recover();
+      return read({ available: false });
+    }
+    function recover() {
+      resolver.recover(scope, location);
+      retry.sync();
+    }
   }
 
   // An import can outlive its request. Check both again after every wait. A request during the last export cancels
@@ -1040,7 +1089,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
   async function drain(dbPath, state) {
     try {
       while (!state.users.size) {
-        const pending = [...(holds.get(dbPath) ?? []), ...imports.pending(dbPath)];
+        const pending = pendingUses(dbPath);
         if (pending.length) { await Promise.all(pending); continue; }
         state.changed = false;
         await backups.release(dbPath);

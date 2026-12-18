@@ -83,6 +83,35 @@ test('reads bound history and skip malformed oversized and torn records', async 
   assert.deepEqual(await records.read('runs', { since: NaN }), []);
 });
 
+test('reading a large run log yields between parse batches and keeps the latest complete records in order', async t => {
+  const { records } = await lab(t);
+  await fs.mkdir(records.directory);
+  const count = 42700, title = '测'.repeat(135);
+  const log = Array.from({ length: count }, (_, at) => JSON.stringify({ v: 1, at, title }) + '\n').join('');
+  await fs.writeFile(records.file('runs'), log);
+  const parse = JSON.parse;
+  let batches = 0, longest = 0, parsing = false, turn;
+  JSON.parse = (...args) => {
+    if (!parsing) {
+      parsing = true;
+      batches++;
+      const started = performance.now();
+      // Another file request is answered only when the read gives the event loop a turn.
+      turn = fs.access(records.directory).then(() => { parsing = false; longest = Math.max(longest, performance.now() - started); });
+    }
+    return parse(...args);
+  };
+  const start = performance.now();
+  let rows;
+  try { rows = await records.read('runs'); }
+  finally { JSON.parse = parse; }
+  const total = performance.now() - start;
+  await turn;
+  t.diagnostic(`${Buffer.byteLength(log)} bytes: ${total.toFixed(2)} ms, ${batches} parse batches, longest ${longest.toFixed(2)} ms`);
+  assert.deepEqual([rows.length, rows[0].at, rows.at(-1).at, rows.at(-1).title], [READ_LIMIT, count - READ_LIMIT, count - 1, title]);
+  assert.ok(batches > 1);
+});
+
 test('run and grade hooks retain only local evaluation metadata', async t => {
   const { records } = await lab(t, { now: () => 10000 });
   const project = { id: 'owner', kind: 'ssh', path: '/remote/private/project' };

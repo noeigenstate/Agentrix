@@ -13,6 +13,7 @@ import { brandIconOf } from './AgentBrandIcon';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { exactCount } from './Metric';
+import { stoppedEnd } from './member-window.ts';
 import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
 import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
@@ -115,7 +116,7 @@ function refusalWord(code?: string) {
 
 // A dispatched worker that did not finish cleanly, in words in the state column (skills/agent-dispatch).
 // How a run ended badly, from main's end reason: a live row's failure, or a kept run's (memory runView, which has no exit code).
-type FailureFacts = { reason: string; exitCode?: number | null; refusal?: string; detail?: string | null };
+type FailureFacts = { reason: string; exitCode?: number | null; refusal?: string; detail?: string | null; stoppedBy?: string };
 export function failureWord(failure: FailureFacts) {
   // A clean exit without the role's handback (finish_role) is a failure, not an error exit with code 0.
   if (failure.reason === 'no-result') return t('没交回结果');
@@ -124,7 +125,8 @@ export function failureWord(failure: FailureFacts) {
   if (failure.reason === 'restart-interrupted') return t('应用重启时中断');
   if (failure.reason === 'unconfirmed') return t('未能启动');
   if (failure.reason === 'capacity') return t('模型满载');
-  if (failure.reason === 'killed') return t('已停止');
+  // A run someone stopped reads 已停止; one whose process went away on its own did not finish, as its window says (member-window stoppedEnd).
+  if (failure.reason === 'killed') return stoppedEnd(failure) ? t('已停止') : t('未完成');
   if (failure.reason === 'scope') return t('越界');
   if (failure.reason === 'permission') return refusalWord(failure.refusal);
   return failure.exitCode == null ? t('出错退出') : t('出错退出（代码 {code}）', { code: failure.exitCode });
@@ -224,7 +226,7 @@ const TEAM_STATUS_ICONS = {
 // A role call's state: its class (the icon's colour), icon and word, the words the rest of the Agent tab uses.
 function teamCallState(item: CallRow['item']) {
   const { failure } = item;
-  const state = failure ? (failure.reason === 'killed' ? 'stopped' : 'failed') : item.state;
+  const state = failure ? (stoppedEnd(failure) ? 'stopped' : 'failed') : item.state;
   const word = failure ? failureWord(failure) : t(stateWord(item));
   const icon = state === 'failed' || state === 'stopped' ? TEAM_STATUS_ICONS[state] : CALL_STATES[state].icon;
   return { state, word, icon };

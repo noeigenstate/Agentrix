@@ -50,23 +50,26 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
   useLayoutEffect(() => {
     const shell = root.current;
     const area = shell?.querySelector('.grid-area');
-    if (!focusedId && area) { area.scrollTop = overviewScroll.current.top; area.scrollLeft = overviewScroll.current.left; }
+    // Writing a scroll position lays the new page out at once, so only an overview that was scrolled is written back.
+    const scrolled = overviewScroll.current;
+    if (!focusedId && area && (scrolled.top || scrolled.left)) { area.scrollTop = scrolled.top; area.scrollLeft = scrolled.left; }
     const flight = pending.current; pending.current = null;
     if (!shell || !flight) return;
     const panel = shell.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(flight.id)}"]`);
     const slot = panel?.parentElement;
     if (!panel || !slot) return;
-    // The flight's marks change where the card lands (the grid stops clipping, the card lifts out of its slot), so they go on first. Every
-    // size the flight starts from is then read in one go, and only after that is anything else written: one layout for the whole start.
+    // The shell's mark changes where the card lands (the grid stops clipping), so it goes on first. Every size the flight starts from is then
+    // read in one go. The card's own mark goes on with its sizes after the reads: the grid alone sizes the slot (container-type: size), and a card
+    // lifted out before its sizes are set would be laid out once without them and again with them.
     const opening = flight.opening;
     shell.dataset.focusMotion = opening ? 'opening' : 'closing';
-    // An attribute React does not own: the card's className is rewritten when, say, opening it marks its round as seen.
-    panel.dataset.focusFlight = '';
     const shown = !!slot.getClientRects().length && getComputedStyle(panel).visibility !== 'hidden';
     const first = shown ? course(shell, slot, flight.from) : null;
     const siblings = first && !opening ? [...shell.querySelectorAll<HTMLElement>('.project-slot')].filter(item => item !== slot && item.getClientRects().length) : [];
     const sidebar = first && opening ? shell.querySelector('.focus-sidebar') : null;
-    if (!first) { delete panel.dataset.focusFlight; delete shell.dataset.focusMotion; return; }
+    if (!first) { delete shell.dataset.focusMotion; return; }
+    // An attribute React does not own: the card's className is rewritten when, say, opening it marks its round as seen.
+    panel.dataset.focusFlight = '';
 
     const duration = opening ? 720 : 560;
     const deadline = performance.now() + duration;

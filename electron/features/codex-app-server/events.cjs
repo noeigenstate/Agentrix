@@ -8,6 +8,7 @@ const { typedCommand } = require('../../shared/agentrix-shims.cjs');
 const KINDS = { userMessage: 'user-message', agentMessage: 'agent-message', reasoning: 'reasoning-summary', commandExecution: 'command',
   fileChange: 'file-change', mcpToolCall: 'tool', dynamicToolCall: 'tool', plan: 'plan', webSearch: 'web', imageGeneration: 'agent-message' };
 const bounded = value => typeof value === 'string' ? value.slice(0, 256 * 1024) : null;
+const inlineImage = value => typeof value === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
 const UNFINISHED = ['running', 'in-progress', 'pending'];
 // An owner's ! command shows as typed, without the line that takes the planner's shims out (ownerShellCommand).
 const shownCommand = item => (item.commandActions?.length === 1 && typedCommand(item.commandActions[0]?.command)) || typedCommand(item.command) || item.command;
@@ -49,12 +50,34 @@ function imageContent(item, shown, translate) {
     generated: { path: item.savedPath, prompt: bounded(item.revisedPrompt) || '', ...shown?.copy, ...(shown?.deferred && !images.length ? { deferred: true } : {}) }, images };
 }
 
+// Bound images before the history page is sized. A single large picture must not displace its message or the rest of the page.
+// Only inline pictures can travel with the message. A path belongs to the host that ran Codex.
+function userContent(text, clientMessageId, images) {
+  const content = { text, clientMessageId };
+  if (!images?.length) return content;
+  let remaining = 1024 * 1024;
+  content.images = [];
+  for (const src of images) {
+    if (content.images.length >= 8 || src?.length > remaining || !inlineImage(src)) {
+      content.imagesOmitted = true;
+      continue;
+    }
+    content.images.push(src);
+    remaining -= src.length;
+  }
+  return content;
+}
+
 function itemPayload(item, completed, renderImage = () => null, translate = value => value) {
   const kind = KINDS[item.type] || 'other';
   let content;
   if (item.type === 'agentMessage' || item.type === 'plan') content = { text: bounded(item.text), phase: item.phase ?? null };
-  else if (item.type === 'userMessage') content = { text: bounded((item.content || []).filter(x => x.type === 'text').map(x => x.text).join('\n')), clientMessageId: item.clientId ?? null };
-  else if (item.type === 'reasoning') content = { text: bounded((item.summary || []).join('\n')) };
+  else if (item.type === 'userMessage') {
+    const parts = item.content || [];
+    const text = bounded(parts.filter(x => x.type === 'text').map(x => x.text).join('\n'));
+    const images = parts.filter(x => x.type === 'image' || x.type === 'localImage').map(x => x.type === 'image' ? x.url : null);
+    content = userContent(text, item.clientId ?? null, images);
+  } else if (item.type === 'reasoning') content = { text: bounded((item.summary || []).join('\n')) };
   else if (item.type === 'commandExecution') content = { command: bounded(shownCommand(item)), ran: bounded(ranCommand(item)),
     phrase: commandPhrase(shownCommand(item)).phrase, cwd: item.cwd ?? null, output: bounded(item.aggregatedOutput), exitCode: item.exitCode ?? null,
     durationMs: item.durationMs ?? null };
@@ -219,4 +242,4 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
   };
 }
 
-module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion };
+module.exports = { createEvents, itemPayload, settleReplayed, turnCompletion, inlineImage, userContent };

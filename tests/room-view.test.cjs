@@ -146,6 +146,30 @@ test('a record that stays unreadable shows what came once the retries are spent,
   assert.equal(timers.queue.length, 0);
 });
 
+// The owner: past 100 records in the current conversation, the earlier ones never showed, and 显示更早的对话 first brought an empty page.
+test('the current conversation’s older records join the history after its earlier segments, a page with nothing new is passed by itself, and each record is drawn once', async () => {
+  const current = { ...segment('s2', 'claude', 'claude-fable-5-2'), endedAt: null }, owned = (id, minute) => record(id, minute, owner, [text(id)]);
+  const newest = Array.from({ length: 100 }, (_, index) => owned(`s2:room:n${index}`, 20 + index));
+  const older = [owned('s2:room:o2', 3), owned('s2:room:o1', 2)], earlier = group([record('e', 1, neon, [text('e')])], seam(neon, fable), segment('s1', 'agy', 'gemini-4-neon'));
+  const answer = (value, nextCursor) => ({ ok: true, value: { activeSegment: current, segments: [], nextCursor, timelineAvailable: true, ...value } });
+  const answers = [answer({ activeEntries: newest }, 'c1'), answer({ activeEntries: [...older].reverse(), segments: [earlier] }, null)], calls = [];
+  const live = new Set(newest.map(entry => entry.id.split(':room:')[1]));
+  const loader = createRoomLoader(async cursor => { calls.push(cursor); return answers.shift(); }, 20, () => {}, fakeTimers(), () => live);
+  await loader.more();
+  assert.deepEqual(calls, [null, 'c1'], 'the page the live room already draws whole is passed for the one before it');
+  assert.deepEqual(loader.state.groups.map(item => [item.segment.id, item.entries.map(entry => entry.id), !!item.active]),
+    [['s1', ['e'], false], ['s2', ['s2:room:o1', 's2:room:o2'], true]], 'after the earlier segment and its switch line, in time order');
+  assert.deepEqual([loader.state.done, loader.state.pages], [true, 1]);
+  const cut = entries.prependPage([{ segment: current, entries: [owned('s2:room:o0', 1), owned('s2:room:o1', 2)], switchAfter: null, active: true }], loader.state.groups.slice(1));
+  assert.deepEqual(cut[0].entries.map(entry => entry.id), ['s2:room:o0', 's2:room:o1', 's2:room:o2'], 'a record on both pages is kept once');
+  const pushed = new Map([['o2', { ...older[0], id: 'o2' }], ['n200', owned('n200', 59)]].map(([key, entry]) => [key, { ...entry, segmentId: 's2' }]));
+  assert.deepEqual(entries.withLive(loader.state.groups, pushed)[1].entries.map(entry => entry.id), ['s2:room:o1'],
+    'what the live room holds is its own to draw, and nothing pushed joins the current conversation above it');
+  const empty = createRoomLoader(async () => answer({ activeEntries: newest }, null), 20, () => {}, fakeTimers(), () => live);
+  await empty.more();
+  assert.deepEqual([empty.state.groups, empty.state.done], [[], true], 'at the beginning the asking ends');
+});
+
 // The speakers' heads in order (as tests/speaker-names.test.cjs reads them).
 const heads = html => [...html.matchAll(/<span class="reading-node"[^>]*>(.*?)<\/span><div class="reading-step-body"><div class="reading-step-head">(.*?)<\/div>/g)]
   .map(([, node, head]) => ({ mark: /agent-brand-(?!icon)(\w+)/.exec(node)?.[1] ?? /data-icon="(\w+)"/.exec(node)?.[1] ?? null,

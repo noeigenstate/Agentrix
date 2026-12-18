@@ -12,6 +12,10 @@ import '@xterm/xterm/css/xterm.css';
 import { t } from '../../shared/i18n';
 import { commandShortcut, isMac, isWindows } from '../../shared/platform';
 
+// A file name with its line (and column), README.md:10, is a file and not a protocol; javascript:, data: and the like stay refused.
+// The rule of src/features/reading/reading-paths.ts and electron/terminal-links.cjs, written alike.
+const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
+
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
 
@@ -93,15 +97,17 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
       reflowCursorLine: !remote,
       linkHandler: { activate: (event, target) => {
         const value = target.trim();
-        if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:(?:https?|file):\/\/|[a-z]:[\\/])/i.test(value)) return;
+        if (/^[a-z][a-z\d+.-]*:/i.test(value) && !/^(?:(?:https?|file):\/\/|[a-z]:[\\/])/i.test(value) && !FILE_POSITION.test(value)) return;
         activateLink(event, target);
       },
         hover: hoverLink, leave: leaveLink, allowNonHttpProtocols: true },
       theme: terminalTheme(),
     });
-    terminal.open(host.current);
     setTerminalWeight(terminal, chosenWeight());
+    // Before open(): with the GPU renderer chosen, open() starts on it. Opened first, xterm built the DOM renderer only to replace it, and its
+    // letter measuring forced the window's layout four times, most of the first shell's 130 ms frame.
     gpu.current = gpuRenderer(terminal); gpu.current.set(terminalRenderer() === 'gpu');
+    terminal.open(host.current);
     // node-pty uses its bundled modern ConPTY, including on Windows 10.
     // 21376 is xterm's capability threshold for VT wrapping and reflow.
     if (!remote && isWindows) terminal.options.windowsPty = { backend: 'conpty', buildNumber: 21376 };
@@ -230,7 +236,8 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
 
   useEffect(() => {
     const terminal = term.current;
-    if (!terminal) return;
+    // A new terminal already has this size and is fitted on its first frame; reading the host's width here forced the window's layout.
+    if (!terminal || terminal.options.fontSize === fontSize) return;
     terminal.options.fontSize = fontSize;
     if (host.current?.clientWidth) fitTerminal(terminal);
   }, [fontSize]);

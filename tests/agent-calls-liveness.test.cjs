@@ -95,6 +95,22 @@ test('N6: a silent or temporarily disconnected helper that is still alive remain
   assert.equal(activeCount(f.calls), 1); assert.equal(f.ended.length, 0);
   const unknown = tracker(t, { dispatchAlive: async () => null }); unknown.calls.dispatch(start()); await unknown.poll(); assert.equal(activeCount(unknown.calls), 1);
 });
+test('a confirmed run with recorded activity ends once only after its helper stays gone', async t => {
+  let now = 100, alive = true;
+  const receipt = { started: { type: 'started' }, activity: { confirmedAt: now, lastMessageAt: now, commandRunning: false, workerPid: 71 } };
+  const f = tracker(t, { now: () => now, dispatchAlive: () => alive, workerAlive: () => true, readDispatchReceipt: () => receipt });
+  f.calls.dispatch(start(123));
+  for (const state of [true, null]) {
+    alive = false; await f.poll();
+    now += SILENCE_MS; alive = state; await f.poll();
+    assert.equal(activeCount(f.calls), 1, 'a live or unverifiable helper breaks the streak of missing observations');
+  }
+  alive = false; await f.poll();
+  now += 999; await f.poll(); assert.equal(activeCount(f.calls), 1);
+  now++; await f.poll(); await f.poll();
+  assert.equal(activeCount(f.calls), 0);
+  assert.deepEqual(f.ended.map(event => event.reason), ['killed']);
+});
 test('N6: main reads the current team-board PID and a removed registration exposes a dead helper', async t => {
   let registered = true, reads = 0, now = 100;
   const s = { terminalId: 't', recordRun() {} }, project = { kind: 'local', path: '/synthetic' };

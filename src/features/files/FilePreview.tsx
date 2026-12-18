@@ -35,6 +35,20 @@ function fileSize(bytes: number) {
   return `${(bytes / 1024 ** unit).toFixed(unit ? 1 : 0)} ${units[unit]}`;
 }
 
+// Text typed while a save ran, replayed onto the page the save answered with. A host that answers with its fixed page
+// instead of the written range (an SSH worker of an older version) moves text across the page end: an edit in text the
+// page still holds follows onto it; null when the edit lies in text moved to the next page, which the old draft would overwrite.
+const MOVED = '这一段保存后在文件中的位置变了，为避免覆盖，请先复制未保存的修改，再刷新文件。';
+function rebaseDraft(sent: string, draft: string, saved: string) {
+  if (saved === sent) return draft;
+  let end = 0, start = 0, same = 0;
+  while (end < Math.min(sent.length, draft.length) && sent[sent.length - 1 - end] === draft[draft.length - 1 - end]) end++;
+  while (start < Math.min(sent.length, draft.length) - end && sent[start] === draft[start]) start++;
+  while (same < Math.min(sent.length, saved.length) && sent[same] === saved[same]) same++;
+  const cut = sent.length - end;
+  return cut <= same ? saved.slice(0, start) + draft.slice(start, draft.length - end) + saved.slice(cut) : null;
+}
+
 export function FilePreview({ projectId, filePath, autoSave, onClose, onError, registerGuard, onOpenLink }: {
   // autoSave: edits are written after a short pause in typing, and before leaving the file.
   projectId: string; filePath: string; autoSave: boolean; onClose: () => void; onError: (message: string) => void;
@@ -61,7 +75,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const key = `${projectId}:${filePath}:${pageIndex}`;
   // A save owns its file/page and revision until it finishes, independently of React rendering.
   const session = useMemo(() => ({ live: true, preview: null as Preview | null, draft: '',
-    task: null as Promise<boolean> | null, flush: false, resources: new Set<string>() }), [key, revision]);
+    task: null as Promise<boolean> | null, flush: false, moved: false, resources: new Set<string>() }), [key, revision]);
   const sessionRef = useRef(session); sessionRef.current = session;
   const autoSaveRef = useRef(autoSave); autoSaveRef.current = autoSave;
   const currentSession = () => session.live && sessionRef.current === session;
@@ -86,6 +100,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   session.draft = draft;
   const save = (quiet = false): Promise<boolean> => {
     if (!currentSession()) return Promise.resolve(false);
+    if (session.moved) { setSaveMessage(t(MOVED)); return Promise.resolve(false); }
     if (!quiet && (session.task || dirtyRef.current)) { session.flush = true; setSaving(true); }
     if (session.task) return session.task;
     if (!session.preview || !('content' in session.preview) || !editing || !dirtyRef.current) return Promise.resolve(true);
@@ -99,14 +114,17 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
           return false;
         }
         if (!result.ok) { setSaveMessage(result.error); return false; }
+        const saved = 'content' in result.value ? result.value.content.replace(/\r\n/g, '\n') : null;
+        const next = saved === null ? session.draft : rebaseDraft(sent, session.draft, saved);
+        if (next === null) {
+          // Until the file is read again, no save writes this draft over the moved text.
+          if ('previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
+          session.moved = true; setSaveMessage(t(MOVED)); return false;
+        }
         session.preview = result.value;
         if ('previewId' in result.value) session.resources.add(result.value.previewId);
         setLoaded({ key, result });
-        const saved = 'content' in result.value ? result.value.content.replace(/\r\n/g, '\n') : null;
-        if (saved !== null && session.draft === sent) {
-          session.draft = saved;
-          setDraft(session.draft);
-        }
+        if (next !== session.draft) { session.draft = next; setDraft(next); }
         dirtyRef.current = saved !== null && session.draft !== saved;
         if (!dirtyRef.current) {
           window.agentrix.editorDirty(false);
@@ -157,6 +175,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   }, [registerGuard]);
   useEffect(() => { window.agentrix.editorDirty(dirty || saving || writing, projectId, filePath); }, [dirty, saving, writing, projectId, filePath]);
   const navigate = async (action: () => void) => { if (await guard.current() && currentSession()) { setEditing(false); setSaveMessage(''); action(); } };
+  const copyLabel = textPage && textPage.count > 1 ? t('复制当前页内容') : t('复制文件内容');
+  const refresh = () => void navigate(() => setRevision(r => r + 1));
   const beginEditing = () => { if (text === null) return; if (!editing) setDraft(savedText); setEditing(true); setMode('source'); setSaveMessage(''); requestAnimationFrame(() => editor.current?.focus()); };
 
   useEffect(() => { setImageError(false); setVideoError(false); }, [previewUrl]);
@@ -269,11 +289,14 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       {preview?.kind === 'html' && <div className="preview-mode"><button className="preview-option" aria-pressed={mode === 'preview' && !editing} onClick={() => void navigate(() => setMode('preview'))}>{t('页面')}</button><button className="preview-option" aria-pressed={mode === 'source' || editing} onClick={beginEditing}>{t('源码')}</button></div>}
       {markdown && <div className="preview-mode"><button className="preview-option" aria-pressed={mode === 'source'} onClick={beginEditing}>{t('编辑')}</button><button className="preview-option" aria-pressed={mode === 'preview'} onClick={() => setMode('preview')}>{t('预览')}</button></div>}
       {text !== null && !editing && !markdown && preview?.kind !== 'html' && <button className="preview-option editor-action" disabled={loading} onClick={beginEditing}><PencilSimple size={15} />{textPage && textPage.count > 1 ? t('编辑当前段') : t('编辑')}</button>}
-      {!editing && <button className="icon-button" disabled={saving} title={t('刷新文件')} aria-label={t('刷新文件')} onClick={() => void navigate(() => setRevision(r => r + 1))}><ArrowClockwise size={16} /></button>}
-      {text !== null && !editing && <button className="icon-button" title={textPage && textPage.count > 1 ? t('复制当前页内容') : t('复制文件内容')} aria-label={textPage && textPage.count > 1 ? t('复制当前页内容') : t('复制文件内容')} onClick={async () => { const result = await window.agentrix.copy(text); if (!result.ok) onError(result.error); }}><Copy size={16} /></button>}
+      <button className="icon-button" disabled={saving} title={t('刷新文件')} aria-label={t('刷新文件')} onClick={refresh}><ArrowClockwise size={16} /></button>
+      {text !== null && <button className="icon-button" title={copyLabel} aria-label={copyLabel}
+        onClick={async () => { const result = await window.agentrix.copy(editing ? draft : text); if (!result.ok) onError(result.error); }}><Copy size={16} /></button>}
     </div></div>
     {body}
-    {saveMessage && <div className={`editor-message ${saveMessage === t('已保存') || saveMessage === t('已自动保存') ? '' : 'editor-error'}`} role="status">{saveMessage}</div>}
+    {saveMessage && (saveMessage === t('已保存') || saveMessage === t('已自动保存')
+      ? <div className="editor-message" role="status">{saveMessage}</div>
+      : <div className="editor-message editor-error" role="status">{saveMessage}<button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button></div>)}
     {showingText && textPage && textPage.count > 1 && <form className="text-pagination" onSubmit={event => { event.preventDefault(); const value = Number(pageInput); if (Number.isSafeInteger(value)) void navigate(() => setPageIndex(Math.max(0, Math.min(textPage.count - 1, value - 1)))); }}>
       <span>{t('分段读取 · 编辑仅影响当前段')}</span><button type="button" className="preview-option" disabled={!textPage.index || loading || saving} onClick={() => void navigate(() => setPageIndex(0))}>{t('首页')}</button>
       <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!textPage.index || loading || saving} onClick={() => void navigate(() => setPageIndex(textPage.index - 1))}><CaretLeft size={15} /></button>

@@ -194,26 +194,27 @@ test('finish_role without deadEnds is refused with what to pass, and its dead en
   const { folder } = await createRoleArtifacts(root), runId = '00000000-0000-4000-8000-000000000001';
   const roles = createRoleResultTools({ folder, runId }), { tools } = roles, deadEnd = { tried: 'Bundle the helper', failedBecause: 'The native module does not load',
     constraint: 'Keep the helper unbundled', paths: ['tools/**'] };
-  for (const input of [{ answer: 'Done' }, { answer: 'Done', deadEnds: null }, { answer: 'Done', deadEnds: 'none' }, { answer: 'Done', deadEnds: {} }]) {
-    await assert.rejects(tools.finish_role(input), /^Error: Handback refused: finish_role needs deadEnds\..*\{ tried, failedBecause, constraint, paths \}.*deadEnds: \[\]/);
+  const handback = { answer: 'Done', risks: [] };
+  for (const input of [{}, { deadEnds: null }, { deadEnds: 'none' }, { deadEnds: {} }]) {
+    await assert.rejects(tools.finish_role({ ...handback, ...input }), /^Error: Handback refused: finish_role needs deadEnds\..*\{ tried, failedBecause, constraint, paths \}.*deadEnds: \[\]/);
   }
   const { failedBecause: _reason, ...noReason } = deadEnd;
   for (const item of [noReason, { ...deadEnd, paths: [] }, { ...deadEnd, tried: '' }, { ...deadEnd, tried: 'x'.repeat(601) }, { ...deadEnd, state: 'verified' },
     { ...deadEnd, check: 'c'.repeat(301) }, 'a dead end']) {
-    await assert.rejects(tools.finish_role({ answer: 'Done', deadEnds: [item] }), /Invalid finish_role arguments/);
+    await assert.rejects(tools.finish_role({ ...handback, deadEnds: [item] }), /Invalid finish_role arguments/);
   }
-  await assert.rejects(tools.finish_role({ answer: 'Done', deadEnds: Array(11).fill(deadEnd) }), /Invalid finish_role arguments/);
+  await assert.rejects(tools.finish_role({ ...handback, deadEnds: Array(11).fill(deadEnd) }), /Invalid finish_role arguments/);
   for (const outside of ['/etc/passwd', 'C:\\Windows', '../other/repo.js']) {
-    await assert.rejects(tools.finish_role({ answer: 'Done', deadEnds: [{ ...deadEnd, paths: [outside] }] }), /Handback refused: deadEnds paths are repository-relative/);
+    await assert.rejects(tools.finish_role({ ...handback, deadEnds: [{ ...deadEnd, paths: [outside] }] }), /Handback refused: deadEnds paths are repository-relative/);
   }
   assert.equal(await readRoleResultFile(folder, runId), null, 'a refused handback saves nothing');
-  assert.deepEqual(await tools.finish_role({ answer: 'Done', deadEnds: [] }), { saved: true, calls: 1 });
-  await tools.finish_role({ answer: 'Done', deadEnds: [{ ...deadEnd, check: 'node --test tests/bundle.test.cjs' }] });
+  assert.deepEqual(await tools.finish_role({ ...handback, deadEnds: [] }), { saved: true, calls: 1 });
+  await tools.finish_role({ ...handback, deadEnds: [{ ...deadEnd, check: 'node --test tests/bundle.test.cjs' }] });
   assert.deepEqual((await readRoleResultFile(folder, runId)).deadEnds, [{ ...deadEnd, check: 'node --test tests/bundle.test.cjs' }]);
 
   // The helper is carried to SSH without the memory module, so its written-out schema is held equal to the entry shape here.
   const tool = roles.list().find(item => item.name === 'finish_role'), item = tool.inputSchema.properties.deadEnds.items, entry = proposalFields();
-  assert.deepEqual(tool.inputSchema.required, ['answer', 'deadEnds']);
+  assert.deepEqual(tool.inputSchema.required, ['answer', 'deadEnds', 'risks']);
   assert.deepEqual([item.properties.tried, item.properties.failedBecause, item.properties.constraint], [entry.tried, entry.failed_because, entry.constraint]);
   assert.deepEqual([item.properties.paths.items, item.properties.paths.maxItems, item.properties.paths.minItems], [entry.paths.items, entry.paths.maxItems, 1]);
   assert.deepEqual(item.properties.check, entry.anchors.items.properties.ref);
@@ -292,7 +293,7 @@ test('finish_role and team memory apply identical path validation to deadEnds.pa
   for (const [index, [candidate, expected]] of cases.entries()) {
     const item = { tried: `Approach ${index}`, failedBecause: 'Failed', constraint: 'Avoid', paths: [candidate] };
     let finishAccepted = true;
-    try { await tools.finish_role({ answer: 'Done', deadEnds: [item] }); } catch { finishAccepted = false; }
+    try { await tools.finish_role({ answer: 'Done', deadEnds: [item], risks: [] }); } catch { finishAccepted = false; }
     const memoryAccepted = storeDeadEnds(db, { at: 1000 + index }, run, [item]).length === 0;
     assert.equal(finishAccepted, expected, `finish_role mismatch for ${JSON.stringify(candidate)}`);
     assert.equal(memoryAccepted, expected, `storeDeadEnds mismatch for ${JSON.stringify(candidate)}`);
@@ -430,7 +431,7 @@ test('a handback under an outdated contract is refused once with the new terms a
 
   const { folder } = await createRoleArtifacts(root);
   const { tools } = createRoleResultTools({ folder, runId: role.runId, checkHandback: () => checkRoleHandback(role.binding, env) });
-  const finish = () => tools.finish_role({ answer: 'Done', deadEnds: [] });
+  const finish = () => tools.finish_role({ answer: 'Done', deadEnds: [], risks: [] });
   const refusal = async () => { const error = await finish().then(() => null, failure => failure); return error?.message ?? null; };
   const second = await confirmed(f, contract('api-shape', ['Returns null on a miss', 'Never throws']), 'v2');
   // The owner's list names the run that still holds the old version.
@@ -610,7 +611,7 @@ test('in a shared checkout a run that changed a file under a checked constraint 
     check: { command }, paths: ['src/switch.js'] }, 'switch');
   // What dispatch hands the record when the checkout is shared: no change row, only the files that changed during the run.
   const end = (role, observed = []) => memory.writer.finalizeRun(memoryFinalInput(role.runId, role.taskId, { reason: 'exit', exitCode: 0,
-    result: { source: 'finish-role', answer: 'Done', deadEnds: [] }, codeState: STATE, observed, changed: ['src/switch.js'], measured: {} }));
+    result: { source: 'finish-role', answer: 'Done', deadEnds: [], risks: [] }, codeState: STATE, observed, changed: ['src/switch.js'], measured: {} }));
   const note = taskId => db.prepare('SELECT note FROM task_events WHERE task_id=? ORDER BY seq DESC LIMIT 1').get(taskId).note;
   const role = startRole(f, { title: 'Flip the switch', allow: ['src/**'] });
   end(role);

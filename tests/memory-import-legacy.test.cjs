@@ -249,6 +249,24 @@ test('a finished detached receipt closes an already recorded live run on its ori
   assert.deepEqual(events.map(row => [row.from_status, row.to_status, row.occurred_at]), [['running', 'handed_back', ended]]);
 });
 
+test('only a settled failed start ends its original task on import, including when there is no endedAt', async t => {
+  const { teamDir } = location(t);
+  using db = openMemoryDb(':memory:');
+  const writer = createMemoryWriter(db), id = 'failed-launch';
+  const { task_id } = writer.createRun({ run_id: id, title: id, started_at: 10 });
+  const startFailed = { id, type: 'dispatch.start-failed', at: 20, code: 'spawn', message: 'Cannot start' };
+  const save = settled => writeRows(path.join(teamDir, 'detached', id + '.json'), [{ id, format: 'agentrix.detached-run', version: 2, argv: [], settled, startFailed }]);
+  save(false);
+  await importLegacyProject(db, { teamDir });
+  assert.throws(() => writer.createRun({ task_id }), { code: 'memory.task_already_running' });
+  save(true);
+  await importLegacyProject(db, { teamDir });
+  await importLegacyProject(db, { teamDir });
+  const row = db.prepare('SELECT status,ended_at,end_reason,end_detail,exit_code FROM runs JOIN tasks ON tasks.id=runs.task_id').get();
+  assert.deepEqual(Object.values(row), ['failed', 20, 'error', 'Cannot start', 1]);
+  assert.equal(writer.createRun({ task_id }).task_id, task_id);
+});
+
 test('a current receipt whose run has not ended is left to its helper, which registers the run on a real task', async t => {
   const { teamDir } = location(t), db = openMemoryDb(':memory:');
   const writer = createMemoryWriter(db), id = '6a1f0c2e-1b2d-4c3e-8f4a-5b6c7d8e9f01', started = 1_790_000_000_000;

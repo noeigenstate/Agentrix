@@ -3,10 +3,18 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "重启即见旧对话", text: "重启软件后，Claude 的旧对话直接从保存的记录里显示，不再等助手启动完才出现，也不再闪出「会话正在启动」的误导提示。", group: "new", highlight: true },
-  { title: "历史不再空等", text: "切换总指挥前的旧对话一时读不全时，先显示已经读到的部分，不再空白等上半分钟。", group: "new" },
-  { title: "大图缩略图恢复", text: "汇报、回复和文件夹里较大的图片重新显示缩略图，之前后台生成时会中断，图片不出现。", group: "new" },
-  { title: "界面更细腻", text: "按钮悬停时颜色平滑过渡，对话滚到上下边缘时文字柔和淡出，助手边写边往上翻不再被拉回底部，「团队与模型」顶部的按钮对齐成一行。", group: "new" },
+  { title: "终端首开更快", text: "第一次打开终端和「编码助手」设置时不再明显卡一下，Antigravity 图标也不再拖慢页面。", group: "new", highlight: true },
+  { title: "长命令可等待", text: "角色运行编译、训练这类要等很久的本地工具时可以登记等待，等待期间不会被当成卡死，其他角色照常工作。", group: "new" },
+  { title: "高风险要复查", text: "角色交回时说明有高风险改动的，总指挥要派独立检查或写明不查的理由，否则对话里会提示「高风险改动未经独立检查」。", group: "new" },
+  { title: "状态不再卡住", text: "回合停止后取消排队消息、角色的辅助进程意外退出等情况下，卡片不再一直显示工作中。", group: "new" },
+  { title: "消息不丢不重", text: "停止后马上发送的消息不再丢失，被退回的消息重发成功后不再留下「未送达」，Codex 和 Antigravity 会话里发的图片正常显示。", group: "new" },
+  { title: "大文件保存稳", text: "分页打开的大文件分段保存后，内容位置、页码和翻页都保持正确；README.md:10 这样带行号的链接可以直接打开文件。", group: "new" },
+  { title: "记录自动恢复", text: "对话记录库损坏时会从备份自动恢复，同时进行的读取不再打断恢复；打开对话记录也更快。", group: "new" },
+  { title: "窄窗口更好读", text: "窗口较窄时对话区更宽；用 Tab 键可以进入小卡片并看清当前焦点，模型路由的文字更清楚，设置里被截断的选项悬停可看全文。", group: "new" },
+  { title: "重启即见旧对话", text: "重启软件后，Claude 的旧对话直接从保存的记录里显示，不再等助手启动完才出现，也不再闪出「会话正在启动」的误导提示。" },
+  { title: "历史不再空等", text: "切换总指挥前的旧对话一时读不全时，先显示已经读到的部分，不再空白等上半分钟。" },
+  { title: "大图缩略图恢复", text: "汇报、回复和文件夹里较大的图片重新显示缩略图，之前后台生成时会中断，图片不出现。" },
+  { title: "界面更细腻", text: "按钮悬停时颜色平滑过渡，对话滚到上下边缘时文字柔和淡出，助手边写边往上翻不再被拉回底部，「团队与模型」顶部的按钮对齐成一行。" },
   { title: "远程文件双向互通", text: "远程文件弹窗支持上传本地文件与文件夹、拖拽上传、多选与目录下载、本地与远程双向复制粘贴及同机直拷，同名项可选择保留两者、覆盖或跳过。" },
   { title: "后台等待不断连", text: "Antigravity 会话在等待后台命令、定时任务或子代理期间不再被 10 分钟静默或 30 分钟上限误判为卡死并强制提示重连。" },
   { title: "异常状态测试加固", text: "团队成员默认补齐非法或停用状态、重复调用及完整字段夹具测试，多人共享状态机改动也会按需触发独立复核。" },

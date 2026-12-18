@@ -61,7 +61,8 @@ class PreviewResources {
     const address = new URL(url);
     const session = address.protocol === 'project-preview:' && this.sessions.get(address.hostname);
     if (!session || address.username || address.password || address.port) throw new Error('Preview expired');
-    const relativePath = decodeURIComponent(address.pathname).replace(/^\//, '');
+    // A lone "%" (100%.png in a page's markup) stays a literal character; valid escapes are decoded once.
+    const relativePath = decodeURIComponent(address.pathname.replace(/%(?![0-9a-f]{2})/gi, '%25')).replace(/^\//, '');
     localPath(relativePath);
     if (!relativePath || !allowsHiddenPath(session, relativePath)) throw new Error('Hidden paths are not preview resources');
     if (!['html', 'markdown'].includes(session.kind) && relativePath !== session.filePath.replace(/\\/g, '/')) throw new Error('Media preview is limited to the selected file');

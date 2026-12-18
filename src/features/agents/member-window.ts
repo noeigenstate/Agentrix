@@ -51,8 +51,9 @@ export const isRemote = (view: RunView | RemoteRunView | null): view is RemoteRu
 
 // A killed run was stopped when a stop was asked for (by the lead, the owner, or an SSH connection that went away) or when main has
 // nothing more to say of it; a killed run with only main's words (its process was lost) failed. The room says the same
-// (electron/app/room-runs.cjs isStoppedFailure).
-const stoppedEnd = (failure: NonNullable<CallRow['item']['failure']>) => failure.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
+// (electron/app/room-runs.cjs isStoppedFailure), and so do the Agent tab's rows and the reason line (AgentCalls failureWord).
+export const stoppedEnd = (failure: { reason: string; detail?: string | null; stoppedBy?: string }) =>
+  failure.reason === 'killed' && (!failure.detail || !!failure.stoppedBy);
 // The listed call is the live truth while it runs (waiting when it or its run's record says the owner is to confirm); once it ends (or for a run
 // opened by id) the run's record says how it ended.
 export function taskState(row: CallRow | null, view: RunView | null): TaskState {

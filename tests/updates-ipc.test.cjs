@@ -42,6 +42,18 @@ test('IPC refuses beta without the current agreement before persistence, reconfi
   }
 });
 
+for (const failure of ['save', 'setChannel']) {
+  test('failed channel switch keeps the previous channel and agreement after a ' + failure + ' error', async t => {
+    const f = fixture(t, { betaAgreement: 'old-agreement' }), before = f.store.settings;
+    const target = failure === 'save' ? f.store : f.manager;
+    const blocked = t.mock.method(target, failure, () => { throw new Error('unavailable'); });
+    assert.deepEqual(await f.invoke('beta', BETA_AGREEMENT_VERSION), { ok: false, error: 'unavailable' });
+    assert.deepEqual([f.store.settings, new WorkspaceStore(f.file).settings, f.manager.getState().channel, f.checks()], [before, before, 'stable', 0]);
+    blocked.mock.restore();
+    assert.equal((await f.invoke('beta', BETA_AGREEMENT_VERSION)).value.channel, 'beta');
+  });
+}
+
 test('IPC accepts current beta consent, persists it, broadcasts the new state and starts a check', async t => {
   const f = fixture(t);
   const result = await f.invoke('beta', BETA_AGREEMENT_VERSION);

@@ -19,8 +19,6 @@ const terminalCalls = new WeakMap();
 const text = value => typeof value === 'string' ? value : '';
 const short = value => text(value).replace(/\s+/g, ' ').trim().slice(0, 240);
 const enabled = value => value === true || value === 'true';
-// A detached receipt starts with an empty activity record: only a recorded fact is activity.
-const hasActivity = activity => !!activity && Object.values(activity).some(value => value != null);
 // A record that delivers or queues Claude Code's <task-notification> for a finished background task or sub-agent.
 function taskNotificationRecord(record) {
   if (record.type === 'queue-operation') return ['enqueue', 'remove'].includes(record.operation);
@@ -824,6 +822,26 @@ class AgentCalls {
     await this.endLostDispatch(id, call, unconfirmed,
       ended?.agent ? { ...ended, endedAt: Number.isFinite(receipt.endedAt) ? receipt.endedAt : ended.at } : null);
   }
+  async checkLocalDispatch(id, call, calls) {
+    let alive, receipt;
+    try { alive = await this.dispatchAlive(call); } catch { /* Unknown: the card stays. */ }
+    if (!call.done && this.readDispatchReceipt) {
+      try { receipt = await this.readDispatchReceipt(call, alive); } catch { /* No fresh evidence. */ }
+    }
+    // The final wake may have been lost after the helper flushed its end. Drain that proof before inferring death.
+    if (alive === false && this.dispatchReplay) { try { await this.dispatchReplay(); } catch { alive = null; } }
+    if (this.calls !== calls || calls.get(id) !== call || call.done || call.reviewed) return;
+    this.observeDispatchActivity(call, receipt, alive);
+    // Past worker activity can explain a stall, but only the helper's continued absence proves a missing end.
+    if (alive !== false) { call.missingSince = null; return; }
+    const now = this.now();
+    call.missingSince ??= now;
+    if (now - call.missingSince < 1000) return;
+    // A launcher timeout or a helper lost after admission but before start leaves an unconfirmed run.
+    const unconfirmed = !receipt?.ended && (receipt?.settled === true && !!receipt.startFailed
+      || !!receipt && !receipt.started && call.starting === true);
+    await this.endLostDispatch(id, call, unconfirmed);
+  }
   observeDispatchActivity(call, receipt, alive) {
     if (call.done || call.reviewed || !receipt?.activity) return;
     const { confirmedAt, turnEndedAt, processExitedAt, lastMessageAt, commandRunning, workerPid } = receipt.activity;
@@ -880,25 +898,8 @@ class AgentCalls {
         continue;
       }
       if (call?.dispatch) {
-        let alive, receipt;
-        if (!call.done) { try { alive = await this.dispatchAlive(call); } catch {} }
-        if (!call.done && this.readDispatchReceipt) {
-          try { receipt = await this.readDispatchReceipt(call, alive); } catch { /* No fresh evidence. */ }
-        }
-        // The final wake may have been lost after the helper flushed its end. Drain that proof before inferring death.
-        if (alive === false && this.dispatchReplay) { try { await this.dispatchReplay(); } catch { alive = null; } }
+        if (!call.done) await this.checkLocalDispatch(id, call, calls);
         if (this.calls !== calls || calls.get(id) !== call) return;
-        if (alive !== false) call.missingSince = null;
-        else call.missingSince ??= this.now();
-        if (receipt?.activity) this.observeDispatchActivity(call, receipt, alive);
-        // A receipt is settled without an end when its helper was stopped before it confirmed its start (it never sends its end):
-        // the run did not start.
-        // So is one whose helper died after admission but before the run began, never having confirmed its start to the pane.
-        const unconfirmed = !receipt?.ended && (receipt?.settled === true && !!receipt.startFailed
-          || !!receipt && !receipt.started && call.starting === true);
-        if ((!hasActivity(receipt?.activity) || receipt.ended || unconfirmed) && alive === false && this.now() - call.missingSince >= 1000 && !call.done && !call.reviewed) {
-          await this.endLostDispatch(id, call, unconfirmed);
-        }
         await this.feeds.readDispatch(call);
       }
       if (this.calls !== calls) return;

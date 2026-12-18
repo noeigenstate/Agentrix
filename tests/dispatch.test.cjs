@@ -24,7 +24,7 @@ const helper = path.resolve(__dirname, '../integration/dispatch.cjs');
 const worker = path.resolve(__dirname, 'fixtures/dispatch-worker.cjs');
 const session = '22222222-2222-4222-8222-222222222222';
 const expectedRoleTools = ['finish_role', 'my_task', 'update_my_task', 'propose_memory', 'memory_search', 'memory_get', 'task_board', 'file_history', 'check_result',
-  'reply_owner'];
+  'reply_owner', 'long_wait'];
 const roomReplyRule = /^- Never ask the user, run a GUI smoke test, or read or write the system clipboard; answer owner messages with reply_owner and keep working\.$/m;
 const verifyRule = /^- Verify claims yourself\. On missing facts or interface, ambiguity or one issue failing twice, stop and hand back needsDecision\.$/m;
 const at = seconds => new Date(Date.UTC(2026, 0, 1) + seconds * 1000).toISOString();
@@ -871,7 +871,7 @@ test('detached Codex and Claude expose engine timing and decisions through the r
           const configFile = args[args.indexOf('--mcp-config') + 1];
           const { command, args: serverArgs } = JSON.parse(readFileSync(configFile, 'utf8')).mcpServers.agentrix_role;
           const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: {
-            deadEnds: [], answer: 'Structured answer', needsDecision: [{ question: 'Private options', options: [{ label: 'A', effect: 'Continue' }], recommendation: 'A' }],
+            deadEnds: [], risks: [], answer: 'Structured answer', needsDecision: [{ question: 'Private options', options: [{ label: 'A', effect: 'Continue' }], recommendation: 'A' }],
           } } };
           const reply = JSON.parse(execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' }));
           assert.deepEqual(JSON.parse(reply.result.content[0].text), { saved: true, calls: 1 });
@@ -930,7 +930,7 @@ test('a role’s finish_role checks reach its signed end event as counts by resu
       const child = Object.assign(new EventEmitter(), { pid: 2147483647, exitCode: null, stdin: new PassThrough(), stdout: new PassThrough(), stderr: new PassThrough() });
       child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
       const { command, args: serverArgs } = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.agentrix_role;
-      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', verification: { ran, unverified: [] }, deadEnds: [] } } };
+      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', verification: { ran, unverified: [] }, deadEnds: [], risks: [] } } };
       execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' });
       child.stdin.once('finish', () => queueMicrotask(() => {
         for (const record of claude) child.stdout.write(JSON.stringify(record) + '\n');
@@ -969,7 +969,7 @@ test('a clean exit without finish_role ends as no-result with the role’s scrub
         child.kill = () => { child.exitCode = 0; child.stdout.end(); child.stderr.end(); child.emit('exit', 0); child.emit('close', 0); };
         if (handBack) {
           const { command, args: serverArgs } = JSON.parse(readFileSync(args[args.indexOf('--mcp-config') + 1], 'utf8')).mcpServers.agentrix_role;
-          const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', deadEnds: [] } } };
+          const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: 'Done', deadEnds: [], risks: [] } } };
           execFileSync(command, serverArgs, { input: JSON.stringify(request) + '\n', encoding: 'utf8' });
         }
         child.stdin.once('finish', () => queueMicrotask(() => {

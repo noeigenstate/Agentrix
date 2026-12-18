@@ -16,11 +16,20 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   let installingUpdate = false;
   handle('updates:state', () => updateManager.getState());
   handle('updates:check', () => updateManager.check());
-  handle('updates:set-channel', (channel, agreementVersion) => {
+  handle('updates:set-channel', async (channel, agreementVersion) => {
     assertUpdateChannel(channel);
     if (channel === 'beta' && agreementVersion !== BETA_AGREEMENT_VERSION) throw new Error('请先阅读并同意测试协议。');
+    const previousAgreement = updateManager.betaAgreement;
     updateSettings({ updateChannel: channel, ...(channel === 'beta' ? { betaAgreement: agreementVersion } : {}) });
-    return updateManager.setChannel(channel, channel === 'beta' ? agreementVersion : undefined);
+    try { return await updateManager.setChannel(channel, channel === 'beta' ? agreementVersion : undefined); }
+    catch (error) {
+      // The check can fail after the channel changed, or after another switch. Keep the channel actually in use.
+      const active = updateManager.getState();
+      if (active.channel !== channel || channel === 'beta' && !active.agreed) {
+        updateSettings({ updateChannel: active.channel, betaAgreement: active.agreed ? BETA_AGREEMENT_VERSION : previousAgreement });
+      }
+      throw error;
+    }
   });
   handle('updates:download-page', () => openExternal('https://github.com/noeigenstate/Agentrix/releases/latest'));
   // The About page's links: the renderer names a page, never a URL.

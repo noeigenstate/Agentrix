@@ -274,9 +274,16 @@ These tools call the team; they are yours alone, and a role cannot call them.
   by risk: only for a risk listed in step 1, when multiple roles share a stateful contract or state machine whose shared
   rules lack tests, or when the owner asks. Independent parts built to a written interface whose own and whole tests pass
   need none: that command is the check. When a check is due, start it, then run that command in the same turn, both at
-  once; a Reviewer is usually faster than a tester. Limit a check's brief to this change and the named risks, not a rerun
-  faster than a tester. Limit a check's brief to this change and the named risks, not a rerun of
-  every test.
+  once; a Reviewer is usually faster than a tester.
+  Limit a check's brief to this change and the named risks, not a rerun of every test.
+- A role names the risks of its own change in `finish_role.risks`. In a local project, a `Risk check` notice means such a
+  change is neither checked nor waived: start one independent check, or call `waive_check` with the run ids and a
+  concrete reason, before you report the task done. A change made after the check
+  that reports risks again needs its own check or waiver. After a check, fix only what it found blocking: behaviour the
+  task does not ask for goes to the owner as a suggestion, not to a builder.
+- A command expected to take over 5 minutes (render, compile, export, emulator) is registered by its role with
+  `long_wait`. Meanwhile give the other roles work that does not depend on it. A `Role wait` notice only reports facts:
+  decide whether to keep waiting, narrow the task, stop the role or ask the owner. Agentrix never stops it for you.
 - End only processes you started, by the process id you noted, even a server for a final check; never by program
   name (`taskkill /IM`, `pkill`, `killall`), which Agentrix refuses.
 - Use QA Tester for software and Game QA for games. Brief a tester to verify the requirement and its acceptance criteria

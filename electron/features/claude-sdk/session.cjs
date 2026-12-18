@@ -92,7 +92,7 @@ function createClaudeSession(spec, emit, dependencies) {
     return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
-  const requests = createRequests({ publish, state: next => { if (!closed && !stopping) setState(next); } });
+  const requests = createRequests({ publish, isActive: () => turnId !== null, state: next => { if (!closed && !stopping) setState(next); } });
   const captureReply = emit.captureReply && ((itemId, update) => {
     emit.captureReply(turnId, itemId, typeof update.text === 'string' ? { ...update, text: clean(update.text) } : update);
   });
@@ -119,11 +119,16 @@ function createClaudeSession(spec, emit, dependencies) {
   // The inputs a frame says its turn took, in the order it took them: the whole batch (`user_message_uuid` is its last), then
   // any folded in. A turn this session has not begun yet (its first frames come before the reply that begins it) holds them
   // until it begins, so each input is told as taken inside the turn that took it, never the one before.
-  let untold = [];
-  function consumed(message) {
+  const untold = [];
+  const pendingInput = id => ['queued', 'delivered'].includes(sent.get(id));
+  function consumed(run, message) {
+    if (message.parent_tool_use_id || message.isSidechain) return;
     const ids = [...message.user_message_uuids || [], ...message.user_message_uuid ? [message.user_message_uuid] : []];
-    if (!turnId && message.type !== 'result') untold.push(...ids);
-    else { tellConsumed(); for (const id of ids) receipt(id, 'consumed'); }
+    for (const id of ids) {
+      if (run.interruptedInputs && !run.interruptedInputs.has(id)) continue;
+      if (turnId) receipt(id, 'consumed');
+      else untold.push(id);
+    }
   }
   function tellConsumed() { for (const id of untold.splice(0)) receipt(id, 'consumed'); }
   function begin(origin, clientMessageId) {
@@ -132,6 +137,13 @@ function createClaudeSession(spec, emit, dependencies) {
     rateUsage = { ...rateUsage, round: null };
     publish('turn.started', { origin, clientMessageId }); setState('running');
     tellConsumed();
+  }
+  function beginReply(run, message) {
+    // Only the CLI's acknowledgement of a waiting owner message can arm completion. Background replies can arrive first.
+    const owner = spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(id => pendingInput(id) && !internalIds.has(id));
+    if (!owner && message.type === 'result') return tellConsumed();
+    run.busy = true;
+    begin(owner ? 'user' : 'automatic', owner || message.user_message_uuid || null);
   }
   const canContinue = () => dependencies.canContinue?.() !== false;
   function stopSubagents(run, { keep = null, keepTools = null, at = now() } = {}) {
@@ -156,9 +168,13 @@ function createClaudeSession(spec, emit, dependencies) {
   async function renewCredentials(run) {
     cancelQuery(run, 'credentials_changed'); await run.task;
   }
-  function unknownInput() {
+  // Stop covers only inputs already sent when it was pressed. Its result can arrive after more sends.
+  function markInterrupted(run) {
+    run.interruptedInputs ??= new Set(sent.keys());
+  }
+  function unknownInput(ids = sent.keys()) {
     tellConsumed();
-    for (const [id, status] of sent) if (!['consumed', 'rejected'].includes(status)) receipt(id, 'unknown');
+    for (const id of ids) if (pendingInput(id)) receipt(id, 'unknown');
   }
   function unavailable(message, run) {
     if (message.parent_tool_use_id || message.isSidechain) return;
@@ -174,7 +190,7 @@ function createClaudeSession(spec, emit, dependencies) {
         state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'invalid_key' });
     }
     // A warning or a retry is only an observation. The CLI owns retries; only its final refusal stops input.
-    if (message.type !== 'result' || message.is_error !== true || run.interrupted) return;
+    if (message.type !== 'result' || message.is_error !== true || run.interruptedInputs) return;
     const notice = run.limitCandidate;
     if (!notice) return;
     run.limitReason = refusalReason(notice.code); run.limitMessage = notice.message; run.quotaRejected = true;
@@ -261,7 +277,7 @@ function createClaudeSession(spec, emit, dependencies) {
               .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n').slice(0, 2000);
           }
         }
-        consumed(message);
+        consumed(run, message);
         if (message.type !== 'result') unavailable(message, run);
         if (message.type === 'assistant' && message.message?.model !== '<synthetic>'
           || message.type === 'stream_event' || message.type === 'user' && Array.isArray(message.message?.content) && message.message.content.some(block => block.type === 'tool_result')) run.executed = true;
@@ -271,14 +287,14 @@ function createClaudeSession(spec, emit, dependencies) {
         if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.usage) {
           run.lastUsage = tokensOf(message.message.usage); run.lastModel = message.message.model;
         }
-        if (message.type === 'assistant' && !turnId && !message.parent_tool_use_id) {
-          if (!canContinue()) {
+        if (!turnId && !message.parent_tool_use_id && (message.type === 'assistant' || message.type === 'result')) {
+          if (message.type === 'assistant' && !canContinue()) {
             if (!run.background.size) { cancelQuery(run, 'path_changed'); break; }
-            run.busy = true; run.interrupted = true; begin('automatic', message.user_message_uuid || null);
+            run.busy = true; markInterrupted(run); begin('automatic', message.user_message_uuid || null);
             try { Promise.resolve(run.query.interrupt()).catch(() => {}); } catch { }
             continue;
           }
-          run.busy = true; begin('automatic', message.user_message_uuid || null);
+          beginReply(run, message);
         }
         if (rates.nativeClaude(message, now())) publish('usage.updated', rateUsage);
         const context = normalize(message, { live: true });
@@ -308,14 +324,14 @@ function createClaudeSession(spec, emit, dependencies) {
         publish('usage.updated', { ...entry.snapshot, ...(Number.isSafeInteger(modelWindow) && modelWindow > 0 ? { contextWindow: modelWindow } : {}), contextTokens, round: tokensOf(message.usage) });
         if (entry.deltaUsdMicros > 0) onCost({ ...entry, spec: { ...spec, model: run.model || spec.model }, providerSessionId: providerId });
         requests.cancel();
-        const interrupted = run.interrupted;
-        const outcome = turnResult(message, { interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded });
+        const interrupted = run.interruptedInputs;
+        const outcome = turnResult(message, { interrupted: !!interrupted, costUsdMicros: entry.deltaUsdMicros, compacted: context?.compacted, turnEnded: run.turnEnded });
         if (run.compactionStarted && !run.limitMessage && !context?.compacted && outcome.status === 'failed' && message.local_command !== 'compact') {
           outcome.error = outcome.message = run.compactFailure || '上下文压缩失败。' + outcome.message;
           publish('error', { code: 'context_compaction_failed', message: outcome.message, retryable: false, willRetry: false, stage: 'turn' });
         }
         if (run.limitMessage) outcome.error = outcome.message = run.limitMessage;
-        if (!run.interrupted && !run.modelReplied && (message.is_error === true || outcome.status === 'failed')) {
+        if (!interrupted && !run.modelReplied && (message.is_error === true || outcome.status === 'failed')) {
           for (const id of run.shellInputs || []) shells.get(id)?.reject(null, { completedTurn: true });
         }
         for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
@@ -326,10 +342,10 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         publish('turn.completed', outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
-        run.interrupted = false; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
+        run.interruptedInputs = null; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         rates.nativeEnd(); turnId = null; stream.turn(null);
-        if (interrupted) unknownInput();
+        if (interrupted) unknownInput(interrupted);
         if (limited) {
           run.busy = false; run.onStoppedResult?.(); unknownInput();
           if (run.background.size) { setState('idle'); continue; }
@@ -340,9 +356,8 @@ function createClaudeSession(spec, emit, dependencies) {
           if (run.background.size) { setState('idle'); continue; }
           idle = true; cancelQuery(run, 'path_changed'); break;
         }
-        // queued_turn_count can predate a late stdin write. A worker must answer
-        // every accepted input before its otherwise-idle query is retired.
-        const unread = spec.owner === 'dispatch' && [...sent.values()].some(status => ['queued', 'delivered'].includes(status));
+        // queued_turn_count can predate a post-stop send or a worker's last input.
+        const unread = (spec.owner === 'dispatch' || interrupted) && [...sent.keys()].some(pendingInput);
         if (!(message.queued_turn_count > 0) && !unread) {
           run.busy = false;
 
@@ -359,7 +374,7 @@ function createClaudeSession(spec, emit, dependencies) {
       // close()/idle retirement may reject iteration with AbortError. Its accounting was already settled above.
       if (!run.closing) {
         if (!closed) {
-          if (run.interrupted) {
+          if (run.interruptedInputs) {
             if (!turnId) begin('automatic', null);
             const outcome = turnResult({}, { interrupted: true });
             publish('turn.completed', outcome);
@@ -617,7 +632,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (run?.busy && run.initialized && !run.closing) {
         // Interrupt can return the final cumulative usage; keep consuming only that result before closing.
         const result = new Promise(resolve => { run.onStoppedResult = resolve; });
-        run.interrupted = true;
+        markInterrupted(run);
         try { Promise.resolve(run.query.interrupt?.()).catch(() => {}); } catch { }
         await waitWithin(result, 750); run.onStoppedResult = null;
       }
@@ -822,9 +837,11 @@ function createClaudeSession(spec, emit, dependencies) {
     },
     connection,
     async interrupt() {
+      const run = active;
+      if (run?.busy && !run.closing) markInterrupted(run);
       await stopShells(true);
       requests.cancel();
-      if (active && !active.closing) { active.interrupted = true; await active.query.interrupt?.(); }
+      if (run?.interruptedInputs && active === run && !run.closing) await run.query.interrupt?.();
     },
   };
 }

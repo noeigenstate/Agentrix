@@ -2,13 +2,14 @@ const fs = require('node:fs/promises');
 const { existsSync, lstatSync, readFileSync, writeFileSync } = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { setTimeout: delay } = require('node:timers/promises');
 const { createHash, randomUUID } = require('node:crypto');
 const packaged = existsSync(path.join(__dirname, 'electron'));
 const { isOwnedDirectory } = packaged
   ? require('./electron/session-files.cjs') : require('../electron/session-files.cjs');
 const { readRoleResult } = packaged
   ? require('./electron/features/agents/dispatch-events.cjs') : require('../electron/features/agents/dispatch-events.cjs');
-const { ROLE_MCP_TOOLS } = packaged
+const { ROLE_MCP_TOOLS, roleWaitLimit } = packaged
   ? require('./electron/features/cli-adapters/workers.cjs') : require('../electron/features/cli-adapters/workers.cjs');
 
 const PREFIX = 'agentrix-role-';
@@ -17,6 +18,7 @@ const MARKER = '.agentrix-role';
 const RUN_ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const ROLE_RESULT_SERVER = 'agentrix_role';
 const RESULT_FILE = 'result.json';
+const WAITS_FILE = '.agentrix-waits.json';
 const BINDING_FILE = '.agentrix-role-binding.json';
 const CHECK_STATE_FILE = '.agentrix-role-check-state.json';
 const FORMAT = 'agentrix.role-result';
@@ -39,9 +41,9 @@ async function createRoleArtifacts(root = os.tmpdir()) {
   return { folder, token };
 }
 
-async function readStamp(folder, name, limit) {
+async function readStamp(folder, name, limit, stat) {
   const file = path.join(folder, name);
-  const stat = await fs.lstat(file).catch(() => null);
+  stat ??= await fs.lstat(file).catch(() => null);
   if (!stat?.isFile() || stat.size > limit) return null;
   const handle = await fs.open(file, 'r');
   try {
@@ -93,12 +95,37 @@ const finishRole = {
   }, ['answer', 'deadEnds']),
 };
 
+const nonblank = { ...string, minLength: 1, pattern: '\\S' };
+const risks = {
+  ...list(object({ kind: { ...string, enum: ['access', 'data-loss', 'outward', 'concurrency', 'crash-recovery'] }, where: nonblank, why: nonblank })),
+  description: 'Required. Report your own changes even if tested. Include login, permissions or security (access), irreversible deletion or migration (data-loss), '
+    + 'sending, publishing or payments (outward), concurrency, locks or atomic writes (concurrency), and crash recovery. Use [] for no risk or no edits.',
+};
+const localFinishRole = { ...finishRole, inputSchema: object({ ...finishRole.inputSchema.properties, risks }, ['answer', 'deadEnds', 'risks']) };
+const RISKS_REQUIRED = 'Handback refused: finish_role needs risks. List your own high-risk changes as { kind, where, why } even if tested, '
+  + 'or pass risks: [] for no risks or no edits. Then call finish_role again.';
+
+const longWait = {
+  name: 'long_wait',
+  description: 'First call: only what, minutes and done. It registers the wait and returns its id at once; never make up an id. '
+    + 'Then start the command in the background yourself and call again with that id, the same what, minutes and done, and doneFile or pid to wait. '
+    + 'One call blocks for up to 2 minutes: give any tool that wraps it at least that long, and make one call at a time. '
+    + 'Prefer a fresh UTF-8 doneFile containing the exit code, especially on Windows where Git Bash $! is not a Windows PID. '
+    + 'Alternatively give the OS pid. Use local absolute or project-relative paths for log and doneFile. Keep doneFile in the project, role folder or system temp folder.',
+  inputSchema: object({
+    id: nonblank, what: nonblank, minutes: { type: 'number', exclusiveMinimum: 0 }, done: nonblank,
+    pid: { type: 'integer', minimum: 1, maximum: 2147483647 }, doneFile: nonblank, log: nonblank,
+  }, ['what', 'minutes', 'done']),
+};
+
 function validInput(value, schema) {
   if (schema.type === 'string') return typeof value === 'string' && value.length >= (schema.minLength ?? 0)
+    && (!schema.pattern || new RegExp(schema.pattern).test(value))
     && (schema.maxLength === undefined || [...value].length <= schema.maxLength) && (!schema.enum || schema.enum.includes(value));
   if (schema.type === 'array') return Array.isArray(value) && value.length >= (schema.minItems ?? 0) && value.length <= (schema.maxItems ?? Infinity)
     && value.every(item => validInput(item, schema.items));
   if (schema.type === 'integer') return Number.isSafeInteger(value) && value >= (schema.minimum ?? 0) && value <= (schema.maximum ?? Infinity);
+  if (schema.type === 'number') return Number.isFinite(value) && value > (schema.exclusiveMinimum ?? -Infinity);
   if (schema.type === 'boolean') return typeof value === 'boolean';
   return value !== null && typeof value === 'object' && !Array.isArray(value) && schema.required.every(key => Object.hasOwn(value, key))
     && Object.entries(value).every(([key, field]) => Object.hasOwn(schema.properties, key) && validInput(field, schema.properties[key]));
@@ -111,7 +138,8 @@ async function checkResultFolder(folder, runId) {
 }
 
 function roleResultServer(dispatchPath, runId, folder, ssh = false) {
-  return { command: process.execPath, args: [dispatchPath, 'mcp-role', runId, folder], toolNames: ROLE_MCP_TOOLS,
+  const toolNames = ssh ? ROLE_MCP_TOOLS.filter(name => name !== longWait.name) : ROLE_MCP_TOOLS;
+  return { command: process.execPath, args: [dispatchPath, 'mcp-role', runId, folder], toolNames,
     env: { ELECTRON_RUN_AS_NODE: '1', ...(ssh && { AGENTRIX_REMOTE_ROLE_TOOLS: '1' }) } };
 }
 
@@ -144,18 +172,26 @@ async function readRoleCheckState(folder, { runId, at, calls, verification }) {
   return typeof value.fingerprint === 'string' && Array.isArray(value.indexes) ? value : null;
 }
 
-async function readRoleResultFile(folder, runId) {
-  const file = path.join(folder, RESULT_FILE);
+async function readRoleJson(folder, name) {
+  const file = path.join(folder, name);
   const stat = await fs.lstat(file).catch(error => { if (error.code === 'ENOENT') return null; throw error; });
-  if (!stat) return null;
+  if (!stat) return;
   if (!stat.isFile()) throw new Error('Unreadable role result');
   const handle = await fs.open(file, 'r');
   try {
     if (!sameFile(stat, await handle.stat())) throw new Error('Role result changed while opening');
-    const result = readRoleResult(await handle.readFile('utf8'));
-    if (result.runId !== runId) throw new Error('Role result belongs to a different run');
-    return result;
+    return JSON.parse(await handle.readFile('utf8'));
   } finally { await handle.close(); }
+}
+
+async function readRoleResultFile(folder, runId) {
+  const data = await readRoleJson(folder, RESULT_FILE);
+  if (data === undefined) return null;
+  const result = readRoleResult(data);
+  if (result.runId !== runId) throw new Error('Role result belongs to a different run');
+  if (data.risks !== undefined && !validInput(data.risks, risks)) throw new Error('Invalid role risks');
+  if (result.source === 'finish-role') result.risks = data.risks ?? [];
+  return result;
 }
 
 async function writeRoleJson(folder, filename, result) {
@@ -173,13 +209,162 @@ function writeRoleResult(folder, result) {
   return writeRoleJson(folder, RESULT_FILE, result);
 }
 
+// Only tool arguments have a base for relative paths. Never resolve away a share or device prefix.
+function waitPath(value, base) {
+  if (typeof value !== 'string' || !value || /^[\\/]{2}|[\x00-\x1f\x7f-\x9f]/.test(value)) return null;
+  if (!path.isAbsolute(value)) {
+    if (!base || !waitPath(base) || /^[a-z]:/i.test(value)) return null;
+    value = path.resolve(base, value);
+  }
+  if (path.sep === '\\' && !/^[a-z]:[\\/][^:]*$/i.test(value)) return null;
+  return path.resolve(value);
+}
+
+async function waitDirectory(dir, links = 0) {
+  if (!dir || links > 40) return null;
+  try {
+    // On Windows realpath itself can contact a share. Inspect junctions before following them.
+    if (path.sep === '\\') {
+      let parent = path.parse(dir).root;
+      for (const name of dir.slice(parent.length).split(path.sep)) {
+        const child = path.join(parent, name);
+        if ((await fs.lstat(child)).isSymbolicLink()) {
+          const target = waitPath(await fs.readlink(child), parent);
+          return target && waitDirectory(path.join(target, path.relative(child, dir)), links + 1);
+        }
+        parent = child;
+      }
+    }
+    return waitPath(await fs.realpath(dir));
+  } catch { return null; }
+}
+
+const waitRoots = (cwd, folder) => Promise.all([cwd, folder, os.tmpdir()].map(dir => waitDirectory(waitPath(dir))));
+function containsDirectory(root, dir) {
+  if (!root) return false;
+  const relative = path.relative(root, dir);
+  return relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+}
+
+async function waitFile(file, roots) {
+  if (!file) return null;
+  const dir = await waitDirectory(path.dirname(file));
+  if (!dir || roots && !roots.some(root => containsDirectory(root, dir))) return null;
+  const target = path.join(dir, path.basename(file));
+  try {
+    const stat = await fs.lstat(target);
+    return stat.isFile() && (!roots || stat.nlink === 1) ? { target, stat } : null;
+  } catch (error) { return error.code === 'ENOENT' ? { target } : null; }
+}
+
+async function roleLogSize(file) {
+  return (await waitFile(waitPath(file)))?.stat?.size ?? null;
+}
+
+async function validWaitPaths(row, roots, base) {
+  for (const key of ['doneFile', 'log']) {
+    if (row[key] == null) continue;
+    const file = waitPath(row[key], base);
+    if (!file) return false;
+    row[key] = file;
+  }
+  return !row.doneFile || !!await waitFile(row.doneFile, roots);
+}
+
+function validWait(row) {
+  if (!row?.id || !Number.isSafeInteger(row.startedAt) || row.startedAt < 0) return false;
+  const { startedAt, endedAt, outcome, ...input } = row;
+  for (const key of ['pid', 'doneFile', 'log']) {
+    if (input[key] === undefined) return false;
+    if (input[key] === null) delete input[key];
+  }
+  return validInput(input, longWait.inputSchema) && (endedAt === null ? outcome === null
+    : Number.isSafeInteger(endedAt) && endedAt >= startedAt && ['done', 'failed', 'exited'].includes(outcome));
+}
+
+async function readRoleWaits(folder, runId, cwd) {
+  if (!waitPath(folder)) throw new Error('Invalid role waits');
+  await checkResultFolder(folder, runId);
+  const data = await readRoleJson(folder, WAITS_FILE);
+  if (data === undefined) return [];
+  if (data?.v !== 1 || data.runId !== runId || !Array.isArray(data.waits) || !data.waits.every(validWait)) throw new Error('Invalid role waits');
+  const roots = data.waits.some(row => row.doneFile) && await waitRoots(cwd, folder);
+  for (const row of data.waits) if (!await validWaitPaths(row, roots)) throw new Error('Invalid role waits');
+  return data.waits;
+}
+
+function pidPresent(pid) {
+  try { process.kill(pid, 0); return true; }
+  catch (error) { return error.code === 'ESRCH' ? false : null; }
+}
+
+async function waitOutcome({ pid, doneFile }, isAlive, roots) {
+  const gone = pid && isAlive(pid) === false;
+  // A process may write its exit code just before it disappears. Check the file last.
+  if (doneFile) {
+    // A parent can be replaced while a command is running. Recheck it on each poll and read via its real path.
+    const file = await waitFile(doneFile, roots);
+    if (!file) throw new Error('Invalid long_wait file path.');
+    const code = file.stat && (await readStamp(path.dirname(file.target), path.basename(file.target), 64, file.stat).catch(() => null))?.trim();
+    if (/^-?\d+$/.test(code)) return Number(code) === 0 ? 'done' : 'failed';
+  }
+  return gone ? 'exited' : null;
+}
+
+function createLongWait({ runId, folder, agent, cwd = process.cwd(), now = Date.now, sleep = delay, isAlive = pidPresent }) {
+  let tail = Promise.resolve(), roots;
+  // Serialize just the file updates. An unrelated wait or handback never queues behind a timer.
+  function save(input, outcome) {
+    const request = tail.then(async () => {
+      if (input.id || input.doneFile) roots ??= await waitRoots(cwd, folder);
+      if (!outcome && !await validWaitPaths(input, roots, cwd)) throw new Error('Invalid long_wait file path.');
+      const waits = await readRoleWaits(folder, runId, cwd);
+      let wait;
+      if (input.id) {
+        wait = waits.find(row => row.id === input.id);
+        if (!wait) throw new Error('Unknown long_wait id for this run.');
+        const changed = Object.keys(input).filter(key => input[key] !== wait[key]);
+        if (changed.some(key => wait[key] !== null)) throw new Error('Resume long_wait with the original arguments.');
+        if (wait.endedAt !== null || !outcome && !changed.length) return wait;
+        Object.assign(wait, input);
+        if (outcome) { wait.endedAt = Math.max(wait.startedAt, now()); wait.outcome = outcome; }
+      } else {
+        wait = { id: randomUUID(), ...input, startedAt: now(), pid: input.pid ?? null, doneFile: input.doneFile ?? null,
+          log: input.log ?? null, endedAt: null, outcome: null };
+        waits.push(wait);
+      }
+      await writeRoleJson(folder, WAITS_FILE, { v: 1, runId, waits });
+      return wait;
+    });
+    tail = request.catch(() => {});
+    return request;
+  }
+  return async (args, signal) => {
+    const deadline = now() + roleWaitLimit(agent);
+    if (!validInput(args, longWait.inputSchema)) throw new Error('Invalid long_wait arguments. Provide what, positive minutes and done, and use the listed fields.');
+    const wait = await save({ ...args }), { id } = wait;
+    if (wait.outcome) return { id, outcome: wait.outcome };
+    if (!wait.pid && !wait.doneFile) return { id, status: 'registered' };
+    for (;;) {
+      const outcome = await waitOutcome(wait, isAlive, roots);
+      if (outcome) return { id, outcome: (await save({ id }, outcome)).outcome };
+      const left = deadline - now();
+      if (left <= 0) return { id, status: 'running', message: 'Still running. Call long_wait again with the same id, what, minutes and done.' };
+      await sleep(Math.min(1000, left), undefined, { signal });
+    }
+  };
+}
+
 // checkHandback returns a refusal message or nothing.
-function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback, checkHandback }) {
+function createRoleResultTools(options) {
+  const { folder, runId, now = Date.now, memoryTools, roomTools, checkEvidence, saveHandback, checkHandback, ssh = false } = options;
+  const finish = ssh ? finishRole : localFinishRole;
   let tail = Promise.resolve();
   function finish_role(input) {
     const request = tail.then(async () => {
       if (input && typeof input === 'object' && !Array.isArray(input.deadEnds)) throw new Error(DEAD_ENDS_REQUIRED);
-      if (!validInput(input, finishRole.inputSchema) || !input.answer.trim() || Buffer.byteLength(input.answer) > ANSWER_BYTES) {
+      if (!ssh && input && typeof input === 'object' && !Array.isArray(input.risks)) throw new Error(RISKS_REQUIRED);
+      if (!validInput(input, finish.inputSchema) || !input.answer.trim() || Buffer.byteLength(input.answer) > ANSWER_BYTES) {
         throw new Error('Invalid finish_role arguments: provide an answer up to 200 KiB in UTF-8 and use the listed field shapes and limits.');
       }
       const outside = input.deadEnds.flatMap(item => item.paths).find(file => !repoRelative(file));
@@ -207,8 +392,8 @@ function createRoleResultTools({ folder, runId, now = Date.now, memoryTools, roo
     tail = request.catch(() => {});
     return request;
   }
-  return { list: () => [finishRole, ...(memoryTools?.list() ?? []), ...(roomTools?.list() ?? [])],
-    tools: { finish_role, ...memoryTools?.tools, ...roomTools?.tools } };
+  return { list: () => [finish, ...(ssh ? [] : [longWait]), ...(memoryTools?.list() ?? []), ...(roomTools?.list() ?? [])],
+    tools: { finish_role, ...(!ssh && { long_wait: createLongWait(options) }), ...memoryTools?.tools, ...roomTools?.tools } };
 }
 
 const writeRoleRoomBinding = (folder, binding) => writeRoleJson(folder, '.agentrix-room.json', binding);
@@ -268,8 +453,7 @@ async function orphaned(folder, token, now) {
   for await (const entry of await fs.opendir(folder)) {
     const pid = Number(/^\.agentrix-role-pid-([1-9]\d*)$/.exec(entry.name)?.[1]);
     if (!Number.isSafeInteger(pid) || await readStamp(folder, entry.name, 36) !== token) continue;
-    try { process.kill(pid, 0); return false; }
-    catch (error) { if (error.code !== 'ESRCH') return false; }
+    if (pidPresent(pid) !== false) return false;
   }
   return true;
 }
@@ -328,4 +512,4 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
 
 module.exports = { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
-  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, writeRoleRoomBinding, readRoleRoomBinding };
+  readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };

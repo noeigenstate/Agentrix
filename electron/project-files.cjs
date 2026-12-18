@@ -99,6 +99,12 @@ function imageTypeFromBytes(bytes) {
   return null;
 }
 
+function textEncoding(head) {
+  if (head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le', bom: 2 };
+  if (head[0] === 0xfe && head[1] === 0xff) return { encoding: 'utf-16be', bom: 2 };
+  return { encoding: 'utf-8', bom: head.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? 3 : 0 };
+}
+
 function isWithin(root, candidate) {
   const relative = path.relative(root, candidate);
   return relative === '' || (!relative.startsWith(`..${path.sep}`) && relative !== '..' && !path.isAbsolute(relative));
@@ -144,12 +150,7 @@ async function readProjectFile(project, relativePath, pageIndex = 0) {
     const imageType = imageTypeFromBytes(signature) || IMAGE_TYPES[extension];
     if (imageType) return { ...base, kind: 'image', mimeType: imageType };
     if (VIDEO_TYPES[extension]) return { ...base, kind: 'video', mimeType: VIDEO_TYPES[extension] };
-    const prefix = signature.subarray(0, 3);
-    let encoding = 'utf-8';
-    let bom = 0;
-    if (prefix[0] === 0xff && prefix[1] === 0xfe) { encoding = 'utf-16le'; bom = 2; }
-    else if (prefix[0] === 0xfe && prefix[1] === 0xff) { encoding = 'utf-16be'; bom = 2; }
-    else if (prefix.equals(Buffer.from([0xef, 0xbb, 0xbf]))) bom = 3;
+    const { encoding, bom } = textEncoding(signature);
     const count = Math.max(1, Math.ceil((stat.size - bom) / TEXT_PAGE_BYTES));
     const index = Math.min(pageIndex, count - 1);
     const start = bom + index * TEXT_PAGE_BYTES;
@@ -189,23 +190,69 @@ async function readProjectFile(project, relativePath, pageIndex = 0) {
   } finally { await handle.close(); }
 }
 
+const CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
+// A save answers with the bytes it wrote as its page and a revision naming them, `${file revision}#${start}-${end}-${crlf}`:
+// the editor's next save replaces exactly those bytes. The fixed 256 KB page moved when the written text grew or shrank,
+// and an older draft written over it would drop or repeat the start of the next page.
+const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
+const LOCKED_BYTES = 4 * 1024 * 1024;
+
+async function lockedRange(project, relativePath, revision) {
+  const match = LOCKED.exec(revision);
+  if (!match) return null;
+  const byteStart = Number(match[2]), byteEnd = Number(match[3]);
+  const handle = await fs.open(await resolveProjectPath(project, relativePath), 'r');
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile() || fileRevision(stat) !== match[1]) throw new Error(CHANGED);
+    const head = Buffer.alloc(Math.min(stat.size, 64));
+    await handle.read(head, 0, head.length, 0);
+    const extension = path.extname(relativePath).toLowerCase();
+    if (imageTypeFromBytes(head) || IMAGE_TYPES[extension] || VIDEO_TYPES[extension]) throw new Error('此文件不支持文本编辑。');
+    const { encoding, bom } = textEncoding(head);
+    const unit = encoding === 'utf-8' ? 1 : 2;
+    // A first page saved with U+FEFF typed at its start now begins with a UTF-8 BOM that is part of the written range.
+    const first = encoding === 'utf-8' && byteStart === 0 ? 0 : bom;
+    if (!Number.isSafeInteger(byteEnd) || byteStart < first || byteEnd < byteStart || byteEnd > stat.size || byteEnd - byteStart > LOCKED_BYTES
+      || (byteStart - bom) % unit || (byteEnd - byteStart) % unit) throw new Error('请重新读取文件后编辑。');
+    const data = Buffer.alloc(byteEnd - byteStart);
+    const { bytesRead } = await handle.read(data, 0, data.length, byteStart);
+    // The range must still be whole characters of a text file: one cut inside a character is refused.
+    try {
+      if (bytesRead !== data.length || (encoding === 'utf-8' && data.includes(0))) throw new Error('not text');
+      new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
+    } catch { throw new Error('请重新读取文件后编辑。'); }
+    const kind = extension === '.html' || extension === '.htm' ? 'html' : ['.md', '.markdown', '.mdown', '.mkd'].includes(extension) ? 'markdown' : 'text';
+    return { kind, revision: match[1], crlf: match[4] === '1', page: { byteStart, byteEnd, encoding } };
+  } finally { await handle.close(); }
+}
+
 async function saveProjectFile(project, relativePath, pageIndex, revision, content) {
   if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
-  const preview = await readProjectFile(project, relativePath, pageIndex);
+  const locked = await lockedRange(project, relativePath, revision);
+  const preview = locked || await readProjectFile(project, relativePath, pageIndex);
   if (!['text', 'html', 'markdown'].includes(preview.kind)) throw new Error('此文件不支持文本编辑。');
-  if (preview.revision !== revision) throw new Error('文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。');
+  const expected = locked ? locked.revision : revision;
+  if (preview.revision !== expected) throw new Error(CHANGED);
   const resolved = await resolveProjectPath(project, relativePath);
   const temporary = path.join(path.dirname(resolved), `.agentrix-edit-${randomUUID()}.tmp`);
+  // Textareas normalize line endings; retain the source file's convention.
+  const crlf = locked ? locked.crlf : preview.content.includes('\r\n');
+  const normalized = crlf ? content.replace(/\r?\n/g, '\r\n') : content;
+  const { byteStart, byteEnd, encoding } = preview.page;
   let source = await fs.open(resolved, 'r+');
-  let destination;
+  let destination, written, bom;
   try {
     const stat = await source.stat();
-    if (fileRevision(stat) !== revision) throw new Error('文件已变化，请刷新后重新编辑。');
-    // Textareas normalize line endings; retain the source file's convention.
-    const normalized = preview.content.includes('\r\n') ? content.replace(/\r?\n/g, '\r\n') : content;
-    const bytes = Buffer.from(normalized, preview.page.encoding === 'utf-8' ? 'utf8' : 'utf16le');
-    if (preview.page.encoding === 'utf-16be') bytes.swap16();
+    if (fileRevision(stat) !== expected) throw new Error('文件已变化，请刷新后重新编辑。');
+    const head = Buffer.alloc(Math.min(stat.size, 3)), tail = Buffer.alloc(Math.max(0, Math.min(stat.size - byteEnd, 3)));
+    await source.read(head, 0, head.length, 0);
+    await source.read(tail, 0, tail.length, byteEnd);
+    const bytes = Buffer.from(normalized, encoding === 'utf-8' ? 'utf8' : 'utf16le');
+    if (encoding === 'utf-16be') bytes.swap16();
+    // The BOM of the file as written: text saved at the start of the file can add or remove one.
+    bom = textEncoding(Buffer.concat([head.subarray(0, byteStart), bytes, tail]).subarray(0, 3)).bom;
     destination = await fs.open(temporary, 'wx', stat.mode);
     const copyRange = async (start, end) => {
       const buffer = Buffer.alloc(65536);
@@ -215,15 +262,17 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
         await destination.writeFile(buffer.subarray(0, bytesRead)); offset += bytesRead;
       }
     };
-    await copyRange(0, preview.page.byteStart);
+    await copyRange(0, byteStart);
     await destination.writeFile(bytes);
-    await copyRange(preview.page.byteEnd, stat.size);
-    await destination.chmod(stat.mode); await destination.sync(); await destination.close(); destination = null;
+    await copyRange(byteEnd, stat.size);
+    await destination.chmod(stat.mode); await destination.sync();
+    written = { stat: await destination.stat(), byteEnd: byteStart + bytes.length };
+    await destination.close(); destination = null;
     await source.close(); source = null;
     // On Windows a scanner or indexer can hold the file for a moment and refuse the replacement (EPERM/EACCES/EBUSY).
     // Try again a few times within about 2.6 s, checking each time that nobody else has changed the file meanwhile.
     for (let attempt = 0; ; attempt++) {
-      if (fileRevision(await fs.stat(resolved)) !== revision) throw new Error('文件已被其他程序修改，本次保存已取消。');
+      if (fileRevision(await fs.stat(resolved)) !== expected) throw new Error('文件已被其他程序修改，本次保存已取消。');
       try { await fs.rename(temporary, resolved); break; }
       catch (error) {
         if (process.platform !== 'win32' || !['EPERM', 'EACCES', 'EBUSY'].includes(error.code) || attempt >= 8) throw error;
@@ -234,7 +283,15 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
     await source?.close(); await destination?.close();
     await fs.unlink(temporary).catch(error => { if (error.code !== 'ENOENT') throw error; });
   }
-  return readProjectFile(project, relativePath, pageIndex);
+  const after = await fs.stat(resolved);
+  // Another program replaced the file right after this save: it is read again, without a written range to keep.
+  if (after.ino !== written.stat.ino || after.size !== written.stat.size || after.mtimeMs !== written.stat.mtimeMs) return readProjectFile(project, relativePath, pageIndex);
+  // The page shown is the one holding the written text, even when emptying the last page left it past the new end.
+  const index = Math.max(0, Math.floor((byteStart - bom) / TEXT_PAGE_BYTES));
+  const count = Math.max(index + 1, Math.ceil((after.size - bom) / TEXT_PAGE_BYTES));
+  return { path: relativePath, name: path.basename(relativePath), size: after.size, modifiedAt: after.mtimeMs,
+    revision: `${fileRevision(after)}#${byteStart}-${written.byteEnd}-${crlf ? 1 : 0}`, kind: preview.kind, content: normalized,
+    page: { index, count, byteStart, byteEnd: written.byteEnd, encoding } };
 }
 
 module.exports = { findFiles, listDirectory, readProjectFile, saveProjectFile, resolveProjectPath, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };

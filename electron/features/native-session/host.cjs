@@ -6,6 +6,7 @@ const { expireQuotaWindows } = require('./usage.cjs');
 const { createDiagnosticLog } = require('./diagnostics.cjs');
 const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, runProjectCheck } = require('./role-batches.cjs');
+const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 
@@ -44,7 +45,8 @@ const noticeName = ({ id, kind }) => `${kind}:${id}`;
 // to read the rest with role_result.
 const NOTICE_BYTES = 960 * 1024;
 function endsText(ends, note) {
-  const join = texts => [...texts, ...(note ? [note] : [])].join('\n\n');
+  const notes = [...ends.map(end => end.risk), note].filter(Boolean);
+  const join = texts => [...texts, ...notes].join('\n\n');
   const full = ends.map(end => roleEndText(end.event, end.result));
   if (Buffer.byteLength(join(full)) <= NOTICE_BYTES) return join(full);
   const texts = [...full];
@@ -81,6 +83,7 @@ function roleRunning(deps, id, finishedIds) {
 }
 
 function createRoleDelivery(deps) {
+  const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
   const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap(), slowCheckCwds = new Set();
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
@@ -128,7 +131,7 @@ function createRoleDelivery(deps) {
   // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
     const { project, event, release, system, members } = notice;
-    if (!s || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
+    if (!s || system?.expired?.() || !deps.routing?.seatsInfo(project.id)?.conductor) return release?.();
     const id = s.terminalId;
     const hold = shouldWait => {
       if (system) return holdSystem(id, notice);
@@ -161,13 +164,17 @@ function createRoleDelivery(deps) {
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
       const result = end.result ?? (project.kind !== 'ssh' && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
       if (!result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) { end.release?.(); continue; }
+      let risk;
+      try { risk = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
       if (s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false))) {
         if (conversation !== s.roleDeliveryId || deps.sessions.get(id) !== s) return release?.();
         try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
         end.release?.(true);
+        // A result already read wakes no turn whose end could remind the lead.
+        if (risk) await risks.resume(s, project);
         continue;
       }
-      told.push({ ...end, result });
+      told.push({ ...end, result, risk });
     }
     if (!told.length) return;
     if (!system && !members && !notice.alone && project.kind !== 'ssh' && s.bootstrapFile && await batches.hold(s, told[0])) return;
@@ -210,10 +217,11 @@ function createRoleDelivery(deps) {
     if (waits) await batches.flush(id);
   }
   return {
+    waiveCheck: risks.waiveCheck,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
-    deliverSystemNotice(s, project, { key, text } = {}) {
+    deliverSystemNotice(s, project, { key, text, expired } = {}) {
       if (typeof key !== 'string' || !key || typeof text !== 'string' || !text) return;
-      return send(s, { project, system: { key, text } });
+      return send(s, { project, system: { key, text, expired } });
     },
     roleEnded(s, project, event, release) {
       return send(s, { project, event, release });
@@ -226,14 +234,19 @@ function createRoleDelivery(deps) {
     // A local lead's turn has ended (router.cjs): the roles it started are listed as its batch, and their held ends look again.
     async leadTurnEnded(spec, turnId) {
       if (spec.kind === 'ssh' || !spec.bootstrapFile) return;
+      let reminder;
+      try { reminder = risks.turnEnded(spec, turnId)?.catch(deps.report); } catch (error) { deps.report(error); }
       await sealLeadBatch(spec.bootstrapFile, turnId, deps.now).catch(deps.report);
       await batches.sealed(spec.terminalId, turnId);
       await watchBatches(spec.terminalId, spec.bootstrapFile, turnId);
+      await reminder;
     },
     // A pane's role delivery was bound again after its outbox replay (dispatch-intake.cjs bindRoleDelivery): an app restart lost the
     // waits, so each batch is looked after again.
-    resumeRoleBatches(s, project) {
-      if (project?.kind !== 'ssh' && s?.bootstrapFile) return watchBatches(s.terminalId, s.bootstrapFile, null, project);
+    async resumeRoleBatches(s, project) {
+      if (project?.kind === 'ssh' || !s?.bootstrapFile) return;
+      await watchBatches(s.terminalId, s.bootstrapFile, null, project);
+      await risks.resume(s, project);
     },
     pendingRoleEnds: id => ends.get(id),
     flushRoleEnds: id => flushRoleEnds(id),
@@ -289,10 +302,15 @@ async function initializeNativeSessions(deps) {
   const { createDispatchControl } = await deps.loadDispatchControl();
   const { locateTeam } = deps.loadTeamLocator();
   const { resolveRegistration } = deps.loadDispatchRegistration();
-  // A lead's CI watch request is admitted only for a conductor pane, so the resolver reads the current routing.
+  // Bind each lead request to the admitted session, even if the pane changes before the request arrives.
   deps.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
-    resolveRun: registration => resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
-      callsOf: deps.callsOf }, registration) });
+    async resolveRun(registration) {
+      const s = deps.sessions.get(registration.projectId);
+      const result = await resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
+        callsOf: deps.callsOf }, registration);
+      if (result.lead) result.lead.waiveCheck = payload => deps.waiveCheck(s, result.lead.project, payload);
+      return result;
+    } });
   // A role helper on an SSH server reaches this control over its pane's channel.
   deps.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => deps.dispatchControl.accept(...args), createProcess: deps.createRemoteClaudeProcess });
   ({ address: deps.controlAddress } = await deps.dispatchControl.listen());

@@ -160,7 +160,8 @@ test('expanding a card reads every size it starts from in one go, before the fli
   const kinds = log.map(([kind]) => kind).join(' ');
   assert.match(kinds, /^(write )*(read )+(write ?)+$/, `one run of reads, then writes only: ${log.map(entry => entry.join(':')).join(', ')}`);
   const motion = log.slice(0, log.findIndex(([kind]) => kind === 'read')).map(([, what]) => what);
-  assert.deepEqual(motion, ['motion=opening', 'panel+focusFlight'], 'only the marks that move the card go before the reads');
+  // The card is lifted after the reads, with its size: lifted first, it was laid out once more without one (its slot's size is fixed by the grid).
+  assert.deepEqual(motion, ['motion=opening'], 'only the shell mark goes before the reads');
   const [flight] = page.animations;
   assert.deepEqual(flight.frames, [
     { transform: 'translate3d(20px, 60px, 0) scale(0.3125, 0.2857142857142857)' },

@@ -33,6 +33,8 @@ const OWN_AGENT_STOPPED = 'Antigravity 自带的子代理在这个会话里是�
 // agy also ends with end_turn a turn its model never answered: its reply is then a "⚠" line and no usage comes. Only output the
 // model reported makes end_turn a completed turn.
 const answered = result => Number.isFinite(result?.usage?.outputTokens) && result.usage.outputTokens > 0;
+const fingerprint = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+const ownerKey = ({ text, images }) => fingerprint([text, images]);
 
 function turnOutcome(result) {
   const terminalReason = result?.stopReason ?? 'missing_stop_reason';
@@ -258,11 +260,28 @@ class TurnQueue {
     void this.interrupt({ keepQueue: true });
   }
 
+  // Resend has a fresh ID. Match one returned copy by the owner's words and pictures, excluding the room note.
+  replaceUnsent(message) {
+    let key;
+    for (const prior of this.receipts.values()) {
+      if (!prior.unsentKey || prior.unsentKey !== (key ??= ownerKey(message))) continue;
+      delete prior.unsentKey;
+      this.events.publish('item.upsert', { kind: 'user-message', status: 'interrupted',
+        content: { clientMessageId: prior.id, text: '', images: [], unsent: false, discarded: true } }, { itemId: prior.id });
+      break;
+    }
+  }
+
   receipt(entry, status) {
     entry.status = status;
+    // pump takes the message before publishing it.
+    if (status === 'rejected' && this.owner && entry.message && !entry.message.internal) {
+      entry.unsentKey = ownerKey(entry.message);
+      this.events.publish('item.upsert', { kind: 'user-message', status: 'interrupted', content: { ...entry.message, unsent: true } }, { itemId: entry.id });
+    }
     if (['consumed', 'rejected', 'unknown'].includes(status)) {
       delete entry.content;
-      delete entry.text;
+      delete entry.message;
     }
     this.events.publish('input.receipt', { clientMessageId: entry.id, status });
     return { clientMessageId: entry.id, status };
@@ -322,7 +341,7 @@ class TurnQueue {
     if (this.active || this.stopped || this.beforeTurn()) return;
     const entry = this.queue.shift();
     if (!entry) { this.setState('idle'); return; }
-    const turnId = randomUUID();
+    const turnId = randomUUID(), { message } = entry;
     const turn = {
       entry, items: turnItems(this.events, turnId), startedAt: this.now(), commands: new Set(), runningCommands: new Set(),
       reportedModel: null, modelProbes: 0, modelProbing: false, lastProbePhase: null, lastProbeAt: 0,
@@ -331,13 +350,12 @@ class TurnQueue {
     this.events.turn(turnId);
     if (this.owner) this.events.beginRound();
     this.onModel(null);
-    this.events.publish('turn.started', { origin: entry.internal ? 'automatic' : 'user', clientMessageId: entry.id });
+    this.events.publish('turn.started', { origin: message.internal ? 'automatic' : 'user', clientMessageId: entry.id });
     if (this.active !== turn) return;
     this.setState('running');
     if (this.active !== turn) return;
-    this.events.publish('item.upsert', { kind: 'user-message', status: 'completed',
-      content: { text: entry.text, clientMessageId: entry.id, ...(entry.internal && { internal: true }) } },
-      { itemId: `${turnId}:input` });
+    delete entry.message;
+    this.events.publish('item.upsert', { kind: 'user-message', status: 'completed', content: message }, { itemId: `${turnId}:input` });
     void this.run(turn);
   }
 
@@ -345,16 +363,20 @@ class TurnQueue {
     const id = input?.clientMessageId, text = input?.text ?? '';
     if (typeof id !== 'string' || !id || typeof text !== 'string') throw errorWithCode('invalid_input');
     const content = promptContent(input.roomNote ? [text, input.roomNote].filter(Boolean).join('\n\n') : text, input.images);
-    const previous = this.receipts.get(id), key = createHash('sha256').update(JSON.stringify(content)).digest('hex');
+    const previous = this.receipts.get(id), key = fingerprint(content);
     if (previous) {
       if (previous.key !== key) throw errorWithCode('input_id_conflict');
       return { clientMessageId: id, status: previous.status };
     }
     if (!available || this.stopped || this.queue.length >= MAX_QUEUE) return { clientMessageId: id, status: 'rejected' };
-    const entry = { id, content, text, key, internal: input.internal === true };
+    const message = { text, clientMessageId: id };
+    if (input.internal === true) message.internal = true;
+    else if (this.owner && input.images?.length) message.images = [...input.images];
+    const entry = { id, content, message, key };
     this.receipts.set(id, entry);
     if (this.receipts.size > MAX_RECEIPTS) this.receipts.delete(this.receipts.keys().next().value);
     this.queue.push(entry);
+    if (this.owner && !message.internal) this.replaceUnsent(message);
     const accepted = this.receipt(entry, 'queued');
     this.pump();
     return accepted;

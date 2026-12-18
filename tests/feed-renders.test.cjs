@@ -90,7 +90,7 @@ test('a growing answer changing several times within 0.1 s is laid out once; whe
     dompurify: { __esModule: true, default: () => ({ sanitize: html => html, isSupported: true }) },
     './markdown-escape': { readingMarked: { parse: text => text } }, './useLongMarkdown': { QUICK: 1e6, useLongMarkdown: () => undefined },
     './markdown-math-sanitize.ts': { allowReadingMath() {}, mathDisplayClass: 'math-display', mathSourceAttribute: 'data-math', readingMathAttributes: [] },
-    './i18n': { t: text => text, currentLanguage: () => 'en' }, './reading-paths': { markReadingPaths() {} }, './PathText': { PathText: none },
+    './i18n': { t: text => text, currentLanguage: () => 'en' }, './reading-paths': { FILE_POSITION: /^$/, markReadingPaths() {} }, './PathText': { PathText: none },
     './owner-mention.ts': { ownerAskParts: () => null },
   });
   t.after(() => view.dispose());

@@ -5,7 +5,11 @@ import { showPopup } from '../files/file-popup.ts';
 import { isGeneratedPicture, isPicture } from './reply-links.ts';
 import { mathFallbackClass, mathSelector } from './markdown-math-sanitize.ts';
 
-const unlinkedText = 'a, button, [data-reading-path], ' + mathSelector + ', code.' + mathFallbackClass;
+// A file name with its line (and column) — README.md:10, package.json:5:2 — reads like a URL scheme; it is a file, never an
+// executable protocol. Markdown.tsx uses it; TerminalPane.tsx and electron/terminal-links.cjs write the same rule alike.
+export const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+:\d+(?::\d+)?$/i;
+
+const unlinkedText ='a, button, [data-reading-path], ' + mathSelector + ', code.' + mathFallbackClass;
 
 // A picture's path previews it here with the modifier; any other path is shown in the system's file manager.
 const previews = (path: string) => isPicture(path) || isGeneratedPicture(path);
@@ -21,7 +25,7 @@ export function markReadingPaths(root: HTMLElement, short = false) {
     let href = link.getAttribute('href')!;
     // marked URL-encodes link destinations. Keep the original href for plain click; only reveal uses its path text.
     if (!/^file:\/\//i.test(href)) { try { href = decodeURIComponent(href); } catch { /* keep literal percent signs */ } }
-    if (/^(?:https?:\/\/|www\.|#)/i.test(href) || /^[a-z][\w+.-]*:/i.test(href) && !/^(?:file:\/\/|[a-z]:[\\/])/i.test(href)) continue;
+    if (/^(?:https?:\/\/|www\.|#)/i.test(href) || /^[a-z][\w+.-]*:/i.test(href) && !/^(?:file:\/\/|[a-z]:[\\/])/i.test(href) && !FILE_POSITION.test(href)) continue;
     link.dataset.readingPath = href;
     link.title = `${href}\n${pathTooltip(href)}`;
   }

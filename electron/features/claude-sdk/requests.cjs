@@ -1,11 +1,12 @@
 const { randomUUID } = require('node:crypto');
-function createRequests({ publish, state }) {
+function createRequests({ publish, state, isActive = () => true }) {
   const pending = new Map();
   function finish(id, resolution, answer) {
     const item = pending.get(id); if (!item) return false;
     pending.delete(id); item.cleanup();
     publish('request.resolved', { requestId: id, resolution, reason: null });
-    state(pending.size ? 'waiting' : 'running'); item.resolve(answer); return true;
+    state(pending.size ? 'waiting' : isActive() ? 'running' : 'idle');
+    item.resolve(answer); return true;
   }
   return {
     open(name, input, { signal, toolUseID } = {}) {

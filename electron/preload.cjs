@@ -121,6 +121,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   downloadRemoteEntries: (id, relativePaths, options) => ipcRenderer.invoke('project:download-entries', id, relativePaths, options),
   pasteEntries: (id, directory, options) => ipcRenderer.invoke('project:paste-entries', id, directory, options),
   fileTreeFocus: (id, focused) => ipcRenderer.send('files:focus', id, focused),
+  shortcutRecording: active => ipcRenderer.send('shortcuts:recording', active === true),
   getFileProgress: () => ipcRenderer.invoke('files:progress'),
   onFileProgress: callback => listen('files:progress', callback),
   cancelFileOperation: () => ipcRenderer.invoke('files:cancel'),

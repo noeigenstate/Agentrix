@@ -15,7 +15,7 @@ const leadId = 'a'.repeat(64);
 async function project(t, modules = {}) {
   const cwd = fs.mkdtempSync(path.join(fs.realpathSync.native(os.tmpdir()), 'agentrix-memory-release-'));
   initMemoryTestGit(cwd);
-  const opened = [], listed = [], watches = [], realWatch = fs.watch;
+  const opened = [], listed = [], watches = [], realWatch = fs.watch, recovered = Promise.withResolvers();
   fs.watch = (...args) => {
     const handle = realWatch(...args), close = handle.close.bind(handle);
     handle.close = () => { handle.released = true; close(); };
@@ -28,7 +28,8 @@ async function project(t, modules = {}) {
   t.mock.timers.enable({ apis: ['setInterval', 'setTimeout'] });
   const operate = createMemoryOperations(path.join(cwd, 'app'), { storage, ...write, ...require('../electron/features/memory/query.cjs'),
     ...require('../electron/features/memory/backup.cjs'), ...require('../electron/features/memory/import-legacy.cjs'),
-    ...require('../electron/features/memory/legacy-files.cjs'), ...require('../electron/features/memory/legacy-cleanup.cjs'), ...modules }, () => {});
+    ...require('../electron/features/memory/legacy-files.cjs'), ...require('../electron/features/memory/legacy-cleanup.cjs'), ...modules },
+  message => { if (message.includes('已恢复')) recovered.resolve(); });
   t.after(async () => {
     fs.watch = realWatch;
     await operate('flush', 1000);
@@ -38,7 +39,7 @@ async function project(t, modules = {}) {
   const location = real.resolveDbPath(cwd, { create: true });
   const helper = runId => write.createMemoryWriter(null, { spoolDir: location.dir })
     .createRun({ run_id: runId, title: 'Queued', seat: 'backend', agent: 'codex', lead_id: leadId, started_at: 1 });
-  return { operate, scope: { projectId: 'fixture', cwd, folder: cwd, remote: false }, location, opened, listed, watches, helper,
+  return { operate, scope: { projectId: 'fixture', cwd, folder: cwd, remote: false }, location, opened, listed, watches, helper, recovered: recovered.promise,
     writable: () => opened.filter(db => db.available && !db.readOnly), readers: () => opened.filter(db => db.available && db.readOnly) };
 }
 
@@ -165,11 +166,50 @@ test('direct reads share one read-only connection until its file is replaced, an
   fs.writeFileSync(real.recoveryMarkerOf(p.location.dbPath), '');
   assert.equal((await p.operate('run-view', { runId: 'shared' }, p.scope)).available, false, 'a recovery closes it too');
   assert.equal(p.readers()[1].isOpen, false);
-  fs.rmSync(real.recoveryMarkerOf(p.location.dbPath));
+  await p.recovered;
   await p.operate('run-view', { runId: 'shared' }, p.scope);
   const third = p.readers()[2];
   await p.operate('release', null, p.scope);
   assert.equal(third.isOpen, false);
+});
+
+function corruptPage() { throw Object.assign(new Error('Corrupt page'), { errcode: 11 }); }
+
+test('corruption during a query blocks both projects from reopening the shared database until recovery ends', async t => {
+  const recovery = Promise.withResolvers();
+  let attempts = 0;
+  const p = await project(t, { rebuildFromBackup() { attempts++; return recovery.promise; } });
+  const child = subproject(p.scope), query = scope => p.operate('run-view', { runId: 'queued' }, scope);
+  real.openMemoryDb(p.location.dbPath).close();
+  await query(p.scope);
+  const [reader] = p.readers();
+  reader.prepare = corruptPage;
+  assert.deepEqual(await query(p.scope), { available: false, view: null });
+  p.helper('queued');
+  const results = await Promise.all([query(p.scope), query(child), p.operate('room-handback', { runId: 'queued' }, child), p.operate('rules', {}, child)]);
+  const during = [reader.isOpen, p.opened.length, pending(p.location.dir), attempts];
+  recovery.resolve({});
+  await p.recovered;
+  assert.deepEqual(during, [false, 1, true, 1]);
+  assert.ok(results.every(result => !result.available && result.reason === 'memory_db_recovering'));
+  assert.equal((await query(child)).view?.runId, 'queued');
+});
+
+test('recovery waits for a CI write using the shared connection and closes it before rebuilding', async t => {
+  const checks = Promise.withResolvers(), sha = 'a'.repeat(40);
+  let closedAtRebuild;
+  const p = await project(t, { async rebuildFromBackup() { closedAtRebuild = !writer.isOpen; return {}; } });
+  const sync = p.operate('ci', { execFile: file => file === 'git' ? { stdout: sha } : checks.promise }, p.scope);
+  const [writer] = p.writable(), child = subproject(p.scope);
+  const query = () => p.operate('run-view', { runId: 'missing' }, child);
+  await query();
+  p.readers()[0].prepare = corruptPage;
+  await query();
+  const waiting = writer.isOpen && closedAtRebuild === undefined;
+  checks.resolve({ stdout: JSON.stringify([{ databaseId: 1, headSha: sha, status: 'completed', conclusion: 'success' }]) });
+  assert.deepEqual(await sync, { available: true, checksAdded: 1 });
+  await p.recovered;
+  assert.ok(waiting && closedAtRebuild);
 });
 
 test('direct reads list a settled empty queue once and still see a helper write made after', async t => {

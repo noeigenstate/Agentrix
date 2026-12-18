@@ -153,7 +153,7 @@ function deniedTurnMessage({ action, reason }) {
   return `Agentrix denied this operation: ${action} (${reason}). ${refusalHint(reason)}Skip this operation, continue the task, and call finish_role with your result.`;
 }
 
-async function deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, send, consumeFor, pendingConsume, markPending, restore }) {
+async function deliverWorkerIntervene(controlMessage, { spec, resolveImageRef, ended, send, consumeFor, pendingConsume, markPending, restore }) {
   const hasRef = controlMessage.imageRef !== undefined;
   if (!validImages(controlMessage.images) || hasRef && (!resolveImageRef || typeof controlMessage.imageRef !== 'string'
     || !SESSION_ID.test(controlMessage.imageRef) || controlMessage.images?.length)) {
@@ -169,7 +169,8 @@ async function deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, 
   const previous = markPending();
   if (consume) pendingConsume.set(controlMessage.messageId, consume);
   try {
-    const result = await send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images });
+    const internal = spec.kind !== 'ssh' && controlMessage.internal === true;
+    const result = await send({ clientMessageId: controlMessage.messageId, text: controlMessage.text, images, ...(internal && { internal }) });
     if (result?.status === 'consumed') consumeFor(controlMessage.messageId);
     if (result.status === 'rejected') { pendingConsume.delete(controlMessage.messageId); restore(previous); }
     return result.status === 'rejected' && result.reason ? result : result.status;
@@ -230,7 +231,7 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
       finish({ status: outcome }); return { status: 'delivered' };
     }
     if (controlMessage.type === 'intervene') {
-      return deliverWorkerIntervene(controlMessage, { resolveImageRef, ended, send: input => runtime.send(input), consumeFor, pendingConsume,
+      return deliverWorkerIntervene(controlMessage, { spec, resolveImageRef, ended, send: input => runtime.send(input), consumeFor, pendingConsume,
         markPending: () => { const previous = { done, finishRequested }; finishRequested = false; done = false; return previous; },
         restore: previous => { done = previous.done; finishRequested = previous.finishRequested; if (state === 'idle' && done && finishRequested) finish({ status: outcome }); } });
     }

@@ -33,6 +33,10 @@ function storageAt(root) {
   fs.copyFileSync(require.resolve('../electron/shared/privacy-scrub.cjs'), path.join(shared, 'privacy-scrub.cjs'));
   // The writer compares repository paths and commands with the glob rules of the dispatch boundaries.
   fs.copyFileSync(require.resolve('../electron/boundaries.cjs'), path.join(root, 'electron', 'boundaries.cjs'));
+  // The import asks whether a run's process is still alive.
+  const team = path.join(root, 'electron', 'features', 'team');
+  fs.mkdirSync(team, { recursive: true });
+  fs.copyFileSync(require.resolve('../electron/features/team/run-liveness.cjs'), path.join(team, 'run-liveness.cjs'));
   const manifests = path.join(root, 'electron', 'features', 'cli-adapters', 'manifests');
   fs.mkdirSync(manifests, { recursive: true });
   // The writer asks the CLI adapters whether two authors are of different model families; that file reads the manifest projection.

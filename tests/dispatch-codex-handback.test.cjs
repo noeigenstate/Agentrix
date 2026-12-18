@@ -56,7 +56,7 @@ function holdingCodex(cwd, order, handback, { report = send => send(), turns = [
         child.stdout.write(JSON.stringify({ method: 'turn/completed', params: { threadId, turn: { id: turn.id, status: 'completed' } } }) + '\n');
         continue;
       }
-      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: handback, deadEnds: [] } } };
+      const request = { jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name: 'finish_role', arguments: { answer: handback, deadEnds: [], risks: [] } } };
       const reply = JSON.parse(execFileSync(server.command, server.args, { input: JSON.stringify(request) + '\n', encoding: 'utf8',
         env: { ...cleanEnv(), ...server.env } }));
       assert.equal(JSON.parse(reply.result.content[0].text).saved, true);

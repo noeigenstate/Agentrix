@@ -1,6 +1,7 @@
 import { createElement, useId, useSyncExternalStore } from 'react';
 import { currentTheme, subscribeTheme } from '../../shared/themes.ts';
 import marks from '../../../assets/brands/official-marks.json' with { type: 'json' };
+import colour from '../../assets/brands/antigravity-colour.json' with { type: 'json' };
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { modelBrand } from '../../shared/speaker.ts';
 
@@ -29,8 +30,9 @@ export function ClaudeLogo({ size = 16 }: BrandIconProps = {}) {
 // Google Antigravity: the official colour icon (antigravity.google favicon), the same in every theme. Its outline is the
 // press-asset path at 112/180 scale. Google Antigravity and its logo are trademarks of Google.
 const agy = marks.antigravity;
-// Each colour layer: an ellipse or path with its official attributes, blurred inside its official filter region.
-const agyLayers: { shape: string; region: number[]; blur: number; [attribute: string]: unknown }[] = agy.layers;
+// Its ten colour layers, each blurred by the favicon's own filter, rendered once to a bitmap over the mask's region
+// (src/assets/brands/antigravity-colour.json). Drawn live, the blurs cost the GPU 160-180 ms the first time any of these icons showed.
+const [colourX, colourY, colourWidth, colourHeight] = colour.region;
 
 export function AntigravityLogo({ size = 16 }: BrandIconProps = {}) {
   // Ids per icon: with one shared id, the other icons' colours vanish when the icon that defines it unmounts or hides.
@@ -42,11 +44,7 @@ export function AntigravityLogo({ size = 16 }: BrandIconProps = {}) {
   createElement('path', { d: agy.path, fill: agy.fill }),
   createElement('mask', { id: mask, style: { maskType: 'alpha' }, maskUnits: 'userSpaceOnUse', x, y, width, height },
     createElement('path', { d: agy.path, fill: 'black' })),
-  createElement('g', { mask: `url(#${mask})` }, agyLayers.map(({ shape, region: _region, blur: _blur, ...shapeProps }, index) =>
-    createElement('g', { key: index, filter: `url(#${id}-blur${index})` }, createElement(shape, shapeProps)))),
-  createElement('defs', null, agyLayers.map(({ region: [x, y, width, height], blur }, index) => createElement('filter', {
-    key: index, id: `${id}-blur${index}`, x, y, width, height, filterUnits: 'userSpaceOnUse', colorInterpolationFilters: 'sRGB',
-  }, createElement('feGaussianBlur', { stdDeviation: blur })))));
+  createElement('image', { href: colour.href, x: colourX, y: colourY, width: colourWidth, height: colourHeight, preserveAspectRatio: 'none', mask: `url(#${mask})` }));
 }
 
 export const roleBrandIcons: Partial<Record<string, typeof AntigravityLogo>> = { agy: AntigravityLogo };

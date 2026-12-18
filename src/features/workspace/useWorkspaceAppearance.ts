@@ -3,7 +3,7 @@ import type { Workspace } from '../../shared/types';
 import { setUserAvatar } from '../../shared/UserAvatar';
 import { applyMotion } from '../../shared/motion';
 import { applyTheme } from '../../shared/themes';
-import { setTerminalRenderer } from '../terminal/terminal-renderer';
+import { setTerminalRenderer, warmGpuRenderer } from '../terminal/terminal-renderer';
 import { terminalFontFamily } from '../terminal/terminal-font';
 
 // Apply the workspace's appearance to the shared stylesheet and terminal defaults.
@@ -17,4 +17,7 @@ export function useWorkspaceAppearance(workspace: Workspace | null) {
   useEffect(() => {
     document.documentElement.dataset.terminalFontFamily = terminalFontFamily(settings?.terminalFontFamily, settings?.terminalCjkFontFamily);
   }, [settings?.terminalFontFamily, settings?.terminalCjkFontFamily]);
+  // With the settings in, the GPU renderer's one-time start while the window is idle (terminal-renderer.ts).
+  const loaded = !!settings;
+  useEffect(() => { if (loaded) warmGpuRenderer(); }, [loaded]);
 }

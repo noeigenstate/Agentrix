@@ -56,6 +56,16 @@ test('api.settings refuses channel and agreement writes without changing either 
   }
 });
 
+test('a failed settings write leaves the old settings in effect through the next successful patch', async t => {
+  const f = fixture(t, 'stable', null), before = f.store.settings;
+  const write = t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('disk full'), { code: 'ENOSPC' }); });
+  assert.deepEqual(await f.api.settings({ fontSize: 17, restoreSessions: false }), { ok: false, error: 'disk full' });
+  write.mock.restore();
+  assert.deepEqual([f.store.settings, f.calls], [before, ['save']]);
+  await f.api.settings({ theme: 'light' });
+  assert.deepEqual(new WorkspaceStore(f.file).settings, { ...before, theme: 'light' });
+});
+
 test('ordinary settings still save while only setUpdateChannel can accept the agreement and change channels', async t => {
   const f = fixture(t, 'stable', null);
   assert.equal((await f.api.settings({ fontSize: 14, restoreSessions: false })).ok, true);

@@ -198,6 +198,9 @@ test('agy applies the changed lead model and effort before a queued turn starts'
 
 test('an owner stop empties the agy queue and gives each message back, while keepQueue runs the next one', { timeout: 15000 }, async t => {
   const { spec, events, factory } = await fixture(t);
+  const load = require('./helpers/hook-harness.cjs').rendererLoader({ './i18n': { t: text => text, currentLanguage: () => 'zh' }, './feed-parts': {} }, /^\.\.?\//);
+  const { nativePending, nativeEntries } = load('src/features/native-session/native-entries.ts'), { fromSnapshot } = load('src/features/native-session/native-model.ts');
+  const message = { text: 'OK', images: ['data:image/png;base64,AQID'] };
   const router = createRouter({ agy: factory, claude: {}, settings: { get: () => ({}) }, resolveSpec: () => ({ ...spec, permissions: 'ask' }),
     emit: events.emit });
   const id = spec.terminalId, started = clientMessageId => events.all.some(event => event.type === 'turn.started' && event.payload.clientMessageId === clientMessageId);
@@ -207,7 +210,7 @@ test('an owner stop empties the agy queue and gives each message back, while kee
       const opened = approval(events), next = randomUUID();
       await router.send(id, runtimeSessionId, { clientMessageId: randomUUID(), text: 'CANCEL' });
       await opened;
-      assert.equal((await router.send(id, runtimeSessionId, { clientMessageId: next, text: 'OK' })).status, 'queued');
+      assert.equal((await router.send(id, runtimeSessionId, { clientMessageId: next, ...message }, 'owner')).status, 'queued');
       return next;
     };
     const kept = await queueBehindApproval();
@@ -224,6 +227,14 @@ test('an owner stop empties the agy queue and gives each message back, while kee
     assert.equal((await stopped).payload.status, 'interrupted');
     await idle;
     assert.equal(started(dropped), false, 'a plain stop never runs the message it gave back');
+    const before = fromSnapshot(router.snapshot(id)), local = [{ id: dropped, ...message, at: 1 }];
+    for (const sent of [[], local]) assert.deepEqual(nativePending(before, sent).prompts.map(p => [p.id, p.text, p.images]), [[dropped, message.text, message.images]]);
+    const resent = done(events);
+    await router.send(id, runtimeSessionId, { clientMessageId: randomUUID(), ...message }, 'owner');
+    await resent;
+    const after = fromSnapshot(router.snapshot(id));
+    for (const sent of [[], local]) assert.deepEqual(nativePending(after, sent).prompts, [], 'resend retires the old card even after remounting');
+    assert.deepEqual(nativeEntries(after).flatMap(entry => entry.images ?? []), [...message.images, ...message.images], 'both the kept turn and the resend remain');
   } finally { await router.close(); }
 });
 

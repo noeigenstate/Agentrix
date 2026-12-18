@@ -1,6 +1,7 @@
 const paths = require('node:path');
 const { inputFields, inputLookup, inputReceiptId, internalFields, internalKind, mergeInputReceipt, transcriptSource } = require('./memory-input.cjs');
 const { PICTURE_ONLY } = require('../../prompt-queue.cjs');
+const { adapterOf } = require('../cli-adapters/registry.cjs');
 
 // A terminal is the owner's own shell: every CLI typed there runs as it would in any other terminal, untracked.
 function onEvent(deps, event, remote) {
@@ -287,31 +288,52 @@ function rememberNativeMessage(s, id, text, at) {
 
 function trackNativeInput(deps, s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
-  // A message of pictures alone is tracked from its sending too: left to the CLI's later echo of it, which can follow the
-  // receipt that it was taken up, it would wait in line with nothing left to take it up.
-  const words = type === 'item.upsert' && payload.kind === 'user-message' && payload.content.unsent !== true
-    && (payload.content.text || (payload.content.images?.length ? PICTURE_ONLY : ''));
-  if (words) {
-    const id = payload.content.clientMessageId || itemId;
-    if (payload.content.internal === true || deps.isRoleInput?.(s, id)) return;
+  if (type !== 'input.receipt' && (type !== 'item.upsert' || payload.kind !== 'user-message')) return;
+  // A steer is delivered to a specific turn. Its echo can arrive after that turn ends and is never another submission.
+  const toTurn = event.turnId && adapterOf(s.agent)?.nativePolicy?.steersTurn;
+  if (type === 'item.upsert') {
+    const { content } = payload, id = content.clientMessageId || itemId;
+    if (content.unsent || content.internal || deps.isRoleInput?.(s, id) || toTurn && !s.nativeMessages.has(id)) return;
+    const words = content.text || (content.images?.length ? PICTURE_ONLY : '');
+    if (!words) return;
     if (!s.nativeMessages.has(id)) rememberNativeMessage(s, id, words, receivedAtMs);
     s.promptQueue.enqueue(s.nativeMessages.get(id), receivedAtMs, id);
-  }
-  if (type !== 'input.receipt') return;
-  const id = payload.clientMessageId, text = s.nativeMessages.get(id);
-  if (payload.status === 'queued' || payload.status === 'delivered') {
-    if (text) s.promptQueue.enqueue(text, receivedAtMs, id);
-    if (payload.status === 'delivered' && s.promptQueue.deliver(id)) s.completionWork?.notifications.add(deliveredInput(id));
     return;
   }
-  if (!['consumed', 'rejected', 'unknown'].includes(payload.status)) return;
+  const id = payload.clientMessageId, text = s.nativeMessages.get(id);
+  const status = toTurn && payload.status === 'delivered' ? 'consumed' : payload.status;
+  if (status === 'queued' || status === 'delivered') {
+    if (text) s.promptQueue.enqueue(text, receivedAtMs, id);
+    if (status === 'delivered' && s.promptQueue.deliver(id)) s.completionWork?.notifications.add(deliveredInput(id));
+    return;
+  }
+  if (!['consumed', 'rejected', 'unknown'].includes(status)) return;
   if (!s.nativeMessages.delete(id)) return;
   const delivered = s.completionWork?.notifications.delete(deliveredInput(id));
-  if (payload.status === 'consumed') s.promptQueue.start(text, receivedAtMs, id);
-  else {
+  if (status === 'consumed') {
+    const ended = toTurn && s.activityRawSnapshot?.ended && s.activityRawSnapshot.turnId === event.turnId;
+    s.promptQueue.start(text, ended ? s.activityRawSnapshot.updatedAt : receivedAtMs, id);
+  } else {
     s.promptQueue.cancel(text, receivedAtMs, id);
     return delivered;
   }
+}
+
+function bindNativeQueue(deps, project, s) {
+  const id = s.terminalId;
+  const refreshCompletion = () => {
+    if (deps.replayCompletion) deps.replayCompletion(project, s);
+    else if (deps.sessions.get(id) === s && s.cliActive && (s.activityRawSnapshot || s.activitySnapshot)) {
+      deps.applyActivity?.(project, s, s.activityRawSnapshot || s.activitySnapshot, { replay: true });
+    }
+  };
+  s.promptQueue = new deps.PromptQueue(expired => {
+    if (deps.sessions.get(id) !== s) return;
+    deps.scheduleState();
+    if (expired?.length) s.activityInputAt = Math.max(s.activityConfirmedInputAt || 0, ...s.promptQueue.items.map(item => item.at));
+    if (expired?.length || ['complete', 'interrupted'].includes(s.activitySnapshot?.state)) queueMicrotask(refreshCompletion);
+  });
+  s.completionWork = new deps.CompletionWork({ changed: refreshCompletion });
 }
 
 function structuredEvent(deps, id, event, autoContinue) {
@@ -326,12 +348,6 @@ function structuredEvent(deps, id, event, autoContinue) {
   let s = deps.sessions.get(id);
   if (!s || !s.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId) {
     if (event.type !== 'session.state' || event.payload.state !== 'starting') return;
-    const refreshCompletion = () => {
-      if (deps.replayCompletion) deps.replayCompletion(project, s);
-      else if (deps.sessions.get(id) === s && s.cliActive && (s.activityRawSnapshot || s.activitySnapshot)) {
-        deps.applyActivity?.(project, s, s.activityRawSnapshot || s.activitySnapshot, { replay: true });
-      }
-    };
     s = { nativeStructured: true, nativeSpec: spec, terminalId: id, projectId: project.id, sessionId: spec.sessionId, skillSessionId: spec.skillSessionId,
       sessionKey: spec.sessionKey, controlCapability: spec.controlCapability, bootstrapFile: spec.bootstrapFile,
       status: 'codex', ready: false, cliActive: true, agent: spec.agent, nativeMode: event.transport,
@@ -339,18 +355,8 @@ function structuredEvent(deps, id, event, autoContinue) {
       recordRun: (call, value) => deps.dashboard.run(project, call, value),
       terminal: { kill: () => { void deps.nativeSessions.stop(id, event.runtimeSessionId).catch(deps.report); }, resize() {} },
       gate: { dispose() {} },
-      promptQueue: new deps.PromptQueue(expired => {
-        if (deps.sessions.get(id) !== s) return;
-        deps.scheduleState();
-        if (expired?.length) {
-          s.activityInputAt = Math.max(s.activityConfirmedInputAt || 0, ...s.promptQueue.items.map(item => item.at));
-          queueMicrotask(refreshCompletion);
-          return;
-        }
-        if (s.activitySnapshot?.state === 'complete') queueMicrotask(refreshCompletion);
-      }),
-      completionWork: new deps.CompletionWork({ changed: refreshCompletion }),
       actions: new deps.ActionLog(() => {}), conversation: new deps.ConversationLog(() => {}) };
+    bindNativeQueue(deps, project, s);
     if (spec.switchHost) { deps.retainAgentState(s, spec.switchHost); delete spec.switchHost; }
     deps.sessions.set(id, s);
     deps.bindDispatchInbox(s, project);
@@ -426,7 +432,7 @@ function createShellEvents(deps) {
     ...nativeMemory,
     rememberNativeInput(spec, message, source) {
       nativeMemory.rememberNativeInput(spec, message, source);
-      if (spec.owner !== 'gui' || typeof message?.text !== 'string' || !message.text) return;
+      if (spec.owner !== 'gui' || typeof message?.text !== 'string' || !message.text && !message.images?.length) return;
       if (source === 'system' && message.text.trim() === '继续' && typeof message.clientMessageId === 'string') {
         autoContinue.add(continueKey(spec.terminalId, spec.runtimeSessionId, message.clientMessageId));
         if (autoContinue.size > MAX_NATIVE_MESSAGES) autoContinue.delete(autoContinue.values().next().value);
@@ -436,7 +442,7 @@ function createShellEvents(deps) {
       const s = deps.sessions?.get(spec.terminalId);
       // Codex can acknowledge a send before its user item arrives.
       if (s?.nativeMessages && s.nativeRuntimeSessionId === spec.runtimeSessionId && !s.nativeMessages.has(message.clientMessageId)) {
-        rememberNativeMessage(s, message.clientMessageId, message.text, (deps.now ?? Date.now)());
+        rememberNativeMessage(s, message.clientMessageId, message.text || PICTURE_ONLY, (deps.now ?? Date.now)());
       }
     },
     onEvent: onEvent.bind(null, deps),

@@ -584,12 +584,12 @@ class CodexAccountUsage {
       if (!native) return this.read({ ...entry.options, signal: abort.signal });
       const limits = await native.read();
       if (abort.signal.aborted) return null;
-      const buckets = Object.values(limits.limitsById || {}), first = buckets[0] || {};
+      const buckets = limits.limitsById || {}, bucket = buckets.codex ?? Object.values(buckets)[0] ?? {};
       return accountResult({ rateLimitResetCredits: limits.resetCredits,
         ordinaryUsageAllowed: limits.ordinaryUsageAllowed ?? null,
         rateLimits: {
-          ...Object.fromEntries(['primary', 'secondary'].map(name => [name, first[name] ? {
-            ...first[name], resetsAt: first[name].resetsAtMs == null ? null : first[name].resetsAtMs / 1000 } : null])),
+          ...Object.fromEntries(['primary', 'secondary'].map(name => [name, bucket[name] ? {
+            ...bucket[name], resetsAt: bucket[name].resetsAtMs == null ? null : bucket[name].resetsAtMs / 1000 } : null])),
           ...(limits.credits !== undefined && { credits: limits.credits }),
           ...(limits.spendControlReached !== undefined && { spendControlReached: limits.spendControlReached }),
           ...(limits.rateLimitReachedType !== undefined && { rateLimitReachedType: limits.rateLimitReachedType }),

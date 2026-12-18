@@ -8,7 +8,9 @@ import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs'
 import { modelName } from '../../shared/model-name.ts';
 import { roomKey, settledItems, type LiveEntry, type LiveItem } from './room-live';
 
-export type RoomGroup = RoomHistoryPage['segments'][number];
+// active: the current conversation's older records (main's activeEntries), drawn after the earlier segments with no switch line; what the live room
+// holds of them is left to it (withLive).
+export type RoomGroup = RoomHistoryPage['segments'][number] & { active?: true };
 type Seam = Extract<RoomBlock, { kind: 'seam' }>;
 // to: the members an owner's message to the room went to, by name; deliveries: main's receipt for each, by name (the reading view's MessageEntry).
 export type HistoryEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[];
@@ -118,6 +120,13 @@ export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string,
   }
   let changed = false;
   const next = groups.map(group => {
+    // The current conversation's records the live room holds are its to draw, between the turns below; nothing pushed joins this group.
+    if (group.active) {
+      const held = new Set([...live.values()].map(entry => roomKey(entry.id))), entries = group.entries.filter(entry => !held.has(roomKey(entry.id)));
+      if (entries.length === group.entries.length) return group;
+      changed = true;
+      return { ...group, entries };
+    }
     const newer = new Map(pushed.get(group.segment.id));
     if (!newer.size) return group;
     const entries = group.entries.map(entry => { const key = roomKey(entry.id), update = newer.get(key); newer.delete(key); return update ?? entry; });
@@ -133,11 +142,14 @@ export function withLive(groups: readonly RoomGroup[], live: ReadonlyMap<string,
   return changed ? next : groups;
 }
 
-// An older page goes before the groups already shown; a segment cut between two pages is one group again, keeping the newer page's switch line.
+// An older page goes before the groups already shown; a segment cut between two pages is one group again, keeping the newer page's switch line, its
+// records each once and in main's order by time (a record with none first; records of one time keep theirs).
 export function prependPage(older: readonly RoomGroup[], shown: readonly RoomGroup[]): RoomGroup[] {
   const last = older.at(-1), first = shown[0];
   if (!last || !first || last.segment.id !== first.segment.id) return [...older, ...shown];
-  return [...older.slice(0, -1), { ...first, entries: [...last.entries, ...first.entries] }, ...shown.slice(1)];
+  const newer = new Set(first.entries.map(entry => entry.id));
+  const entries = [...last.entries.filter(entry => !newer.has(entry.id)), ...first.entries].sort((a, b) => (a.at ?? -1) - (b.at ?? -1));
+  return [...older.slice(0, -1), { ...first, entries }, ...shown.slice(1)];
 }
 
 type Translate = (text: string, values?: Record<string, string | number>) => string;
