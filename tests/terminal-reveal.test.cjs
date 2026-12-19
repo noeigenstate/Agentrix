@@ -80,7 +80,12 @@ test('revealing a hidden cmd terminal keeps the wrapped prompt in the DOM viewpo
         };
         window.agentrix = {
           onTerminalData: () => noop, onTerminalPaste: () => noop, terminalFocus: noop, detachTerminal: noop,
-          resizeTerminal: (_id, cols, rows) => fixture.resizes.push({ cols, rows, paused: fixture.terminal._core._renderService._isPaused }), writeTerminal: noop,
+          onTerminalSize: listener => { fixture.resized = listener; return noop; }, writeTerminal: noop,
+          resizeTerminal: async (_id, cols, rows) => {
+            const seq = fixture.resizes.push({ cols, rows, paused: fixture.terminal._core._renderService._isPaused });
+            fixture.resized({ id: 'terminal', sessionId: 'session', seq, cols, rows });
+            return true;
+          },
           attachTerminal: async (_id, view) => ({ ok: true, value: { sessionId: view.sessionId, seq: 0, data: '', first: true } }),
           terminalSnapshotParsed: noop, terminalPacketParsed: noop,
         };

@@ -1039,16 +1039,17 @@ function DialogHeader({ state }: DialogPart) {
       <button type="button" className="seats-btn" data-scope="template" aria-pressed={scope === 'template'}
         disabled={busy} onClick={() => switchScope('template')}>{t('我的默认模板')}</button>
     </div>
-    <span className="seats-grow" />
-    <RoutingStatus state={state} />
-    <button type="button" className="seats-btn" data-reset disabled={busy || !canReset || state.review.visible}
-      onClick={() => { state.popup.setMenu(null); state.draft.reset(); }}>
-      <ArrowCounterClockwise size={16} aria-hidden="true" />{t('恢复默认')}
-    </button>
-    <button type="button" className={`seats-btn${(dirty || saving) && !state.review.visible ? ' is-primary' : ''}`} data-save aria-busy={saving}
-      disabled={(!dirty && !createFile) || !!refusal || !!teamError || saving || busy || !mayOverwrite || state.review.visible}
-      title={createFile ? createHint : undefined} aria-describedby={createFile ? 'seats-create-hint' : undefined} onClick={() => { void save(); }}>{t(saveLabel)}</button>
-    {createFile && <span id="seats-create-hint" className="seats-sr-only">{createHint}</span>}
+    <div className="seats-head-actions">
+      <RoutingStatus state={state} />
+      <button type="button" className="seats-btn" data-reset disabled={busy || !canReset || state.review.visible}
+        onClick={() => { state.popup.setMenu(null); state.draft.reset(); }}>
+        <ArrowCounterClockwise size={16} aria-hidden="true" />{t('恢复默认')}
+      </button>
+      <button type="button" className={`seats-btn${(dirty || saving) && !state.review.visible ? ' is-primary' : ''}`} data-save aria-busy={saving}
+        disabled={(!dirty && !createFile) || !!refusal || !!teamError || saving || busy || !mayOverwrite || state.review.visible}
+        title={createFile ? createHint : undefined} aria-describedby={createFile ? 'seats-create-hint' : undefined} onClick={() => { void save(); }}>{t(saveLabel)}</button>
+      {createFile && <span id="seats-create-hint" className="seats-sr-only">{createHint}</span>}
+    </div>
     <button type="button" className="seats-btn is-icon" aria-label={t('关闭')} disabled={busy} onClick={close}><X size={16} aria-hidden="true" /></button>
   </header>;
 }

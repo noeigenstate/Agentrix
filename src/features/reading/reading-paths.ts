@@ -33,6 +33,7 @@ export const pathsToMark = (text: string, literal: boolean, most = MARKED) =>
   findPathCandidates(text, literal).filter(link => !NAMELESS.test(link.target)).slice(0, most);
 
 // short: a path in the words shows its file's name (reading-path-short), the path as written on hover; the modifier click still takes the full path.
+// A code block keeps its words: they are shown and copied as written, and a diagram is drawn from them.
 export function markReadingPaths(root: HTMLElement, short = false) {
   let left = MARKED;
   for (const link of root.querySelectorAll<HTMLAnchorElement>('a[href]')) {
@@ -53,7 +54,7 @@ export function markReadingPaths(root: HTMLElement, short = false) {
   }
   for (const node of nodes) {
     if (!left) return;
-    const text = node.data, links = pathsToMark(text, node.parentElement?.tagName === 'CODE' && !node.parentElement.closest('pre'), left);
+    const text = node.data, inBlock = !!node.parentElement?.closest('pre'), links = pathsToMark(text, node.parentElement?.tagName === 'CODE' && !inBlock, left);
     if (!links.length) continue;
     left -= links.length;
     const fragment = document.createDocumentFragment();
@@ -61,7 +62,7 @@ export function markReadingPaths(root: HTMLElement, short = false) {
     for (const link of links) {
       fragment.append(text.slice(offset, link.start));
       const span = document.createElement('span');
-      const shown = text.slice(link.start, link.end), name = short ? shortName(shown) : null;
+      const shown = text.slice(link.start, link.end), name = short && !inBlock ? shortName(shown) : null;
       span.dataset.readingPath = link.target; span.textContent = name ?? shown;
       span.title = name ? `${shown}\n${pathTooltip(link.target)}` : pathTooltip(link.target);
       if (name) span.className = 'reading-path-short';

@@ -19,6 +19,9 @@
 .native-ended { display: flex; align-items: center; gap: 12px; flex: none; margin: 4px var(--reading-edge-right) 0 var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
   color: var(--text-2); }
 .native-ended > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+/* Two ways on (a failed session whose conversation is known): in a narrow card they go under the words instead of squeezing them. */
+.native-ended:has(> button + button) { flex-wrap: wrap; }
+.native-ended:has(> button + button) > span { flex-basis: 240px; }
 
 /* The notice over a card whose Claude session went to the terminal. */
 .native-path-note { position: absolute; z-index: 3; top: 8px; right: 12px; display: flex; flex-direction: column; max-width: calc(100% - 24px); border: 1px solid var(--border);
@@ -29,7 +32,9 @@
 @keyframes native-path-note-enter { from { opacity: 0; transform: translateY(-4px); } }
 .native-path-note { animation: native-path-note-enter var(--motion-enter, 200ms) var(--ease-out, cubic-bezier(.2, .8, .2, 1)) backwards; }
 .native-path-summary { display: flex; align-items: center; gap: 8px; padding-left: 12px; }
-.native-path-summary > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.native-path-summary > svg { flex: none; }
+/* Why a switch failed is read here only, so it wraps and is never cut. */
+.native-path-summary > span { min-width: 0; padding-block: 8px; overflow-wrap: anywhere; }
 .native-path-note.is-switch-complete { border-color: transparent; box-shadow: none; }
 .native-path-note.is-switch-complete .native-path-summary { color: var(--text-2); }
 .native-path-note.is-switch-complete .text-button { flex: none; }

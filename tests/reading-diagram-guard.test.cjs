@@ -127,6 +127,12 @@ test('a flowchart draws 65 links and no more, counted as Mermaid counts them; ot
     assert.match(await drawingOf(lines(kind, 65, line)), /^<svg/, line(1));
     assert.equal(await drawingOf(lines(kind, 66, line)), 'heavy', line(1));
   }
+  // A comment line's arrows are no links, wherever it stands and however it is indented.
+  for (const line of links) for (const comment of ['%% n0 --> n1', ' \t%%n0 --> n1 & n2 & n3', '%%%% n0 --> n1; n1 --> n2']) {
+    assert.match(await drawingOf(lines('flowchart LR', 65, line).replace('\n', `\n${comment}\n`) + comment), /^<svg/, comment);
+    assert.equal(prepareDiagram(lines('flowchart LR', 66, line) + comment), 'heavy', comment);
+  }
+  assert.match(await drawingOf(lines('stateDiagram-v2', 120, index => `s${index % 40} --> s${index % 39 + 1}`) + '%% s1 --> s2\n'), /^<svg/);
   assert.match(await drawingOf(lines('flowchart LR', 7, index => `a${index} & b${index} --> c & d${index} & e --> f`)), /^<svg/);
   assert.equal(prepareDiagram('flowchart LR\na & b & c & d & e & f & g & h & i --> j & k & l & m & n & o & p & q\n'), 'heavy');
   // Statements on one line count one by one, a ";" in a label aside.

@@ -19,14 +19,15 @@ import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
 import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, missedWords, MentionTargets, OwnerDecisionLine, pastedPicture,
   PendingPromptEntries, QuoteChip, quoteExcerpt,
-  ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
+  ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
-import { conversationIn, deliveryTold } from '../../shared/room-types.ts';
+import { conversationIn, deliveryTold, personOf, type RoomMember } from '../../shared/room-types.ts';
 import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { nativeBridge, type SwitchState } from './native-bridge.ts';
-import { answerSend, asDraft, blankDraft, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
-  leaveConversation, loseTouch, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeUnsent, watchDrafts, writeBox, type Draft, type Handoff, type Sent } from './draft-handoff.ts';
+import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox, forMain, hearLead, hideCard, holdBox, isBlank, isRecorded, isUnsure, keepCards, LEAD,
+  leaveConversation, loseTouch, nameTargets, needsTeam, restoreDrafts, reviseDraft, sendOut, setAside, standFor, takeUnsent, watchDrafts, wayOf, writeBox, type Draft, type Handoff,
+  type Sent } from './draft-handoff.ts';
 import { takeFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
@@ -163,11 +164,21 @@ function conversationOf(view: ConversationView) {
   </ConversationDecorations.Provider>;
 }
 
-// The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn.
-function useDrafts(terminalId: string, handoff: Handoff) {
-  const read = () => draftsOf(terminalId);
-  useLayoutEffect(() => { const copy = handoff.incoming && handoff.take(); if (copy) restoreDrafts(terminalId, copy); }, [handoff.incoming]);
-  return useSyncExternalStore(watchDrafts, read, read);
+// A draft's words as a message carries them, under its quote, and a message's words as a draft has them, its quote apart: one of the owner's names who said it,
+// and a "> " line that names nobody is words they wrote.
+const quoted = ({ quote, text }: Pick<Draft, 'quote' | 'text'>) => withQuote(quote?.excerpt, text, quote?.who);
+const unquoted = (words: string) => { const { quote, who, rest } = splitQuote(words); return quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text: words, quote: null }; };
+
+// The owner's drafts of the terminal (draft-handoff.ts) as they are now; main's copy of them is read here, before anything is drawn. The team names the members a
+// draft goes to by their seats.
+function useDrafts(terminalId: string, handoff: Handoff, readTeam: () => Promise<RoomMember[] | null>) {
+  const read = () => draftsOf(terminalId), drafts = useSyncExternalStore(watchDrafts, read, read), unnamed = needsTeam(drafts);
+  useLayoutEffect(() => {
+    const copy = handoff.incoming && handoff.take();
+    if (copy) restoreDrafts(terminalId, copy);
+  }, [handoff.incoming]);
+  useEffect(() => { if (unnamed) void readTeam().then(team => { if (team) nameTargets(terminalId, team); }); }, [unnamed]);
+  return drafts;
 }
 
 // Where the owner was typing in the box of a view that goes. Another session's view that takes its place in the same commit goes on from there, so a key
@@ -203,7 +214,8 @@ type SessionProps = {
 export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
-  const { box, unsent, hidden, rooms } = useDrafts(terminalId, handoff), { images: carried, quote, targets } = box, write = (patch: Partial<Draft>) => writeBox(terminalId, patch);
+  const drafts = useDrafts(terminalId, handoff, () => mentions.readTeam());
+  const { box, unsent, hidden, rooms } = drafts, { images: carried, quote, targets } = box, write = (patch: Parameters<typeof writeBox>[1]) => writeBox(terminalId, patch);
   // A sent message ↑ brought is shown over the draft's own words, which stay until it is edited or sent.
   const [walked, setWalked] = useState<string | null>(null), text = walked ?? box.text;
   const [sent, setSent] = useState<SentMessage[]>([]), [error, setError] = useState<string | null>(null);
@@ -216,13 +228,17 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   useLayoutEffect(() => { if (caret.current !== null) { input.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
   // Both providers use the same native controls; a new conversation shuts this binding's box until its replacement arrives.
   const actions = useComposerActions({ projectId, terminalId, sessionId, agent: kind, clear: () => edit(''),
-    restore: (words, here) => { if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words }]); }, onError: setError });
+    restore: (words, here, reason) => {
+      if (here && isBlank(draftsOf(terminalId).box)) edit(words); else setAside(terminalId, [{ ...blankDraft(), text: words, why: { [LEAD]: reason } }]);
+    }, onError: setError });
   const routingNote = useRoutingNote(sessionId, model.routingNotice);
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
   const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
   const pending = useMemo(() => nativePending(model, sent, hidden), [model, sent, hidden]);
-  const cutOff = isCutOff(model), closedHint = cutOff ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
+  // A session that failed while its conversation is known goes back into it as one that was cut off does (NativeCutOff).
+  const cutOff = isCutOff(model), broken = model.session?.state === 'failed', resumable = cutOff || broken && !!model.conversation;
+  const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
   const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
   const hint = useFittingHint(input, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
@@ -276,26 +292,25 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Before anything is drawn, so a message main refuses, or may not have got to the lead, is its send's draft and never a card beside it.
   useLayoutEffect(() => {
     hearLead(terminalId, id => toldBy(model.receipts[id]) ?? (pending.lost.has(id) ? 'refused' : null));
-    if (cutOff) loseTouch(terminalId, send => send.session === sessionId, LEAD);
+    if (cutOff) loseTouch(terminalId, send => send.session === sessionId);
   }, [pending, model.receipts, cutOff]);
   // Before the room below asks main for its entries (an effect), so a new conversation's first read is already counted as its own.
   useLayoutEffect(() => keepCards(terminalId, sessionId, refused), [terminalId, sessionId, refused]);
-  useEffect(() => { handoff.offer({ text: box.text, images: box.images, undelivered: [...forMain(unsent), ...refused] }); }, [box.text, box.images, unsent, refused]);
+  useEffect(() => { handoff.offer(forMain(terminalId, drafts, refused)); }, [box, unsent, refused]);
 
-  // The message goes to the main process as it is, and what its answer says of it comes back; one it refuses is shown no more as sent.
-  const post = async (value: string, pictures: string[], id: string) => {
-    const bridge = nativeBridge();
-    if (!bridge) return 'refused';
+  // The lead's message of a send goes to the main process as it is, and its record takes what the answer says of it; one main refuses is shown no more as sent.
+  const post = async (sending: Sent, value: string, pictures: string[]) => {
+    const bridge = nativeBridge(), id = sending.messageId;
+    if (!bridge) { answerSend(sending, LEAD, 'refused'); return false; }
     setError(null); setSent(list => [...list, { id, text: value, images: pictures.length ? pictures : undefined, at: Date.now() }]);
     const result = await bridge.send(terminalId, sessionId, id, value, pictures.length ? pictures : undefined).catch(failure), problem = refusalWords(result);
     if (problem !== null) { setSent(list => list.filter(message => message.id !== id)); setError(problem); }
-    return answerTold(result);
+    const told = answerTold(result);
+    answerSend(sending, LEAD, told, problem ?? undefined);
+    return told !== 'refused';
   };
   // A message for the lead alone that does not come from the box, sent as it is and recorded as any other.
-  const tellLead = async (draft: Draft) => {
-    const sending = sendOut(terminalId, sessionId, draft);
-    answerSend(sending, LEAD, await post(draft.text, draft.images, sending.messageId));
-  };
+  const tellLead = (draft: Draft) => post(sendOut(terminalId, sessionId, draft), draft.text, draft.images);
   // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages;
   // one refused waits among the unsent drafts.
   useEffect(() => {
@@ -305,24 +320,31 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // The members main's room names in its answer, each by itself; one whose word comes later, or came first, is told by the room (draft-handoff.ts). A role that never got a message
   // the lead got too is named here, since no bubble of its own does.
   const talk = async (sending: Sent, words: string, pictures: string[], roles: readonly MentionTarget[], withLead = false) => {
-    const { error: problem, deliveries, missed } = await sendToRoom({ projectId, terminalId, messageId: sending.roomId, text: words, images: pictures, targets: roles, withLead });
+    const { error: problem, deliveries, missed } = await sendToRoom({ projectId, terminalId, messageId: sending.roomId, text: words, images: pictures, targets: roles, withLead,
+      resendOf: sending.resendOf });
     if (problem || missed.length) setError(problem ?? missedWords(missed));
-    for (const delivery of deliveries) if (delivery.seat) answerSend(sending, delivery.seat, deliveryTold(delivery));
+    for (const { seat } of roles) {
+      const said = deliveries.find(delivery => delivery.seat === seat);
+      answerSend(sending, seat, said ? deliveryTold(said) : null, said?.reason ?? problem ?? undefined);
+    }
     return deliveries.some(({ status }) => status !== 'failed');
   };
-  // A bubble's 重新发送, there only for members no record stands for (the window was loaded again since): a send of its own to them, recorded as any other.
-  // The records stand for them from then on, so the button goes, a second click finds nobody left and one who refuses again waits among the unsent drafts.
-  // The message belongs to the conversation it was clicked in: once that is another while the team is read, nothing goes out.
-  const resendRoom = useSteady(async (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[]) => {
+  // The room's 重新发送, there only for members the window has not in hand (rooms): a send of its own to them, recorded as any other, and they are in hand from
+  // then on, so the button goes and a second click finds nobody left. owed says who they are once the team is read: the message goes to nobody who got it or
+  // was sent it again meanwhile, and not at all once the conversation it was clicked in is another. For whom nobody knows it waits as an unsent draft, for
+  // the owner to say whom it goes to.
+  const resendRoom = useSteady(async (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[],
+    owed: (team: readonly RoomMember[]) => readonly DeliveryNote[] = () => failed) => {
     const conversation = conversationIn(terminalId), team = await mentions.readTeam();
     if (!team || conversationIn(terminalId) !== conversation) return;
-    const left = failed.filter(({ seat }) => seat && !draftsOf(terminalId).rooms.get(messageId)?.includes(seat));
-    const roles = team.filter(({ seat }) => left.some(note => note.seat === seat)), seats = roles.map(({ seat }) => seat), gone = left.filter(({ seat }) => !seats.includes(seat!));
-    if (left.length) setError(gone.length ? missedWords(gone) : null);
+    const left = owed(team), words = unquoted(message.text), gone = left.filter(({ seat }) => seat && !team.some(member => member.seat === seat));
+    bringBack({ terminalId, messageId, ...words, missing: message.images.length,
+      refused: left.flatMap(({ seat, runId = '', reason }) => seat ? [] : [{ person: personOf({ runId }), member: null, reason }]) });
+    const seats = standFor(terminalId, messageId, team.map(({ seat }) => seat).filter(seat => left.some(note => note.seat === seat))), roles = team.filter(({ seat }) => seats.includes(seat));
+    if (gone.length || roles.length) setError(gone.length ? missedWords(gone) : null);
     if (!roles.length) return;
-    standFor(terminalId, messageId, seats);
-    const draft = { ...blankDraft(), text: message.text, images: [...message.images], targets: roles };
-    await talk(sendOut(terminalId, sessionId, draft, seats), draft.text, draft.images, roles);
+    const draft = { ...blankDraft(), ...words, images: [...message.images], targets: roles };
+    await talk(sendOut(terminalId, sessionId, draft, seats, messageId), message.text, draft.images, roles);
   });
   const resendable = useMemo(() => ({ recorded: rooms, send: resendRoom }), [rooms, resendRoom]);
   // The box empties at once. The lead gets the message when nobody or @总指挥 is marked (then with "@总指挥 " and the roles' marks before the words, as
@@ -330,18 +352,21 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // works; each way goes on its own. The draft waits whole among the unsent ones for whoever refused it (sendOut), and the box is left to what the owner writes meanwhile.
   // Pictures alone are a message too.
   const send = async () => {
-    const value = text.trim(), pictures = carried, quoted = quote;
+    const value = text.trim(), pictures = carried;
     if (!(value || pictures.length) || !open) return;
     const action = composerAction(value, kind);
     if (action) { void actions.run(action, value); return; }
-    const to = targets, { lead, roles } = mentions.addressed, words = withQuote(quoted?.excerpt, value, quoted?.who);
-    const marked = withQuote(quoted?.excerpt, leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value), quoted?.who);
+    // The line over the box says it (whom).
+    if (box.nobody) return;
+    // The words ↑ brought are the owner's choice of what to send: they make another message of a draft that was sent before, as typing them does.
+    if (walked !== null) write({ text: walked });
+    const to = targets, { lead, roles } = mentions.addressed, words = quoted({ quote, text: value });
+    const marked = quoted({ quote, text: leadMarked(lead ? [...to.filter(target => target.lead), ...roles].map(target => target.name) : [], value) });
     const ways = [...lead || !roles.length ? [LEAD] : [], ...roles.map(role => role.seat)];
-    const sending = sendOut(terminalId, sessionId, { ...draftsOf(terminalId).box, text }, ways);
+    const sending = sendOut(terminalId, sessionId, draftsOf(terminalId).box, ways);
     emptyBox(terminalId); settle(); setError(null);
-    const led = async () => { const told = await post(marked, pictures, sending.messageId); answerSend(sending, LEAD, told); return told !== 'refused'; };
     // What was sent and the reply to it are shown, even when the owner had scrolled up to read.
-    if ((await Promise.all([ways.includes(LEAD) && led(), roles.length > 0 && talk(sending, words, pictures, roles, lead)])).some(Boolean)) toBottom();
+    if ((await Promise.all([ways.includes(LEAD) && post(sending, marked, pictures), roles.length > 0 && talk(sending, words, pictures, roles, lead)])).some(Boolean)) toBottom();
   };
   const voiceInput = useRef({ writable, edit, walked });
   voiceInput.current = { writable, edit, walked };
@@ -453,8 +478,10 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // An error the result card does not carry (the round is still going, or left nothing to show) is a line of its own.
   // A turn that was stopped is told in a quiet line; one that failed, or an error while it runs, is an alert. The provider's notice that a limit was reached
   // comes with when it recovers, only if the provider says when.
-  // The words that end a session are told above the box, with the way to a new conversation; the line in the conversation does not say them again.
-  const errorLine = !result && why && why !== (over ? reasonWords(model.session?.reason) : null) ? why : null, retrying = !failed && model.error?.willRetry === true;
+  // The words that end a session are told above the box, with the way on: its reason, or the error of a failed one whose reason is a bare code. Nothing else
+  // that tells them (the line in the conversation, a refused send, its unsent draft) says them again.
+  const endWords = over ? reasonWords(model.session?.reason) ?? (broken && !result ? why : null) : null, toldAtEnd = (words?: string | null) => !!endWords && reasonWords(words) === endWords;
+  const errorLine = !result && why && why !== endWords ? why : null, retrying = !failed && model.error?.willRetry === true;
   // The notice ends when the provider said it recovers: the view draws itself again then, without another event.
   const clock = Date.now(), notice = noticeWords(model.limits?.notice, clock);
   const recovers = nextOf(clock, [model.limits?.notice?.resetsAtMs]), [woken, wake] = useState(0);
@@ -470,10 +497,23 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
   const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps
 
-  // Whom an unsent draft was for, what goes with its words, and that somebody may have got it already.
-  const aboutUnsent = (draft: Draft) => [t('发给 {names}', { names: draft.targets.map(target => target.name).join('、') || speaker.name }),
+  // What a draft says of itself among the unsent ones and in the box alike, until main or the owner settles it: that somebody may have got it already, that
+  // nobody can tell whom it was for (in the box an alert, since it is not sent as long as that stands), and how many of its pictures are gone.
+  const unsure = (draft: Draft) => isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复');
+  const whom = ({ nobody }: Draft) => nobody && t('无法确认原来的收件人，请重新选择');
+  const gone = ({ missing }: Draft) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
+  const boxNotes = [unsure(box), gone(box)].filter(Boolean);
+  // Whom an unsent draft was for and what goes with its words.
+  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => target.name).join('、') || speaker.name }),
     draft.images.length > 0 && t('{count} 张图片', { count: draft.images.length }), draft.quote && t('带引用'),
-    isUnsure(terminalId, draft) && t('送达状态未知，重发可能重复')].filter(Boolean).join(' · ');
+    unsure(draft)].filter(Boolean).join(' · ');
+  // Who refused it and why, in the words a bubble says it in, and what it lacks.
+  const whyUnsent = (draft: Draft) => [missedWords(Object.entries(draft.why ?? {}).flatMap(([way, reason]) => {
+    const name = draft.targets.find(target => wayOf(target) === way)?.name ?? (way === LEAD && !draft.targets.length && speaker.name);
+    return name ? [{ name, status: 'failed' as const, reason: toldAtEnd(reason) ? undefined : reason }] : [];
+  })), whom(draft), gone(draft)].filter(Boolean).join(' · ');
+  const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing}
+    onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
   return <div className={`reading-view${dropping ? ' is-dropping' : ''}`} data-agent={kind} data-native-session={sessionId} onDragOver={dragOver} onDragLeave={event => { if (!event.currentTarget.contains(event.relatedTarget as Node | null)) setDropping(false); }} onDrop={drop}>
     <div className="reading-scroll-area">
       <div className="reading-scroll" ref={scroller} tabIndex={0}>
@@ -490,21 +530,21 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote && <NativeToast text={routingNote.text} onDismiss={routingNote.dismiss} />}
     </div>
-    {error && <p className="form-error native-error" role="alert">{error}</p>}
-    {cutOff ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={model.session?.reason ?? null} conversation={model.conversation} />
-      : over && <div className="native-ended"><span>{reasonWords(model.session?.reason) ?? t('这个会话已经结束')}</span>
-      <button type="button" className="button secondary small" disabled={actions.renewing}
-        onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>
-    </div>}
+    {error && !toldAtEnd(error) && <p className="form-error native-error" role="alert">{error}</p>}
+    {box.nobody && <p className="form-error native-error" role="alert">{whom(box)}</p>}
+    {resumable ? <NativeCutOff terminalId={terminalId} agent={kind} name={agent} reason={cutOff ? model.session?.reason ?? null : endLine} conversation={model.conversation}>
+      {!cutOff && renew}</NativeCutOff> : over && <div className="native-ended"><span>{endLine}</span>{renew}</div>}
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}
       <UserImages images={carried} onRemove={index => write({ images: carried.filter((_, at) => at !== index) })} /></div>}
     {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => {
-      const words = item.text || item.quote?.excerpt;
+      const words = item.text || item.quote?.excerpt, why = whyUnsent(item);
       return <li key={item.id}>
         {words && <span className="reading-notice-text" title={words}>{words}</span>}
         <span>{aboutUnsent(item)}</span>
+        {why && <p className="reading-notice-why">{why}</p>}
         <div className="reading-notice-actions"><button type="button" className="button small" disabled={!writable} onClick={() => take(item.id)}>{t('取回')}</button></div></li>;
     })}</ul></div>}
+    {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
     {quote && <QuoteChip quote={quote} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />

@@ -3,7 +3,6 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createRpc, SILENCE_DEADLINE } = require('../../shared/stdio-rpc.cjs');
 const { workerLocalModel: localModel, workerModelKey, ROLE_MCP_TOOLS } = require('../cli-adapters/workers.cjs');
-const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, supportedExecutable } = require('./locator.cjs');
 const { prepareProfile, profileHooks } = require('./profile.cjs');
 
@@ -48,10 +47,25 @@ function fallbackNotice(fallback) {
     : `原来的思考强度 ${fallback.requested} 已不可用，已保留对话当前的思考强度。`;
 }
 
+// A broken Codex installation must not prevent agy from loading. If the tree helper itself cannot load,
+// stop the child directly and report the lost tree stop, as the helper does on a failed tree command.
+function stopLocalProcess(child, options) {
+  let stop;
+  try { stop = require('../codex-app-server/index.cjs').stopProcess; }
+  catch {
+    if (child.exitCode == null && child.signalCode == null) {
+      child.kill('SIGKILL');
+      options?.onTreeStopFailure?.(new Error('process_tree_stop_unavailable'));
+    }
+    return;
+  }
+  return stop(child, options);
+}
+
 // agy answers its startup calls only once its backend has started and signed in (about five seconds for agy 1.5.21 before
 // any reply, more on a slow network), and session/load first replays the whole conversation as notifications. Handshake,
 // open/load and startup configuration calls (backendRequest) use the shared silence deadline, not the short 8s deadline.
-function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopProcess, onTreeStopFailure, launchRemote,
+function createConnection({ spawnProcess = spawn, resolveExecutable = supportedExecutable, stopChild = stopLocalProcess, onTreeStopFailure, launchRemote,
   silenceMs = SILENCE_DEADLINE.silenceMs } = {}) {
   async function launchLocal({ profile, serverDataFolder = false, cwd, env = process.env, checkOpen }, leadBootstrap) {
     // Without --gemini-dir agy reads the owner's ~/.gemini. An SSH role (`serverDataFolder`) uses agy's own folder there, where
@@ -185,5 +199,5 @@ function effectiveOptions(options) {
 
 module.exports = {
   SESSION_ID, ROLE_SERVER, ROLE_TOOLS, TRANSPORT, errorWithCode, config, modelKey, isSessionNotFound, createConnection, projectExtensions,
-  initialize, openSession, setConfig, configure, effectiveOptions,
+  initialize, openSession, setConfig, configure, effectiveOptions, stopLocalProcess,
 };

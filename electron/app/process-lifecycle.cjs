@@ -26,8 +26,8 @@ async function startNativeWithWarnings({ store, start, recover, onFailure, repor
   try { await start(); }
   catch (error) {
     report(error);
-    onFailure();
-    store.warnings.push('原生会话暂不可用，请重启 Agentrix。');
+    await onFailure?.();
+    store.warnings.push('原生会话暂不可用，请重试。');
   }
   store.warnings.push(...recover());
 }

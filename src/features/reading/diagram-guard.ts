@@ -100,8 +100,8 @@ const walks = (text: string) => WALKED.test(text) || (ENDS_ANYWHERE.test(text) &
 
 // The links a text asks for, so that most diagrams over the limit are told before Mermaid loads; Mermaid counts them itself
 // when it reads one. A flowchart's "A & B --> C & D" draws every pair of its statement (a line may hold several, a ";" between
-// them), its labels' own words left out; in any other kind each -->, ->>, <|--, ..> or ||--o{ is one.
-const LINK = /[-=.~]{2,}|->/g, FLOWCHART_LINK = /--+[-xo>]|==+[=xo>]|(?<!\.)\.+-[xo>]?|~~~+/;
+// them), its labels' own words left out; in any other kind each -->, ->>, <|--, ..> or ||--o{ is one. A %% comment line asks for none.
+const COMMENT = /^\s*%%/, LINK = /[-=.~]{2,}|->/g, FLOWCHART_LINK = /--+[-xo>]|==+[=xo>]|(?<!\.)\.+-[xo>]?|~~~+/;
 const LABEL = /"[^"\n]*"|\|[^|\n]*\||\[[^[\]\n]*\]|\([^()\n]*\)|\{[^{}\n]*\}/g;
 function flowchartLinks(line: string) {
   return line.replace(LABEL, '').split(';').reduce((links, statement) => {
@@ -124,7 +124,7 @@ export function prepareDiagram(source: string): Prepared | Refusal {
     const lines = text.split('\n'), maxEdges = type === FLOWCHART ? FLOWCHART_EDGES : LIMITS.maxEdges;
     if (text.length > LIMITS.maxSourceLength || lines.length > LINES) return 'heavy';
     if ((type === FLOWCHART || type === STATE) && NESTED.test(text)) return 'kind';
-    const links = lines.reduce((sum, line) => sum + (type === FLOWCHART ? flowchartLinks(line) : line.match(LINK)?.length ?? 0), 0);
+    const links = lines.reduce((sum, line) => sum + (COMMENT.test(line) ? 0 : type === FLOWCHART ? flowchartLinks(line) : line.match(LINK)?.length ?? 0), 0);
     return links > maxEdges || (type === GANTT && walks(text.replaceAll(';', ''))) ? 'heavy' : { text, type, maxEdges };
   } catch { return 'heavy'; }
 }

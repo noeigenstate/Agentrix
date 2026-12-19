@@ -2,6 +2,10 @@ require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const os = require('node:os');
+const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { createRoleWaits } = require('../electron/features/role-waits/index.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
@@ -156,6 +160,16 @@ test('a persistently missing wait list or clock rollback delays overdue reminder
   }
 });
 
+test('a future wait leaves the other registration covering its command and review time until its own deadline', async t => {
+  const h = harness(t), id = h.start('inspector'), valid = wait(20);
+  h.waits.set(id, [valid]);
+  h.steps(id, command());
+  await h.advance(10 * minute);
+  h.waits.set(id, [valid, wait(20, { startedAt: 11 * minute })]);
+  await h.advance(30 * minute + 1);
+  assert.deepEqual([h.reminders, h.notices.map(n => [n.key, n.at])], [[], [['role-wait:' + id + ':wait:' + valid.id, 30 * minute + 1]]]);
+});
+
 test('a replacement wait list drops the old wait and reports the new one when overdue', async t => {
   const h = harness(t), id = h.start(), replacement = wait(1, { startedAt: 5 * minute });
   h.steps(id, command());
@@ -164,6 +178,60 @@ test('a replacement wait list drops the old wait and reports the new one when ov
   h.waits.set(id, [replacement]);
   await h.advance(12 * minute);
   assert.deepEqual([h.reminders, h.notices.map(n => [n.key, n.at])], [[], [['role-wait:' + id + ':wait:' + replacement.id, 6.5 * minute + 1]]]);
+});
+
+test('restoring an older wait file cannot reopen a closed wait or hide a later command', async t => {
+  const h = harness(t), id = h.start('inspector'), record = wait(20);
+  h.waits.set(id, [{ ...record, endedAt: minute, outcome: 'done' }]);
+  await h.advance(2 * minute);
+  h.steps(id, command({ at: 2 * minute }));
+  h.waits.delete(id);
+  await h.advance(3 * minute);
+  h.waits.set(id, [record]);
+  await h.advance(40 * minute);
+  assert.deepEqual([h.reminders.map(r => r.at), h.notices.map(r => r.at)], [[7 * minute], [11 * minute, 12 * minute]]);
+});
+
+test('a replayed run ignores a rolled-back open wait without hiding a later command', async t => {
+  const journal = new Set(), first = harness(t, { journal }), id = first.start(), record = wait(20);
+  first.waits.set(id, [{ ...record, endedAt: minute, outcome: 'done' }]);
+  await first.advance(2 * minute);
+  first.roleWaits.dispose();
+  const next = harness(t, { startAt: 2 * minute, journal });
+  next.start('builder', id, 0);
+  next.waits.set(id, [record]);
+  next.steps(id, command({ at: 2 * minute }));
+  await next.advance(40 * minute);
+  assert.deepEqual([next.reminders.map(r => r.at), next.notices.map(r => r.at)], [[7 * minute], [12 * minute]]);
+});
+
+test('513 closed waits survive a blocked journal and rollback without evicting the four delivered batch members', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-wait-journal-')), errors = [];
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const folder = path.join(directory, 'terminal-role-notices');
+  const journal = () => createRoleNotices({ directory, report: assert.ifError });
+  const notices = journal(), batch = Array.from({ length: 4 }, () => ({ id: randomUUID(), kind: 'finished' }));
+  for (const key of batch) notices.markRoleNotice('pane', key);
+  const first = harness(t, { ...notices, report: error => errors.push(error.code) }), id = first.start(), row = wait(20);
+  const ended = { endedAt: minute, outcome: 'done' };
+  first.waits.set(id, [row]);
+  await first.advance(45000);
+  fs.renameSync(folder, folder + '-saved');
+  fs.writeFileSync(folder, 'blocked');
+  first.waits.set(id, [{ ...row, ...ended }]);
+  await first.advance(minute);
+  fs.unlinkSync(folder);
+  fs.renameSync(folder + '-saved', folder);
+  first.waits.set(id, Array.from({ length: 512 }, () => wait(20, ended)));
+  await first.advance(2 * minute);
+  first.roleWaits.dispose();
+  const restored = journal(), next = harness(t, { ...restored, startAt: 2 * minute });
+  next.start('builder', id, 0);
+  next.waits.set(id, [row]);
+  next.steps(id, command({ at: 2 * minute }));
+  await next.advance(40 * minute);
+  assert.deepEqual([errors.length, batch.every(key => restored.hasRoleNotice('pane', key))], [1, true]);
+  assert.deepEqual([next.reminders.map(r => r.at), next.notices.map(r => r.at)], [[7 * minute], [12 * minute]]);
 });
 
 test('a queued reminder expires if its command finishes, registers a wait or finishes the wait while the role keeps working', async t => {

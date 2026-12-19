@@ -1,5 +1,4 @@
 const { spawn } = require('node:child_process');
-const { stopProcess } = require('../codex-app-server/index.cjs');
 const { cliEnvironment, locateAgy, versionOf, older, minVersion } = require('./locator.cjs');
 
 const MAX_OUTPUT = 256 * 1024;
@@ -86,12 +85,12 @@ async function runCli(file, args, { env, cwd, signal, timeoutMs, spawnProcess, s
 }
 
 async function readUsage({ env = process.env, cwd, signal, timeoutMs = 10000,
-  locate = locateAgy, spawnProcess = spawn, stopChild = stopProcess } = {}) {
+  locate = locateAgy, spawnProcess = spawn, stopChild } = {}) {
   try {
     if (signal?.aborted) return { limits: [] };
     const file = locate(env);
     if (!file) return unavailable('找不到 agy，无法读取额度。', 'agy_cli_required');
-    const options = { env: cliEnvironment(env), cwd, signal, timeoutMs, spawnProcess, stopChild };
+    const options = { env: cliEnvironment(env), cwd, signal, timeoutMs, spawnProcess, stopChild: stopChild ?? require('./session.cjs').stopLocalProcess };
     const probe = await runCli(file, ['--version'], options);
     if (signal?.aborted) return { limits: [] };
     if (probe.reason) return unavailable(probe.reason);

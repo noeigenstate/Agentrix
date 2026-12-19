@@ -1,9 +1,6 @@
 const { inspectAgy, locateAgy } = require('./locator.cjs');
-const { TRANSPORT } = require('./session.cjs');
-const { remoteMessages, startupMessage } = require('./messages.cjs');
 const { workerManifest } = require('../cli-adapters/workers.cjs');
 const { remoteAgyLimits } = require('./usage.cjs');
-const { isCatalogModel } = require('./models.cjs');
 
 const remoteMinimum = workerManifest('agy').install.minVersion;
 
@@ -17,16 +14,16 @@ function createInstall(inspect = inspectAgy) {
 const native = { load: async () => (await import('./index.cjs')).createAgyRuntime };
 const nativePolicy = {
   path: 'native',
-  transport: TRANSPORT,
+  transport: 'agy-acp',
   observationCommands: [],
   launchOptions: true,
   historyList: true,
   rememberModelOptions: true,
-  isCatalogModel,
+  get isCatalogModel() { return require('./models.cjs').isCatalogModel; },
   remoteProcessOptions: purpose => ({ purpose, minimumVersion: remoteMinimum }),
   remoteQuotaUnavailable: '暂时无法读取远端 agy 的额度。',
   remoteLimits: remote => remoteAgyLimits(remote),
-  remoteHistoryError: error => remoteMessages[error.code],
+  remoteHistoryError: error => require('./messages.cjs').remoteMessages[error.code],
   missingResume: '没有找到可恢复的 Google Antigravity CLI（agy）会话。',
   restoreWithoutNative: 'Google Antigravity CLI（agy）原生模式连接失败，请重试。',
   permissions: settings => ({ permissions: settings?.agyPermissions ?? 'full' }),
@@ -36,7 +33,7 @@ const nativePolicy = {
   }),
   newConversationIdentity: started => started.providerSessionId,
   startupCode: 'agy_start_failed',
-  startupMessage,
+  get startupMessage() { return require('./messages.cjs').startupMessage; },
 };
 
 // An SSH conversation's transcript tail, read on the server in agy's own data folder (worker agy_transcript), for the times of the

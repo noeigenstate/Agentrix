@@ -1,0 +1,42 @@
+const path = require('node:path');
+const LIMIT = 2;
+
+function profileKey(spec) {
+  const home = { codex: spec.env?.CODEX_HOME, claude: spec.env?.CLAUDE_CONFIG_DIR, agy: spec.geminiDir }[spec.agent];
+  if (!home) return JSON.stringify([spec.agent, null, { agy: spec.projectId }[spec.agent]]);
+  const folder = path.resolve(spec.cwd || '.', home);
+  // Windows folds case one character at a time. Expanding a letter can merge distinct directories.
+  const key = process.platform === 'win32' ? folder.replace(/./gu, letter => {
+    const upper = letter.toUpperCase();
+    return upper.length === letter.length ? upper : letter;
+  }) : folder;
+  return JSON.stringify([spec.agent, key]);
+}
+
+// Concurrent cold processes compete while indexing the same profile. Separate homes, including agy's
+// per-project profiles, can make progress independently. SSH processes run on another machine.
+function createStartGate() {
+  const queues = new Map();
+  return function enter(spec, signal) {
+    if (spec.kind === 'ssh' || spec.owner === 'dispatch') return null;
+    const key = profileKey(spec);
+    const queue = queues.get(key) || [];
+    const slot = Promise.withResolvers();
+    function release() {
+      const index = queue.indexOf(slot);
+      if (index < 0) return;
+      signal.removeEventListener('abort', release);
+      queue.splice(index, 1);
+      slot.resolve();
+      if (index < LIMIT) queue[LIMIT - 1]?.resolve();
+      if (!queue.length) queues.delete(key);
+    }
+    queues.set(key, queue);
+    signal.addEventListener('abort', release, { once: true });
+    const wait = queue.length >= LIMIT ? slot.promise : null;
+    queue.push(slot);
+    return { wait, release };
+  };
+}
+
+module.exports = { createStartGate };

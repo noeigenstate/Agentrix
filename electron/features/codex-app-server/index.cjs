@@ -3,12 +3,12 @@ const path = require('node:path');
 const { physicalDirectory, sameDirectory, expandShortPath } = require('../../session-files.cjs');
 const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
-const { homedir, tmpdir } = require('node:os');
+const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
 const { createEvents, itemPayload, settleReplayed, turnCompletion, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
-const { assertCompatible, probeCapabilities, commandName, builtinCommands, unsupported } = require('./compatibility.cjs');
+const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported } = require('./compatibility.cjs');
 const { scopePathKey, usageAtLimit, resetCreditMessage } = require('../agents/codex-account-usage.cjs');
 const { codexExecutable } = require('../codex-runtime/locator.cjs');
 const { workerEnvironment } = require('./environment.cjs');
@@ -146,9 +146,67 @@ function permissionsFailure(error, sent) {
   return Object.assign(new Error(reason), { code: 'permissions_failed', cause: error });
 }
 
-// The last line Codex wrote to stderr before it ended, redacted, without its log prefix (time, level and module), or null.
-function lastError(stderr, hosts) {
-  const last = stderrTail(stderr || '', { hosts, limit: 200 }).split(' / ').pop();
+// A rejected request can echo the whole configuration, even in a malformed error code. Only carry known
+// classifications across the startup boundary, after any protocol-specific handling of the reply.
+const STARTUP_CODES = new Set([
+  'ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'ECONNRESET', 'EPIPE', 'ETIMEDOUT', 'ECONNREFUSED', 'ENOTFOUND',
+  'codex_cli_required', 'remote_transport_required', 'invalid_cwd', 'closed', 'session_closed', 'process_failed', 'process_exited',
+  'disconnected', 'write_failed', 'rpc_timeout', 'frame_limit', 'history_frame_limit', 'invalid_response', 'invalid_json', 'invalid_id',
+  'invalid_frame', 'invalid_payload', 'truncated_frame', 'unsupported_codex_version', 'unsupported_codex_capabilities', 'capability_probe_failed',
+  'missing_thread', 'invalid_thread', 'thread_in_use', 'invalid_history', 'process_stop_timeout', 'hook_untrusted',
+]);
+// Only a request that reached the wire can be in flight. The same stage also includes local checks between requests.
+async function startupRequest(rpc, method, params, deadline) {
+  try { return await rpc.request(method, params, deadline); }
+  catch (error) {
+    if (error.uncertain || error.message === 'rpc_rejected' || error.code === 'history_frame_limit') error.method = method;
+    throw error;
+  }
+}
+
+function startupCode(error) {
+  if (error?.message === 'rpc_rejected') return Number.isSafeInteger(error.code) ? error.code : 'invalid_response';
+  const code = error?.code || error?.message;
+  return STARTUP_CODES.has(code) ? code : 'codex_start_failed';
+}
+
+function startupFailure(failure, stage) {
+  if (failure?.code === 'ssh_auth_cancelled' && (stage === 'ssh_connect' || stage === 'spawn')) {
+    return Object.assign(failure, { stage, category: failure.code, uncertain: false });
+  }
+  const probe = stage === 'capability_probe', thread = stage === 'thread_start' || stage === 'thread_resume';
+  const method = (probe || thread || ['initialize', 'host_setup', 'history', 'models'].includes(stage)) && failure?.method;
+  // Only writes of a real thread request can leave a new or resumed conversation unaccounted for.
+  const uncertain = thread && failure?.uncertain === true;
+  // These two errors are raised locally with an actionable explanation of the enforced policy.
+  if (thread && failure?.message !== 'rpc_rejected' && ['sandbox_mismatch', 'approval_policy_mismatch'].includes(failure?.code)) {
+    return Object.assign(failure, { stage, category: failure.code, uncertain });
+  }
+  const code = startupCode(failure);
+  const category = probe ? failure?.category || code : Number.isInteger(code) ? `rpc_${code}` : code;
+  const error = Object.assign(new Error(Number.isInteger(code) ? 'rpc_rejected' : code), { code, category });
+  if (failure?.missingThread === true) error.missingThread = true;
+  if (Number.isFinite(failure?.waitedMs)) error.waitedMs = failure.waitedMs;
+  if (['EPIPE', 'ECONNRESET'].includes(failure?.cause)) error.cause = failure.cause;
+  return Object.assign(error, { stage, ...(method && { method }), uncertain });
+}
+
+// The shared scrubber handles bearer tokens and known credential names. Config dumps can use arbitrary prefixes.
+const CREDENTIAL = '(?:key|token|secret|password|authorization)';
+const AUTH_SCHEME = String.raw`(?:(?:Basic|Bearer|Token|Digest)\s+)?`;
+// In nested JSON, an escaped quote inside a value has twice the delimiter's backslashes plus one.
+const QUOTED_SECRET = String.raw`(\\*)(["'\x60])(?:\2\\\2[\s\S]|(?!\2\3)[\s\S])*(?:\2\3|$)`;
+const SECRET_FIELD = new RegExp(String.raw`(${CREDENTIAL}\\*["']\s*[:=]\s*)${AUTH_SCHEME}(?:${QUOTED_SECRET}|[^\s,;}]+)`, 'gi');
+// Only a quoted field name gives punctuation a structural meaning. An argument runs to the next unquoted space.
+const ARGUMENT_PREFIX = String.raw`(--[\w.-]*${CREDENTIAL}(?:\s*[:=]\s*|\s+)|${CREDENTIAL}\s*[:=]\s*)`;
+// An argument may join any number of quoted and unquoted parts without a space between them.
+const SECRET_ARGUMENT = new RegExp(String.raw`${ARGUMENT_PREFIX}${AUTH_SCHEME}(?:${QUOTED_SECRET}|[^\s"'\x60])+`, 'gi');
+function lastError(stderr = '', hosts) {
+  // A full stdio-rpc tail may begin inside a credential. Only use a complete line in that case.
+  if (stderr.length === 4096) stderr = stderr.replace(/^[^\n]*(?:\n|$)/, '');
+  const replacement = '$1$2$3<secret>$2$3';
+  const mask = text => text.replace(SECRET_FIELD, replacement).replace(SECRET_ARGUMENT, replacement).trimEnd().split(/[\r\n]/).pop();
+  const last = stderrTail(stderr, { hosts, limit: 200, mask });
   return last.replace(/^…?\S*?\d{4}-\d\d-\d\dT[\d:.]+Z\s+[A-Z]+\s+[\w:]+:\s*/, '').trim() || null;
 }
 
@@ -200,7 +258,8 @@ function stopProcess(child, { onTreeStopFailure = () => {} } = {}) {
       execFile(path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/taskkill.exe'), ['/pid', String(child.pid), '/t', '/f'],
         { windowsHide: true, timeout: 2000 }, error => {
           if (error) {
-            onTreeStopFailure(new Error(`taskkill ${typeof error.code === 'number' ? `exited with code ${error.code}` : error.code || 'failed'}`));
+            // The process can exit before taskkill looks up its PID (128, process not found).
+            if (error.code !== 128) onTreeStopFailure(new Error(`taskkill ${typeof error.code === 'number' ? `exited with code ${error.code}` : error.code || 'failed'}`));
             if (child.exitCode === null && child.signalCode === null) child.kill('SIGKILL');
           }
           treeStopped = true; settle();
@@ -225,8 +284,17 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
     if (scopes.size > MAX_SCOPES) scopes.delete(scopes.keys().next().value);
     return value;
   };
-  async function readOnly(spec, { signal } = {}, read) {
-    const abort = new AbortController(); let child, rpc;
+  async function processDiagnostics(error, rpc, stop) {
+    let diagnostics;
+    try { diagnostics = await rpc?.diagnostics({ stop, timers, writeFailed: error.code === 'write_failed' }); } catch {}
+    error.exitCode = Number.isSafeInteger(diagnostics?.exitCode) ? diagnostics.exitCode : null;
+    error.signal = typeof diagnostics?.signal === 'string' && Object.hasOwn(signals, diagnostics.signal) ? diagnostics.signal : null;
+    return diagnostics?.stderr;
+  }
+  async function readOnly(spec, { signal } = {}, readStage, read) {
+    const abort = new AbortController(); let child, rpc, stopping;
+    let stage = spec.kind === 'ssh' ? 'ssh_connect' : 'resolve_executable';
+    const stop = () => stopping ??= Promise.resolve().then(() => stopChild(child));
     const cancel = () => { abort.abort(); rpc?.close(); };
     const check = () => { if (abort.signal.aborted) throw new Error('session_closed'); };
     signal?.addEventListener('abort', cancel, { once: true }); if (signal?.aborted) cancel();
@@ -234,29 +302,40 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       check();
       const remote = spec.kind === 'ssh' ? await launchRemote(spec, { signal: abort.signal, readOnly: true }) : null;
       const cwd = spec.kind === 'ssh' ? remote?.cwd || spec.cwd : expandShortPath(spec.cwd);
-      if (remote) child = remote.child;
+      if (remote) { stage = 'spawn'; child = remote.child; }
       else {
         const env = workerEnvironment(spec.env || process.env), file = await resolveExecutable(env);
         check();
         if (!file) throw new Error('codex_cli_required');
+        stage = 'spawn';
         child = spawnProcess(file, ['app-server', '--listen', 'stdio://'], { cwd, env, windowsHide: true, detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
       }
       check(); rpc = createRpc(child);
       await child.opened;
-      assertCompatible(await rpc.request('initialize', { clientInfo: { name: 'agentrix-lookup', version: '1.0.0' }, capabilities: { experimentalApi: true } },
+      stage = 'initialize';
+      const lookup = { request: startupRequest.bind(null, rpc) };
+      assertCompatible(await lookup.request('initialize', { clientInfo: { name: 'agentrix-lookup', version: '1.0.0' }, capabilities: { experimentalApi: true } },
         LOADING_DEADLINE));
       rpc.notify('initialized');
-      return await read(rpc, check, cwd, remote);
+      stage = readStage;
+      return await read(lookup, check, cwd, remote);
+    } catch (failure) {
+      // Keep the launcher's own refusal codes. A written lookup cannot have created or resumed a thread.
+      const error = failure.code && stage !== 'initialize' && stage !== readStage
+        ? Object.assign(failure, { stage, uncertain: false }) : startupFailure(failure, stage);
+      error.category = refusalCategory(failure) || error.category || error.code;
+      await processDiagnostics(error, rpc, stop);
+      throw error;
     } finally {
       signal?.removeEventListener('abort', cancel); rpc?.close();
-      try { await stopChild(child); } catch {}
+      try { await stop(); } catch {}
       finally { try { child?.dispose?.(); } finally { abort.abort(); } }
     }
   }
   return {
     limits: scope => scopes.get(scope) || null,
-    models: (spec, options) => readOnly(spec, options, listModelRows),
-    history: (spec, options) => readOnly(spec, options, async (rpc, check, cwd, remote) => {
+    models: (spec, options) => readOnly(spec, options, 'models', listModelRows),
+    history: (spec, options) => readOnly(spec, options, 'history', async (rpc, check, cwd, remote) => {
       const rows = new Map();
       // Retain threads recorded under the caller's old alias as well as new
       // threads created with the physical cwd. SSH paths stay remote-only.
@@ -293,7 +372,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let rpc, child, requests, state = 'stopped', closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
-      let reconnecting = false, reopening = false, agentsOff = false;
+      let reconnecting = false, reopening = false, agentsOff = false, creatingThread = false;
+      let releasedThreadId = null;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyCursor = null;
@@ -310,6 +390,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const turnEntries = new Set();
       const canReset = spec.owner === 'gui' && spec.kind !== 'ssh' && !spec.remote && !!resetAtLimit;
       const setState = (value, reason = null) => {
+        // The transport can report the loss before the pending input settles.
+        if (value === 'disconnected' && (closed || state === value)) return;
         state = value;
         if (['stopping', 'stopped', 'failed', 'disconnected'].includes(value)) events.publish('context.compacting', { active: false });
         events.publish('session.state', { state, reason });
@@ -343,7 +425,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       function started(turn) {
         if (turnId(turn) !== turn?.id) turn = { ...turn, id: turnId(turn) };
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
-        if (finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
+        // The acknowledgement still counts as delivery if the process exited in the same read.
+        if (closed || state === 'disconnected' || finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
         const entry = receipts.get(clientMessageId);
         if (entry) entry.turnId = turn.id;
@@ -516,10 +599,25 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         });
         resetting = task; await task;
       }
+      // Give the router each change of identity without announcing another session start.
+      function publishThread(threadId) {
+        events.binding.providerSessionId = threadId;
+        events.publish('context.compacting', { active: false });
+      }
+      function observeMessage(message, method) {
+        // The server may exit in this same read. Bind the id to outgoing events before the disconnect reaches the router.
+        if (creatingThread && !closed && !events.binding.providerSessionId) {
+          const thread = method === 'thread/start' && !message.error ? message.result?.thread
+            : message.method === 'thread/started' && message.id === undefined ? message.params?.thread : null;
+          // A late notice for the released read-only thread must not claim its replacement's request.
+          if (thread?.ephemeral !== true && typeof thread?.id === 'string' && thread.id && thread.id !== releasedThreadId) publishThread(thread.id);
+        }
+        spec.observeProtocol?.(message, method);
+      }
       async function connectThread(executable, env, onStage, isReconnecting) {
         child ||= spawnProcess(executable, appServerArgs, { cwd: wireCwd, env, windowsHide: true,
           detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
-        rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: spec.observeProtocol, onNotification: notification,
+        rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: observeMessage, onNotification: notification,
           onDropped: bytes => events.publish('item.dropped', { reason: 'too_large', bytes }),
           onRequest: message => requests.open(message), onDisconnect: reason => {
             if (closed || isReconnecting()) return;
@@ -530,7 +628,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         // SSH resolves Codex before the handshake deadline starts.
         await child.opened;
         onStage('initialize');
-        const init = await rpc.request('initialize', { clientInfo: { name: 'agentrix', version: '1.0.0' }, capabilities: { experimentalApi: true } },
+        const init = await startupRequest(rpc, 'initialize', { clientInfo: { name: 'agentrix', version: '1.0.0' }, capabilities: { experimentalApi: true } },
           LOADING_DEADLINE);
         assertOpen();
         const compatibility = assertCompatible(init);
@@ -564,14 +662,20 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         publishRouting({ model: result.model ?? null, effort: result.reasoningEffort ?? null, fast });
       }
 
-      // Why a start failed: error.detail keeps the stage, codes and stderr tail for logs; error.ended, only when Codex exited or was
-      // stopped by a signal, gives the owner's message its exit and last redacted error line.
       async function explainFailure(error, hosts) {
-        const writeFailed = error.code === 'write_failed';
-        const diagnostics = await rpc?.diagnostics({ stop: () => close(), timers, writeFailed });
-        const ended = diagnostics?.exitCode != null || diagnostics?.signal != null;
-        error.detail = startupDetail(writeFailed && ended ? { stage: error.stage, code: 'process_exited' } : error, diagnostics, { hosts });
-        if (ended) error.ended = { exitCode: diagnostics.exitCode, signal: diagnostics.signal, lastError: lastError(diagnostics.stderr, hosts) };
+        const stderr = await processDiagnostics(error, rpc, () => shutdown(error));
+        const { stage, method, exitCode, signal } = error;
+        const ended = exitCode != null || signal != null;
+        const code = error.code === 'write_failed' && ended ? 'process_exited' : error.code;
+        if (code === 'process_exited') error.cause ??= code;
+        const category = stage === 'capability_probe' ? error.category : null;
+        // The diagnostic log gets only classifications, even when the owner can see a redacted error line.
+        const summary = { stage, method: method !== stage && method, category, code };
+        error.diagnosticDetail = startupDetail(summary, { exitCode, signal });
+        const line = lastError(stderr, hosts);
+        if (ended) error.ended = { exitCode, signal, lastError: line };
+        else if (line) error.lastError = line;
+        error.detail = line ? startupDetail(summary, { exitCode, signal, stderr: line }) : error.diagnosticDetail;
       }
 
       // A thread's config on start and resume: the owner's host setup kept out (agent-projection), Agentrix's role server in, of
@@ -596,12 +700,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const announced = new Set(); probing = announced;
         try {
           const hook = guardHookCommand(processGuard, platform);
-          return await guardThreadConfig(rpc, { cwd: wireCwd, hook, config, trust: guardTrust(guardCache, { child, userAgent, hook, home: wireHome }),
+          const guardRpc = { request: (method, params, deadline) => startupRequest(rpc, method, params, deadline) };
+          return await guardThreadConfig(guardRpc, { cwd: wireCwd, hook, config, trust: guardTrust(guardCache, { child, userAgent, hook, home: wireHome }),
             release: threadId => { announced.delete(threadId); releaseThread(threadId); } });
         } catch (error) {
+          if (rpc.closed) throw error;
           if (error.probeThread && error.code === 'rpc_timeout' && error.uncertain === true && !announced.size) ++timedOutProbes;
           for (const threadId of announced) releaseThread(threadId);
-          onGuardUnavailable(String(error.code ?? error.message));
+          onGuardUnavailable(String(startupCode(error)));
           return null;
         } finally { probing = null; }
       }
@@ -610,9 +716,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         let options;
         const send = value => {
           options = value;
-          return rpc.request(resumeId ? 'thread/resume' : 'thread/start', {
+          creatingThread = !resumeId;
+          return startupRequest(rpc, resumeId ? 'thread/resume' : 'thread/start', {
             ...value, ...(resumeId && { threadId: resumeId, excludeTurns: true }), config: { ...config, ...value.config },
-          }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE);
+          }, resumeId ? LOADING_DEADLINE : OPEN_DEADLINE).finally(() => { creatingThread = false; });
         };
         const legacy = /(?:^|\s)(?:agentrix|codex(?:_cli_rs|-cli)?)\/0\.(?:166|167)\./.test(userAgent);
         const temp = spec.owner === 'dispatch' && spec.readOnly && spec.kind !== 'ssh' && !legacy && dispatchTempRoot(params.cwd);
@@ -626,21 +733,23 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         return { options, result: response.result };
       }
 
+      async function connectRemote() {
+        if (!launchRemote) throw new Error('remote_transport_required');
+        const remote = await launchRemote(spec, { signal: connectionAbort.signal });
+        bindRemote = remote.bindHost;
+        spec.cwd = remote.cwd; spec.env = {}; spec.context = remote.context || ''; spec.roleServer = remote.roleServer;
+        child = remote.child;
+        if (closed) { try { await stopProcess(child); } finally { child.dispose?.(); child = null; } assertOpen(); }
+        return remote.hosts;
+      }
+
       async function open(resuming, override) {
         if (rpc || closed) throw new Error('session_already_started');
         Object.assign(spec, override || {}); setState('starting'); origin = resuming ? 'resume' : 'user';
         if (ownPermissions()) spec.permissions = permissionMode(spec.permissions);
-        let stage = 'resolve_executable', hosts = [];
+        let stage = 'resolve_executable', hosts;
         try {
-          if (spec.kind === 'ssh') {
-            stage = 'ssh_connect';
-            if (!launchRemote) throw new Error('remote_transport_required');
-            const remote = await launchRemote(spec, { signal: connectionAbort.signal });
-            hosts = remote.hosts || []; bindRemote = remote.bindHost;
-            spec.cwd = remote.cwd; spec.env = {}; spec.context = remote.context || ''; spec.roleServer = remote.roleServer;
-            child = remote.child;
-            if (closed) { try { await stopProcess(child); } finally { child.dispose?.(); child = null; } assertOpen(); }
-          }
+          if (spec.kind === 'ssh') { stage = 'ssh_connect'; hosts = await connectRemote(); }
           if (!path.isAbsolute(spec.cwd || '')) throw new Error('invalid_cwd');
           // Windows sandbox roots must use one spelling of the same directory;
           // an 8.3 cwd otherwise becomes an unenforceable split writable root.
@@ -663,12 +772,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           assertOpen();
           if (resuming) bind(threadId);
           const params = { cwd: wireCwd, model: spec.model ?? null, serviceTier: tierOfFast(spec.fast), ...threadPolicy(), approvalsReviewer: 'user' };
+          stage = 'host_setup';
           const config = await threadConfig(replaceContextCwd(spec.context, spec.cwd, wireCwd));
+          stage = resuming ? 'thread_resume' : 'thread_start';
           let options, result, resumed = resuming;
           try { ({ options, result } = await requestThread(params, config, resuming && threadId)); }
           catch (error) {
             if (!resuming || !spec.allowFreshResume || !error.missingThread) throw error;
             occupied.delete(lockKey); lockKey = null; events.binding.providerSessionId = null; resumed = false;
+            stage = 'thread_start';
             ({ options, result } = await requestThread(params, config, null));
           }
           assertOpen();
@@ -676,8 +788,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (retry) {
             // A resumed thread is cached in its process. Retire the first read-only
             // runtime before retrying the same thread so the request override is applied; a new read-only thread is let go.
-            if (!resumed) releaseThread(result.thread?.id);
-            else {
+            if (!resumed) {
+              releasedThreadId = result.thread?.id;
+              publishThread(null);
+              releaseThread(releasedThreadId);
+            } else {
               reconnecting = true; rpc.close(); await stopProcess(child); child.dispose?.(); child = null; reconnecting = false;
               assertOpen(); compatibility = await connect(); stage = 'thread_resume';
             }
@@ -686,23 +801,23 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           }
           acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv: env.TMPDIR });
           // Dispatch needs the resumed model context, not a copy of its historical output.
-          if (resumed && spec.owner !== 'dispatch' && !reopening) await replayHistory();
+          if (resumed && spec.owner !== 'dispatch' && !reopening) { stage = 'history'; await replayHistory(); }
           assertOpen();
+          if (rpc.closed) throw Object.assign(new Error('disconnected'), { code: 'disconnected' });
           // No setting keeps a global rules file out: the session starts, and the owner is told it applies to every project.
           const rules = spec.owner === 'gui' && spec.kind !== 'ssh' && !reopening && hostRules(wireHome);
           if (rules) events.publish('session.notice', { code: 'host_rules', path: rules });
           setState('idle');
           void readLimits().catch(() => {});
           return { providerSessionId: result.thread.id, runtimeSessionId: spec.runtimeSessionId, reason: compatibility.reason };
-        } catch (error) {
-          error.stage ||= stage;
+        } catch (failure) {
+          const error = startupFailure(failure, stage);
           // The reason is only added: working it out must never replace the error or skip the close below.
-          try { if (!error.detail) await explainFailure(error, hosts); } catch { }
+          try { await explainFailure(error, hosts); } catch { }
           if (error.code === -32601 || error.code === -32602) error.code = 'unsupported_codex_capabilities';
-          // A close that came while this start ran has said stopped: the start's failure does not follow it.
-          const stopped = closed;
-          try { await close(); } catch {}
-          if (!stopped) setState('failed', typeof error.code === 'string' ? error.code : error.message);
+          // Dispatch reports the specific probe's RPC classification. The router needs the reason to stop retrying.
+          if (spec.owner !== 'dispatch') error.category = refusalCategory(failure) || error.category;
+          try { await shutdown(error); } catch {}
           throw error;
         }
       }
@@ -715,7 +830,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         let current = limit;
         while (true) {
           try {
-            const page = await rpc.request('thread/turns/list', {
+            const page = await startupRequest(rpc, 'thread/turns/list', {
               threadId: events.binding.providerSessionId, cursor, limit: current, sortDirection: 'desc', itemsView: 'full',
             }, OPEN_DEADLINE);
             if (!Array.isArray(page?.data)) throw new Error('invalid_history');
@@ -724,7 +839,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (error.code !== 'history_frame_limit') throw error;
             if (current > 1) { current = Math.max(1, Math.floor(current / 2)); continue; }
             // A single enormous turn cannot fit the display budget. Advance using metadata, keeping the session usable.
-            const page = await rpc.request('thread/turns/list', {
+            const page = await startupRequest(rpc, 'thread/turns/list', {
               threadId: events.binding.providerSessionId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
             }, OPEN_DEADLINE);
             if (!Array.isArray(page?.data)) throw new Error('invalid_history');
@@ -737,30 +852,39 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const targetItems = boundedInitial ? Math.min(spec.initialReplayLimit, 1000) : 1000;
         const maxPageLimit = boundedInitial ? Math.min(20, targetItems) : 50;
         const history = [], cursors = new Set();
-        let cursor = null, limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0;
+        let limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0;
         historyCursor = null;
         while (history.length < targetItems && turns < 1000) {
-          const { page, nextLimit, droppedBytes } = await requestTurnsPage(cursor, limit, maxPageLimit);
-          if (droppedBytes !== null) events.publish('item.dropped', { reason: 'too_large', bytes: droppedBytes }, { replay: true });
-          limit = nextLimit;
-          const nextCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
-          for (const turn of page.data) {
-            ++turns;
-            for (const item of [...(turn.items || [])].reverse()) {
-              // History comes newest first: its newest generated pictures are read back now, older ones when asked.
-              let mode = null;
-              const picture = image => render(image, mode = pictures++ < RECENT_PICTURES ? 'history' : 'later');
-              const serialized = JSON.stringify({ payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status), itemId: item.id, turnId: turn.id, mode });
-              const size = Buffer.byteLength(serialized) + 1024;
-              if (history.length >= 1000 || bytes + size > 4 * 1024 * 1024) { turns = 1000; break; }
-              // Detach bounded text slices from the large provider frame before retaining them.
-              history.push(JSON.parse(serialized)); bytes += size;
+          const before = history.length;
+          try {
+            const { page, nextLimit, droppedBytes } = await requestTurnsPage(historyCursor, limit, maxPageLimit);
+            if (droppedBytes !== null) events.publish('item.dropped', { reason: 'too_large', bytes: droppedBytes }, { replay: true });
+            limit = nextLimit;
+            for (const turn of page.data) {
+              ++turns;
+              for (const item of [...(turn.items || [])].reverse()) {
+                // History comes newest first: its newest generated pictures are read back now, older ones when asked.
+                let mode = null;
+                const picture = image => render(image, mode = pictures++ < RECENT_PICTURES ? 'history' : 'later');
+                const serialized = JSON.stringify({ payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status), itemId: item.id, turnId: turn.id, mode });
+                const size = Buffer.byteLength(serialized) + 1024;
+                if (history.length >= 1000 || bytes + size > 4 * 1024 * 1024) { turns = 1000; break; }
+                // Detach bounded text slices from the large provider frame before retaining them.
+                history.push(JSON.parse(serialized)); bytes += size;
+              }
+              if (turns >= 1000) break;
             }
-            if (turns >= 1000) break;
+            historyCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
+          } catch (error) {
+            if (closed || rpc.closed) throw error;
+            // The thread is already bound. Keep the pages we read and the cursor for the missing page.
+            history.length = before;
+            events.publish('error', { code: 'history_unavailable', message: translate('暂时无法读取历史消息，可以继续对话。'),
+              stage: 'history', retryable: true, willRetry: false });
+            break;
           }
-          historyCursor = nextCursor;
-          if (!nextCursor) break;
-          cursors.add(nextCursor); cursor = nextCursor;
+          if (!historyCursor) break;
+          cursors.add(historyCursor);
         }
         for (const item of history.reverse()) if (events.publish('item.upsert', item.payload, { itemId: item.itemId, turnId: item.turnId, replay: true }) && item.mode) events.settle(item.itemId, item.mode);
       }
@@ -1129,9 +1253,12 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         requests.cancelAll({ resume: true });
         if (active) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId });
       }
-      async function close() {
+      // Only an explicit close publishes stopped: the pane consumes it as a request to forget automatic restore.
+      async function shutdown(failure) {
         if (closed) return;
-        closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort(); setState('stopping'); requests?.cancelAll();
+        closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort();
+        if (!failure) setState('stopping');
+        requests?.cancelAll();
         releaseTurnInputs(turnEntries);
         if (active && rpc) { try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {} }
         rpc?.close();
@@ -1139,7 +1266,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         finally {
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
           if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
-          try { child?.dispose?.(); } finally { setState('stopped'); }
+          try { child?.dispose?.(); } finally {
+            if (failure) setState('failed', typeof failure.code === 'string' ? failure.code : failure.message);
+            else setState('stopped');
+          }
         }
       }
       // The app-server's connection, which a failed mode switch leaves empty: then the session is unavailable, as for send().
@@ -1203,7 +1333,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         bindHost: () => bindRemote?.(),
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
-        snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close,
+        snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close: () => shutdown(),
         readLimits, readAccount, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
         shell: async (id, command) => {
           try { await send({ clientMessageId: id, text: '!' + command }); return { exitCode: null }; }
@@ -1214,8 +1344,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         },
         async canContinueInterrupted() {
           if (closed || active || state !== 'idle') return false;
-          const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-          return !closed && !active && state === 'idle' && Array.isArray(page.data) && ['inProgress', 'interrupted'].includes(page.data[0]?.status);
+          try {
+            const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+            return !closed && !active && state === 'idle' && Array.isArray(page.data) && ['inProgress', 'interrupted'].includes(page.data[0]?.status);
+          } catch (error) {
+            if (!closed && !active) events.publish('error', { code: error.code === 'rpc_timeout' ? 'rpc_timeout' : 'auto_continue_failed',
+              message: translate('无法确认上次任务的状态，请查看对话后继续。'), stage: 'auto_continue_check', retryable: false, willRetry: false });
+            throw error;
+          }
         },
         readUsage: async () => connected().request('account/usage/read', {}),
         history: async cursor => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',

@@ -13,7 +13,7 @@
 .guide-body { display: flex; flex-direction: column; width: 100%; min-height: 60px; margin: 12px 0 4px; font-size: 14px; line-height: 1.8; color: var(--text-2); }
 .guide-body p { margin: 0 0 8px; }
 /* A long list (a small window, more notes) scrolls in its own quiet region and shrinks to the room the card has; the right padding keeps the scrollbar off the text. */
-.guide-notes { min-height: 0; max-height: min(440px, 52vh); padding-right: 8px; overflow-y: auto; background: var(--bg-card) local; }
+.guide-notes { position: relative; min-height: 0; max-height: min(440px, 52vh); padding-right: 8px; overflow-y: auto; background: var(--bg-card); }
 .guide-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 8px 0 0; text-align: left; }
 .guide-keys > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .guide-keys dt { font-size: 12px; }

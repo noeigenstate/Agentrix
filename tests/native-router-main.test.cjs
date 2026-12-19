@@ -85,6 +85,30 @@ test('N8 an outdated Claude upgrade notice survives terminal fallback without a 
   assert.equal(main.store.warning, message);
 });
 
+test('an automatic or joined Claude restore delivers the locator upgrade warning and the final failure', async t => {
+  const { createRouter } = require('../electron/features/native-session/router.cjs');
+  const { createClaudeSession } = require('../electron/features/claude-sdk/session.cjs');
+  const { resolveClaudeExecutable } = require('../electron/features/claude-sdk/executable.cjs');
+  for (const windowFirst of [false, true]) {
+    const main = host(), events = [];
+    const locator = { locate: () => ({ reason: 'too_old', version: '2.1.0' }) };
+    const claude = { facts: () => [], create(spec, emit) {
+      main.terminal.nativeRuntimeSessionId = spec.runtimeSessionId;
+      return createClaudeSession(spec, emit, { resolveExecutable: () => resolveClaudeExecutable({ locator }),
+        loadSdk: async () => ({}), usage: {}, credentials: { read: () => null } });
+    } };
+    const router = createRouter({ settings: { get: () => ({}) }, claude,
+      resolveSpec: terminalId => ({ terminalId, owner: 'gui', projectId: 'p', providerSessionId: 'saved' }),
+      emit(event) { events.push(event.payload.state || event.payload.code); main.structuredEvent('t', event); } });
+    t.after(() => router.close());
+    const open = restoring => router.start('t', { agent: 'claude', resume: true, restoring, join: !restoring });
+    const calls = windowFirst ? [open(false), open(true)] : [open(true)];
+    await Promise.all(calls.map(call => assert.rejects(call, /版本过低/)));
+    assert.deepEqual(events, ['starting', 'native_cli_outdated', 'failed']);
+    assert.match(main.store.warning, /版本过低/);
+  }
+});
+
 test('fallback recovery drafts never enter the native sent-message queue', () => {
   const main = host();
   main.structuredEvent('t', event('item.upsert', { kind: 'user-message', content: { text: 'unsent draft', clientMessageId: 'draft', unsent: true } }));
@@ -202,12 +226,22 @@ test('the raw view a native session replaced reaches no PTY: its replies are dro
   const reports = [], listeners = new Map(), webContents = { mainFrame: { url: 'agentrix://app/index.html' } };
   registerTerminalIpc({ ...wiring, ...createIpcAdapter({ ipcMain: { handle() {}, on: (name, run) => listeners.set(name, run) },
     getWindow: () => ({ webContents }), t: text => text, report: error => reports.push(String(error?.message || error)) }) });
+  let bridge;
+  loadPreload('electron/preload.cjs', { contextBridge: { exposeInMainWorld: (_name, api) => { bridge = api; } },
+    ipcRenderer: { send: (name, ...args) => listeners.get(name)({ sender: webContents, senderFrame: webContents.mainFrame }, ...args) } });
   const write = calls => {
     reports.length = 0;
-    for (const args of calls) listeners.get('terminal:write')({ sender: webContents, senderFrame: webContents.mainFrame }, 't', ...args);
+    for (const args of calls) bridge.writeTerminal('t', ...args);
     return [...reports];
   };
-  const replies = [['\x1b[O'], ['\x1b[I'], ['\x1b[1;1R'], ['\x1b[?1;2c']], keys = [['codex'], ['\r'], ['sign-in code']];
+  const passed = [], own = listeners.get('terminal:write');
+  listeners.set('terminal:write', (_event, ...args) => passed.push(args));
+  bridge.writeTerminal('t', 'spoken', undefined, 'old', 7);
+  assert.deepEqual(passed, [['t', 'spoken', undefined, 'old', 7]], 'a paste keeps its number on the way to main');
+  listeners.set('terminal:write', own);
+  const old = data => [data, undefined, 'old'];
+  const replies = [['\x1b[O'], ['\x1b[I'], ['\x1b[1;1R'], ['\x1b[?1;2c'], old('\x1b[O'), old('\x1b[I'), ['\x1b[1;1R', { sessionId: 'old', viewId: 'v', seq: 1 }]];
+  const keys = [['codex'], ['\r'], ['sign-in code'], old('old-view\r'), old('\x1b[200~paste\x1b[201~'), old('\x1b[13;2u'), old('\x1b[1;5R'), ['key', undefined, 'native']];
   const refused = keys.map(() => '请使用原生会话输入框。');
   // The native start has disposed the PTY and its host is not reported yet.
   assert.deepEqual(write(replies), []); assert.deepEqual(write(keys), refused);

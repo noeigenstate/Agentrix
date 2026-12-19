@@ -2,13 +2,14 @@
 // with its phase and clock under the role's name (the lead's own words say it sent the role), its question with the way to answer it, a run that ended as
 // the role's own message (its name opens the member window on that run), its answer to the owner under the quote of what it answers, the owner's words
 // to a role with main's receipt for each (waiting for an offline member with 撤回, queued behind another role's file changes, never arrived, with
-// 重新发送 only where no send record of this window stands for that member). The roles' talk among themselves is in their member windows (RoomTalk.tsx);
+// 重新发送 only where this window has no draft of it for that member and did not send it again; where the message itself is drawn elsewhere, RefusedLine says it).
+// The roles' talk among themselves is in their member windows (RoomTalk.tsx);
 // only its words that call the owner (@主人) are said here, as the role's own message, and one quiet line when a role woke an idle colleague to ask it.
 // A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { Bell, Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
-import type { RoomAgentSpeaker } from '../../shared/room-types';
+import { deliveryTold, isPerson, isStranger, personOf, ROOM_RETURNED, unlisted, type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
 import type { Phase } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
@@ -18,23 +19,24 @@ import { UserAvatar } from '../../shared/UserAvatar';
 import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
-import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, ReplyQuote, RoomTo, roomSent,
-  TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withRoomSent, type DeliveryNote, type SentActions } from '../reading/feed-parts';
+import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, RoomTo, roomSent,
+  splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type SentActions } from '../reading/feed-parts';
 import { roomKey, withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type WakeItem } from './room-live';
 import { nameOf } from './RoomTalk';
 import { RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
-import { roomConversation, useRoomLive } from './useRoomLive';
+import { owedNow, roomConversation, useRoomLive, useSaidElsewhere } from './useRoomLive';
 import './room-live.css';
 
 type Dispatch = Extract<LiveBlock, { kind: 'dispatch' }>;
 type Team = ReturnType<typeof useTeam>;
 type Props = { projectId: string; terminalId: string; onError: (message: string) => void };
-// What the view that keeps the window's send records gives: the members they stand for of each of the room's messages (by id), whose 重新发送 is among
-// its unsent drafts, and the owner's 重新发送 of a message for members they do not stand for.
+// What the view that keeps the window's send records gives: the members of each of the room's messages (by id) it has in hand already (draft-handoff.ts, rooms),
+// and the owner's 重新发送 of a message for the others; owed: who they are once the team is read.
 export type Resend = { recorded: ReadonlyMap<string, readonly string[]>;
-  send: (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[]) => void };
+  send: (messageId: string, message: { text: string; images: readonly string[] }, failed: readonly DeliveryNote[],
+    owed?: (team: readonly RoomMember[]) => readonly DeliveryNote[]) => void };
 
 const IN_PROGRESS = new Set<RunState>(['running', 'waiting']);
 // The words of the eight phases a run goes through (electron/features/run-steps/run-steps.mjs); the member window uses the same words.
@@ -172,7 +174,9 @@ function WakeNote({ item, projectId }: { item: WakeItem; projectId: string }) {
 }
 
 // Main's receipts by seat as the bubbles say them, each role by the team's name.
-const notesOf = (team: Team, deliveries: readonly SeatDelivery[]) => deliveries.map(({ seat, ...said }) => deliveryNote(said, seat, of => nameOf(team, of)));
+const notesOf = (team: Team, deliveries: readonly SeatDelivery[]) => deliveries.map(said => deliveryNote(said, said.seat, seat => nameOf(team, seat)));
+// Whom a receipt is of, by the name the drafts keep too (room-types.ts).
+const whoOf = ({ seat, runId = '' }: SeatDelivery) => personOf(seat === null ? { runId } : { seat });
 
 // The owner's 撤回 of a message main keeps for an offline member (main's id and the member's seat). Main's sentence goes to the error line when it refuses, but
 // in no other conversation than the message's.
@@ -186,18 +190,53 @@ function useWithdraw(projectId: string, terminalId: string, onError: (message: s
   }, [projectId, terminalId]);
 }
 
+// Who refused the owner's message, was not sent it again and is on no draft of this window: 重新发送 is for them alone.
+const refusedBy = ({ key, speaker, deliveries }: SayItem, resend: Resend | undefined) => resend && speaker.kind === 'owner' ? deliveries.filter(delivery =>
+  deliveryTold(delivery) === 'refused' && !resend.recorded.get(roomKey(key))?.some(person => isPerson(person, whoOf(delivery)))) : [];
+
+type At = Pick<Props, 'projectId' | 'terminalId'>;
+// A message with pictures goes back to the owner's unsent drafts (ROOM_RETURNED), its quote apart from its words again: the room keeps previews of them at
+// most, so none goes along and the draft says so. A team that cannot be read loses no words: its members go by their seats, and a run nobody knows by itself.
+async function giveBack({ key, text, imageCount }: SayItem, { projectId, terminalId }: At) {
+  const conversation = roomConversation(terminalId), room = window.agentrix.room as Partial<RoomHistoryApi> | undefined;
+  const answer = await room?.members?.(projectId, terminalId).catch(() => null), team = answer?.ok ? answer.value : [];
+  if (roomConversation(terminalId) !== conversation) return;
+  const refused = owedNow(projectId, terminalId, roomKey(key), team).map(said => { const person = whoOf(said);
+    return { person, member: isStranger(person) ? null : team.find(member => member.seat === person) ?? unlisted(person), reason: said.reason }; });
+  const { quote, who, rest } = splitQuote(text);
+  // A quote of the owner's names who said it; one that names nobody is a line they wrote by hand.
+  const detail: RoomReturned = { terminalId, messageId: roomKey(key), ...quote !== null && who ? { text: rest, quote: { who, excerpt: quote } } : { text, quote: null },
+    missing: imageCount, refused };
+  if (refused.length) window.dispatchEvent(new CustomEvent(ROOM_RETURNED, { detail }));
+}
+// The owner's click on it: words alone go out at once (to whom nobody can tell, they wait as a draft too: the view's resend). Who gets it is read anew once the
+// team is, since a member may have got it, or been sent it again, meanwhile.
+const sendAgain = (item: SayItem, failed: readonly DeliveryNote[], resend: Resend, at: At, team: Team) => item.imageCount ? void giveBack(item, at)
+  : resend.send(roomKey(item.key), item, failed, members => notesOf(team, owedNow(at.projectId, at.terminalId, roomKey(item.key), members)));
+
+// Who refused a message that is drawn elsewhere (useSaidElsewhere), with 重新发送: the message is only quoted, so it is not drawn a second time.
+function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; resend: Resend } & Omit<Props, 'onError'>) {
+  const team = useTeam(projectId), enter = useInsertEnter(), refused = notesOf(team, refusedBy(item, resend));
+  const words = quoteExcerpt(item.text) || t('{count} 张图片', { count: item.imageCount });
+  return <div className="room-live is-say" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
+    <TimelineStep at={item.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className="reading-user room-said">
+      <UserMessage text={withQuote(words, '')} to={refused.map(({ name }) => name)} />
+      <DeliveryNotes deliveries={refused} onResend={() => sendAgain(item, refused, resend, { projectId, terminalId }, team)} />
+    </div></TimelineStep>
+  </InsertEnter.Provider></div>;
+}
+
 // The owner's words to a role (its quote, then whom they went to as @marks before its words, pictures and main's receipt for each, as a sent bubble
 // shows them), and a role's words in the room: its answer to the owner under the quote of what it answers.
 function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayItem; resend?: Resend } & Props) {
   const team = useTeam(projectId), speaker = item.speaker, withdraw = useWithdraw(projectId, terminalId, onError);
-  const owner = speaker.kind === 'owner', messageId = roomKey(item.key), notes = notesOf(team, item.deliveries), recorded = resend?.recorded.get(messageId);
-  const again = resend && owner ? notes.filter(({ status, seat }) => status === 'failed' && seat && !recorded?.includes(seat)) : [];
+  const owner = speaker.kind === 'owner', notes = notesOf(team, item.deliveries), again = notesOf(team, refusedBy(item, resend));
   if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未确认的输入')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
       <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
       {item.deliveries.length > 0 && <DeliveryNotes deliveries={notes}
-        onWithdraw={owner && canWithdraw() ? delivery => withdraw(messageId, delivery) : undefined}
-        onResend={again.length ? () => resend!.send(messageId, item, again) : undefined} />}
+        onWithdraw={owner && canWithdraw() ? delivery => withdraw(roomKey(item.key), delivery) : undefined}
+        onResend={again.length ? () => sendAgain(item, again, resend!, { projectId, terminalId }, team) : undefined} />}
     </div>
   </TimelineStep>;
   const name = nameOf(team, speaker.seatId, speaker), model = verified(speaker), agent: AgentProvider = speaker.agent ?? 'claude';
@@ -226,20 +265,25 @@ export function RoomLiveItem({ item, projectId, terminalId, onError, resend }: {
 }
 
 // A pane's live items as the conversation takes them between its turns, with the owner's messages this window sent to members as its own bubbles
-// (withRoomSent), each with the receipts its store holds (room-mentions.ts) and the owner's 撤回; the error handler is read when used, so a view's new one
-// redraws nothing. A run in progress is kept even when it began before the part of the conversation shown: it is never left to the earlier pages.
+// (withRoomSent), each with the receipts its store holds (room-mentions.ts) and the owner's 撤回, and a line for who refused one drawn elsewhere;
+// the error handler is read when used, so a view's new one redraws nothing.
+// A run in progress is kept even when it began before the part of the conversation shown: it is never left to the earlier pages.
+// So is the line of a message of an earlier segment: those pages are never asked for it.
 export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void, resend?: Resend): readonly FeedInsert[] {
-  const items = useRoomLive(projectId, terminalId), report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
   const sent = useSyncExternalStore(watchRoomSent, () => roomSent(terminalId), () => roomSent(terminalId));
   const above = useSyncExternalStore(subscribeShown, () => historyShown(projectId, terminalId), () => historyShown(projectId, terminalId));
+  const items = useRoomLive(projectId, terminalId), elsewhere = useSaidElsewhere(projectId, terminalId, sent, above);
+  const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
   report.current = onError;
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
-  return useMemo(() => withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
+  return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
     // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
     node: <RoomLiveItem item={item} projectId={projectId} terminalId={terminalId} onError={message => report.current(message)} resend={resend} /> })), sent, above, actions),
-  [items, sent, above, actions, resend, projectId, terminalId]);
+    ...elsewhere.flatMap(item => resend && refusedBy(item, resend).length ? [{ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
+      node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={resend} /> }] : [])],
+  [items, elsewhere, sent, above, actions, resend, projectId, terminalId]);
 }
 
 // The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items to show. What

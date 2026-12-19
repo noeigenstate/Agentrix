@@ -43,6 +43,7 @@ function readPrivateText(file, limit) {
 }
 
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+const signer = key => body => createHmac('sha256', key).update(JSON.stringify(body)).digest();
 
 function leadRunSession(bootstrap) {
   try {
@@ -57,29 +58,79 @@ function leadRunSession(bootstrap) {
     const relative = path.relative(physicalDirectory(projectPath), directory);
     if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return;
     const file = leadRunFile(path.join(directory, path.basename(bootstrap)), projectId);
-    const sign = body => createHmac('sha256', sessionKey).update(JSON.stringify(body)).digest();
-    return { projectId, projectDirectory: physicalDirectory(projectPath), roleProjectDirectory: physicalDirectory(roleProjectPath), sessionKey, leadScope, file, sign };
+    return { projectId, projectDirectory: physicalDirectory(projectPath), roleProjectDirectory: physicalDirectory(roleProjectPath), sessionKey, leadScope, file, sign: signer(sessionKey) };
   } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
 }
 
-// Only the desktop binds a provider's observed conversation to its private delivery directory.
-// The pipe credential rotates on restart. The outbox and its signing key belong to the conversation.
+// Only the desktop selects the pane's active channel. A thread identifies a resume, but a
+// handoff changes the thread without changing the scope and /new can reuse the same thread.
+const channelId = value => typeof value === 'string' && /^[a-f\d]{64}$/.test(value);
+const activeChannel = (directory, id) => path.join(directory, `active-${id}.json`);
+const digest = values => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+
+// Only /new reusing an alias needs an override. Closing the pane advances the base for all aliases at once.
+function generations(directory, id) {
+  const file = activeChannel(directory, id), initialized = file + '.initialized';
+  const active = fs.lstatSync(file, { throwIfNoEntry: false }) && JSON.parse(readPrivateText(file, LEAD_RUN_LIMIT));
+  if (!active && fs.existsSync(initialized)) throw new Error('Missing role generation');
+  if (!active || active.closed === true || channelId(active.id) && channelId(active.identity)) {
+    // Pre-generation channels already have the original thread name or a private alias beside them.
+    const base = active?.closed === true ? 1 : 0;
+    writePrivateJson(file, { base, generation: base, history: {} });
+    writePrivateJson(initialized, true);
+    return { base, generation: base, history: {} };
+  }
+  const { base, generation, history } = active;
+  if (!Number.isSafeInteger(base) || base < 0 || !Number.isSafeInteger(generation) || generation < base ||
+    generation > base && (!history || !Object.values(history).includes(generation))) throw new Error('Invalid role generation');
+  return { base, generation, history: generation === base ? {} : history };
+}
+
+function retireRoleConversation(profile, id) {
+  if (!profile || !paneId(id)) return;
+  const directory = path.join(profile, 'role-delivery');
+  const stat = fs.lstatSync(directory, { throwIfNoEntry: false });
+  if (!stat || !isOwnedDirectory(stat, process.getuid?.(), process.getuid ? 0o077 : 0)) return;
+  const base = generations(directory, id).generation + 1;
+  writePrivateJson(activeChannel(directory, id), { base, generation: base, history: {} });
+}
+
+function selectChannel(directory, session, identity, inheritedId) {
+  const { projectId, roleProjectDirectory, leadScope } = session;
+  const state = generations(directory, projectId);
+  const generation = state.history[identity] ?? state.base;
+  if (!Number.isSafeInteger(generation) || generation < state.base || generation > state.generation) return;
+  const name = generation ? digest([identity, generation]) : identity;
+  const alias = path.join(directory, name + '.json');
+  const id = inheritedId ?? (fs.existsSync(alias) ? JSON.parse(readPrivateText(alias, 128)) : name);
+  if (!channelId(id)) return;
+  const file = path.join(directory, id, 'endpoint.json');
+  if (id === name && !fs.existsSync(file)) return { id, leadScope, generation };
+  const prior = JSON.parse(readPrivateText(file, 8192));
+  if (prior.id !== id || prior.projectId !== projectId || prior.projectPath !== roleProjectDirectory
+    || (prior.generation ?? 0) < state.base || prior.leadScope != null && !runId(prior.leadScope)) return;
+  if (leadScope && prior.leadScope !== leadScope) {
+    state.history[identity] = ++state.generation;
+    writePrivateJson(activeChannel(directory, projectId), state);
+    return { id: digest([identity, state.generation]), leadScope, generation: state.generation };
+  }
+  if (inheritedId && id !== name) writePrivateJson(alias, id);
+  return { id, leadScope: prior.leadScope ?? null, generation: prior.generation };
+}
+
 function bindRoleConversation(file, agent, thread, inheritedId) {
   if (!file || !wordId(thread) || !workerOf(agent)) return;
   const session = leadRunSession(file);
   if (!session || !/^runtime-[a-z\d]+$/i.test(path.basename(path.dirname(file)))) return;
   const directory = path.join(path.dirname(path.dirname(file)), 'role-delivery');
-  const identity = createHash('sha256').update(JSON.stringify([session.projectId, session.roleProjectDirectory, agent, thread])).digest('hex');
+  const identity = digest([session.projectId, session.roleProjectDirectory, agent, thread]);
   fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
   if (!isOwnedDirectory(fs.lstatSync(directory), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error('Unsafe role delivery directory');
-  const alias = path.join(directory, identity + '.json');
-  let id = identity;
-  if (/^[a-f\d]{64}$/.test(inheritedId) && inheritedId !== identity) {
-    const prior = JSON.parse(readPrivateText(path.join(directory, inheritedId, 'endpoint.json'), 8192));
-    if (prior.projectId === session.projectId && prior.projectPath === session.roleProjectDirectory) writePrivateJson(alias, inheritedId);
-  }
-  if (fs.existsSync(alias)) id = JSON.parse(readPrivateText(alias, 128));
-  if (!/^[a-f\d]{64}$/.test(id)) throw new Error('Invalid role conversation binding');
+  let selected;
+  try { selected = selectChannel(directory, session, identity, inheritedId); }
+  catch { /* A damaged pointer cannot establish ownership. Leave it and the outbox intact. */ }
+  if (!selected) return { leadScopePending: true };
+  const { id, leadScope, generation } = selected;
   const root = path.join(directory, id);
   fs.mkdirSync(root, { recursive: true, mode: 0o700 });
   if (!isOwnedDirectory(fs.lstatSync(root), process.getuid?.(), process.getuid ? 0o077 : 0)) throw new Error('Unsafe role conversation directory');
@@ -89,10 +140,10 @@ function bindRoleConversation(file, agent, thread, inheritedId) {
   const key = readPrivateText(keyFile, 36);
   if (!runId(key)) throw new Error('Unreadable role delivery key');
   const endpoint = JSON.parse(readPrivateText(file, 256 * 1024));
-  const info = { id, projectId: session.projectId, projectPath: session.roleProjectDirectory, key, file,
+  const info = { id, leadScope, generation, projectId: session.projectId, projectPath: session.roleProjectDirectory, key, file,
     pipeName: endpoint.pipeName, sessionKey: endpoint.sessionKey, controlAddress: endpoint.controlAddress, controlCapability: endpoint.controlCapability };
   writePrivateJson(path.join(root, 'endpoint.json'), info);
-  writePrivateJson(file + '.role-delivery', { id, sessionKey: session.sessionKey });
+  writePrivateJson(file + '.role-delivery', { id, sessionKey: session.sessionKey, leadScope: session.leadScope });
   return { ...info, root };
 }
 
@@ -111,8 +162,8 @@ function roleConversation(file, cwd) {
   try {
     const relative = path.relative(session.roleProjectDirectory, physicalDirectory(cwd));
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
-    const { id, sessionKey } = JSON.parse(readPrivateText(file + '.role-delivery', 512));
-    if (!/^[a-f\d]{64}$/.test(id) || session.sessionKey !== sessionKey) return null;
+    const { id, sessionKey, leadScope = null } = JSON.parse(readPrivateText(file + '.role-delivery', 512));
+    if (!channelId(id) || session.sessionKey !== sessionKey || session.leadScope !== leadScope) return null;
     const root = path.join(path.dirname(path.dirname(file)), 'role-delivery', id);
     const info = JSON.parse(readPrivateText(path.join(root, 'endpoint.json'), 8192));
     if (info.id !== id || info.projectId !== session.projectId || info.projectPath !== session.roleProjectDirectory
@@ -319,8 +370,7 @@ function sealLeadBatch(bootstrap, id, now = Date.now) {
 function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
   if (!session) return;
   const channel = roleConversation(bootstrap, session.projectDirectory);
-  return channel ? { ...session, leadScope: null, file: path.join(channel.root, 'runs.json'),
-    sign: body => createHmac('sha256', channel.key).update(JSON.stringify(body)).digest() } : session;
+  return channel ? { ...session, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key) } : session;
 }
 
 const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);
@@ -616,7 +666,7 @@ function ciWatchEndText({ commit, state, passed = 0, failed = 0, skipped = 0, ru
   return head + (detail.length > room ? detail.slice(0, room - 1) + '…' : detail) + tail;
 }
 
-module.exports = { bindRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
+module.exports = { bindRoleConversation, retireRoleConversation, roleConversation, readLeadHandback, leadRunFile, leadRunRegistry, leadRunSnapshot,
   isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, sealLeadBatch, readLeadRoles, readLeadRolesSync, watchedLeadRunFile, roleEndText,
   ciWatchEndText, noticeTag, noticeBody, isNoticeText, roleAnswerRead: answerRead,
   rememberOwnerInput, trackLeadTurn, completedLeadTurn, writeLeadTurn, readLeadTurn, leadTurnFile };

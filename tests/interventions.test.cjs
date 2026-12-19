@@ -189,6 +189,18 @@ test('rebinding withdraws admission, while a failed wake retains the durable con
   assert.equal((await f.inbox.take()).length, 1);
 });
 
+test('room interventions forward only a final late receipt for their own run and control', async t => {
+  const f = await fixture(t);
+  const check = async patch => {
+    const api = f.setup({ pushControl: (runId, control) => ({ status: 'unknown',
+      late: Promise.resolve({ runId, messageId: control.messageId, status: 'delivered', ...patch }) }) });
+    const receipt = await api.interveneRoom('terminal', f.target.callId, '检查', randomUUID());
+    return (await receipt.late)?.status;
+  };
+  assert.deepEqual(await Promise.all([check({}), check({ runId: randomUUID() }), check({ messageId: randomUUID() }), check({ status: 'unknown' })]),
+    ['delivered', undefined, undefined, undefined]);
+});
+
 test('queued owner sends preserve submission order while the first direct wake is pending', async t => {
   const f = await fixture(t); let release;
   const waiting = new Promise(resolve => { release = resolve; });

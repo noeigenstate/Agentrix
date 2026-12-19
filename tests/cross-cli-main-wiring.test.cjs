@@ -433,7 +433,8 @@ if (process.argv[2] === 'lead-role-peer') {
     await f.router.newConversation('pane', f.active().nativeRuntimeSessionId);
     const fresh = await f.host.rooms.history('project', 'pane');
     assert.deepEqual([fresh.segments, fresh.nextCursor], [[], null]);
-    assert.deepEqual(f.cleared, [{ projectId: 'project', terminalId: 'pane', entries: [], replace: true }]);
+    assert.equal(typeof f.cleared[0].conversation, 'string', 'the replacement names the new conversation');
+    assert.deepEqual(f.cleared, [{ projectId: 'project', terminalId: 'pane', conversation: f.cleared[0].conversation, entries: [], replace: true }]);
     f.save(CLAUDE); await f.settle();
     const page = await f.host.rooms.history('project', 'pane');
     assert.deepEqual(page.segments.map(group => [group.segment.agent, group.switchAfter.blocks[0].reason]), [['agy', 'lead-switch']]);

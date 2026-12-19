@@ -8,6 +8,8 @@ const idle = { state: 'idle', background: { known: true, count: 0 } };
 const ended = new Set(['stopped', 'failed', 'disconnected']);
 const targetExit = new Set(['switch_target_exited', 'process_exited', 'disconnected']);
 const targetTimeout = new Set(['switch_target_timeout', 'native_ready_timeout', 'sdk_initialization_timeout', 'rpc_timeout', 'timeout']);
+const stopRetry = error => error?.uncertain || error?.confirmed || error?.code === 'native_ready_timeout' && error.uncertain !== false
+  || error?.code === 'ssh_auth_cancelled' || ['auth', 'unsupported'].includes(error?.category);
 const changeError = () => new Error('session_changed');
 const location = session => ({ agent: session.spec.agent, path: session.path });
 const sameLocation = (left, right) => left.agent === right.agent && left.path === right.path;
@@ -180,7 +182,7 @@ function createSwitches({
   function rewarm(entry, error) {
     const code = error?.code || error?.message;
     const exited = targetExit.has(code);
-    if (!exited && !targetTimeout.has(code)) return fail(entry, error);
+    if (stopRetry(error) || !exited && !targetTimeout.has(code)) return fail(entry, error);
     if (entry.warmRestarts++) return fail(entry, exited ? new Error('switch_target_exited') : error);
     dropWarm(entry);
     entry.projectHandoff = null;
@@ -337,7 +339,7 @@ function createSwitches({
   }
   async function retryRecovery(entry, error) {
     entry.retries++;
-    if (entry.retries >= maxRetries) {
+    if (stopRetry(error) || entry.retries >= maxRetries) {
       await retire(entry.session, restoreFailed, entry.recovery);
       entry.again = false;
       entry.failed = entry.state.changeId; entry.recovery = null;

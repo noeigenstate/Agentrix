@@ -91,5 +91,18 @@
 .native-toast { position: absolute; left: 50%; bottom: 12px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 12px; border: 1px solid var(--border); border-radius: 999px;
   background: var(--bg-menu); color: var(--text-1); font-size: 13px; transform: translateX(-50%); animation: native-panel-rise .16s ease-out; }
 .native-toast svg { flex: none; color: var(--success); }
+/* Drawn over a whole terminal card (the first role's notice) instead of in the conversation: the same 12px above the conversation's end, never over the message box
+   below it. The anchor is styles.css's; a card with no conversation keeps its own bottom edge. */
+.terminal-split-body > .native-toast { bottom: calc(anchor(--conversation-end bottom, 0px) + 12px); }
+/* The @ list opens over the same place, inside the conversation's own layer (.reading-view, 2): the note waits under that layer until the list closes. */
+.terminal-split-body:has(.reading-composer > .reading-commands) > .native-toast { z-index: 1; }
 .native-toast-dismissible { width: max-content; max-width: calc(100% - 24px); }
 .native-toast-dismissible svg { color: var(--text-2); }
+
+/* A box that draws a shadow with its colour, or scrolls nothing, is no ground Chromium can vouch for, and words without one lose their sub-pixel edges.
+   So each part of the panel has the panel's colour itself, rounds the corners it reaches, and the body has a sheet inside its own clip. */
+.native-panel-head, .native-panel-foot { background: var(--bg-menu); }
+.native-panel-head { border-radius: 15px 15px 0 0; }
+.native-panel-foot { border-radius: 0 0 15px 15px; }
+.native-panel-body { position: relative; isolation: isolate; }
+.native-panel-body::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--bg-menu); }

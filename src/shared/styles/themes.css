@@ -136,7 +136,7 @@
 /* styles.css: the window's close button hover is red; its glyph must stay white. */
 :root[data-theme="light"] .window-actions .window-close:hover { color: var(--bg-app); }
 /* Select.css: the one soft shadow in the app, lighter on white. */
-:root[data-theme="light"] .select-menu { box-shadow: 0 8px 24px rgb(from var(--text-1) r g b / .14); }
+:root[data-theme="light"] .select-menu::after { box-shadow: 0 8px 24px rgb(from var(--text-1) r g b / .14); }
 
 /* git.css: file names by Git state (dark: pastel tints of white), the diff bands and the sign column. */
 :root[data-theme="light"] .git-added { color: #116329; }

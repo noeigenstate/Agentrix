@@ -87,6 +87,25 @@ test('a targeted sweep replays only its run and leaves other runs for the period
   assert.deepEqual(applied, ids);
 });
 
+test('recovery retires an acknowledged end journaled just before a crash without reapplying its declaration', async t => {
+  const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-answered-')), id = randomUUID(), applied = [];
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const spec = { directory, projectId: 'pane', sessionKey: randomUUID(), recover: true }, model = { model: 'opus', effort: 'high', fast: false };
+  const box = new DispatchOutbox({ ...spec, id }), first = new DispatchInbox({ ...spec, apply() {} });
+  box.append({ type: 'dispatch-declared', id, helperPid: 1, agent: 'claude', role: '执行', title: 'Task',
+    cwd: directory, worktree: directory, requested: model, source: 'dispatch', at: 1000 });
+  box.append({ type: 'dispatch-end', id, ...model, reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null });
+  await first.sweep();
+  first.dispose();
+  const next = new DispatchInbox({ ...spec, received: run => run === id, apply: event => applied.push(event.type) });
+  t.after(() => next.dispose());
+  await next.sweep();
+  await next.sweep();
+  assert.deepEqual([applied, fs.existsSync(path.join(directory, id, 'delivered.json'))], [[], true]);
+});
+
 test('replayed SSH wakes apply the lost end once and send a signed cumulative acknowledgment to the same channel', async t => {
   const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
   const { dispatchFrame, verifyDispatchFrame } = require('../electron/features/agents/dispatch-events.cjs');

@@ -7,7 +7,9 @@ const { randomUUID } = require('node:crypto');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { createInterventions } = require('../electron/features/agents/interventions.cjs');
+const { RemoteConnection } = require('../electron/remote-connection.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
+const { roomRecord } = require('../electron/features/memory/room-records.cjs');
 
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: 'claude-opus-5-5', modelVerified: true, runId: null };
 
@@ -27,7 +29,7 @@ function makeWebp(extraBytes = 4) {
   return `data:image/webp;base64,${data.toString('base64')}`;
 }
 
-function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true, now } = {}) {
+function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true, now, report = assert.fail } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-'));
   const userData = path.join(root, 'profile');
   const pendingDirectory = path.join(userData, 'room-pending');
@@ -99,13 +101,17 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     security: { model: 'sonnet' },
   };
   const pushed = [];
+  const seats = { roles: roleDefs, lead: 'lead', conductor, effective };
   const host = createRoomHost({
     history: {
       pendingDirectory,
-      context: () => ({ project, cwd: '/remote/repo', terminalId, segmentId: 'seg-1', segmentIds: ['seg-1'], session, lead }),
+      context() {
+        const current = sessions.get(terminalId), segmentId = current.nativeRuntimeSessionId;
+        return { project, cwd: '/remote/repo', terminalId, segmentId, segmentIds: current.segmentIds ?? [segmentId], session: current, lead };
+      },
     },
     memory,
-    routing: () => ({ seatsInfo: () => ({ roles: roleDefs, lead: 'lead', conductor, effective }) }),
+    routing: () => ({ seatsInfo: () => seats }),
     send: (channel, packet) => { if (channel === 'room:entries') pushed.push(...packet.entries); },
     intervene: interventions.interveneRoom,
     stop: interventions.stopAgent,
@@ -116,9 +122,196 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     remoteImages: (room, images) => intake.uploadRemoteImages(room.terminalId, images),
     stashImages: (room, runId, refId, images, options) => intake.stashBrokerImages(room.terminalId, runId, refId, images, options),
     clearImages: (room, runId, refId) => intake.clearBrokerImages(room?.terminalId, runId, refId),
-    report: assert.fail,
+    report,
   });
-  return { root, pendingDirectory, project, terminalId, session, callsMap, remote, requests, roleDefs, pushed, host, memory, interventions, intake };
+  return { root, pendingDirectory, project, terminalId, session, sessions, callsMap, remote, requests, roleDefs, seats, pushed, host, memory, interventions, intake };
+}
+
+function sshAnswer(f, replyTo, runId) {
+  return f.host.message(f.project, f.session, { id: randomUUID(), replyTo, kind: 'owner-reply', text: '收到', at: Date.now(),
+    from: { runId, seat: f.callsMap.get(runId).seat }, to: { kind: 'owner' } });
+}
+
+function sshMember(f, key, seat) {
+  f.callsMap.set(key, { key, seat, dispatch: true, title: seat, sourceAgent: 'claude', cwd: f.project.path, startedAt: Date.now() });
+}
+
+const linkChanges = ['lead', 'disabled', 'new', 'off', 'same', 'reconnected', 'ended', 'closed', 'twice', 'twice-disabled'];
+for (const change of linkChanges) test(`SSH checks the recipient when the link becomes ready (${change})`, async t => {
+  const f = sshFixture(t), runId = randomUUID(), requested = Promise.withResolvers(), writes = [];
+  function connect(name) {
+    const remote = new RemoteConnection(f.project, {
+      auth: { hasPending: () => false }, sessionKey: randomUUID(), integrationDir: path.dirname(require.resolve('../integration/dispatch.cjs')),
+    }, () => ({ attach: () => 1, detach() {}, send(message) {
+      if (message.op !== 'dispatch-intervene') return true;
+      writes.push([name, message.runId]);
+      queueMicrotask(() => remote.receive({ type: 'response', id: message.id, ok: true, value: { status: 'delivered' } }));
+      return true;
+    } }));
+    t.after(() => remote.close());
+    return f.session.remoteConnection = remote;
+  }
+  const remote = connect('first'), ready = link => link.receive({ type: 'ready', info: { root: f.project.path } });
+  t.after(() => f.host.dispose());
+  const request = remote.request.bind(remote);
+  t.mock.method(remote, 'request', (...args) => { const pending = request(...args); requested.resolve(); return pending; });
+  sshMember(f, runId, 'review');
+  const sending = f.host.send(f.project.id, f.terminalId, { text: '请看', targets: [{ seat: 'review' }] });
+  await requested.promise;
+  if (change === 'reconnected') {
+    f.session.nativeRuntimeSessionId = 'seg-2';
+    f.session.segmentIds = ['seg-1', 'seg-2'];
+    f.session.remoteConnection = { connected: true, async request(op, data) { writes.push([op, data.runId]); return { status: 'delivered' }; } };
+  }
+  if (change === 'closed' || change.startsWith('twice')) ready(connect('second'));
+  if (change === 'ended') f.callsMap.get(runId).done = true;
+  if (change === 'lead') f.seats.lead = 'review';
+  if (change === 'disabled') f.roleDefs[1].enabled = false;
+  if (change === 'new') f.session.nativeRuntimeSessionId = 'new';
+  if (change === 'off') f.seats.conductor = false;
+  if (change === 'closed') remote.close();
+  else ready(remote);
+  if (change.startsWith('twice')) {
+    await remote.ready;
+    const last = connect('third');
+    ready(last);
+    await last.ready;
+    if (change === 'twice-disabled') f.roleDefs[1].enabled = false;
+  }
+  const { deliveries, messageId } = await sending;
+  const proof = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'seg-1', target: { messageId, runId } });
+  const sent = { same: 'first', reconnected: 'dispatch-intervene', closed: 'second', twice: 'third' }[change];
+  assert.deepEqual([writes, deliveries[0].status, remote.pending.size], [sent ? [[sent, runId]] : [], sent ? 'delivered' : change === 'off' ? 'waiting' : 'failed', 0]);
+  assert.deepEqual([proof.proved, await sshAnswer(f, messageId, runId)], [!!sent, !!sent]);
+});
+
+for (const phase of ['queue', 'booking']) test(`a lead switch during SSH ${phase} sends once over the new session`, async t => {
+  const stop = Promise.withResolvers(), queued = Promise.withResolvers(), key = randomUUID(), other = randomUUID();
+  const f = sshFixture(t, { handlers: { 'dispatch-stop': () => stop.promise } });
+  t.after(() => f.host.dispose());
+  const writes = [];
+  const next = { ...f.session, sessionId: 'lead-2', nativeRuntimeSessionId: 'seg-2', segmentIds: ['seg-1', 'seg-2'],
+    remoteConnection: { connected: true, async request(op, data) {
+      writes.push([op, data.runId]);
+      return { status: op === 'dispatch-launch' ? 'started' : 'delivered', runId: data.runId };
+    } } };
+  const switchLead = () => { f.seats.lead = 'docs'; f.sessions.set(f.terminalId, next); };
+  const send = () => f.host.send(f.project.id, f.terminalId, { text: '请看', targets: [{ seat: 'review' }] });
+  let sending;
+  if (phase === 'queue') {
+    sshMember(f, key, 'review');
+    sshMember(f, other, 'docs');
+    const ahead = f.interventions.stopAgent(f.terminalId, 'dispatch:' + other);
+    const queue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
+    queue.subscribe(queued.resolve);
+    sending = send();
+    await queued.promise;
+    queue.unsubscribe(queued.resolve);
+    switchLead();
+    stop.resolve({ status: 'delivered' });
+    await ahead;
+  } else {
+    const rename = fs.promises.rename;
+    t.mock.method(fs.promises, 'rename', async (from, to) => {
+      await rename(from, to);
+      if (path.basename(to) === 'ssh-runs.json') switchLead();
+    });
+    sending = send();
+  }
+  const { deliveries: [item] } = await sending;
+  assert.deepEqual([writes, item.status], phase === 'queue' ? [[['dispatch-intervene', key]], 'delivered'] : [[['dispatch-launch', item.runId]], 'started']);
+});
+
+for (const mode of ['busy', 'connecting', 'unwritable', 'sent', 'launch-busy']) test(`SSH reply proof requires a written request (${mode})`, async t => {
+  const f = sshFixture(t), runId = randomUUID(), requests = [], requested = Promise.withResolvers();
+  const link = { attach: () => 1, detach() {}, send: msg => mode !== 'unwritable' && requests.push(msg.op) };
+  const remote = f.session.remoteConnection = new RemoteConnection(f.project, {
+    auth: { hasPending: () => false }, sessionKey: randomUUID(), integrationDir: path.dirname(require.resolve('../integration/dispatch.cjs')),
+  }, () => link);
+  t.after(() => { remote.close(); f.host.dispose(); });
+  if (mode !== 'connecting') remote.receive({ type: 'ready', info: { root: f.project.path } });
+  if (mode.endsWith('busy')) {
+    const reads = Promise.allSettled(Array.from({ length: 64 }, () => remote.request('stat', { path: '.' })));
+    t.after(() => reads);
+    await Promise.resolve();
+    assert.equal(remote.pending.size, 64);
+  }
+  const request = remote.request.bind(remote);
+  t.mock.method(remote, 'request', (...args) => {
+    const receipt = request(...args);
+    requested.resolve();
+    return receipt;
+  });
+  if (mode !== 'launch-busy') sshMember(f, runId, 'review');
+  const open = f.memory.openProjectMemory, handoffs = [];
+  t.mock.method(f.memory, 'openProjectMemory', (...args) => {
+    if (args[2].entries?.[0]?.id.startsWith('room:handoff:')) handoffs.push(args[2].entries[0].metadata.runId);
+    return open(...args);
+  });
+  const sending = f.host.send(f.project.id, f.terminalId, { text: '请审核', targets: [{ seat: 'review' }] });
+  await requested.promise;
+  remote.close();
+  const { messageId, deliveries } = await sending;
+  assert.deepEqual(handoffs, mode === 'sent' ? [runId] : []);
+  if (mode === 'launch-busy') return assert.equal(deliveries[0].status, 'failed');
+  const proof = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'seg-1', target: { messageId, runId } });
+  const sent = mode === 'sent';
+  assert.deepEqual([requests.includes('dispatch-intervene'), deliveries[0].status, proof.proved, await sshAnswer(f, messageId, runId)],
+    [sent, sent ? 'unknown' : 'failed', sent, sent]);
+});
+
+test('an SSH retry does not launch a member promoted to lead while the final claim is written', async t => {
+  const presence = { state: 'offline' }, f = sshFixture(t, { presence: { review: presence } });
+  const { messageId } = await f.host.send(f.project.id, f.terminalId, { text: '旧留言', targets: [{ seat: 'review' }] });
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to === path.join(f.pendingDirectory, messageId + '.json') && JSON.parse(fs.readFileSync(to)).candidateRunId) f.seats.lead = 'review';
+  });
+  presence.state = 'online';
+  await f.host.refreshRoom(f.project.id, f.terminalId);
+  assert.deepEqual([f.seats.lead, f.requests.length, f.pushed.at(-1).deliveries[0].status], ['review', 0, 'failed']);
+  f.host.dispose();
+});
+
+for (const retry of [false, true]) for (const channel of ['missing', 'closed', 'open']) {
+  test(`SSH unknown is replyable only after a request (channel=${channel}, retry=${retry})`, async t => {
+    const f = sshFixture(t, { presence: { review: { state: 'offline' } }, handlers: { 'dispatch-intervene': () => ({ status: 'unknown' }) } });
+    const messageId = randomUUID(), runId = randomUUID();
+    const send = () => f.host.send(f.project.id, f.terminalId, { messageId, text: '核对', targets: [{ seat: 'review' }] });
+    if (retry) await send();
+    sshMember(f, runId, 'review');
+    if (channel === 'closed') f.remote.emitExit();
+    if (channel === 'missing') delete f.session.remoteConnection;
+    if (!retry) await send();
+    await f.host.refreshRoom(f.project.id, f.terminalId);
+    const item = f.pushed.findLast(entry => entry.id === messageId).deliveries[0];
+    assert.deepEqual([item.status, await sshAnswer(f, messageId, runId), f.requests.length], channel === 'open' ? ['unknown', true, 1] : ['failed', false, 0]);
+    f.host.dispose();
+  });
+}
+
+for (const retry of [false, true]) for (const early of [false, true]) for (const seats of [['review'], ['docs'], ['review', 'docs']]) {
+  test(`SSH ${seats} replies once with retry=${retry}, before receipt=${early}`, async t => {
+    const presence = { state: 'offline' }, answers = [], messageId = randomUUID();
+    const accept = async ({ runId, messageId, seat }) => {
+      if (seat) sshMember(f, runId, seat);
+      if (early) answers.push(await sshAnswer(f, messageId, runId));
+      return { runId, status: seat ? 'started' : 'delivered' };
+    };
+    const f = sshFixture(t, { presence: { review: presence, docs: presence }, handlers: { 'dispatch-launch': accept, 'dispatch-intervene': accept } });
+    const send = () => f.host.send(f.project.id, f.terminalId, { text: '请看', messageId, targets: seats.map(seat => ({ seat })) });
+    if (retry) await send();
+    presence.state = 'online';
+    sshMember(f, randomUUID(), 'docs');
+    if (retry) await f.host.refreshRoom(f.project.id, f.terminalId);
+    else await send();
+    const { deliveries } = f.pushed.findLast(entry => entry.id === messageId);
+    assert.deepEqual(deliveries.map(item => item.status), seats.map(seat => seat === 'docs' ? 'delivered' : 'started'));
+    if (!early) for (const item of deliveries) answers.push(await sshAnswer(f, messageId, item.runId));
+    assert.deepEqual([answers, f.pushed.filter(item => item.replyTo?.entryId === messageId).length], [seats.map(() => true), seats.length]);
+    f.host.dispose();
+  });
 }
 
 test('SSH idle launch pre-books owner binding before dispatch-launch and rolls back on failure', async t => {
@@ -161,10 +354,51 @@ test('SSH idle launch pre-books owner binding before dispatch-launch and rolls b
       assert.doesNotMatch(failed.deliveries[0].reason, /spawn_failed|Could not run/);
     }
     const failedRunId = f.requests[before].data.runId;
+    assert.equal(failed.deliveries[0].runId, failedRunId);
     assert.equal(f.host.isOwnerRun(failedRunId, f.session), false, 'booking is rolled back when launch does not start');
     const members = await f.host.members(f.project.id, f.terminalId);
     assert.deepEqual(members.find(m => m.seat === 'review').running, [], 'no phantom starting run after rollback');
   }
+});
+
+for (const retry of [false, true]) test(`a local intervention queue cannot grant reply rights (retry=${retry})`, async t => {
+  const entered = Promise.withResolvers(), unblock = Promise.withResolvers(), queued = Promise.withResolvers();
+  const f = sshFixture(t, { presence: { docs: { state: 'offline' } }, handlers: {
+    'dispatch-intervene': () => { entered.resolve(); return unblock.promise; },
+  } });
+  const id = randomUUID(), runId = randomUUID(), review = randomUUID();
+  const send = () => f.host.send(f.project.id, f.terminalId, { messageId: id, text: '第二条', targets: [{ seat: 'docs' }] });
+  if (retry) await send();
+  for (const [seat, key] of [['review', review], ['docs', runId]]) {
+    f.callsMap.set(key, { key, seat, dispatch: true, title: seat, sourceAgent: 'claude', cwd: f.project.path, startedAt: 100 });
+  }
+  const front = f.host.send(f.project.id, f.terminalId, { text: '第一条', targets: [{ seat: 'review' }] });
+  await entered.promise;
+  const queue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
+  queue.subscribe(queued.resolve);
+  const second = retry ? f.host.refreshRoom(f.project.id, f.terminalId) : send();
+  await queued.promise;
+  queue.unsubscribe(queued.resolve);
+  const reply = () => f.host.message(f.project, f.session, { id: randomUUID(), replyTo: id, kind: 'owner-reply', text: '提前回答', at: Date.now(),
+    from: { runId, seat: 'docs' }, to: { kind: 'owner' } });
+  const early = await reply();
+  f.callsMap.get(runId).done = true;
+  unblock.resolve({ status: 'delivered' });
+  await Promise.all([front, second]);
+  assert.deepEqual([early, await reply(), f.requests.map(r => r.data.runId)], [false, false, [review]]);
+  assert.equal(f.pushed.findLast(entry => entry.id === id).deliveries[0].status, 'failed');
+  f.host.dispose();
+});
+
+test('a failed remote launch releases its revocation marker when the failed receipt is durable', async t => {
+  const errors = [];
+  const f = sshFixture(t, { handlers: { 'dispatch-launch': () => ({ status: 'failed', code: 'spawn_failed' }) }, report: error => errors.push(error.message) });
+  const open = f.memory.openProjectMemory;
+  t.mock.method(f.memory, 'openProjectMemory', (project, op, data, ...rest) =>
+    data.entries?.[0]?.id.startsWith('room:revoked:') ? { available: false, spooled: false } : open(project, op, data, ...rest));
+  const { deliveries } = await f.host.send(f.project.id, f.terminalId, { text: '尝试启动', targets: [{ seat: 'review' }] });
+  assert.deepEqual([deliveries[0].runId, deliveries[0].status], [f.requests[0].data.runId, 'failed']);
+  assert.deepEqual([errors, fs.readdirSync(f.pendingDirectory).some(name => name.startsWith('revoked-'))], [['项目记录暂时无法保存送达状态。'], false]);
 });
 
 test('SSH running intervention wakes Claude via pushControl, falls back to queued on push timeout, and handles Codex/reject/disconnect', async t => {
@@ -409,7 +643,7 @@ test('SSH offline waiting supports withdraw, delivers on reconnect, and never du
   f.remote.connected = true;
   const stuckMsgId = randomUUID();
   fs.mkdirSync(f.pendingDirectory, { recursive: true, mode: 0o700 });
-  fs.writeFileSync(path.join(f.pendingDirectory, `${stuckMsgId}.json`), JSON.stringify({
+  const interruptedJob = {
     projectId: f.project.id,
     entry: {
       id: stuckMsgId, roomId: f.terminalId, segmentId: 'seg-1', turnId: null, at: Date.now(),
@@ -418,7 +652,9 @@ test('SSH offline waiting supports withdraw, delivers on reconnect, and never du
       deliveries: [{ target: { seat: 'backend' }, runId: null, status: 'waiting', reason: '远程电脑连不上', expiresAt: Date.now() + 60000 }],
     },
     images: [], groups: ['seat:backend'], inFlight: 0, unpublished: false,
-  }), { mode: 0o600 });
+  };
+  fs.writeFileSync(path.join(f.pendingDirectory, `${stuckMsgId}.json`), JSON.stringify(interruptedJob), { mode: 0o600 });
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [roomRecord(f.terminalId, interruptedJob.entry)] }, f.project.path);
   const recovered = createRoomHost({
     history: {
       pendingDirectory: f.pendingDirectory,

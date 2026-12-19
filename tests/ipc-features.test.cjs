@@ -350,24 +350,55 @@ test('新建终端并分屏 asks for a terminal of the owner’s own; a pane the
   assert.equal(h.handles.get('terminal:add')('p', true), 'p'); assert.deepEqual(options, [], 'the project’s first pane is its conversation pane');
 });
 
-test('terminal registrar flushes attach, validates paste and resize, and changes focus ownership', () => {
+test('terminal registrar flushes before attach, paste, sync and resize, validates resize through preload, and changes focus ownership', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = handlers(), calls = []; let active = null, fileTree = 'p';
-  const session = { status: 'shell', sessionId: 'session', seq: 0, chunks: ['data'], flush: () => { calls.push('flush'); session.seq++; }, terminal: { resize: (...args) => calls.push(args) } };
+  const size = { cols: 90, rows: 22 }, sizes = [{ at: 0, ...size }];
+  const session = { status: 'shell', sessionId: 'session', seq: 0, size, chunks: ['data'], bytes: 4, trimmed: 0, sizes,
+    flush: () => { calls.push('flush'); session.seq++; }, terminal: { resize: (...args) => calls.push(args) },
+    gate: new (require('../electron/terminal-input.cjs').InputGate)(data => calls.push(data)) };
   require('../electron/features/terminal/ipc.cjs').registerTerminalIpc({ ...h, findProject: () => ({ id: 'p' }), getSession: id => id === 't' ? session : undefined,
     hasSession: id => id === 't', getActiveTerminal: () => active, setActiveTerminal: id => { active = id; }, setActiveFileTree: id => { fileTree = id; },
     send: (...args) => calls.push(args),
   });
   const view = { sessionId: 'session', viewId: 'view' };
-  assert.deepEqual(h.handles.get('terminal:attach')('t', view), { sessionId: 'session', seq: 1, data: 'data', first: true }); assert.equal(calls[0], 'flush');
+  assert.deepEqual(h.handles.get('terminal:attach')('t', view), { sessionId: 'session', seq: 1, data: 'data', sizes, ...size, first: true }); assert.equal(calls[0], 'flush');
   assert.deepEqual(h.handles.get('terminal:attach')('missing'), { sessionId: null, seq: 0, data: '' });
   const paste = h.handles.get('terminal:paste'); assert.throws(() => paste('t', 'text', 'stale'), /终端已变化/);
   session.status = 'starting'; assert.throws(() => paste('t', 'text', 'session'), /终端已变化/);
   session.status = 'shell'; assert.throws(() => paste('t', 'x'.repeat(1024 * 1024 + 1), 'session'), /无效的文字/);
-  paste('t', 'text', 'session'); assert.deepEqual(calls.at(-1), ['terminal:paste', { id: 't', sessionId: 'session', text: 'text', lineBreak: null }]);
-  paste('t', 'a\nb', 'session'); assert.equal(calls.at(-1)[1].lineBreak, null, 'a CLI typed in the shell is untracked, so a line break is pasted as it is');
+  const given = [assert.rejects(paste('t', 'text', 'session'), /终端已变化/)];
+  assert.deepEqual(calls, ['flush', 'flush', ['terminal:paste', { id: 't', sessionId: 'session', text: 'text', lineBreak: null, replyView: 'view', pasteId: 1 }]]);
+  given.push(assert.rejects(paste('t', 'a\nb', 'session'), /终端已变化/)); assert.equal(calls.at(-1)[1].lineBreak, null, 'a CLI typed in the shell is untracked, so a line break is pasted as it is');
   const count = calls.length;
-  for (const [cols, rows] of [[1, 2], [501, 2], [2, 251], [2.5, 10]]) h.listeners.get('terminal:resize')('t', cols, rows);
-  assert.equal(calls.length, count); h.listeners.get('terminal:resize')('t', 500, 250); assert.deepEqual(calls.at(-1), [500, 250]);
+  let resize, sync, hold, failed; const told = [], listeners = {};
+  require('./helpers/load-with-stubs.cjs').loadPreload('electron/preload.cjs', {
+    contextBridge: { exposeInMainWorld: (_, api) => { resize = api.resizeTerminal; sync = api.syncTerminal; hold = api.holdTerminal; api.onTerminalSize(size => told.push(size)); } },
+    ipcRenderer: { invoke: async (channel, ...args) => failed || { ok: true, value: await h.handles.get(channel)(...args) }, on: (channel, listener) => { listeners[channel] = listener; } },
+  });
+  for (const [cols, rows] of [[1, 2], [501, 2], [2, 251], [2.5, 10]]) assert.equal(await resize('t', cols, rows), false);
+  for (const stale of ['old', '', null, 1]) assert.equal(await resize('t', 118, 31, stale), false);
+  assert.equal(await resize('missing', 118, 31, 'session'), false); assert.equal(await sync('t', 'old'), false);
+  assert.equal(await sync('t', 'session', 'view:1', 'text'), false, 'no such paste');
+  const held = hold('t', view, 'view:1'); assert.equal(await hold('t', view, 'view:1'), false, 'its number is in use');
+  for (const [other, number] of [[{ ...view, viewId: 'other' }, 'x'], [{ ...view, sessionId: 'old' }, 'x'], [view, 1], [view, '']]) assert.equal(await hold('t', other, number), false);
+  session.status = 'exited'; assert.equal(await hold('t', view, 'view:2'), false); assert.equal(await sync('t', 'session'), false);
+  assert.deepEqual([calls.length, session.size], [count, size]);
+  session.status = 'shell';
+  assert.deepEqual(await Promise.all([resize('t', 118, 31, 'session'), resize('t', 500, 250), sync('t', 'session')]), [true, true, true]);
+  const sized = (seq, cols, rows) => ({ id: 't', sessionId: 'session', seq, cols, rows }), last = sized(session.seq - 1, 500, 250);
+  const events = [['terminal:size', sized(session.seq - 3, 118, 31)], ['terminal:size', last]];
+  assert.deepEqual([calls.slice(count), session.size], [['flush', [118, 31], events[0], 'flush', [500, 250], events[1], 'flush'], { cols: 500, rows: 250 }]);
+  listeners['terminal:size']({}, last); assert.deepEqual(told, [last]);
+  await assert.rejects(async () => sync('t', 'session', 'view:1', 'x'.repeat(1024 * 1024 + 1)), /无效的文字/);
+  assert.equal(await sync('t', 'session', 'view:1', 'text'), true);
+  const write = (pasteId, text) => h.listeners.get('terminal:write')('t', text, undefined, 'session', pasteId);
+  // Behind the two dictated before it, whose view gives them up.
+  assert.deepEqual([write('view:1', 'text'), calls.at(-1), write(1, ''), write(2, ''), await held], [true, 'flush', true, true, true]);
+  assert.deepEqual([calls.at(-1), write('view:1', 'text')], ['text', false], 'a text is written once');
+  await Promise.all(given);
+  failed = { ok: false, error: 'resize failed' };
+  await assert.rejects(resize('t', 118, 31, 'session'), /resize failed/); await assert.rejects(sync('t', 'session'), /resize failed/);
   h.listeners.get('terminal:focus')('t', true); assert.equal(active, 't'); assert.equal(fileTree, null);
   h.listeners.get('terminal:focus')('other', false); assert.equal(active, 't'); h.listeners.get('terminal:focus')('t', false); assert.equal(active, null);
 });

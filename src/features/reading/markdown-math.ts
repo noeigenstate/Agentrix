@@ -18,12 +18,16 @@ export function mayContainMath(text: string) {
   }
   return false;
 }
+// An escaped bracket is no formula: a callout's marker ("\[!NOTE]") never is, and other words in brackets on one line ("\[draft]\file",
+// "\[text](url)") only when a "\]" ends them.
+const escapedMarker = /^ {0,3}\\\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\?\]/i, escapedBracket = /^ {0,3}\\\[[^[\]\\\n]+\]/;
 const displayEnd = /\\[\s\S]|\$\$|^ {0,3}(?:\x60{3,}|~{3,})/gm;
 
 type MathToken = Tokens.Generic & { text: string; display: boolean; closed: boolean };
 
-function displayMath(source: string, start: number, opener: string, block: boolean): MathToken {
-  const closer = opener === '$$' ? '$$' : '\\]';
+function displayMath(source: string, start: number, opener: string, block: boolean): MathToken | undefined {
+  const closer = opener === '$$' ? '$$' : '\\]', escaped = escapedBracket.test(source);
+  if (escapedMarker.test(source) || escaped && !source.includes(closer, start)) return;
   displayEnd.lastIndex = start;
   let match: RegExpExecArray | null;
   while ((match = displayEnd.exec(source))) {
@@ -34,6 +38,7 @@ function displayMath(source: string, start: number, opener: string, block: boole
     }
     if (match[0].trimStart().startsWith('\x60') || match[0].trimStart().startsWith('~')) break;
   }
+  if (escaped) return;
   const code = block ? -1 : source.indexOf('\x60', start);
   const raw = source.slice(0, match?.index ?? (code === -1 ? source.length : code));
   return { type: 'readingMath', raw, text: raw, display: true, closed: false };
@@ -41,10 +46,7 @@ function displayMath(source: string, start: number, opener: string, block: boole
 
 function inlineMath(source: string): MathToken | undefined {
   if (source.startsWith('\\[') || source.startsWith('$$') && source[2] !== '$') {
-    const token = displayMath(source, 2, source.slice(0, 2), false);
-    // An unfinished bracket delimiter can also be the start of a Windows directory such as \[draft]\file.
-    if (!token.closed && /^\\\[[^\]\\\n]+\][\\/]/.test(source)) return;
-    return token;
+    return displayMath(source, 2, source.slice(0, 2), false);
   }
   const paren = source.startsWith('\\(');
   if (!paren && source[0] !== '$') return;

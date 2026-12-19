@@ -103,11 +103,10 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
         const boxes = [[0, 0, width, hole.top], [0, hole.top, hole.left, hole.bottom - hole.top],
           [hole.right, hole.top, width - hole.right, hole.bottom - hole.top], [0, hole.bottom, width, height - hole.bottom],
           [hole.left, hole.top, hole.right - hole.left, hole.bottom - hole.top]];
+        // Each box is laid out at its real size. A 1px box stretched to it is first rounded to whole screen pixels: at 150% it shaded a third too much.
         for (const [index, element] of [...shades.current, ring.current].entries()) {
-          if (!element) continue;
-          const [x, y, w, h] = boxes[index];
-          if (element === ring.current) Object.assign(element.style, { left: '0px', top: '0px', width: `${w}px`, height: `${h}px`, transform: `translate3d(${x}px, ${y}px, 0)` });
-          else element.style.transform = `translate3d(${x}px, ${y}px, 0) scale(${w}, ${h})`;
+          const [left, top, width, height] = boxes[index].map(value => `${value}px`);
+          if (element) Object.assign(element.style, { left, top, width, height });
         }
       }
       node.style.transform = `translate3d(${left}px, ${top}px, 0)`;
@@ -150,7 +149,7 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
 
   return <div className="tour-layer" aria-live="polite" style={{ visibility: paused ? 'hidden' : undefined }}>
     {Array.from({ length: 4 }, (_, index) => <div key={index} ref={node => { shades.current[index] = node; }} className={hasTarget ? 'tour-shade' : undefined}
-      style={{ left: 0, top: 0, width: 1, height: 1, transformOrigin: '0 0', display: hasTarget ? undefined : 'none' }} />)}
+      style={{ display: hasTarget ? undefined : 'none' }} />)}
     <div ref={ring} className={`tour-ring ${step.interactive ? '' : 'tour-blocked'}`} style={{ display: hasTarget ? undefined : 'none' }} />
     {!hasTarget && <div className="tour-shade" style={{ inset: 0 }} />}
     <div className="tour-bubble" ref={bubble} role="dialog" aria-label={t('操作教程')} style={{ top: 0, left: 0, width: 340 }}>

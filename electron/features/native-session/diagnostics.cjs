@@ -36,10 +36,26 @@ function fallbackRedact(raw, { limit = STDERR_LIMIT, hosts = [] } = {}) {
   return clip(text.split(/\r?\n/).map(cleanLine).filter(Boolean).slice(-3).join(' / '), limit, true);
 }
 
+// A JSON-RPC peer can put arbitrary text in error.code, including the rejected request.
+const diagnosticCodes = new Set([
+  'auth', 'unsupported', 'unknown', 'rejected', 'cancelled', 'failed', 'history_unavailable', 'httpConnectionFailed',
+  'process_exited', 'process_error', 'connection_lost', 'session_closed', 'thread_not_found', 'session_changed',
+  'rpc_timeout', 'rpc_rejected', 'rpc_closed', 'probe_timeout', 'write_failed', 'capability_probe_failed',
+  'unsupported_codex_version', 'unsupported_codex_capabilities', 'codex_start_failed', 'codex_auth_required', 'codex_cli_required',
+  'agy_auth_required', 'agy_cli_required', 'agy_start_failed', 'claude_auth_required', 'sdk_failed', 'ssh_auth_cancelled',
+  'native_cli_outdated', 'native_ready_timeout', 'cli_not_installed', 'switch_target_exited', 'switch_failed',
+  'disconnected', 'closed', 'timeout', 'other', 'provider_error', 'native_unavailable', 'conversation_missing', 'invalid_thread',
+  'invalid_event', 'invalid_worker_request', 'history_frame_limit', 'handoff_file_unavailable', 'image_expired', 'host_rules',
+  'hook_untrusted', 'own_agents_off', 'permissions_failed', 'permissions_policy_refused', 'approval_policy_mismatch',
+  'sandbox_mismatch', 'sign_in_route', 'credits_required', 'spend_limit', 'reset_continue_failed', 'switch_source_busy',
+  'ssh_worker_outdated', 'agy_cli_outdated', 'agy_config_mismatch', 'agy_session_in_use',
+  'ENOENT', 'EACCES', 'EPERM', 'EPIPE', 'ECONNRESET', 'ECONNREFUSED', 'ETIMEDOUT', 'ENOTFOUND', 'EAI_AGAIN',
+]);
 function normalizeCode(value) {
-  if (typeof value === 'string' && value.trim()) return value.trim().slice(0, 120);
-  if (Number.isInteger(value)) return `rpc_${value}`;
-  return null;
+  if (value == null) return null;
+  if (Number.isSafeInteger(value)) return `rpc_${value}`;
+  if (typeof value === 'string' && /^rpc_-?\d{1,10}$/.test(value)) return value;
+  return diagnosticCodes.has(value) ? value : 'unknown';
 }
 
 async function readRuntimeDiagnostics(runtime, error) {
@@ -58,11 +74,12 @@ async function readRuntimeDiagnostics(runtime, error) {
     finally { clearTimeout(timer); }
   }
   const child = runtime?.connection?.child;
-  const stderr = [ended?.lastError, error?.stderr, info?.stderr, error?.detail, info?.processError].find(value => typeof value === 'string' && value.trim()) || null;
+  // Staged startup failures supply their own classified summary. Never fall back to the process's output.
+  const lines = error?.stage ? [error.diagnosticDetail] : [ended?.lastError, error?.stderr, info?.stderr, error?.detail, info?.processError];
   return {
     exitCode: ended?.exitCode ?? error?.exitCode ?? info?.exitCode ?? child?.exitCode ?? null,
     signal: ended?.signal ?? error?.signal ?? info?.signal ?? child?.signalCode ?? null,
-    stderr,
+    stderr: lines.find(value => typeof value === 'string' && value.trim()) || null,
   };
 }
 
@@ -110,4 +127,4 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
   return { file, record };
 }
 
-module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact };
+module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact, normalizeCode };

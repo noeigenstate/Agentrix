@@ -491,7 +491,6 @@ test('SSH Codex empty (0-turn) idle disconnect reconnects fresh while keeping ro
   const root = fs.mkdtempSync(path.join(base, 'ssh-codex-empty-'));
   const userData = path.join(root, 'profile');
   fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
-  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
 
   let clock = 20_000;
   const project = { id: 'p-codex', kind: 'ssh', path: '/srv/codex', ssh: { host: 'example-host' } };
@@ -582,16 +581,20 @@ test('SSH Codex empty (0-turn) idle disconnect reconnects fresh while keeping ro
     },
     emit() {},
   });
-  t.after(async () => { await router.close(); await history.flush(); });
+  t.after(async () => {
+    await router.close();
+    await history.flush();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
 
-  // 1. 0-turn SSH Codex idle disconnect: unpersisted thread must reconnect fresh via start() in 1 attempt, keeping the room segment.
+  // An id can be confirmed before the remote CLI has a turn to resume.
   await router.start('t-codex', { agent: 'codex', resume: false });
-  assert.equal(restore.threadId, null, '0-turn SSH Codex does not persist threadId before first turn');
+  assert.equal(restore.threadId, router.providerSessionId('t-codex'));
   created[0].disconnect('disconnected');
   await router.settled();
 
   assert.equal(created.length, 2, '0-turn SSH Codex reconnects in a single fresh attempt instead of failing 5 resume retries');
-  assert.equal(created[1].mode, 'start', 'unpersisted empty SSH Codex reconnects via start()');
+  assert.equal(created[1].mode, 'start', 'empty SSH Codex reconnects via start()');
   assert.equal(router.snapshot('t-codex').state, 'idle');
   const pageAfterEmptyReconnect = await history.history(project.id, 't-codex');
   assert.equal(pageAfterEmptyReconnect.segments.length, 0, 'fresh reconnect of 0-turn SSH Codex preserves original room segment');

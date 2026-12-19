@@ -45,7 +45,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
     setError(result.ok ? null : result.error);
   };
   return <div className={`native-path-note${switched ? ' is-switch-complete' : ''}`} role="status">
-    <div className="native-path-summary"><Info size={14} aria-hidden="true" /><span title={switched ? note.text : undefined}>{note.text}</span>
+    <div className="native-path-summary"><Info size={14} aria-hidden="true" /><span>{note.text}</span>
       {requestId && binding && <button type="button" className="button secondary small" disabled={retrying === requestId}
         onClick={() => void retry()}>{t('重试切换')}</button>}
       <button type="button" className="icon-button" title={t('知道了')} aria-label={t('知道了')} onClick={note.dismiss}><X size={13} /></button>

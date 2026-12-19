@@ -47,10 +47,21 @@ function recordEnd(rounds, roundId, id, startedAt, endedAt, checking, risky) {
   return changed;
 }
 
+// A late receipt belongs to the conversation that prepared the notice, even after a switch.
+function receipt(file, roundId, id) {
+  return () => {
+    const state = readJson(file, null), round = state?.rounds.find(row => row.id === roundId);
+    const record = round?.wake?.key === id ? round.wake : round?.risks.find(risk => risk.id === id);
+    if (!record || record.sent) return;
+    record.sent = true;
+    writeJson(file, state);
+  };
+}
+
 function createRiskChecks(deps, running) {
   const now = deps.now ?? Date.now;
   function open(session, project) {
-    if (!session?.nativeStructured || !session.bootstrapFile || project?.kind !== 'local' || deps.quitting
+    if (!session?.nativeStructured || !session.bootstrapFile || session.nativeSpec?.leadScopePending || project?.kind !== 'local' || deps.quitting
       || deps.sessions.get(session.terminalId) !== session || !deps.routing?.seatsInfo(project.id)?.conductor) return;
     const channel = roleConversation(session.bootstrapFile, project.path);
     if (!channel || channel.id !== session.roleDeliveryId || channel.sessionKey !== session.sessionKey || channel.projectId !== session.terminalId) return;
@@ -76,12 +87,12 @@ function createRiskChecks(deps, running) {
     const id = run.ownerRound ?? state.current;
     const start = run.startedAt ?? event.startedAt ?? s.calls?.calls?.get(event.id)?.startedAt ?? run.calledAt;
     if (recordEnd(state.rounds, id, event.id, start, event.endedAt ?? run.endedAt ?? now(), checking, risky)) writeJson(ctx.file, state);
-    return risky;
+    return risky ? receipt(ctx.file, id, event.id) : undefined;
   }
 
   // A later member of the same batch may have checked an earlier one. Read what is still due just before sending.
   function lines(s, project, ends) {
-    const ids = ends.filter(end => end.risky).map(end => end.event.id);
+    const ids = ends.filter(end => end.riskReceipt).map(end => end.event.id);
     if (!ids.length) return [];
     try {
       const rounds = open(s, project)?.state.rounds ?? [];
@@ -107,17 +118,17 @@ function createRiskChecks(deps, running) {
   }
 
   const received = (s, id, kind) => deps.hasRoleNotice?.(s.terminalId, { id, kind });
-  const told = (s, round) => round.risks.every(risk => !pending(risk) || received(s, risk.id, 'finished'));
-  function wake({ terminalId, roleDeliveryId }, project, round) {
+  const told = (s, round) => round.risks.every(risk => !pending(risk) || risk.sent || received(s, risk.id, 'finished'));
+  function wake({ session: { terminalId, roleDeliveryId }, file }, project, round) {
     const { key } = round.wake;
     return deps.deliverSystemNotice(deps.sessions.get(terminalId), project, {
-      key,
+      key, riskReceipt: receipt(file, round.id, key),
       // A switch or reconnect can replace the session while this notice waits. Only its conversation can take it.
       get text() {
         const session = deps.sessions.get(terminalId);
         if (session?.roleDeliveryId !== roleDeliveryId) return '';
         const current = open(session, project)?.state.rounds.find(row => row.wake?.key === key && outstanding(row));
-        return current && told(session, current) ? prompt(current.risks.find(pending).id) : '';
+        return current && !current.wake.sent && told(session, current) ? prompt(current.risks.find(pending).id) : '';
       },
     });
   }
@@ -127,14 +138,14 @@ function createRiskChecks(deps, running) {
       round.wake = { key: `risk-${round.risks.find(pending).id}`, turnId };
       writeJson(ctx.file, ctx.state);
     }
-    return !received(ctx.session, round.wake.key, 'system');
+    return !round.wake.sent && !received(ctx.session, round.wake.key, 'system');
   }
 
   function resume(s, project) {
     const ctx = open(s, project);
     const waiting = ctx?.state.rounds.filter(outstanding) ?? [];
     if (!waiting.length || running(s.terminalId) || readLeadTurn(s.bootstrapFile)) return;
-    return Promise.all(waiting.filter(round => told(s, round) && prepareWake(ctx, round)).map(round => wake(s, project, round)));
+    return Promise.all(waiting.filter(round => told(s, round) && prepareWake(ctx, round)).map(round => wake(ctx, project, round)));
   }
 
   // Called before publication of the turn end. Do not charge the lead for a handback still in its batch or input queue.
@@ -155,7 +166,7 @@ function createRiskChecks(deps, running) {
     for (const round of waiting) {
       if (!told(s, round)) continue;
       // The router finishes publishing the turn before the wake can start another one.
-      if (prepareWake(ctx, round, turnId)) return Promise.resolve().then(() => wake(s, project, round));
+      if (prepareWake(ctx, round, turnId)) return Promise.resolve().then(() => wake(ctx, project, round));
       if (round.wake.turnId === turnId) continue;
       round.warned = true;
       writeJson(ctx.file, state);

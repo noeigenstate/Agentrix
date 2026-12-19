@@ -1,11 +1,13 @@
 const { randomUUID } = require('node:crypto');
+const roomQueue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
 const { validImages } = require('../features/native-session/validate.cjs');
 const { workerOf } = require('../features/cli-adapters/workers.cjs');
-const { createRoomPending, messageIdPattern, OFFLINE_TTL } = require('./room-pending.cjs');
+const { createRoomPending, hasSegment, messageIdPattern, OFFLINE_TTL, token, validTargets } = require('./room-pending.cjs');
 const OFFLINE_WORDS = require('../features/routing/offline-reasons.json');
 const { seatOf } = require('./room-launch.cjs');
 
-const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
+const conductorOff = '指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。';
+const switched = '窗格已切换到新的对话。';
 const active = run => ['starting', 'running', 'waiting'].includes(run.state);
 // The roster seat a run holds: the lead may have named it by an alias such as developer/frontend.
 const seatIn = (room, seat) => seatOf(seat, room.roles.map(role => role.id));
@@ -49,6 +51,13 @@ function targetRun(room, target, runs = room.runs) {
   const candidates = roleRuns(room, target.seat, runs);
   return candidates.find(active) ?? candidates[0];
 }
+
+function recipientOf(room, target) {
+  const run = target.runId && targetRun(room, target);
+  const seat = run ? seatIn(room, run.seat) : target.seat;
+  return seat ? `seat:${seat}` : `run:${target.runId}`;
+}
+
 const failed = (target, reason, runId = null) => ({ target, runId, status: 'failed', reason });
 const defaultTranslate = (text, values) => values
   ? text.replace(/\{(\w+)\}/g, (match, key) => (key in values ? String(values[key]) : match))
@@ -59,14 +68,13 @@ function ownerText(messageId, text) {
 }
 
 // withLead: the owner marked the lead as well and the lead got the same words its own way, so the record is of one message to all of them.
-function checkSendBase({ text, images = [], targets, withLead } = {}) {
+function checkSendBase({ text, images = [], targets, withLead, resendOf } = {}) {
   if (typeof text !== 'string' || text.length > 3800 || !Array.isArray(images) || !text.trim() && !images.length) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
-  if (!Array.isArray(targets) || targets.length < 1 || targets.some(target => !target || typeof target !== 'object'
-    || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId))) throw new Error('请至少选择 1 个角色。');
+  if (!validTargets(targets)) throw new Error('请至少选择 1 个角色。');
   if (withLead !== undefined && withLead !== true) throw new Error('无效的房间请求。');
-  return { text, images, targets, withLead: withLead === true };
+  return { text, images, targets, withLead: withLead === true, resendOf };
 }
 
 function checkSendImages(images, ssh = false) {
@@ -83,74 +91,184 @@ function checkSend(payload, { ssh = false } = {}) {
   return checked;
 }
 
-function createRoomDelivery({ intervene, launch, authorize, awaitStart, uploadRemoteImages, now, translate }) {
+// Select the pane's channel in the same turn as send(). Only an unwritten request can follow a replacement.
+async function submitRemote(checkTarget, operation, runId, messageId, send, activate) {
+  const inbox = operation === 'dispatch-intervene';
+  const matches = (op, data) => op === operation && data.runId === runId && data.messageId === messageId;
+  for (;;) {
+    const room = checkTarget(), channel = room.session?.remoteConnection;
+    if (inbox && (!channel || channel.closed)) return null;
+    let written = false;
+    const guard = channel?.onBeforeRequestWrite?.((op, data) => {
+      if (matches(op, data) && checkTarget().session?.remoteConnection !== channel) throw new Error('SSH 连接已断开，请重新连接。');
+    });
+    const observer = channel?.onRequestWritten?.((op, data) => {
+      if (!matches(op, data)) return;
+      written = true;
+      activate();
+    });
+    try {
+      const receipt = send(room);
+      if (!observer && !channel?.closed && channel?.connected !== false) activate();
+      const result = await receipt;
+      return observer && !written && !['offline', 'rejected', 'failed'].includes(result?.status) ? null : result;
+    } catch (error) {
+      if (observer && !written && checkTarget().session?.remoteConnection !== channel) continue;
+      if (inbox && (written || !observer)) return { status: 'unknown' };
+      throw error;
+    } finally { observer?.dispose(); guard?.dispose(); }
+  }
+}
+
+async function submitInbox(intervene, room, runId, { text, messageId, images }, imageIds, activate, checkTarget) {
+  const { terminalId } = room;
+  const callId = `dispatch:${runId}`;
+  let queued = false, handoff, receipt;
+  const onHandoff = () => { handoff = activate?.(); };
+  const reserve = request => {
+    if (request.terminalId !== terminalId || request.callId !== callId || request.ownerMessageId !== messageId) return;
+    queued = true;
+    request.onHandoff = onHandoff;
+    request.checkTarget = checkTarget;
+    if (room.project.kind === 'ssh') {
+      request.submitRemote = send => submitRemote(checkTarget, 'dispatch-intervene', runId, messageId, send, onHandoff);
+    }
+  };
+  roomQueue.subscribe(reserve);
+  try {
+    receipt = imageIds ? intervene(terminalId, callId, text, messageId, images, { imageIds })
+      : intervene(terminalId, callId, text, messageId, images);
+  } finally { roomQueue.unsubscribe(reserve); }
+  if (!queued) onHandoff();
+  const result = await receipt;
+  // Let joinRun deny a refusal immediately, even if the handoff write is still pending.
+  if (result?.status !== 'rejected' && result?.status !== 'failed') await handoff;
+  return result;
+}
+
+// A role runs one task at a time: a message to a running role joins its run.
+async function joinRun({ intervene, authorize, revoke, awaitStart, translate, current, submissionRoom, checkTarget }, room, run, target, message, claim, upload) {
+  const { messageId, images } = message;
+  const proofRoom = room;
+  const seat = seatIn(room, run.seat);
+  const check = () => checkTarget?.(room, seat, run.id) ?? room;
+  const fail = reason => failed(target, translate(reason), run.id);
+  if (room.project.kind !== 'ssh' && images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
+    return fail('发给运行中角色的附件合计不得超过 2 MB。');
+  }
+  // A proof belongs to one run. A new lead may have kept it, replaced it or made its seat unavailable.
+  async function refreshRecipient() {
+    room = await submissionRoom(room.project.id, room.terminalId, room.submittedSegmentId);
+    checkTarget?.(room, seat);
+    const latest = room.runs.find(item => item.id === run.id);
+    if (!latest || !active(latest) || seatIn(room, latest.seat) !== seat) {
+      throw new Error('这个席位或运行在本窗格中不可用。');
+    }
+    run = latest;
+  }
+  let written = false, keepProof = false;
+  const noProof = () => fail('项目记录暂时无法保存投递凭据。');
+  try {
+    if (claim && !await claim({ preparing: true, inboxRunId: run.id })) return null;
+    const proof = await authorize(proofRoom, messageId, run.id, { retry: !!claim });
+    if (!proof) return noProof();
+    written = !proof.write;
+    if (!current(room)) await refreshRecipient();
+    if (run.state === 'starting' && !await awaitStart(room, run.id, seat)) return fail('角色未能确认启动。');
+    let { imageIds } = message;
+    if (upload && !imageIds) {
+      const uploaded = await upload();
+      if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail('图片上传中断，消息未发出，请重连后再试。');
+      imageIds = uploaded.imageIds;
+    }
+    if (proof.write) {
+      if (!await proof.write()) return noProof();
+      written = true;
+    }
+    if (claim && !await claim({ candidateRunId: run.id })) { written = false; return null; }
+    if (!current(room)) await refreshRecipient();
+    check();
+    const receipt = await submitInbox(intervene, room, run.id, message, imageIds, proof.activate, check);
+    const refusal = reason => fail(reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'));
+    if (receipt.status === 'rejected' || receipt.status === 'failed') return refusal(receipt.reason);
+    keepProof = true;
+    const delivered = { target, runId: run.id, status: 'delivered' };
+    if (['delivered', 'consumed'].includes(receipt.status)) return delivered;
+    const item = receipt.status === 'unknown' ? { target, runId: run.id, status: 'unknown', ...(receipt.reason && { reason: receipt.reason }) }
+      : { target, runId: run.id, status: 'queued' };
+    if (receipt.late) item.late = receipt.late.then(async result => {
+      if (result?.status === 'rejected') {
+        await revoke(proofRoom, messageId, run.id);
+        return refusal(result.reason);
+      }
+      if (['delivered', 'consumed'].includes(result?.status)) return delivered;
+    });
+    return item;
+  } catch (error) {
+    // No inbox write occurred. A held retry can reuse its inactive reservation.
+    if (error?.conductorOff) written = false;
+    throw error;
+  } finally {
+    if (written && !keepProof) await revoke(proofRoom, messageId, run.id);
+  }
+}
+
+function createRoomDelivery(deps) {
+  const { launch, uploadRemoteImages, now, translate } = deps;
   const fail = (target, reason, runId = null) => failed(target, translate(reason), runId);
   return async function deliver(room, target, prior, text, messageId, images, strictResume = false, batch = {}) {
+    const wait = reason => ({ target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL });
+    if (!room.conductor) return batch.item ? null : wait(conductorOff);
     const role = room.roles.find(role => role.id === (prior ? seatIn(room, prior.seat) : target.seat));
     if (!role || role.id === room.leadSeat) return fail(target, '这个席位或运行在本窗格中不可用。');
-    const marked = ownerText(messageId, text);
+    const message = { text: ownerText(messageId, text), messageId, images };
     try {
       const running = prior && active(prior);
-      if (!running && role.presence?.state === 'offline') {
-        const reason = OFFLINE_WORDS[role.presence.reason] ?? '角色离线';
-        return { target, runId: prior?.id ?? null, status: 'waiting', reason: translate(reason), expiresAt: now() + OFFLINE_TTL };
-      }
+      if (!running && role.presence?.state === 'offline') return wait(OFFLINE_WORDS[role.presence.reason] ?? '角色离线');
       const agent = running ? prior.agent ?? role.agent : role.agent;
       if (images.length && !workerOf(agent)?.roomImages) {
         return fail(target, '这个角色收不了图片：当前使用的工具没有图片输入。', prior?.id);
       }
       if (images.length && room.project.kind === 'ssh') checkSshImages(images);
       const needsUpload = room.project.kind === 'ssh' && images.length && workerOf(agent)?.sshImages === 'upload' && uploadRemoteImages;
-      const upload = () => batch.upload ??= uploadRemoteImages(room, images);
-      // A role runs one task at a time: a message to a running role joins its run.
-      const joinRun = async (run, imageIds = null) => {
-        if (room.project.kind !== 'ssh' && images.reduce((size, image) => size + image.length, 0) > 2 * 1024 * 1024) {
-          return fail(target, '发给运行中角色的附件合计不得超过 2 MB。', run.id);
-        }
-        if (!await authorize(room, messageId, run.id)) return fail(target, '项目记录暂时无法保存投递凭据。', run.id);
-        if (run.state === 'starting' && !await awaitStart(room, run.id)) return fail(target, '角色未能确认启动。', run.id);
-        if (needsUpload && !imageIds) {
-          const uploaded = await upload();
-          if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', run.id);
-          imageIds = uploaded.imageIds;
-        }
-        const receipt = imageIds
-          ? await intervene(room.terminalId, `dispatch:${run.id}`, marked, messageId, images, { imageIds })
-          : await intervene(room.terminalId, `dispatch:${run.id}`, marked, messageId, images);
-        if (receipt.status === 'rejected') return fail(target, receipt.reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'), run.id);
-        if (receipt.status === 'unknown') return { target, runId: run.id, status: 'unknown', ...(receipt.reason && { reason: receipt.reason }) };
-        return { target, runId: run.id, status: ['delivered', 'consumed'].includes(receipt.status) ? 'delivered' : 'queued' };
-      };
-      if (running) return await joinRun(prior);
-      let imageIds = null;
-      if (needsUpload) {
+      const upload = needsUpload ? () => batch.upload ??= uploadRemoteImages(room, images) : null;
+      if (running) return await joinRun(deps, room, prior, target, message, batch.claim, upload);
+      if (upload) {
         const uploaded = await upload();
         if (uploaded?.status === 'offline') {
-          const reason = translate(OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线');
-          return strictResume ? failed(target, reason, prior?.id)
-            : { target, runId: prior?.id ?? null, status: 'waiting', reason, expiresAt: now() + OFFLINE_TTL };
+          const reason = OFFLINE_WORDS[uploaded.reason || 'ssh'] ?? '角色离线';
+          return strictResume ? fail(target, reason, prior?.id) : wait(reason);
         }
         if (uploaded?.status !== 'ok' || !uploaded.imageIds?.length) return fail(target, '图片上传中断，消息未发出，请重连后再试。', prior?.id);
-        imageIds = uploaded.imageIds;
+        message.imageIds = uploaded.imageIds;
       }
       const previous = prior?.session ? prior : null;
-      const request = { text: marked, messageId, images, ...(imageIds && { imageIds }),
+      const request = { ...message,
         readOnly: strictResume || role.access !== 'all', previous, includeBackground: !!prior && !previous };
-      const first = await launch(room, role, request);
-      const result = first.resumeUnavailable && previous && !strictResume ? await launch(room, role, { ...request, previous: null, includeBackground: true }) : first;
+      const begin = async options => {
+        if (batch.claim && !await batch.claim({ preparing: true })) return null;
+        return launch(room, role, options, batch.claim);
+      };
+      const first = await begin(request);
+      if (!first) return null;
+      let result = first;
+      if (first.resumeUnavailable && previous && !strictResume) {
+        result = await begin({ ...request, previous: null, includeBackground: true });
+        if (!result) return null;
+      }
       if (result.offline) {
-        const reason = translate(OFFLINE_WORDS[result.offline] ?? '角色离线');
-        return strictResume ? failed(target, reason, prior?.id)
-          : { target, runId: prior?.id ?? null, status: 'waiting', reason, expiresAt: now() + OFFLINE_TTL };
+        const reason = OFFLINE_WORDS[result.offline] ?? '角色离线';
+        return strictResume ? fail(target, reason, prior?.id) : wait(reason);
       }
       // A resume continues its own conversation only: a message for it never lands in another task of the seat.
       if (result.busyRun && strictResume) return fail(target, '这个角色正在做另一项任务，没能接着上次的对话。', prior?.id);
-      if (result.busyRun) return await joinRun({ ...result.busyRun, state: result.busyRun.state ?? 'running' }, imageIds);
+      if (result.busyRun) return await joinRun(deps, room, result.busyRun, target, message, batch.claim, upload);
       if (result.blockedBy) return { target, runId: null, status: 'queued', blockedBy: result.blockedBy, reason: translate('{who}正在改文件', { who: result.blockedBy.name }) };
-      if (!result.runId) return fail(target, result.reason || '角色启动失败。');
+      if (!result.runId) return fail(target, result.reason || '角色启动失败。', result.failedRunId);
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
+      if (error?.conductorOff) return batch.item ?? wait(conductorOff);
       return fail(target, error?.message || '角色未能收到消息。', prior?.id);
     }
   };
@@ -166,42 +284,44 @@ function memberOf(room, role) {
     ...(stuck && { stuck }), ...(presence && { presence }) };
 }
 
-function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true,
+function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, current = () => true, checkTarget, sent = () => false,
+  saved = async () => undefined, latest, settled, recovered, revoke = () => {},
   authorize = () => true, awaitStart = () => true, completeTargets = () => {}, previewImage = src => src, now = Date.now,
   pendingDirectory, scheduleTimer, report, blockedWriter = () => null, uploadRemoteImages = null, roomClosed,
   translate = defaultTranslate }) {
   const resuming = new Set(), sending = new Map(), sendingIds = new Set();
   const keyOf = (room, seat) => JSON.stringify([room.project.id, room.terminalId, seat]);
-  const deliver = createRoomDelivery({ intervene, launch, authorize, awaitStart, uploadRemoteImages, now, translate });
+  const deliver = createRoomDelivery({ intervene, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom });
   const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
-    report, translate,
-    validate: ({ entry, images }) => checkSend({ text: entry.blocks[0].text, images, targets: entry.deliveries.map(item => item.target) }),
-    async retry(room, item, { entry, images }, claim) {
-      const prior = targetRun(room, item.target);
-      const role = room.roles.find(role => role.id === (prior ? seatIn(room, prior.seat) : item.target.seat));
-      // A message kept for a member waits while the team is off: it is not delivered into a conversation that works alone.
-      if (!room.conductor) return null;
-      if (role && !(prior && active(prior))) {
-        if (role.presence?.state === 'offline') return null;
-        if (role.access === 'all') {
-          let blocker;
-          try { blocker = await blockedWriter(room, prior); }
-          catch (error) {
-            if (room.project.kind === 'ssh') return null;
-            throw error;
-          }
-          if (blocker?.uncertain) return null;
-          if (blocker && blocker.seat === item.blockedBy?.seat) return null;
-          if (blocker) return { status: 'queued', blockedBy: blocker, reason: translate('{who}正在改文件', { who: blocker.name }) };
-        }
-      }
-      await claim();
-      return deliverToRoom(room, item.target, prior, entry.blocks[0].text, entry.id, images);
+    report, translate, saved, latest, settled, recovered, recipientOf,
+    validate: ({ entry, images }) => checkSend({ text: entry.blocks[0].text, images, targets: entry.targets }),
+    retry(room, item, { entry, images }, claim, receiptSaved) {
+      return deliverToRoom({ ...room, submittedSegmentId: entry.segmentId }, item.target, targetRun(room, item.target), entry.blocks[0].text, entry.id, images, { item, claim, receiptSaved });
     },
   });
   async function getScope(projectId, terminalId) {
     if (!token(projectId) || !token(terminalId)) throw Object.assign(new Error('无效的房间请求。'), { roomClosed: true });
-    return scope(projectId, terminalId);
+    // A synchronous scope may expose a live pane object. Capture its segment before yielding.
+    const room = scope(projectId, terminalId);
+    return room?.then ? room : { ...room };
+  }
+
+  async function retryDelivery(room, target, prior, text, messageId, images, batch) {
+    const role = room.roles.find(role => role.id === (prior ? seatIn(room, prior.seat) : target.seat));
+    if (role && !(prior && active(prior))) {
+      if (role.presence?.state === 'offline') return null;
+      if (role.access === 'all') {
+        let blocker;
+        try { blocker = await blockedWriter(room, prior); }
+        catch (error) {
+          if (room.project.kind === 'ssh') return null;
+          throw error;
+        }
+        if (blocker?.uncertain || blocker && blocker.seat === batch.item.blockedBy?.seat) return null;
+        if (blocker) return { status: 'queued', blockedBy: blocker, reason: translate('{who}正在改文件', { who: blocker.name }) };
+      }
+    }
+    return deliver(room, target, prior, text, messageId, images, false, batch);
   }
 
   // Deliveries to one seat go one after another: a message queued behind another reads the roster again, so two quick messages to an
@@ -211,33 +331,64 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     if (resuming.has(key)) return failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
     const ahead = sending.get(key);
     const turn = (ahead ?? Promise.resolve()).then(async () => {
-      if (!ahead) return deliver(room, target, prior, text, messageId, images, false, batch);
-      const latest = await getScope(room.project.id, room.terminalId).then(next => ({ ...room, runs: next.runs }), () => room);
-      return deliver(latest, target, targetRun(latest, target) ?? prior, text, messageId, images, false, batch);
+      if (ahead || !current(room)) {
+        const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
+        if (!latest) return batch.item ? null : failed(target, translate('这个席位或运行在本窗格中不可用。'));
+        if (!hasSegment(latest, room.submittedSegmentId)) return failed(target, translate(switched));
+        room = latest;
+        prior = targetRun(room, target);
+      }
+      if (batch.item) return room.conductor ? retryDelivery(room, target, prior, text, messageId, images, batch) : null;
+      return deliver(room, target, prior, text, messageId, images, false, batch);
     });
-    const tail = turn.catch(() => {});
+    // A queued retry keeps the seat until its in-flight marker has been replaced by its receipt.
+    const tail = turn.then(() => batch.receiptSaved, () => {});
     sending.set(key, tail);
-    try { return await turn; }
-    finally { if (sending.get(key) === tail) sending.delete(key); }
+    void tail.then(() => { if (sending.get(key) === tail) sending.delete(key); });
+    return turn;
   }
 
-  async function withMessageId(id, action) {
+  async function latestRoom(projectId, terminalId, submittedSegmentId) {
+    // The roster read can span a lead switch. Only the submitted segment identifies the conversation.
+    let room;
+    do {
+      room = await getScope(projectId, terminalId);
+    } while (hasSegment(room, submittedSegmentId) && !current(room));
+    return { ...room, terminalId, submittedSegmentId };
+  }
+
+  async function submissionRoom(projectId, terminalId, submittedSegmentId) {
+    const room = await latestRoom(projectId, terminalId, submittedSegmentId);
+    if (!hasSegment(room, submittedSegmentId)) throw new Error(translate(switched));
+    return room;
+  }
+
+  async function withMessageId(input, id, action, submitted) {
     if (typeof id !== 'string' || !messageIdPattern.test(id)) throw new Error('留言编号格式无效。');
     const duplicate = '留言编号重复。';
     if (sendingIds.has(id)) throw new Error(duplicate);
     sendingIds.add(id);
     try {
-      if (await pending.has(id)) throw new Error(duplicate);
-      return await action(id);
+      const { projectId, terminalId } = input;
+      const initial = submitted ?? await getScope(projectId, terminalId);
+      const segmentId = initial.segmentId;
+      if (await pending.has(id) || await sent(input, id) === true) throw new Error(duplicate);
+      return await action(await submissionRoom(projectId, terminalId, segmentId), id);
     } finally { sendingIds.delete(id); }
   }
 
-  async function send(room, messageId, { text, images, targets, withLead }, sendTo = deliverToRoom) {
+  async function send(room, messageId, { text, images, targets, withLead, resendOf }, sendTo = deliverToRoom) {
     const items = await Promise.all(images.map(async image => ({ status: 'ready', src: await previewImage(image) })));
+    if (!current(room)) {
+      room = await submissionRoom(room.project.id, room.terminalId, room.submittedSegmentId);
+      if (!room.conductor) throw new Error(conductorOff);
+      checkSendImages(images, room.project.kind === 'ssh');
+    }
     const entry = { id: messageId, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
       at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
       blocks: [{ kind: 'text', text }, ...(items.length ? [{ kind: 'images', items, count: items.length }] : [])] };
-    if (!await record(room, entry)) throw new Error('项目记录暂时无法保存消息，请重试。');
+    const save = original => record(room, entry, pending.waiting(room), original);
+    if (!await pending.recordSend(room, entry, resendOf, save)) throw new Error('项目记录暂时无法保存消息，请重试。');
     const seen = new Map(), groups = [], batch = {};
     const deliveries = await Promise.all(targets.map(async (target, index) => {
       const prior = targetRun(room, target), key = prior?.id ?? target.runId ?? `seat:${target.seat}`;
@@ -272,7 +423,8 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const text = translate('你上次的任务「{title}」卡住了，已经结束。请接着上次的对话把它做完。', { title: prior.title });
       const resume = (room, target, _prior, text, messageId, images, batch) =>
         deliver(room, target, { ...previous, state: 'stopped' }, text, messageId, images, true, batch);
-      const result = await withMessageId(randomUUID(), id => send(latest, id, { text, images: [], targets: [{ seat: role.id }] }, resume));
+      const result = await withMessageId({ projectId, terminalId }, randomUUID(),
+        (room, id) => send(room, id, { text, images: [], targets: [{ seat: role.id }] }, resume), latest);
       if (result.deliveries[0].status !== 'resumed') throw new Error(result.deliveries[0].reason || '没能让它接着做');
     } finally { resuming.delete(key); }
   }
@@ -288,19 +440,18 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     async send(projectId, terminalId, payload) {
       const checked = checkSendBase(payload);
       const id = Object.hasOwn(payload, 'messageId') ? payload.messageId : randomUUID();
-      return withMessageId(id, async messageId => {
-        const room = await getScope(projectId, terminalId);
-        if (!room.conductor) throw new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。');
+      return withMessageId({ ...payload, projectId, terminalId }, id, (room, messageId) => {
+        if (!room.conductor) throw new Error(conductorOff);
         checkSendImages(checked.images, room.project.kind === 'ssh');
-        return send({ ...room, terminalId }, messageId, checked);
+        return send(room, messageId, checked);
       });
     },
-    stopAndResume, refreshRoom: pending.refreshRoom, forgetTerminal: pending.forgetTerminal, dispose: pending.dispose,
+    stopAndResume, hasPending: pending.has, refreshRoom: pending.refreshRoom, forgetTerminal: pending.forgetTerminal, dispose: pending.dispose,
     async withdraw(projectId, terminalId, messageId, target) {
       if (!token(messageId) || !target || Object.keys(target).length !== 1 || !token(target.seat ?? target.runId)) throw new Error('无效的撤回请求。');
-      await pending.withdraw(projectId, terminalId, messageId, target);
+      await pending.withdraw(projectId, terminalId, messageId.toLowerCase(), target);
     },
   };
 }
 
-module.exports = { createRoomSend };
+module.exports = { createRoomSend, submitRemote };

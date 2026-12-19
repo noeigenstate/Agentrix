@@ -7,6 +7,7 @@ const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
+const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { validEvent, validHandoff } = require('../electron/features/native-session/validate.cjs');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
@@ -76,9 +77,7 @@ function appShell(project, fixture) {
 }
 
 async function fixture(t, surface, switchOptions = {}, extra = {}, kind = 'local') {
-  const parent = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(parent, { recursive: true });
-  const root = fs.mkdtempSync(path.join(parent, 'cross-cli-engine-'));
+  const root = fs.mkdtempSync(path.join(require('node:os').tmpdir(), 'cross-cli-engine-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const project = { id: 'project', kind, path: root };
   const handoff = { handoffFile: path.join(root, 'lead-handoff.md') };
@@ -89,10 +88,9 @@ async function fixture(t, surface, switchOptions = {}, extra = {}, kind = 'local
     sessionId: 'original-pane', sessionKey: 'pane-key', controlCapability: 'pane-control', providerSessionId: null, model: surface.model };
   const provider = { create: (spec, emit) => fakeNative(spec, emit, f), facts: () => [], usage: { summary: () => ({}) },
     history: spec => f.history?.(spec) ?? [] };
-  let target;
   const router = createRouter({
     claude: provider, codex: provider, agy: provider, ...extra, settings: { get: () => ({}) }, switchOptions,
-    resolveSpec: () => spec, chooseSwitchTarget: () => target, checkSwitchTarget: (...args) => f.preflight?.(...args),
+    resolveSpec: () => spec, chooseSwitchTarget: () => f.target, checkSwitchTarget: (...args) => f.preflight?.(...args),
     reserveLeadHandoff: () => ({ file: handoff.handoffFile }),
     reopenHistory: (...args) => f.openHistory(...args),
     async prepareHandoff(source, selected, options) {
@@ -117,7 +115,7 @@ async function fixture(t, surface, switchOptions = {}, extra = {}, kind = 'local
   await router.start('pane', { agent: surface.agent });
   return Object.assign(f, { shell, router, handoff, source: f.runtimes[0], original: f.hosts.get('pane'),
     state: () => router.switchState('pane'),
-    route(next) { target = next; return router.reconcileLead(project.id, new Set(['pane'])); },
+    route(next) { f.target = next; return router.reconcileLead(project.id, new Set(['pane'])); },
     observe() { router.observe('pane'); return router.settled(); },
     answer(value) {
       const id = router.snapshot('pane').runtimeSessionId, state = router.switchState('pane');
@@ -210,11 +208,38 @@ test('an SSH lead moves to the seat’s CLI at idle and its new process gets the
   assert.equal(f.hosts.get('pane').agent, 'codex');
 });
 
+test('an SSH reconnect keeps its lead change across a save in another project', async t => {
+  const f = await fixture(t, codex, {}, { reconnectOptions: { delays: [0] }, sendSwitchHandoff() {} }, 'ssh');
+  const started = Promise.withResolvers(), hold = Promise.withResolvers(), project = f.shell.findProject();
+  const presentation = createSessionPresentation({ ...f.shell, nativeSessions: f.router, adapterOf: () => null, report: assert.fail,
+    store: { projects: [project, { id: 'other', kind: 'ssh' }] }, routing: { seatsInfo: () => ({ leadAgent: f.target.agent }) } });
+  f.stages.set('codex', { started, hold });
+  f.source.state('disconnected');
+  await started.promise;
+  f.target = agy;
+  presentation.refreshRoutingNotes(new Set([project.id]), project.id);
+  presentation.refreshRoutingNotes(new Set(), 'other');
+  hold.resolve();
+  await f.router.settled();
+  assert.deepEqual(f.launches.map(run => run.agent), ['codex', 'codex', 'agy']);
+  await f.transfer();
+  assert.equal(f.state().outcome, 'switched');
+});
+
 test('a lead moved to another CLI starts with the seat’s model, effort and speed', async t => {
   const f = await fixture(t, agy);
   await f.route({ ...codex, effort: 'high', fast: true });
   const { model, effort, fast } = f.launches.at(-1);
   assert.deepEqual({ model, effort, fast }, { model: codex.model, effort: 'high', fast: true });
+});
+
+test('a lead taking over an SSH pane keeps the conversation scope and its pending verification', async t => {
+  const f = await fixture(t, agy, {}, { sendSwitchHandoff() {} }, 'ssh');
+  Object.assign(f.source.spec, { leadScope: 'original', leadScopePending: true });
+  await f.route(codex);
+  await f.transfer();
+  const { leadScope, leadScopePending } = f.hosts.get('pane').nativeSpec;
+  assert.deepEqual([f.state().outcome, leadScope, leadScopePending], ['switched', 'original', true]);
 });
 
 test('replying, permissions and queued input each hold the cross-CLI handoff', async t => {
@@ -271,6 +296,37 @@ for (const failure of ['process_exited', 'rpc_timeout']) test(`a ${failure} duri
   assert.equal(f.hosts.get('pane'), f.original);
   await f.transfer(ownerDraft);
   assert.equal(f.state().outcome, 'switched');
+});
+
+async function pendingThread(f) {
+  const started = Promise.withResolvers(), hold = Promise.withResolvers(), read = Promise.withResolvers();
+  f.handoffOverride = () => ({ ...f.handoff, isCurrent() { read.resolve(); return true; } });
+  f.stages.set('codex', { started, hold });
+  const routing = f.route(codex), target = await started.promise;
+  await read.promise;
+  return { routing, target, hold };
+}
+
+test('a slow thread creation has its own deadline after initialization and commits once', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, agy), { routing, target, hold } = await pendingThread(f);
+  t.mock.timers.tick(25000);
+  target.api.provider(f.launches.at(-1).id);
+  t.mock.timers.tick(12000);
+  hold.resolve();
+  await routing;
+  await f.transfer();
+  assert.deepEqual([f.state().outcome, f.runtimes.length, target.closed], ['switched', 2, false]);
+});
+
+for (const code of ['rpc_timeout', 'process_exited', 'write_failed']) test(`a switch cannot repeat a thread start after ${code} with a lost reply`, async t => {
+  const f = await fixture(t, agy), started = Promise.withResolvers(), hold = Promise.withResolvers();
+  f.stages.set('codex', { started, hold });
+  const routing = f.route(codex), target = await started.promise;
+  if (code !== 'rpc_timeout') target.state('disconnected');
+  hold.reject(Object.assign(error(code), { uncertain: true, method: 'thread/start' }));
+  await routing;
+  assert.deepEqual([f.state().outcome, f.state().cause, f.runtimes.length, f.source.closed], ['failed', code, 2, false]);
 });
 
 test('a second startup exit fails with switch_target_exited and a retry on the untouched source', async t => {
@@ -529,6 +585,20 @@ test('a stalled native handshake reaps only the staged runtime', async t => {
   assert.equal(f.source.closed, false);
 });
 
+test('an explicit handshake deadline cannot start a second thread when closing interrupts a written request', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await fixture(t, agy, { nativeReadyTimeoutMs: 35000 });
+  const { routing, target, hold } = await pendingThread(f);
+  const close = target.close;
+  target.close = () => {
+    hold.reject(Object.assign(error('closed'), { method: 'thread/start', stage: 'thread_start', uncertain: true }));
+    close();
+  };
+  t.mock.timers.tick(35000);
+  await routing;
+  assert.deepEqual([f.state().cause, f.runtimes.length, target.closed, f.source.closed], ['native_ready_timeout', 2, true, false]);
+});
+
 for (const latest of [agy, sdk]) test(`a stale prewarm is stopped when routing changes to ${name(latest)}`, async t => {
   const f = await fixture(t, sdk);
   const started = Promise.withResolvers(), hold = Promise.withResolvers();
@@ -607,11 +677,110 @@ for (const [from, to] of [[codex, agy], [sdk, codex], [agy, sdk]]) test(`early d
   assert.equal(f.router.snapshot('pane').handoff, null);
 });
 
+test('a switch holds notices while the original lead can still return and releases them on restoration', async t => {
+  const releases = [];
+  const f = await fixture(t, codex, {}, { sendSwitchHandoff() {}, settleLeadSwitch: id => releases.push(f.router.providerSessionId(id)) }, 'ssh');
+  await f.route(agy); await f.transfer();
+  assert.deepEqual(releases, []);
+  f.runtimes.at(-1).state('disconnected');
+  await f.router.settled();
+  await f.transfer();
+  assert.deepEqual(releases, [f.launches[0].id]);
+});
+
+test('an SSH lead still waits for owner input and can recover after a refused first message', async t => {
+  const f = await fixture(t, codex, {}, { sendSwitchHandoff() {} }, 'ssh');
+  await f.route(agy); await f.transfer(ownerDraft);
+  const runtime = f.runtimes.at(-1), id = runtime.spec.runtimeSessionId, reply = Promise.withResolvers();
+  runtime.send = () => reply.promise;
+  const sent = f.router.send('pane', id, { clientMessageId: 'first', text: 'continue' }, 'owner');
+  const waiting = () => f.router.awaitingLeadInput('pane', id);
+  const pending = waiting();
+  reply.resolve({ status: 'rejected' });
+  await sent;
+  assert.deepEqual([pending, waiting(), f.router.failed('pane', id)], [true, true, true]);
+  await f.router.settled();
+  await f.transfer(ownerDraft);
+  assert.deepEqual([f.state().outcome, f.launches.at(-1).suppliedId], ['restored', f.launches[0].id]);
+});
+
+for (const action of ['refused command', 'accepted command', 'refusal before queued reply']) {
+  test('the first SSH lead input settles only on acceptance: ' + action, async t => {
+    const released = [];
+    const f = await fixture(t, agy, {}, { sendSwitchHandoff() {}, settleLeadSwitch(id) {
+      if (!f.router.awaitingLeadInput(id, f.router.snapshot(id).runtimeSessionId)) released.push(id);
+    } }, 'ssh');
+    await f.route(codex); await f.transfer(ownerDraft);
+    const runtime = f.runtimes.at(-1), id = runtime.spec.runtimeSessionId;
+    const waiting = () => f.router.awaitingLeadInput('pane', id);
+    if (action === 'refusal before queued reply') {
+      runtime.send = ({ clientMessageId }) => {
+        runtime.api.publish('input.receipt', { clientMessageId, status: 'rejected' });
+        return { clientMessageId, status: 'queued' };
+      };
+      const send = () => f.router.send('pane', id, { clientMessageId: 'first', text: 'continue' }, 'owner');
+      assert.deepEqual([(await send()).status, (await send()).status, f.router.snapshot('pane').handoff.draft], ['rejected', 'rejected', ownerDraft]);
+    } else {
+      const result = Promise.withResolvers();
+      runtime.shell = () => result.promise;
+      const shell = key => f.router.shell('pane', id, key, 'echo test');
+      const pending = shell('first');
+      assert.equal(waiting(), true);
+      if (action === 'refused command') {
+        result.reject(error('input_refused'));
+        await assert.rejects(pending, { code: 'input_refused' });
+      } else {
+        result.resolve({ exitCode: null });
+        await pending;
+        await shell('second');
+      }
+    }
+    const accepted = action === 'accepted command';
+    assert.deepEqual([waiting(), released, f.router.failed('pane', id)], [!accepted, accepted ? ['pane'] : [], !accepted]);
+  });
+}
+
+for (const [events, reply, late, expected] of [
+  [[], 'queued', false, 'queued'],
+  [['consumed'], 'unknown', false, 'consumed'], [[], 'unknown', 'consumed', 'consumed'], [['rejected'], 'consumed', false, 'consumed'],
+  [['rejected'], 'delivered', false, 'rejected'], [['rejected', 'queued'], 'queued', false, 'rejected'],
+  [[], 'throw', 'consumed', 'consumed'], [['unknown'], 'throw', 'consumed', 'consumed'], [['unknown'], 'delivered', false, 'delivered'],
+  [[], 'throw', 'delivered', 'delivered'], [[], 'unknown', 'delivered', 'delivered'], [[], 'delivered', 'unknown', 'delivered'],
+  [[], 'rejected', 'delivered', 'rejected'], [[], 'rejected', 'consumed', 'consumed'],
+]) test(`first lead input with events ${events}, reply ${reply} and late receipt ${late}`, async t => {
+  const releases = [], replies = [], clientMessageId = 'first';
+  const f = await fixture(t, agy, {}, { sendSwitchHandoff() {}, settleLeadSwitch: id => releases.push(id), onOwnerReply: id => replies.push(id) }, 'ssh');
+  await f.route(codex); await f.transfer(ownerDraft);
+  const runtime = f.runtimes.at(-1), id = runtime.spec.runtimeSessionId;
+  const emit = status => runtime.api.publish('input.receipt', { clientMessageId, status });
+  const sent = t.mock.method(runtime, 'send', () => {
+    events.forEach(emit);
+    if (reply === 'throw') throw error('send_failed');
+    return { clientMessageId, status: reply };
+  });
+  const send = () => f.router.send('pane', id, { clientMessageId, text: 'first' }, 'owner');
+  if (reply === 'throw') await assert.rejects(send(), { code: 'send_failed' });
+  else assert.equal((await send()).status, late ? reply : expected);
+  if (late) {
+    assert.equal(f.router.awaitingLeadInput('pane', id), reply !== 'delivered');
+    emit(late);
+    emit(late);
+  }
+  const repeat = await send(), accepted = expected !== 'rejected';
+  assert.deepEqual([repeat.status, sent.mock.callCount()], [expected, 1]);
+  assert.deepEqual([f.router.awaitingLeadInput('pane', id), releases, replies, f.router.failed('pane', id)],
+    [!accepted, accepted ? ['pane'] : [], accepted ? ['pane'] : [], !accepted]);
+});
+
 test('a sent owner message ends automatic recovery eligibility', async t => {
-  const f = await fixture(t, codex);
+  const released = [];
+  const f = await fixture(t, codex, {}, { settleLeadSwitch(id) {
+    if (!f.router.awaitingLeadInput(id, f.router.snapshot(id).runtimeSessionId)) released.push(id);
+  } });
   await f.route(agy); await f.transfer();
   const id = f.router.snapshot('pane').runtimeSessionId;
   await f.router.send('pane', id, { clientMessageId: 'owner-message', text: 'continue' }, 'owner');
+  assert.deepEqual(released, ['pane']);
   assert.equal(f.router.snapshot('pane').handoff, null);
   f.runtimes.at(-1).state('disconnected');
   await f.router.settled();

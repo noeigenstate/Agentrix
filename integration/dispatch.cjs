@@ -1408,7 +1408,10 @@ function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, faile
 }
 
 // What a role said last, as one scrubbed line within the receipt's detail limit: the reason a run without a handback shows.
-const lastWords = answer => stderrTail(answer, { limit: 300 }) || 'no final text';
+function lastWords(answer) {
+  const text = answer.replace(/^(?:[ \t]*>)+/gm, '').replace(/^[ \t]*\[!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\][ \t]*$/gm, '');
+  return stderrTail(text, { limit: 300 }) || 'no final text';
+}
 
 async function reserveWriter(team, options, id) {
   let blockedBy = null;

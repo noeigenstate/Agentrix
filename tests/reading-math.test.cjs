@@ -71,6 +71,11 @@ test('a bracketed Windows directory stays a literal path', () => {
   assert.ok(parse(source).includes(source));
 });
 
+test('an escaped bracket closed by a plain one on its line is the text itself; only an escaped closer makes it a formula', () => {
+  assert.equal(parse('\\[链接](a.md) 后文'), '<p>[链接](a.md) 后文</p>\n');
+  assert.match(parse('\\[x] = 5 \\]'), /class="katex/);
+});
+
 test('invalid formulas, including unknown or untrusted commands, fall back to code', () => {
   const invalid = [String.raw`\(\frac{x}\)`, String.raw`$\unknown{x}$`, String.raw`$\htmlStyle{position:fixed}{x}$`];
   for (const source of invalid) {

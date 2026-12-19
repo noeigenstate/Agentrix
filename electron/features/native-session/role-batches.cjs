@@ -130,7 +130,7 @@ function runningNote(running, stuck) {
   return `[Agentrix] Still running in this batch: ${names.join(', ')}. Their ends come in a later notice.`;
 }
 
-// deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId, bootstrap), readResult(terminalId, project, runId),
+// deps: readBatch(bootstrap, runId), told(terminalId, runId), readReceipt(cwd, runId, bootstrap), readResult(terminalId, project, runId, binding),
 // stuck(terminalId, runId) (the pane's stuck check for a running member, or nothing), bootstrapOf(terminalId) (nothing while the pane
 // has no session), turnOf(terminalId) (the id of the lead's running turn, or nothing), now() and every(check, ms), which returns a
 // stop function. Optional runBatchCheck(cwd, members, signal) gives { command, exitCode, ms, tail } or null (runProjectCheck), raced
@@ -158,8 +158,19 @@ function createRoleBatches(deps, send) {
     if (!entry) entries.set(batch.id, entry = { id: batch.id, terminalId: s.terminalId, held: new Map() });
     const first = !entry.held.size;
     entry.since ??= deps.now();
-    entry.held.set(id, { ...notice, release: once(notice.release) });
-    await (urgent(entry.held.get(id)) ? letGo(entry, batch) : settle(entry, batch));
+    // Two reports of one end can each hold completion. Free both when the one notice settles.
+    const prior = entry.held.get(id)?.release;
+    const release = prior && notice.release ? replay => { prior(replay); notice.release(replay); } : prior ?? notice.release;
+    entry.held.set(id, { ...notice, release: once(release) });
+    if (urgent(notice)) {
+      // Recovery may replay the urgent end first even though the remaining receipts are already on disk.
+      if (batch.members?.some(member => !finished(entry, member))) {
+        entry.batch = batch;
+        await check(entry);
+      } else await letGo(entry, batch);
+      return true;
+    }
+    await settle(entry, batch);
     // The first wait of a batch looks at once for a member waiting to start or ended unheard.
     if (first && !entry.released) await check(entry);
     return true;
@@ -202,7 +213,20 @@ function createRoleBatches(deps, send) {
   async function look(entry) {
     if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return entry.stop?.();
     const bootstrap = deps.bootstrapOf(entry.terminalId);
-    if (!bootstrap) return;
+    if (!bootstrap) {
+      entry.awaySince ??= deps.now();
+      if (deps.now() - entry.awaySince < HOLD_MS) return poll(entry);
+      // Stop polling an absent pane. Its next binding will rebuild the watch and replay these ends.
+      forget(entry);
+      for (const end of entry.held.values()) {
+        deps.park?.(entry.terminalId, { ...end, result: undefined, release: undefined });
+        end.release?.(true);
+      }
+      return;
+    }
+    entry.awaySince = null;
+    // A receipt belongs to the conversation whose signed list we read, even if the pane changes before the result arrives.
+    const binding = deps.bindingOf?.(entry.terminalId);
     const batch = await deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null);
     if (entry.released) return;
     const project = entry.project ?? entry.held.values().next().value.project;
@@ -218,11 +242,11 @@ function createRoleBatches(deps, send) {
       // A member not known to have begun keeps the watch, its receipt unread included: only a begun one ends through the app.
       unbegun ||= !event && receipt !== null && !receipt?.admitted && !receipt?.started;
       if (!event) continue;
-      const result = await Promise.resolve(deps.readResult?.(entry.terminalId, project, member.id)).catch(() => null) ?? null;
+      const result = await Promise.resolve(deps.readResult?.(entry.terminalId, project, member.id, binding)).catch(() => null) ?? null;
       if (entry.released) return;
       if (finished(entry, member)) continue;
       entry.since ??= deps.now();
-      entry.held.set(member.id, { project, event, result });
+      entry.held.set(member.id, { project, event, result, binding });
       pressing ||= urgent({ event, result });
     }
     if (panes.get(entry.terminalId)?.get(entry.id) !== entry) return;
@@ -255,18 +279,23 @@ function createRoleBatches(deps, send) {
     // A wait kept for the pane's session goes later (flush, or the next look) with the batch it was let go with.
     entry.batch = batch ?? entry.batch;
     if (!deps.bootstrapOf(entry.terminalId)) return poll(entry);
+    // A flush reads held ends one at a time. Even an urgent end can go with its siblings if all of them have already arrived.
+    const missing = batch?.members?.filter(member => !finished(entry, member));
+    if (missing?.length && missing.every(member => deps.pending?.(entry.terminalId, member.id))) return poll(entry);
     forget(entry);
     const project = entry.project ?? entry.held.values().next().value.project;
     const order = batch?.members?.map(member => member.id) ?? [];
     const rank = notice => (order.indexOf(notice.event.id) + 1 || Infinity);
-    const notices = [...entry.held.values()].sort((a, b) => rank(a) - rank(b)).map(notice => ({ ...notice, result: undefined }));
+    const notices = [...entry.held.values()].sort((a, b) => rank(a) - rank(b)).map(notice => ({ ...notice, batch: entry.id, result: undefined }));
     const seen = passed.get(entry.terminalId) ?? passed.set(entry.terminalId, new Set()).get(entry.terminalId);
     for (const notice of notices) {
       seen.add(notice.event.id);
+      // The host now owns the notice. If it lets go without delivery, the receipt can rebuild the batch.
+      notice.onUndelivered = () => seen.delete(notice.event.id);
       if (seen.size > PASSED_LIMIT) seen.delete(seen.values().next().value);
     }
     // Only the notice that ends the whole batch may earn its check.
-    const history = alone ? null : remember(entry, batch), whole = !batch?.members?.some(member => !finished(entry, member));
+    const history = alone ? null : remember(entry, batch), whole = !missing?.length;
     if (history && whole) batchHistory.delete(historyKey(entry));
     const checked = history && whole ? autoCheck(entry.terminalId, project, batch, history) : Promise.resolve(null);
     const sending = checked.then(check => {
@@ -276,13 +305,14 @@ function createRoleBatches(deps, send) {
         return null;
       }
       const last = [note, check].filter(Boolean).join('\n\n') || null;
-      return alone || notices.length === 1
+      // Keep the batch identity on an early lone end so a rejected input can rejoin the later arrivals.
+      return alone || notices.length === 1 && order.length < 2
         ? Promise.all(notices.map((notice, index) => send(entry.terminalId, { ...notice, alone: true, ...(last && !index && { note: last }) })))
-        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, members: notices, ...(last && { note: last }),
+        : send(entry.terminalId, { project: notices[0].project, batch: entry.id, order, members: notices, ...(last && { note: last }),
           release: replay => { for (const notice of notices) notice.release?.(replay); } });
     });
     // A member left running may never begin, and then only main's look ends it: the rest of the batch is watched anew.
-    const rest = batch?.members?.find(member => !finished(entry, member));
+    const rest = missing?.[0];
     return rest ? Promise.all([sending, watchRest(entry, project, rest.id)]) : sending;
   }
 
@@ -341,12 +371,13 @@ function createRoleBatches(deps, send) {
       return entry && check(entry).catch(deps.report);
     },
     // Watches the listed batch of `memberId` while it holds no end, for the pane's `project`.
-    async watch(terminalId, project, memberId) {
+    async watch(terminalId, project, memberId, refresh = false) {
       const bootstrap = deps.bootstrapOf(terminalId);
       if (!project || !bootstrap) return;
       const entries = pane(terminalId);
       const batch = await deps.readBatch(bootstrap, memberId).catch(() => null);
-      if (panes.get(terminalId) !== entries || !batch?.members || entries.has(batch.id)) return;
+      if (panes.get(terminalId) !== entries || !batch?.members) return;
+      if (entries.has(batch.id)) return refresh ? check(entries.get(batch.id)).catch(deps.report) : undefined;
       const entry = { id: batch.id, terminalId, project, member: memberId, held: new Map() };
       entries.set(batch.id, entry);
       await check(entry).catch(deps.report);

@@ -9,10 +9,10 @@ function isTerminalResponse(data) {
 
 // Each shell event uses its own pipe connection. A later connection can be
 // delivered first, so startup must never overwrite a newer prompt-ready event.
-// A native session has no shell, so a late report that still carries its key is never its own. open-view is the SSH
-// terminal's typed `agentrix`.
+// A native session has no shell, so a late report that still carries its key is never its own. A shell that has ended
+// reports nothing more either: what it had sent before can still arrive. open-view is the SSH terminal's typed `agentrix`.
 function acceptShellEvent(session, event) {
-  if (session.nativeStructured || !['shell-ready', 'shell-prompt', 'open-view'].includes(event.type)) return false;
+  if (session.nativeStructured || session.status === 'exited' || !['shell-ready', 'shell-prompt', 'open-view'].includes(event.type)) return false;
   if (!Number.isSafeInteger(event.sequence) || event.sequence <= (session.lastShellEventSequence || 0)) return false;
   session.lastShellEventSequence = event.sequence;
   return true;
@@ -108,31 +108,36 @@ class CsiQueries {
 
 // xterm parses the first snapshot as one write. Match each cursor reply in order to the read that
 // completed its query, using only the retained text, including the alternate forms xterm accepts.
-function snapshotCursorDeadlines(data, chunks, deadlines) {
+function snapshotCursorDeadlines(data, chunks, deadlines, holdUntil) {
   const cursors = [];
-  let index = 0, end = chunks[0]?.length ?? 0;
+  let index = 0, end = chunks[0]?.length ?? 0, until = 0;
   new CsiQueries().write(data, (kind, offset) => {
     if (kind !== 'cursor') return;
     while (end < offset) end += chunks[++index].length;
-    cursors.push(deadlines?.[index]);
+    const deadline = deadlines?.[index];
+    cursors.push(deadline);
+    if (deadline > until) until = deadline;
   });
+  // One parse receipt covers the snapshot, but each reply keeps its own original deadline.
+  if (until) holdUntil?.(until);
   return cursors.values();
 }
 
 // PowerShell asks for the cursor position while drawing a prompt and drops keys
 // that arrive before the answer. Hold those keys briefly, in order, until parsing finishes.
 const CURSOR_POSITION = /\x1b\[\??\d+;\d+R/g;
+// write: sends data to the shell; false, or an error, when the shell did not take it.
 class InputGate {
-  constructor(write, { now = Date.now, wait = 1500, settle = 150, patience = 8000, stale = 350, shellOwnsInput = () => true, hasView = () => true } = {}) {
-    Object.assign(this, { write, now, wait, settle, patience, stale, shellOwnsInput, hasView });
-    this.waits = new Map(); this.held = []; this.timer = null; this.due = undefined; this.prompt = null;
+  constructor(write, { now = Date.now, wait = 1500, settle = 150, patience = 8000, stale = 350, shellOwnsInput = () => true, hasView = () => true, report } = {}) {
+    Object.assign(this, { write, now, wait, settle, patience, stale, shellOwnsInput, hasView, report });
+    this.waits = new Map(); this.held = []; this.timer = null; this.due = Infinity; this.prompt = null;
     this.queries = new CsiQueries(); this.ackSeq = null;
   }
   get open() { return this.waits.size; }
   get keyWait() { return this.shellOwnsInput() ? Math.min(this.wait, this.stale + 1) : this.wait; }
   disconnect() {
     this.waits.clear(); this.prompt = null;
-    this.advance(this.now());
+    this.advance();
   }
   // PTY reads can split a query or share one packet. Start holding keys on the read, before the flush.
   output(data, seq) {
@@ -142,27 +147,31 @@ class InputGate {
     if (!this.hasView()) return this.now() + this.keyWait;
     const now = this.now();
     this.advance(now);
-    if (seq === this.ackSeq || !cursor) return;
+    if (seq !== this.ackSeq && cursor) this.waitForCursor(seq, now + this.keyWait, now);
+  }
+  waitForCursor(seq, until, now = this.now()) {
+    if (until <= now) return;
     this.ackSeq = seq;
-    this.waits.set(seq, { at: now, until: now + this.keyWait });
+    this.waits.set(seq, { at: now, until });
     // Once keys follow a restored command, only its first missing prompt query can still join the wait.
     const prompt = this.prompt;
     if (prompt && (prompt.limit === Infinity || (prompt.settle && prompt.through === undefined))) {
       prompt.through = seq;
-      prompt.until = now + (prompt.settle ? this.patience : this.keyWait);
+      prompt.until = prompt.settle ? now + this.patience : until;
     }
     this.arm(now);
   }
   parsed(seq) { this.advance(this.now(), seq); }
-  // What goes to the shell: keys, pasted text, or the window's answers.
+  // What goes to the shell: keys, or the window's answers.
   input(data, packet, snapshot) {
     const now = this.now();
     this.advance(now);
-    if (isTerminalResponse(data)) {
+    // Ctrl+F3 and pasted text can look exactly like replies. Only a validated reply has a packet.
+    if (packet) {
       // A late cursor report reaches the prompt as keys. Startup queries have no live packet receipt.
       let forwarded = data;
       if (snapshot) forwarded = data.replace(CURSOR_POSITION, position => now < snapshot.next().value ? position : '');
-      else if (packet?.needsAck && !this.waits.has(packet.seq)) forwarded = data.replace(CURSOR_POSITION, '');
+      else if (packet.needsAck && !this.waits.has(packet.seq)) forwarded = data.replace(CURSOR_POSITION, '');
       if (forwarded || !data) this.write(forwarded);
       return;
     }
@@ -173,6 +182,41 @@ class InputGate {
       this.prompt.limit = Math.min(this.prompt.limit, now + (this.open ? this.keyWait : this.wait));
       this.arm(now);
     }
+  }
+  // Text still on its way has its place among the keys already, and what is typed after it waits behind it, limit ms at most. The
+  // place ends once, and over hears how: true when the shell took the text, else false, with the error drop was given.
+  reserve(limit, over) {
+    const now = this.now();
+    this.advance(now);
+    const place = { until: now + limit, over };
+    this.held.push(place);
+    this.arm(now);
+    return place;
+  }
+  // The text has come. false: the shell did not take it. One that still waits for the cursor can end so later.
+  fill(place, data) {
+    Object.assign(place, { data, through: this.ackSeq });
+    this.advance();
+    return !place.lost;
+  }
+  // The text will not come. What was typed behind it waits only for the cursor questions asked by now.
+  drop(place, error) {
+    if (!this.held.includes(place)) return;
+    this.lose(place, this.ackSeq, error);
+    this.advance();
+  }
+  lose(place, through, error) {
+    const index = this.held.indexOf(place);
+    this.held.splice(index, 1);
+    for (const key of this.held.slice(index)) {
+      if (key.over) break;
+      key.through = through;
+    }
+    this.end(place, false, error);
+  }
+  end(place, taken, error) {
+    place.lost = !taken;
+    place.over(taken, error);
   }
   // A command restored at a new prompt. The prompt event is sent before PowerShell draws the prompt and asks,
   // so there is no question to wait behind yet, and "claude" arrived as "laude". The command waits for the
@@ -188,7 +232,7 @@ class InputGate {
     };
     this.arm(now);
   }
-  advance(now, parsed) {
+  advance(now = this.now(), parsed) {
     if (parsed !== undefined) this.waits.delete(parsed);
     // Each preceding packet expires by the key's deadline, even if input changes hands meanwhile.
     for (const [seq, wait] of this.waits) {
@@ -202,26 +246,48 @@ class InputGate {
       if (!prompt.settle) this.prompt = null;
       else { prompt.settle = false; prompt.through = undefined; prompt.until = now + this.settle; }
     }
-    let count = 0;
-    for (const key of this.held) {
-      if (key.restored ? this.prompt : key.through >= first) break;
-      count++;
-    }
-    if (count) for (const key of this.held.splice(0, count)) this.write(key.data);
-    this.arm(now);
+    this.release(now, first);
   }
-  // Only the oldest outstanding packet can block the head of the queue. A restored command
-  // can wait longer for startup, bounded by the first keys queued behind it.
+  // Writes what no longer waits. A write takes time, so the clock is read again before each: a text out of time by then is over, and
+  // what was typed behind it goes now, whatever the shell has asked meanwhile.
+  // Each goes on its own: one the shell did not take costs nothing behind it. The owner hears of a failed text where it was pasted
+  // or spoken, so an error is reported, once, only when keys alone met it.
+  release(now, first) {
+    let fault, told = false;
+    for (;; now = this.now()) {
+      for (const place of this.held.filter(item => item.until <= now)) this.lose(place, null);
+      const item = this.held[0];
+      if (!item || item.data === undefined || (item.restored ? this.prompt : item.through >= first)) break;
+      this.held.shift();
+      let taken = false;
+      try { taken = this.write(item.data) !== false; }
+      catch (error) { if (item.over) told = true; else fault ??= error; }
+      if (item.over) this.end(item, taken);
+    }
+    this.arm(now);
+    if (!fault || told) return;
+    if (!this.report) throw fault;
+    this.report(fault);
+  }
+  // Only the oldest outstanding packet can block the head of the queue, and the oldest text runs out of time first. A restored
+  // command can wait longer for startup, bounded by the first keys queued behind it.
   arm(now) {
-    const due = this.held[0]?.restored ? Math.min(this.prompt.until, this.prompt.limit) : this.waits.values().next().value?.until;
+    const asked = this.held[0]?.restored ? Math.min(this.prompt.until, this.prompt.limit) : this.waits.values().next().value?.until;
+    const due = Math.min(asked ?? Infinity, this.held.find(item => item.over)?.until ?? Infinity);
     if (this.due === due) return;
     clearTimeout(this.timer);
     this.due = due;
-    if (due === undefined) { this.timer = null; return; }
+    if (due === Infinity) { this.timer = null; return; }
     this.timer = setTimeout(() => this.advance(Math.max(due, this.now())), due - now);
     this.timer.unref?.();
   }
-  dispose() { this.held = []; this.queries = new CsiQueries(); this.ackSeq = null; this.disconnect(); }
+  // The shell is gone, and with it every text and key still held.
+  dispose() {
+    const { held } = this;
+    this.held = []; this.queries = new CsiQueries(); this.ackSeq = null;
+    this.disconnect();
+    for (const item of held) if (item.over) this.end(item, false);
+  }
 }
 
 module.exports = { isTerminalResponse, acceptShellEvent, PromptMarkers, PROMPT_MARKER, InputGate, CsiQueries, snapshotCursorDeadlines };

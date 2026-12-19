@@ -155,7 +155,8 @@
 .reading-composer { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); margin: 0 12px 12px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
   min-height: var(--h-input);
   border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--divider); box-shadow: var(--lift); outline: none; }
-.reading-commands.dropdown { position: absolute; top: auto; bottom: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 3; padding: 4px; max-height: 266px; overflow-y: auto; transform-origin: bottom center; }
+/* The @ list lies over the conversation and whatever stands there: its notes and the result window are 6 (native-panel.css). */
+.reading-commands.dropdown { position: absolute; top: auto; bottom: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 7; padding: 4px; max-height: 266px; overflow-y: auto; transform-origin: bottom center; }
 /* Slash commands listed in the page, between the conversation and the message box. */
 .reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
   border: 1px solid var(--border); }
@@ -300,6 +301,9 @@
 }
 /* Rounds are told apart by space, not by borders or cards: 32px between one round and the next (its user message), 16px from your message to the agent's turn. */
 .reading-content { gap: 16px; }
+/* A conversation too short to scroll is drawn on a layer above the scroller's own colour: its words need that colour with them to keep sub-pixel edges
+   from 150% scale. */
+.reading-content { background: var(--reading-surface); }
 /* A project in focus has the room for more: its messages stand --step-space (20px) apart. */
 .focus-mode .reading-content { gap: var(--step-space); }
 .reading-step.is-user:not(:first-child) { margin-top: 16px; }
@@ -315,6 +319,7 @@
 .reading-outbox li { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; min-width: 0; color: var(--text-1); white-space: pre-wrap; overflow-wrap: anywhere; }
 .reading-notice-text { max-width: 100%; font-size: calc(var(--fs-ui) * var(--reading-text)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-outbox li > span:not(.reading-notice-text) { color: var(--text-3); }
+.reading-notice-why { margin: 0; color: var(--danger); }
 .reading-notice-actions { display: flex; flex-wrap: wrap; gap: 8px; max-width: 100%; }
 .reading-notice-actions .button { max-width: 100%; font-weight: var(--fw-regular); }
 /* The reading view's small buttons (notices, the ended-session bar) keep the 12px/32px they had before small buttons became 14/28 everywhere else: the reading layout is the owner's and does not change. */

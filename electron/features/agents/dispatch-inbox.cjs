@@ -21,8 +21,11 @@ async function readFrame(file) {
 }
 
 class DispatchInbox {
-  constructor({ directory = null, projectId, sessionKey, apply, refused = () => {}, interval = 60000, recover = false, received }) {
-    Object.assign(this, { directory, projectId, sessionKey, apply, refused, recover, received });
+  // A caller unable to store the only replayable copy must leave the sequence and acknowledgment alone.
+  static RETRY = Symbol('retry dispatch');
+
+  constructor({ directory = null, projectId, sessionKey, apply, refused = () => {}, interval = 60000, recover = false, received, capture }) {
+    Object.assign(this, { directory, projectId, sessionKey, apply, refused, recover, received, capture });
     // A run that ended and was delivered leaves `runs` for `settled` (its key and last sequence): the periodic sweep skips
     // its folder, and a frame that still names it brings the same run back.
     this.runs = new Map(); this.settled = new Map(); this.work = Promise.resolve(); this.disposed = false;
@@ -48,11 +51,14 @@ class DispatchInbox {
     const pending = this.work.then(() => this.disposed ? { accepted: false } : action());
     this.work = pending.catch(() => {}); return pending;
   }
-  accept(frame, acknowledge) { return this.enqueue(() => this.receive(frame, acknowledge)); }
+  accept(frame, acknowledge) {
+    const origin = this.capture?.();
+    return this.enqueue(() => this.receive(frame, acknowledge, origin));
+  }
   async rotate(key) {
     return this.enqueue(async () => { await this.scan(); this.sessionKey = key; });
   }
-  async receive(frame, acknowledge) {
+  async receive(frame, acknowledge, origin = this.capture?.()) {
     if (this.disposed) return { accepted: false };
     if (!uuid(frame?.id) || !Number.isSafeInteger(frame.seq) || frame.seq < 1 || frame.version !== 1) return this.refuse(frame, 'dispatch.invalid_event');
     if (frame.projectId !== this.projectId) return this.refuse(frame, 'dispatch.project_mismatch');
@@ -72,7 +78,7 @@ class DispatchInbox {
     if (frame.seq > run.seq) {
       const previous = run.pending.get(frame.seq);
       if (previous && previous.frame.mac !== frame.mac) return this.refuse(frame, 'dispatch.invalid_event');
-      run.pending.set(frame.seq, { frame, event: admitted?.event ?? null });
+      if (!previous) run.pending.set(frame.seq, { frame, event: admitted?.event ?? null, origin });
       if (!await this.advance(run)) return { accepted: false };
     }
     if (skipped) return skipped;
@@ -98,7 +104,7 @@ class DispatchInbox {
         this.refuse(event, 'dispatch.unknown_run');
       } else if (event) {
         // The callback may decline an already represented fact; it is still consumed. A thrown application retries.
-        await this.apply(event, run.key);
+        if (await this.apply(event, run.key, next.origin) === DispatchInbox.RETRY) return false;
         run.admitted = true;
         if (event.type === 'dispatch-end') run.ended = true;
       }
@@ -132,8 +138,10 @@ class DispatchInbox {
     const ack = await read('ack');
     if (ack?.type !== 'dispatch-ack') return;
     const delivered = await read('delivered');
-    if (delivered?.type === 'dispatch-end' && delivered.seq <= ack.seq) {
-      this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted: true, ended: true, delivered: true });
+    // Main may have persisted the reply just before it could rename the signed end. A sweep finishes that rename.
+    const end = delivered ?? (this.received?.(id) ? await read('dispatch-end') : null);
+    if (end?.type === 'dispatch-end' && end.seq <= ack.seq) {
+      this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted: true, ended: true, delivered: !!delivered });
       return;
     }
     let admitted = false, ended = false;

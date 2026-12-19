@@ -1,11 +1,16 @@
 const path = require('node:path');
 const fs = require('node:fs');
+const { createHash } = require('node:crypto');
+const { readJson, writeJson } = require('./storage.cjs');
+const { roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof, forgetRemoteScope } = require('./host-inputs.cjs');
+const { registerIpc } = require('./ipc.cjs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
-const { createDiagnosticLog } = require('./diagnostics.cjs');
-const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
-const { createRoleBatches, runProjectCheck } = require('./role-batches.cjs');
+const { createDiagnosticLog, normalizeCode } = require('./diagnostics.cjs');
+const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn,
+  retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
+const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.cjs');
 const { createRiskChecks } = require('./risk-checks.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
@@ -13,34 +18,170 @@ const { wrapRemoteClaudeRuntime } = require('./ssh-disconnect.cjs');
 // The repos whose test script timed out this session are remembered up to this many, the oldest forgotten first.
 const SLOW_CHECK_LIMIT = 64;
 
-function rememberRoleInput(inputs, s, clientMessageId, release) {
-  if (!inputs.has(s)) inputs.set(s, new Map());
-  const known = inputs.get(s);
-  if (known.size >= 256) {
-    const oldest = known.keys().next().value;
-    known.get(oldest)?.(true);
-    known.delete(oldest);
+// Keep a short history for late echoes. An outstanding send still owns its receipt, even during a burst of ends.
+function trimRoleInputs(known) {
+  if (known.size <= 256) return;
+  for (const [id, entry] of known) {
+    if (!entry || entry.retrying && !entry.retrying.current()) known.delete(id);
+    if (known.size <= 256) break;
   }
-  const settle = replay => {
-    if (known.get(clientMessageId) !== settle) return;
-    known.set(clientMessageId, null);
-    release?.(replay);
-  };
-  known.set(clientMessageId, release ? settle : null);
-  return settle;
 }
 
-function settleRoleInput(pending, { type, payload }) {
-  if (type === 'turn.started' || type === 'input.receipt' && payload.status === 'consumed') pending?.get(payload.clientMessageId)?.(false);
-  if (type === 'input.receipt' && ['rejected', 'unknown'].includes(payload.status)) pending?.get(payload.clientMessageId)?.(true);
-  if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) for (const settle of pending?.values() ?? []) settle?.(true);
+function rememberRoleInput(inputs, s, clientMessageId, finish, release, queued, answered) {
+  if (!inputs.has(s)) inputs.set(s, new Map());
+  const known = inputs.get(s);
+  const free = replay => {
+    const callback = release;
+    release = null;
+    callback?.(replay);
+  };
+  // A started turn takes over completion, but its prompt can still be refused. Keep the notice in flight until the receipt
+  // or the end of that turn. An uncertain interruption after start must never replay possibly executed work.
+  const entry = {
+    sessionKey: s.sessionKey,
+    answered,
+    start(turnId, transport) {
+      if (entry.started || entry.retrying) return;
+      // ACP announces a turn before writing its prompt. Keep it until the write outcome is settled.
+      if (transport !== 'agy-acp' && !entry.delivered) queued?.delete(entry);
+      entry.started = true;
+      entry.turnId = turnId;
+      free(false);
+    },
+    settle(status, identified = true) {
+      if (known.get(clientMessageId) !== entry) return;
+      if (status === 'rejected') entry.rejected = true;
+      if (entry.retrying && status !== 'consumed') {
+        if (status !== 'delivered' || entry.rejected || !entry.retrying.withdraw(true)) return;
+        entry.retrying = null;
+        entry.answered = answered;
+      }
+      if (entry.delivered && status === 'unknown') return;
+      // The send can return its initial queued status after a delivery event.
+      if (status === 'queued' || status === 'delivered') {
+        if (status === 'delivered') entry.delivered = true;
+        if (!entry.started || entry.delivered) queued?.add(entry);
+        return;
+      }
+      queued?.delete(entry);
+      const replay = status === 'rejected' || !entry.started && !entry.delivered && status !== 'consumed';
+      // The router can cache an unknown receipt before the queue acknowledgement, even when send returns no id.
+      const freshId = status === 'rejected' ? identified || entry.started : status === 'unknown' && replay;
+      if (entry.retrying && !entry.retrying.withdraw(false)) return;
+      try { entry.retrying = finish(replay, freshId); }
+      finally {
+        if (!entry.retrying) known.set(clientMessageId, null);
+        else entry.answered = null;
+        trimRoleInputs(known);
+        free(replay);
+      }
+    },
+  };
+  known.set(clientMessageId, finish ? entry : null);
+  trimRoleInputs(known);
+  return entry.settle;
+}
+
+function settleRoleInput(pending, { type, payload, turnId, transport, replay }) {
+  if (!pending) return;
+  if (type === 'turn.started') pending.get(payload.clientMessageId)?.start(turnId, transport);
+  if (type === 'input.receipt' && ['queued', 'delivered', 'consumed', 'rejected', 'unknown'].includes(payload.status)) pending.get(payload.clientMessageId)?.settle(payload.status);
+  // A write alone may still be rejected. Only live output from this input's own turn proves the model saw it.
+  const reply = type === 'item.delta' && payload.channel === 'text' && payload.text
+    || type === 'item.upsert' && payload.kind === 'agent-message' && payload.content?.text;
+  if (!replay && turnId && reply) {
+    for (const entry of pending.values()) {
+      if (!entry?.answered || !entry.delivered || entry.turnId !== turnId) continue;
+      entry.answered();
+      entry.answered = null;
+    }
+  }
+  if (type === 'turn.completed') {
+    for (const entry of pending.values()) if (entry?.started && !entry.retrying && entry.turnId === turnId) entry.settle('consumed');
+  }
+  if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
+    for (const entry of pending.values()) if (entry && !entry.retrying) entry.settle(entry.delivered ? 'consumed' : 'unknown');
+  }
 }
 
 // A system notice (a CI watch result) has no role run behind it: it waits out a switch or an unanswered handoff and
 // is sent on the owner's next turn or once the switch settles.
-const noticeKeyOf = ({ event, system }) => system ? { id: system.key, kind: 'system' } : { id: event.id, kind: 'finished' };
-const noticeName = ({ id, kind }) => `${kind}:${id}`;
-const remoteScope = s => s?.nativeSpec?.leadScope ?? s?.sessionId ?? s?.sessionKey;
+const noticeKeyOf = ({ event, system, batch }) => system ? { id: system.key, kind: 'system' } : { id: event.id, kind: 'finished', ...(batch && { batch }) };
+function noticeName(notice) {
+  const { id, kind } = noticeKeyOf(notice);
+  return `${kind}:${id}`;
+}
+const heldKey = notice => notice.members ? `batch:${notice.batch}` : notice.event.id;
+function heldFor(held, runId, project) {
+  if (held.has(runId) || project.kind === 'ssh') return held.get(runId);
+  for (const notice of held.values()) if (notice.members?.some(end => end.event.id === runId)) return notice;
+}
+const scopeId = scope => createHash('sha256').update(String(scope)).digest('hex');
+const runIdPattern = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const SSH_HELD_LIMIT = 256;
+
+// The project, pane and scope survive a lead switch, including rollback. Before the
+// first explicit scope, only a live handoff can carry the original launch to another CLI.
+const remoteThread = s => s.claudeSessionId || s.reportedThreadId || s.nativeSpec?.providerSessionId;
+const scopeDigest = (s, project, scope) => scopeId(JSON.stringify([project.id, s.terminalId, scope]));
+function remoteScope(s, project) {
+  const launch = remoteThread(s) ? s.sessionKey ?? s.nativeSpec?.sessionKey : s.sessionId ?? s.sessionKey;
+  return scopeDigest(s, project, s.nativeSpec?.leadScope ?? launch);
+}
+
+function matchesRemoteScope(deps, s, notice) {
+  if (notice.scope === remoteScope(s, notice.project)) return true;
+  // An end from before the thread was named still belongs to its own launch.
+  if (!s.nativeSpec?.leadScope) return !!s.sessionId && notice.scope === scopeDigest(s, notice.project, s.sessionId);
+  const proof = remoteScopeProof(deps, s.nativeSpec);
+  return notice.scope === proof?.legacy || !!proof?.pending && notice.scope === scopeDigest(s, notice.project, proof.pending);
+}
+
+// SSH has no local dispatch outbox. Save only the fields used in the wake, never the session key or the worker's answer.
+function saveRemoteEnd(directory, notice, answered = false) {
+  const { id, reason, exitCode, stoppedBy } = notice.event;
+  if (!directory || !runIdPattern.test(id) || notice.saved && notice.savedRetry === notice.retry && notice.answered === answered) return;
+  const file = path.join(directory, id + '.json');
+  writeJson(file, { projectId: notice.project.id, scope: notice.scope, retry: notice.retry, answered, event: { id, reason, exitCode, stoppedBy } });
+  notice.saved = file;
+  notice.savedRetry = notice.retry;
+  notice.answered = answered;
+}
+
+function savedEnds(directory) {
+  if (!directory) return [];
+  try { return fs.readdirSync(directory).filter(name => name.endsWith('.json') && runIdPattern.test(name.slice(0, -5))); }
+  catch (error) { if (error.code === 'ENOENT') return []; throw error; }
+}
+
+function readRemoteEnd(directory, name) {
+  const saved = path.join(directory, name);
+  const stat = fs.lstatSync(saved, { throwIfNoEntry: false });
+  if (!stat) return;
+  if (!stat.isFile()) throw new Error('dispatch.outbox_unreadable');
+  const row = readJson(saved, null);
+  if (!row || row.event?.id !== name.slice(0, -5) || typeof row.projectId !== 'string' || !/^[a-f\d]{64}$/.test(row.scope)
+    || row.retry != null && !runIdPattern.test(row.retry)) return;
+  const { id, reason, exitCode, stoppedBy } = row.event;
+  if (typeof reason !== 'string' || !/^[a-z-]{1,32}$/.test(reason) || exitCode != null && !Number.isSafeInteger(exitCode)) return;
+  return { saved, savedRetry: row.retry, project: { id: row.projectId, kind: 'ssh' }, scope: row.scope, retry: row.retry, answered: row.answered === true,
+    event: { type: 'dispatch-end', id, reason, exitCode, stoppedBy } };
+}
+const roleBinding = s => ({ conversation: s.roleDeliveryId, key: s.sessionKey, scope: s.nativeSpec?.leadScope,
+  pending: s.nativeSpec?.leadScopePending, bootstrap: s.bootstrapFile });
+
+// The first binding can arrive during a read. Pin it to the original launch, then follow only that conversation across restarts.
+function sameConversation(binding, s) {
+  if (binding.conversation) return binding.scope === s.nativeSpec?.leadScope && binding.conversation === s.roleDeliveryId;
+  if (binding.key !== s.sessionKey || binding.bootstrap !== s.bootstrapFile) return false;
+  if (binding.pending) {
+    binding.scope = s.nativeSpec?.leadScope;
+    delete binding.pending;
+  }
+  if (binding.scope !== s.nativeSpec?.leadScope) return false;
+  binding.conversation = s.roleDeliveryId;
+  return true;
+}
 
 // Codex takes one input of up to 1 MiB. A notice stays under this: past it each handback is cut to its share, and the cut one says
 // to read the rest with role_result.
@@ -64,9 +205,12 @@ function endsText(ends, notes) {
 // A batch let go again while its earlier ends still wait for the lead joins them in one notice; a lone end queued again replaces
 // itself. Either way the earlier hold is freed.
 function joinHeld(prior, next) {
+  next.retry ??= prior.retry;
   if (!next.members) { prior.release?.(true); return next; }
   const ids = new Set(next.members.map(end => end.event.id));
-  return { ...next, members: [...prior.members.filter(end => !ids.has(end.event.id)), ...next.members],
+  const members = [...prior.members.filter(end => !ids.has(end.event.id)), ...next.members];
+  if (next.order) members.sort((a, b) => next.order.indexOf(a.event.id) - next.order.indexOf(b.event.id));
+  return { ...next, members,
     release: replay => { prior.release?.(replay); next.release?.(replay); } };
 }
 
@@ -84,14 +228,42 @@ function roleRunning(deps, id, finishedIds) {
 
 function createRoleDelivery(deps) {
   const risks = createRiskChecks(deps, id => roleRunning(deps, id, []));
-  const ends = new Map(), systems = new Map(), inputs = new WeakMap(), sending = new WeakMap(), slowCheckCwds = new Set();
+  const ends = new Map(), systems = new Map(), inputs = new WeakMap(), slowCheckCwds = new Set();
+  const every = deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); });
+  // A replacement session shares outstanding deliveries until their receipts arrive. Closing the pane retires all of them.
+  function pendingFor(id) {
+    if (ends.has(id)) return ends.get(id);
+    const directory = roleInputDirectory(deps, id);
+    const pane = { held: new Map(), resuming: new Map(), sending: new Set(), queued: new Set(), directory };
+    ends.set(id, pane);
+    if (directory) {
+      const file = path.join(directory, 'answered.json');
+      try {
+        const answered = readJson(file, []);
+        if (Array.isArray(answered) && answered.length && answered.every(runId => runIdPattern.test(runId))) {
+          for (const runId of answered) deps.markRoleNotice?.(id, { id: runId, kind: 'finished' });
+          fs.rmSync(file, { force: true });
+        }
+      } catch (error) { deps.report(error); }
+    }
+    return pane;
+  }
   const switching = id => {
     const change = deps.nativeSessions?.switchState?.(id);
     return change?.phase !== 'stable' ? change : null;
   };
   const batches = createRoleBatches({ readBatch: leadBatch, readReceipt: deps.readRoleReceipt, report: deps.report,
     told: (id, runId) => deps.hasRoleNotice?.(id, { id: runId, kind: 'finished' }) === true,
-    readResult: (id, project, runId) => project?.kind !== 'ssh' && deps.readLeadHandback ? deps.readLeadHandback(deps.sessions.get(id), project, runId) : null,
+    pending(id, runId) {
+      const pane = ends.get(id);
+      return pane?.held.has(runId) || pane?.resuming.has(runId);
+    },
+    bindingOf: id => roleBinding(deps.sessions.get(id)),
+    park: hold,
+    readResult(id, project, runId, binding) {
+      const s = deps.sessions.get(id);
+      return s && project?.kind !== 'ssh' && sameConversation(binding, s) ? deps.readLeadHandback?.(s, project, runId) : null;
+    },
     stuck: (id, runId) => roleStuck(deps, id, runId),
     bootstrapOf: id => deps.sessions.get(id)?.bootstrapFile, now: deps.now ?? Date.now,
     // A local batch's one check; role-batches.cjs never asks it for an SSH project. Once a repo's test script times out, skip it for this session.
@@ -107,11 +279,12 @@ function createRoleDelivery(deps) {
     } : deps.runBatchCheck, autoCheckMs: deps.autoCheckMs, coalesceMs: deps.roleBatchCoalesceMs,
     hasActiveRoles: (id, finishedIds) => roleRunning(deps, id, finishedIds),
     turnOf: id => { const bootstrap = deps.sessions.get(id)?.bootstrapFile; return bootstrap ? readLeadTurn(bootstrap)?.id : null; },
-    every: deps.everyRoleBatch ?? ((check, ms) => { const timer = setInterval(check, ms); timer.unref?.(); return () => clearInterval(timer); }) },
-  (id, notice) => send(deps.sessions.get(id), notice));
+    every },
+  (id, notice) => resume(id, notice, false));
   // Watches the pane's listed batches no end has reached yet (role-batches.cjs watch): one of each batch the lead has not read all
   // of, or only `turnId`'s. A batch unlisted though its turn is over (an app restart lost the turn's end) is listed first.
   async function watchBatches(terminalId, bootstrap, turnId, project = deps.store?.findTerminal?.(terminalId)?.project) {
+    const pending = pendingFor(terminalId);
     const runs = await readLeadRoles(bootstrap, { terminalId, recovery: true }), turn = readLeadTurn(bootstrap)?.id, first = new Map();
     for (const run of runs) {
       const batch = run.batch?.id;
@@ -119,6 +292,7 @@ function createRoleDelivery(deps) {
     }
     for (const [batch, member] of first) {
       if (!turnId) await sealLeadBatch(bootstrap, batch, deps.now).catch(deps.report);
+      if (ends.get(terminalId) !== pending) return;
       await batches.watch(terminalId, project, member);
     }
   }
@@ -128,51 +302,155 @@ function createRoleDelivery(deps) {
     held.set(notice.system.key, notice);
     if (held.size > 32) held.delete(held.keys().next().value);
   }
-  function hold(id, notice) {
-    if (notice.system) return holdSystem(id, notice);
-    if (!ends.has(id)) ends.set(id, new Map());
-    const pending = ends.get(id), key = notice.members ? `batch:${notice.batch}` : notice.event.id, prior = pending.get(key);
-    pending.delete(key);
-    pending.set(key, prior && prior !== notice ? joinHeld(prior, notice) : notice);
-    // Local ends have a durable outbox to replay them. On SSH this is their only copy.
-    if (pending.size > 128 && notice.project.kind !== 'ssh') {
-      const oldest = pending.keys().next().value;
-      pending.get(oldest).release?.(true);
-      pending.delete(oldest);
+  function releaseAbsent(id, pane) {
+    const current = deps.sessions.get(id);
+    if (current && current.status !== 'exited' && pane.held.size) return;
+    pane.stop?.();
+    delete pane.stop;
+    for (const [key, notice] of pane.held) {
+      if (!notice.saved) continue;
+      pane.held.delete(key);
+      notice.release?.(true);
     }
   }
-  function discardPrevious(notice) {
+  // A signed SSH end must have a local copy before the inbox advances its sequence. A channel lost while
+  // the pane is away uses the same store. Never replace a retry or a reply already recorded for this run.
+  function stashRemoteEnd(s, project, event) {
+    const id = s.terminalId, pane = pendingFor(id);
+    if (deps.hasRoleNotice?.(id, noticeKeyOf({ event }))) return true;
+    if (!pane.directory || !runIdPattern.test(event.id)) return false;
+    try {
+      if (readRemoteEnd(pane.directory, event.id + '.json')) return true;
+      if (deps.sessions.get(id) === s) saveRemoteScope(deps, s.nativeSpec, remoteThread(s));
+      const notice = pane.held.get(event.id) ?? { project, event, scope: remoteScope(s, project) };
+      saveRemoteEnd(pane.directory, notice);
+      return !!notice.saved;
+    } catch (error) { deps.report(error); return false; }
+  }
+  function hold(id, notice) {
+    if (notice.system) return holdSystem(id, notice);
+    const pane = pendingFor(id), pending = pane.held, key = heldKey(notice), prior = pending.get(key);
+    const remote = notice.project.kind === 'ssh';
+    pending.delete(key);
+    if (prior && prior !== notice) notice = joinHeld(prior, notice);
+    pending.set(key, notice);
+    if (remote) {
+      try { saveRemoteEnd(pane.directory, notice, notice.answered === true); } catch (error) { deps.report(error); }
+      if (notice.saved) pane.stop ??= every(() => releaseAbsent(id, pane), HOLD_MS);
+    }
+    if (pending.size > (remote ? SSH_HELD_LIMIT : 128)) {
+      // Evict a recoverable copy first. If the whole pane is unsaved, decline the incoming end.
+      for (const [oldest, end] of pending) {
+        if (end.project.kind === 'ssh' && !end.saved && oldest !== key) continue;
+        pending.delete(oldest);
+        if (!end.saved) for (const member of end.members ?? [end]) member.onUndelivered?.();
+        end.release?.(true);
+        return oldest !== key || !!end.saved;
+      }
+    }
+  }
+  function forgetSaved(notice) {
+    if (!notice.saved) return;
+    try { fs.rmSync(notice.saved, { force: true }); } catch (error) { deps.report(error); }
+  }
+  function discardPrevious(id, notice) {
     for (const end of notice.members ?? [notice]) {
+      end.onUndelivered?.();
+      // A live end refused while another conversation owns the pane must not be
+      // recreated from its receipt on return. A speculative receipt read can restart.
+      if (end.live && notice.project.kind !== 'ssh') {
+        try { deps.markRoleNotice?.(id, noticeKeyOf(end)); } catch (error) { deps.report(error); }
+      }
       if (end.event) deps.dispatchRefused?.({ id: end.event.id, code: 'dispatch.conversation_changed' });
     }
+    forgetSaved(notice);
     notice.release?.(false);
+  }
+  function acceptsRemoteEnd(s, notice) {
+    const id = s.terminalId, { project } = notice;
+    const projectId = s.projectId ?? s.nativeSpec?.projectId ?? deps.store?.findTerminal?.(id)?.project?.id;
+    if (s.nativeSpec?.leadScopePending) {
+      hold(id, notice);
+      return false;
+    }
+    if (projectId && projectId !== project.id || !matchesRemoteScope(deps, s, notice)) {
+      discardPrevious(id, notice);
+      return false;
+    }
+    if (!notice.answered) return true;
+    if (deps.markRoleNotice?.(id, noticeKeyOf(notice)) !== false) forgetSaved(notice);
+    notice.release?.(false);
+    return false;
+  }
+  function resume(id, notice, inherited) {
+    const current = deps.sessions.get(id);
+    if (!current) return hold(id, notice);
+    if (notice.members) {
+      const pending = ends.get(id), prior = pending?.held.get(heldKey(notice));
+      if (prior) return resumeHeld(id, pending, joinHeld(prior, notice), inherited);
+    }
+    return send(current, notice, inherited);
+  }
+  // Keep each run claimed while its notice moves from the held list through asynchronous handback reads to submit.
+  async function resumeHeld(id, pending, notice, inherited = true) {
+    const key = heldKey(notice), members = notice.members ?? [notice];
+    // Before retrying an early notice, let already arrived siblings join it, including receipt-only failures.
+    if (notice.order?.length > members.length && pending.held.get(key) === notice && !switching(id)) {
+      for (const runId of notice.order) {
+        const peer = pending.held.get(runId);
+        if (peer) await resumeHeld(id, pending, peer);
+        if (pending.held.get(key) !== notice || ends.get(id) !== pending || pending.resuming.has(runId)) return;
+      }
+      await batches.watch(id, notice.project, members[0].event.id, true);
+      if (pending.held.get(key) !== notice || ends.get(id) !== pending) return;
+    }
+    pending.held.delete(key);
+    if (!pending.held.size && pending.stop) { pending.stop(); delete pending.stop; }
+    for (const end of members) pending.resuming.set(end.event.id, notice);
+    try { await resume(id, notice, inherited); }
+    finally { for (const end of members) pending.resuming.delete(end.event.id); }
   }
   // `notice`: a system notice, one role end, or a turn's batch of ends (`members`, role-batches.cjs), told in one input.
   async function deliver(s, notice, inherited = false) {
-    const { project, event, release, system, members } = notice;
+    const { project, release, system, members } = notice;
     if (!s || system?.expired?.()) return release?.();
-    const id = s.terminalId;
+    const id = s.terminalId, pending = pendingFor(id);
     const remote = project.kind === 'ssh';
-    // The signed end belongs to the conversation that launched it, even after its mode changes. /new changes leadScope.
-    if (remote && notice.scope !== undefined && notice.scope !== remoteScope(s)) return discardPrevious(notice);
-    if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) return release?.(true);
+    if (!remote && !system) {
+      const binding = notice.binding ??= members?.find(end => end.binding)?.binding ?? roleBinding(s);
+      if (s.nativeSpec?.leadScopePending || binding.conversation && !s.roleDeliveryId) return hold(id, notice);
+      if (!sameConversation(binding, s)) return discardPrevious(id, notice);
+    }
+    if (!members && deps.hasRoleNotice?.(id, noticeKeyOf(notice))) {
+      forgetSaved(notice);
+      return release?.(true);
+    }
     if (remote && s.status === 'exited' || switching(id) || deps.nativeSessions?.awaitingLeadInput?.(id, s.nativeRuntimeSessionId)) return hold(id, notice);
-    if ((!remote || system) && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) return release?.();
+    if (remote && !system && !acceptsRemoteEnd(s, notice)) return;
+    if ((!remote || system) && !(s.remoteConnection?.appliedRouting ?? deps.routing?.seatsInfo(project.id))?.conductor) {
+      // An acknowledged end has no next inbox event. Rejoin it with earlier batch members
+      // when conductor mode returns, without releasing unrelated batches early.
+      if ((system || !s.bootstrapFile) && !notice.retry && !members && !notice.alone) return release?.();
+      s.resumeWhenConductor = () => ends.get(id) === pending && flushRoleEnds(id, { batches: false });
+      return hold(id, notice);
+    }
     if (!s.nativeStructured || !s.nativeRuntimeSessionId) {
       release?.(true);
-      if (s.bootstrapFile || remote) hold(id, notice);
+      if (s.bootstrapFile || remote) hold(id, { ...notice, release: undefined });
       return;
     }
     // A held risk reminder can change or expire before delivery.
     const systemText = system?.text;
     if (system && (typeof systemText !== 'string' || !systemText)) return;
-    const conversation = s.roleDeliveryId;
-    // A handback read can span a complete switch or reconnect. Only the same bound conversation may inherit it.
+    const conversation = s.roleDeliveryId, away = !deps.sessions.has(id);
+    // An end received with the pane already away can still enter its batch and be polled there.
+    const changedConversation = () => notice.binding ? !sameConversation(notice.binding, s) : conversation !== s.roleDeliveryId;
+    const changed = () => ends.get(id) !== pending || changedConversation()
+      || deps.sessions.get(id) !== s && (!away || deps.sessions.has(id));
     const forward = () => {
-      const current = deps.sessions.get(id);
-      const same = remote ? notice.scope && remoteScope(current) === notice.scope
-        : conversation && current?.roleDeliveryId === conversation && current.sessionKey === s.sessionKey;
-      return same ? send(current, notice, true) : discardPrevious(notice);
+      if (ends.get(id) !== pending) return release?.(false);
+      if (changedConversation()) return discardPrevious(id, notice);
+      return resume(id, notice, true);
     };
     // The role ends this lead has still to hear, each with its handback. One the lead already read is recorded as told, so no
     // other lead gets it either; one of another conversation is let go. A single end awaits only what it reads.
@@ -182,78 +460,195 @@ function createRoleDelivery(deps) {
       const key = noticeKeyOf(end), runId = end.event.id;
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
       const result = end.result ?? (!remote && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
-      // While the pane has no session, its batch can still hold the end until the lead returns.
-      const current = deps.sessions.get(id);
-      if (current && current !== s) return forward();
-      if (!remote && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) { discardPrevious(end); continue; }
-      let risky;
-      try { risky = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
-      if (!remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false))) {
-        if (deps.sessions.get(id) !== s) return forward();
-        if (conversation !== s.roleDeliveryId) return discardPrevious(notice);
-        try { deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
+      if (changed()) return forward();
+      if (!remote && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) {
+        if (changed()) return forward();
+        discardPrevious(id, end);
+        continue;
+      }
+      let riskReceipt;
+      try { riskReceipt = risks.observe(s, project, end.event, result); } catch (error) { deps.report(error); }
+      const seen = !remote && s.bootstrapFile && (await isLeadRunRead(s.bootstrapFile, runId) || await supersededLeadFailure(s, project, end.event, result, deps).catch(() => false));
+      if (changed()) return forward();
+      if (seen) {
+        if (!deps.sessions.has(id)) return forward();
+        try { riskReceipt?.(); deps.markRoleNotice?.(id, key); } catch (error) { deps.report(error); }
         end.release?.(true);
         read = true;
         continue;
       }
-      told.push({ ...end, result, risky });
+      told.push({ ...end, result, riskReceipt });
     }
     // A read result needs a separate wake only when no handback in the batch will start a turn.
     if (!told.length) return read ? risks.resume(s, project) : undefined;
     if (!system && !members && !notice.alone && !remote && s.bootstrapFile && await batches.hold(s, told[0])) return;
-    if (conversation !== s.roleDeliveryId) return discardPrevious(notice);
-    if (deps.sessions.get(id) !== s) return forward();
+    if (changed() || !deps.sessions.has(id)) return forward();
     if (switching(id)) return hold(id, notice);
+    return submit(s, notice, told, systemText, pending);
+  }
+  function holdRetry(id, pending, notice, retry, names) {
+    const retrying = { ...notice, retry, answered: undefined, release: undefined };
+    hold(id, retrying);
+    if (notice.system) return;
+    const key = heldKey(retrying);
+    // During the asynchronous handback read the retry has left held, but no
+    // replacement send owns it yet. submit will filter out a late receipt.
+    const current = () => {
+      if (ends.get(id) !== pending || names.some(name => pending.sending.has(name))) return false;
+      const next = pending.held.get(key) ?? pending.resuming.get((notice.event ?? notice.members[0].event).id);
+      return next === retrying || !!retry && next?.retry === retry;
+    };
+    return { current, withdraw(delivered) {
+      if (!current()) return false;
+      if (pending.held.get(key) === retrying) {
+        pending.held.delete(key);
+        retrying.release?.(false);
+        if (!pending.held.size) releaseAbsent(id, pending);
+      }
+      if (delivered) for (const name of names) pending.sending.add(name);
+      return true;
+    } };
+  }
+  async function submit(s, notice, told, systemText, pending) {
+    const { project, event, release, system, members } = notice, id = s.terminalId;
     // A notice the lead still holds queued is not sent again: it is recorded once the lead takes it.
-    if (!sending.has(s)) sending.set(s, new Set());
-    const inFlight = sending.get(s), fresh = told.filter(end => !inFlight.has(noticeName(noticeKeyOf(end))) && !deps.hasRoleNotice?.(id, noticeKeyOf(end)));
+    const inFlight = pending.sending, fresh = told.filter(end => !inFlight.has(noticeName(end)) && !deps.hasRoleNotice?.(id, noticeKeyOf(end)));
     if (!fresh.length) return release?.(true);
+    if (!system && project.kind === 'ssh' && !notice.saved) {
+      try { saveRemoteEnd(pending.directory, notice); } catch (error) { deps.report(error); }
+    }
     const text = systemText ?? endsText(fresh, [...risks.lines(s, project, fresh), notice.note].filter(Boolean));
-    const names = fresh.map(end => noticeName(noticeKeyOf(end)));
+    const names = fresh.map(noticeName);
     for (const name of names) inFlight.add(name);
-    const clientMessageId = system || members ? deps.randomUUID() : event.id;
-    const settle = rememberRoleInput(inputs, s, clientMessageId, replay => {
-      for (const name of names) inFlight.delete(name);
+    const clientMessageId = notice.retry ?? (system || members?.length > 1 ? deps.randomUUID() : (event ?? members[0].event).id);
+    const local = !system && project.kind !== 'ssh';
+    const file = local && pending.directory && path.join(pending.directory, 'answered.json');
+    const answered = !system && pending.directory ? () => {
+      if (ends.get(id) !== pending) return;
       try {
-        if (!replay) for (const end of fresh) deps.markRoleNotice?.(id, noticeKeyOf(end));
-        else if ((system || remote) && deps.sessions.has(id)) hold(id, notice);
+        if (!local) return saveRemoteEnd(pending.directory, notice, true);
+        writeJson(file, fresh.map(end => end.event.id));
+        pending.answered = clientMessageId;
       } catch (error) { deps.report(error); }
-      finally { release?.(replay); }
-    });
+    } : undefined;
+    const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId) => {
+      for (const name of names) inFlight.delete(name);
+      if (ends.get(id) !== pending) return;
+      try {
+        if (!replay) {
+          // If the journal is unwritable, recovery only needs to record the receipt.
+          try {
+            for (const end of fresh) (end.riskReceipt ?? end.system?.riskReceipt)?.();
+            for (const end of fresh) if (deps.markRoleNotice?.(id, noticeKeyOf(end)) === false) return answered?.();
+          } catch (error) { answered?.(); throw error; }
+          forgetSaved(notice);
+        }
+        if (file && pending.answered === clientMessageId) {
+          fs.rmSync(file, { force: true });
+          delete pending.answered;
+        }
+        if (replay && (freshId || notice.retry || members || notice.alone || !local || deps.sessions.get(id) !== s)) {
+          // The router remembers a rejected receipt by input id. A replay keeps the run id but needs another input id.
+          return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
+        }
+      } catch (error) { deps.report(error); }
+    }, release, system ? undefined : pending.queued, answered);
     try {
       const receipt = await deps.nativeSessions?.send(id, s.nativeRuntimeSessionId, { clientMessageId, text }, 'system');
-      if (receipt?.status === 'consumed') settle(false);
-      else if (!['queued', 'delivered'].includes(receipt?.status)) settle(true);
-    } catch (error) { settle(true); throw error; }
+      // A refusal before admission names no input and has no cached receipt.
+      settle(receipt?.status, receipt?.clientMessageId === clientMessageId);
+    } catch (error) { settle('unknown'); deps.report(error); }
   }
   function send(s, notice, inherited) {
     return deliver(s, notice, inherited).catch(error => { notice.release?.(); deps.report(error); });
   }
+  // The router detaches before close can report the last receipt. On a fresh launch count written prompts and retry
+  // unwritten ACP turns. A rebind alone may still get a late receipt for either.
+  function retireQueue(s, starting) {
+    if (!s?.sessionKey || deps.sessions.get(s.terminalId) !== s) return;
+    for (const input of ends.get(s.terminalId)?.queued ?? []) {
+      if (input.sessionKey === s.sessionKey) continue;
+      if (input.delivered || input.started) {
+        if (starting) input.settle(input.delivered ? 'consumed' : 'rejected');
+      } else if (!starting) input.settle('unknown', false);
+    }
+  }
+  async function restoreRemoteEnds(id, pending) {
+    for (const name of savedEnds(pending.directory)) {
+      if (ends.get(id) !== pending || !deps.sessions.has(id)) return;
+      const runId = name.slice(0, -5);
+      if (pending.held.has(runId) || pending.resuming.has(runId) || pending.sending.has('finished:' + runId)) continue;
+      try {
+        const notice = readRemoteEnd(pending.directory, name);
+        if (notice) await resumeHeld(id, pending, notice);
+      } catch (error) { deps.report(error); }
+    }
+  }
   // `batches: false` leaves the batches' waits alone: an owner's turn is no reason to tell a batch early.
   async function flushRoleEnds(id, { batches: waits = true } = {}) {
-    if (!deps.sessions.has(id)) return;
-    const events = ends.get(id);
-    ends.delete(id);
-    for (const notice of events?.values() ?? []) await send(deps.sessions.get(id), notice, true);
+    const s = deps.sessions.get(id);
+    if (!s) return;
+    if (s.nativeSpec?.kind === 'ssh' && s.nativeSpec.leadScopePending) {
+      restoreRemoteScope(deps, s.nativeSpec);
+      try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
+    }
+    const pending = pendingFor(id);
+    const heldEnds = [...pending.held];
+    if (pending.directory && !switching(id)) {
+      pending.restoring ??= restoreRemoteEnds(id, pending).catch(deps.report).finally(() => { delete pending.restoring; });
+      await pending.restoring;
+    }
+    for (const [key, notice] of heldEnds) {
+      if (ends.get(id) !== pending) return;
+      if (pending.held.get(key) === notice) await resumeHeld(id, pending, notice);
+    }
+    if (ends.get(id) !== pending) return;
     const held = systems.get(id);
     systems.delete(id);
-    for (const notice of held?.values() ?? []) await send(deps.sessions.get(id), notice, true);
-    if (waits) await batches.flush(id);
+    for (const notice of held?.values() ?? []) {
+      if (ends.get(id) !== pending) return;
+      await resume(id, notice, true);
+    }
+    if (waits && ends.get(id) === pending) await batches.flush(id);
   }
   return {
     waiveCheck: risks.waiveCheck,
+    stashRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
     deliverSystemNotice(s, project, system = {}) {
       if (typeof system.key !== 'string' || !system.key) return;
       return send(s, { project, system });
     },
-    roleEnded(s, project, event, release) {
-      const scope = project.kind === 'ssh' ? remoteScope(s) : undefined;
-      return send(s, { project, event, release, scope });
+    async roleEnded(s, project, event, release) {
+      const id = s?.terminalId, remote = project.kind === 'ssh', pending = remote && id ? pendingFor(id) : ends.get(id);
+      if (remote && deps.sessions.get(id) === s) {
+        try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
+      }
+      if (pending) {
+        if (pending.resuming.has(event.id) || pending.sending.has(noticeName({ event }))) return release?.(true);
+        // A replay of any member retries the original notice, with its whole batch or its fresh input id.
+        let held = heldFor(pending.held, event.id, project);
+        if (!held && remote && pending.directory && runIdPattern.test(event.id)) {
+          try { held = readRemoteEnd(pending.directory, event.id + '.json'); } catch (error) { deps.report(error); }
+        }
+        if (held?.members || held?.retry || held?.saved) {
+          if (remote && !held.release) held.release = release;
+          else release?.(true);
+          return resumeHeld(id, pending, held, !!held.members || deps.sessions.get(id) !== s);
+        }
+      }
+      const scope = remote && remoteScope(s, project);
+      const lead = remote ? deps.sessions.get(id) ?? s : s;
+      return send(lead, { project, event, release, scope, live: true });
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {
       settleRoleInput(inputs.get(s), event);
+      if (event.type === 'session.state' && event.payload.state === 'starting' && !event.replay) {
+        if (deps.sessions.get(s.terminalId) === s) pendingFor(s.terminalId);
+        retireQueue(s, true);
+        if (s.nativeSpec?.kind === 'ssh') retireQueue(s, false);
+      }
       if (event.type === 'turn.started' && event.payload.origin === 'user') void flushRoleEnds(s.terminalId, { batches: false });
     },
     // A local lead's turn has ended (router.cjs): the roles it started are listed as its batch, and their held ends look again.
@@ -271,14 +666,32 @@ function createRoleDelivery(deps) {
     async resumeRoleBatches(s, project) {
       // A session carried over from an older version can still have the retired completion hold.
       s?.completionWork?.notifications?.delete('agentrix-risk-check');
-      if (project?.kind === 'ssh' || !s?.bootstrapFile) return;
+      if (project?.kind === 'ssh' || !s?.bootstrapFile || s.nativeSpec?.leadScopePending) return;
+      retireQueue(s, false);
+      const held = ends.get(s.terminalId)?.held.size;
       await watchBatches(s.terminalId, s.bootstrapFile, null, project);
       await risks.resume(s, project);
+      if (held && deps.sessions.get(s.terminalId) === s) await flushRoleEnds(s.terminalId, { batches: false });
     },
-    pendingRoleEnds: id => ends.get(id),
+    pendingRoleEnds: id => ends.get(id)?.held.size ? ends.get(id).held : undefined,
     flushRoleEnds: id => flushRoleEnds(id),
     discardRoleEnds(id) {
-      for (const notice of ends.get(id)?.values() ?? []) notice.release?.(false);
+      forgetRemoteScope(deps, id);
+      if (!deps.quitting) {
+        const profile = deps.directory ?? deps.app?.getPath?.('userData') ?? (deps.runtimeDir && path.dirname(deps.runtimeDir));
+        try { retireRoleConversation(profile, id); } catch (error) { deps.report(error); }
+      }
+      const pending = ends.get(id);
+      pending?.stop?.();
+      for (const notice of pending?.held.values() ?? []) notice.release?.(false);
+      const directory = pending?.directory ?? roleInputDirectory(deps, id);
+      if (directory && !deps.quitting) {
+        try {
+          for (const name of [...savedEnds(directory), 'answered.json', 'lead-scope', 'pending-scope']) {
+            try { fs.rmSync(path.join(directory, name), { force: true }); } catch (error) { deps.report(error); }
+          }
+        } catch (error) { deps.report(error); }
+      }
       ends.delete(id); systems.delete(id);
       batches.discard(id);
     },
@@ -310,7 +723,8 @@ async function switchMode(deps, trackInput, s, project, leaving, remote) {
   const change = deps.nativeSessions?.switchState?.(s.terminalId);
   if (leaving || stopped === null || deps.sessions && deps.sessions.get(s.terminalId) !== s || change?.fromAgent && change.phase !== 'stable') return;
   const info = remote === undefined ? deps.routing.seatsInfo?.(project.id) : s.remoteConnection?.appliedRouting;
-  if (remote !== undefined && (remote === history?.expected?.conductor || remote !== info?.conductor)) return;
+  // Returning to the previous mode still needs a turn to continue the work we stopped.
+  if (remote !== undefined && (remote !== info?.conductor || !pending.stopped && remote === history?.expected?.conductor)) return;
   const state = deps.routing.noticeState?.(project.id, s.nativeSpec, info);
   const text = deps.routing.modeNote(project, s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId, s.agent, pending.stopped, s.nativeSpec, info);
   const delivery = deps.adapterOf(s.agent)?.notes.message(text);
@@ -322,6 +736,11 @@ async function switchMode(deps, trackInput, s, project, leaving, remote) {
   const receipt = await deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system')
     .catch(error => { deps.report(error); return { status: 'rejected' }; });
   settle?.(receipt?.status);
+  if (info?.conductor && pending.revision === revision && deps.sessions?.get(s.terminalId) === s) {
+    const resume = s.resumeWhenConductor;
+    delete s.resumeWhenConductor;
+    await resume?.();
+  }
 }
 
 function tellRemoteRouting(deps, trackInput, s, project, modeChanged, conductor) {
@@ -340,14 +759,16 @@ function nativeSubagent(deps, spec, signal, { runtimeSessionId, providerSessionI
   deps.scheduleState();
 }
 
-async function initializeNativeSessions(deps) {
-  // Load optional provider composition after app.ready without opening a session.
-  const createCodexRuntime = await deps.adapterOf('codex').native.load(), createClaudeRuntime = deps.adapterOf('claude').native.load();
+const unavailableMessage = '原生会话暂不可用，请重试。';
+const unavailable = () => { throw new Error(unavailableMessage); };
+const emptyUsage = () => ({ month: new Date().toISOString().slice(0, 7), todayUsdMicros: null, monthUsdMicros: null, estimated: true, apiRecords: false });
+
+async function openControl(deps, state) {
   const { createDispatchControl } = await deps.loadDispatchControl();
   const { locateTeam } = deps.loadTeamLocator();
   const { resolveRegistration } = deps.loadDispatchRegistration();
   // Bind each lead request to the admitted session, even if the pane changes before the request arrives.
-  deps.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
+  const control = state.dispatchControl = createDispatchControl({ ciWatch: () => deps.ciWatch,
     async resolveRun(registration) {
       const s = deps.sessions.get(registration.projectId);
       const result = await resolveRegistration({ sessions: deps.sessions, store: deps.store, locateTeam, routing: deps.routing,
@@ -356,14 +777,12 @@ async function initializeNativeSessions(deps) {
       return result;
     } });
   // A role helper on an SSH server reaches this control over its pane's channel.
-  deps.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => deps.dispatchControl.accept(...args), createProcess: deps.createRemoteClaudeProcess });
-  ({ address: deps.controlAddress } = await deps.dispatchControl.listen());
-  const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
-  deps.claudeRuntime = createClaudeProvider(deps, directory, createClaudeRuntime);
-  // The first look at the CLI (already under way since the app was ready) seeds what later looks compare with.
-  deps.checkClaude().catch(() => {});
-  const codexFactory = createCodexProvider(deps, createCodexRuntime);
-  const codex = { create(spec, emit) {
+  state.controlTunnels = deps.createControlTunnels?.({ accept: (...args) => control.accept(...args), createProcess: deps.createRemoteClaudeProcess });
+  ({ address: state.controlAddress } = await control.listen());
+}
+
+function trackedCodex(deps, codexFactory) {
+  return { create(spec, emit) {
     const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close, bindRemote = runtime.bindHost;
     let accountBinding, accountWatch, closed = false;
     // A runtime closed before its start returned or its bind came (a commit's bind follows an await) watches no account.
@@ -393,20 +812,6 @@ async function initializeNativeSessions(deps) {
     return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
       { family: 'codex', local: spec.kind !== 'ssh', runtimes: deps.seatModelRuntimes.codex });
   } };
-  const createClaude = deps.claudeRuntime.create.bind(deps.claudeRuntime);
-  deps.claudeRuntime.create = (...args) => {
-    const runtime = createClaude(...args);
-    return !deps.routing ? runtime : deps.routing.trackModelRuntime(runtime,
-      { family: 'claude', local: args[0]?.kind !== 'ssh', runtimes: deps.seatModelRuntimes.claude });
-  };
-  const providers = Object.fromEntries(await Promise.all(adapters().filter(adapter => adapter.nativePolicy?.ownerContext).map(async adapter => {
-    const factory = await adapter.native.load();
-    const runtime = factory({ dataDir: deps.app.getPath('userData'), clientVersion: deps.app.getVersion?.(), onTreeStopFailure: deps.report,
-      launchRemote: launchRemote.bind(null, deps),
-      remoteContext: (spec, { context, roleServer, child }) => adapter.nativePolicy.ownerContext({ ...spec, context, roleServer, child }, adapter) });
-    return [adapter.manifest.id, { ...runtime, create: (spec, emit) => runtime.create({ ...spec, ...adapter.nativePolicy.ownerContext(spec, adapter) }, emit) }];
-  })));
-  wireNativeSessions(deps, directory, codex, codexFactory, providers);
 }
 
 function createClaudeProvider(deps, directory, createClaudeRuntime) {
@@ -428,7 +833,11 @@ function createClaudeProvider(deps, directory, createClaudeRuntime) {
   });
   if (typeof runtime?.create !== 'function') return runtime;
   const baseCreate = runtime.create.bind(runtime);
-  runtime.create = (spec, emit) => wrapRemoteClaudeRuntime(spec, emit, baseCreate, deps);
+  runtime.create = (spec, emit) => {
+    const session = wrapRemoteClaudeRuntime(spec, emit, baseCreate, deps);
+    return !deps.routing?.trackModelRuntime ? session : deps.routing.trackModelRuntime(session,
+      { family: 'claude', local: spec?.kind !== 'ssh', runtimes: deps.seatModelRuntimes.claude });
+  };
   return runtime;
 }
 
@@ -442,32 +851,181 @@ function createCodexProvider(deps, createCodexRuntime) {
         current: () => evidence.current() && deps.nativeSessions?.getSettings().codexAutoReset === true }) });
 }
 
-function wireNativeSessions(deps, directory, codex, codexFactory, providers) {
-  deps.nativeSessions = deps.createNativeSessions(nativeRouterOptions(deps, directory, codex, codexFactory, providers));
-  deps.memberAvailability?.observeClaudeRuntime(deps.claudeRuntime);
-  deps.registerClaudeWorker({ control: deps.dispatchControl, claude: deps.claudeRuntime,
+function wireNativeSessions(deps, directory, codex, codexFactory, providers, state = deps) {
+  const options = nativeRouterOptions(deps, directory, codex, codexFactory, providers);
+  options.claude = state.claudeRuntime;
+  state.diagnosticLog = options.diagnosticLog;
+  state.nativeSessions = deps.createNativeSessions(options);
+  deps.registerClaudeWorker({ control: state.dispatchControl, claude: options.claude,
     roleResultServer: deps.roleResultServer,
     resolveBrokerImages: (run, refs) => deps.resolveBrokerImages?.(run, refs),
     env: () => deps.claudeBackgroundEnvironment(deps.withoutAppImage((deps.process ?? process).env), deps.store.settings?.claudeBackgroundTasks) });
 }
 
-// Without the native runtime no conversation can start; each request says so.
+async function closePartial(...resources) {
+  await Promise.allSettled(resources.map(async resource => resource?.close?.()));
+}
+
+// Seed the CLI observation only after the runtime is visible to the host.
+function publishClaude(deps, runtime) {
+  deps.claudeRuntime = runtime;
+  void Promise.resolve().then(() => deps.checkClaude()).catch(() => {});
+}
+
+const providerMessage = (deps, id) => deps.adapterOf(id).nativePolicy?.restoreWithoutNative || unavailableMessage;
+
+// The router and the role broker keep the provider object they were given. Fill a missing provider
+// in place so a later start cannot replace any other pane's runtime or its account watches.
+function nativeProviders(deps, directory, state) {
+  const missing = new Map(), loaded = [];
+  const claude = {
+    facts: () => [{ name: 'billing', reason: { code: 'native_unavailable' }, message: unavailableMessage }],
+    usage: { summary: emptyUsage }, credentials: { save: unavailable, clear: unavailable, status: unavailable },
+    apiState: unavailable, testConnection: unavailable,
+    onAvailabilityChange(fn) { state.changed = fn; return () => state.unsubscribe?.(); },
+  };
+  const codex = {}, providers = {};
+  const loaders = { claude: factory => createClaudeProvider(deps, directory, factory), codex: factory => createCodexProvider(deps, factory) };
+  for (const adapter of adapters().filter(adapter => adapter.nativePolicy?.ownerContext)) {
+    const { id } = adapter.manifest;
+    providers[id] = {};
+    loaders[id] = async factory => {
+      const runtime = await factory({ dataDir: deps.app.getPath('userData'), clientVersion: deps.app.getVersion?.(), onTreeStopFailure: deps.report,
+        launchRemote: launchRemote.bind(null, deps),
+        remoteContext: (spec, { context, roleServer, child }) => adapter.nativePolicy.ownerContext({ ...spec, context, roleServer, child }, adapter) });
+      if (typeof runtime?.create !== 'function') return runtime;
+      return { ...runtime, create: (spec, emit) => runtime.create({ ...spec, ...adapter.nativePolicy.ownerContext(spec, adapter) }, emit) };
+    };
+  }
+  async function load([id, target]) {
+    let pending;
+    const refuse = () => { throw new Error(providerMessage(deps, id)); };
+    Object.assign(target, { create: refuse, history: refuse, models: refuse });
+    async function attempt() {
+      let runtime;
+      try {
+        const factory = await deps.adapterOf(id).native.load();
+        runtime = await loaders[id](factory);
+        if (typeof runtime?.create !== 'function' || deps.quitting || state.closed) throw new Error('provider_unavailable');
+        if (target === claude) {
+          runtime.setBilling?.(state.nativeSessions.getSettings?.()?.claudeBilling ?? null);
+          deps.memberAvailability?.observeClaudeRuntime(runtime);
+          if (state.changed) state.unsubscribe = runtime.onAvailabilityChange?.(state.changed);
+        }
+        Object.assign(target, runtime);
+        loaded.push(runtime);
+        missing.delete(id);
+        if (target === claude && state.ready) publishClaude(deps, runtime);
+      } catch {
+        if (target === claude) deps.memberAvailability?.observeClaudeRuntime(null);
+        await closePartial(runtime);
+        state.diagnosticLog?.record({ event: 'provider_init_failed', agent: id });
+      }
+    }
+    const retry = () => pending ??= attempt().finally(() => { pending = null; });
+    missing.set(id, retry);
+    await retry();
+  }
+  state.claudeRuntime = claude;
+  wireNativeSessions(deps, directory, trackedCodex(deps, codex), codex, providers, state);
+  return { missing, loaded, load: () => Promise.all(Object.entries({ claude, codex, ...providers }).map(load)) };
+}
+
+function createNativeStartup(deps) {
+  let pending, service, providers, closed = false;
+  // Until the router owns a start, closing its pane cancels only that pane's outstanding requests.
+  const loading = new Set();
+  function cancelLoading(id) {
+    for (const request of loading) if (id === undefined || request.id === id) {
+      request.cancelled = true;
+      request.resolve();
+    }
+  }
+  async function forget(id) {
+    cancelLoading(id);
+    return service?.forget(id);
+  }
+  const waiting = {
+    start, forget, snapshot: () => null, async applyRouting() {}, remoteModels: unavailable, remoteCheck: unavailable,
+    async close() { closed = true; cancelLoading(); },
+  };
+  async function initialize() {
+    const state = {};
+    try {
+      await openControl(deps, state);
+      if (closed || deps.quitting) unavailable();
+      const directory = deps.path.join(deps.app.getPath('userData'), 'native-session');
+      providers = nativeProviders(deps, directory, state);
+      await providers.load();
+      if (closed || deps.quitting) unavailable();
+      const { dispatchControl, controlTunnels, controlAddress, diagnosticLog } = state;
+      service = state.nativeSessions;
+      Object.assign(deps, { dispatchControl, controlTunnels, controlAddress, diagnosticLog,
+        nativeSessions: { ...service, start, forget, close() {
+          closed = state.closed = true;
+          cancelLoading();
+          deps.memberAvailability?.observeClaudeRuntime(null);
+          return service.close?.();
+        } } });
+      state.ready = true;
+      if (!providers.missing.has('claude')) publishClaude(deps, state.claudeRuntime);
+      const warnings = deps.store?.warnings, index = warnings?.indexOf(unavailableMessage);
+      if (index >= 0) warnings.splice(index, 1);
+    } catch {
+      deps.memberAvailability?.observeClaudeRuntime(null);
+      await closePartial(state.dispatchControl, state.controlTunnels, state.nativeSessions, ...(providers?.loaded || []));
+      providers = service = null;
+      deps.nativeSessions = waiting;
+      unavailable();
+    }
+  }
+  function ensure() {
+    if (closed || deps.quitting) return Promise.reject(new Error(unavailableMessage));
+    if (service) return Promise.resolve();
+    return pending ??= initialize().finally(() => { pending = null; });
+  }
+  async function start(id, options) {
+    if (closed || deps.quitting) unavailable();
+    const automatic = deps.isStartupRestore?.(id);
+    const load = service ? providers.missing.get(options.agent) : ensure;
+    if (load) {
+      const request = { id, ...Promise.withResolvers() };
+      loading.add(request);
+      try { await Promise.race([load(), request.promise]); }
+      catch (error) { if (!request.cancelled) throw error; }
+      finally { loading.delete(request); }
+      if (request.cancelled) {
+        if (closed) unavailable();
+        if (automatic) return;
+        throw new Error('session_closed');
+      }
+    }
+    if (closed || deps.quitting) unavailable();
+    if (providers.missing.has(options.agent)) throw new Error(providerMessage(deps, options.agent));
+    return automatic ? deps.startRestored(id, service.start, options) : service.start(id, options);
+  }
+  return ensure;
+}
+
+// Use the normal IPC validators for start and resume even if the first initialization failed.
 function registerUnavailableNative(deps, handle) {
-  const unavailable = () => { throw new Error('原生会话暂不可用，请重启 Agentrix。'); };
-  handle('native:settings-get', () => ({ codexAutoReset: false }));
-  handle('native:snapshot', id => { deps.findProject(id); return null; });
-  handle('native:usage', async projectId => {
+  async function usage(projectId) {
     const connections = await deps.readNativeConnections(projectId);
     const limits = deps.readNativeSubscriptionLimits(projectId);
-    const summary = deps.claudeRuntime?.usage.summary() || { month: new Date().toISOString().slice(0, 7),
-      todayUsdMicros: null, monthUsdMicros: null, estimated: true, apiRecords: false };
+    const summary = deps.claudeRuntime?.usage.summary() || emptyUsage();
     const now = Date.now(), reason = 'native_unavailable';
     const agents = Object.fromEntries(adapters().map(({ manifest: { id } }) =>
       [id, { path: null, reason, next: { path: null, reason }, limits: expireQuotaWindows(limits[id], now) ?? null, connection: connections[id] }]));
     return { ...summary, switches: { waiting: 0 }, agents };
+  }
+  registerIpc({
+    router: { start(id, options) { if (!deps.nativeSessions) unavailable(); return deps.nativeSessions.start(id, options); },
+      snapshot(id) { deps.findProject(id); return null; }, usage },
+    settings: { get: () => ({ codexAutoReset: false }) }, remoteModels: unavailable,
+    handle(name, fn) {
+      handle(name, ['native:start', 'native:resume', 'native:snapshot', 'native:usage', 'native:settings-get'].includes(name) ? fn : unavailable);
+    },
   });
-  for (const name of ['start', 'resume', 'send', 'interrupt', 'stop', 'answer', 'commands', 'history', 'history-page', 'remote-models', 'settings-set',
-    'key-save', 'key-clear', 'key-status', 'test-connection']) handle(`native:${name}`, unavailable);
 }
 
 // The project's channel for a native SSH session, with the server's folder, startup note and role tools. `spawner`: the session
@@ -582,26 +1140,41 @@ function withProjectOverview(base, facts) {
   return base + OVERVIEW_HEADING + kept.slice(0, Math.max(0, kept.lastIndexOf('\n'))) + '\n…';
 }
 
-// Keep handoff order even when receipts arrive out of order. Only a delivery changes what the lead
-// knows, but the next input also takes account of notes already on their way.
+// A written prompt can still be refused. Only consumption confirms its rules and supersedes
+// earlier submissions, even when their receipts arrive later.
 const MAX_ROUTING_NOTES = 256;
 function noticeHistory() {
   const notes = [];
+  let priorDelivery, earlier;
   return {
-    get last() { return notes.findLast(note => note.delivered)?.state ?? this.baseline; },
-    get expected() { return notes.at(-1)?.state ?? this.baseline; },
+    get last() { return notes.findLast(note => note.delivered)?.state ?? priorDelivery?.state ?? earlier ?? this.confirmed; },
+    get expected() { return notes.at(-1)?.state ?? this.last; },
+    mayKnow(matches) {
+      return matches(this.confirmed) || !!earlier && matches(earlier) || !!priorDelivery && matches(priorDelivery.state) || notes.some(note => matches(note.state));
+    },
     submit(state) {
       if (notes.length === MAX_ROUTING_NOTES) {
         const oldest = notes.shift();
-        if (oldest.delivered) this.baseline = oldest.state;
+        // An evicted note can still be the only one consumed. Retain the possibility of native mode
+        // and treat the old team's rules as unknown until a later consumption supersedes it.
+        const displaced = oldest.delivered ? priorDelivery : oldest;
+        if (displaced) earlier = { conductor: earlier?.conductor !== false && displaced.state.conductor };
+        if (oldest.delivered) priorDelivery = oldest;
       }
       const note = { state, delivered: false };
       notes.push(note);
       return status => {
-        if (status === 'delivered' || status === 'consumed') note.delivered = true;
-        else if (status === 'rejected' || !note.delivered) {
-          const index = notes.indexOf(note);
-          if (index >= 0) notes.splice(index, 1);
+        if (status === 'delivered') { note.delivered = true; return; }
+        const index = notes.indexOf(note);
+        if (index < 0 && note !== priorDelivery) return;
+        if (status === 'consumed') {
+          this.confirmed = state;
+          earlier = undefined;
+          priorDelivery = undefined;
+          notes.splice(0, index + 1);
+        } else if (status === 'rejected' || !note.delivered) {
+          if (note === priorDelivery) priorDelivery = undefined;
+          else notes.splice(index, 1);
         }
       };
     },
@@ -628,7 +1201,7 @@ function createRoutingHistory(deps) {
     if (!fresh) return;
     const launch = deps.routing.sessionSnapshot?.(spec.projectId, spec.skillSessionId || spec.sessionId);
     const info = spec.kind === 'ssh' && s.remoteConnection?.appliedRouting?.roles ? s.remoteConnection.appliedRouting : launch;
-    if (info) s.routingHistory.baseline = deps.routing.noticeState(spec.projectId, spec, info);
+    if (info) s.routingHistory.confirmed = deps.routing.noticeState(spec.projectId, spec, info);
   }
   function claimRoomNote(projectId, terminalId, spec) {
     const s = deps.sessions.get(terminalId);
@@ -644,6 +1217,10 @@ function createRoutingHistory(deps) {
   return { identify, bindRouting, claimRoomNote };
 }
 
+function readFailure(message, { code, stage, method, category, exitCode, signal }) {
+  return Object.assign(new Error(message), { code, stage, ...(method && { method }), category, exitCode, signal, uncertain: false });
+}
+
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   const { identify, bindRouting, claimRoomNote } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
@@ -653,6 +1230,17 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     ...(deps.stderrTail && { redact: deps.stderrTail }),
   }) : null);
   return { directory, diagnosticLog, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
+    conversationChanged(id, { thread }) {
+      const spec = deps.nativeSpecs.get(id);
+      if (!spec || !thread || thread === spec.providerSessionId) return;
+      spec.providerSessionId = thread;
+      if (spec.kind === 'ssh') {
+        forgetRemoteScope(deps, id);
+        delete spec.leadScopePending;
+        delete spec.verifiedPendingScope;
+        spec.leadScope = deps.randomUUID();
+      }
+    },
     ...(deps.refreshHandoff && { refreshHandoff: spec => refreshNativeHandoff(deps, spec) }),
     ...(deps.prepareHandoff && { prepareHandoff: (session, target, options) => deps.prepareHandoff(session, target, {
       ...options, roleEnds: () => deps.pendingRoleEnds?.(session.spec.terminalId),
@@ -717,7 +1305,12 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
           }
         }
         // A new conversation does not inherit the previous one's CI watches.
-        if (committed && transition.newConversation) deps.ciWatch?.cancelTerminal(spec.terminalId);
+        if (committed && transition.newConversation) {
+          deps.ciWatch?.cancelTerminal(spec.terminalId);
+          delete spec.leadScopePending;
+          delete spec.verifiedPendingScope;
+          try { saveRemoteScope(deps, spec); } catch (error) { deps.report(error); }
+        }
         deps.routing.endSession(project.id, committed ? previous : skillSessionId);
       };
     },
@@ -737,12 +1330,11 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         cwd: bound?.cwd || saved?.cwd || project.path, env: bound?.env, geminiDir: bound?.geminiDir,
         sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal }).catch(error => {
         diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId: id,
-          code: error.code || error.message, reason: error.message,
-          exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null,
-          stderr: error.ended?.lastError ?? error.stderr ?? error.detail ?? null });
+          code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message),
+          exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null });
         const message = project.kind === 'ssh' && nativePolicy.remoteHistoryError?.(error);
         const detail = message || nativePolicy.startupMessage?.(error, { kind: project.kind });
-        if (detail) throw Object.assign(new Error(deps.t(detail)), { code: error.code });
+        if (detail) throw readFailure(deps.t(detail), error);
         throw error;
       });
       if (deps.findProject(id) !== project) throw new Error('项目已变化，请重试。');
@@ -755,7 +1347,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (project.kind !== 'ssh' || !(manifest?.models.remoteCatalog || manifest?.models.sshRoutingCatalog) || !provider?.models) throw new Error('此 CLI 不提供远端模型目录。');
       const rows = await provider.models({ agent, kind: project.kind, projectId: project.id, terminalId: id,
         cwd: project.path, sessionId: deps.randomUUID(), sessionKey: deps.randomUUID() }).catch(error => {
-        throw Object.assign(new Error(deps.t(nativePolicy.startupMessage(error, { kind: project.kind }))), { code: error.code });
+        throw readFailure(deps.t(nativePolicy.startupMessage(error, { kind: project.kind })), error);
       });
       if (deps.findProject(id) !== project) throw new Error('项目已变化，请重试。');
       return manifest.models.sshRoutingCatalog ? rows.map(row => modelRow(row)).filter(row => row?.family === agent) : rows;
@@ -836,6 +1428,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (current !== previous && current?.nativeSpec && current.nativeSpec === previous?.nativeSpec) current.roleDeliveryId ??= previous.roleDeliveryId;
       // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
       if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId && event.providerSessionId) {
+        try { saveRemoteScope(deps, current.nativeSpec, event.providerSessionId); } catch (error) { deps.report(error); }
         identify(current, event.providerSessionId);
         deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
       }
@@ -862,7 +1455,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
 function createNativeHost(deps) {
   const { trackSystemInput, ...roles } = createRoleDelivery(deps);
   return {
-    initializeNativeSessions: initializeNativeSessions.bind(null, deps),
+    initializeNativeSessions: createNativeStartup(deps),
     createClaudeProvider: createClaudeProvider.bind(null, deps),
     createCodexProvider: createCodexProvider.bind(null, deps),
     wireNativeSessions: wireNativeSessions.bind(null, deps),

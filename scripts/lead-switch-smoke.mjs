@@ -359,7 +359,7 @@ async function scenario(runtime, searchPath, output, name) {
         assert.ok(['queued', 'delivered'].includes(sent.value.deliveries[0]?.status), JSON.stringify(sent.value.deliveries));
         await waitFor(async () => {
           const history = await page.evaluate(({ projectId, paneId }) => window.agentrix.room.entries(projectId, paneId), { projectId, paneId: id });
-          return history.value?.some(entry => entry.replyTo?.entryId === sent.value.messageId
+          return history.value?.entries.some(entry => entry.replyTo?.entryId === sent.value.messageId
             && entry.replyTo.excerpt === text && entry.blocks.some(block => block.text === 'Fixture role answered while working.'));
         }, 'the role reply quotes the owner message in the same pane');
       });

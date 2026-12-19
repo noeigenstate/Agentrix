@@ -64,6 +64,9 @@ function createRoleNotices(deps) {
   const directory = () => deps.directory ?? deps.app.getPath('userData');
   const folder = () => path.join(directory(), 'terminal-role-notices');
   const fileOf = id => path.join(folder(), id + '.json');
+  // Each member of a signed batch can be delivered separately. Only the desktop writes these receipts.
+  const batchFolder = id => path.join(folder(), id + '.batches');
+  const receipt = (id, run) => path.join(batchFolder(id), run + '.json');
   function journal(id) {
     if (!noticeId(id)) return null;
     // A closed primary pane can start again under the project's id.
@@ -76,7 +79,6 @@ function createRoleNotices(deps) {
       try { data = parseJournal(fs.readFileSync(fileOf(id), 'utf8')); }
       catch (error) {
         if (error.code !== 'ENOENT') {
-          journals.set(id, null);
           deps.report(error);
           return null;
         }
@@ -88,18 +90,34 @@ function createRoleNotices(deps) {
   }
   function hasRoleNotice(id, key, data = journal(id)) {
     if (!data) return false;
+    if (key.closedFor && data.closedWaits?.[key.closedFor]?.includes(noticeKey(key))) return true;
+    if (key.kind === 'finished' && (data.batchNotices?.includes(key.id) || noticeId(key.id) && fs.existsSync(receipt(id, key.id)))) return true;
     return data.nativeNotices?.includes(noticeKey(key)) || data.notices.some(notice => received(notice) &&
       notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
   }
   function markRoleNotice(id, key) {
     const data = journal(id);
-    if (data && !hasRoleNotice(id, key, data)) {
-      const next = { ...data, nativeNotices: [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512) };
+    if (!data) return false;
+    if (!hasRoleNotice(id, key, data)) {
+      const next = { ...data };
+      // Closed registrations guard a live run against an older wait file. They cannot evict delivered
+      // handbacks, and a run that has finished needs no further wait checks.
+      if (key.closedFor) {
+        const prior = data.closedWaits?.[key.closedFor] ?? [];
+        next.closedWaits = { ...data.closedWaits, [key.closedFor]: [...prior, noticeKey(key)] };
+      } else {
+        if (key.kind === 'finished' && noticeId(key.id) && noticeId(key.batch)) writeFileAtomic(receipt(id, key.id), JSON.stringify({ batch: key.batch, id: key.id }));
+        next.nativeNotices = [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512);
+        if (key.kind === 'finished' && data.closedWaits?.[key.id]) {
+          next.closedWaits = { ...data.closedWaits };
+          delete next.closedWaits[key.id];
+        }
+      }
       // Atomic rename keeps the journal whole; a crash before the disk catches up at worst repeats one notice.
       writeFileAtomic(fileOf(id), JSON.stringify(next));
       journals.set(id, next);
     }
-    if (data && key.kind === 'finished') void deps.settleRoleDelivery?.(id, key.id);
+    if (key.kind === 'finished') void deps.settleRoleDelivery?.(id, key.id);
   }
   const warmRoleNotices = () => indexing ??= indexJournals(deps, folder(), journals, forgotten, typed);
   function roleNoticeSender(thread, entry) {
@@ -120,7 +138,7 @@ function createRoleNotices(deps) {
     if (!noticeId(id)) return;
     forget(id);
     if (!ready()) return;
-    try { fs.rmSync(fileOf(id), { force: true }); } catch (error) { deps.report(error); }
+    try { fs.rmSync(fileOf(id), { force: true }); fs.rmSync(batchFolder(id), { force: true, recursive: true }); } catch (error) { deps.report(error); }
   }
   async function pruneOrphanRoleNotices(liveTerminalIds) {
     if (!ready() || !Array.isArray(liveTerminalIds) && !(liveTerminalIds instanceof Set)) return;
@@ -129,7 +147,7 @@ function createRoleNotices(deps) {
       if (!ready()) return;
       if (live.has(id) || deps.store?.findTerminal?.(id) || deps.sessions?.has(id) || forgotten.has(id)) continue;
       forget(id);
-      try { await fs.promises.rm(fileOf(id), { force: true }); } catch (error) { deps.report(error); }
+      try { await fs.promises.rm(fileOf(id), { force: true }); await fs.promises.rm(batchFolder(id), { force: true, recursive: true }); } catch (error) { deps.report(error); }
     }
   }
   return { roleNoticeSender, hasRoleNotice, markRoleNotice, forgetRoleNotices, warmRoleNotices, pruneOrphanRoleNotices };

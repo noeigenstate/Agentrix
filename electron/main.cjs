@@ -20,7 +20,7 @@ const { createImageTools, registerImageIpc } = require('./app/images.cjs');
 const { createProjectHandoff } = require('./app/project-handoff.cjs');
 const { createMemberAvailability, withMemberPresence } = require('./features/native-session/member-availability.cjs');
 const { createMainMemory, registerMemoryIpc } = require('./features/memory/ipc.cjs');
-const { createCloseGuards, createTerminalLifecycle, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
+const { createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals } = require('./app/terminal-lifecycle.cjs');
 const { registerClipboardIpc } = require('./shared/clipboard-ipc.cjs');
 const { registerTerminalIpc, detachTerminalViews } = require('./features/terminal/ipc.cjs');
 const { registerNativeIpc } = require('./features/terminal/native-ipc.cjs');
@@ -41,7 +41,8 @@ const { inspectClaudeExecutable, resolveClaudeExecutable } = require('./features
 const { createLocator } = require('./features/claude-runtime/locator.cjs');
 const { createStoredPathReader } = require('./features/claude-runtime/path-env.cjs');
 const { recoveryWarnings, readJson: readNativeJson, writeJson: writeNativeJson } = require('./features/native-session/storage.cjs');
-const { netRequest, apiEnvironment, listModels } = require('./features/claude-sdk/index.cjs');
+const claudeSdk = () => require('./features/claude-sdk/index.cjs');
+const netRequest = net => claudeSdk().netRequest(net);
 const { adapters, adapterOf, adapterOfModel, bindNativeAdapters, legacyRestoreAgent, support } = require('./features/cli-adapters/registry.cjs');
 const { createSdkLoader } = require('./features/claude-sdk/runtime.cjs');
 const { registerClaudeWorker, registerAgyWorker } = require('./features/native-session/worker.cjs');
@@ -99,7 +100,7 @@ const { acceptShellEvent, PromptMarkers, InputGate } = require('./terminal-input
 const { PromptQueue, promptSummary: summarizeTask, rememberClaudeSource } = require('./prompt-queue.cjs');
 const { CompletionWork } = require('./completion-work.cjs');
 const { createTerminalEnvironment } = require('./terminal-env.cjs');
-const { adoptSystemProxy } = require('./system-proxy.cjs');
+const { adoptSystemProxy, sessionProxy } = require('./system-proxy.cjs');
 const { PreviewResources } = require('./preview-resources.cjs');
 const { createFileCards, documentText } = require('./features/files/file-cards.cjs');
 const { createGeneratedImages, remoteImage } = require('./features/generated-images/generated-images.cjs');
@@ -165,6 +166,19 @@ function captureBranch(project) { probeBranch(project); memory.sync(project); }
 const projectGit = new ProjectGit(id => remoteFor(id));
 const startupErrors = new Map();
 const restorePlans = new Map();
+let restoringPane;
+const isStartupRestore = id => id === restoringPane;
+function startRestored(id, start, options) {
+  const previous = restoringPane;
+  restoringPane = id;
+  try { return start(id, options); } finally { restoringPane = previous; }
+}
+// A pane the startup restore opens: the router tells it from one the owner opens while it starts.
+const restoreAtStartup = id => startRestored(id, restoreTerminal);
+let startupRestores;
+// The pane's startup restore, while it is still to come: the router holds a window's failed start for it.
+const pendingStartupRestore = id => startupRestores?.pending(id);
+const refreshProxy = () => adoptSystemProxy({ session: electronSession.defaultSession }).catch(() => console.warn('System proxy unavailable'));
 const { findProject, folderOf, publicState: readPublicState, reorderTerminals, disposeProjectTerminals } = createPublicState({
   app, t, sessions, startupErrors, restorePlans, getBranch,
   get store() { return store; }, get windowZoom() { return windowZoom; }, get macTitlebar() { return macTitlebar; },
@@ -272,7 +286,9 @@ const host = {
   get sshAuth() { return sshAuth; }, get zshStartup() { return zshStartup; },
   acceptShellEvent, createNativeUsage,
   get agents() { return agents; },
-  claudeBackgroundEnvironment, createNativeSessions, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
+  claudeBackgroundEnvironment, createSdkLoader, electronNet, folderHistory, folderOf, generatedImages,
+  isStartupRestore, startRestored,
+  createNativeSessions: options => createNativeSessions({ ...options, refreshProxy, sessionProxy, isStartupRestore, pendingStartupRestore }),
   inspectClaude, listAgentCommands, netRequest, resolveClaudeExecutable, seatModelRuntimes, stderrTail, support, updateBootstrapLead,
   registerClaudeWorker(options) {
     registerClaudeWorker(options);
@@ -284,7 +300,7 @@ const host = {
       env: () => withoutAppImage(process.env),
       runtimeOf: async adapter => {
         const { id } = adapter.manifest;
-        factory ??= adapter.native.load();
+        factory ??= Promise.resolve(adapter.native.load()).catch(error => { factory = null; throw error; });
         const createRuntime = await factory;
         let treeStopFailure;
         const provider = { create(spec, emit) {
@@ -466,7 +482,7 @@ if (!app.requestSingleInstanceLock()) {
     if (process.platform === 'darwin' && !app.isPackaged && !process.env.AGENTRIX_DATA_DIR) app.dock.setIcon(path.join(root, 'assets/icon-mac.png'));
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     // Before any terminal or agent starts: they inherit the system proxy only through process.env.
-    await adoptSystemProxy({ session: electronSession.defaultSession }).catch(error => console.warn('System proxy:', error.message));
+    await refreshProxy();
     const shellIcon = prepareWindowIcon({ app, shell, root, installed, appUserModelId, relaunchDisplayName });
     const shellIntegration = prepareShellIntegration({ app, integrationDir, agents });
     zshStartup = shellIntegration.startup; shellPathReady = shellIntegration.ready;
@@ -480,11 +496,13 @@ if (!app.requestSingleInstanceLock()) {
       checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
     });
     store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { systemTheme: systemTheme(), report });
+    startupRestores = createStartupRestores(store);
     void host.warmRoleNotices();
     const modelProbes = createModelProbes({
       app, path, fs, seatModelRuntimes, agents, adapters, probeCodex, spawn: require('node:child_process').spawn, codexExecutable, report,
       loadCodexProbe: () => import('./features/codex-app-server/index.cjs'),
-      probeClaude, createSdkLoader, resolveClaudeExecutable, claudeLocator, apiEnvironment, listModels, netRequest, electronNet,
+      probeClaude, createSdkLoader, resolveClaudeExecutable, claudeLocator, netRequest, electronNet,
+      get apiEnvironment() { return claudeSdk().apiEnvironment; }, get listModels() { return claudeSdk().listModels; },
       get claudeRuntime() { return claudeRuntime; },
     });
     routing = new RoutingStore({ dataDir: app.getPath('userData'), guideFile: path.join(app.isPackaged ? process.resourcesPath : path.join(root, 'resources'), 'routing', 'model-routing.md'),
@@ -526,10 +544,6 @@ if (!app.requestSingleInstanceLock()) {
     await startNativeWithWarnings({
       store, start: initializeNativeSessions, report: error => console.error('Native session startup:', error),
       recover: () => recoveryWarnings(path.join(app.getPath('userData'), 'native-session'), true),
-      onFailure: () => {
-        try { dispatchControl?.close(); } catch (error) { console.error('Dispatch control cleanup:', error); }
-        dispatchControl = null; controlAddress = null; nativeSessions = null;
-      },
     });
     sshAuth = await new SSHAuthServer(queue => send('ssh:auth-changed', queue)).start();
     updateManager = new UpdateManager({
@@ -545,7 +559,7 @@ if (!app.requestSingleInstanceLock()) {
     registerApplicationIpc({
       createIpcAdapter, ipcMain, devUrl, t, report, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
       registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
-      registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
+      registerSshIpc, getSSHInfo, sshAuth, startTerminal, ownerStartsTerminal: host.ownerStartsTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
       allowEditorClose, liveTerminalCount, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls, publicState, projectImageAuto, fs,
@@ -593,7 +607,8 @@ if (!app.requestSingleInstanceLock()) {
     cliUpdates.start();
     sweepLeadHandoffs();
     await firstLooksSettled();
-    restoreTerminals({ store, restorePlans, startupErrors, startTerminal: restoreTerminal, broadcast, isQuitting: () => quitting });
+    restoreTerminals({ store, restorePlans, startupErrors, broadcast, isQuitting: () => quitting,
+      startTerminal: restoreAtStartup, startupRestores });
     void host.pruneOrphanRoleNotices(store.projects.flatMap(projectTerminalIds)).catch(report);
   }).catch(error => {
     dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));

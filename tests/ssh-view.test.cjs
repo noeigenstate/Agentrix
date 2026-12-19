@@ -7,7 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { SSHAuthServer } = require('../electron/ssh-auth.cjs');
 const { RemoteConnection } = require('../electron/remote-connection.cjs');
-const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
+const { createTerminalLifecycle, restoreTerminals } = require('../electron/app/terminal-lifecycle.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
 const { createSshView } = require('../electron/features/ssh/view.cjs');
@@ -46,6 +46,7 @@ function provider(agent, pane) {
       const open = async mode => {
         stream.provider(spec.providerSessionId || null);
         stream.publish('session.state', { state: 'starting', reason: null });
+        if (pane.beforeOpen) await pane.beforeOpen();
         if (pane.failure) throw pane.failure;
         const remote = new pane.host.RemoteConnection({ ...pane.host.findProject(spec.terminalId), id: spec.terminalId },
           { integrationDir, auth: pane.auth, sessionKey: spec.sessionKey, codingPath: spec.cwd, native: true });
@@ -134,6 +135,104 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
 }
 
 const stays = '这里仍是终端，输入 agentrix 可进入 Agentrix 版面。';
+
+test('a window retry after a refused SSH resume reopens the saved conversation with or without a live shell', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), { host } = pane;
+  for (const live of [false, true]) {
+    const { id } = pane.add(live ? '/srv/live' : '/srv/exited'), threadId = randomUUID();
+    pane.store.setRestore(id, { terminal: true, codex: true, agent: 'codex', threadId });
+    pane.failure = Object.assign(new Error('Sign in required'), { code: 'codex_auth_required' });
+    await assert.rejects(host.nativeSessions.start(id, { agent: 'codex', resume: true }), { code: pane.failure.code });
+    assert.equal(host.nativeSessions.startupBlocked(id), true);
+    pane.failure = null;
+    if (live) {
+      host.startTerminal(id);
+      await waitFor(() => pane.shell(id), 'the existing shell');
+    }
+    host.ownerStartsTerminal(id);
+    await waitFor(() => pane.view(id) && !host.sshViewOpening(id), 'the retried view');
+    host.ownerStartsTerminal(id);
+    assert.deepEqual([host.nativeSessions.startupBlocked(id), pane.opened.at(-1).id, pane.fixture.network.asked, pane.reports], [false, threadId, 1, []]);
+  }
+});
+
+test('cancelling the SSH shell login leaves the scheduled restore quiet until the owner retries', async t => {
+  const pane = await paneHost(t), { host } = pane, { id } = pane.add(), threadId = randomUUID();
+  host.RemoteConnection = class extends RemoteConnection {
+    constructor(project, options) { super(project, options, () => ({ attach: () => 1, detach() {}, send() {} })); }
+  };
+  pane.store.setRestore(id, { terminal: true, codex: true, agent: 'codex', threadId, interrupted: true });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  restoreTerminals({ ...host, startTerminal: host.restoreTerminal, isQuitting: () => false });
+  host.ownerStartsTerminal(id);
+  const shell = pane.sessions.get(id), error = Object.assign(new Error('Cancelled'), { code: 'ssh_auth_cancelled' });
+  shell.terminal.fail(error);
+  await assert.rejects(shell.terminal.ready, error);
+  t.mock.timers.tick(0);
+  assert.deepEqual([host.nativeSessions.startupBlocked(id), pane.sessions.get(id).error, pane.opened, pane.store.findTerminal(id).record.restore.threadId], [true, error.message, [], threadId]);
+  host.ownerStartsTerminal(id);
+  const next = pane.sessions.get(id);
+  next.terminal.fail(new Error('Offline'));
+  await assert.rejects(next.terminal.ready, /Offline/);
+  assert.deepEqual([next !== shell, host.nativeSessions.startupBlocked(id), pane.reports], [true, false, []]);
+});
+
+test("the window's own start that reaches a shell the restore just opened changes nothing: the network is still asked and a typed line still keeps the terminal",
+  { timeout: 40000 }, async t => {
+    const pane = await paneHost(t), command = 'curl -I www.google.com';
+    const closed = pane.add('/srv/closed');
+    pane.fixture.network.answer = 'no_curl';
+    pane.host.startTerminal(closed.id);
+    pane.host.ownerStartsTerminal(closed.id);
+    await waitFor(() => pane.notices(closed.id).length, 'the line saying why');
+    assert.deepEqual([pane.notices(closed.id), pane.shell(closed.id)], [[`[Agentrix] 远端没有 curl，无法用 ${command} 检查外网。${stays}`], true]);
+
+    const typed = pane.add('/srv/typed');
+    let answer;
+    pane.fixture.network.answer = 'reachable';
+    pane.fixture.network.wait = new Promise(resolve => { answer = resolve; });
+    pane.host.startTerminal(typed.id);
+    await waitFor(() => pane.fixture.network.asked === 2 && pane.shell(typed.id), 'the question');
+    pane.type(typed.id, 'echo draft\r');
+    pane.host.ownerStartsTerminal(typed.id);
+    answer();
+    await waitFor(() => pane.notices(typed.id).length, 'the line at the prompt');
+    assert.deepEqual([pane.notices(typed.id), pane.shell(typed.id), pane.opened, pane.reports],
+      [[`[Agentrix] 你已经在用这个终端，没有自动切换。${stays}`], true, [], []]);
+  });
+
+test("a cancelled login of the owner's own split waits for the owner too, and the split stays a terminal", async t => {
+  const pane = await paneHost(t), { host } = pane, project = pane.add();
+  host.RemoteConnection = class extends RemoteConnection {
+    constructor(found, options) { super(found, options, () => ({ attach: () => 1, detach() {}, send() {} })); }
+  };
+  const split = pane.store.addTerminal(project.id, { ownerShell: true });
+  host.ownerStartsTerminal(split);
+  const shell = pane.sessions.get(split), error = Object.assign(new Error('Cancelled'), { code: 'ssh_auth_cancelled' });
+  shell.terminal.fail(error);
+  await assert.rejects(shell.terminal.ready, error);
+  assert.equal(host.nativeSessions.startupBlocked(split), true);
+  host.restoreTerminal(split);
+  assert.equal(pane.sessions.get(split), shell, 'the scheduled restore opens no second connection');
+  host.ownerStartsTerminal(split);
+  assert.deepEqual([pane.sessions.get(split) !== shell, host.nativeSessions.startupBlocked(split), pane.opened, pane.reports], [true, false, [], []]);
+});
+
+test('closing the primary SSH pane during restore keeps it closed after the late failure', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), { host } = pane, { id } = pane.add();
+  pane.store.addTerminal(id, { ownerShell: true });
+  pane.store.setRestore(id, { terminal: true, codex: true, agent: 'codex', threadId: randomUUID() });
+  const started = Promise.withResolvers(), pending = Promise.withResolvers();
+  pane.beforeOpen = () => { started.resolve(); return pending.promise; };
+  host.restoreTerminal(id);
+  await started.promise;
+  host.disposeTerminal(id);
+  pane.store.removeTerminal(id);
+  pending.reject(new Error('Closed'));
+  await waitFor(() => !host.sshViewOpening(id), 'the failed view to release the login');
+  const saved = new WorkspaceStore(pane.store.filename).findTerminal(id).record;
+  assert.deepEqual([pane.sessions.has(id), saved.primaryTerminalClosed, saved.restore.terminal, pane.reports], [false, true, false, []]);
+});
 
 test('an SSH pane opens as a terminal and goes on to the Agentrix view once the server reaches the outside network: the same pane, one login',
   { timeout: 40000 }, async t => {
@@ -244,6 +343,18 @@ test('agentrix typed in the owner’s own split is refused with a line: the spli
     assert.deepEqual([project.terminals[0].ownerShell, pane.shell(split), pane.opened, pane.fixture.network.asked], [undefined, true, [], 0]);
   });
 
+test("the owner's own split that is still signing in as the main pane closes stays a terminal: nothing is asked of the network and no line is said",
+  { timeout: 40000 }, async t => {
+    const pane = await paneHost(t), project = pane.add();
+    const split = pane.store.addTerminal(project.id, { ownerShell: true });
+    pane.host.startTerminal(split);
+    pane.store.removeTerminal(project.id);
+    await waitFor(() => pane.shell(split) && pane.idle(split), 'the split at its prompt');
+    pane.type(split, 'echo here\r');
+    await waitFor(() => pane.text(split).includes('echo here'), 'the echo');
+    assert.deepEqual([pane.shell(split), pane.notices(split), pane.opened, pane.fixture.network.asked, pane.reports], [true, [], [], 0, []]);
+  });
+
 test('agentrix in a lone SSH split clears a stale owner shell flag before opening the view', { timeout: 40000 }, async t => {
   const pane = await paneHost(t), project = pane.add(), split = pane.store.addTerminal(project.id, { ownerShell: true });
   pane.host.startTerminal(split);
@@ -318,16 +429,15 @@ test('restarting a pane that shows the view opens its terminal and asks the netw
     assert.deepEqual([pane.opened[2].mode, pane.opened[2].id, pane.reports], ['resume', threadId, []]);
   });
 
-test('restarting a pane whose conversation has no turn yet opens the view on a new conversation, with no failure line', { timeout: 40000 }, async t => {
+test('an owner restart resumes the confirmed SSH thread even before the first turn', { timeout: 40000 }, async t => {
   const pane = await paneHost(t), project = pane.add();
   pane.host.startTerminal(project.id);
   await waitFor(() => pane.view(project.id), 'the view');
-  const [{ id: unsaved }] = pane.opened;
-  assert.equal(project.restore.threadId ?? null, null, 'the CLI has not kept a conversation with no turn');
+  const [{ id }] = pane.opened;
+  assert.equal(project.restore.threadId, id);
   assert.equal(await pane.host.restartPane(project.id), true);
   await waitFor(() => pane.opened.length === 2 && pane.view(project.id), 'the view again');
-  assert.equal(pane.opened[1].mode, 'start');
-  assert.notEqual(pane.opened[1].id, unsaved);
+  assert.deepEqual([pane.opened[1].mode, pane.opened[1].id], ['resume', id]);
   assert.deepEqual([pane.notices(project.id), pane.reports], [[], []]);
 });
 

@@ -3,7 +3,7 @@ const { projectTerminalIds } = require('./public-state.cjs');
 const { restartPane } = require('./terminal-lifecycle.cjs');
 
 function registerApplicationIpc(host) {
-  const { createIpcAdapter, ipcMain, devUrl, t, report, nativeSessions, registerUnavailableNative, registerRoutingIpc, routing, dialog, store,
+  const { createIpcAdapter, ipcMain, devUrl, t, report, registerRoutingIpc, routing, dialog, store,
     registerAgentsIpc, agents, shell, sessions, findProject, dashboard, interventions,
     registerSshIpc, getSSHInfo, sshAuth, startTerminal, startupErrors, broadcast, registerUpdatesIpc, updateManager, updateStoreSettings,
     allowEditorClose, liveTerminalCount, registerFilesIpc, remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
@@ -24,8 +24,7 @@ function registerApplicationIpc(host) {
     handle('room:stop-and-resume', host.roomHost.stopAndResume);
     handle('room:entries', host.roomHost.entries);
   }
-  if (nativeSessions) nativeSessions.register(handle);
-  else registerUnavailableNative(handle);
+  registerNativeRequests(host, handle);
   if (host.waitStuckRole) handle('agents:wait-stuck-role', host.waitStuckRole);
   registerTitlebarState(host, listen);
   registerRoutingIpc({ handle, routing, memberPresence: host.memberPresence });
@@ -55,6 +54,18 @@ function registerApplicationIpc(host) {
   registerAppTerminal(host, { handle, listen });
   registerClipboardIpc({ handle, clipboardWrites, clipboard });
   registerWindowIpc({ handle, listen, getWindow: () => host.window, requestQuit });
+}
+
+// Electron allows one handler per channel. Keep the sender check in place while the native service recovers.
+function registerNativeRequests(host, handle) {
+  const live = new Map();
+  host.registerUnavailableNative((name, fallback) => {
+    if (name === 'native:start' || name === 'native:resume') return handle(name, fallback);
+    handle(name, (...args) => {
+      if (!live.size) host.nativeSessions?.register?.((channel, fn) => live.set(channel, fn));
+      return (live.get(name) ?? fallback)(...args);
+    });
+  });
 }
 
 function registerCallFile(host, handle) {
@@ -170,13 +181,15 @@ async function confirmProjectRestart(host, id, panes) {
 function registerAppTerminal(host, { handle, listen }) {
   const { registerTerminalIpc, findProject, sessions, nativeSpecs, startTerminal, store, fs, handoffFile, confirmTerminalClose, restorePlans,
     disposeTerminal, startupErrors, broadcast, scheduleState, send } = host;
+  // A start the window asks for is the owner asking: it ends a pane's wait for the owner, which a startup restore never does.
+  const ownerStart = host.ownerStartsTerminal ? Object.assign(id => host.ownerStartsTerminal(id), startTerminal) : startTerminal;
   return registerTerminalIpc({ handle, listen, findProject, getSession: id => sessions.get(id),
-    hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal,
+    hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), startTerminal: ownerStart,
     addTerminal: (id, options) => store.addTerminal(id, options), removeTerminal: id => { store.removeTerminal(id); fs.promises.rm(handoffFile(id), { force: true }).catch(() => {}); },
     confirmTerminalClose, confirmProjectRestart: (id, panes) => confirmProjectRestart(host, id, panes), forgetRestorePlan: id => restorePlans.delete(id),
     disposeTerminal, restartPane: id => restartPane(host, id), clearStartupError: id => startupErrors.delete(id), broadcast, scheduleState, send,
     getActiveTerminal: () => host.activeTerminal, setActiveTerminal: value => { host.activeTerminal = value; }, setActiveFileTree: value => { host.activeFileTree = value; } });
 }
 
-module.exports = { registerApplicationIpc, registerCallFile, registerTitlebarState, registerImageSave,
+module.exports = { registerApplicationIpc, registerNativeRequests, registerCallFile, registerTitlebarState, registerImageSave,
   registerAppTerminal, registerAppWorkspace, removeProject, runningWork };

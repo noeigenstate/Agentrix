@@ -13,7 +13,9 @@ dialog { color: var(--text-1); }
 .settings-section:not([hidden]) { animation: settings-fade-in var(--motion-enter) var(--ease-out); }
 @keyframes settings-dialog-in { from { opacity: 0; transform: scale(.97); } }
 @keyframes settings-fade-in { from { opacity: 0; } }
-.dialog-content { padding: 24px; }
+/* Words keep sub-pixel edges only on a plain opaque box: the dialog's round card over its see-through scrim is none, so what it holds has the card's colour too.
+   A list that scrolls in a dialog is positioned, so it is painted after the words around it: painted among them, it cuts them off from this ground. */
+.dialog-content { padding: 24px; background: var(--bg-card); }
 .dialog-heading { display: flex; align-items: center; justify-content: space-between; }
 .dialog-heading h2 { margin: 8px 0 0; font-size: 20px; font-weight: 600; }
 .dialog-footer { display: flex; align-items: center; justify-content: space-between; margin-top: 20px; }
@@ -85,9 +87,14 @@ dialog { color: var(--text-1); }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
 
 /* Settings as two panes: the categories on the left, the chosen one on the right. The dialog keeps one size, so moving between categories never makes it jump. */
-.settings-dialog.settings-paned { width: min(1120px, calc(100vw - 40px)); max-width: none; height: min(760px, calc(100vh - 40px)); max-height: none; overflow: hidden; }
+.settings-dialog.settings-paned { width: min(1120px, calc(100vw - 40px)); max-width: none; height: min(760px, calc(100vh - 40px)); max-height: none; overflow: visible; isolation: isolate; }
+/* Its parts reach the round corners, where their words need more than .dialog-content's flat ground. As in the member window (member-window.css), the dialog clips nothing: a
+   square sheet lies 5px in, inside the corners, the page has one of its own, and the sidebar, the head and the page are clipped boxes that round the corners they reach. */
+.settings-paned::before, .settings-pane::before { content: ''; position: absolute; inset: 0; z-index: -1; background: var(--bg-card); }
+.settings-paned::before { inset: 5px; }
 .settings-shell { display: grid; grid-template-columns: 260px minmax(0, 1fr); height: 100%; }
-.settings-sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 12px 16px; border-right: 1px solid var(--divider); background: var(--bg-sidebar); }
+.settings-sidebar { display: flex; flex-direction: column; min-height: 0; padding: 24px 12px 16px; border-right: 1px solid var(--divider);
+  border-radius: 15px 0 0 15px; overflow: clip; background: var(--bg-sidebar); }
 .settings-brand { padding: 0 12px 16px; }
 .settings-brand h2 { margin: 4px 0 0; font-size: 16px; font-weight: 600; }
 .settings-nav { display: flex; flex-direction: column; gap: 4px; }
@@ -99,11 +106,12 @@ dialog { color: var(--text-1); }
 .settings-sidebar-footer { display: flex; flex-direction: column; align-items: flex-start; gap: 4px; margin-top: auto; padding: 12px 4px 0; border-top: 1px solid var(--divider); }
 .settings-sidebar-footer .text-button { display: inline-flex; align-items: center; gap: 8px; padding: 8px 8px; font-size: 12px; }
 .settings-main { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
-.settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 100px; padding: 0 80px 0 40px; border-bottom: 1px solid var(--divider); }
+.settings-main-head { position: relative; display: flex; flex: none; flex-direction: column; justify-content: center; box-sizing: border-box; height: 100px;
+  padding: 0 80px 0 40px; border-bottom: 1px solid var(--divider); border-top-right-radius: 15px; overflow: clip; background: var(--bg-card); }
 .settings-main-head h3 { margin: 0; font-size: 24px; font-weight: 600; line-height: 32px; }
 .settings-main-head p { margin: 4px 0 0; font-size: 13px; line-height: 20px; color: var(--text-2); }
 .settings-close { position: absolute; top: 16px; right: 24px; }
-.settings-pane { flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; background: var(--bg-card); }
+.settings-pane { position: relative; isolation: isolate; flex: 1; min-height: 0; overflow: auto; padding: 8px 40px 32px; border-bottom-right-radius: 15px; background: var(--bg-card); }
 .settings-pane > * { max-width: 800px; margin-inline: auto; }
 /* Buttons in Settings are 36px (the app's own are 32); the categories' rows already are. */
 .settings-paned .button { height: 36px; }
@@ -116,7 +124,9 @@ dialog { color: var(--text-1); }
 }
 @media (max-width: 640px) {
   .settings-shell { grid-template-columns: 1fr; grid-template-rows: auto minmax(0, 1fr); }
-  .settings-sidebar { padding: 16px 12px 8px; border-right: 0; }
+  .settings-sidebar { padding: 16px 12px 8px; border-right: 0; border-radius: 15px 15px 0 0; }
+  .settings-main-head { border-top-right-radius: 0; }
+  .settings-pane { border-bottom-left-radius: 15px; }
   .settings-brand, .settings-sidebar-footer { display: none; }
   .settings-nav { flex-direction: row; flex-wrap: wrap; }
   .settings-nav button { width: auto; }

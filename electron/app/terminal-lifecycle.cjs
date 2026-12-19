@@ -5,6 +5,7 @@ const { adapterOf: defaultAdapterOf, legacyRestoreAgent: defaultLegacyRestoreAge
 // A pane is the owner's own shell or a native conversation. A shell reports only where its prompt is; every CLI typed
 // in it runs untracked, as in any other terminal.
 const TERMINAL_EXIT_TIMEOUT_MS = 5000;
+const HISTORY_LENGTH = 1024 * 1024;
 const RESTARTING = new WeakMap();
 function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allowEditorClose, t, setQuitting }) {
   const liveTerminalCount = () => [...sessions.values()].filter(s => s.status !== 'exited').length;
@@ -53,14 +54,40 @@ function createCloseGuards({ app, dialog, getWindow, sessions, findProject, allo
   return { confirmTerminalClose, requestQuit, liveTerminalCount };
 }
 
-function restoreTerminals({ store, restorePlans, startupErrors, startTerminal, broadcast, isQuitting }) {
-  if (!store.settings.restoreSessions || process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST_RESTORE !== '1') return;
-  const terminals = store.projects.flatMap(project => [project, ...(project.terminals || [])].filter(record => record.restore === null || record.restore?.terminal));
+// The panes a startup restore opens, in the order it opens them.
+function restorable(store) {
+  if (!store.settings.restoreSessions || process.env.AGENTRIX_DATA_DIR && process.env.AGENTRIX_TEST_RESTORE !== '1') return [];
+  return store.projects.flatMap(project => [project, ...(project.terminals || [])].filter(record => record.restore === null || record.restore?.terminal));
+}
+
+// The startup restores still to come, by pane. A window's own start that fails early waits for its pane's restore
+// instead of reporting a failure that restore is about to mend.
+function createStartupRestores(store) {
+  const waiting = new Map();
+  for (const { id } of restorable(store)) {
+    let done;
+    waiting.set(id, { promise: new Promise(resolve => { done = resolve; }), done });
+  }
+  const settle = id => { waiting.get(id)?.done(); waiting.delete(id); };
+  return {
+    pending: id => waiting.get(id)?.promise,
+    settle,
+    // Settles every pane no restore will come for.
+    only(ids) { for (const id of [...waiting.keys()]) if (!ids.includes(id)) settle(id); },
+  };
+}
+
+function restoreTerminals({ store, restorePlans, startupErrors, startTerminal, broadcast, isQuitting, startupRestores }) {
+  const terminals = restorable(store);
+  startupRestores?.only(terminals.map(record => record.id));
   terminals.forEach((record, index) => {
     if (record.restore === null || record.restore.codex) restorePlans.set(record.id, { codex: record.restore?.codex === true, cwd: record.restore?.cwd });
     const timer = setTimeout(() => {
-      if (isQuitting() || !store.settings.restoreSessions || !store.findTerminal(record.id) || record.restore?.terminal === false) return;
-      try { startTerminal(record.id); } catch (error) { restorePlans.delete(record.id); startupErrors.set(record.id, error.message); broadcast(); }
+      // The restore has entered the router, or will not come: either way nothing waits for it any longer.
+      try {
+        if (isQuitting() || !store.settings.restoreSessions || !store.findTerminal(record.id) || record.restore?.terminal === false) return;
+        try { startTerminal(record.id); } catch (error) { restorePlans.delete(record.id); startupErrors.set(record.id, error.message); broadcast(); }
+      } finally { startupRestores?.settle(record.id); }
     }, index * 300);
     timer.unref?.();
   });
@@ -123,6 +150,9 @@ function restoreTerminal(deps, id) {
       return opened;
     });
   }
+  // The owner cancelled the sign-in, or the server refused this window's own start: opening the terminal would ask again
+  // and clear the reason shown, so the pane waits for the owner.
+  if (found?.project.kind === 'ssh' && deps.nativeSessions?.startupBlocked?.(id)) return void deps.restorePlans.delete(id);
   deps.startTerminal(id);
   reconcileLead();
 }
@@ -161,17 +191,20 @@ function startTerminal(deps, shellCache, id) {
   const shell = project.kind === 'ssh' ? { kind: 'bash', file: null } : localShell(deps, shellCache, true), shellKind = shell.kind;
   const bootstrapFile = project.kind !== 'ssh' ? deps.path.join(deps.runtimeDir, `${id}.json`) : null;
   const env = deps.createTerminalEnvironment(deps.withoutAppImage(process.env), bootstrapFile || '');
+  const size = { cols: 90, rows: project.kind === 'ssh' ? 24 : 22 }; // RemoteConnection opens its PTY at 90 by 24.
   let spawned;
   try {
     if (bootstrapFile) deps.writeBootstrap({ file: bootstrapFile, eventServer: deps.eventServer, projectId: id, projectPath: startPath, sessionKey });
-    spawned = spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process });
+    spawned = spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process, size });
   } catch (error) {
     cleanupTerminalFiles(deps, { bootstrapFile, sessionId });
     throw error;
   }
   const s = {
     terminal: spawned.terminal, terminalId: id, projectId: project.id, sessionId, sessionKey, bootstrapFile, shellKind,
-    status: 'starting', ready: false, cliActive: false, codexAvailable: null, seq: 0, chunks: [], startupDeadlines: [], bytes: 0, pending: '', flushTimer: null, error: null,
+    status: 'starting', ready: false, cliActive: false, codexAvailable: null, seq: 0, chunks: [], dropped: 0, startupDeadlines: [], bytes: 0, pending: '', flushTimer: null, error: null,
+    // sizes: where each size starts in the output, counted from before the last trimmed characters (electron/features/terminal/ipc.cjs).
+    size, sizes: [{ at: 0, ...size }], trimmed: 0,
     // Command Prompt reports its prompts through markers in its output instead of the event pipe.
     prompts: shellKind === 'cmd' ? new deps.PromptMarkers() : null,
     codexOnPath: shellKind === 'cmd' ? deps.onPath('codex', spawned.env) : null,
@@ -179,15 +212,46 @@ function startTerminal(deps, shellCache, id) {
   bindTerminalInput(deps, s);
   deps.sessions.set(id, s);
   bindTerminalEvents(deps, s, project, spawned.env);
-  // An SSH pane that is not the owner's own terminal goes on to the Agentrix view (electron/features/ssh/view.cjs).
-  if (project.kind === 'ssh' && !deps.store.findTerminal(id)?.record.ownerShell) deps.enterSshView?.(id, s);
+  // An SSH pane goes on to the Agentrix view, which leaves the owner's own terminal a terminal (electron/features/ssh/view.cjs).
+  if (project.kind === 'ssh') deps.enterSshView?.(id, s, deps.store.findTerminal(id)?.record.ownerShell === true);
+}
+
+// The most bytes the server's side writes in one go (Worker.input in integration/remote-worker.py). It drops more without a word, and
+// ends the terminal over much more.
+const REMOTE_INPUT_BYTES = 1024 * 1024;
+
+// false: the shell's side did not take it. A connection to a server says so of what it sends, and takes nothing before it is ready.
+function writeShell(terminal, data) {
+  if (!terminal.send) return terminal.write(data) !== false;
+  const bytes = Buffer.from(data);
+  return bytes.length <= REMOTE_INPUT_BYTES && terminal.connected && !terminal.exited
+    && terminal.send({ op: 'input', data: bytes.toString('base64') });
 }
 
 function bindTerminalInput(deps, s) {
   const { terminal, terminalId: id } = s;
   s.gate = new deps.InputGate(data => {
-    if (deps.sessions.get(id) === s && s.status !== 'exited') terminal.write(data);
-  }, { hasView: () => !!s.replyView });
+    if (deps.sessions.get(id) !== s || s.status === 'exited') return false;
+    try { return writeShell(terminal, data); }
+    catch (error) {
+      deps.diagnosticLog?.record({ event: 'terminal_write_failed', terminalId: id, code: error.code, reason: error.message });
+      throw error;
+    }
+  }, { hasView: () => !!s.replyView, report: deps.report });
+}
+
+// Keeps the newest reads that fit. A dropped read stays as an empty string until half the list is dropped: taking each off
+// the front moves the whole list, which held main for seconds behind a million small reads. Deadlines keep their reads' index.
+function trimHistory(s) {
+  while (s.bytes > HISTORY_LENGTH && s.dropped < s.chunks.length - 1) {
+    const { length } = s.chunks[s.dropped];
+    s.bytes -= length; s.trimmed += length;
+    s.chunks[s.dropped++] = '';
+  }
+  if (s.dropped * 2 <= s.chunks.length) return;
+  s.chunks.splice(0, s.dropped);
+  s.startupDeadlines?.splice(0, s.dropped);
+  s.dropped = 0;
 }
 
 function bindTerminalEvents(deps, s, project, env) {
@@ -197,11 +261,13 @@ function bindTerminalEvents(deps, s, project, env) {
   if (local) deps.restorePlans.delete(id);
   deps.store.setRestore(id, { terminal: true, ...(!deps.restorePlans.has(id) && { codex: false }), ...(local && { nativeTransport: null }) });
   deps.startupErrors.delete(id);
-  const flush = () => {
+  // Every packet of an ended shell says so. ended: the one its views are told with, also when there is no output left.
+  const flush = ended => {
     clearTimeout(s.flushTimer); s.flushTimer = null;
-    if (!s.pending) return;
+    if (!s.pending && !ended) return;
     const seq = ++s.seq;
-    deps.send('terminal:data', { id, sessionId, seq, data: s.pending, replyView: s.replyView, needsAck: s.gate.ackSeq === seq });
+    deps.send('terminal:data', { id, sessionId, seq, data: s.pending, replyView: s.replyView, needsAck: s.gate.ackSeq === seq,
+      ...(s.status === 'exited' && { exited: true }) });
     s.pending = '';
   };
   s.flush = flush;
@@ -214,10 +280,7 @@ function bindTerminalEvents(deps, s, project, env) {
     const deadline = s.gate.output(data, s.seq + 1);
     s.startupDeadlines?.push(deadline);
     s.chunks.push(data); s.bytes += data.length; s.pending += data;
-    while (s.bytes > 1024 * 1024 && s.chunks.length > 1) {
-      s.bytes -= s.chunks.shift().length;
-      s.startupDeadlines?.shift();
-    }
+    trimHistory(s);
     if (s.pending.length > 65536) flush();
     else if (!s.flushTimer) s.flushTimer = setTimeout(flush, 16);
   });
@@ -228,13 +291,18 @@ function bindTerminalEvents(deps, s, project, env) {
   });
   terminal.onExit(({ exitCode }) => {
     if (deps.sessions.get(id) !== s) return;
-    flush();
+    // The end comes first and for good: a window that cannot be told changes nothing of it.
     s.status = 'exited'; s.ready = false;
-    deps.restorePlans.delete(id);
-    if (terminal.error || exitCode) s.error = terminal.error || deps.t('终端已退出（代码 {code}）。', { code: exitCode });
-    if (!deps.quitting && !exitCode) deps.store.setRestore(id, { terminal: false, codex: false });
-    cleanupTerminalFiles(deps, s);
-    deps.broadcast();
+    s.gate.dispose();
+    try { flush(true); }
+    catch (error) { deps.report?.(error); }
+    finally {
+      deps.restorePlans.delete(id);
+      if (terminal.error || exitCode) s.error = terminal.error || deps.t('终端已退出（代码 {code}）。', { code: exitCode });
+      if (!deps.quitting && !exitCode) deps.store.setRestore(id, { terminal: false, codex: false });
+      cleanupTerminalFiles(deps, s);
+      deps.broadcast();
+    }
   });
   deps.captureBranch(project);
   deps.broadcast();
@@ -301,7 +369,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   if (!preserveSwitch || discardStaged) cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls);
 }
 
-function spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process }) {
+function spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, process, size }) {
   const shellKind = shell.kind;
   // zsh and Bash learn where to report from their environment (integration/zsh-integration.zsh and
   // bash-integration.bash); Bash reports through integration/agent-event.cjs run by this executable as Node.
@@ -312,7 +380,7 @@ function spawnTerminal(deps, { project, shell, id, sessionKey, startPath, env, p
     // Every glibc since 2.35 has C.UTF-8; a Linux desktop session normally sets LANG itself.
     locale: process.platform === 'darwin' ? deps.terminalLocale(deps.app.getPreferredSystemLanguages()) : 'C.UTF-8' };
   if (local) env = shellKind === 'zsh' ? deps.zshEnvironment(env, integration) : deps.shellEnvironment(env, integration);
-  const terminalOptions = { name: 'xterm-256color', cols: 90, rows: 22, cwd: startPath, env,
+  const terminalOptions = { name: 'xterm-256color', ...size, cwd: startPath, env,
     ...(!['zsh', 'bash'].includes(shellKind) ? { useConpty: true, useConptyDll: true } : {}) };
   const terminal = project.kind === 'ssh' ? new deps.RemoteConnection({ ...project, id }, {
     integrationDir: deps.integrationDir, auth: deps.sshAuth, sessionKey, onEvent: deps.onEvent, codingPath: startPath, askpassPath: deps.prepareAskpass(),
@@ -457,4 +525,4 @@ function createTerminalLifecycle(deps) {
   };
 }
 
-module.exports = { createCloseGuards, createTerminalLifecycle, restoreTerminals, restartPane };
+module.exports = { createCloseGuards, createTerminalLifecycle, createStartupRestores, restoreTerminals, restartPane };

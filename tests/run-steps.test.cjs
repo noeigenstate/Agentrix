@@ -84,6 +84,8 @@ test('phases are the ones the run went through in first-seen order, and a return
   assert.deepEqual(progress.phases.map(mark => [mark.phase, mark.state]), [['learn', 'passed'], ['edit', 'stopped'], ['check', 'passed'], ['report', 'passed']]);
   progress = progressOf(stepsOf(events), { live: false, failed: false, result: { edited: 4, checks: { passed: 5, failed: 1 } } });
   assert.deepEqual(progress.counts.slice(0, 2), [{ key: 'edited', value: 4, failed: 0 }, { key: 'checks', value: 6, failed: 1 }], 'the recorded result wins');
+  progress = progressOf(stepsOf(events), { live: false, failed: false, result: { edited: 0, checks: { passed: 0, failed: 0 } } });
+  assert.deepEqual(progress.counts, progressOf(stepsOf(events), { live: true, failed: false }).counts, 'a finished run with nothing recorded keeps the counts it had while it ran');
   assert.deepEqual(progressOf([], { live: true, failed: false }), { phases: [{ phase: 'report', state: 'end', steps: 0, visits: 0 }], current: null, stretches: [], counts: [], latest: null });
   assert.deepEqual(PHASES, ['learn', 'research', 'edit', 'command', 'check', 'look', 'ask', 'report']);
 });

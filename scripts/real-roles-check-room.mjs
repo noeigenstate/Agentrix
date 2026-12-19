@@ -35,7 +35,7 @@ export async function ipc(page, name, ...args) {
 export function roomOf(ctx) {
   const { projectId, terminalId } = ctx;
   return {
-    entries: async () => (await ipc(ctx.page, 'room.entries', projectId, terminalId)) ?? [],
+    entries: async () => (await ipc(ctx.page, 'room.entries', projectId, terminalId))?.entries ?? [],
     members: async () => (await ipc(ctx.page, 'room.members', projectId, terminalId)) ?? [],
     run: runId => ipc(ctx.page, 'runView', projectId, runId),
     lead: () => ipc(ctx.page, 'nativeSession.snapshot', terminalId),

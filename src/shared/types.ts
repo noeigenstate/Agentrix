@@ -165,10 +165,22 @@ export type Workspace = { projects: Project[]; settings: Settings; warning: stri
   localShell: { kind: 'bash' | 'zsh'; zsh: boolean } | null;
   // The interface zoom in effect, in percent of the system scale: the chosen one, or what 自动 picked for the window's display.
   uiZoom: number };
-type TerminalOutput = { sessionId: string | null; seq: number; data: string };
-type TerminalSnapshot = TerminalOutput & { first?: boolean };
-type TerminalView = { sessionId: string; viewId: string };
+// exited: the shell has ended for good. Output it still had on the way can follow, marked alike.
+type TerminalOutput = { sessionId: string | null; seq: number; data: string; exited?: boolean };
+// cols and rows: the size the PTY has now. sizes: the size each part of data was printed at, from index at on; the first starts at 0
+// and the last is cols by rows. Several that start alike were taken one after the other with nothing printed between them.
+type TerminalSize = { cols: number; rows: number };
+type TerminalSnapshot = TerminalOutput & { first?: boolean; sizes?: ({ at: number } & TerminalSize)[] } & Partial<TerminalSize>;
+export type TerminalView = { sessionId: string; viewId: string };
 export type TerminalPacket = TerminalOutput & { id: string; replyView?: string; needsAck?: boolean };
+// The terminal has this size from here on, also one whose shell has ended. seq numbers it among the session's packets.
+// again: another view has left, the size is as it was, and each view that gets this asks for its own size once more.
+export type TerminalResize = TerminalSize & { id: string; sessionId: string; seq: number; again?: boolean };
+// Names one text on its way to the shell, and no other ever after. Main numbers dictation; a view names its own pastes.
+export type PasteId = number | string;
+// Text for the view named in replyView to paste. Its write carries pasteId, which main accepts once. An empty text: that paste has
+// failed after the view that asked for it left, and the view named tells the owner once.
+export type TerminalPaste = { id: string; sessionId: string; text: string; lineBreak: string | null; replyView: string; pasteId: PasteId };
 export type TerminalReply = TerminalView & { seq: number; needsAck?: boolean };
 // size (bytes) and mtimeMs come with a listing that has them; the remote files dialog leaves their cells empty otherwise.
 export type FileEntry = { name: string; path: string; kind: 'directory' | 'file' | 'link'; size?: number; mtimeMs?: number };
@@ -548,8 +560,10 @@ type Bridge = {
   prepareVoiceCorrector?(id?: VoiceCorrectorId): Promise<Result<VoiceState>>;
   cancelVoiceCorrector?(): Promise<Result<VoiceState>>;
   onVoiceCorrected?(callback: (event: VoiceCorrectedEvent) => void): () => void;
+  // Ends once the shell has taken the text; fails when it did not: the text is empty or more than a remote shell takes at once, its views
+  // or its session went away first, its connection is not ready or refuses it, the write failed, or two seconds went by.
   pasteTerminal(id: string, text: string, sessionId: string): Promise<Result<void>>;
-  onTerminalPaste(callback: (packet: { id: string; sessionId: string; text: string; lineBreak: string | null }) => void): () => void;
+  onTerminalPaste(callback: (packet: TerminalPaste) => void): () => void;
   readFile(id: string, relativePath: string, pageIndex?: number): Promise<Result<FilePreview>>;
   saveFile(id: string, relativePath: string, pageIndex: number, revision: string, content: string): Promise<Result<FilePreview>>;
   confirmEditorClose(filename: string): Promise<Result<'save' | 'discard' | 'cancel'>>;
@@ -600,13 +614,28 @@ type Bridge = {
   stopAgent(terminalId: string, callId: string): Promise<Result<AgentIntervention>>;
   // Reserved for main: the owner chose 再等等 on a stuck run, so main starts judging it again from now. Absent until main provides it.
   waitStuckRole?(projectId: string, runId: string): Promise<Result<void>>;
-  writeTerminal(id: string, data: string, reply?: TerminalReply): void;
-  resizeTerminal(id: string, cols: number, rows: number): void;
+  // A view sends its sessionId with keys and paste. Only automatic replies carry a packet in reply.
+  // With a pasteId: the text of that paste, which main takes once, or an empty one to give it up, which fails it.
+  writeTerminal(id: string, data: string, reply?: TerminalReply, sessionId?: string, pasteId?: PasteId): void;
+  // A text to paste is about to be read: from here on main keeps what is typed in any view of the session behind it, for two seconds at most.
+  // Answers when that ends. true: the shell has taken the text. false: it has not and never will, whatever the cause.
+  holdTerminal(id: string, view: TerminalView, pasteId: PasteId): Promise<boolean>;
+  // Sends the output main still buffers to the views first. false: the session is another one or has ended.
+  // With a pasteId: text is what that paste will write, which main has another view write if this one leaves; an empty text ends the paste
+  // in silence, the clipboard held none. false also when the paste is over.
+  syncTerminal(id: string, sessionId: string, pasteId?: PasteId, text?: string): Promise<boolean>;
+  // Sends the buffered output, then resizes the shell, or only the history of one that has ended. false: nothing changed (another
+  // session, or a size out of range). true: main took it and tells every view of it, this one included, through onTerminalSize,
+  // before this answer or after it.
+  resizeTerminal(id: string, cols: number, rows: number, sessionId?: string): Promise<boolean>;
   copy(text: string): Promise<Result<void>>;
   readClipboard(): Promise<Result<string>>;
   terminalFocus(id: string, focused: boolean): void;
   onState(callback: (state: Workspace) => void): () => void;
   onTerminalData(callback: (packet: TerminalPacket) => void): () => void;
+  // Every size main takes for a terminal, the one it has already too, for all views of its session, the one that asked included; and
+  // the size as it is, marked again, for the views that stay when another leaves.
+  onTerminalSize(callback: (packet: TerminalResize) => void): () => void;
   onFocusProject(callback: (id: string) => void): () => void;
   onError(callback: (message: string) => void): () => void;
   acknowledgeRolePermissionsNotice(terminalId: string): void;

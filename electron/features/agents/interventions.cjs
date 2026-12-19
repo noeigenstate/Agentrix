@@ -1,5 +1,6 @@
 const fs = require('node:fs');
 const { randomUUID } = require('node:crypto');
+const roomQueue = require('node:diagnostics_channel').channel('agentrix.room.intervention');
 const { projectTeam } = require('../team/team.cjs');
 const { controlOf, recordControl, validText, runId } = require('../team/inbox.cjs');
 const { workerOf, workerManifest } = require('../cli-adapters/workers.cjs');
@@ -58,11 +59,28 @@ function remoteInterventionReason(code, agent) {
   return REMOTE_INTERVENE_FALLBACK;
 }
 
+function followRoomReceipt(target, receipt, pushed) {
+  if (!pushed?.late || pushed.status !== 'unknown') return;
+  const { runId, local, agent } = target;
+  receipt.late = pushed.late.then(result => {
+    if (result?.runId !== runId || result.messageId !== receipt.id || !['delivered', 'consumed', 'rejected'].includes(result.status)) return;
+    if (result.status !== 'rejected') return { status: result.status };
+    const reason = local ? result.reason?.slice(0, 300) : remoteInterventionReason(result.reason, agent);
+    return { status: 'rejected', ...(reason && { reason }) };
+  });
+}
+
 // `facts.recordControl` returns true once the project record or its durable queue accepts the fact.
 // `stopRemote(target)` / `interveneRemote(target, control)` deliver controls for an SSH project's role on its server.
-async function submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput }) {
-  await notify();
-  const result = await interveneRemote(target, control).catch(() => ({ status: 'unknown' }));
+async function submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput, queued }) {
+  target = await notify();
+  const send = () => interveneRemote(target, control);
+  const result = await (queued.submitRemote ? queued.submitRemote(send) : send().catch(() => ({ status: 'unknown' })));
+  if (!result) {
+    receipt.status = 'rejected';
+    receipt.reason = remoteInterventionReason(images?.length || control.room.imageIds?.length ? 'upload_interrupted' : 'worker_unavailable', target.agent);
+    return receipt;
+  }
   receipt.status = RECEIPT_STATUSES.includes(result?.status) ? result.status : 'unknown';
   if (receipt.status === 'rejected') {
     receipt.reason = remoteInterventionReason(result?.reason, target.agent);
@@ -72,9 +90,10 @@ async function submitRemoteIntervention(target, control, receipt, { text, images
   if (receipt.status === 'queued' && workerOf(target.agent)?.sshBroker && pushControl) {
     try {
       const pushed = await pushControl(target.runId, {
-        messageId: control.id, type: 'intervene', text,
+        messageId: control.id, type: 'intervene', text, room: true,
         ...(images?.length ? { imageRef: control.id } : {}),
       });
+      followRoomReceipt(target, receipt, pushed);
       if (['delivered', 'consumed', 'rejected'].includes(pushed?.status)) {
         receipt.status = pushed.status;
         if (receipt.status === 'rejected') receipt.reason = remoteInterventionReason(pushed?.reason, target.agent);
@@ -96,10 +115,14 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
     if (typeof terminalId !== 'string' || !terminalId || typeof callId !== 'string' || !/^(?:dispatch:|agent:)[\w-]{1,160}$/.test(callId)) return Promise.reject(new Error('无效的子代理。'));
     if (!stopping && !validText(text)) return Promise.reject(new Error('插话须为 1 至 4000 个字符。'));
     const previous = pending.get(terminalId) || Promise.resolve();
+    // A submit can be wrapped by the host. Tell the sender synchronously that this is only a local reservation.
+    const queued = ownerMessageId && { terminalId, callId, ownerMessageId };
+    if (queued) roomQueue.publish(queued);
     const ready = target => target?.confirmed || (stopping && target?.route === 'dispatch' && typeof target.local === 'boolean');
     const task = previous.catch(() => {}).then(async () => {
       // The resolver owns provenance and the original planner binding; never accept routing or filesystem paths
       // from the renderer. Repeat that check while admitting the durable inbox record.
+      queued?.checkTarget?.();
       const target = await resolve(terminalId, callId);
       if (!target || target.terminalId !== terminalId || target.callId !== callId || !target.parentSessionId || !ready(target) || target.done) throw new Error('子代理已结束或尚未就绪。');
       if (!['dispatch', 'parent'].includes(target.route) || !validText(target.title)) throw new Error('无效的子代理。');
@@ -110,14 +133,20 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
       const record = recorder(target, receipt);
       const notify = async () => {
         const current = await resolve(terminalId, callId);
-        if (!current || current.parentSessionId !== target.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !ready(current)) {
+        queued?.checkTarget?.();
+        // A room delivery can follow a new planner only for the exact worker still on its original route.
+        const sameBinding = queued?.checkTarget && target.route === 'dispatch'
+          ? current?.route === 'dispatch' && current.runId === target.runId && current.local === target.local && current.cwd === target.cwd && current.projectPath === target.projectPath
+          : current?.parentSessionId === target.parentSessionId;
+        if (!sameBinding || !current?.parentSessionId || current.terminalId !== terminalId || current.callId !== callId || current.done || !ready(current)) {
           throw new Error('工作者会话已变化，消息未发送。');
         }
+        return current;
       };
       if (target.route === 'parent') {
         if (!sendDirect) throw new Error('此工作者的插话通道不可用。');
         const team = typeof target.projectPath === 'string' && projectTeam(target.projectPath);
-        const deliver = async () => { await notify(); await sendDirect(target, control); };
+        const deliver = async () => { await notify(); await sendDirect(target, control); queued?.onHandoff?.(); };
         if (team) await team.recordControl(callId, target.title, control, deliver, record);
         else await recordControl(callId, controlOf(control), deliver, record);
         if (!room) { try { onControl(target, receipt, stopping); } catch {} }
@@ -133,17 +162,20 @@ function createInterventions({ resolve, pushControl, sendDirect, stopRemote, int
         return receipt;
       }
       if (!stopping && room && target.local === false && interveneRemote && runId(target.runId) && callId === `dispatch:${target.runId}` && typeof target.cwd === 'string') {
-        return submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput });
+        return submitRemoteIntervention(target, control, receipt, { text, images, notify, interveneRemote, pushControl, noteInput, queued });
       }
       if (target.local !== true || !runId(target.runId) || callId !== `dispatch:${target.runId}` || typeof target.cwd !== 'string' || typeof target.projectPath !== 'string') throw new Error('此工作者的插话通道不可用。');
       const team = projectTeam(target.cwd), parent = projectTeam(target.projectPath);
       if (!team || !parent || fs.realpathSync.native(team.directory) !== fs.realpathSync.native(parent.directory)) throw new Error('此工作者的插话通道不可用。');
       await team.queueControl(target.runId, control, notify, record);
+      queued?.onHandoff?.();
       if (!room) { try { onControl(target, receipt, stopping); } catch {} }
       if (!stopping) { try { noteInput(target, control.id, { text, at: control.at }); } catch {} }
       if (pushControl) {
         try {
-          const result = await pushControl(target.runId, { messageId: control.id, type: stopping ? 'stop' : 'intervene', ...(!stopping ? { text } : {}) });
+          const result = await pushControl(target.runId, { messageId: control.id, type: stopping ? 'stop' : 'intervene',
+            ...(!stopping && { text }), ...(room && { room: true }) });
+          if (room) followRoomReceipt(target, receipt, result);
           if (RECEIPT_STATUSES.includes(result?.status)) receipt.status = result.status;
           if (receipt.status === 'rejected' && typeof result.reason === 'string') receipt.reason = result.reason.slice(0, 300);
         } catch { receipt.status = 'unknown'; }

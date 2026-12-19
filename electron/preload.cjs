@@ -6,6 +6,9 @@ const listen = (channel, callback) => {
   ipcRenderer.on(channel, listener);
   return () => ipcRenderer.removeListener(channel, listener);
 };
+// A terminal call answers with main's plain boolean, and rejects with main's message when the terminal itself failed it.
+const terminalCall = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
+  .then(result => result.ok ? result.value : Promise.reject(new Error(result.error)));
 // A team memory call rejects with main's message when main refused it, so the owner's panel always shows the failure.
 const memoryCall = channel => (projectId, input = {}) => ipcRenderer.invoke(channel, projectId, input)
   .then(result => result.ok ? result.value : Promise.reject(new Error(result.error)));
@@ -159,13 +162,16 @@ contextBridge.exposeInMainWorld('agentrix', {
   terminalSnapshotParsed: (id, view) => ipcRenderer.send('terminal:parsed', id, view),
   terminalPacketParsed: (id, view, seq) => ipcRenderer.send('terminal:packet-parsed', id, view, seq),
   detachTerminal: (id, view) => ipcRenderer.send('terminal:detach', id, view),
-  writeTerminal: (id, data, reply) => ipcRenderer.send('terminal:write', id, data, reply),
-  resizeTerminal: (id, cols, rows) => ipcRenderer.send('terminal:resize', id, cols, rows),
+  writeTerminal: (id, data, reply, sessionId, pasteId) => ipcRenderer.send('terminal:write', id, data, reply, sessionId, pasteId),
+  holdTerminal: (id, view, pasteId) => terminalCall('terminal:hold', id, view, pasteId),
+  syncTerminal: (id, sessionId, pasteId, text) => terminalCall('terminal:sync', id, sessionId, pasteId, text),
+  resizeTerminal: (id, cols, rows, sessionId) => terminalCall('terminal:resize', id, cols, rows, sessionId),
   copy: text => ipcRenderer.invoke('clipboard:copy', text),
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   terminalFocus: (id, focused) => ipcRenderer.send('terminal:focus', id, focused),
   onState: callback => listen('workspace:changed', callback),
   onTerminalData: callback => listen('terminal:data', callback),
+  onTerminalSize: callback => listen('terminal:size', callback),
   onFocusProject: callback => listen('project:focus', callback),
   onError: callback => listen('app:error', callback),
   acknowledgeRolePermissionsNotice: terminalId => ipcRenderer.send('app:role-permissions-notice-shown', terminalId),

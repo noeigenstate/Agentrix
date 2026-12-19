@@ -9,6 +9,7 @@ const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const { visibleTerminals } = require('../src/features/terminal/terminal-visibility.ts');
 const { fitTerminal } = require('../src/features/terminal/terminal-fit.ts');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const terminal = (id, overrides = {}) => ({ id, title: id, sessionId: `session-${id}`, status: 'shell', cliActive: false, agent: null, ...overrides });
 const translate = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
@@ -194,6 +195,15 @@ test('hidden and zero-sized terminals never resize; showing them again fits the 
   assert.deepEqual(sizes, []); assert.equal(clears, 0);
   parent.clientWidth = 400; parent.clientHeight = 200; fitTerminal(instance);
   assert.deepEqual(sizes, [[40, 10]]); assert.equal(clears, 1);
+});
+
+test('a fitted size stays within what main takes: 2 to 500 columns and 2 to 250 rows', t => {
+  const room = {}, parent = { clientWidth: 400, clientHeight: 400 }, sizes = [];
+  stubGlobals(t, { getComputedStyle: element => ({ getPropertyValue: name => element === parent && room[name] || '0px' }) });
+  const instance = { element: { parentElement: parent }, options: {}, resize: (...size) => sizes.push(size),
+    _core: { _renderService: { dimensions: { css: { cell: { width: 6, height: 15 } } }, clear() {} } } };
+  for (const [width, height] of [['3020px', '465px'], ['266px', '25px'], ['21px', '4000px']]) { Object.assign(room, { width, height }); fitTerminal(instance); }
+  assert.deepEqual(sizes, [[500, 31], [42, 2], [2, 250]]);
 });
 
 function elements(node) {

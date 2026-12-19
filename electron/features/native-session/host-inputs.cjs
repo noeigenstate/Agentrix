@@ -3,6 +3,83 @@ const { claudeBackgroundEnvironment } = require('../../shared/claude-background.
 const { adapters, adapterOf, defaultNativeAgent, legacyRestoreAgent, supportsNative } = require('../cli-adapters/registry.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
+const { createHash } = require('node:crypto');
+const { readJson, writeJson } = require('./storage.cjs');
+
+function roleInputDirectory(deps, id) {
+  const root = deps.directory ?? deps.app?.getPath?.('userData');
+  return root && path.join(root, 'native-session', 'role-inputs', createHash('sha256').update(String(id)).digest('hex'));
+}
+
+// A lead switch carries the scope into its new thread. Only a separate launch uses the
+// recorded provider and thread to distinguish a resume from opening different history.
+const digest = values => createHash('sha256').update(JSON.stringify(values)).digest('hex');
+const scopeBinding = (spec, thread) => thread && digest([spec.projectId, spec.terminalId, spec.agent, thread]);
+const scopeId = value => typeof value === 'string' && /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i.test(value);
+const bindingId = value => typeof value === 'string' && /^[a-f\d]{64}$/.test(value);
+const recorded = new WeakMap(), launches = new WeakMap();
+function remoteScopeProof(deps, spec) {
+  const proof = launches.get(deps)?.get(spec?.terminalId);
+  if (proof && proof.projectId === spec.projectId && proof.sessionId === spec.sessionId && proof.scope === spec.leadScope) return proof;
+}
+
+function restoreRemoteScope(deps, spec) {
+  const { projectId, terminalId, sessionId, providerSessionId: thread } = spec;
+  const directory = roleInputDirectory(deps, terminalId), binding = scopeBinding(spec, thread);
+  if (!launches.has(deps)) launches.set(deps, new Map());
+  const proof = { projectId, sessionId, binding };
+  launches.get(deps).set(terminalId, proof);
+  try {
+    // A pending copy and the evidence linking its original thread to the successor survive the same restart.
+    const pending = directory && readJson(path.join(directory, 'pending-scope'), null);
+    if (scopeId(pending?.scope) && bindingId(pending.binding)
+      && (binding && [pending.binding, pending.successor].includes(binding) || spec.leadScopePending && spec.leadScope === pending.scope)) {
+      proof.binding = pending.binding;
+      proof.pending = pending.scope;
+    }
+    const row = directory && readJson(path.join(directory, 'lead-scope'), null);
+    if (scopeId(row)) {
+      spec.leadScope = row;
+      if (thread) proof.legacy = digest([projectId, terminalId, spec.agent, thread, null, row]);
+    } else if (scopeId(row?.leadScope) && bindingId(row.binding)) {
+      const same = row.binding === proof.binding || row.binding === binding;
+      spec.leadScope = same ? row.leadScope : sessionId;
+      if (same && bindingId(row.legacy)) proof.legacy = row.legacy;
+      if (same && scopeId(row.pending)) proof.pending ??= row.pending;
+    } else if (spec.leadScopePending || directory && fs.existsSync(directory) && fs.readdirSync(directory).some(name => name.endsWith('.json'))) {
+      spec.leadScopePending = true;
+      return;
+    } else spec.leadScope = sessionId;
+    if (proof.pending) spec.verifiedPendingScope = proof.pending;
+    delete spec.leadScopePending;
+  } catch (error) {
+    spec.leadScopePending = true;
+    deps.report?.(error);
+  } finally {
+    proof.scope = spec.leadScope;
+    if (spec.leadScopePending) {
+      proof.scope = spec.leadScope = proof.pending ?? sessionId;
+      try { saveRemoteScope(deps, spec); } catch (error) { deps.report?.(error); }
+    }
+  }
+}
+
+function saveRemoteScope(deps, spec, thread = spec?.providerSessionId) {
+  if (spec?.kind !== 'ssh' || !spec.leadScope || !thread) return;
+  const prior = recorded.get(spec);
+  if (prior?.thread === thread && prior.scope === spec.leadScope && prior.pending === spec.leadScopePending) return;
+  const directory = roleInputDirectory(deps, spec.terminalId);
+  if (!directory) return;
+  const proof = remoteScopeProof(deps, spec), binding = scopeBinding(spec, thread);
+  const file = path.join(directory, 'pending-scope');
+  if (spec.leadScopePending) {
+    writeJson(file, { binding: proof?.binding ?? binding, scope: spec.leadScope, successor: binding });
+  } else {
+    writeJson(path.join(directory, 'lead-scope'), { leadScope: spec.leadScope, binding, legacy: proof?.legacy, pending: proof?.pending });
+    fs.rmSync(file, { force: true });
+  }
+  recorded.set(spec, { thread, scope: spec.leadScope, pending: spec.leadScopePending });
+}
 
 const leadMemorySeat = launch => launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id ?? null : null;
 
@@ -150,6 +227,7 @@ function createHostInputs(deps) {
         const spec = { agent, owner: 'gui', kind: 'ssh', projectId: project.id, terminalId: id,
           sessionId, sessionKey, cwd, env: claudeBackgroundEnvironment({}, store.settings?.claudeBackgroundTasks), ...runOptions, memorySeat: leadMemorySeat(launchInfo),
           providerSessionId, ...(launchModelOptions && { launchModelOptions }) };
+        restoreRemoteScope(deps, spec);
         nativePolicy.observeSubagents?.(spec, (session, signal, binding) => deps.nativeSubagent(session, signal, binding));
         nativeSpecs.set(id, spec); return spec;
       }
@@ -238,4 +316,5 @@ function createHostInputs(deps) {
     leadSwitchTarget, checkLeadSwitch, prepareSwitchEnvironment, prepareConversationBootstrap };
 }
 
-module.exports = { createHostInputs };
+module.exports = { createHostInputs, roleInputDirectory, restoreRemoteScope, saveRemoteScope, remoteScopeProof,
+  forgetRemoteScope: (deps, id) => launches.get(deps)?.delete(id) };

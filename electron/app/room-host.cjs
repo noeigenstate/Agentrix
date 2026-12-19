@@ -1,13 +1,14 @@
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const fs = require('node:fs');
 const fsp = require('node:fs/promises');
 const path = require('node:path');
 const { setTimeout: delay } = require('node:timers/promises');
-const { createRoomEntries } = require('./room-entries.cjs');
-const { createRoomSend } = require('./room-send.cjs');
-const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName } = require('./room-launch.cjs');
+const { createRoomEntries, conversationOf } = require('./room-entries.cjs');
+const { createRoomSend, submitRemote } = require('./room-send.cjs');
+const { hasSegment, pendingDelivery, messageIdPattern } = require('./room-pending.cjs');
+const { createRoomLaunch, writerBoard, blockingWriter, blockedByOf, roomSeatName, seatOf } = require('./room-launch.cjs');
 const { teamFor, callRun, registeredRuns, rosterRuns, reconcileRoster, handback, ownerRunBinding, passThroughBinding } = require('./room-runs.cjs');
-const { roomRecord, roomTargetRecord, roomRunRecord } = require('../features/memory/room-records.cjs');
+const { roomRecord, roomTargetRecord, roomTargetHandoff, roomTargetRevocation, roomRunRecord } = require('../features/memory/room-records.cjs');
 const { scrubText } = require('../features/agents/skill-privacy.cjs');
 const { annotateRoomEntry } = require('../features/agents/owner-mention.mjs');
 const { locateTeam } = require('../features/team/team-locate.cjs');
@@ -27,10 +28,12 @@ function deliveryName(room, { target, runId }) {
   return roomSeatName(room, seat) ?? seat ?? '角色';
 }
 
-function inConversation(history, projectId, terminalId, segmentId) {
-  try { return history.context(projectId, terminalId).segmentIds.includes(segmentId); }
-  catch (error) {
-    if (isRoomClosed(error) || error?.notReady) return false;
+function currentConversation(history, projectId, terminalId, segmentId) {
+  try {
+    const room = history.context(projectId, terminalId);
+    return segmentId && !hasSegment(room, segmentId) ? null : conversationOf(room);
+  } catch (error) {
+    if (isRoomClosed(error) || error?.notReady) return null;
     throw error;
   }
 }
@@ -41,152 +44,451 @@ function appendNote(pending, message) {
     if (message.recipients) for (const name of message.recipients) prior.recipients.add(name);
     return;
   }
-  if (pending.messages.size >= 8) { pending.omitted++; return; }
+  if (pending.messages.size >= 8) {
+    // A broadcast can still gain a recipient through a late receipt.
+    if (!pending.deliveries.has(message.id)) pending.omitted++;
+    return;
+  }
   pending.messages.set(message.id, message);
 }
 
-function createRoomNotes(history) {
+function saveNoteFile(destination, data, report) {
+  const temporary = destination + '.' + randomUUID();
+  try {
+    if (data) {
+      fs.mkdirSync(path.dirname(destination), { recursive: true, mode: 0o700 });
+      fs.writeFileSync(temporary, JSON.stringify(data), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(temporary, destination);
+    } else fs.rmSync(destination, { force: true });
+    return true;
+  } catch (error) {
+    if (data) try { fs.rmSync(temporary, { force: true }); } catch (failure) { report(failure); }
+    report(error);
+    return false;
+  }
+}
+
+// claimNote is synchronous. Keep only the claimed keys beside the queue so a claim cannot overwrite a concurrent delivery.
+function createRoomClaims(directory, report) {
+  const file = id => path.join(directory, id + '.claimed');
+  const journal = directory && path.join(directory, 'claims.pending');
+  const clearing = new Set();
+  let rollback = [], returning;
+  function read(id) {
+    const prior = rollback.find(([key]) => key === id);
+    if (prior) return new Set(prior[1]);
+    if (directory && messageIdPattern.test(id)) {
+      try { return new Set(JSON.parse(fs.readFileSync(file(id), 'utf8'))); }
+      catch (error) { if (error.code !== 'ENOENT') report(error); }
+    }
+    return new Set();
+  }
+  const save = (destination, values, keepEmpty) => saveNoteFile(destination, values.length || keepEmpty ? values : null, report);
+  // A synchronous claim has not reached the caller until the stack unwinds. The next call or
+  // a normal shutdown also proves the previous call returned.
+  function commit() {
+    if (returning && !save(journal, [])) return false;
+    for (const id of clearing) if (save(file(id), [])) clearing.delete(id);
+    returning = null;
+    // A returned batch can still be in memory if publishing the rollback journal failed.
+    return recover();
+  }
+  function recover() {
+    if (!rollback.length) return true;
+    for (const [id, keys, settled] of rollback) {
+      if (!messageIdPattern.test(id) || !Array.isArray(keys)) continue;
+      // A settled message no longer has a queue file. An empty marker still asks recovery to read it.
+      if (!save(file(id), keys, settled)) return false;
+    }
+    if (!save(journal, [])) return false;
+    rollback = [];
+    return true;
+  }
+  if (journal) {
+    try {
+      const entries = JSON.parse(fs.readFileSync(journal, 'utf8'));
+      if (Array.isArray(entries)) rollback = entries.filter(item => Array.isArray(item) && messageIdPattern.test(item[0]) && Array.isArray(item[1]));
+      recover();
+    } catch (error) { if (error.code !== 'ENOENT') report(error); }
+  }
+  function claim(batch) {
+    if (!batch.length) return true;
+    if (!commit()) return false;
+    if (batch.every(item => item.settled && !fs.existsSync(file(item.id)))) return true;
+    const before = batch.map(({ id, previous, settled }) => [id, [...previous], settled]);
+    if (!save(journal, before)) return false;
+    if (batch.every(({ id, seen, settled }) => settled || save(file(id), [...seen]))) {
+      for (const { id, settled } of batch) if (settled && !save(file(id), [])) clearing.add(id);
+      returning = batch;
+      return true;
+    }
+    rollback = before;
+    recover();
+    return false;
+  }
+  function restore(batch) {
+    if (!batch.length) return;
+    returning = null;
+    const desired = new Map(rollback.map(item => [item[0], item]));
+    for (const item of batch) {
+      clearing.delete(item[0]);
+      desired.set(item[0], item);
+    }
+    rollback = [...desired.values()];
+    if (save(journal, rollback)) recover();
+  }
+  return { read, claim, restore, commit };
+}
+
+const NOTICE_LIMIT = 512;
+
+function createWaitingNotices(directory, report, translate) {
+  const claims = createRoomClaims(directory, report), evictable = new WeakSet(), claimed = new WeakMap();
+  function hold(notes, id, seen) {
+    if (notes.waiting.size >= NOTICE_LIMIT) {
+      const slot = [...notes.waiting].find(([, keys]) => evictable.has(keys));
+      if (!slot) return false;
+      notes.waiting.delete(slot[0]);
+    }
+    notes.waiting.set(id, seen);
+    return true;
+  }
+  function reserve(notes, entry, waiting) {
+    if (!notes) return;
+    const full = () => new Error(translate('待送留言已达上限，请撤回一条或等留言送达后再发。'));
+    if (!notes.loaded) {
+      for (const id of waiting) {
+        if (notes.waiting.has(id) || claims.read(id).size) continue;
+        if (!hold(notes, id, new Set())) throw full();
+      }
+      notes.loaded = true;
+    }
+    if (!hold(notes, entry.id, new Set())) throw full();
+    return () => notes.waiting.delete(entry.id);
+  }
+  function claimWaiting(notes, pending) {
+    const batch = [];
+    for (const id of pending.deliveries) {
+      const seen = notes.waiting.get(id) ?? notes.reported.get(id);
+      if (!directory || !seen || !messageIdPattern.test(id)) continue;
+      const previous = claimed.get(seen) ?? claims.read(id);
+      batch.push({ id, seen, previous, settled: notes.reported.has(id), added: [...seen].filter(key => !previous.has(key)) });
+    }
+    if (!claims.claim(batch)) return null;
+    for (const { seen } of batch) {
+      evictable.add(seen);
+      claimed.set(seen, new Set(seen));
+    }
+    return () => {
+      const restored = [];
+      for (const { id, seen, added } of batch) {
+        evictable.delete(seen);
+        const keys = claimed.get(seen);
+        for (const key of added) keys.delete(key);
+        restored.push([id, [...keys], notes.reported.has(id)]);
+      }
+      claims.restore(restored);
+    };
+  }
+  function recipients(notes, id, waiting) {
+    const seen = notes.waiting.get(id) ?? notes.reported.get(id) ?? claims.read(id);
+    if (!claimed.has(seen)) claimed.set(seen, notes.pending.deliveries.has(id) ? claims.read(id) : new Set(seen));
+    if (!waiting) notes.waiting.delete(id);
+    if (!waiting || !notes.waiting.has(id) && !hold(notes, id, seen)) bounded(notes.reported, id, seen, NOTICE_LIMIT);
+    return seen;
+  }
+  return { reserve, claimWaiting, recipients, evictable, commit: claims.commit };
+}
+
+const noteText = text => scrubText(text, { secretsOnly: true }).text.replace(/\s+/g, ' ').trim().slice(0, 150);
+const emptyBatch = () => ({ messages: new Map(), deliveries: new Set(), omitted: 0 });
+
+// Persist the same eight redacted previews the lead can take. The keys also cover omitted
+// recipients, so rereading a waiting file cannot count or announce them again.
+function createNoteStore(directory, report) {
+  const folder = directory && directory + '-notes';
+  const dirty = new Map();
+  function open(projectId, terminalId, thread) {
+    const key = createHash('sha256').update(JSON.stringify([projectId, terminalId])).digest('hex');
+    const file = folder && path.join(folder, key + '.json');
+    const notes = { projectId, thread, file, pending: emptyBatch(), reported: new Map(), waiting: new Map(), staged: new Set() };
+    if (!file || !thread) return notes;
+    try {
+      const data = JSON.parse(fs.readFileSync(file, 'utf8'));
+      if (data.thread !== thread) return notes;
+      for (const [id, keys, waiting] of data.deliveries ?? []) {
+        if (!messageIdPattern.test(id) || !Array.isArray(keys)) continue;
+        notes.pending.deliveries.add(id);
+        (waiting ? notes.waiting : notes.reported).set(id, new Set(keys));
+      }
+      for (const id of data.staged ?? []) if (typeof id === 'string') notes.staged.add(id);
+      for (const message of data.messages.slice(0, 8)) {
+        if (!message?.id || !message.from || typeof message.text !== 'string' || !(message.to || Array.isArray(message.recipients))) continue;
+        if (message.recipients) message.recipients = new Set(message.recipients);
+        // Older settled previews may have a rollback marker but no recorded recipient keys.
+        const id = message.ownerId ?? message.id;
+        if ((message.recipients || message.ownerId) && !notes.pending.deliveries.has(id)) {
+          notes.pending.deliveries.add(id);
+          notes.reported.set(id, new Set());
+        }
+        appendNote(notes.pending, message);
+      }
+      if (Number.isSafeInteger(data.omitted)) notes.pending.omitted = data.omitted;
+    } catch (error) { if (error.code !== 'ENOENT') report(error); }
+    return notes;
+  }
+  function save(notes) {
+    const { file, thread, pending, waiting, reported, staged } = notes;
+    if (!file || !thread) return;
+    const messages = [...pending.messages.values()].map(item => ({ ...item, text: noteText(item.text), ...(item.recipients && { recipients: [...item.recipients] }) }));
+    const deliveries = [...pending.deliveries].map(id => [id, [...(waiting.get(id) ?? reported.get(id) ?? [])], waiting.has(id)]);
+    const data = messages.length || pending.omitted || staged.size ? { thread, messages, deliveries, omitted: pending.omitted, staged: [...staged] } : null;
+    if (saveNoteFile(file, data, report)) dirty.delete(file);
+    else dirty.set(file, notes);
+  }
+  return { open, save, flush() { for (const notes of dirty.values()) save(notes); } };
+}
+
+function deliveryNotes(room, entry, deliveries, pending, seen) {
+  // A message in a running role's inbox counts as taken.
+  const confirmed = deliveries.filter(item => ['delivered', 'started', 'resumed'].includes(item.status) || item.status === 'queued' && !item.blockedBy);
+  // A lead addressed directly already has the original message.
+  if (!entry.withLead) {
+    const recipients = new Set();
+    for (const item of confirmed) {
+      const key = item.target.runId ? 'run:' + item.target.runId : 'seat:' + item.target.seat;
+      if (!seen.has(key)) recipients.add(deliveryName(room, item));
+      seen.add(key);
+    }
+    if (recipients.size) appendNote(pending, { id: entry.id, at: entry.at, from: { kind: 'owner' }, recipients, text: entry.blocks[0].text });
+  }
+  for (const item of confirmed.filter(item => ['started', 'resumed'].includes(item.status))) {
+    const id = 'start:' + item.runId;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    appendNote(pending, { id, ownerId: entry.id, at: Date.now(), from: { seatName: deliveryName(room, item) }, to: room.lead,
+      text: `已开始处理主人的消息：${entry.blocks[0].text}` });
+  }
+}
+
+function recordDelivery(notes, notices, store, room, entry, deliveries) {
+  const waiting = deliveries.some(pendingDelivery);
+  const seen = notices.recipients(notes, entry.id, waiting);
+  const count = seen.size;
+  deliveryNotes(room, entry, deliveries, notes.pending, seen);
+  if (seen.size !== count) {
+    notices.evictable.delete(seen);
+    notes.pending.deliveries.add(entry.id);
+  }
+  if (seen.size !== count || !waiting && seen.size) store.save(notes);
+}
+
+function mergeNotes(notes, pending) {
+  const later = notes.pending;
+  for (const message of later.messages.values()) appendNote(pending, message);
+  pending.omitted += later.omitted;
+  for (const id of later.deliveries) {
+    if (pending.deliveries.has(id) && !later.messages.has(id)) {
+      // A lead addressed directly only has separate start notices, no broadcast line.
+      const seen = notes.waiting.get(id) ?? notes.reported.get(id);
+      if (seen && [...seen].some(key => !key.startsWith('start:'))) pending.omitted--;
+    }
+    pending.deliveries.add(id);
+  }
+  notes.pending = pending;
+}
+
+function createRoomNotes(history, report = () => {}, translate = text => text) {
   const conversations = new Map();
-  const emptyBatch = () => ({ messages: new Map(), omitted: 0 });
-  function notesFor(room, segmentId) {
-    if (!inConversation(history, room.project.id, room.terminalId, segmentId)) return null;
-    let notes = conversations.get(room.terminalId);
-    const thread = room.segmentIds[0];
-    if (notes?.thread !== thread) {
-      notes = { thread, pending: emptyBatch(), reported: new Map() };
-      bounded(conversations, room.terminalId, notes, 128);
+  const notices = createWaitingNotices(history.pendingDirectory, report, translate);
+  const store = createNoteStore(history.pendingDirectory, report);
+  const returning = new Set();
+  function commit() {
+    for (const notes of returning) store.save(notes);
+    returning.clear();
+    notices.commit();
+  }
+  function flush() {
+    commit();
+    store.flush();
+  }
+  function notesFor(projectId, terminalId, segmentId) {
+    const thread = currentConversation(history, projectId, terminalId, segmentId);
+    if (!thread) return null;
+    let notes = conversations.get(terminalId);
+    if (notes?.thread !== thread || notes.projectId !== projectId) {
+      if (returning.has(notes)) commit();
+      notes = store.open(projectId, terminalId, thread);
+      bounded(conversations, terminalId, notes, 128);
     }
     return notes;
   }
-  // A receipt can be replayed after the lead has claimed the batch that mentioned it.
-  function firstDelivery(notes, id, recipient) {
-    const seen = notes.reported.get(id) ?? new Set();
-    if (seen.has(recipient)) return false;
-    seen.add(recipient);
-    bounded(notes.reported, id, seen, 512);
-    return true;
-  }
-  function delivered(room, entry, deliveries) {
-    // A message in a running role's inbox counts as taken: nothing later tells this room more about it.
-    const confirmed = deliveries.filter(item => ['delivered', 'started', 'resumed'].includes(item.status) || item.status === 'queued' && !item.blockedBy);
-    if (!confirmed.length) return;
-    const notes = notesFor(room, entry.segmentId);
-    if (!notes) return;
-    // A lead addressed directly already has the original message.
-    if (!entry.withLead) {
-      const recipients = new Set();
-      for (const item of confirmed) {
-        const key = item.target.runId ? 'run:' + item.target.runId : 'seat:' + item.target.seat;
-        if (firstDelivery(notes, entry.id, key)) recipients.add(deliveryName(room, item));
-      }
-      if (recipients.size) appendNote(notes.pending, { id: entry.id, at: entry.at, from: { kind: 'owner' }, recipients, text: entry.blocks[0].text });
-    }
-    for (const item of confirmed.filter(item => ['started', 'resumed'].includes(item.status))) {
-      const id = 'start:' + item.runId;
-      if (!firstDelivery(notes, id, 'lead')) continue;
-      appendNote(notes.pending, { id, at: Date.now(), from: { seatName: deliveryName(room, item) }, to: room.lead,
-        text: `已开始处理主人的消息：${entry.blocks[0].text}` });
-    }
-  }
-  return { delivered,
-    say(room, message) {
-      const notes = notesFor(room, room.segmentId);
-      if (notes) appendNote(notes.pending, message);
+  return { flush,
+    delivered(room, entry, deliveries) {
+      const notes = notesFor(room.project.id, room.terminalId, entry.segmentId);
+      if (notes) recordDelivery(notes, notices, store, room, entry, deliveries);
     },
-    forgetTerminal(terminalId) { conversations.delete(terminalId); },
+    reserve: (room, entry, waiting) => notices.reserve(notesFor(room.project.id, room.terminalId, entry.segmentId), entry, waiting),
+    // Only a reply whose save was interrupted can still owe a notice on duplicate replay.
+    stageReply(room, id) {
+      const notes = notesFor(room.project.id, room.terminalId, room.segmentId);
+      if (!notes) return;
+      notes.staged.add(id);
+      store.save(notes);
+    },
+    say(room, message, replay = false) {
+      const notes = notesFor(room.project.id, room.terminalId, room.segmentId);
+      if (!notes) return;
+      if (!notes.staged.delete(message.id) && replay) return;
+      appendNote(notes.pending, message);
+      store.save(notes);
+    },
+    forgetTerminal(terminalId) {
+      flush();
+      conversations.delete(terminalId);
+    },
     claimNote(projectId, terminalId) {
-      const notes = conversations.get(terminalId);
-      if (!notes?.pending.messages.size) return null;
-      if (history.context(projectId, terminalId).segmentIds[0] !== notes.thread) {
-        conversations.delete(terminalId);
-        return null;
-      }
+      const notes = notesFor(projectId, terminalId);
+      if (!notes || !notes.pending.messages.size && !notes.pending.omitted) return null;
       const pending = notes.pending;
+      const restoreWaiting = notices.claimWaiting(notes, pending);
+      if (!restoreWaiting) return null;
       notes.pending = emptyBatch();
+      returning.add(notes);
+      queueMicrotask(() => { if (returning.has(notes)) commit(); });
       const lines = [...pending.messages.values()].sort((a, b) => a.at - b.at)
-        .map(({ from, to, recipients, text }) => {
-          const clean = scrubText(text, { secretsOnly: true }).text.replace(/\s+/g, ' ').trim();
-          return `${label(from)} 对 ${recipients ? [...recipients].join('、') : label(to)}：${clean.slice(0, 150)}`;
-        });
+        .map(({ from, to, recipients, text }) => `${label(from)} 对 ${recipients ? [...recipients].join('、') : label(to)}：${noteText(text)}`);
       if (pending.omitted) lines.push(`另有 ${pending.omitted} 条，请查项目记录。`);
       let restored = false;
       return { text: `你不在场时的对话\n${lines.join('\n')}`, restore() {
         if (restored || conversations.get(terminalId) !== notes) return;
         try {
-          if (history.context(projectId, terminalId).segmentIds[0] !== notes.thread) return;
+          if (conversationOf(history.context(projectId, terminalId)) !== notes.thread) return;
         } catch { return; } // The pane may have closed while the response was in flight.
         restored = true;
-        for (const message of notes.pending.messages.values()) appendNote(pending, message);
-        pending.omitted += notes.pending.omitted;
-        notes.pending = pending;
+        restoreWaiting();
+        mergeNotes(notes, pending);
+        returning.delete(notes);
+        store.save(notes);
       } };
     },
   };
 }
 
-function createRoomStorage(history, memory, send, { say }, getObserver) {
+const entryKey = (room, id, owner = true) => JSON.stringify([room.project.id, room.terminalId, owner, owner ? id.toLowerCase() : id]);
+
+function liveEntries(room, stored, recent) {
+  const entries = new Map();
+  const key = entry => entry.speaker.kind === 'owner' ? entry.id.toLowerCase() : entry.id;
+  for (const { projectId, entry } of recent.values()) {
+    if (projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId)) entries.set(key(entry), entry);
+  }
+  for (const { entry } of (stored?.rows ?? []).toReversed()) {
+    const local = entries.get(key(entry)), next = entry.blocks?.[0]?.next;
+    if (!local) entries.set(key(entry), entry);
+    else if (next && local.blocks?.[0]?.kind === 'run-stop' && !local.blocks[0].next) {
+      entries.set(entry.id, { ...local, blocks: [{ ...local.blocks[0], next }, ...local.blocks.slice(1)] });
+    }
+  }
+  for (const entry of (stored?.earlier ?? []).toReversed()) if (!entries.has(key(entry))) entries.set(key(entry), entry);
+  const sorted = [...entries.values()].sort((a, b) => a.at - b.at);
+  const earlier = sorted.filter(entry => entry.segmentId !== room.segmentId && entry.speaker.kind === 'owner'
+    && entry.deliveries?.some(item => item?.status === 'failed' && !item.resentAs)).slice(-20);
+  const current = sorted.filter(entry => entry.segmentId === room.segmentId).slice(-100);
+  const conversation = conversationOf(room);
+  return [...earlier.map(entry => ({ ...entry, earlier: true })), ...current].map(entry => ({
+    ...annotateRoomEntry(entry), conversation: hasSegment(room, entry.segmentId) ? conversation : entry.segmentId,
+  }));
+}
+
+function createRoomStorage(history, memory, send, { say, stageReply }, getObserver) {
   const recent = new Map();
   const read = (room, op, data) => memory.openProjectMemory(room.project, op, { terminalId: room.terminalId, ...data }, room.cwd);
-  const write = async (room, row) => accepted(await memory.openProjectMemory(room.project, 'write', { entries: [row] }, room.cwd));
+  const write = async (room, ...entries) => accepted(await memory.openProjectMemory(room.project, 'write', { entries }, room.cwd));
+  async function readOwner(room, query) {
+    const result = await read(room, 'room-records', query);
+    if (result?.available !== true) throw new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。');
+    return result;
+  }
+  async function saved(projectId, terminalId, id) {
+    const result = await readOwner(history.context(projectId, terminalId), { key: id, owner: true });
+    return result.entries?.[0] ?? null;
+  }
+  async function sent({ projectId, terminalId }, id) {
+    const room = history.context(projectId, terminalId), sentId = id.toLowerCase();
+    // Accepted writes may still be in the durable queue.
+    for (const item of recent.values()) {
+      if (item.projectId === projectId && item.entry.speaker.kind === 'owner' && item.entry.id.toLowerCase() === sentId) return true;
+    }
+    return (await readOwner(room, { sentId })).exists === true;
+  }
+  async function load(room, query) {
+    const { key, owner = false } = query;
+    const local = owner ? recent.get(entryKey(room, key)) : [...recent.values()].findLast(({ projectId, entry }) =>
+      projectId === room.project.id && entry.roomId === room.terminalId && (entry.id === key || entry.id.endsWith(`:room:${key}`)));
+    const result = local ?? await read(room, 'room-records', query);
+    const entries = local ? [local.entry] : result?.entries ?? [];
+    if (query.replyTo && result?.replyDecisionKey) return [{ ...entries[0], replyDecisionKey: result.replyDecisionKey }];
+    return entries;
+  }
+  async function revision(room, entry) {
+    const previousId = recent.get(entryKey(room, entry.id))?.recordId ?? (await readOwner(room, { key: entry.id, owner: true })).recordId;
+    return previousId ? { supersedesId: previousId } : undefined;
+  }
   const feed = createRoomEntries({
-    async save(room, entry, source) {
+    async save(room, entry, source, original) {
+      const key = entryKey(room, entry.id, entry.speaker.kind === 'owner');
+      const latest = recent.get(key);
       if (source?.updateDelivery) {
-        const latest = recent.get(entry.id);
         if (latest && JSON.stringify(latest.entry) === JSON.stringify(entry)) return { accepted: true, changed: false };
-        const previousId = latest?.recordId ?? (await read(room, 'room-records', { key: entry.id }))?.recordId;
-        source = previousId ? { supersedesId: previousId } : undefined;
+        source = await revision(room, entry);
       }
       const exists = source?.recorded || source?.kind && (await read(room, 'room-records', { sourceId: source.id }))?.exists;
       const row = roomRecord(room.terminalId, entry, exists ? { ...source, projectionOnly: true } : source);
-      if (recent.get(entry.id)?.recordId === row.id) return { accepted: true, changed: false };
-      if (!await write(room, row)) return false;
-      bounded(recent, entry.id, { recordId: row.id, entry }, 768);
+      if (recent.get(key)?.recordId === row.id) return { accepted: true, changed: false };
+      // The new message and the superseded receipt share one memory batch, before any target is contacted.
+      const updates = original ? [roomRecord(room.terminalId, original, await revision(room, original))] : [];
+      if (entry.replyTo) stageReply(room, entry.id);
+      if (!await write(room, row, ...updates)) return false;
+      if (original) bounded(recent, entryKey(room, original.id), { projectId: room.project.id, recordId: updates[0].id, entry: original }, 768);
+      bounded(recent, key, { projectId: room.project.id, recordId: row.id, entry, replyDecisionKey: source?.decisionKey }, 768);
       return { accepted: true, changed: true };
     },
-    async load(room, { key }) {
-      const local = [...recent.values()].findLast(({ entry }) => entry.roomId === room.terminalId && (entry.id === key || entry.id.endsWith(`:room:${key}`)));
-      if (local) return [local.entry];
-      return (await read(room, 'room-records', { key }))?.entries ?? [];
-    },
-    publish(packet, writingSegmentId) {
-      if (inConversation(history, packet.projectId, packet.terminalId, writingSegmentId)) send('room:entries', packet);
-    },
+    load,
+    currentConversation: (room, segmentId) => currentConversation(history, room.project.id, room.terminalId, segmentId),
+    publish(packet) { send('room:entries', packet); },
     said: say,
-    ownerMention: (room, info) => getObserver()?.observe?.(room.project, room.terminalId, info),
+    ownerMention(room, info) {
+      if (currentConversation(history, room.project.id, room.terminalId, room.segmentId)) getObserver()?.observe?.(room.project, room.terminalId, info);
+    },
   });
   async function entries(room) {
-    if (!room.segmentId) return [];
-    const stored = await read(room, 'room-records', { segmentId: room.segmentId });
-    const entries = new Map(stored?.rows?.map(row => [row.entry.id, row.entry]) ?? []);
-    for (const { entry } of recent.values()) {
-      if (entry.roomId !== room.terminalId || entry.segmentId !== room.segmentId) continue;
-      const next = entries.get(entry.id)?.blocks?.[0]?.next;
-      const merged = next && entry.blocks?.[0]?.kind === 'run-stop' && !entry.blocks[0].next
-        ? { ...entry, blocks: [{ ...entry.blocks[0], next }, ...entry.blocks.slice(1)] } : entry;
-      entries.set(entry.id, merged);
-    }
-    return [...entries.values()].sort((a, b) => a.at - b.at).map(annotateRoomEntry);
+    if (!room.segmentId) return { conversation: null, entries: [] };
+    const earlierSegments = room.segmentIds.filter(id => id !== room.segmentId);
+    const stored = await read(room, 'room-records', { segmentId: room.segmentId, earlierSegments });
+    // A read may span a switch. Its rows still belong to the requested chain.
+    return { conversation: currentConversation(history, room.project.id, room.terminalId), entries: liveEntries(room, stored, recent) };
   }
   function forgetTerminal(terminalId) {
     for (const [key, item] of recent) if (item.entry.roomId === terminalId) recent.delete(key);
   }
-  return { feed, read, write, entries, forgetTerminal };
+  return { feed, read, write, sent, saved, load, entries, forgetTerminal };
 }
 
-function createRoomStartWaits(current) {
+function createRoomStartWaits(checkTarget) {
   const pending = new Map();
   function resolve(item, ready) {
     clearTimeout(item.timer);
     pending.delete(item.id);
-    try { item.resolve(ready && current(item.room)); } catch { item.resolve(false); }
+    item.resolve(ready);
   }
   return {
-    wait(room, id) {
-      if (!current(room)) return false;
+    wait(room, id, seat) {
+      room = checkTarget(room, seat);
       const call = room.session?.calls?.calls?.get(id);
       if (call?.done || call && !call.unconfirmed) return !call.done;
       if (pending.has(id)) return pending.get(id).promise;
-      const item = { ...Promise.withResolvers(), id, room };
+      const item = { ...Promise.withResolvers(), id, terminalId: room.terminalId };
       item.timer = setTimeout(() => resolve(item, false), 60_000);
       item.timer.unref?.();
       pending.set(id, item);
@@ -194,10 +496,10 @@ function createRoomStartWaits(current) {
     },
     observe(session, call) {
       const item = pending.get(call?.key);
-      if (item?.room.session === session && (call.done || !call.unconfirmed)) resolve(item, !call.done);
+      if (item && item.terminalId === session.terminalId && (call.done || !call.unconfirmed)) resolve(item, !call.done);
     },
     forget(terminalId) {
-      for (const item of pending.values()) if (item.room.terminalId === terminalId) resolve(item, false);
+      for (const item of pending.values()) if (item.terminalId === terminalId) resolve(item, false);
     },
   };
 }
@@ -272,13 +574,16 @@ function serializeSshRuns(runs, maxBytes = SSH_RUN_MAX_BYTES) {
   for (let i = runs.length - 1; i >= 0; i--) {
     const item = JSON.stringify(runs[i]);
     const itemBytes = Buffer.byteLength(item, 'utf8') + (kept.length ? 1 : 0);
-    if (used + itemBytes > maxBytes) break;
+    if (used + itemBytes > maxBytes) continue;
     used += itemBytes;
     kept.push(item);
   }
   kept.reverse();
   return `${prefix}${kept.join(',')}${suffix}`;
 }
+
+// Both the count and byte caps trim from the front. Preserve admission order within each group.
+const endedFirst = (a, b) => Number(a.endedAt == null) - Number(b.endedAt == null);
 
 // Desktop-owned SSH run bindings survive restarts so replayed events keep proved origin and ownerMessageId.
 function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MAX_BYTES, limit = SSH_RUN_LIMIT } = {}) {
@@ -291,7 +596,7 @@ function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MA
       if (!stat.isFile() || stat.isSymbolicLink() || stat.size > maxBytes) return [];
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
       if (parsed?.version !== 1 || !Array.isArray(parsed.runs)) return [];
-      return parsed.runs.map(sanitizeStoredSshRun).filter(Boolean).slice(-limit);
+      return parsed.runs.map(sanitizeStoredSshRun).filter(Boolean).sort(endedFirst).slice(-limit);
     } catch (error) {
       if (error.code !== 'ENOENT') report(error);
       return [];
@@ -299,7 +604,7 @@ function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MA
   }
   function save(sshOwnerRuns) {
     if (!file) return Promise.resolve();
-    const runs = [...sshOwnerRuns.values()].filter(run => run.ssh === true).slice(-limit)
+    const runs = [...sshOwnerRuns.values()].filter(run => run.ssh === true).sort(endedFirst).slice(-limit)
       .map(run => Object.fromEntries(SSH_RUN_KEYS.filter(key => run[key] !== undefined).map(key => [key, run[key]])));
     const payload = serializeSshRuns(runs, maxBytes);
     const next = pending.catch(() => {}).then(async () => {
@@ -318,18 +623,24 @@ function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MA
 function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimit = SSH_RUN_LIMIT } = {}) {
   const local = new Map();
   const ssh = new Map(sshRuns.load().map(run => [run.id, run]));
+  const forProject = kind => kind === 'ssh' ? ssh : local;
+  function checkCapacity(kind, id) {
+    const runs = forProject(kind);
+    if (runs.has(id) || runs.size < (kind === 'ssh' ? sshLimit : localLimit)) return null;
+    for (const run of runs.values()) if (run.endedAt != null) return run.id;
+    throw new Error('进行中的任务已达上限，请等一些任务结束后再发。');
+  }
   return {
-    ssh, local,
-    forProject: kind => kind === 'ssh' ? ssh : local,
+    ssh, local, forProject, checkCapacity,
     async admit(kind, run) {
       const isSsh = kind === 'ssh';
-      bounded(isSsh ? ssh : local, run.id, isSsh ? { ...run, ssh: true } : run, isSsh ? sshLimit : localLimit);
+      const runs = forProject(kind), ended = checkCapacity(kind, run.id);
+      if (ended !== null) runs.delete(ended);
+      runs.set(run.id, isSsh ? { ...run, ssh: true } : run);
       if (isSsh) await sshRuns.save(ssh);
     },
     unadmit(kind, id) {
-      const isSsh = kind === 'ssh';
-      const removed = (isSsh ? ssh : local).delete(id);
-      if (removed && isSsh) return sshRuns.save(ssh);
+      if (forProject(kind).delete(id) && kind === 'ssh') return sshRuns.save(ssh);
     },
     get(id, terminalId) {
       const run = ssh.get(id) ?? local.get(id);
@@ -350,55 +661,262 @@ function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimi
   };
 }
 
+// The message ID lets recovery find the saved receipt. The marker name still binds the exact project, pane and run.
+function createRoomRevocations(directory, write, report) {
+  function marker(projectId, terminalId, id, runId) {
+    const key = JSON.stringify([projectId, terminalId, id.toLowerCase(), runId]);
+    return path.join(directory, 'revoked-' + createHash('sha256').update(key).digest('hex'));
+  }
+  async function save(room, id, runId) {
+    try {
+      if (await write(room, roomTargetRevocation(room.terminalId, id, runId))) return true;
+      throw new Error('项目记录暂时无法保存送达状态。');
+    } catch (error) {
+      if (directory) {
+        try {
+          fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+          fs.writeFileSync(marker(room.project.id, room.terminalId, id, runId), id.toLowerCase(), { flag: 'wx', mode: 0o600 });
+        } catch (failure) { if (failure.code !== 'EEXIST') report(failure); }
+      }
+      report(error);
+      return false;
+    }
+  }
+  async function revoked(room, id, runId) {
+    if (!directory) return false;
+    const file = marker(room.project.id, room.terminalId, id, runId);
+    try { await fsp.lstat(file); }
+    catch (error) {
+      if (error.code === 'ENOENT') return false;
+      report(error);
+      return true;
+    }
+    if (await save(room, id, runId)) await fsp.rm(file, { force: true }).catch(report);
+    return true;
+  }
+  // A persisted failed receipt denies replies itself, including after the pane has gone away.
+  async function settled(projectId, entry) {
+    if (!directory) return;
+    for (const item of entry.deliveries) {
+      if (item.status === 'failed' && item.runId) await fsp.rm(marker(projectId, entry.roomId, entry.id, item.runId), { force: true }).catch(report);
+    }
+  }
+  return { save, revoked, settled };
+}
+
+function createRoomMessages({ feed, load, read, write }, checkTarget, notes, getObserver, ownerRuns, clearBrokerImages, directory, report = () => {}) {
+  const messages = new Map();
+  const revocations = createRoomRevocations(directory, write, report);
+  function remember(room, entry) {
+    const message = { terminalId: room.terminalId, segmentId: entry.segmentId, at: entry.at, targets: new Map() };
+    bounded(messages, entryKey(room, entry.id), message, 512);
+    return message;
+  }
+  async function authorize(room, messageId, runId, { retry, launch } = {}) {
+    let message = messages.get(entryKey(room, messageId));
+    if (!message) {
+      const [entry] = await load(room, { key: messageId, owner: true });
+      if (entry?.speaker.kind !== 'owner' || entry.roomId !== room.terminalId || entry.id.toLowerCase() !== messageId.toLowerCase()) return false;
+      if (!hasSegment(room, entry.segmentId)) return false;
+      message = remember(room, entry);
+    }
+    if (message.targets.get(runId) === false) return false;
+    // A reservation never proves delivery. A direct send can wait until startup succeeds to reserve.
+    message.targets.set(runId, null);
+    const args = [room.terminalId, message.segmentId, messageId, runId, message.at];
+    const persist = () => write(room, roomTargetRecord(...args, true));
+    const handoff = async () => {
+      try {
+        if (!await write(room, roomTargetHandoff(...args))) throw new Error('项目记录暂时无法保存送达状态。');
+      } catch (error) { report(error); }
+    };
+    const activate = () => {
+      if (message.targets.get(runId) !== null) return message.targets.get(runId);
+      const submitted = handoff();
+      message.targets.set(runId, submitted);
+      return submitted;
+    };
+    if (!retry && !launch) return { write: persist, activate };
+    return await persist() && { activate };
+  }
+  async function revoke(room, messageId, runId) {
+    const targets = messages.get(entryKey(room, messageId))?.targets;
+    const handoff = targets?.get(runId);
+    if (handoff === false) return;
+    targets?.set(runId, false);
+    // Deny live replies immediately, and order the durable revocation after the channel evidence.
+    await handoff;
+    return revocations.save(room, messageId, runId);
+  }
+  return { authorize, revoke, settled: revocations.settled,
+    ...createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages),
+    async provesTarget(room, messageId, runId, entry, hasPending) {
+      if (entry?.roomId !== room.terminalId || typeof entry.segmentId !== 'string' || !entry.segmentId) return false;
+      const saved = messages.get(entryKey(room, messageId));
+      if (saved?.segmentId === entry.segmentId && saved.at === entry.at && saved.targets.has(runId)) return !!saved.targets.get(runId);
+      if (await revocations.revoked(room, messageId, runId)) return false;
+      const pending = entry.deliveries === undefined && await hasPending?.(messageId.toLowerCase());
+      const proof = await read(room, 'room-records', { segmentId: entry.segmentId, target: { messageId, runId, at: entry.at, pending } });
+      return proof?.proved === true;
+    },
+    async record(room, entry, waiting = [], original) {
+      if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
+      const release = notes.reserve(room, entry, waiting);
+      let saved = false;
+      try { saved = await feed.put(room, entry, undefined, original); }
+      finally { if (!saved) release?.(); }
+      if (!saved) return false;
+      remember(room, entry);
+      getObserver()?.clear?.(room.terminalId);
+      return true;
+    },
+    async completeTargets(room, entry, deliveries) {
+      // Refuse rejected runs even while the receipt write is pending.
+      const targets = messages.get(entryKey(room, entry.id))?.targets;
+      for (const item of deliveries) if (item.status === 'failed' && targets?.get(item.runId)) await revoke(room, entry.id, item.runId);
+      notes.delivered(room, entry, deliveries);
+      const updated = { ...entry, deliveries, ...(deliveries.every(item => item.status === 'failed') && { delivery: 'failed' }) };
+      if (!await feed.put(room, updated, { updateDelivery: true })) throw new Error('项目记录暂时无法保存送达状态。');
+      if (!deliveries.some(pendingDelivery)) await revocations.settled(room.project.id, updated);
+    },
+    forgetTerminal(terminalId) {
+      for (const [id, msg] of messages) if (msg.terminalId === terminalId) messages.delete(id);
+    },
+  };
+}
+
+function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBrokerImages) {
+  return {
+    async admit(room, run) {
+      let authorized = false;
+      try {
+        // Check before issuing a proof and again at admission in case a concurrent launch took the last slot.
+        ownerRuns.checkCapacity(room.project.kind, run.id);
+        authorized = await authorize(room, run.ownerMessageId, run.id, { launch: true });
+        if (!authorized) return false;
+        const attempt = room.launchAttempt;
+        if (attempt?.claim && room.project.kind !== 'ssh' && !await attempt.claim({ candidateRunId: run.id })) attempt.cancelled = true;
+        if (attempt?.cancelled) {
+          await revoke(room, run.ownerMessageId, run.id);
+          return false;
+        }
+        const latest = checkTarget(room, run.seat);
+        await ownerRuns.admit(room.project.kind, { ...run, segmentId: latest.segmentId, terminalId: room.terminalId });
+        if (attempt) {
+          attempt.binding = ownerRuns.get(run.id, room.terminalId);
+          if (!attempt.binding) throw new Error(ROOM_CLOSED);
+          attempt.binding.activate = authorized.activate;
+        }
+        return true;
+      } catch (error) {
+        if (authorized) await revoke(room, run.ownerMessageId, run.id);
+        clearBrokerImages?.(room, run.id);
+        throw error;
+      }
+    },
+    async unadmit(room, run) {
+      if (room.launchAttempt) room.launchAttempt.failedRunId = run.id;
+      const revoked = run.ownerMessageId && revoke(room, run.ownerMessageId, run.id);
+      clearBrokerImages?.(room, run.id);
+      await Promise.all([revoked, ownerRuns.unadmit(room.project.kind, run.id)]);
+    },
+  };
+}
+
+// Admission persists a binding before launch. Keep this attempt private to one target, including on a resume fallback.
+function createTrackedLaunch(deps) {
+  function checkLaunch(room, seat) {
+    const latest = deps.checkTarget(room, seat);
+    const { role, bootstrapFile, sessionKey } = room.launchAttempt;
+    const next = latest.roles.find(item => item.id === seat);
+    // The local helper pins its arguments before waiting for the registry lock. Prepare them
+    // again only if the actual launch inputs changed, before any helper or SSH request starts.
+    const local = latest.project.kind !== 'ssh';
+    if (role.agent !== next.agent || role.access !== next.access || role.name !== next.name || local &&
+      (role.model !== next.model || bootstrapFile !== latest.session?.bootstrapFile || sessionKey !== latest.session?.sessionKey)) {
+      throw Object.assign(new Error('窗格会话已变化，请重试。'), { prepareAgain: true });
+    }
+    return latest;
+  }
+  const launch = createRoomLaunch({ ...deps, checkTarget: checkLaunch, remoteLaunch: deps.remoteLaunch && (async (room, payload) => {
+    const attempt = room.launchAttempt;
+    if (attempt.claim && !await attempt.claim({ candidateRunId: payload.runId })) {
+      attempt.cancelled = true;
+      return { status: 'failed' };
+    }
+    return submitRemote(() => checkLaunch(room, payload.seat), 'dispatch-launch', payload.runId, payload.messageId,
+      latest => deps.remoteLaunch(latest, payload), () => { attempt.handoff = attempt.binding.activate(); });
+  }) });
+  return async function begin(room, role, request, claim) {
+    room = deps.checkTarget(room, role.id);
+    role = room.roles.find(item => item.id === role.id);
+    const launchAttempt = { claim, role, bootstrapFile: room.session?.bootstrapFile, sessionKey: room.session?.sessionKey };
+    try {
+      const result = await launch({ ...room, launchAttempt }, role, request);
+      if (launchAttempt.cancelled) return null;
+      if (result.runId && room.project.kind !== 'ssh') await launchAttempt.binding.activate();
+      await launchAttempt.handoff;
+      return launchAttempt.failedRunId ? { ...result, failedRunId: launchAttempt.failedRunId } : result;
+    } catch (error) {
+      if (!error.prepareAgain) throw error;
+      return begin(room, role, request, claim);
+    } finally {
+      if (launchAttempt.binding) {
+        delete launchAttempt.binding.activate;
+        delete launchAttempt.binding.signed;
+      }
+    }
+  };
+}
+
+function createTargetCheck(context) {
+  return (room, seat, runId) => {
+    const latest = context(room.project.id, room.terminalId);
+    if (!hasSegment(latest, room.submittedSegmentId ?? room.segmentId)) throw new Error('窗格已切换到新的对话。');
+    if (!latest.conductor) throw Object.assign(new Error('指挥家模式已关闭，不能 @ 角色。打开指挥家模式后再发。'), { conductorOff: true });
+    const call = runId && latest.session?.calls?.calls?.get(runId);
+    const ids = latest.roles.map(role => role.id);
+    const lostRun = runId && (!latest.includesRun({ id: runId }) || latest.project.kind === 'ssh' && !call);
+    if (latest.leadSeat === seat || !ids.includes(seat) || lostRun || call && (call.done || seatOf(call.seat ?? call.declaredSpelling, ids) !== seat)) {
+      throw new Error('这个席位或运行在本窗格中不可用。');
+    }
+    return { ...room, ...latest };
+  };
+}
+
+async function blockedWriter(room, prior, remoteWriters) {
+  const cwd = prior?.cwd ?? room.cwd;
+  if (room.project.kind !== 'ssh') return blockingWriter(await writerBoard(cwd), room);
+  const result = await remoteWriters?.(room, cwd).catch(() => null);
+  if (!result || result.uncertain || !Array.isArray(result.writers)) return { uncertain: true };
+  return blockedByOf(result.writers[0], room);
+}
+
 function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage,
   ownerDecision = null, claimModeNote = null, remoteLaunch = null, remoteWriters = null, remoteReceipt: readRemoteReceipt = null,
   remoteImages: uploadRemoteImages = null, stashImages: stashBrokerImages = null, clearImages: clearBrokerImages = null }) {
   let decisionObserver = ownerDecision;
-  const sshRuns = createSshRunStore(history.pendingDirectory, report);
-  const ownerRuns = createOwnerRunRegistry(sshRuns), messages = new Map(), notes = createRoomNotes(history);
-  const { feed, read, write, entries, forgetTerminal: forgetStorage } = createRoomStorage(history, memory, send, notes, () => decisionObserver);
+  const ownerRuns = createOwnerRunRegistry(createSshRunStore(history.pendingDirectory, report)), notes = createRoomNotes(history, report, translate);
+  const storage = createRoomStorage(history, memory, send, notes, () => decisionObserver);
+  const { feed, read, write, entries, sent, saved } = storage, observed = new Map();
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
-    return { ...room, ...teamFor(room, routing(), memberPresence), provesTarget: async (messageId, runId, entry) => {
-      if (entry?.roomId !== terminalId || typeof entry.segmentId !== 'string' || !entry.segmentId) return false;
-      const saved = messages.get(messageId);
-      if (saved?.terminalId === terminalId && saved.targets.has(runId)) return true;
-      const proof = await read(room, 'room-records', { segmentId: entry.segmentId, target: { messageId, runId } });
-      return proof?.proved === true;
-    } };
+    const includesRun = run => {
+      const known = observed.get(run.id);
+      const segment = known?.terminalId === terminalId ? known.segmentId : ownerRuns.get(run.id, terminalId)?.segmentId ?? run.segmentId;
+      return !segment || hasSegment(room, segment);
+    };
+    return { ...room, includesRun, ...teamFor(room, routing(), memberPresence), provesTarget: (id, runId, entry) => messages.provesTarget(room, id, runId, entry, hasPending) };
   };
   const current = room => {
     const latest = history.context(room.project.id, room.terminalId);
     return latest.session === room.session && latest.segmentId === room.segmentId;
   };
-  const starts = createRoomStartWaits(current);
-
-  async function authorize(room, messageId, runId) {
-    let message = messages.get(messageId);
-    if (!message) {
-      const saved = await read(room, 'room-records', { key: messageId }), entry = saved?.entries?.[0];
-      if (entry?.speaker.kind !== 'owner' || !room.segmentIds.includes(entry.segmentId)) return false;
-      message = { terminalId: room.terminalId, segmentId: entry.segmentId, at: entry.at, targets: new Set() };
-      bounded(messages, messageId, message, 512);
-    }
-    if (message.terminalId !== room.terminalId || !current(room)) return false;
-    if (!await write(room, roomTargetRecord(room.terminalId, message.segmentId, messageId, runId, message.at)) || !current(room)) return false;
-    message.targets.add(runId);
-    return true;
-  }
-  const launch = createRoomLaunch({ integrationDir, report,
-    current, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
-    async admit(room, run) {
-      if (!await authorize(room, run.ownerMessageId, run.id)) return false;
-      await ownerRuns.admit(room.project.kind, { ...run, segmentId: room.segmentId, terminalId: room.terminalId });
-      return true;
-    },
-    unadmit(room, run) {
-      if (run.ownerMessageId) messages.get(run.ownerMessageId)?.targets.delete(run.id);
-      clearBrokerImages?.(room, run.id);
-      return ownerRuns.unadmit(room.project.kind, run.id);
-    },
-  });
+  const checkTarget = createTargetCheck(context);
+  const starts = createRoomStartWaits(checkTarget);
+  const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
+  const launch = createTrackedLaunch({ integrationDir, report, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+    admit: messages.admit, unadmit: messages.unadmit });
   function roomClosed(projectId, terminalId) {
     try { history.context(projectId, terminalId); return false; }
     catch (error) { return isRoomClosed(error); }
@@ -412,50 +930,36 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forProject(room.project.kind), stored?.registered);
       return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
   }
-  const api = createRoomSend({
+  const { hasPending, ...api } = createRoomSend({
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
-    blockedWriter: async (room, prior) => {
-      if (room.project.kind === 'ssh') {
-        if (!remoteWriters) return { uncertain: true };
-        const result = await remoteWriters(room, prior?.cwd ?? room.cwd).catch(() => ({ uncertain: true }));
-        if (!result || result.uncertain || !Array.isArray(result.writers)) return { uncertain: true };
-        return blockedByOf(result.writers[0], room);
-      }
-      return blockingWriter(await writerBoard(prior?.cwd ?? room.cwd), room);
-    },
-    async record(room, entry) {
-      if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
-      if (!await feed.put(room, entry)) return false;
-      const id = entry.id;
-      bounded(messages, id, { terminalId: room.terminalId, segmentId: entry.segmentId, at: entry.at, targets: new Set() }, 512);
-      decisionObserver?.clear?.(room.terminalId);
-      return true;
-    },
-    intervene, authorize, launch, awaitStart: starts.wait, stop, current, translate, previewImage,
+    blockedWriter: (room, prior) => blockedWriter(room, prior, remoteWriters),
+    sent, saved, recovered: notes.delivered, latest: async (room, key) => (await storage.load(room, { key, owner: true }))[0],
+    record: messages.record, authorize: messages.authorize, revoke: messages.revoke, completeTargets: messages.completeTargets, settled: messages.settled,
+    intervene, launch, awaitStart: starts.wait, stop, current, checkTarget, translate, previewImage,
     confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent,
       (cwd, id) => room?.project?.kind === 'ssh'
         ? readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)
         : readReceipt(cwd, id)),
-    async completeTargets(room, entry, deliveries) {
-      notes.delivered(room, entry, deliveries);
-      const updated = { ...entry, deliveries, ...(deliveries.every(item => item.status === 'failed') && { delivery: 'failed' }) };
-      if (!await feed.put(room, updated, { updateDelivery: true })) throw new Error('项目记录暂时无法保存送达状态。');
-    },
   });
   const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
-  const syncOwnerRun = row => ownerRuns.syncSsh(row);
-  const observations = createRoomObservations({ context, read, write, feed, ownerRun, syncOwnerRun, report, say: notes.say });
+  const syncOwnerRun = row => {
+    const local = ownerRuns.local.get(row.id);
+    if (local && row.endedAt != null) local.endedAt = row.endedAt;
+    return ownerRuns.syncSsh(row);
+  };
+  const observations = createRoomObservations({ observed, context, read, write, load: storage.load, feed, ownerRun, syncOwnerRun, report, say: notes.say, stageReply: notes.stageReply });
   function forgetTerminal(terminalId) {
     starts.forget(terminalId);
     notes.forgetTerminal(terminalId);
-    forgetStorage(terminalId);
+    storage.forgetTerminal(terminalId);
     ownerRuns.forgetTerminal(terminalId);
-    for (const [id, msg] of messages) if (msg.terminalId === terminalId) messages.delete(id);
+    messages.forgetTerminal(terminalId);
     clearBrokerImages?.({ terminalId });
     observations.forgetTerminal(terminalId);
     void api.forgetTerminal(terminalId).catch(report);
   }
   return { ...api, ...observations, forgetTerminal,
+    dispose() { notes.flush(); api.dispose(); },
     observe(project, session, call, event) {
       starts.observe(session, call);
       if (call?.done) void api.refreshRoom(project.id, session.terminalId).catch(report);
@@ -476,9 +980,7 @@ const nextSummary = row => typeof row?.title === 'string' && row.title.trim() ? 
 const isAfterRun = (later, earlier) => Number.isSafeInteger(later?.startedAt) && Number.isSafeInteger(earlier?.startedAt)
   && (later.startedAt > earlier.startedAt || later.startedAt === earlier.startedAt && later.order > earlier.order);
 
-function createRoomObservations({ context, read, write, feed, ownerRun, syncOwnerRun, report, say }) {
-  const observations = new Map();
-  let seq = 0;
+function taskLinks(observations, feed, report) {
   const recordOf = item => {
     const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order, ...record } = item;
     return record;
@@ -506,58 +1008,120 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
     prior.rows = link.finally(() => { if (prior.rows === link) prior.rows = null; });
     return link;
   }
+  return { recordOf, linkStoppedTask, findNextRun };
+}
+
+function createRunOrigins({ read, write, load }) {
+  const opening = new Map();
+  async function confirmLaunch(room, binding) {
+    // Only the local signed run list survives a restart as evidence of the exact brief.
+    // An SSH pre-booking alone cannot establish that dispatch-launch was sent.
+    if (room.project.kind === 'ssh' || binding.ssh || !binding.ownerMessageId) return;
+    if (binding.activate) return binding.activate();
+    const [entry] = await load(room, { key: binding.ownerMessageId, owner: true });
+    if (entry?.roomId !== room.terminalId || !entry.segmentId || entry.delivery === 'failed') return;
+    if (entry.deliveries && (!Array.isArray(entry.deliveries) ||
+      !entry.deliveries.some(item => item && (pendingDelivery(item) || item.status === 'unknown' && !item.runId)))) return;
+    const proof = roomTargetHandoff(room.terminalId, entry.segmentId, entry.id, binding.id, entry.at);
+    if (!await write(room, proof)) throw new Error('项目记录暂时无法保存送达状态。');
+    return binding.seat;
+  }
+  async function firstObservation(room, call, event, binding) {
+    const replay = room.session.calls?.replaying;
+    const saved = await read(room, 'room-records', { observedRunId: call.key });
+    if (saved?.segmentId) return saved;
+    if (binding?.segmentId) return { segmentId: binding.segmentId };
+    if (binding?.ownerMessageId) {
+      const [owner] = await load(room, { key: binding.ownerMessageId, owner: true });
+      return owner?.roomId === room.terminalId ? { segmentId: owner.segmentId } : null;
+    }
+    if (saved?.available === false || call.roomOwner || replay || event?.version === 1 && event.type !== 'dispatch-declared' && !event.unconfirmed) return null;
+    return { segmentId: room.segmentId };
+  }
+  function originalRun(room, call, event, direct) {
+    const key = entryKey(room, call.key, false);
+    if (opening.has(key)) return opening.get(key);
+    const first = firstObservation(room, call, event, direct).finally(() => opening.delete(key));
+    opening.set(key, first);
+    return first;
+  }
+  return { confirmLaunch, originalRun };
+}
+
+async function finishObservedRun({ read, write, load, feed, say, stageReply }, room, row, known, call, event, direct, replay, findNextRun) {
+  const saved = await read(room, 'room-handback', { runId: row.id });
+  const facts = handback(saved, event, room.project.kind === 'ssh' ? event?.answer : undefined);
+  known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
+  // A run stopped midway reports nothing: its record is the change of task, with the files it left in the working tree.
+  if (row.state === 'stopped') {
+    const by = stopSource(call, event), next = saved?.next ?? findNextRun(known);
+    known.stop = { changedFiles: facts.changedFiles, ...(by ? { by } : {}), ...(next ? { next } : {}) };
+  } else known.handback = facts;
+  if (known.handback?.needsDecision) {
+    known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
+    delete known.handback.decisionText;
+  }
+  const answer = facts.summary.trim().slice(0, 3800), replyTo = direct?.ownerMessageId;
+  const [owner] = replyTo && answer && direct.readOnly === false ? await load(room, { key: replyTo, owner: true }) : [];
+  const origin = owner && { ...room, segmentId: owner.segmentId }, id = 'end:' + row.id;
+  // Save the end before making its notice claimable. As with a reply, a staged notice
+  // survives an interruption here, while a claimed notice stays gone on replay.
+  if (origin && !replay) stageReply?.(origin, id);
+  if (known.ownerStarted && !replay) await write(room, roomRunRecord(room.terminalId, row));
+  if (origin) say(origin, { id, at: row.endedAt, from: row.speaker, to: room.lead, text: answer }, replay);
+  if (answer && row.state === 'done' && replyTo) {
+    const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
+      runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
+    if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
+  }
+}
+
+function createRoomObservations(deps) {
+  const { context, write, feed, ownerRun, syncOwnerRun, report, observed: observations = new Map() } = deps;
+  const { recordOf, findNextRun, linkStoppedTask } = taskLinks(observations, feed, report);
+  const { confirmLaunch, originalRun } = createRunOrigins(deps);
+  let seq = 0;
   async function observe(project, session, call, event) {
     if (!call?.dispatch) return;
     const room = context(project.id, session.terminalId);
     if (!room.segmentId || room.session !== session) return;
-    let known = observations.get(call.key);
     const direct = ownerRun(call.key, session)
       ?? (project.kind === 'ssh' ? call.toOwner === true ? { toOwner: true } : null : passThroughBinding(session, call.key));
+    // Capture the accepted start before the first storage read. The launch response can be lost while it runs.
+    const bound = direct?.ownerMessageId && event?.id === call.key && (!event.seat || event.seat === direct.seat);
+    const confirmed = bound && event.type === 'dispatch-start' && !event.unconfirmed;
+    if (bound && direct.ssh && direct.activate && event.version === 1) {
+      if (event.type === 'dispatch-declared') direct.signed = 'declared';
+      if (confirmed && direct.signed === 'declared') direct.signed = 'started';
+    }
+    // Dispatch mutates the same call in place as the signed frames arrive.
+    call = { ...call };
+    const first = observations.get(call.key) ?? await originalRun(room, call, event, direct);
+    if (!first?.segmentId || first.endedAt != null && !call.done) return;
+    let known = observations.get(call.key);
+    const started = confirmed && confirmLaunch(room, direct);
     const ownerStarted = !!direct?.ownerMessageId || known?.ownerStarted === true;
-    if (known && !room.segmentIds.includes(known.segmentId) && !ownerStarted) return;
     const origin = direct?.origin ?? known?.origin;
-    const priorSegmentId = known?.segmentId ?? direct?.segmentId;
-    const segmentId = priorSegmentId && room.segmentIds.includes(priorSegmentId) ? priorSegmentId : room.segmentId;
+    const priorSegmentId = known?.segmentId ?? first.segmentId;
+    // Owner runs have no dispatch card to update. A live handback follows the lead within its chain only.
+    const segmentId = ownerStarted && hasSegment(room, priorSegmentId) ? room.segmentId : priorSegmentId;
     const row = callRun(room, call, {
       ...direct, segmentId, taskId: known?.taskId,
       ...(origin ? { origin } : {}),
     });
     const previous = known?.rows ?? Promise.resolve();
-    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && known.segmentId === row.segmentId) return;
+    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && known.segmentId === row.segmentId) return started;
     known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq };
     // Only what the run's room line is written with: the pane's session and roster are not kept past a restart or lead change.
     const original = { project: room.project, terminalId: room.terminalId, segmentId: row.segmentId, cwd: room.cwd,
-      lead: observations.get(call.key)?.lead ?? room.lead };
+      lead: first.lead ?? room.lead };
     known.lead = original.lead;
     known.original = original;
     known.rows = previous.catch(report).then(async () => {
+      if (started) await started;
       if (ownerStarted) await syncOwnerRun?.(row);
-      if (row.endedAt) {
-        const saved = await read(room, 'room-handback', { runId: row.id });
-        const facts = handback(saved, event, project.kind === 'ssh' ? event?.answer : undefined);
-        known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
-        // A run stopped midway reports nothing: its record is the change of task, with the files it left in the working tree.
-        if (row.state === 'stopped') {
-          const by = stopSource(call, event), next = saved?.next ?? findNextRun(known);
-          known.stop = { changedFiles: facts.changedFiles, ...(by ? { by } : {}), ...(next ? { next } : {}) };
-        } else known.handback = facts;
-        if (known.handback?.needsDecision) {
-          known.question = { id: 'lead', at: row.endedAt, text: known.handback.decisionText || '角色有待总指挥决定的事项。', awaiting: 'lead' };
-          delete known.handback.decisionText;
-        }
-        const rawAnswer = saved?.run?.answer_text ?? (project.kind === 'ssh' && typeof event?.answer === 'string' ? event.answer : '');
-        const answer = rawAnswer.trim().slice(0, 3800);
-        const replyTo = direct?.ownerMessageId;
-        if (replyTo && answer && direct.readOnly === false) {
-          say(room, { id: 'end:' + row.id, at: row.endedAt, from: row.speaker, to: room.lead, text: answer });
-        }
-        if (answer && row.state === 'done' && replyTo) {
-          const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
-            runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
-          if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
-        }
-      }
-      if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
+      if (row.endedAt) await finishObservedRun(deps, room, row, known, call, event, direct, first.endedAt != null, findNextRun);
+      else if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
       await feed.run(original, recordOf(known));
       await linkStoppedTask(room, known);
     }).finally(() => {
@@ -574,6 +1138,10 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
     const call = event.kind === 'owner-reply' && event.to?.kind === 'owner' ? session.calls?.calls?.get(event.from.runId) : null;
     const row = call?.dispatch && callRun(room, call);
     if (!row || row.seat !== event.from.seat && call.declaredSpelling !== event.from.seat) return false;
+    const direct = ownerRun(row.id, session);
+    if (direct?.ownerMessageId && typeof event.replyTo === 'string' && direct.ownerMessageId.toLowerCase() === event.replyTo.toLowerCase() && direct.seat === event.from.seat) {
+      room.replayedSeat = await confirmLaunch(room, direct);
+    }
     return feed.message(room, { ...event, agent: row.speaker.agent, model: row.speaker.model }, row.speaker, event.to);
   }
 
@@ -582,7 +1150,8 @@ function createRoomObservations({ context, read, write, feed, ownerRun, syncOwne
       for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);
     },
     needsLeadNotice(id) {
-      const { handback: result, stop } = observations.get(id) ?? {};
+      const { handback: result, stop, original } = observations.get(id) ?? {};
+      if (original && !currentConversation({ context }, original.project.id, original.terminalId, original.segmentId)) return false;
       return !!(result?.needsDecision || result?.changedFiles || stop?.changedFiles);
     },
   };

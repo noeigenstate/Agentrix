@@ -80,7 +80,8 @@ function createSshView(deps) {
     const reason = message && !/^[a-z][a-z0-9_.-]*$/i.test(message) ? t(message) : t('没有启动成功。');
     const text = t('Agentrix 版面没有启动成功：{reason}已回到终端，输入 agentrix 可重试。', { reason: plain(reason) });
     if (live(id, s)) return say(id, s, text);
-    if (deps.quitting || !deps.store.findTerminal(id) || deps.sessions.has(id)) return;
+    const record = deps.store.findTerminal(id)?.record;
+    if (deps.quitting || !record || record.primaryTerminalClosed || deps.sessions.has(id)) return;
     deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
     deps.startupErrors.delete(id); returned.set(id, text);
     try { deps.startTerminal(id); }
@@ -90,7 +91,7 @@ function createSshView(deps) {
 
   // The pane's terminal gives way to the native session, which continues the conversation the pane saved and else starts a new
   // one (the router looks up no other for an SSH pane). The login stays up across the change, so the server asks for no second password.
-  async function open(id, s, { agent, interrupted }) {
+  async function open(id, s, { agent, interrupted }, automatic = false) {
     const release = s.terminal.holdLink?.();
     let failure = null;
     opening.add(id);
@@ -105,43 +106,65 @@ function createSshView(deps) {
       if (seat && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
     } catch (error) { failure = error; } finally { opening.delete(id); }
     // The login is let go even when going back to a terminal fails.
-    try { if (failure) back(id, s, failure); } finally { release?.(); }
+    try { if (failure && !(automatic && deps.nativeSessions?.startupBlocked?.(id))) back(id, s, failure); } finally { release?.(); }
   }
 
-  async function enter(id, s) {
-    try { await s.terminal.ready; } catch { return; }
-    if (!live(id, s)) return;
+  async function enter(id, s, own) {
+    try { await s.terminal.ready; }
+    catch (error) {
+      // The shell reports its exit before rejecting ready. Only its own pane should wait for the owner.
+      if (error?.code === 'ssh_auth_cancelled' && deps.sessions.get(id) === s && !deps.quitting) {
+        returned.delete(id);
+        deps.nativeSessions?.setStartupBlocked?.(id, true);
+      }
+      return;
+    }
+    // The owner's own terminal, as it was when it opened, stays a terminal: only its cancelled sign-in is heard here.
+    if (!live(id, s) || own) return;
     const told = returned.get(id);
     if (told) { returned.delete(id); return say(id, s, told); }
-    if (target(deps, id).refusal) return say(id, s, target(deps, id).refusal);
+    if (deps.nativeSessions?.startupBlocked?.(id)) return;
+    const { refusal } = target(deps, id);
+    if (refusal) return say(id, s, refusal);
     const why = await unreachable(deps, s.terminal);
-    if (!live(id, s)) return;
+    if (!live(id, s) || deps.nativeSessions?.startupBlocked?.(id)) return;
     if (why) return say(id, s, stays(deps, why));
     if (s.ownerTyped) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
     const choice = target(deps, id);
     if (choice.refusal) return say(id, s, choice.refusal);
-    await open(id, s, choice);
+    await open(id, s, choice, true);
+  }
+
+  // The owner typed `agentrix` or retried with the shell still open. An owner split stays a terminal while another pane remains.
+  function openSshView(s) {
+    const id = s.terminalId;
+    if (opening.has(id)) return;
+    const found = deps.store.findTerminal(id);
+    if (!found) return;
+    if (found.record.ownerShell) {
+      if (deps.sessions.has(found.project.id) || !deps.store.promoteSoleSshTerminal(found.project)) {
+        return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
+      }
+      deps.store.saveRestore();
+      deps.broadcast();
+    }
+    const choice = target(deps, id);
+    if (choice.refusal) return void s.terminal.notice(choice.refusal);
+    void open(id, s, choice).catch(deps.report);
   }
 
   return {
     // A pane's new terminal: on to the view when the server reaches the outside network and the owner has typed nothing there.
-    enterSshView: (id, s) => { void enter(id, s).catch(deps.report); },
-    // The owner typed `agentrix`: a split stays a terminal while another pane remains.
-    openSshView(s) {
-      const id = s.terminalId;
-      if (opening.has(id)) return;
-      const found = deps.store.findTerminal(id);
-      if (!found) return;
-      if (found.record.ownerShell) {
-        if (deps.sessions.has(found.project.id) || !deps.store.promoteSoleSshTerminal(found.project)) {
-          return void s.terminal.notice(t('这个分屏是你自己的终端，会一直是终端。要进入 Agentrix 版面，请在项目的主窗格里输入 agentrix。'));
-        }
-        deps.store.saveRestore();
-        deps.broadcast();
-      }
-      const choice = target(deps, id);
-      if (choice.refusal) return void s.terminal.notice(choice.refusal);
-      void open(id, s, choice).catch(deps.report);
+    enterSshView: (id, s, own = false) => { void enter(id, s, own).catch(deps.report); },
+    openSshView,
+    // The window asks for the pane's terminal. Only a pane that waited for the owner takes that as `agentrix` typed: a start of the
+    // window's own that reaches a terminal the startup restore just opened leaves it to the network look and to what the owner typed.
+    ownerStartsTerminal(id) {
+      const waited = deps.nativeSessions?.startupBlocked?.(id) === true;
+      deps.nativeSessions?.setStartupBlocked?.(id, false);
+      const s = deps.sessions.get(id);
+      if (waited && !deps.quitting && s && s.status !== 'exited' && !s.nativeStructured && deps.store.findTerminal(id)?.project.kind === 'ssh') return openSshView(s);
+      return deps.startTerminal(id);
     },
     sshViewOpening: id => opening.has(id),
   };

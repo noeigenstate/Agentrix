@@ -23,10 +23,11 @@ async function ask<T>(terminalId: string, call: Promise<Result<T>> | undefined):
 
 // The native controls of both providers: the main-process calls, shared choice menus,
 // and the line that says what was set. `clear` empties the box when the words are taken, `restore` puts them back if main refuses them (here: still in the
-// conversation they were typed in; into the box only then, and unless something new was typed meanwhile), `onError` shows a refusal. A new conversation
+// conversation they were typed in, and why; into the box only then, and unless something new was typed meanwhile), `onError` shows a refusal. A new conversation
 // shuts the box until the card shows the new session: the view of this one goes with it.
 export function useComposerActions({ projectId, terminalId, sessionId, agent, clear, restore, onError }: {
-  projectId: string; terminalId: string; sessionId: string; agent: PanelAgent; clear: () => void; restore: (words: string, here: boolean) => void; onError: (message: string | null) => void;
+  projectId: string; terminalId: string; sessionId: string; agent: PanelAgent; clear: () => void;
+  restore: (words: string, here: boolean, reason: string) => void; onError: (message: string | null) => void;
 }) {
   const [menu, setMenu] = useState<Choice[] | null>(null), [told, setTold] = useState<{ text: string } | null>(null), [renewing, setRenewing] = useState(false);
   const [panel, setPanel] = useState<PanelState | null>(null), asked = useRef(0);
@@ -41,7 +42,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // What a refusal of these words does, made as they go out: a command is for the conversation it was typed in, so in another one it never waits in the box.
   const refusalOf = (words: string) => {
     const conversation = conversationIn(terminalId);
-    return (message: string) => { restore(words, conversationIn(terminalId) === conversation); onError(message); };
+    return (message: string) => { restore(words, conversationIn(terminalId) === conversation, message); onError(message); };
   };
 
   const apply = async (value: string, words: string) => {

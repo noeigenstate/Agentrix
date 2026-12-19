@@ -37,6 +37,22 @@ test('the opening is the first paragraph’s first one or two sentences; the res
   assert.equal(leadReport(reportUnits('只有一句。')).length, 1, 'a short report is its opening alone');
 });
 
+test('an opening callout, quote or table is never cut: a short one leads whole, a longer one is whole in the normal size', () => {
+  const shown = text => leadReport(reportUnits(text)).map(unit => [unit.text, unit.lead]);
+  const callout = '> [!WARNING]\n> 不要合并 [补丁](docs/a.md)';
+  assert.deepEqual(shown(`${callout}\n\n后文。`), [[callout, true], ['后文。', false]]);
+  for (const long of ['> [!NOTE]\n> 第一句。第二句。第三句。', '> 第一行\n> 第二行', '| 项 | 结果 |\n| --- | --- |\n| 测试 | 通过 |']) assert.deepEqual(shown(long), [[long, false]]);
+});
+
+test('the opening is cut between sentences only, never inside a colour mark, a link, code, a formula or an address', () => {
+  for (const [opening, rest] of [['已检查。结果是!!失败!!，请看 `日志`。', '还有。'], ['已检查。??要保留 $x$ 吗??还没定。', '还有。'], ['已检查。++支持 ``C++`` 编译。都过了++。', '还有。'],
+    ['已检查。!!构建失败。原因不明!!。', '还有。'], ['!!构建失败。!!已回退。', '还有。'], ['已检查。见 https://example.org/?q=1 的说明。', '还有。'],
+    ['已检查。[说明。第一版](a.md)已更新。', '还有。'], ['已检查。$n!$ 是阶乘。', '还有。'], 
+    ['已检查。??要 \\?? 吗。真的??。', '还有。'], ['Great!! Works!!', ' 还有。']]) {
+    assert.equal((opening + rest).slice(0, leadCut(opening + rest)), opening);
+  }
+});
+
 test('every piece after the opening is kept in order, tables and rules too; a report opening with a list has no opening', () => {
   const points = count => Array.from({ length: count }, (_, index) => ({ kind: 'item', text: `- ${index + 1}` }));
   const table = { kind: 'text', text: '| 项 | 结果 |\n| --- | --- |\n| 测试 | 12/12 |' };

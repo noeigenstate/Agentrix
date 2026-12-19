@@ -167,7 +167,9 @@ async function coveredPane(t, renderer) {
   await page.addScriptTag({ path: path.join(root, 'node_modules/@xterm/addon-webgl/lib/addon-webgl.js') });
   await page.evaluate(({ sources, renderer }) => {
     const noop = () => {}, disposable = { dispose: noop }, modules = new Map();
-    const fixture = window.fixture = { draws: [], parsed: [], seq: 1 };
+    // size and resizes: the PTY's, as main keeps them. drawn: the screen once the history is parsed.
+    // sent: what reached the PTY.
+    const fixture = window.fixture = { draws: [], parsed: [], sent: [], seq: 1, size: { cols: 90, rows: 22 }, resizes: [], history: 'started while covered\r\n' };
     // The paused resize waits for the reveal instead of an idle slot, as on a busy renderer.
     window.requestIdleCallback = () => 1; window.cancelIdleCallback = noop;
     const stubs = {
@@ -192,14 +194,29 @@ async function coveredPane(t, renderer) {
       }
       return modules.get(key).exports;
     };
+    // Main's side: each text or key in the order it was made, a text still to come named by its paste.
+    const line = [], write = (_id, data, _reply, _session, pasteId) => {
+      if (pasteId) Object.assign(line.find(item => item.pasteId === pasteId), { data }); else line.push({ data });
+      while (line[0]?.data !== undefined) { const { data, done } = line.shift(); if (data) fixture.sent.push(data); done?.(!!data); }
+    };
     window.agentrix = {
-      onTerminalData: listener => { fixture.receive = listener; return noop; },
-      onTerminalPaste: () => noop, terminalFocus: noop, writeTerminal: noop, resizeTerminal: noop, detachTerminal: noop,
-      attachTerminal: async (_id, view) => {
-        fixture.view = view;
-        return { ok: true, value: { sessionId: view.sessionId, seq: fixture.seq, data: 'started while covered\r\n', first: true } };
+      onTerminalData: listener => { fixture.receive = listener; return noop; }, onTerminalSize: listener => { fixture.resized = listener; return noop; },
+      onTerminalPaste: () => noop, terminalFocus: noop, writeTerminal: write, detachTerminal: noop, syncTerminal: async () => true,
+      holdTerminal: (_id, _view, pasteId) => new Promise(done => line.push({ pasteId, done })),
+      resizeTerminal: async (_id, cols, rows) => {
+        fixture.size = { cols, rows }; fixture.resizes.push([cols, rows]);
+        fixture.resized({ id: 'terminal', sessionId: 'session', seq: ++fixture.seq, cols, rows });
+        return true;
       },
-      terminalSnapshotParsed: (_id, view) => fixture.parsed.push([view.viewId, 'snapshot']),
+      attachTerminal: async (_id, view) => {
+        if (view) fixture.view = view;
+        return { ok: true, value: { sessionId: 'session', seq: fixture.seq, data: fixture.history, first: true, ...fixture.size } };
+      },
+      terminalSnapshotParsed: (_id, view) => {
+        const { cols, rows, buffer: { active } } = fixture.terminal;
+        fixture.drawn = { cols, rows, x: active.cursorX, y: active.cursorY, resizes: fixture.resizes.length };
+        fixture.parsed.push([view.viewId, 'snapshot']);
+      },
       terminalPacketParsed: (_id, view, seq) => fixture.parsed.push([view.viewId, seq]),
     };
     load('terminal-renderer').setTerminalRenderer(renderer);
@@ -215,9 +232,11 @@ async function coveredPane(t, renderer) {
     fixture.atBottom = () => fixture.terminal.buffer.active.viewportY === fixture.terminal.buffer.active.baseY;
     const React = load('react'), { flushSync } = load('react-dom');
     const app = load('react-dom/client').createRoot(document.querySelector('.terminal-split-body'));
-    flushSync(() => app.render(React.createElement(load('TerminalPane').TerminalPane, {
-      id: 'terminal', sessionId: 'session', fontSize: 12, focused: false, onError: message => { throw new Error(message); }, onOpenLink: noop,
+    let mounts = 0;
+    fixture.mount = () => flushSync(() => app.render(React.createElement(load('TerminalPane').TerminalPane, {
+      key: ++mounts, id: 'terminal', sessionId: 'session', fontSize: 12, focused: false, onError: message => { throw new Error(message); }, onOpenLink: noop,
     })));
+    fixture.mount();
   }, { sources, renderer });
 
   // Started under the native view: the renderer pauses, and the pane still fits the host's room.
@@ -238,9 +257,9 @@ test('a covered terminal fits and draws nothing, and uncovering repaints every r
     return { draws: window.fixture.draws.length - before, shown: window.fixture.rows().includes(text.trim()) };
   }, text);
   assert.deepEqual(await coveredDraws('output while covered\r\n'), { draws: 0, shown: false }, 'covered output is not drawn');
-  const { viewId, parsed } = await page.evaluate(() => ({ viewId: window.fixture.view.viewId, parsed: window.fixture.parsed }));
+  const { viewId, parsed, seq } = await page.evaluate(() => ({ viewId: window.fixture.view.viewId, parsed: window.fixture.parsed, seq: window.fixture.seq }));
   assert.ok(viewId);
-  assert.deepEqual(parsed, [[viewId, 'snapshot'], [viewId, 2]], 'a covered terminal still joins as a view and reports what it parsed');
+  assert.deepEqual(parsed, [[viewId, 'snapshot'], [viewId, seq]], 'a covered terminal still joins as a view and reports what it parsed');
 
   // Back to the terminal: one repaint of every row brings what came while covered.
   const rows = await page.evaluate(() => { window.fixture.draws.length = 0; document.querySelector('.terminal-split-body').dataset.reading = 'false'; return window.fixture.terminal.rows; });
@@ -248,6 +267,110 @@ test('a covered terminal fits and draws nothing, and uncovering repaints every r
   const draws = await page.evaluate(() => window.fixture.draws);
   assert.ok(draws.some(({ start, end }) => start === 0 && end === rows - 1), JSON.stringify({ rows, draws }));
   assert.ok(await page.evaluate(() => window.fixture.rows().includes('started while covered')), 'the earliest output is repainted too');
+});
+
+test('a terminal draws its history at its PTY’s size before it fits the pane, so after a reload typing follows the prompt', browserTest, async t => {
+  const page = await coveredPane(t, 'dom');
+  const { started, reloaded } = await page.evaluate(async () => {
+    const { fixture } = window, { cols, rows } = fixture.size;
+    const started = { drawn: fixture.drawn, resizes: fixture.resizes.splice(0), fitted: [fixture.terminal.cols, fixture.terminal.rows] };
+    // ConPTY names the cell it writes to: a full row, then the prompt on the last one.
+    fixture.history = 'x'.repeat(cols) + '\x1b[' + rows + ';1HPS> ';
+    fixture.mount(); await fixture.frames();
+    await fixture.print('\x1b[' + rows + ';5Hecho hi');
+    const { active } = fixture.terminal.buffer;
+    return { started, reloaded: { size: [cols, rows], drawn: fixture.drawn, resizes: fixture.resizes, cursor: [active.cursorX, active.cursorY],
+      text: Array.from({ length: active.length }, (_, row) => active.getLine(row).translateToString(true)) } };
+  });
+  assert.deepEqual(started.drawn, { cols: 90, rows: 22, x: 0, y: 1, resizes: 0 }, 'the PTY keeps its size until its history is drawn');
+  assert.deepEqual(started.resizes, [started.fitted], 'then it takes the pane’s, once');
+  const [cols, rows] = reloaded.size;
+  assert.deepEqual(reloaded.drawn, { cols, rows, x: 4, y: rows - 1, resizes: 0 });
+  assert.deepEqual(reloaded.resizes, [reloaded.size], 'a pane of the same size asks for it once, after its history is drawn: main keeps that from the PTY');
+  assert.deepEqual(reloaded.text, ['x'.repeat(cols), ...Array(rows - 2).fill(''), 'PS> echo hi']);
+  assert.deepEqual(reloaded.cursor, [11, rows - 1]);
+});
+
+test('a terminal reloaded in a hidden pane draws its history at its PTY’s size, and shown it is as the PTY drew it', browserTest, async t => {
+  const page = await coveredPane(t, 'dom');
+  const hidden = await page.evaluate(async () => {
+    const { fixture } = window, { cols, rows } = fixture.size;
+    fixture.resizes.length = 0; fixture.drawn = null;
+    fixture.history = 'x'.repeat(cols) + '\x1b[' + rows + ';1HPS> ';
+    document.querySelector('.terminal-split-body').style.display = 'none';
+    fixture.mount(); await fixture.frames(); await fixture.write('');
+    return { size: [cols, rows], drawn: fixture.drawn, resizes: [...fixture.resizes] };
+  });
+  const [cols, rows] = hidden.size;
+  assert.deepEqual([[hidden.drawn.cols, hidden.drawn.rows], hidden.resizes], [hidden.size, []]);
+  await page.evaluate(() => { const { style, dataset } = document.querySelector('.terminal-split-body'); style.display = ''; dataset.reading = 'false'; });
+  await page.waitForFunction(([cols, rows]) => {
+    const { terminal, resizes } = window.fixture;
+    return resizes.length && terminal.cols === cols && terminal.rows === rows && !document.querySelector('[data-fit-pending]') && window.fixture.rows().includes('PS>');
+  }, hidden.size);
+  const shown = await page.evaluate(() => {
+    const { terminal, resizes } = window.fixture, { active } = terminal.buffer;
+    return { resizes, cursor: [active.cursorX, active.cursorY], bottom: window.fixture.atBottom(),
+      text: Array.from({ length: active.length }, (_, row) => active.getLine(row).translateToString(true)) };
+  });
+  // Another view may have changed the PTY's size meanwhile, so a pane shown again always names its own.
+  assert.deepEqual(shown, { resizes: [hidden.size], cursor: [4, rows - 1], bottom: true, text: ['x'.repeat(cols), ...Array(rows - 2).fill(''), 'PS> '] });
+});
+
+test('a pane resized while output is still parsed tells its PTY at once, keeps its rows on screen, and follows behind that output', browserTest, async t => {
+  const page = await coveredPane(t, 'dom');
+  const before = await page.evaluate(async () => {
+    const { fixture } = window, body = document.querySelector('.terminal-split-body');
+    body.dataset.reading = 'false';
+    fixture.terminal.parser.registerOscHandler(777, () => new Promise(resolve => { fixture.release = () => resolve(true); }));
+    fixture.receive({ id: 'terminal', sessionId: 'session', seq: ++fixture.seq, data: '\x1b]777;\x07tail' });
+    fixture.sizes = []; fixture.terminal.onResize(({ cols, rows }) => fixture.sizes.push([cols, rows]));
+    fixture.resizes.length = 0; body.style.width = '500px';
+    return [fixture.terminal.cols, fixture.terminal.rows];
+  });
+  await page.waitForFunction(() => window.fixture.resizes.length && !document.querySelector('[data-fit-pending]') && window.fixture.rows().includes('started while covered'));
+  const waiting = await page.evaluate(() => ({ size: [window.fixture.terminal.cols, window.fixture.terminal.rows], resizes: window.fixture.resizes }));
+  assert.deepEqual([waiting.size, waiting.resizes.length, waiting.resizes[0][0] < before[0]], [before, 1, true]);
+  // Back at the size the terminal still has: the PTY, which heard another, hears this one too.
+  await page.evaluate(() => { document.querySelector('.terminal-split-body').style.width = '1000px'; });
+  await page.waitForFunction(() => window.fixture.resizes.length === 2);
+  const after = await page.evaluate(async () => {
+    const { fixture } = window;
+    fixture.release(); await fixture.write(''); await fixture.frames();
+    return { sizes: fixture.sizes, resizes: fixture.resizes, shown: fixture.rows().includes('tail') };
+  });
+  const both = [waiting.resizes[0], before];
+  assert.deepEqual(after, { sizes: both, resizes: both, shown: true });
+});
+
+test('keys pressed after Ctrl+V reach the shell after the pasted text, while the clipboard is read and while output is still parsed', browserTest, async t => {
+  const page = await coveredPane(t, 'dom');
+  await page.evaluate(() => {
+    const { fixture } = window;
+    document.querySelector('.terminal-split-body').dataset.reading = 'false';
+    // Never the machine's clipboard: this text, once the test gives it.
+    window.agentrix.readClipboard = () => new Promise(resolve => { fixture.read = value => resolve({ ok: true, value }); });
+    fixture.terminal.parser.registerOscHandler(777, () => new Promise(resolve => { fixture.release = () => resolve(true); }));
+    fixture.terminal.focus();
+  });
+  const keys = async () => { for (const key of ['a', 'Control+V', 'b', 'Enter']) await page.keyboard.press(key); };
+  await keys();
+  const reading = await page.evaluate(async () => {
+    const { fixture } = window, before = fixture.sent.splice(0);
+    fixture.read('echo 1'); await fixture.frames();
+    return [before, fixture.sent.splice(0)];
+  });
+  assert.deepEqual(reading, [['a'], ['echo 1', 'b', '\r']]);
+  await page.evaluate(() => { window.fixture.print('\x1b]777;\x07>\x1b[?2004h'); });
+  await keys();
+  const parsing = await page.evaluate(async () => {
+    const { fixture } = window;
+    fixture.read('echo 2'); await fixture.frames();
+    const before = fixture.sent.splice(0);
+    fixture.release(); await fixture.write('');
+    return [before, fixture.sent];
+  });
+  assert.deepEqual(parsing, [['a'], ['\x1b[200~echo 2\x1b[201~', 'b', '\r']]);
 });
 
 // A paused terminal keeps the canvas size it last drew; a shorter fit while covered once held its scrollbar above the bottom for good.

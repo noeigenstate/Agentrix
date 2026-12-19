@@ -7,6 +7,9 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { renderToStaticMarkup } = require('react-dom/server');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { AntigravityLogo } = require('../src/features/agents/AgentBrandIcon.ts');
 const seatModels = require('../electron/features/routing/model-seats.cjs');
 const { RoutingStore } = require('../electron/features/routing/store.cjs');
@@ -2119,4 +2122,49 @@ test('a changed review digest temporarily disables every action and sends only t
   assert.equal(textOf(notice), '✓Saved. Takes effect immediately.');
   byAttr(h.render(), 'data-now').props.onClick();
   assert.match(textOf(byAttr(h.render(), 'data-current-seat', 'architect')), /Sonnet · medium/);
+});
+
+const headOf = tree => find(tree, node => node.props.className === 'seats-head');
+test('the dialog’s status and buttons move to a second row together when the header is full, and close keeps the corner', t => {
+  const head = headOf(dialogHarness(t, seatsInfo()).render()), actions = find(head, node => node.props.className === 'seats-head-actions');
+  for (const attr of ['data-routing-status', 'data-reset', 'data-save']) assert.ok(byAttr(actions, attr), attr);
+  assert.equal(byAttr(actions, 'aria-label', 'Close'), undefined); assert.ok(byAttr(head, 'aria-label', 'Close'));
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-head', { 'flex-wrap': 'wrap', padding: '11px 64px 12px 20px' }, 'by its content at every width, with room above and below');
+  assertRule(css, '.seats-head-actions .seats-btn', { flex: 'none' });
+  assertRule(css, '.seats-head > .is-icon', { position: 'absolute', right: '20px' });
+});
+
+// ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+async function drawnPage(t, body, sheets) {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
+  return page;
+}
+
+test('drawn: in English the dialog’s header cuts no button and touches no edge from 1024 to 1500 px, for the project and the template', browserTest, async t => {
+  const h = dialogHarness(t, seatsInfo()), heads = [renderToStaticMarkup(headOf(h.render()))];
+  byAttr(h.render(), 'data-scope', 'template').props.onClick();
+  heads.push(renderToStaticMarkup(headOf(h.render())));
+  assert.match(heads[1], /New projects use this template by default/);
+  const page = await drawnPage(t, heads.map(head => `<div class="seats-dialog" style="height:200px">${head}</div>`).join(''), ['features/agents/seats-dialog.css']);
+  for (const window of [1024, 1100, 1200, 1280, 1500]) {
+    const drawn = await page.evaluate(width => [...document.querySelectorAll('.seats-dialog')].map(dialog => {
+      dialog.style.width = `${width}px`;
+      const head = dialog.querySelector('.seats-head').getBoundingClientRect(), parts = [...dialog.querySelectorAll('h2, button, [data-routing-status]')], boxes = parts.map(part => part.getBoundingClientRect());
+      return { spilt: parts.filter(part => part.scrollWidth > part.clientWidth + 1 || part.scrollHeight > part.clientHeight + 1).map(part => part.textContent),
+        room: boxes.every(box => box.top >= head.top + 8 && box.bottom <= head.bottom - 8 && box.left >= head.left + 8 && box.right <= head.right - 8),
+        apart: boxes.every((a, i) => boxes.slice(i + 1).every(b => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)), status: dialog.querySelector('[data-routing-status]').clientHeight };
+    }), window - 32);
+    assert.deepEqual(drawn, drawn.map(() => ({ spilt: [], room: true, apart: true, status: 20 })), `${window}px`);
+  }
 });

@@ -161,7 +161,7 @@ function RunBody({ row, runId, read, view, state, now, pinned, name, talk, proje
         <span className={`member-window-tag ${DOT[state]}`}>{t(STATE_WORDS[state])}{time && <time>{time}</time>}</span></div>
       {pinned && <p className="member-window-sub">{t('从对话里打开的这一次任务')}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
-      {progress && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
+      {progress && (live || progress.counts.length > 0) && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
     </div>
     <Log row={row} read={read} view={view} state={state} missing={missing} name={name} time={time} talk={talk} projectId={projectId} />
   </>;

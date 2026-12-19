@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomEntries } = require('../electron/app/room-entries.cjs');
@@ -100,6 +101,24 @@ test('handback keeps summaries over 600 chars intact, safely caps extreme output
   assert.equal(entries.get('segment:room:reply:segment:room:owner-1:run-a').replyTo.excerpt.length, 240);
 });
 
+test('a settled delivery excludes stale proofs from an earlier run of the same seat', async () => {
+  const { room } = setup(), target = { seat: 'review' };
+  await room.put(scope, { id: 'asked', speaker: { kind: 'owner' }, segmentId: 'segment', blocks: [{ kind: 'text', text: '复查' }],
+    deliveries: [{ target, status: 'delivered', runId: 'replacement' }] });
+  const reply = runId => room.message({ ...scope, provesTarget: () => true },
+    { id: runId, kind: 'owner-reply', text: '收到', replyTo: 'asked' }, { ...review, runId }, { kind: 'owner' });
+  assert.deepEqual([await reply(review.runId), await reply('replacement')], [false, true]);
+});
+
+test('an unknown recipient, an inactive run or malformed details cannot be turned into a reply by an old proof', async () => {
+  const { room } = setup(), target = { seat: 'review' };
+  for (const deliveries of [[{ target, status: 'unknown', runId: null }], [{ target, status: 'withdrawn', runId: review.runId }], [], [null], {}]) {
+    await room.put(scope, { id: 'question', speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '请看' }], deliveries });
+    const reply = { id: 'answer', kind: 'owner-reply', text: '已看', replyTo: 'question' };
+    assert.equal(await room.message({ ...scope, provesTarget: () => true }, reply, review, { kind: 'owner' }), false);
+  }
+});
+
 test('roles do not talk to each other: a role question or a role answer is never saved', async () => {
   const { room, entries, pushed } = setup();
   assert.equal(await room.message(scope, { id: 'ask', kind: 'role-ask', at: 100, text: '引用哪里？' }, review, docs), false);
@@ -138,9 +157,7 @@ test('replies update the conversation without notifying, and lead notes hide cre
 });
 
 test('isolated Git project records recover owner messages, delivery proof and the newest dispatch projection', async t => {
-  const base = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, 'room-record-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-record-'));
   t.after(() => fs.rmSync(root, { recursive: true, force: true }));
   const cwd = path.join(root, 'repo');
   fs.mkdirSync(cwd);
@@ -163,12 +180,12 @@ test('isolated Git project records recover owner messages, delivery proof and th
     const history = createRoomHistory({ userData, memory, findTerminal: id => id === 'pane' ? { project } : null,
       getSession: () => ({ nativeRuntimeSessionId: 'segment', cliProviderId: 'thread', agent: 'codex' }),
       readRoomRecords: (project, filter) => memory.openProjectMemory(project, 'room-records', filter) });
-    assert.deepEqual((await history.history(project.id, 'pane')).activeEntries, [ask, done]);
+    assert.deepEqual((await history.history(project.id, 'pane')).activeEntries, [ask, done].map(entry => ({ ...entry, conversation: 'segment' })));
   } finally { await memory.flush(); }
 });
 
 test('the project record marks an undelivered owner message and a retry has only one delivered revision', async t => {
-  const cwd = fs.mkdtempSync(path.join(path.resolve(__dirname, '../.test-output'), 'room-retry-'));
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'room-retry-'));
   initMemoryTestGit(cwd);
   const project = { id: 'project', kind: 'local', path: cwd }, terminalId = 'pane';
   const session = { terminalId, agent: 'claude', calls: { calls: new Map([['run-a', {

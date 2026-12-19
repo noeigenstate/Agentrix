@@ -211,6 +211,7 @@ class AgySession {
     this.checkOpen();
     const spec = Object.assign(this.spec, override, { agent: 'agy' });
     this.setState('starting');
+    let openingSession = false;
     try {
       if (resumed && !SESSION_ID.test(spec.providerSessionId)) throw errorWithCode('agy_invalid_session');
       const owner = spec.owner === 'gui';
@@ -241,7 +242,9 @@ class AgySession {
       const initialized = await initialize(this.connection, this.clientVersion);
       this.imagePrompts = initialized.agentCapabilities?.promptCapabilities?.image === true;
       this.checkOpen();
+      openingSession = true;
       const session = await this.openProtocolSession(spec, resumed);
+      openingSession = false;
       this.checkOpen();
       this.sessionId = session.sessionId;
       if (!resumed) this.reserve(physicalProfile, this.sessionId);
@@ -265,6 +268,8 @@ class AgySession {
       this.reportActivity({ confirmedAt: this.now() });
       return { providerSessionId: this.sessionId };
     } catch (error) {
+      // A lost reply only leaves the conversation in doubt for a written new, load or resume request.
+      if (!openingSession && error.uncertain) error.uncertain = false;
       try { await this.closeConnection(); } catch {}
       if (!this.closing) {
         const code = errorCode(error);

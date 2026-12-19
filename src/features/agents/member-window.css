@@ -87,7 +87,17 @@
 .member-window-stages .is-end i { border: 1.5px solid var(--border-hover); background: var(--bg-card); }
 .member-window-stages li:is(.is-now, .is-stopped) { color: var(--text-1); font-weight: 600; }
 .member-window-stages small { color: var(--text-3); font-weight: 400; font-size: 12px; }
-.member-window-route { margin: 0 0 8px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; color: var(--text-3); font-size: 12px; line-height: 16px; }
+/* One line that gives up its earliest steps first: each step before the last shrinks ten thousand times as readily as the one after it, and the last (the one in
+   progress) never does. routeOf gives six steps at most. */
+.member-window-route { display: flex; margin: 0 0 8px; overflow: hidden; white-space: pre; color: var(--text-3); font-size: 12px; line-height: 16px; }
+.member-window-route > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+/* The earliest keeps its first letter and "…", so what was left out still shows and no two › meet. */
+.member-window-route > span:first-of-type { min-width: 2em; }
+.member-window-route > span:last-child { flex-shrink: 0; max-width: 100%; }
+.member-window-route > span:nth-last-child(3) { flex-shrink: 1e4; }
+.member-window-route > span:nth-last-child(4) { flex-shrink: 1e8; }
+.member-window-route > span:nth-last-child(5) { flex-shrink: 1e12; }
+.member-window-route > span:nth-last-child(6) { flex-shrink: 1e16; }
 .member-window-route b { color: var(--text-1); font-weight: 600; }
 .member-window-counts { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; color: var(--text-2); font-variant-numeric: tabular-nums; }
 .member-window-counts .is-bad { color: var(--danger); }

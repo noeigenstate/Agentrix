@@ -301,8 +301,10 @@ function countsOf(steps, result) {
     return new Set(own.flatMap(step => step.items)).size + own.filter(step => !step.items.length).reduce((total, step) => total + step.count, 0);
   };
   const latest = new Map(steps.filter(step => step.check).map(step => [step.check.key, step.status === 'failed']));
-  const checks = result ? [result.checks.passed + result.checks.failed, result.checks.failed] : [latest.size, [...latest.values()].filter(Boolean).length];
-  return [['edited', result ? result.edited : distinct('edit')], ['checks', ...checks], ['looked', sum('look')], ['researched', sum('web')],
+  // What was recorded for a finished run wins; where nothing was, the count its steps gave while it ran stays.
+  const recorded = result ? result.checks.passed + result.checks.failed : 0;
+  const checks = recorded ? [recorded, result.checks.failed] : [latest.size, [...latest.values()].filter(Boolean).length];
+  return [['edited', result?.edited || distinct('edit')], ['checks', ...checks], ['looked', sum('look')], ['researched', sum('web')],
     ['read', distinct('read')], ['commands', sum('run') + sum('tool')]]
     .filter(([, value]) => value > 0).slice(0, 3).map(([key, value, failed = 0]) => ({ key, value, failed }));
 }

@@ -16,8 +16,18 @@ const hostSkill = skill => skill?.scope === 'user';
 // What the owner's Codex adds to every project, as the app-server that will run the thread reads it for `cwd`: the MCP servers
 // no project layer configures, and the owner's skills by file. A read Codex does not answer leaves its part empty.
 async function readHostSetup(rpc, cwd) {
-  const [config, listed] = await Promise.all([rpc.request('config/read', { cwd, includeLayers: false }), rpc.request('skills/list', { cwds: [cwd] })]
-    .map(read => read.catch(() => null)));
+  const read = async (method, params) => {
+    try { return await rpc.request(method, params); }
+    catch (error) {
+      // An optional read may be refused, but a lost connection cannot open a thread.
+      if (rpc.closed && error.uncertain) {
+        if (error.code === 'process_exited') throw Object.assign(new Error('disconnected'), { code: 'disconnected', method });
+        throw Object.assign(error, { method });
+      }
+      return null;
+    }
+  };
+  const [config, listed] = await Promise.all([read('config/read', { cwd, includeLayers: false }), read('skills/list', { cwds: [cwd] })]);
   const origins = Object.entries(config?.origins || {});
   const project = name => origins.some(([key, origin]) => key.startsWith(`mcp_servers.${name}.`) && origin?.name?.type === 'project');
   const servers = Object.keys(config?.config?.mcp_servers || {}).filter(name => !project(name));

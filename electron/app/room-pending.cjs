@@ -1,17 +1,96 @@
 const fs = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 
 const OFFLINE_TTL = 24 * 60 * 60 * 1000;
 const pendingDelivery = item => item.status === 'waiting' || item.status === 'queued' && !!item.blockedBy;
 const sameTarget = (a, b) => a?.seat === b?.seat && a?.runId === b?.runId;
+const hasSegment = (room, id) => (room.segmentIds ?? [room.segmentId]).includes(id);
 const messageIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
+const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
+const validTarget = target => target && typeof target === 'object' && Object.keys(target).length === 1 && token(target.seat ?? target.runId);
+const validTargets = targets => Array.isArray(targets) && targets.length > 0 && targets.every(validTarget);
+
+function validDelivery(item, target) {
+  if (!validTarget(item?.target) || !sameTarget(item.target, target)) return false;
+  if (pendingDelivery(item)) return item.expiresAt == null || Number.isFinite(item.expiresAt);
+  if (item.status === 'queued') return token(item.runId);
+  return ['delivered', 'started', 'resumed', 'failed', 'withdrawn', 'unknown'].includes(item.status);
+}
+
+function change(record, index, delivery) {
+  const group = record.groups?.[index];
+  const deliveries = record.entry.deliveries.map((item, i) =>
+    i === index || group && record.groups[i] === group && item && pendingDelivery(item) ? { ...delivery, target: item.target } : item);
+  return { ...record, inFlight: null, unpublished: true, entry: { ...record.entry, deliveries } };
+}
+
+// A damaged receipt cannot redirect a retry or undo another recipient's known outcome.
+function damagedDeliveries(entry, targets, translate) {
+  const reason = translate('待送留言文件已损坏，无法继续投递。');
+  return targets.map((target, i) => {
+    const item = entry.deliveries?.[i];
+    if (validDelivery(item, target) && !pendingDelivery(item)) return item;
+    return { target, runId: null, status: 'failed', reason };
+  });
+}
+
+function restore(raw, id, validate, translate) {
+  let record;
+  try { record = JSON.parse(raw); } catch { return null; }
+  const entry = record?.entry;
+  if (!token(record?.projectId) || !token(entry?.roomId) || typeof entry.id !== 'string' || entry.id.toLowerCase() !== id
+    || entry.speaker?.kind !== 'owner') return null;
+  entry.id = id;
+  const items = Array.isArray(entry.deliveries) ? entry.deliveries : [];
+  const original = validTargets(entry.targets);
+  const targets = original ? entry.targets : items.map(item => item?.target);
+  if (!original && !validTargets(targets)) return null;
+  const index = record.inFlight;
+  const interrupted = Number.isInteger(index) && validDelivery(items[index], targets[index]) && pendingDelivery(items[index]);
+  let valid = original && items.length === targets.length && items.every((item, i) => validDelivery(item, targets[i]))
+    && Number.isFinite(entry.at) && Array.isArray(record.images) && (index === null || interrupted);
+  if (valid) {
+    try { validate(record); } catch { valid = false; }
+  }
+  // Reserving a seat and waiting for its start never touch the inbox. Older claims have no phase and may have sent.
+  if (valid && interrupted && record.preparing === true) {
+    record.inFlight = null;
+  } else if (interrupted) {
+    // A file written before the call cannot prove that the channel took the message.
+    record = change(record, index, { runId: null, status: 'unknown', reason: translate('上次投递中断，无法确认是否送达。') });
+    if (token(record.candidateRunId)) record.interrupted = index;
+  }
+  delete record.preparing;
+  delete record.inboxRunId;
+  if (valid) return record;
+
+  const deliveries = damagedDeliveries(record.entry, targets, translate);
+  return { ...record, damaged: true, inFlight: null, unpublished: true, entry: { ...entry, targets, deliveries } };
+}
+
+function lateReceipt(item, result) {
+  return { ...result, target: item.target, ...(item.resentAs && { resentAs: item.resentAs }) };
+}
+
+// Merge per recipient. A late receipt can settle a queued or uncertain delivery, never undo a settled one.
+function reconcile(record, original) {
+  const deliveries = record.entry.deliveries.map((item, i) => {
+    const stored = original.deliveries?.[i];
+    if (!validDelivery(stored, item.target) || pendingDelivery(stored)) return item;
+    if ((stored.status === 'queued' || stored.status === 'unknown') && stored.runId && stored.runId === item.runId
+      && ['delivered', 'failed'].includes(item.status) && record.unpublished) return lateReceipt(stored, item);
+    return stored;
+  });
+  return { ...record, entry: { ...original, id: record.entry.id, deliveries } };
+}
 
 // Keep full-sized attachments private until the last waiting recipient has been resolved.
 // A pane or project that is gone (`roomClosed` on scope's error) ends its mail: only that message's own file is removed.
-function createRoomPending({ directory, scope, retry, publish, validate, closed = () => false, report = () => {}, now = Date.now,
+function createRoomPending({ directory, scope, retry, publish, validate, saved, latest, settled, recovered, recipientOf, closed = () => false, report = () => {}, now = Date.now,
   scheduleTimer = setTimeout, cancelTimer = clearTimeout, translate = text => text }) {
-  const records = new Map(), operations = new Map();
+  const records = new Map(), operations = new Map(), unverified = new Set(), markers = new Set();
   // Keep updating the original file on case-sensitive disks until the recovered message is settled.
   const legacyFiles = new Map();
   const fileFor = id => path.join(directory, legacyFiles.get(id) ?? id + '.json');
@@ -42,25 +121,36 @@ function createRoomPending({ directory, scope, retry, publish, validate, closed 
     if (disposed || timer || !records.size || !directory) return;
     timer = scheduleTimer(() => {
       timer = null;
-      void Promise.allSettled([...records.keys()].map(id => refresh(id).catch(report))).finally(schedule);
+      void Promise.allSettled([...records].map(([id, r]) => refresh(id, r.projectId, r.entry.roomId).catch(report))).finally(schedule);
     }, 5000);
     timer.unref?.();
+  }
+  async function quarantine(source, notify = true) {
+    const archive = source + '.' + randomUUID() + '.corrupt';
+    await fs.rename(source, archive);
+    if (notify) report(new Error(`无效的待送留言。${archive}`));
   }
   const ready = (async () => {
     if (!directory) return;
     const files = await fs.readdir(directory).catch(error => { if (error.code === 'ENOENT') return []; throw error; });
     for (const file of files) {
-      const id = path.basename(file, '.json').toLowerCase();
-      if (!file.endsWith('.json') || !messageIdPattern.test(id)) continue;
+      if (/^revoked-[a-f0-9]{64}$/.test(file)) {
+        const key = await fs.readFile(path.join(directory, file), 'utf8').catch(error => { if (error.code !== 'ENOENT') report(error); });
+        if (messageIdPattern.test(key)) markers.add(key);
+        continue;
+      }
+      const id = file.split('.', 1)[0].toLowerCase();
+      if (!messageIdPattern.test(id)) continue;
+      if (file === id + '.claimed') { markers.add(id); continue; }
+      if (file.endsWith('.corrupt')) { unverified.add(id); continue; }
+      if (file.slice(id.length) !== '.json') continue;
       try {
-        let record = JSON.parse(await fs.readFile(path.join(directory, file), 'utf8'));
-        if (typeof record.entry?.id !== 'string' || record.entry.id.toLowerCase() !== id || records.has(id)
-          || record.entry.speaker.kind !== 'owner' || !Array.isArray(record.entry.deliveries)) throw new Error('无效的待送留言。');
-        record.entry.id = id;
-        validate(record);
-        if (Number.isInteger(record.inFlight)) {
-          if (!record.entry.deliveries[record.inFlight]) throw new Error('无效的待送留言。');
-          record = change(record, record.inFlight, { runId: null, status: 'unknown', reason: translate('上次投递中断，无法确认是否送达。') });
+        const source = path.join(directory, file);
+        unverified.add(id);
+        const record = restore(await fs.readFile(source, 'utf8'), id, validate, translate);
+        if (!record || records.has(id)) {
+          await quarantine(source);
+          continue;
         }
         if (file !== id + '.json') legacyFiles.set(id, file);
         records.set(id, record);
@@ -69,10 +159,43 @@ function createRoomPending({ directory, scope, retry, publish, validate, closed 
     schedule();
   })().catch(report);
 
+  const claimFile = id => path.join(directory, id + '.claimed');
+  const clearClaim = id => directory && fs.rm(claimFile(id), { force: true });
+  // Serialize a resend with withdrawal, late receipts and retries of the original. Its stored revision
+  // remains authoritative on restart, even if a waiting file still has the previous receipt.
+  function recordSend(room, entry, resendOf, save) {
+    if (typeof resendOf !== 'string' || !messageIdPattern.test(resendOf.toLowerCase())) return save();
+    const id = resendOf.toLowerCase();
+    return serialized(id, async () => {
+      const original = await latest?.(room, id);
+      if (original?.speaker?.kind !== 'owner' || original.roomId !== room.terminalId || original.id.toLowerCase() !== id
+        || !hasSegment(room, original.segmentId) || !Array.isArray(original.deliveries)) return save();
+      // Resolve the old and new addresses against the same roster under the original message's lock.
+      const recipients = new Set(entry.targets.map(target => recipientOf(room, target)));
+      const matches = item => item?.target && recipients.has(recipientOf(room, item.target));
+      if (original.deliveries.some(item => item?.resentAs && matches(item))) throw new Error('留言编号重复。');
+      const refused = item => ['failed', 'unknown'].includes(item?.status) && matches(item);
+      if (!original.deliveries.some(refused)) return save();
+      const mark = item => refused(item) ? { ...item, resentAs: entry.id } : item;
+      if (!await save({ ...original, deliveries: original.deliveries.map(mark) })) return false;
+      const pending = records.get(id);
+      if (pending?.projectId === room.project.id && pending.entry.roomId === room.terminalId) {
+        pending.entry = { ...pending.entry, deliveries: pending.entry.deliveries.map(mark) };
+      }
+      return true;
+    });
+  }
   async function discard(id) {
-    const memoryOnly = records.get(id)?.memoryOnly;
+    const record = records.get(id);
+    // Closing a pane can discard waiting mail without a final receipt. Only release already published refusals.
+    if (record && !record.unpublished && !unverified.has(id)) await settled?.(record.projectId, record.entry);
     records.delete(id);
-    if (directory && !memoryOnly) await fs.rm(fileFor(id), { force: true });
+    unverified.delete(id);
+    markers.delete(id);
+    if (directory && !record?.memoryOnly) {
+      await fs.rm(fileFor(id), { force: true });
+      await clearClaim(id);
+    }
     legacyFiles.delete(id);
   }
   async function finish(room, record) {
@@ -80,98 +203,197 @@ function createRoomPending({ directory, scope, retry, publish, validate, closed 
     const { entry } = record;
     await publish({ ...room, segmentId: entry.segmentId }, entry, entry.deliveries);
     if (!entry.deliveries.some(pendingDelivery)) await discard(entry.id);
+    else await persist({ ...record, unpublished: false });
   }
-  function change(record, index, delivery) {
-    const group = record.groups?.[index];
-    const deliveries = record.entry.deliveries.map((item, i) =>
-      i === index || group && record.groups[i] === group && pendingDelivery(item) ? { ...delivery, target: item.target } : item);
-    return { ...record, inFlight: null, unpublished: true, entry: { ...record.entry, deliveries } };
+  // Only the initial outcome crosses IPC or goes to disk. A late receipt joins the same lock as retries and withdrawal.
+  function follow(room, original, delivery) {
+    const { late, runId } = delivery;
+    if (!late) return;
+    delete delivery.late;
+    const { id } = original;
+    void late.then(result => {
+      if (!result || disposed) return;
+      return serialized(id, async () => {
+        const pending = records.get(id);
+        const entry = pending?.entry ?? await latest(room, id);
+        const matches = item => item.runId === runId && (item.status === 'unknown' || item.status === 'queued' && !item.blockedBy);
+        if (!entry?.deliveries?.some(matches)) return;
+        const deliveries = entry.deliveries.map(item => matches(item) ? lateReceipt(item, result) : item);
+        // Only the outcomes can change. A late refusal needs the original quoted words, targets and previews.
+        if (!pending) return save(room, original, deliveries, []);
+        const next = { ...pending, entry: { ...entry, deliveries }, unpublished: true };
+        records.set(id, next);
+        if (!next.memoryOnly) await write(next);
+        await finish(room, next);
+      });
+    }).catch(report);
   }
-  function refresh(id) {
+  async function save(room, entry, deliveries, images, groups) {
+    const waiting = deliveries.some(pendingDelivery);
+    // A settled message needs a queue record only if the receipt could not be published.
+    if (!waiting) {
+      try { await publish(room, entry, deliveries); return deliveries; }
+      catch (error) { report(error); }
+    }
+    const record = { projectId: room.project.id, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
+    try {
+      await persist(record);
+    } catch (error) {
+      report(error);
+      // Only a receipt can wait in memory. Never promise a retry that would be lost on exit.
+      if (waiting) {
+        const reason = translate('没能存下待投递留言。');
+        record.entry.deliveries = deliveries.map(item => pendingDelivery(item)
+          ? { target: item.target, runId: item.runId, status: 'failed', reason } : item);
+      }
+      record.images = [];
+      record.memoryOnly = true;
+      records.set(entry.id, record);
+    }
+    if (waiting) {
+      try { await finish(room, record); }
+      catch (error) { report(error); }
+    }
+    schedule();
+    return record.entry.deliveries;
+  }
+  // A truncated file has no pane identity. Look up its ID as each pane opens, under the same lock as delivery and withdrawal.
+  async function verified(id, projectId, terminalId) {
+    let record = records.get(id);
+    if (record && (record.projectId !== projectId || record.entry.roomId !== terminalId)) return;
+    if (!record && !unverified.has(id) && markers.has(id)) {
+      const original = await saved?.(projectId, terminalId, id);
+      if (validTargets(original?.targets) && original.targets.every((target, i) => {
+        const item = original.deliveries?.[i];
+        return validDelivery(item, target) && !pendingDelivery(item);
+      })) {
+        // The synchronous preview claim may have removed the marker since the startup scan.
+        const room = recovered && await scope(projectId, terminalId);
+        if (room && existsSync(claimFile(id))) recovered(room, original, original.deliveries);
+        await settled?.(projectId, original);
+        await clearClaim(id);
+        markers.delete(id);
+      }
+      return;
+    }
+    if (!unverified.has(id)) return record;
+    const original = await saved?.(projectId, terminalId, id);
+    // A readable store can still be catching up. Leave retries untouched until their owner record appears.
+    if (original === null) return;
+    const targets = record?.entry.targets;
+    const sameRecipients = targets && targets.length === original?.targets?.length && targets.every((target, i) => sameTarget(target, original.targets[i]));
+    if (!original || sameRecipients && (!record.damaged || original.deliveries)) {
+      if (original) {
+        if (record.interrupted !== undefined && !record.damaged) {
+          const room = await scope(projectId, terminalId);
+          const runId = record.candidateRunId;
+          if (await room.provesTarget?.(id, runId, original)) {
+            record = change(record, record.interrupted, { ...record.entry.deliveries[record.interrupted], runId });
+          }
+        }
+        delete record.interrupted;
+        delete record.candidateRunId;
+        record = reconcile(record, original);
+        records.set(id, record);
+      }
+      unverified.delete(id);
+      return record;
+    }
+    // A failed first receipt leaves only the owner text and targets. Keep the file until and after settlement.
+    if (record) {
+      await quarantine(fileFor(id), false);
+      records.delete(id);
+      legacyFiles.delete(id);
+    }
+    if (validTargets(original.targets) && (!original.deliveries || original.deliveries.some(pendingDelivery))) {
+      const room = await scope(projectId, terminalId);
+      await publish({ ...room, segmentId: original.segmentId }, original, damagedDeliveries(original, original.targets, translate));
+    }
+    if (original.deliveries) await settled?.(projectId, original);
+    await clearClaim(id);
+    markers.delete(id);
+    unverified.delete(id);
+  }
+  function refresh(id, projectId, terminalId) {
     return serialized(id, async () => {
-      let record = records.get(id);
-      if (!record) return;
-      let room;
-      try { room = await scope(record.projectId, record.entry.roomId); }
-      catch (error) {
+      let record, room;
+      const reopening = unverified.has(id);
+      try {
+        record = await verified(id, projectId, terminalId);
+        if (!record) return;
+        room = await scope(projectId, terminalId);
+      } catch (error) {
         // The workspace is still loading (a slow start): the mail waits for the next look.
         if (error?.notReady === true) return;
         if (error?.roomClosed !== true) throw error;
-        return discard(id);
+        if (records.has(id)) await discard(id);
+        return;
       }
+      if (reopening && !record.unpublished) recovered?.(room, record.entry, record.entry.deliveries);
       for (let i = 0; i < record.entry.deliveries.length; i++) {
         const item = record.entry.deliveries[i];
         if (!pendingDelivery(item)) continue;
-        let delivery;
         const expiresAt = item.expiresAt ?? record.entry.at + OFFLINE_TTL;
-        if (expiresAt <= now()) {
-          const reason = item.status === 'waiting' ? translate('等了 24 小时仍未上线') : translate('排队 24 小时仍未送出');
-          delivery = { status: 'failed', reason };
-        } else if (!room.segmentId) continue;
-        else if (!(room.segmentIds ?? [room.segmentId]).includes(record.entry.segmentId)) {
-          delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
-        }
-        else delivery = await retry(room, item, record, () => write({ ...record, inFlight: i }));
-        if (!delivery) continue;
-        // The claim is for crash recovery only. A failed write cannot undo a known delivery.
-        record = change(record, i, { runId: null, ...delivery, ...(delivery.status === 'waiting' && { expiresAt }) });
-        records.set(id, record);
-        await write(record);
+        let delivery, claimError;
+        const claim = async ({ preparing, inboxRunId, candidateRunId } = {}) => {
+          if (expiresAt <= now()) return false;
+          try { await write({ ...record, inFlight: i, preparing, inboxRunId, candidateRunId }); }
+          catch (error) { claimError = error; return false; }
+          return expiresAt > now();
+        };
+        const receipt = Promise.withResolvers();
+        try {
+          if (expiresAt > now()) {
+            if (!room.segmentId) continue;
+            if (!hasSegment(room, record.entry.segmentId)) {
+              delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
+            } else delivery = await retry(room, item, record, claim, receipt.promise);
+            if (claimError) throw claimError;
+          }
+          if ((!delivery || pendingDelivery(delivery)) && expiresAt <= now()) {
+            const reason = item.status === 'waiting' ? translate('等了 24 小时仍未上线') : translate('排队 24 小时仍未送出');
+            delivery = { status: 'failed', reason };
+          }
+          if (!delivery) continue;
+          follow({ ...room, segmentId: record.entry.segmentId }, record.entry, delivery);
+          // The claim is for crash recovery only. A failed write cannot undo a known delivery.
+          record = change(record, i, { runId: null, ...delivery, ...(pendingDelivery(delivery) && { expiresAt }) });
+          records.set(id, record);
+          await write(record);
+        } finally { receipt.resolve(); }
       }
-      if (record.unpublished || !record.entry.deliveries.some(pendingDelivery)) {
-        await finish(room, record);
-        if (records.has(id)) await persist({ ...record, unpublished: false });
-      }
+      if (record.unpublished || !record.entry.deliveries.some(pendingDelivery)) await finish(room, record);
     });
   }
   return {
+    recordSend,
+    *waiting(room) {
+      for (const [id, { projectId, entry }] of records) {
+        if (projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId) && entry.deliveries.some(pendingDelivery)) yield id;
+      }
+    },
     async has(id) {
       await ready;
-      return records.has(id);
+      return records.has(id) || unverified.has(id);
     },
     async add(room, entry, deliveries, images, groups) {
-      const waiting = deliveries.some(pendingDelivery);
-      // A settled message needs a queue record only if the receipt could not be published.
-      if (!waiting) {
-        try { await publish(room, entry, deliveries); return deliveries; }
-        catch (error) { report(error); }
-      }
       await ready;
-      const record = { projectId: room.project.id, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
-      await serialized(entry.id, async () => {
-        try {
-          await persist(record);
-        } catch (error) {
-          report(error);
-          // Only a receipt can wait in memory. Never promise a retry that would be lost on exit.
-          if (waiting) {
-            const reason = translate('没能存下待投递留言。');
-            record.entry.deliveries = deliveries.map(item => pendingDelivery(item)
-              ? { target: item.target, runId: item.runId, status: 'failed', reason } : item);
-          }
-          record.images = [];
-          record.memoryOnly = true;
-          records.set(entry.id, record);
-        }
-        if (waiting) {
-          try {
-            await finish(room, record);
-            if (!record.memoryOnly) await persist({ ...record, unpublished: false });
-          } catch (error) { report(error); }
-        }
-        schedule();
+      return serialized(entry.id, () => {
+        for (const delivery of deliveries) follow(room, entry, delivery);
+        return save(room, entry, deliveries, images, groups);
       });
-      return record.entry.deliveries;
     },
     async refreshRoom(projectId, terminalId) {
       await ready;
-      await Promise.all([...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId).map(([id]) => refresh(id)));
+      const ids = [...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId).map(([id]) => id);
+      for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) ids.push(id);
+      await Promise.all(ids.map(id => refresh(id, projectId, terminalId)));
     },
     async withdraw(projectId, terminalId, id, target) {
       await ready;
       return serialized(id, async () => {
-        const record = records.get(id);
-        if (!record || record.projectId !== projectId || record.entry.roomId !== terminalId) throw new Error('找不到可撤回的留言。');
+        const record = await verified(id, projectId, terminalId);
+        if (!record) throw new Error('找不到可撤回的留言。');
         const i = record.entry.deliveries.findIndex(item => sameTarget(item.target, target) && item.status === 'waiting');
         if (i < 0 || record.entry.deliveries[i].expiresAt <= now()) throw new Error('这条留言已无法撤回。');
         const room = await scope(projectId, terminalId);
@@ -195,9 +417,11 @@ function createRoomPending({ directory, scope, retry, publish, validate, closed 
       if (timer) cancelTimer(timer);
       timer = null;
       records.clear();
+      unverified.clear();
+      markers.clear();
       legacyFiles.clear();
     },
   };
 }
 
-module.exports = { createRoomPending, pendingDelivery, messageIdPattern, OFFLINE_TTL };
+module.exports = { createRoomPending, hasSegment, pendingDelivery, messageIdPattern, OFFLINE_TTL, token, validTargets };

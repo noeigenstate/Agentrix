@@ -83,11 +83,10 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
   }
   const savedById = new Map(savedRuns.map(run => [run.id, run]));
   const runs = new Map(records.map(run => [run.id, run]));
-  const since = room.session?.roomStartedAt ?? room.session?.activitySince ?? 0;
   for (const call of room.session?.calls?.calls?.values() ?? []) {
     const owned = ownerRuns.get(call.key);
     const paneOwned = owned?.terminalId === room.terminalId ? owned : null;
-    if (!call.dispatch || !trusted.has(call.key) && !runs.has(call.key) && !paneOwned && call.startedAt < since) continue;
+    if (!call.dispatch || room.session.calls.replaying && !trusted.has(call.key) && !runs.has(call.key) && !paneOwned) continue;
     runs.set(call.key, callRun(room, call, trusted.get(call.key) ?? paneOwned ?? runs.get(call.key)));
   }
   for (const run of trusted.values()) {
@@ -99,7 +98,7 @@ function rosterRuns(room, records, registered, ownerRuns, savedRuns = []) {
     runs.set(run.id, { ...run, ...projection, ...saved, seat: run.seat, startedAt: saved?.startedAt ?? projection?.startedAt ?? run.startedAt ?? run.calledAt,
       state, endedAt: end?.endedAt ?? end?.observedEndAt ?? projection?.endedAt ?? null, session: saved?.session ?? projection?.session ?? null });
   }
-  return [...runs.values()];
+  return [...runs.values()].filter(run => room.includesRun?.(run) !== false);
 }
 
 async function reconcileRoster(runs, { readRun }) {

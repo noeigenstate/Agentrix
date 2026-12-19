@@ -207,19 +207,25 @@ function createDispatchIntake(deps) {
   const inboxes = new Map();
   // The call board survives /new. A run keeps the conversation that declared it, including through a late start or a lost channel.
   const owners = new WeakMap();
-  function rememberOwner(s, call) {
-    if (!call || owners.has(call)) return;
-    owners.set(call, { sessionKey: s.sessionKey, scope: s.nativeSpec?.leadScope, delivery: s.roleDeliveryId,
-      agent: s.agent, thread: s.claudeSessionId || s.reportedThreadId || s.nativeSpec?.providerSessionId });
-  }
-  function belongsToLead(s, project, call) {
-    const owner = owners.get(call);
+  const originOf = s => ({ sessionKey: s.sessionKey, scope: s.nativeSpec?.leadScope, pending: s.nativeSpec?.leadScopePending,
+    delivery: s.roleDeliveryId, projectId: s.projectId ?? s.nativeSpec?.projectId });
+  function belongsToLead(s, project, owner) {
     if (!owner) return true;
-    if (owner.sessionKey === s.sessionKey) return owner.scope === s.nativeSpec?.leadScope;
-    // A restart rotates the session key. Only a resume of the same conversation can inherit the notice.
-    if (project.kind === 'ssh') return owner.thread && owner.agent === s.agent && owner.thread === s.nativeSpec?.providerSessionId;
-    return owner.delivery && owner.delivery === s.roleDeliveryId;
+    if (owner.projectId && owner.projectId !== project.id) return false;
+    if (owner.pending && !s.nativeSpec?.leadScopePending && (owner.scope && owner.scope === s.nativeSpec?.verifiedPendingScope
+      || project.kind !== 'ssh' && owner.sessionKey === s.sessionKey)) {
+      owner.scope = s.nativeSpec?.leadScope;
+      owner.pending = false;
+    }
+    if (owner.scope !== s.nativeSpec?.leadScope) return false;
+    if (owner.delivery && s.roleDeliveryId) return owner.delivery === s.roleDeliveryId;
+    return owner.sessionKey === s.sessionKey || project.kind === 'ssh' && !!owner.scope;
   }
+  const handlers = entry => ({
+    capture: () => originOf(entry.session),
+    apply: (event, key, origin) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key, origin),
+    refused: value => deps.dispatchRefused?.(value),
+  });
   const discardPrevious = id => deps.dispatchRefused?.({ id, code: 'dispatch.conversation_changed' });
   const completionHolds = new WeakMap();
   const brokerImages = createBrokerImageStash(deps.now);
@@ -281,13 +287,12 @@ function createDispatchIntake(deps) {
   // A signed wake can also establish it. The periodic sweep does not depend on a surviving helper or wake.
   function bindDispatchInbox(s, project) {
     let entry = inboxes.get(s.terminalId);
+    const binding = entry?.session !== s;
     if (!entry) {
       entry = { session: s, project, key: s.sessionKey };
       const bootstrap = s.bootstrapFile && (deps.runtimeDir ? path.join(deps.runtimeDir, `${s.terminalId}.json`) : s.bootstrapFile);
       entry.inbox = new DispatchInbox({ directory: project.kind !== 'ssh' && bootstrap ? dispatchDirectory(bootstrap) : null,
-        projectId: s.terminalId, sessionKey: s.sessionKey,
-        apply: (event, key) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key),
-        refused: value => deps.dispatchRefused?.(value) });
+        projectId: s.terminalId, sessionKey: s.sessionKey, ...handlers(entry) });
       inboxes.set(s.terminalId, entry);
     } else if (entry.key !== s.sessionKey) {
       entry.delivery?.dispose();
@@ -302,7 +307,7 @@ function createDispatchIntake(deps) {
       calls.dispatchEnded = () => deps.replayCompletion?.(entry.project, deps.sessions.get(s.terminalId));
     }
     // Main names the new session's id on the record right after this (terminal-events/shell-events.cjs).
-    if (s.nativeStructured && heldEnds.has(s.terminalId)) queueMicrotask(() => tellHeldEnds(s));
+    if (binding && s.nativeStructured && project.kind === 'ssh') queueMicrotask(() => tellHeldEnds(s, project, calls));
     return entry.inbox;
   }
   function disposeDispatchInbox(terminalId) {
@@ -321,18 +326,31 @@ function createDispatchIntake(deps) {
       } catch (error) { if (error.code !== 'ENOENT') inbox.refuse(null, 'dispatch.outbox_unreadable'); }
     }
     // A removed terminal's session never comes back to be told of the ends held for it.
-    if (terminalId === undefined) { inboxes.clear(); heldEnds.clear(); } else { inboxes.delete(terminalId); heldEnds.delete(terminalId); }
+    if (terminalId === undefined) inboxes.clear(); else inboxes.delete(terminalId);
     brokerImages.clear(terminalId);
   }
 
   function bindRoleDelivery(s, project, thread) {
     if (!project || project.kind === 'ssh' || !s.bootstrapFile || !thread) return;
     let entry = inboxes.get(s.terminalId);
-    if (entry?.delivery && entry.thread === thread && entry.deliverySession === s.sessionKey && entry.conversation === s.roleDeliveryId) return;
+    if (entry?.delivery && entry.thread === thread && entry.deliverySession === s.sessionKey
+      && entry.conversation === s.roleDeliveryId && entry.scope === s.nativeSpec?.leadScope) return;
     bindDispatchInbox(s, project);
     entry = inboxes.get(s.terminalId);
     const channel = deps.bindRoleConversation?.(s.bootstrapFile, s.agent, thread, s.inheritedRoleDelivery);
     if (!channel) return;
+    if (channel.leadScopePending) {
+      if (s.nativeSpec) s.nativeSpec.leadScopePending = true;
+      entry.delivery?.dispose();
+      delete entry.delivery;
+      delete entry.deliveryKey;
+      return;
+    }
+    if (s.nativeSpec) delete s.nativeSpec.leadScopePending;
+    if (channel.leadScope && s.nativeSpec) {
+      s.nativeSpec.leadScope ??= channel.leadScope;
+      s.leadScope ??= s.nativeSpec.leadScope;
+    }
     delete s.inheritedRoleDelivery;
     if (entry.conversation && entry.conversation !== channel.id) deps.roleWaits?.cancelTerminal(s.terminalId);
     entry.conversation = channel.id;
@@ -340,12 +358,11 @@ function createDispatchIntake(deps) {
     entry.delivery?.dispose();
     entry.thread = thread;
     entry.deliverySession = s.sessionKey;
+    entry.scope = s.nativeSpec?.leadScope;
     entry.deliveryKey = dispatchKeyId(channel.key);
     entry.delivery = new DispatchInbox({ directory: path.join(channel.root, 'events'), projectId: s.terminalId,
-      sessionKey: channel.key, recover: true,
-      received: id => deps.hasRoleNotice?.(s.terminalId, { id, kind: 'finished' }),
-      apply: (event, key) => applyDispatchEvent(entry.session, entry.project, { ...event, sessionKey: key }, key),
-      refused: value => deps.dispatchRefused?.(value) });
+      sessionKey: channel.key, recover: true, ...handlers(entry),
+      received: id => deps.hasRoleNotice?.(s.terminalId, { id, kind: 'finished' }) });
     // Once the outbox gave back what it holds, the pane looks after its batches (native-session/host.cjs resumeRoleBatches).
     void entry.delivery.sweep().then(() => deps.resumeRoleBatches?.(s, project)).catch(error => deps.report?.(error));
   }
@@ -362,8 +379,8 @@ function createDispatchIntake(deps) {
     } else applyDispatchEvent(s, project, event);
     return true;
   }
-  function applyDispatchEvent(s, project, event, admissionKey) {
-    const { callsOf, send, broadcast, rememberClaudeSource } = deps;
+  function applyDispatchEvent(s, project, event, admissionKey, origin) {
+    const { callsOf, send } = deps;
     if (event.type === 'room-message') {
       if (!admissionKey || event.projectId !== s.terminalId) return false;
       const message = roomMessageOf(event);
@@ -382,7 +399,10 @@ function createDispatchIntake(deps) {
       if (project.kind === 'ssh') return false;
       return acceptDispatch(s, event, callsOf(s, project), (steps, call) => recordRunSteps(s.terminalId, project, call, steps), admissionKey);
     }
-    const calls = callsOf(s, project);
+    return applyCall(s, project, event, admissionKey, callsOf(s, project), origin ?? originOf(s));
+  }
+  async function applyCall(s, project, event, admissionKey, calls, origin) {
+    const { broadcast, rememberClaudeSource } = deps;
     const call = calls?.byId(`dispatch:${event.id}`);
     const ownerRun = call?.roomOwner ?? (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)
       && deps.roomHost?.isOwnerRun(event.id, s));
@@ -391,60 +411,70 @@ function createDispatchIntake(deps) {
     // Over SSH the lead's record of it stays on the server: the run's signed declaration says it instead.
     const passThrough = event.type === 'dispatch-end' && !ownerRun
       && (project.kind === 'ssh' ? call?.toOwner === true : deps.roomHost?.isPassThrough?.(event.id, s) === true);
-    const ending = event.type === 'dispatch-end', stale = ending && !belongsToLead(s, project, call);
-    const notifyLead = ending && !stale && (passThrough
+    const ending = event.type === 'dispatch-end', starting = event.type === 'dispatch-start', declared = event.type === 'dispatch-declared';
+    const current = lead => belongsToLead(lead, project, origin) && belongsToLead(lead, project, owners.get(call));
+    const stale = !current(s);
+    const notify = ending && !stale && (passThrough
       ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
       : !ownerRun || event.needsDecision || event.filesChangedCount > 0);
-    const release = notifyLead && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
+    const verify = notify && deps.roomHost?.needsLeadNotice && (event.needsDecision || event.filesChangedCount > 0);
+    const stash = () => notify && project.kind === 'ssh' && event.version === 1 && admissionKey && call?.dispatch
+      && deps.stashRemoteEnd?.(s, project, event) === false;
+    // A poll can have ended the card while the signed end was waiting for disk.
+    if (!verify && stash()) return DispatchInbox.RETRY;
+    const release = notify && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
-    if (!accepted) release?.(false);
-    if (accepted) {
-      if (event.type === 'dispatch-declared' || event.type === 'dispatch-start') {
-        rememberOwner(s, calls.byId(`dispatch:${event.id}`));
-        if (event.type === 'dispatch-declared') followChannel(s, project, calls, event.id);
-      }
-      if (ending) {
-        brokerImages.clear(s.terminalId, event.id);
-        if (project.kind !== 'ssh') deps.roleWaits?.roleEnded(s.terminalId, event.id);
-      }
-      if (event.type === 'dispatch-start' && project.kind !== 'ssh') {
-        deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
-      }
-      if (event.type === 'dispatch-start' || ending) deps.refreshMemberPresence?.();
-      if (stale) { discardPrevious(event.id); broadcast(); return true; }
-      if (event.type === 'dispatch-start' && event.unconfirmed !== true) {
-        if (event.agent === 'claude') rememberClaudeSource(event.sessionId, 'dispatch');
-        try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
-      }
-      if (notifyLead) deps.roleEnded?.(s, project, event, release);
-      else if (ending) {
-        // No lead input will arrive to settle this end in the conversation's outbox.
-        try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished' }); }
-        catch (error) { deps.report?.(error); }
-      }
-      if (['dispatch-declared', 'dispatch-start', 'dispatch-end'].includes(event.type)) {
-        const updated = calls.byId(`dispatch:${event.id}`);
-        if (project.kind !== 'ssh' && event.type === 'dispatch-start' && !event.unconfirmed) {
-          deps.roleWaits?.observeSteps({ terminalId: s.terminalId, project, call: updated });
-        }
-        if (ending && event.mentionsOwner === true) {
-          ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
-            key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
-            speaker: { kind: 'agent', role: 'role', seatId: updated?.seat ?? null, seatName: updated?.seatName ?? null,
-              agent: updated?.sourceAgent ?? null, model: updated?.model ?? null, runId: event.id },
-          });
-        }
-        void deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
-      }
-      broadcast();
+    // When verification precedes an unsuccessful stash the card is already done. The unacknowledged frame still owns its wake.
+    if (!accepted && !(verify && call?.done && event.version === 1 && admissionKey)) {
+      release?.(false);
+      return accepted;
     }
-    return accepted;
+    const updated = calls.byId(`dispatch:${event.id}`);
+    if ((declared || starting) && updated && !owners.has(updated)) owners.set(updated, origin);
+    if (declared && !stale) followChannel(s, project, calls, event.id);
+    if (ending) {
+      brokerImages.clear(s.terminalId, event.id);
+      if (project.kind !== 'ssh') deps.roleWaits?.roleEnded(s.terminalId, event.id);
+    }
+    if (starting && project.kind !== 'ssh') {
+      deps.memberAvailability?.observeRoleLaunch(event.agent, event.requestedModel ?? event.declared?.model ?? event.model, event.unconfirmed !== true);
+      if (!stale && !event.unconfirmed) deps.roleWaits?.observeSteps({ terminalId: s.terminalId, project, call: updated });
+    }
+    if (starting || ending) deps.refreshMemberPresence?.();
+    if (starting && !event.unconfirmed) {
+      if (event.agent === 'claude') rememberClaudeSource(event.sessionId, 'dispatch');
+      try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
+    }
+    broadcast();
+    if (!declared && !starting && !ending) return true;
+    const observed = accepted && !stale && deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
+    if (!ending) return true;
+    // A replay can have a fresh signature. Resolve the original room segment before stashing or waking.
+    if (verify) await observed;
+    const lead = deps.sessions?.get(s.terminalId) ?? s;
+    const refused = stale || !current(lead) || verify && !deps.roomHost.needsLeadNotice(event.id);
+    if (refused) { release?.(false); discardPrevious(event.id); }
+    if (notify && !refused) {
+      if (verify && stash()) { release?.(false); return DispatchInbox.RETRY; }
+      deps.roleEnded?.(lead, project, event, release);
+    } else if (!refused || project.kind !== 'ssh') {
+      try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished' }); }
+      catch (error) { deps.report?.(error); }
+    }
+    if (!refused && event.mentionsOwner === true) {
+      ownerDecisionsOf(deps.sessions)?.observe(project, s.terminalId, {
+        key: `role:handback:${event.id}`, at: event.endedAt || Date.now(), excerpt: event.ownerMentionExcerpt ?? '',
+        speaker: { kind: 'agent', role: 'role', seatId: updated?.seat ?? null, seatName: updated?.seatName ?? null,
+          agent: updated?.sourceAgent ?? null, model: updated?.model ?? null, runId: event.id },
+      });
+    }
+    return true;
   }
   // An SSH pane's roles run over the pane's channel, and the server's worker ends them with it. When that channel goes away, each
   // run it carried that has not ended is ended as a local run whose helper died is (AgentCalls readModels), through the same
   // path, so the pane shows it ended and the lead is told. A lead whose pane is restarting or reconnecting is told once its
   // session is back (bindDispatchInbox); the run is recorded ended at once.
-  const carried = new WeakMap(), heldEnds = new Map();
+  const carried = new WeakMap();
   function followChannel(s, project, calls, key) {
     const channel = s.remoteConnection, terminalId = s.terminalId;
     if (project.kind !== 'ssh' || !channel?.onExit) return;
@@ -453,36 +483,47 @@ function createDispatchIntake(deps) {
       carried.set(channel, runs = new Set());
       channel.onExit(() => {
         brokerImages.clear(terminalId);
-        for (const run of runs) void endCarried(terminalId, project, calls, run).catch(deps.report);
+        for (const run of runs) void endCarried(s, project, calls, run).catch(deps.report);
       });
     }
     runs.add(key);
     if (channel.exited) {
       brokerImages.clear(terminalId);
-      void endCarried(terminalId, project, calls, key).catch(deps.report);
+      void endCarried(s, project, calls, key).catch(deps.report);
     }
   }
-  async function endCarried(terminalId, project, calls, key) {
+  function connectionEnd(call) {
+    return { type: 'dispatch-end', id: call.key, reason: 'killed', stoppedBy: 'connection', detail: CONNECTION_GONE, exitCode: null,
+      model: call.model, effort: call.effort, fast: call.fast, endedAt: call.finishedAt ?? Date.now(), outputTokens: null, activeMs: null };
+  }
+  async function endCarried(s, project, calls, key) {
+    const { terminalId } = s;
     brokerImages.clear(terminalId, key);
     const call = calls.byId(`dispatch:${key}`);
     if (!call || call.done || call.reviewed) return;
-    const event = { type: 'dispatch-end', id: key, reason: 'killed', stoppedBy: 'connection', detail: CONNECTION_GONE, exitCode: null,
-      model: call.model, effort: call.effort, fast: call.fast, endedAt: Date.now(), outputTokens: null, activeMs: null };
+    const event = connectionEnd(call);
     const lead = deps.sessions.get(terminalId);
-    if (lead?.nativeStructured && lead.status !== 'exited' && callsOf(lead, project) === calls && calls.dispatchLost) return void await calls.dispatchLost(event);
+    if (lead?.nativeStructured && lead.status !== 'exited' && calls.dispatchLost && deps.callsOf(lead, project) === calls) return void await calls.dispatchLost(event);
     calls.dispatch(event);
-    heldEnds.set(terminalId, [...heldEnds.get(terminalId) ?? [], { project, event, call, tell: !call.roomOwner }]);
+    if (!belongsToLead(s, project, owners.get(call))) return discardPrevious(key);
+    // The bounded call board already has the room line. Only an end that could not be saved needs it for the wake too.
+    const owner = owners.get(call);
+    owner.disconnected = true;
+    owner.tell = !call.roomOwner && !deps.stashRemoteEnd?.(s, project, event);
   }
-  function tellHeldEnds(s) {
-    if (deps.sessions.get(s.terminalId) !== s || !s.nativeRuntimeSessionId || !heldEnds.has(s.terminalId)) return;
-    const held = heldEnds.get(s.terminalId);
-    heldEnds.delete(s.terminalId);
-    for (const { project, event, call, tell } of held) {
-      if (!belongsToLead(s, project, call)) { discardPrevious(event.id); continue; }
-      if (tell) deps.roleEnded?.(s, project, event);
+  function tellHeldEnds(s, project, calls) {
+    if (deps.sessions.get(s.terminalId) !== s || !s.nativeRuntimeSessionId || s.status === 'exited' || deps.quitting || !inboxes.has(s.terminalId)) return;
+    for (const call of calls?.calls?.values() ?? []) {
+      const owner = owners.get(call);
+      if (!owner?.disconnected) continue;
+      delete owner.disconnected;
+      if (!belongsToLead(s, project, owner)) { if (owner.tell) discardPrevious(call.key); continue; }
+      const event = connectionEnd(call);
+      if (owner.tell) deps.roleEnded?.(s, project, event);
       // The room's line for the run is drawn ended as well: it is the session's room that shows it.
       void deps.roomHost?.observe(project, s, call, event)?.catch(deps.report);
     }
+    void deps.flushRoleEnds?.(s.terminalId)?.catch(deps.report);
   }
   function observeDispatchAccount(project, payload) {
     if (project.kind === 'ssh' || payload.observedAtMs < (dispatchAccounts.get(project.id)?.observedAtMs ?? -Infinity)) return false;

@@ -16,6 +16,7 @@ session, reads no terminal and types into none.
 - `FileCards` (`src/features/reading/FileCards.tsx`) — the preview cards of the files a reply names (`compact`: a picture as a small thumbnail and any other file as one line of its short name, for a role's report in the room); image cards deduplicate the main-resolved path within this group only, including an optional already-shown generated image; the file also exports previewable
 - `replyFiles` (`src/features/reading/reply-files.ts`) — the local pictures, pages and videos a reply names
 - `MemoryLines` (`src/features/reading/MemoryLine.tsx`) — the memory a group of steps kept or took back, one tool pill each (已记住 / 已更新记忆 / 取回记忆, rules in `src/shared/memory-steps.ts`); a file in a CLI's own memory folder is told by its folder, gets this line and never a card (`previewable`); the file also exports `useMemoryFile`
+- `wholePieces` (`src/features/reading/markdown-escape.ts`) — what of one line may not be cut (code, a link, a formula, a tag, an address, a colour-mark pair), by the rules a reply is laid out with; a report's opening is cut by it
 
 ## May import
 - `src/shared/**`

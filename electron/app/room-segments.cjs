@@ -5,7 +5,8 @@ const { createHash, randomUUID } = require('node:crypto');
 const sameProvider = (a, b) => a?.agent === b?.agent && !!a?.providerSessionId && a.providerSessionId === b?.providerSessionId;
 const sameSegment = (a, b) => !!a && !!b && (a.id === b.id && (!a.providerSessionId || !b.providerSessionId || sameProvider(a, b)) || sameProvider(a, b));
 const keyOf = (projectId, terminalId) => JSON.stringify([projectId, terminalId]);
-const combine = (a, b) => ({ ...b, id: a.id, providerSessionId: b.providerSessionId ?? a.providerSessionId, startedAt: a.startedAt ?? b.startedAt,
+const combine = (a, b) => ({ ...b, id: a.id, conversation: a.conversation, historyStart: a.historyStart,
+  providerSessionId: b.providerSessionId ?? a.providerSessionId, startedAt: a.startedAt ?? b.startedAt,
   seatId: a.seatId ?? b.seatId, seatName: a.seatName ?? b.seatName, seatNames: { ...b.seatNames, ...a.seatNames }, model: b.model ?? a.model });
 
 function apply(room, { from, to, at, reason, recovering, clearHistory }) {
@@ -20,15 +21,26 @@ function apply(room, { from, to, at, reason, recovering, clearHistory }) {
     room.segments[room.segments.length - 1] = combine(active, to);
     return;
   }
+  const conversation = active?.conversation ?? from?.id ?? to.id;
+  const historyStart = active?.historyStart ?? conversation;
   if (active || from) {
     const retired = sameSegment(active, from) ? combine(active, from) : from ?? active;
     if (active && !sameSegment(active, retired)) {
       room.segments[room.segments.length - 1] = { ...active, endedAt: retired.startedAt ?? at, reason: 'new-conversation' };
     } else if (active) room.segments.pop();
-    // Only an explicit new conversation hides older history; an observed provider change keeps it.
-    room.segments.push({ ...retired, endedAt: at, reason, ...(clearHistory === true ? { clearHistory: true } : {}) });
+    room.segments.push({ ...retired, conversation, historyStart, endedAt: at, reason });
   }
-  room.segments.push(to);
+  if (clearHistory && !from) {
+    const index = room.segments.findLastIndex(segment => sameProvider(segment, to));
+    if (index >= 0) {
+      const [selected] = room.segments.splice(index, 1);
+      room.segments.push(combine(selected, to));
+      return;
+    }
+  }
+  // Older observations split live mail and the roster at this seam but still allowed paging across it.
+  const newChain = clearHistory ?? reason === 'new-conversation';
+  room.segments.push({ ...to, conversation: newChain ? to.id : conversation, historyStart: clearHistory ? to.id : historyStart });
 }
 
 function createRoomSegments(userData, report) {
@@ -91,13 +103,13 @@ function createRoomSegments(userData, report) {
 
   return {
     room, flush: () => Promise.all([...rooms.values()].map(persist)), forgetTerminal,
-    observe(projectId, terminalId, to, at) {
+    observe(projectId, terminalId, to, at, selected) {
       const state = room(projectId, terminalId), active = state.segments.at(-1);
       const reusingEmpty = !sameSegment(active, to) && !!active && !active.providerSessionId && !to.providerSessionId && active.agent === to.agent;
       const target = reusingEmpty ? { ...to, id: active.id } : to;
       if (sameSegment(active, target) && (!target.providerSessionId || active.providerSessionId === target.providerSessionId)
         && (!target.model || target.model === active.model) && (!target.seatId || active.seatId === target.seatId)) return;
-      append(state, { to: target, at, reason: 'new-conversation' });
+      append(state, { to: target, at, reason: 'new-conversation', clearHistory: !!selected });
       if (!sameSegment(active, target)) state.latest = state.previousLatest = null;
     },
     switched(projectId, terminalId, record, snapshot) {

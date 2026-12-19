@@ -184,12 +184,11 @@ test('a started or resumed SSH session binds its channel to the pane after its s
   }
 });
 
-test('an SSH Codex thread becomes history only after a live turn starts', async t => {
+test('an SSH Codex thread is saved at confirmation, once even across replay and live turns', async t => {
   const f = sshCodex(t);
   await f.router.start('t', { agent: 'codex' });
-  assert.deepEqual(f.saves, []);
+  assert.deepEqual(f.saves, ['fresh']);
   f.startTurn(true);
-  assert.deepEqual(f.saves, []);
   f.startTurn();
   f.startTurn();
   assert.deepEqual(f.saves, ['fresh']);
@@ -215,7 +214,7 @@ test('SSH Codex discards a missing rollout, leaves the pane without a session, a
   const next = await f.router.start('t', { agent: 'codex' });
   assert.equal(f.router.snapshot('t').runtimeSessionId, next.runtimeSessionId);
   assert.deepEqual(f.calls, ['resume', 'start']);
-  assert.deepEqual(f.saves, []);
+  assert.deepEqual(f.saves, ['fresh']);
 });
 
 // A resume that fails (Antigravity timed out after the app closed unexpectedly) once kept its failed session on the pane: the box shut and

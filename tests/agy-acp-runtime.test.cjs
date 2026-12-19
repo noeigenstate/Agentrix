@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const { tmpdir } = require('node:os');
 const path = require('node:path');
 const { EventEmitter } = require('node:events');
 const { PassThrough } = require('node:stream');
@@ -8,7 +9,8 @@ const { createInstall, native, nativePolicy } = require('../electron/features/ag
 const { createAgyRuntime, readActualModel } = require('../electron/features/agy-acp/index.cjs');
 const { locateAgy, supportedExecutable } = require('../electron/features/agy-acp/locator.cjs');
 const { createRequests } = require('../electron/features/agy-acp/requests.cjs');
-const { temporary, session, recordSession, fakeProcess } = require('./helpers/agy-runtime.cjs');
+const { session, recordSession, fakeProcess } = require('./helpers/agy-runtime.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { agyProfileDir } = require('../electron/features/agy-acp/profile.cjs');
 const { updateBootstrapMode } = require('../electron/features/terminal-events/bootstrap-file.cjs');
 
@@ -19,6 +21,12 @@ const SESSION = '670f1895-da18-4940-b596-4e80e0c3c387';
 const roleServer = { command: process.execPath, args: ['role.cjs'], env: { ELECTRON_RUN_AS_NODE: '1' } };
 const flash = { model: 'gemini-3.8-flash', effort: 'low' };
 const input = (text, id = text) => ({ text, clientMessageId: id });
+
+async function temporary(t) {
+  const dir = fs.realpathSync.native(await fs.promises.mkdtemp(path.join(tmpdir(), 'agy-acp-')));
+  t.after(() => fs.promises.rm(dir, { recursive: true, force: true, maxRetries: 5 }));
+  return dir;
+}
 
 async function fake(t, spec = {}, scenario) {
   let runtime;
@@ -316,6 +324,38 @@ function scriptedAgy({ autoInitialize = true } = {}) {
   return { child, written, say, until, settle };
 }
 
+for (const lost of ['initialize', 'session/new', 'session/load', 'session/set_config_option']) {
+  test(`automatic restore after agy exits awaiting ${lost} retries only outside the conversation request`, async t => {
+    const cwd = await temporary(t), resume = lost === 'session/load' || lost === 'session/set_config_option';
+    const open = resume ? 'session/load' : 'session/new';
+    if (resume) await recordSession(cwd, SESSION);
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const first = scriptedAgy({ autoInitialize: lost !== 'initialize' }), next = scriptedAgy();
+    const peers = [first, next];
+    const agy = createAgyRuntime({ resolveExecutable: () => 'agy', spawnProcess: () => peers.shift().child, stopChild() {} });
+    const router = createRouter({ agy, claude: {}, settings: { get: () => ({}) }, emit() {},
+      resolveSpec: terminalId => ({ terminalId, owner: 'gui', projectId: 'p', cwd, geminiDir: cwd, providerSessionId: resume ? SESSION : null }) });
+    t.after(() => router.close());
+    const written = first.until(lost);
+    const opening = router.start('t', { agent: 'agy', resume, restoring: true });
+    if (lost === 'session/set_config_option') {
+      first.say({ id: (await first.until(open)).id, result: { configOptions: [{ id: 'mode', currentValue: 'auto' }] } });
+    }
+    await written;
+    first.child.emit('exit', 1);
+    await first.settle();
+    t.mock.timers.tick(1000);
+    if (lost === open) {
+      await assert.rejects(opening, { code: 'process_exited', uncertain: true });
+      assert.equal(peers.length, 1);
+    } else {
+      next.say({ id: (await next.until(open)).id, result: { sessionId: SESSION } });
+      await opening;
+      assert.deepEqual([peers.length, router.snapshot('t').state], [0, 'idle']);
+    }
+  });
+}
+
 async function resumeScripted(t, spec = {}, scriptOptions = {}) {
   const agy = scriptedAgy(scriptOptions), dataDir = await temporary(t);
   const fullSpec = { owner: 'gui', providerSessionId: SESSION, geminiDir: path.join(dataDir, 'profile'), ...spec };
@@ -367,7 +407,7 @@ test('a resume waits for agy as long as it replays, and fails once after a silen
   await silent.settle();
   assert.equal(settled, false, 'agy 1.5.21 needs about five seconds before any reply: the old eight-second deadline is gone');
   t.mock.timers.tick(1);
-  await assert.rejects(silent.resumed, { code: 'rpc_timeout' });
+  await assert.rejects(silent.resumed, { code: 'rpc_timeout', uncertain: true });
   t.mock.timers.tick(120000);
   await silent.settle();
   assert.equal(silent.written.filter(row => row.method === 'session/load').length, 1, 'no second attempt');
@@ -407,7 +447,7 @@ test('initialize and startup configuration use the silence deadline and survive 
 
   const stuck = await resumeScripted(t, {}, { autoInitialize: false });
   t.mock.timers.tick(30000);
-  await assert.rejects(stuck.resumed, { code: 'rpc_timeout' });
+  await assert.rejects(stuck.resumed, { code: 'rpc_timeout', uncertain: false });
 });
 
 test('resuming skips unchanged config values and falls back with a non-fatal notice when saved options are unavailable or rejected', { timeout: 10000 }, async t => {

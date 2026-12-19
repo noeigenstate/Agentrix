@@ -336,6 +336,41 @@ function bindNativeQueue(deps, project, s) {
   s.completionWork = new deps.CompletionWork({ changed: refreshCompletion });
 }
 
+// The restore input has an identity before it is sent. Once accepted, only its own turn can tell us how it ended.
+function trackRestore(deps, terminalId, s, event, autoContinue) {
+  const { type, payload, runtimeSessionId, providerSessionId, turnId } = event;
+  const { agent, nativeSpec } = s;
+  const record = (name, reason, code) => deps.diagnosticLog?.record({
+    event: name, agent, kind: nativeSpec?.kind || 'local', terminalId, runtimeSessionId, providerSessionId, reason, code,
+  });
+  if (type === 'error') {
+    if (payload.code === 'history_unavailable') record('history_unavailable', 'history', payload.code);
+    if (payload.stage === 'auto_continue_check') record('auto_continue_failed', payload.stage, payload.code);
+  }
+  if (type === 'input.receipt' && ['rejected', 'unknown'].includes(payload.status)
+    && autoContinue.delete(continueKey(terminalId, runtimeSessionId, payload.clientMessageId))) {
+    record('auto_continue_failed', 'auto_continue_send', payload.status);
+  }
+  if (type === 'turn.started' && payload.origin === 'automatic' && typeof payload.clientMessageId === 'string'
+    && autoContinue.delete(continueKey(terminalId, runtimeSessionId, payload.clientMessageId))) {
+    s.continuationTurn = turnId;
+    return true;
+  }
+  if (type === 'turn.completed' && turnId && turnId === s.continuationTurn) {
+    s.continuationTurn = null;
+    if (['failed', 'unknown'].includes(payload.status)) record('auto_continue_failed', 'auto_continue_turn', payload.terminalReason || payload.status);
+  }
+  if (type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(payload.state)) {
+    const prefix = `${terminalId}:${runtimeSessionId}:`;
+    let pending = false;
+    for (const key of autoContinue) if (key.startsWith(prefix)) { autoContinue.delete(key); pending = true; }
+    if (payload.state === 'disconnected' && (pending || s.continuationTurn)) {
+      record('auto_continue_failed', pending ? 'auto_continue_send' : 'auto_continue_turn', 'disconnected');
+    }
+    s.continuationTurn = null;
+  }
+}
+
 function structuredEvent(deps, id, event, autoContinue) {
   if (event.replay || deps.quitting) return;
   if (event.type === 'switch.updated') {
@@ -375,14 +410,10 @@ function structuredEvent(deps, id, event, autoContinue) {
     if (typeof observed?.model === 'string') s.nativeObservedModel = observed.model;
     s.agentSettings = Object.fromEntries(['model', 'effort', 'fast', 'ultracode'].map(key => [key, observed?.[key] ?? effective?.[key] ?? s.agentSettings?.[key] ?? null]));
   }
-  if (event.type === 'input.receipt' && ['rejected', 'unknown'].includes(event.payload.status)) {
-    autoContinue?.delete(continueKey(id, event.runtimeSessionId, event.payload.clientMessageId));
-  }
+  const continued = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
     // Only the restore continuation's own automatic turn arms completion; wakeups and background turns never do.
-    const continued = event.payload.origin === 'automatic' && typeof event.payload.clientMessageId === 'string'
-      && autoContinue?.delete(continueKey(id, event.runtimeSessionId, event.payload.clientMessageId));
     if (event.payload.origin === 'user' || continued) { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id); }
     s.activityInputAt = event.receivedAtMs;
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
@@ -398,10 +429,6 @@ function structuredEvent(deps, id, event, autoContinue) {
       for (const [clientId, text] of s.nativeMessages) {
         s.promptQueue.cancel(text, event.receivedAtMs, clientId);
         s.completionWork?.notifications.delete(deliveredInput(clientId));
-      }
-      if (autoContinue) {
-        const prefix = `${id}:${event.runtimeSessionId}:`;
-        for (const key of autoContinue) if (key.startsWith(prefix)) autoContinue.delete(key);
       }
       s.nativeMessages.clear();
       s.calls?.endSession();

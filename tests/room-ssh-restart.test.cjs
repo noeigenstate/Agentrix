@@ -11,6 +11,7 @@ const { createDispatchIntake } = require('../electron/features/agents/dispatch-i
 const { dispatchFrame } = require('../electron/features/agents/dispatch-events.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
+const { roomRecord } = require('../electron/features/memory/room-records.cjs');
 
 const PROJECT_PATH = '/remote/repo';
 
@@ -56,7 +57,7 @@ function makeSignedEvents(terminalId, sessionKey, runId, seat, {
 }
 
 function bootInstance({ userData, project, terminalId, memories, cleanups }, {
-  runtimeSessionId, providerSessionId = null, sessionKey = randomUUID(), presence, onLaunch, roleEnded = () => {},
+  runtimeSessionId, providerSessionId = null, sessionKey = randomUUID(), presence, onLaunch, intervene, roleEnded = () => {},
 }) {
   const memory = createMainMemory({ userData });
   memories.push(memory);
@@ -100,7 +101,7 @@ function bootInstance({ userData, project, terminalId, memories, cleanups }, {
   const intake = createDispatchIntake(deps);
   Object.assign(deps, intake);
   const host = createRoomHost({
-    history, memory, routing: () => routing,
+    history, memory, routing: () => routing, intervene,
     send: (channel, packet) => { if (channel === 'room:entries') pushed.push(...packet.entries); },
     remoteLaunch: (room, payload) => intake.launchRemoteRun(room.terminalId, payload),
     remoteWriters: (room, cwd) => intake.readRemoteWriters(room.terminalId, cwd),
@@ -143,8 +144,35 @@ function createRestartHarness(t) {
     for (const mem of memories) await mem.flush();
     fs.rmSync(root, { recursive: true, force: true });
   });
-  return { project, terminalId, boot: opts => bootInstance({ userData, project, terminalId, memories, cleanups }, opts) };
+  return { userData, project, terminalId, boot: opts => bootInstance({ userData, project, terminalId, memories, cleanups }, opts) };
 }
+
+test('a restored SSH pre-booking cannot answer before the launch channel is called', async t => {
+  const h = createRestartHarness(t), opts = { runtimeSessionId: 'seg', providerSessionId: 'thread', presence: { state: 'offline' } };
+  const app = h.boot(opts);
+  app.observeLead('seg', 'thread', 100);
+  const { messageId } = await app.host.send(h.project.id, h.terminalId, { text: '原文', targets: [{ seat: 'dev' }] });
+  await app.history.flush();
+  const bound = Promise.withResolvers(), release = Promise.withResolvers(), rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to.endsWith('ssh-runs.json')) {
+      bound.resolve(JSON.parse(fs.readFileSync(to)).runs[0].id);
+      await release.promise;
+    }
+  });
+  app.roles[1].presence = { state: 'online' };
+  const sending = app.host.refreshRoom(h.project.id, h.terminalId), runId = await bound.promise;
+  const reopened = h.boot(opts);
+  reopened.session.calls = { calls: new Map([[runId, { key: runId, dispatch: true, seat: 'dev', title: '检查', startedAt: 100, sourceAgent: 'claude' }]]) };
+  const answer = await reopened.host.message(h.project, reopened.session, { id: randomUUID(), kind: 'owner-reply', text: '答复', at: 200,
+    replyTo: messageId, from: { seat: 'dev', runId }, to: { kind: 'owner' } });
+  const premature = app.launches.length;
+  reopened.host.dispose();
+  release.resolve();
+  await sending;
+  assert.deepEqual([premature, answer, app.launches.length], [0, false, 1]);
+});
 
 test('SSH pending offline mail delivered on restart shows reply after owner message and handback even after lead opens a new segment', async t => {
   const h = createRestartHarness(t);
@@ -211,7 +239,8 @@ test('SSH pending offline mail delivered on restart shows reply after owner mess
   assert.equal(page.activeEntries.some(entry => entry.blocks[0]?.kind === 'handback' && entry.blocks[0].runId === runNew), true,
     'handback card appears in activeEntries');
 
-  const activeEntries = await app2.host.entries(h.project.id, h.terminalId);
+  const { conversation, entries: activeEntries } = await app2.host.entries(h.project.id, h.terminalId);
+  assert.deepEqual([oldSeg.entries[ownerIdx].conversation, liveReply.conversation, liveHandback.conversation], [conversation, conversation, conversation]);
   assert.equal(activeEntries.some(entry => entry.blocks[0]?.kind === 'handback' && entry.blocks[0].runId === runNew), true,
     'handback card appears in room.entries');
 
@@ -226,18 +255,24 @@ test('SSH pending offline mail delivered on restart shows reply after owner mess
   const app3 = h.boot({ runtimeSessionId: 'seg-2', providerSessionId: 'thread-2', presence: { state: 'online' } });
   const reopenedMembers = await app3.host.members(h.project.id, h.terminalId);
   assert.equal(reopenedMembers.find(member => member.seat === 'dev').lastRunId, runNew);
-  const reopenedEntries = await app3.host.entries(h.project.id, h.terminalId);
+  const { conversation: reopened, entries: reopenedEntries } = await app3.host.entries(h.project.id, h.terminalId);
+  assert.equal(reopened, conversation);
   assert.equal(reopenedEntries.some(entry => entry.blocks[0]?.kind === 'handback' && entry.blocks[0].runId === runNew), true);
 });
 
-test('SSH replay after restart recovers owner reply and handback once without losing or duplicating across segment switch', async t => {
+for (const cut of [false, true]) test(`SSH replay recovers owner reply and handback once across a segment switch (lost launch receipt=${cut})`, async t => {
   const h = createRestartHarness(t);
 
-  // 1. Desktop launches runNew for owner message in seg-1, then quits before receiving role events.
-  const app1 = h.boot({ runtimeSessionId: 'seg-1', providerSessionId: 'thread-1', presence: { state: 'online' } });
+  // Disconnect after the signed start, or quit before receiving any frames.
+  const app1 = h.boot({ runtimeSessionId: 'seg-1', providerSessionId: 'thread-1', presence: { state: 'online' },
+    onLaunch: cut && (async ({ runId }) => {
+      await app1.deliverFrames(makeSignedEvents(h.terminalId, app1.session.sessionKey, runId, 'dev').slice(0, 2));
+      throw new Error('SSH 连接已断开，请重新连接。');
+    }) });
   app1.observeLead('seg-1', 'thread-1', 1000);
   const sent = await app1.host.send(h.project.id, h.terminalId, { text: '断线前发出', targets: [{ seat: 'dev' }] });
   const runNew = sent.deliveries[0].runId;
+  assert.deepEqual([sent.deliveries[0].status, app1.launches.length], ['started', 1]);
   await app1.history.flush();
   await app1.memory.flush();
   app1.host.forgetTerminal(h.terminalId);
@@ -248,7 +283,7 @@ test('SSH replay after restart recovers owner reply and handback once without lo
   await app2.history.flush();
   assert.equal(app2.host.isOwnerRun(runNew, app2.session), true, 'restarted host still recognizes desktop-admitted SSH owner run');
   const membersBeforeReplay = await app2.host.members(h.project.id, h.terminalId);
-  assert.deepEqual(membersBeforeReplay.find(m => m.seat === 'dev').running, [], 'restored binding never creates a phantom starting run');
+  assert.deepEqual(membersBeforeReplay.find(m => m.seat === 'dev').running.map(run => run.runId), cut ? [runNew] : [], 'only a signed start survives as running');
 
   // 3. Server replays missed events from outbox -> reply and handback land cleanly, no bogus dispatch card or lead notice.
   const frames = makeSignedEvents(h.terminalId, app2.session.sessionKey, runNew, 'dev', {
@@ -275,6 +310,107 @@ test('SSH replay after restart recovers owner reply and handback once without lo
   const page2 = await app3.history.history(h.project.id, h.terminalId);
   assert.equal(page2.segments.find(group => group.segment.id === 'seg-1').entries.filter(e => e.id.includes(`reply:${sent.messageId}:${runNew}`)).length, 1);
   assert.equal(page2.activeEntries.filter(e => e.blocks[0]?.kind === 'handback' && e.blocks[0].runId === runNew).length, 1);
+});
+
+test('a signed reply after reconnect reaches the pane even with a full first page', async t => {
+  const h = createRestartHarness(t), app = h.boot({ runtimeSessionId: 'a', providerSessionId: 'ta', presence: { state: 'online' } });
+  app.observeLead('a', 'ta', 1000);
+  const { messageId, deliveries: [{ runId }] } = await app.host.send(h.project.id, h.terminalId, { text: '旧留言', targets: [{ seat: 'dev' }] });
+  app.observeLead('b', 'tb', 1500);
+  const entries = Array.from({ length: 101 }, (_, at) => roomRecord(h.terminalId, { id: randomUUID(), at, segmentId: 'b', roomId: h.terminalId,
+    speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '其他留言' }] }));
+  await app.memory.openProjectMemory(h.project, 'write', { entries }, PROJECT_PATH);
+  const first = await app.history.history(h.project.id, h.terminalId);
+  assert.deepEqual([first.activeEntries.length, first.segments.length], [100, 0]);
+  await app.deliverFrames(makeSignedEvents(h.terminalId, app.session.sessionKey, runId, 'dev', { replyTo: messageId, replyText: '答复' }));
+  assert.deepEqual(app.pushed.filter(row => row.replyTo?.entryId === messageId).map(row => row.segmentId), ['a']);
+  app.host.dispose();
+  await app.history.flush();
+});
+
+test('a signed reply and the same handback both stay behind an explicit conversation boundary', async t => {
+  const h = createRestartHarness(t), options = { runtimeSessionId: 'a', providerSessionId: 'ta', presence: { state: 'online' } };
+  const first = h.boot(options);
+  first.observeLead('a', 'ta', 1000);
+  const { messageId, deliveries: [{ runId }] } = await first.host.send(h.project.id, h.terminalId, { text: '旧留言', targets: [{ seat: 'dev' }] });
+  await first.history.flush();
+  first.host.dispose();
+  const next = h.boot({ ...options, runtimeSessionId: 'b', providerSessionId: 'tb' });
+  const spec = id => ({ projectId: h.project.id, terminalId: h.terminalId, agent: 'claude', runtimeSessionId: id, providerSessionId: 't' + id, cwd: PROJECT_PATH });
+  next.history.commit({ spec: spec('a') }, spec('b'), 1500, { newConversation: true });
+  const frames = makeSignedEvents(h.terminalId, next.session.sessionKey, runId, 'dev', { replyTo: messageId, replyText: '答复', answer: '答复' });
+  await next.deliverFrames(frames.slice(0, 2));
+  assert.deepEqual((await next.host.members(h.project.id, h.terminalId)).find(member => member.seat === 'dev').running, []);
+  await next.deliverFrames(frames.slice(2));
+  const old = await next.memory.openProjectMemory(h.project, 'room-records', { terminalId: h.terminalId, segmentId: 'a' }, PROJECT_PATH);
+  assert.equal(old.rows.filter(r => r.entry.replyTo?.entryId === messageId).length, 1);
+  assert.deepEqual([next.pushed, (await next.host.entries(h.project.id, h.terminalId)).entries, next.host.claimNote(h.project.id, h.terminalId)], [[], [], null]);
+  next.host.dispose();
+  await next.history.flush();
+});
+
+test('a replayed lead dispatch with owner mail keeps its original card and handback after a new conversation', async t => {
+  const h = createRestartHarness(t), runId = randomUUID(), first = h.boot({ runtimeSessionId: 'a', providerSessionId: 'ta',
+    intervene: async () => ({ status: 'delivered' }) });
+  first.observeLead('a', 'ta', 1000);
+  const frames = (app, extra) => makeSignedEvents(h.terminalId, app.session.sessionKey, runId, 'dev', extra);
+  first.session.roomStartedAt = 27000; // The server's declaration is 25 seconds behind the pane.
+  await first.deliverFrames(frames(first).slice(0, 2));
+  const sent = await first.host.send(h.project.id, h.terminalId, { text: '请回复', targets: [{ seat: 'dev' }] });
+  assert.equal(sent.deliveries[0].status, 'delivered');
+  first.host.claimNote(h.project.id, h.terminalId);
+  first.host.dispose();
+  await first.history.flush();
+  await first.memory.flush();
+  const next = h.boot({ runtimeSessionId: 'b', providerSessionId: 'tb' });
+  const spec = id => ({ projectId: h.project.id, terminalId: h.terminalId, agent: 'claude', runtimeSessionId: id, providerSessionId: 't' + id, cwd: PROJECT_PATH });
+  next.history.commit({ spec: spec('a') }, spec('b'), 2500, { newConversation: true });
+  const replay = frames(next, { replyTo: sent.messageId, replyText: '收到', answer: '已完成', filesChangedCount: 1 });
+  await next.deliverFrames(replay.slice(0, 2));
+  assert.deepEqual((await next.host.members(h.project.id, h.terminalId)).find(member => member.seat === 'dev').running, []);
+  await next.deliverFrames(replay.slice(2));
+  const old = await next.memory.openProjectMemory(h.project, 'room-records', { terminalId: h.terminalId, segmentId: 'a' }, PROJECT_PATH);
+  assert.deepEqual(old.rows.filter(r => r.entry.blocks[0].runId === runId).map(r => r.entry.blocks[0].kind).sort(), ['dispatch', 'handback']);
+  assert.deepEqual([next.pushed, (await next.host.entries(h.project.id, h.terminalId)).entries, next.host.needsLeadNotice(runId), next.host.claimNote(h.project.id, h.terminalId)],
+    [[], [], false, null]);
+  next.host.dispose();
+  await next.history.flush();
+});
+
+test('an explicitly replayed run with no stored segment cannot open a card or send a notice in the new conversation', async t => {
+  const h = createRestartHarness(t), runId = randomUUID(), app = h.boot({ runtimeSessionId: 'new', providerSessionId: 'thread-new' });
+  app.observeLead('new', 'thread-new', 3000);
+  app.intake.callsOf(app.session, h.project).history(true);
+  await app.deliverFrames(makeSignedEvents(h.terminalId, app.session.sessionKey, runId, 'dev', { startedAt: 2000, endedAt: 2200, filesChangedCount: 1 }));
+  assert.deepEqual([app.pushed, (await app.host.entries(h.project.id, h.terminalId)).entries, app.host.needsLeadNotice(runId), app.host.claimNote(h.project.id, h.terminalId)],
+    [[], [], false, null]);
+  app.host.dispose();
+  await app.history.flush();
+});
+
+for (const explicit of [true, false]) test(`an SSH writer's final answer stays claimed on replay (explicit reply=${explicit})`, async t => {
+  const h = createRestartHarness(t), options = { runtimeSessionId: 'a', providerSessionId: 'ta', presence: { state: 'online' } };
+  const first = h.boot(options);
+  first.observeLead('a', 'ta', 1000);
+  first.roles[1].definition.access = 'all';
+  const { messageId, deliveries: [{ runId }] } = await first.host.send(h.project.id, h.terminalId, { text: '请处理', targets: [{ seat: 'dev' }] });
+  const claim = app => app.host.claimNote(h.project.id, h.terminalId)?.text;
+  claim(first);
+  first.observeLead('b', 'tb', 1500);
+  const deliver = app => app.deliverFrames(makeSignedEvents(h.terminalId, app.session.sessionKey, runId, 'dev',
+    { replyTo: messageId, replyText: explicit ? '收到' : null, answer: '最终结果' }));
+  await deliver(first);
+  assert.match(claim(first), /对 (?!主人).+：最终结果/);
+  first.host.dispose();
+  await first.history.flush();
+  await first.memory.flush();
+  const next = h.boot({ ...options, runtimeSessionId: 'b', providerSessionId: 'tb' });
+  await deliver(next);
+  const page = await next.history.history(h.project.id, h.terminalId);
+  const rows = [...page.segments.flatMap(group => group.entries), ...page.activeEntries];
+  assert.deepEqual([claim(next), next.pushed, rows.filter(entry => entry.replyTo).length, rows.filter(entry => entry.blocks[0].kind === 'handback').length],
+    [undefined, [], 1, explicit ? 1 : 0]);
+  next.host.dispose();
 });
 
 test('SSH fallback event.answer after restart and segment switch still emits owner-reply without reply_owner', async t => {
@@ -402,26 +538,47 @@ test('ssh-runs.json trims oldest entries under byte cap, sanitizes fields/types 
   };
   const roomB = {
     terminalId: 'pane-B', segmentId: 'seg-B', roles: [{ id: 'dev', name: '开发' }],
-    session: { roomStartedAt: 1000, calls: { calls: new Map([[otherPaneRunId, callOnPaneB]]) } },
+    session: { calls: { replaying: true, calls: new Map([[otherPaneRunId, callOnPaneB]]) } },
   };
   const rosterB = rosterRuns(roomB, [], [], foreignOwnerRuns, []);
   assert.equal(rosterB.length, 0, 'rosterRuns must not match an ownerRuns entry belonging to another terminal');
-  const roomBRecent = { ...roomB, session: { roomStartedAt: 100, calls: { calls: new Map([[otherPaneRunId, callOnPaneB]]) } } };
+  const roomBRecent = { ...roomB, session: { calls: { calls: new Map([[otherPaneRunId, callOnPaneB]]) } } };
   const rosterBRecent = rosterRuns(roomBRecent, [], [], foreignOwnerRuns, []);
   assert.equal(rosterBRecent.length, 1);
   assert.equal(rosterBRecent[0].ownerMessageId, undefined, 'must not inherit ownerMessageId from another pane');
 
-  // 4. Local and SSH ownerRuns maintain separate 512 caps so local traffic cannot evict SSH runs (and vice versa).
+  await checkRunCaps(root);
+});
+
+async function checkRunCaps(root) {
   const capDir = path.join(root, 'cap-isolation');
   fs.mkdirSync(capDir, { recursive: true, mode: 0o700 });
   const registry = createOwnerRunRegistry(createSshRunStore(capDir, assert.fail));
   await registry.admit('ssh', { id: 'ssh-keep', terminalId: 't-ssh', segmentId: 'seg-ssh', origin: 'owner', ownerMessageId: 'm-ssh' });
-  await registry.admit('local', { id: 'local-keep', terminalId: 't-local', segmentId: 'seg-local', origin: 'owner', ownerMessageId: 'm-local-0' });
-  for (let i = 1; i <= 520; i++) {
-    await registry.admit('local', { id: `local-${i}`, terminalId: 't-local', segmentId: 'seg-local', origin: 'owner', ownerMessageId: `m-local-${i}` });
-  }
+  const local = i => ({ id: i ? `local-${i}` : 'local-keep', terminalId: 't-local', segmentId: 'seg-local',
+    origin: 'owner', ownerMessageId: `m-local-${i}`, endedAt: i < 9 ? i + 1 : null });
+  for (let i = 0; i <= 520; i++) await registry.admit('local', local(i));
+  await assert.rejects(registry.admit('local', local(521)), { message: '进行中的任务已达上限，请等一些任务结束后再发。' });
+  assert.equal(registry.get('local-9')?.ownerMessageId, 'm-local-9');
   assert.equal(registry.local.size, 512, 'local runs stay bounded at 512');
   assert.equal(registry.get('local-keep', 't-local'), null, 'oldest local run evicted past 512');
   assert.equal(registry.get('ssh-keep', 't-ssh')?.id, 'ssh-keep', '520 local runs must not evict SSH runs');
   assert.ok(createSshRunStore(capDir, assert.fail).load().some(r => r.id === 'ssh-keep'), 'SSH run remains persisted');
+}
+
+test('512 unfinished SSH owner runs refuse another launch and all survive restart', async t => {
+  const h = createRestartHarness(t);
+  const store = createSshRunStore(path.join(h.userData, 'room-pending'), assert.fail);
+  const runs = Array.from({ length: 512 }, (_, i) => ({ id: 'run-' + i, terminalId: h.terminalId, segmentId: 'seg-1',
+    origin: 'owner', ownerMessageId: randomUUID(), ssh: true }));
+  await store.save(new Map(runs.map(run => [run.id, run])));
+  const options = { runtimeSessionId: 'seg-1', providerSessionId: 'thread-1', presence: { state: 'online' } };
+  const app = h.boot(options);
+  app.observeLead('seg-1', 'thread-1', 1000);
+  const { deliveries: [result] } = await app.host.send(h.project.id, h.terminalId, { text: '新任务', targets: [{ seat: 'dev' }] });
+  assert.deepEqual([result.status, result.reason, app.launches.length], ['failed', '进行中的任务已达上限，请等一些任务结束后再发。', 0]);
+  await app.history.flush();
+  await app.memory.flush();
+  const restarted = h.boot(options);
+  assert.ok(runs.every(run => app.host.isOwnerRun(run.id, app.session) && restarted.host.isOwnerRun(run.id, restarted.session)));
 });

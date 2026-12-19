@@ -83,6 +83,7 @@
     "tests/terminal-reveal.test.cjs",
     "tests/test-hygiene.test.cjs",
     "tests/test-output.test.cjs",
+    "tests/themes-dialog-ground.test.cjs",
     "tests/titlebar-navigate.test.cjs",
     "tests/undeclared-names.test.cjs",
     "tests/updates-ipc.test.cjs",
@@ -95,6 +96,7 @@
     "tests/voice-runtime.test.cjs",
     "tests/voice.test.cjs",
     "tests/watch-folder-windows.test.cjs",
+    "tests/window-events.test.cjs",
     "tests/workspace-ipc-updates.test.cjs"
   ],
   "tests": {
@@ -534,7 +536,7 @@
   },
   "dynamicLoads": {
     "src/features/reading/markdown-diagram.ts": {
-      "digest": "e6a62691543d7f81af2ffd7317685b91d7c8ee9ec50bfca725c95997be52621b",
+      "digest": "4994ecf62c2d06f23a0bfa44a8f1494f2ec64eb221bfad60e3c96ea7f9277de3",
       "targets": [],
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
@@ -546,7 +548,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "eabd97fe85cd47c659470bbf6a67a1d09b97d0c8cf04d93c1a169629eab3a6bd",
+      "digest": "0ff204be08077d4c295c9d6d6e29316718aed5c325387289f007bae6df9f16cb",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -560,7 +562,7 @@
       "reason": "Starts loading the routing dialog's code while its seats are read; the lazy mount shares the same load."
     },
     "electron/app/room-launch.cjs": {
-      "digest": "2d51047076fb4bd552960163a396113bd2b2f78564d3f03f2f8ca739c496cb1f",
+      "digest": "79c32d45668cc5b4ab05f79255b33c6e7379d426e92f704ed835f9c9295c2f92",
       "targets": [
         "integration/dispatch.cjs",
         "integration/role-artifacts.cjs"
@@ -595,7 +597,7 @@
         "electron/features/agy-acp/index.cjs"
       ],
       "reason": "Antigravity ACP loads on demand when the app probes models, starts a role or reads an SSH conversation's transcript from the server.",
-      "digest": "7690d68960f84fcb5313fe19a36479bb204b40b3a9cc5316b59778f07aa9a569"
+      "digest": "fc6b8ebbb2665735f48cd553f358ee380a4aeb34ab238af8795522b0d9531adb"
     },
     "electron/features/lab/sandbox.cjs": {
       "targets": [
@@ -627,7 +629,7 @@
       "reason": "Only Node builtins reach this require; carried modules are compiled through the executor."
     },
     "electron/remote-connection.cjs": {
-      "digest": "9b8da141521618bfdd1b4fb3f0dfa1feb40ae9046f2119509fe2169e00f4281e",
+      "digest": "822ac8b145b0a09701941b47d5620705f7ca1c8eacd5308539319b7ee3d7cd41",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -646,7 +648,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "033c9296a6d328e36b3aafd22239d9707707e782a0d918ef7cddf8711831051c",
+      "digest": "41d80130b4083b4ca48582aab5fddf034803a824eaaf425cf681b636fa4a8f79",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -702,7 +704,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "a117cd4a56cc5d4f31fcfe54fdb8ced641ddc06c40aac3674989e66d88bd763d",
+      "digest": "11da87d71db853c3b15dbbde509f66724014716b91043770c793803ac3b6d36a",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
@@ -760,6 +762,13 @@
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
       "digest": "1d481a59dd6dc6c9c8ffce62da5d188caf9257e8af08da8dd722acb920c47396"
+    },
+    "electron/features/agy-acp/usage-reader.cjs": {
+      "targets": [
+        "electron/features/agy-acp/session.cjs"
+      ],
+      "reason": "Loads the Antigravity session module for its process stop only when a usage read has to end its child, so reading usage does not load the session runtime.",
+      "digest": "a206e3a3423753dafecd6f0851663ffb6093a83d649402fa7b51affc47ffc5dc"
     }
   },
   "unresolvedImports": {

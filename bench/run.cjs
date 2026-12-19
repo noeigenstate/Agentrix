@@ -134,7 +134,7 @@ async function roomCards(page, projectId) {
   let held = 0;
   for (const pane of project?.terminals ?? []) {
     const got = await page.evaluate(([id, terminal]) => window.agentrix.room.entries?.(id, terminal), [projectId, pane.id]).catch(() => null);
-    held += got?.ok ? got.value.length : 0;
+    held += got?.ok ? got.value.entries.length : 0;
   }
   const drawn = await page.evaluate(() => [...document.querySelectorAll('[data-room-entry]')].map(node => node.getClientRects().length > 0)).catch(() => []);
   return { held, drawn: drawn.length, shown: drawn.filter(Boolean).length };

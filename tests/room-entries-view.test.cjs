@@ -491,7 +491,7 @@ test('the owner’s message to a role says whom it went to (→ 前端), and the
     { targets: [{ seat: 'frontend' }, { runId: 'run-b' }, { runId: 'run-x' }] });
   owner.blocks.push({ kind: 'images', items: [], omitted: true, count: 1 });
   const pictures = entry('s:room:m2', 6, { kind: 'owner' }, { kind: 'images', items: [], omitted: true, count: 2 }, { targets: [{ seat: 'backend' }] });
-  const items = live.liveItems([dispatch('run-b', 'backend', 'running'), owner, pictures]), say = items.filter(item => item.kind === 'say');
+  const items = live.liveItems(live.asHeld([dispatch('run-b', 'backend', 'running'), owner, pictures])), say = items.filter(item => item.kind === 'say');
   assert.deepEqual(say.map(item => [item.key, item.to, item.imagesOmitted]), [['s:room:m1', ['frontend', 'backend', null], true], ['s:room:m2', ['backend'], true]],
     'a run is named by its seat; pictures alone still say something');
   const bubble = html(React.createElement(view.RoomLiveItem, { item: say[0], projectId: 'p', terminalId: 't', onError() {} }));
@@ -514,7 +514,7 @@ test('the owner’s message to roles, drawn from the room’s record once the wi
     deliveries: [{ target: { seat: 'frontend' }, runId: 'run-f', status: 'resumed' },
       { target: { runId: 'run-b' }, runId: 'run-b', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }] });
   sent.blocks.push({ kind: 'images', items: [{ status: 'ready', src: 'data:image/jpeg;base64,AA' }], count: 1 });
-  const [say] = live.liveItems([dispatch('run-b', 'backend', 'running'), sent]).filter(item => item.kind === 'say');
+  const [say] = live.liveItems(live.asHeld([dispatch('run-b', 'backend', 'running'), sent])).filter(item => item.kind === 'say');
   assert.deepEqual(say.deliveries, [{ seat: 'frontend', status: 'resumed' }, { seat: 'backend', status: 'failed', reason: '远程项目暂不支持从群聊直接发送给角色。' }],
     'a run’s receipt by its seat, main’s reason as main gave it');
   const draw = recorded => html(React.createElement(view.RoomLiveItem, { item: say, projectId: 'p', terminalId: 't', onError() {}, resend: { recorded: new Map(recorded), send() {} } }));
@@ -554,11 +554,10 @@ test('a message waiting for an offline role says so in the quiet line with 撤�
     /<small role="status">排队中：前端正在改文件 · 这次只读：没有给它指定可改的文件范围<\/small>/);
   const started = owner('m6', 9, [{ target: { seat: 'frontend' }, runId: 'run-f', status: 'started' }]);
   const packet = (entries, more) => ({ projectId: 'p', terminalId: 't', entries, ...more });
-  assert.deepEqual(live.toldBy(packet([started, queued])), { terminalId: 't', renewed: false, messages: [{ messageId: 'm6', deliveries: started.deliveries },
+  assert.deepEqual(live.toldBy('t', live.asHeld([started, queued])), { terminalId: 't', messages: [{ messageId: 'm6', deliveries: started.deliveries },
     { messageId: 'm7', deliveries: queued.deliveries }] }, 'by main’s message id, for the send records and the bubbles');
   const reply = entry('s:room:reply:r3', 7, fe, { kind: 'text', text: '收到' }, { deliveries: started.deliveries });
-  assert.equal(live.toldBy(packet([reply, null])), null, 'a role’s words are no receipt');
-  assert.deepEqual([live.toldBy(packet([], { replace: true })).renewed, live.toldBy({ terminalId: 't', replace: true })], [true, null]);
+  assert.equal(live.toldBy('t', [reply]), null, 'a role’s words are no receipt');
   // The room's own copy, drawn when this window holds no bubble, keeps main's last word on each member as a bubble does.
   const late = [[started], [waiting], [queued], [owner('m7', 6, [{ target: { seat: 'test' }, runId: null, status: 'failed' }])]]
     .reduce((panes, entries) => live.mergePacket(panes, packet(entries)), new Map()).get(live.paneKey('p', 't'));
@@ -859,6 +858,7 @@ test('a small card shows only the newest item in progress, and nothing of the ro
   const roomButtons = renderer.hosts(cards).filter(node => node.tag === 'button'
     && ['room-run-line', 'reading-step-label room-who', 'button small'].includes(node.props.className));
   assert.ok(roomButtons.length >= 3, 'renders and exercises all interactive room controls');
+  assert.deepEqual(events.splice(0).filter(event => event.type !== 'agentrix:runs-known'), [], 'drawing them tells the window whose each run is, and nothing else');
   for (const button of roomButtons) button.props.onClick?.({ currentTarget: button });
   assert.deepEqual(forbidden, [], 'room modules never expand a project, raise a notification, write to a terminal, or touch browser storage');
   assert.ok(events.length === roomButtons.length && events.every(event => event.type === 'agentrix:member-window'),

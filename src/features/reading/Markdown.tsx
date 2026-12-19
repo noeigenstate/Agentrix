@@ -8,7 +8,8 @@ import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
 import { ownerAskParts } from '../../shared/owner-mention.ts';
 import { subscribeTheme } from '../../shared/themes.ts';
-import { drawDiagrams, hasDiagrams, leaveDiagrams } from './markdown-diagram.ts';
+import { SHOWN } from './diagram-guard.ts';
+import { drawDiagrams, hasDiagrams, keepFont, leaveDiagrams } from './markdown-diagram.ts';
 import './owner-ask.css';
 import './reading-marks.css';
 
@@ -132,7 +133,9 @@ function MarkdownText({ text, softBreaks, paths }: { text: string; softBreaks: b
   const html = useMemo(() => short ? quick : long == null ? null : safely(() => finish(long, false, paths)), [short, quick, long, language, paths]);
   // Diagrams go in before the paint, so a reply growing under a drawn one never shows its source in between.
   const reply = useRef<HTMLDivElement>(null), diagrams = hasDiagrams(html);
-  const draw = () => drawDiagrams(reply.current!, { source: t('源码'), heavy: t('这张图太大或太复杂，按源码显示'), kind: t('这种图不在这里绘制，按源码显示') });
+  if (diagrams) keepFont();
+  const draw = () => drawDiagrams(reply.current!, { source: t('源码'), heavy: t('这张图太大或太复杂，按源码显示'), kind: t('这种图不在这里绘制，按源码显示'),
+    more: t('一条回复最多画 {count} 张图，这张按源码显示', { count: SHOWN }) });
   useLayoutEffect(() => { if (diagrams) draw(); }, [html, diagrams]);
   useEffect(() => {
     if (!diagrams) return;

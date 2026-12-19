@@ -1,3 +1,5 @@
+const { isDeepStrictEqual } = require('node:util');
+
 const conversationKey = s => s.skillSessionId || s.nativeSpec?.skillSessionId || s.sessionId;
 const changingLead = state => state?.fromAgent && state.phase !== 'stable' && state.fromAgent !== state.toAgent;
 
@@ -48,8 +50,15 @@ function createPendingModeNotes(host) {
         if (!info) return null;
         const state = routing.noticeState(projectId, spec, info);
         const deferred = pending.get(terminalId) === key;
-        const previous = history.expected;
-        const mode = deferred && previous === history.last || previous && previous.conductor !== state.conductor;
+        const { expected, confirmed } = history;
+        let previous = expected;
+        let mode = deferred && expected === history.last || expected && expected.conductor !== state.conductor;
+        if (!mode && expected !== confirmed) {
+          // Any intermediate note may become the last one consumed if later notes are refused.
+          if (isDeepStrictEqual(expected, state)) return null;
+          mode = state.conductor && history.mayKnow(prior => prior?.conductor === false);
+          if (state.team && history.mayKnow(prior => !prior?.team || !isDeepStrictEqual(prior.settings, state.settings))) previous = undefined;
+        }
         const text = mode ? routing.modeNote(project, key, s.agent, false, spec, info)
           : routing.teamChange(project, key, previous, spec, info, state)?.note;
         if (!text) return null;
@@ -109,7 +118,7 @@ function createSessionPresentation(host) {
   const modes = createPendingModeNotes(host);
   const checkRouting = id => refreshRoutingNotes(undefined, undefined, id);
   const deliverMode = (s, leaving, notify) => {
-    if (leaving || !hasConversation(host, s)) {
+    if (leaving || !s.resumeWhenConductor && !hasConversation(host, s)) {
       modes.defer(s);
       if (leaving) notify();
       return;
@@ -127,8 +136,12 @@ function createSessionPresentation(host) {
     for (const s of sessions.values()) {
       if (!s.nativeStructured || reconnected && s.terminalId !== reconnected) continue;
       // While the old host is marked exited, the replacement may already have opened with the previous settings.
-      if (s.nativeSpec?.kind === 'ssh' && nativeSessions?.deferReconnectRouting?.(s.terminalId,
-        () => refreshRoutingNotes(leadMoves, savedProjectId, s.terminalId), checkRouting)) continue;
+      if (s.nativeSpec?.kind === 'ssh') {
+        // Every save rechecks the latest settings, but only this project's lead change can replace its pending move.
+        const refresh = savedProjectId === s.projectId || leadMoves.has(s.projectId)
+          ? () => refreshRoutingNotes(leadMoves, savedProjectId, s.terminalId) : null;
+        if (nativeSessions?.deferReconnectRouting?.(s.terminalId, refresh, checkRouting)) continue;
+      }
       if (s.status === 'exited') continue;
       const project = store.projects.find(project => project.id === s.projectId);
       if (!project) continue;

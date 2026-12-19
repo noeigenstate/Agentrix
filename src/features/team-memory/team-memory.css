@@ -83,3 +83,7 @@
   .tm-panel { padding-inline: 12px; }
   .tm-row { grid-template-columns: minmax(0, 1fr); }
 }
+
+/* The dialog clips nothing (seats-dialog.css): the panel rounds the corners it reaches, and has a sheet inside its own clip for its words' sub-pixel edges. */
+.tm-panel { position: relative; isolation: isolate; border-radius: 0 0 15px 15px; }
+.tm-panel::before { content: ''; position: absolute; inset: 0; z-index: -1; background: inherit; }

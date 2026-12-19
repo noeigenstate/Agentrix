@@ -8,10 +8,12 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
-const { leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
+const { bindRoleConversation, leadRunRegistry, leadTurnFile, roleEndText, writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { COALESCE_MS, HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
+const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { SILENCE_MS } = require('../electron/features/agents/member-stuck.cjs');
 
 const AGENTS = ['claude', 'codex', 'agy'];
@@ -115,6 +117,32 @@ test('an app restart loses no batch: the ends its outbox gives back wait again a
   }
 });
 
+test('an urgent handback includes its whole batch when the other receipts or the rejected notice are already waiting', async t => {
+  for (const source of ['receipts', 'held', 'live', 'replay', 'late receipts']) {
+    const h = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), [first, ...others] = ids;
+    await h.batch(ids);
+    if (source === 'receipts') {
+      for (const id of ids) h.receipts.set(id, { ended: { agent: 'codex', reason: 'exit', exitCode: 0 } });
+    } else h.state.status = 'queued';
+    await h.ended(first, { needsDecision: true });
+    if (source !== 'receipts') {
+      assert.deepEqual(h.texts(), [told([first])]);
+      h.deps.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId: h.sent[0].clientMessageId, status: 'rejected' } });
+      h.state.status = 'consumed';
+      if (source === 'held' || source === 'replay') h.state.phase = 'preparing';
+      for (const id of others) {
+        if (source === 'late receipts') h.receipts.set(id, { ended: { agent: 'codex', reason: 'exit', exitCode: 0 } });
+        else await h.ended(id);
+      }
+      h.state.phase = 'stable';
+      if (source === 'replay') await h.ended(first);
+    }
+    await h.deps.flushRoleEnds('pane');
+    await h.deps.resumeRoleBatches(h.s, h.project);
+    assert.deepEqual(h.texts().slice(source === 'receipts' ? 0 : 1), [told(...ids.map(id => [id]))], source);
+  }
+});
+
 test('a restarted batch keeps the interruption reason from a receipt settled without a provider', async t => {
   const h = nativeLead(t, 'codex'), id = randomUUID();
   await h.batch([id]);
@@ -147,6 +175,53 @@ test('a lead restarted or switching while its batch runs is woken once, by its c
   }
 });
 
+test('a first conversation binding during a handback read keeps the answer on that launch', async t => {
+  const h = nativeLead(t, 'codex'), id = randomUUID(), read = Promise.withResolvers(), refused = [], released = [];
+  h.deps.dispatchRefused = packet => refused.push(packet.code);
+  h.deps.readLeadHandback = () => read.promise;
+  const sending = h.ended(id, {}, h.s, replay => released.push(replay));
+  h.s.roleDeliveryId = bindRoleConversation(h.s.bootstrapFile, h.s.agent, 'original').id;
+  const result = { answer: 'Original answer' };
+  read.resolve(result);
+  await sending;
+  await h.deps.resumeRoleBatches(h.s, h.project);
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual([h.texts(), refused, released], [[roleEndText(end(id), result)], [], [false]]);
+});
+
+test('a batch recovered from receipts keeps its conversation while the last result is being read', async t => {
+  for (const same of [false, true]) {
+    const h = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), refused = [];
+    h.s.roleDeliveryId = bindRoleConversation(h.s.bootstrapFile, h.s.agent, 'original').id;
+    const batch = { id: randomUUID(), members: ids }, registry = leadRunRegistry(h.s.bootstrapFile, h.folder, new Map(), h.deps.now);
+    await registry.save(ids.map((id, index) => ({ id, cwd: h.project.path, calledAt: index + 1, batch })));
+    for (const id of ids) h.receipts.set(id, { ended: { agent: 'codex', reason: 'exit', exitCode: 0 } });
+    const reading = Promise.withResolvers(), resume = Promise.withResolvers();
+    h.deps.dispatchRefused = packet => refused.push(packet);
+    h.deps.readLeadHandback = async (s, _, id) => {
+      if (s === h.s && id === ids.at(-1)) { reading.resolve(); await resume.promise; }
+      return null;
+    };
+    const watch = h.deps.resumeRoleBatches(h.s, h.project);
+    await reading.promise;
+    const next = same ? { ...h.s } : nativeLead(t, 'codex').s;
+    if (!same) {
+      fs.writeFileSync(next.bootstrapFile, JSON.stringify({ projectId: 'pane', projectPath: h.project.path, sessionKey: next.sessionKey }), { mode: 0o600 });
+      next.roleDeliveryId = bindRoleConversation(next.bootstrapFile, next.agent, 'other').id;
+    }
+    h.deps.sessions.set('pane', next);
+    resume.resolve();
+    await watch;
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual(h.texts(), same ? [told(...ids.map(id => [id]))] : []);
+    assert.deepEqual(refused, same ? [] : ids.map(id => ({ id, code: 'dispatch.conversation_changed' })));
+    h.deps.sessions.set('pane', h.s);
+    await h.deps.resumeRoleBatches(h.s, h.project);
+    await h.deps.resumeRoleBatches(h.s, h.project);
+    assert.deepEqual(h.texts(), [told(...ids.map(id => [id]))], 'receipt-only ends reach their original conversation once');
+  }
+});
+
 test('a handback read spanning a complete switch follows the same conversation only, once', async t => {
   for (const same of [true, false]) {
     const h = nativeLead(t, 'codex'), id = randomUUID(), result = Promise.withResolvers();
@@ -159,6 +234,378 @@ test('a handback read spanning a complete switch follows the same conversation o
     await reading;
     await h.deps.flushRoleEnds('pane');
     assert.deepEqual(h.sent.map(message => message.runtime), same ? ['next'] : []);
+  }
+});
+
+test('closing or replacing a pane during a handback read cannot re-create its wait or send the end to another conversation', async t => {
+  for (const close of [true, false]) {
+    const h = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), released = [], refused = [];
+    h.s.roleDeliveryId = randomUUID();
+    await h.batch(ids);
+    const read = Promise.withResolvers();
+    h.deps.dispatchRefused = packet => refused.push(packet.code);
+    h.deps.readLeadHandback = () => read.promise;
+    const sending = h.ended(ids[0], { needsDecision: true }, h.s, replay => released.push(replay));
+    h.deps.sessions.delete('pane');
+    if (close) h.deps.discardRoleEnds('pane');
+    read.resolve({ answer: 'Old answer' });
+    await sending;
+    if (close) assert.deepEqual([h.checks.size, released], [0, [false]]);
+    h.deps.sessions.set('pane', { ...(close ? nativeLead(t, 'codex').s : h.s), roleDeliveryId: randomUUID() });
+    await h.check();
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual([h.sent, released, refused], [[], [false], close ? [] : ['dispatch.conversation_changed']]);
+  }
+});
+
+test('a repeated end in a waiting batch releases both holds and tells the lead once', async t => {
+  const h = nativeLead(t, 'codex'), ids = Array.from({ length: 4 }, randomUUID), released = [];
+  await h.batch(ids);
+  for (const n of [1, 2]) await h.ended(ids[0], {}, h.s, replay => released.push([n, replay]));
+  await Promise.all(ids.slice(1).map(id => h.ended(id)));
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual([h.texts(), released], [[told(...ids.map(id => [id]))], [[1, false], [2, false]]]);
+});
+
+for (const started of [false, true]) test(`a role input rejected after ${started ? 'turn start' : 'queueing'} gets a fresh id and is recorded once taken`, async t => {
+  for (const kind of ['local', 'ssh']) {
+    const h = nativeLead(t, 'agy', { kind }), id = randomUUID(), key = { id, kind: 'finished' };
+    if (kind === 'local') await h.batch([id]);
+    h.state.status = 'queued';
+    const receipt = (clientMessageId, status) => h.deps.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId, status } });
+    await h.ended(id, { needsDecision: true });
+    receipt(id, 'queued');
+    if (started) {
+      h.deps.roleInputEvent(h.s, { type: 'turn.started', turnId: 'wake', payload: { origin: 'automatic', clientMessageId: id } });
+      receipt(id, 'delivered');
+      await h.ended(id);
+    }
+    receipt(id, 'rejected');
+    if (started) h.deps.roleInputEvent(h.s, { type: 'turn.completed', turnId: 'wake', payload: { status: 'failed' } });
+    assert.equal(h.deps.hasRoleNotice('pane', key), false);
+    if (kind === 'local') await h.ended(id);
+    await h.deps.flushRoleEnds('pane');
+    const retry = h.sent.at(-1).clientMessageId;
+    receipt(id, 'rejected');
+    receipt(retry, 'consumed');
+    await h.ended(id);
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual([h.sent.length, retry !== id, h.deps.hasRoleNotice('pane', key)], [2, true, true]);
+  }
+});
+
+test('a pane restart drops the old queue, but a replacement on the same launch still waits for its receipt', async t => {
+  for (const restart of [false, true]) {
+    const h = nativeLead(t, 'agy'), id = randomUUID(), { s, deps } = h;
+    s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, 'thread').id;
+    await leadRunRegistry(s.bootstrapFile, h.folder, new Map(), deps.now).save([{ id, cwd: h.project.path, calledAt: 1 }]);
+    h.state.status = 'queued';
+    await h.ended(id);
+    const next = { ...s, nativeRuntimeSessionId: 'next', sessionKey: restart ? randomUUID() : s.sessionKey };
+    fs.writeFileSync(next.bootstrapFile, JSON.stringify({ projectId: 'pane', projectPath: h.project.path, sessionKey: next.sessionKey }), { mode: 0o600 });
+    next.roleDeliveryId = bindRoleConversation(next.bootstrapFile, next.agent, 'thread').id;
+    deps.sessions.set('pane', next);
+    await deps.resumeRoleBatches(next, h.project);
+    await Promise.all([h.ended(id, {}, next), deps.flushRoleEnds('pane')]);
+    const marked = () => deps.hasRoleNotice('pane', { id, kind: 'finished' });
+    const consumed = (lead, clientMessageId) => deps.roleInputEvent(lead, { type: 'input.receipt', payload: { clientMessageId, status: 'consumed' } });
+    consumed(s, id);
+    assert.equal(marked(), !restart);
+    if (restart) consumed(next, h.sent.at(-1).clientMessageId);
+    await h.ended(id, {}, next);
+    assert.deepEqual([h.sent.map(message => message.runtime), marked()], [restart ? ['agy-runtime', 'next'] : ['agy-runtime'], true]);
+  }
+});
+
+test('a pane restart replays a started ACP notice only before its write receipt', async t => {
+  for (const stage of ['started', 'delivered', 'consumed', 'key change only', 'delivered before start']) {
+    const h = nativeLead(t, 'agy'), { deps, s } = h, id = randomUUID(), releases = [];
+    s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, 'thread').id;
+    await leadRunRegistry(s.bootstrapFile, h.folder, new Map(), deps.now).save([{ id, cwd: h.project.path, calledAt: 1 }]);
+    const receipt = status => deps.roleInputEvent(s, { type: 'input.receipt', payload: { clientMessageId: id, status } });
+    h.state.status = 'queued';
+    await h.ended(id, {}, s, replay => releases.push(replay));
+    if (stage !== 'delivered before start') {
+      deps.roleInputEvent(s, { type: 'turn.started', transport: 'agy-acp', turnId: 'wake', payload: { clientMessageId: id, origin: 'automatic' } });
+    }
+    const written = ['delivered', 'consumed', 'delivered before start'].includes(stage);
+    if (written) receipt('delivered');
+    if (stage === 'consumed') receipt('consumed');
+    receipt('queued');
+    const marked = () => deps.hasRoleNotice('pane', { id, kind: 'finished' });
+    assert.equal(marked(), stage === 'consumed', stage);
+    const next = { ...s, nativeRuntimeSessionId: 'next', sessionKey: randomUUID() };
+    fs.writeFileSync(next.bootstrapFile, JSON.stringify({ projectId: 'pane', projectPath: h.project.path, sessionKey: next.sessionKey }), { mode: 0o600 });
+    deps.sessions.set('pane', next);
+    if (stage !== 'key change only') deps.roleInputEvent(next, { type: 'session.state', payload: { state: 'starting' } });
+    assert.equal(marked(), written, stage);
+    next.roleDeliveryId = bindRoleConversation(next.bootstrapFile, next.agent, 'thread').id;
+    h.state.status = 'consumed';
+    await deps.resumeRoleBatches(next, h.project);
+    await Promise.all([h.ended(id, {}, next), deps.flushRoleEnds('pane')]);
+    assert.deepEqual(h.sent.map(message => message.runtime), stage === 'started' ? ['agy-runtime', 'next'] : ['agy-runtime'], stage);
+    receipt('consumed');
+    await deps.resumeRoleBatches(next, h.project);
+    assert.deepEqual([marked(), releases], [true, [false]]);
+  }
+});
+
+test('receipt-only starts stay together when the lead is disabled, refuses without an id or loses its queue before starting', async t => {
+  for (const stage of ['disabled', 'refused', 'unknown', 'started']) {
+    const h = nativeLead(t, 'claude'), { deps, s } = h, ids = Array.from({ length: 4 }, randomUUID);
+    s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, 'original').id;
+    const batch = { id: randomUUID(), members: ids };
+    await leadRunRegistry(s.bootstrapFile, h.folder, new Map(), deps.now).save(ids.map((id, i) => ({ id, cwd: h.project.path, calledAt: i + 1, batch })));
+    for (const id of ids) h.receipts.set(id, { settled: true, startFailed: { code: 'timeout' }, exitCode: 1 });
+    h.restart();
+    deps.routing.seatsInfo = () => ({ conductor: stage !== 'disabled' });
+    h.state.status = stage === 'refused' ? 'rejected' : 'queued';
+    await deps.resumeRoleBatches(s, h.project);
+    assert.equal(h.sent.length, stage === 'disabled' ? 0 : 1, stage);
+    const clientMessageId = h.sent[0]?.clientMessageId;
+    if (stage === 'started') deps.roleInputEvent(s, { type: 'turn.started', turnId: 'wake', payload: { clientMessageId } });
+    if (h.state.status === 'queued' && clientMessageId) deps.roleInputEvent(s, { type: 'input.receipt', payload: { clientMessageId, status: 'unknown' } });
+    deps.routing.seatsInfo = () => ({ conductor: true });
+    h.state.status = 'consumed';
+    for (let pass = 0; pass < 2; pass++) {
+      await deps.resumeRoleBatches(s, h.project);
+      await h.check();
+      await deps.flushRoleEnds('pane');
+    }
+    const text = told(...ids.map(id => [id, { reason: 'unconfirmed', exitCode: 1 }]));
+    assert.deepEqual([h.texts(), ids.every(id => deps.hasRoleNotice('pane', { id, kind: 'finished' })), deps.pendingRoleEnds('pane')],
+      [['disabled', 'started'].includes(stage) ? [text] : [text, text], true, undefined], stage);
+  }
+});
+
+test('enabling conductor mode joins normal ends with the earlier members of a live batch once', async t => {
+  for (const [count, prior] of [[1, 0], [4, 0], [4, 1]]) {
+    const h = nativeLead(t, 'codex'), { deps, s } = h, ids = Array.from({ length: count }, randomUUID);
+    deps.nativeSessions.applyMode = async () => false;
+    deps.adapterOf = () => ({ notes: { message: send => ({ send }) } });
+    deps.routing.modeNote = () => 'mode changed';
+    const save = conductor => {
+      deps.routing.seatsInfo = () => ({ conductor });
+      return deps.tellMode(s, h.project);
+    };
+    await h.batch(ids);
+    if (prior) await h.ended(ids[0]);
+    await save(false);
+    for (const id of ids.slice(prior)) await h.ended(id);
+    assert.deepEqual(h.texts(), ['mode changed']);
+    await save(true);
+    assert.equal(h.texts().at(-1), told(...ids.map(id => [id])));
+    await save(true);
+    assert.deepEqual(h.texts().filter(text => text !== 'mode changed'), [told(...ids.map(id => [id]))]);
+  }
+});
+
+// Observe the watch started by the inbox's initial sweep, without starting a second one.
+function localInbox(t, { deps, s, project, folder }) {
+  Object.assign(deps, { directory: folder, bindRoleConversation, AgentCalls }, createRoleNotices(deps), createDispatchIntake(deps));
+  s.calls = new AgentCalls({ local: false });
+  t.after(() => { deps.disposeDispatchInbox(); s.calls.dispose(); });
+  return async (lead, thread = 'same-thread') => {
+    const ready = Promise.withResolvers(), watch = deps.resumeRoleBatches;
+    deps.resumeRoleBatches = (...args) => watch(...args).then(ready.resolve, ready.reject);
+    deps.sessions.set('pane', lead);
+    deps.bindRoleDelivery(lead, project, thread);
+    if (!lead.nativeSpec?.leadScopePending) await ready.promise;
+    deps.resumeRoleBatches = watch;
+  };
+}
+
+test('a closed pane and /new retire both delivered and held batches even when the thread number returns', async t => {
+  for (const close of [true, false]) for (const held of [true, false]) {
+    const h = nativeLead(t, 'codex'), { deps, s, project, folder } = h;
+    const ids = Array.from({ length: 4 }, randomUUID), batch = { id: randomUUID(), members: ids };
+    const bind = localInbox(t, h);
+    await bind(s);
+    await leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now).save(ids.map((id, i) => ({ id, batch, cwd: project.path, calledAt: i + 1 })));
+    if (held) h.state.phase = 'preparing';
+    for (const id of ids) {
+      h.receipts.set(id, { settled: true, ended: { ...end(id), agent: 'claude' } });
+      await h.ended(id);
+    }
+    if (close) {
+      deps.sessions.delete('pane');
+      deps.forgetRoleNotices('pane');
+      deps.discardRoleEnds('pane');
+      deps.disposeDispatchInbox('pane');
+    }
+    h.state.phase = 'stable';
+    const leadScope = close ? undefined : randomUUID(), file = path.join(fs.mkdtempSync(path.join(folder, 'runtime-')), 'pane.json');
+    const next = { ...s, sessionKey: close ? randomUUID() : s.sessionKey, nativeSpec: { leadScope }, bootstrapFile: file, roleDeliveryId: undefined };
+    fs.writeFileSync(file, JSON.stringify({ projectId: 'pane', projectPath: project.path, sessionKey: next.sessionKey, leadScope }), { mode: 0o600 });
+    await bind(next);
+    assert.deepEqual([next.roleDeliveryId === s.roleDeliveryId, h.texts()], [false, held ? [] : [told(...ids.map(id => [id]))]]);
+  }
+});
+
+test('a 513th receipt cannot make a signed batch recoverable again after a restart', async t => {
+  const h = nativeLead(t, 'codex'), { deps, s, folder, project } = h, bind = localInbox(t, h);
+  await bind(s);
+  const ids = Array.from({ length: 513 }, randomUUID), rows = [];
+  for (let i = 0; i < ids.length; i += 4) {
+    const batch = { id: randomUUID(), members: ids.slice(i, i + 4) };
+    for (const id of batch.members) {
+      rows.push({ id, batch, cwd: project.path, calledAt: rows.length + 1 });
+      h.receipts.set(id, { settled: true, ended: { ...end(id), agent: 'claude' } });
+    }
+  }
+  const restart = async () => {
+    deps.disposeDispatchInbox('pane');
+    Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
+    await bind({ ...s, nativeRuntimeSessionId: randomUUID(), roleDeliveryId: undefined });
+  };
+  const runs = leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now);
+  await runs.save(rows.slice(0, -1));
+  await restart();
+  await runs.save(rows.slice(-1));
+  await restart();
+  await restart();
+  assert.deepEqual([h.sent.length, ...[ids[0], ids.at(-1)].map(id => h.texts().filter(text => text.includes(id)).length)], [129, 1, 1]);
+});
+
+test('a thread cannot be redirected by a stale history index and its signed batch survives journal rollover', async t => {
+  const h = nativeLead(t, 'codex'), { deps, folder, s, project, receipts } = h, bind = localInbox(t, h);
+  const ids = Array.from({ length: 4 }, randomUUID), batch = { id: randomUUID(), members: ids };
+  await bind(s, 'first');
+  const root = path.join(folder, 'role-delivery'), file = path.join(root, s.roleDeliveryId, 'runs.json');
+  await leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now).save(ids.map((id, i) => ({ id, batch, cwd: project.path, calledAt: i + 1 })));
+  for (const id of ids) {
+    receipts.set(id, { settled: true, ended: { ...end(id), agent: 'claude' } });
+    await h.ended(id);
+  }
+  const other = { ...s, roleDeliveryId: undefined };
+  await bind(other, 'other');
+  const active = path.join(root, 'active-pane.json'), data = JSON.parse(fs.readFileSync(active));
+  data.history = { [s.roleDeliveryId]: other.roleDeliveryId };
+  fs.writeFileSync(active, JSON.stringify(data), { mode: 0o600 });
+  const mark = () => deps.markRoleNotice('pane', { id: randomUUID(), kind: 'finished' });
+  for (let i = 0; i < 508; i++) mark();
+  const original = fs.readFileSync(file);
+  fs.writeFileSync(file, '{', { mode: 0o600 });
+  const opens = t.mock.method(fs, 'openSync');
+  mark(); mark(); mark();
+  assert.equal(opens.mock.calls.some(({ arguments: [name] }) => String(name).startsWith(root)), false);
+  opens.mock.restore();
+  fs.writeFileSync(file, original, { mode: 0o600 });
+  Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
+  const next = { ...s, roleDeliveryId: undefined };
+  await bind(next, 'first');
+  assert.deepEqual([next.roleDeliveryId, h.texts()], [s.roleDeliveryId, [told(...ids.map(id => [id]))]]);
+});
+
+test('an unreadable local binding waits for verification, and a refused live end stays refused on return', async t => {
+  const h = nativeLead(t, 'codex'), { s, deps, project, folder } = h, bind = localInbox(t, h);
+  await bind(s);
+  const active = path.join(folder, 'role-delivery', 'active-pane.json'), original = fs.readFileSync(active);
+  const id = randomUUID(), batch = { id: randomUUID(), members: [id] };
+  await leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now).save([{ id, batch, cwd: project.path, calledAt: 1 }]);
+  const next = { ...s, roleDeliveryId: undefined, nativeSpec: {} };
+  for (const damage of ['absent', 'invalid', 'directory']) {
+    if (damage === 'invalid') fs.writeFileSync(active, '{', { mode: 0o600 });
+    else fs.unlinkSync(active);
+    if (damage === 'directory') fs.mkdirSync(active, { mode: 0o700 });
+    await bind(next);
+    assert.equal(next.nativeSpec.leadScopePending, true);
+  }
+  fs.rmdirSync(active);
+  fs.writeFileSync(active, original, { mode: 0o600 });
+  await bind(next);
+  await bind({ ...next, nativeSpec: {}, roleDeliveryId: undefined }, 'other');
+  const refused = [];
+  deps.dispatchRefused = event => refused.push(event.id);
+  h.receipts.set(id, { settled: true, ended: { ...end(id), agent: 'claude' } });
+  await h.ended(id, {}, next);
+  await bind(next);
+  assert.deepEqual([next.roleDeliveryId, refused, h.sent], [s.roleDeliveryId, [id], []]);
+});
+
+test('a late consumption before a local retry records every member and releases each hold once', async t => {
+  for (const count of [1, 4]) for (const first of ['unknown', 'rejected']) {
+    const h = nativeLead(t, 'codex'), { s, deps } = h, ids = Array.from({ length: count }, randomUUID), released = [];
+    await h.batch(ids);
+    const receipt = status => deps.roleInputEvent(s, { type: 'input.receipt', payload: { clientMessageId: h.sent[0].clientMessageId, status } });
+    deps.nativeSessions.send = async (_, runtime, message) => {
+      h.sent.push(message);
+      receipt(first);
+      return { status: 'queued', clientMessageId: message.clientMessageId };
+    };
+    for (const id of ids) await h.ended(id, {}, s, () => released.push(id));
+    const replay = first === 'rejected' && count === 4 ? h.ended(ids[0]) : null;
+    for (const status of ['delivered', 'unknown', 'consumed', 'consumed']) receipt(status);
+    await replay;
+    for (const id of ids) await h.ended(id);
+    assert.deepEqual([h.sent.length, deps.pendingRoleEnds('pane'), released, ids.every(id => deps.hasRoleNotice('pane', { id, kind: 'finished' }))],
+      [1, undefined, ids, true]);
+  }
+});
+
+test('a rejected batch survives flushes with conductor mode off and wakes the lead once when it returns', async t => {
+  const h = nativeLead(t, 'agy'), { deps, s } = h, ids = [randomUUID(), randomUUID()];
+  await h.batch(ids);
+  h.state.status = 'queued';
+  for (const id of ids) await h.ended(id);
+  const clientMessageId = h.sent[0].clientMessageId;
+  deps.roleInputEvent(s, { type: 'input.receipt', payload: { clientMessageId, status: 'rejected' } });
+  deps.routing.seatsInfo = () => ({ conductor: false });
+  await deps.flushRoleEnds('pane');
+  await deps.resumeRoleBatches(s, h.project);
+  assert.equal(h.sent.length, 1);
+  deps.routing.seatsInfo = () => ({ conductor: true });
+  h.state.status = 'consumed';
+  await Promise.all([deps.flushRoleEnds('pane'), deps.resumeRoleBatches(s, h.project)]);
+  await deps.flushRoleEnds('pane');
+  const text = told([ids[0]], [ids[1]]);
+  assert.deepEqual([h.texts(), h.sent.at(-1).clientMessageId !== clientMessageId, ids.every(id => deps.hasRoleNotice('pane', { id, kind: 'finished' }))],
+    [[text, text], true, true]);
+});
+
+test('a crash before consumption replays a written notice only without a matching reply or after rejection', async t => {
+  for (const stage of ['written', 'replay', 'other turn', 'answered', 'rejected']) {
+    const h = nativeLead(t, 'agy'), { deps, s } = h, id = randomUUID();
+    deps.directory = h.folder;
+    s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, 'thread').id;
+    h.state.status = 'queued';
+    await h.ended(id);
+    const receipt = status => deps.roleInputEvent(s, { type: 'input.receipt', payload: { clientMessageId: id, status } });
+    deps.roleInputEvent(s, { type: 'turn.started', turnId: 'wake', transport: 'agy-acp', payload: { clientMessageId: id } });
+    receipt('delivered');
+    if (stage !== 'written') deps.roleInputEvent(s, { type: 'item.delta', turnId: stage === 'other turn' ? 'other' : 'wake',
+      replay: stage === 'replay', payload: { channel: 'text', text: 'OK' } });
+    if (stage === 'rejected') receipt('rejected');
+    h.restart();
+    h.state.status = 'consumed';
+    await h.ended(id);
+    await h.ended(id);
+    assert.deepEqual([h.sent.length, deps.hasRoleNotice('pane', { id, kind: 'finished' })], [stage === 'answered' ? 1 : 2, true], stage);
+  }
+});
+
+test('a replay racing a flush after rejection shares the new input id and ignores the old receipt', async t => {
+  for (const first of ['replay', 'flush', 'flush while disabled']) {
+    const h = nativeLead(t, 'agy'), id = randomUUID();
+    await h.batch([id]);
+    h.state.status = 'queued';
+    const receipt = (clientMessageId, status) => h.deps.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId, status } });
+    const replay = () => h.ended(id, { needsDecision: true }), flush = () => h.deps.flushRoleEnds('pane');
+    await replay();
+    receipt(id, 'rejected');
+    if (first === 'flush while disabled') {
+      h.deps.routing.seatsInfo = () => ({ conductor: false });
+      await flush();
+      assert.equal(h.sent.length, 1);
+      h.deps.routing.seatsInfo = () => ({ conductor: true });
+    }
+    await Promise.all(first === 'replay' ? [replay(), flush()] : [flush(), replay()]);
+    const retry = h.sent.at(-1).clientMessageId;
+    receipt(id, 'rejected');
+    receipt(retry, 'consumed');
+    await replay();
+    await flush();
+    assert.deepEqual([h.sent.length, retry !== id, h.deps.hasRoleNotice('pane', { id, kind: 'finished' }), h.deps.pendingRoleEnds('pane')], [2, true, true, undefined]);
   }
 });
 
@@ -296,6 +743,65 @@ test('an SSH lead keeps every held end across the local outbox limit and a refus
   assert.deepEqual(h.sent.map(message => message.clientMessageId), ids);
 });
 
+test('an SSH overflow releases completion and replays every saved end once on the original connection', async t => {
+  const h = nativeLead(t, 'codex', { kind: 'ssh' }), ids = Array.from({ length: 257 }, randomUUID), released = [];
+  h.deps.directory = h.folder;
+  h.s.sessionId = randomUUID();
+  h.state.phase = 'preparing';
+  for (const id of ids) await h.ended(id, {}, h.s, replay => released.push(replay));
+  assert.deepEqual([h.deps.pendingRoleEnds('pane').size, released], [256, [true]]);
+  h.state.phase = 'stable';
+  await Promise.all([h.deps.flushRoleEnds('pane'), h.deps.flushRoleEnds('pane')]);
+  h.restart();
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual([h.sent.map(m => m.clientMessageId).sort(), released.length], [ids.sort(), ids.length]);
+});
+
+test('an SSH retry survives host loss with its new input id and remains bound to the original session', async t => {
+  for (const same of [true, false]) {
+    const h = nativeLead(t, 'codex', { kind: 'ssh' }), id = randomUUID(), refused = [];
+    h.deps.directory = h.folder;
+    h.deps.dispatchRefused = r => refused.push(r.id);
+    h.s.sessionId = randomUUID();
+    h.state.status = 'queued';
+    await h.ended(id);
+    h.deps.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId: id, status: 'rejected' } });
+    const retry = h.deps.pendingRoleEnds('pane').get(id).retry;
+    h.restart();
+    h.state.status = 'consumed';
+    if (!same) h.s.sessionId = randomUUID();
+    await h.deps.flushRoleEnds('pane');
+    await h.deps.flushRoleEnds('pane');
+    assert.deepEqual([h.sent.map(m => m.clientMessageId), refused], [same ? [id, retry] : [id], same ? [] : [id]]);
+  }
+});
+
+test('an absent SSH pane releases memory and stops its watch while its saved end remains replayable', async t => {
+  const h = nativeLead(t, 'codex', { kind: 'ssh' }), id = randomUUID(), released = [];
+  h.deps.directory = h.folder;
+  h.s.status = 'exited';
+  await h.ended(id, {}, h.s, replay => released.push(replay));
+  h.deps.sessions.delete('pane');
+  h.state.clock += HOLD_MS;
+  await h.check();
+  assert.deepEqual([h.deps.pendingRoleEnds('pane')?.size, released, h.checks.size], [undefined, [true], 0]);
+  h.deps.sessions.set('pane', { ...h.s, status: 'codex' });
+  await h.deps.flushRoleEnds('pane');
+  assert.deepEqual(h.texts(), [told([id])]);
+});
+
+test('an SSH end on an exited host immediately follows only its original reconnected session', async t => {
+  for (const same of [true, false]) {
+    const h = nativeLead(t, 'codex', { kind: 'ssh' }), id = randomUUID(), refused = [];
+    h.deps.dispatchRefused = r => refused.push(r.id);
+    Object.assign(h.s, { status: 'exited', sessionId: randomUUID() });
+    h.deps.sessions.set('pane', { ...h.s, nativeRuntimeSessionId: 'new', status: 'codex', sessionId: same ? h.s.sessionId : randomUUID() });
+    await h.deps.flushRoleEnds('pane');
+    await h.ended(id);
+    assert.deepEqual([h.sent.map(m => m.runtime), refused, h.deps.pendingRoleEnds('pane')], [same ? ['new'] : [], same ? [] : [id], undefined]);
+  }
+});
+
 test('an SSH reconnect delivers both a role end and a system notice received during replacement startup', async t => {
   const { createRouter } = require('../electron/features/native-session/router.cjs');
   const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -412,6 +918,21 @@ test('a held end of the previous conversation does not wake the lead\'s new conv
   await h.check();
   await h.ended(b);
   assert.deepEqual(h.sent, [], 'neither the held end nor the batch\'s later one reaches the new conversation');
+});
+
+test('a long absence stops batch polling and releases its end for replay when the pane returns', async t => {
+  const h = nativeLead(t, 'codex'), id = randomUUID(), released = [];
+  await h.batch([id, randomUUID()]);
+  await h.ended(id, {}, h.s, replay => released.push(replay));
+  h.deps.sessions.delete('pane');
+  await h.check();
+  h.state.clock += HOLD_MS;
+  await h.check();
+  assert.deepEqual([h.checks.size, released, h.sent], [0, [true], []]);
+  h.deps.sessions.set('pane', h.s);
+  await h.deps.flushRoleEnds('pane');
+  await h.ended(id);
+  assert.equal(h.sent.length, 1);
 });
 
 test('a batch let go twice while the lead cannot take it is told once with both parts, and every hold is freed', async t => {

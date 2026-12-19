@@ -1,4 +1,5 @@
 const { detectOwnerMention } = require('../features/agents/owner-mention.mjs');
+const { pendingDelivery } = require('./room-pending.cjs');
 
 // The ends a role reports on; a stopped run is a change of task (run-stop), with nothing handed back.
 const HANDED_BACK = new Set(['done', 'failed']);
@@ -46,7 +47,9 @@ function entryFor(room, key, at, speaker, block) {
     at, speaker, provenance: 'runtime_event', blocks: [block] };
 }
 
-function createRoomEntries({ save, load, publish, said = () => {}, ownerMention = () => {} }) {
+const conversationOf = room => room.segmentIds?.[0] ?? room.segmentId ?? null;
+
+function createRoomEntries({ save, load, publish, currentConversation = conversationOf, said = () => {}, ownerMention = () => {} }) {
   const pending = new Map();
   function serialize(room, action) {
     const key = room.terminalId;
@@ -56,9 +59,14 @@ function createRoomEntries({ save, load, publish, said = () => {}, ownerMention 
     return next;
   }
 
-  async function put(room, entry, source) {
-    const saved = await save(room, entry, source);
-    if (saved === true || saved?.changed) publish({ projectId: room.project.id, terminalId: room.terminalId, entries: [entry] }, room.segmentId);
+  async function put(room, entry, source, original) {
+    const saved = await save(room, entry, source, original);
+    const conversation = (saved === true || saved?.changed) && currentConversation(room, entry.segmentId);
+    if (conversation) {
+      const entries = [{ ...entry, conversation }];
+      if (original) entries.push({ ...original, conversation, ...(original.segmentId !== room.segmentId && { earlier: true }) });
+      await publish({ projectId: room.project.id, terminalId: room.terminalId, conversation, entries }, entry.segmentId);
+    }
     return saved === true || saved?.accepted === true;
   }
 
@@ -92,23 +100,43 @@ function createRoomEntries({ save, load, publish, said = () => {}, ownerMention 
   async function message(room, event, from, to) {
     if (!event.text || from?.kind !== 'agent' || from.role !== 'role' || !from.runId) return false;
     const { id, kind, at, text, replyTo } = event;
-    if (kind !== 'owner-reply' || !replyTo || to?.kind !== 'owner') return false;
-    const replyKey = `reply:${replyTo}:${from.runId}`;
-    if ((await load(room, { key: replyKey })).length || (await load(room, { key: `reply:${id}` })).length) return false;
-    const [previous] = await load(room, { key: replyTo });
-    if (previous?.speaker.kind !== 'owner' || previous.delivery === 'failed' || !await room.provesTarget?.(replyTo, from.runId, previous)) return false;
+    if (kind !== 'owner-reply' || typeof replyTo !== 'string' || !replyTo || to?.kind !== 'owner') return false;
+    const [previous] = await load(room, { key: replyTo, owner: true });
+    if (previous?.speaker.kind !== 'owner' || previous.id.toLowerCase() !== replyTo.toLowerCase() || previous.delivery === 'failed') return false;
+    if (previous.deliveries !== undefined) {
+      if (!Array.isArray(previous.deliveries) || previous.deliveries.some(item => !item
+        || item.status === 'failed' && (item.runId ?? item.target?.runId) === from.runId)) return false;
+      // Only a signed local launch can identify a run lost before its receipt was saved.
+      if (!previous.deliveries.some(item => pendingDelivery(item) ||
+        item.status === 'unknown' && !item.runId && room.replayedSeat && (item.target?.seat === room.replayedSeat || item.target?.runId) ||
+        item.runId === from.runId && ['delivered', 'started', 'resumed', 'unknown', 'queued'].includes(item.status))) return false;
+    }
+    const replyKey = `reply:${previous.id.toLowerCase()}:${from.runId}`;
+    const [saved] = await load(room, { key: replyKey, replyTo: previous.id, runId: from.runId });
+    const origin = { ...room, segmentId: previous.segmentId };
+    if (saved) {
+      if (saved.segmentId === previous.segmentId && saved.speaker?.runId === from.runId) {
+        said(origin, { id: saved.id, at: saved.at, from: saved.speaker, to, text: saved.blocks[0].text }, true);
+        // An end already used as the reply is still represented. A separate explicit reply
+        // leaves the role's handback intact, even if the two answers happen to be identical.
+        return !!event.decisionKey && event.decisionKey === saved.replyDecisionKey;
+      }
+      return false;
+    }
+    if ((await load(room, { key: `reply:${id}` })).length) return false;
+    if (!await room.provesTarget?.(previous.id, from.runId, previous)) return false;
     const mention = detectOwnerMention(text);
     const replyAt = Number.isSafeInteger(previous.at) && (!Number.isSafeInteger(at) || at <= previous.at) ? previous.at + 1 : at;
-    const entry = { ...entryFor({ ...room, segmentId: previous.segmentId }, replyKey, replyAt, from, { kind: 'text', text }),
+    const entry = { ...entryFor(origin, replyKey, replyAt, from, { kind: 'text', text }),
       ...(mention && { mentionsOwner: true }),
       replyTo: { entryId: previous.id, excerpt: excerpt(previous.blocks.find(block => block.kind === 'text')?.text, 240) } };
-    if (!await put(room, entry, event)) throw new Error('角色答复暂时无法保存。');
-    said(room, { id, at, from, to, text });
-    if (mention) ownerMention(room, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
+    if (!await put(origin, entry, event)) throw new Error('角色答复暂时无法保存。');
+    said(origin, { id: entry.id, at, from, to, text });
+    if (mention) ownerMention(origin, { key: event.decisionKey ?? `role:message:${id}`, at, text, speaker: from });
     return true;
   }
 
   return { put, run: (room, row) => serialize(room, () => run(room, row)), message: (...args) => serialize(args[0], () => message(...args)) };
 }
 
-module.exports = { createRoomEntries };
+module.exports = { createRoomEntries, conversationOf };

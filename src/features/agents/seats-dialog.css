@@ -10,7 +10,11 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog :is(input[type="checkbox"], select, button) { min-width: 32px; }
 .seats-dialog :focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .seats-head, .seats-toolbar { display: flex; flex: none; align-items: center; gap: 12px; padding: 0 20px; border-bottom: 1px solid var(--divider); }
-.seats-head { min-height: 56px; }
+/* The status and the buttons go to a second row together when the words of a language or a narrow window leave them no room; close keeps the corner. */
+.seats-head { position: relative; flex-wrap: wrap; gap: 8px 12px; min-height: 56px; padding: 11px 64px 12px 20px; }
+.seats-head-actions { display: flex; align-items: center; justify-content: flex-end; gap: 12px; min-width: 0; margin-left: auto; }
+.seats-head-actions .seats-btn { flex: none; }
+.seats-head > .is-icon { position: absolute; top: 11px; right: 20px; }
 .seats-toolbar { position: relative; z-index: 10; min-height: 48px; }
 .seats-head h2 { font-size: 20px; line-height: 28px; font-weight: 600; white-space: nowrap; }
 .seats-age { color: var(--text-2); white-space: nowrap; }
@@ -252,7 +256,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-palette .seats-palette-close, [data-palette-toggle] { display: none; }
 }
 @media (max-width: 940px) {
-  .seats-head, .seats-toolbar, .seats-sources { flex-wrap: wrap; }
+  .seats-toolbar, .seats-sources { flex-wrap: wrap; }
 }
 @media (max-width: 700px) {
   .seats-strip { padding-inline: 12px; }
@@ -391,3 +395,28 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-add-role span { font-weight: 400; color: var(--text-3); }
 .seats-library-card[data-enabled="true"] { background: var(--bg-selected); }
 .seats-role-editor-body { flex: 1; min-height: 0; overflow: auto; background: var(--bg-menu); }
+
+/* A round clip, or a box that draws a shadow with its colour, is no ground Chromium can vouch for, and words without one lose their sub-pixel edges.
+   As in Settings (settings.css), the dialog clips nothing: a square sheet lies 5px in, inside the corners, every scroller has a sheet inside its own
+   clip, and the parts round the corners they reach (15px: the dialog's 16px inside its 1px edge). */
+.seats-dialog { overflow: visible; isolation: isolate; }
+.seats-dialog::before { content: ''; position: absolute; inset: 5px; z-index: -1; background: var(--bg-menu); }
+.seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list { position: relative; isolation: isolate; }
+:is(.seats-strip, .seats-chart, .seats-groups, .seats-library, .seats-menu-list)::before { content: ''; position: absolute; inset: 0; z-index: -1;
+  background: inherit; }
+/* A lifted card leaves the chart: the chart rises with it over the toolbar and the tray. */
+.seats-chart:has(.seats-team-grid.is-reordering) { z-index: 100; }
+.seats-head, .seats-toolbar { background: var(--bg-menu); }
+.seats-head { border-radius: 15px 15px 0 0; overflow: clip; }
+.seats-chart, .seats-library, .seats-routing-review { border-radius: 0 0 15px 15px; }
+.seats-palette { border-bottom-right-radius: 15px; overflow: clip; }
+/* The tray stands beside the chart and has the right corner. */
+@media (width >= 1400px) { .seats-chart { border-bottom-right-radius: 0; } }
+/* The role editor's shadow stays in the dialog; its bars run from edge to edge, so each has the editor's colour itself, on a layer of its own. */
+.seats-role-scrim { border-radius: 15px; overflow: clip; }
+.seats-role-editor { border-radius: 16px 15px 15px 16px; }
+.seats-role-editor :is(header, footer) { position: relative; background: var(--bg-menu); }
+.seats-role-editor header { border-radius: 15px 15px 0 0; }
+.seats-role-editor footer { border-radius: 0 0 15px 15px; }
+/* What opens over the dialog draws a shadow too: a sheet inside its corners for the words that are in no scroller of it. */
+:is(.seats-menu, .seats-nowbox)::before { content: ''; position: absolute; inset: 4px; z-index: -1; background: inherit; }

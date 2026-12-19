@@ -64,7 +64,9 @@ class RemoteLink {
   output(text) { for (const channel of this.channels.values()) channel.events.emit('data', text); }
   send(message) {
     // Put channel first so the worker can reject an oversized line before parsing the full payload.
-    if (!this.closed && this.child.stdin.writable) this.child.stdin.write(JSON.stringify({ channel: message.channel, ...message }) + '\n');
+    if (this.closed || !this.child.stdin.writable) return false;
+    this.child.stdin.write(JSON.stringify({ channel: message.channel, ...message }) + '\n');
+    return true; // Stream backpressure still accepts the bytes.
   }
   receive(text) {
     this.buffer += text;
@@ -150,6 +152,8 @@ class RemoteConnection {
   }
   onData(callback) { this.events.on('data', callback); return { dispose: () => this.events.off('data', callback) }; }
   onExit(callback) { this.events.on('exit', callback); return { dispose: () => this.events.off('exit', callback) }; }
+  onBeforeRequestWrite(callback) { this.events.on('before-request-write', callback); return { dispose: () => this.events.off('before-request-write', callback) }; }
+  onRequestWritten(callback) { this.events.on('request-written', callback); return { dispose: () => this.events.off('request-written', callback) }; }
   emitExit(code) { if (!this.exited) { this.exited = true; this.events.emit('exit', { exitCode: code }); } }
   receive(message) {
     if (this.closed) return;
@@ -199,7 +203,7 @@ class RemoteConnection {
     }
   }
   send(message) {
-    if (!this.closed) this.link.send({ ...message, channel: this.channel });
+    return !this.closed && this.link.send({ ...message, channel: this.channel });
   }
   ackDispatch(ack) { this.send({ op: 'dispatch-ack', ack }); }
   // Agentrix's own line in the terminal view: shown to the owner, never sent to the server.
@@ -236,7 +240,11 @@ class RemoteConnection {
       };
       timer.unref?.(); this.pending.set(id, { resolve: success, reject: error => finish(reject, error), timer });
       signal?.addEventListener('abort', cancel, { once: true });
-      this.send({ ...data, op, id });
+      try {
+        this.events.emit('before-request-write', op, data);
+        if (this.send({ ...data, op, id }) === false) return finish(reject, new Error('SSH 连接已断开，请重新连接。'));
+        this.events.emit('request-written', op, data);
+      } catch (error) { finish(reject, error); }
     });
   }
   write(data) {

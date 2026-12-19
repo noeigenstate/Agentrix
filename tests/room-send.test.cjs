@@ -119,6 +119,90 @@ test('a concurrent send cannot reuse an ID until the first call settles', async 
   assert.equal((await send()).messageId, messageId);
 });
 
+test('a recorded message ID is refused before storage or delivery, including after restart', async () => {
+  const messageId = randomUUID(), payload = { messageId, text: '原文', targets: [{ seat: 'review' }] };
+  let recorded;
+  const sent = ({ projectId, terminalId }, id) => projectId === 'project' && terminalId === 'pane' && id === recorded;
+  const first = setup([], { sent });
+  recorded = (await first.send('project', 'pane', payload)).messageId;
+  await assert.rejects(first.send('project', 'pane', payload), /留言编号重复。/);
+  const reopened = setup([], { sent: async (...args) => sent(...args) });
+  await assert.rejects(reopened.send('project', 'pane', { ...payload, targets: [{ seat: 'docs' }] }), /留言编号重复。/);
+  assert.deepEqual([first.stored.length, first.launched.length, reopened.stored.length, reopened.launched.length], [1, 1, 0, 0]);
+});
+
+test('a send binds its conversation before the pending directory loads', async t => {
+  const files = Promise.withResolvers();
+  t.mock.method(fs.promises, 'readdir', () => files.promise, { times: 1 });
+  const room = { project: { id: 'p' }, segmentId: 'old', roles, conductor: true, runs: [] };
+  const api = setup([], { pendingDirectory: path.join(os.tmpdir(), randomUUID()), scope: () => room });
+  const sending = api.send('p', 't', { text: '旧对话', targets: [{ seat: 'review' }] });
+  room.segmentId = 'new';
+  files.resolve([]);
+  await assert.rejects(sending, /窗格已切换到新的对话/);
+  assert.deepEqual([api.stored.length, api.sent.length, api.launched.length], [0, 0, 0]);
+});
+
+test('a lead switch during submission keeps the conversation and uses the new roster', async () => {
+  const room = { project: { id: 'p' }, segmentId: 'old', roles, conductor: true, runs: [] };
+  const api = setup([], { scope: () => room, current: snapshot => snapshot.segmentId === room.segmentId,
+    sent() { Object.assign(room, { segmentId: 'middle', segmentIds: ['old', 'middle'] }); return false; },
+    previewImage(src) {
+      Object.assign(room, { segmentId: 'new', segmentIds: ['old', 'middle', 'new'], leadSeat: 'docs', runs: [{ id: runId, seat: 'review', state: 'running' }] });
+      return src;
+    } });
+  const result = await api.send('p', 't', { text: '原对话', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'review' }] });
+  assert.deepEqual([api.stored[0].segmentId, result.deliveries[0].status, api.sent[0][1]], ['new', 'delivered', `dispatch:${runId}`]);
+});
+
+test('an authorized refusal revokes only that run while another broadcast receipt is pending', async () => {
+  const slow = Promise.withResolvers(), refused = Promise.withResolvers(), revoked = [], messageId = randomUUID();
+  const api = setup([{ id: runId, seat: 'review', state: 'running' }, { id: 'docs', seat: 'docs', state: 'running' }], {
+    revoke: (room, id, run) => revoked.push([room.terminalId, id, run]),
+    intervene(_pane, call, _text, id) {
+      if (call === `dispatch:${runId}`) return slow.promise;
+      if (id !== messageId) return { status: 'unknown' };
+      refused.resolve();
+      return { status: 'rejected' };
+    } });
+  const targets = [{ seat: 'docs' }, { seat: 'review' }];
+  const sending = api.send('project', 'pane', { text: '群发', targets, messageId });
+  await refused.promise;
+  // The next message to docs waits for its previous receipt, independently of review.
+  await api.send('project', 'pane', { text: '补充', targets: [targets[0]] });
+  assert.deepEqual(revoked, [['pane', messageId, 'docs']]);
+  slow.resolve({ status: 'delivered' });
+  assert.deepEqual((await sending).deliveries.map(item => item.status), ['failed', 'delivered']);
+});
+
+test('late rejection after SSH queuing publishes the original quote, targets and picture count even with a partial read', async () => {
+  const late = Promise.withResolvers(), revised = Promise.withResolvers();
+  const targets = [{ seat: 'review' }], text = '> **审查**：\n> 上次的问题\n\n请看截图';
+  const room = { project: { id: 'p', kind: 'ssh' }, roles, conductor: true, segmentId: 's', runs: [{ id: runId, seat: 'review', state: 'running' }] };
+  const api = setup([], { scope: () => room, previewImage: () => 'thumbnail',
+    intervene: () => ({ status: 'queued', late: late.promise }),
+    latest: () => ({ id: sent.messageId, deliveries: sent.deliveries }),
+    completeTargets(_room, entry, deliveries) { if (deliveries[0].status === 'failed') revised.resolve({ ...entry, deliveries }); },
+  });
+  const sent = await api.send('p', 't', { text, images: ['data:image/png;base64,iVBORw0KGgoA'], targets });
+  late.resolve({ status: 'rejected', reason: '拒收' });
+  const result = await revised.promise;
+  assert.deepEqual([sent.deliveries[0].status, result.id, result.targets, result.deliveries[0].reason], ['queued', sent.messageId, targets, '拒收']);
+  assert.deepEqual(result.blocks, [{ kind: 'text', text }, { kind: 'images', items: [{ status: 'ready', src: 'thumbnail' }], count: 1 }]);
+});
+
+test('startup and inbox failures revoke only after authorization', async () => {
+  const revoked = [];
+  for (const state of ['denied', 'starting', 'failed', 'throw']) {
+    const api = setup([{ id: runId, seat: 'review', state: state === 'starting' ? 'starting' : 'running' }], {
+      authorize: () => state !== 'denied', awaitStart: () => false, revoke: () => revoked.push(state),
+      intervene() { if (state === 'throw') throw new Error('inbox'); return { status: 'failed' }; } });
+    const result = await api.send('project', 'pane', { text: '请看', targets: [{ runId }] });
+    assert.equal(result.deliveries[0].status, 'failed');
+  }
+  assert.deepEqual(revoked, ['starting', 'failed', 'throw']);
+});
+
 test('running and newly launched roles receive the validated room attachments', async () => {
   const images = ['data:image/png;base64,aGVsbG8='];
   const api = setup([{ id: runId, seat: 'review', state: 'running' }]);
@@ -189,6 +273,39 @@ test('an unconfirmed run holds the owner input until startup is confirmed', asyn
   assert.equal(api.sent.length, 1);
   assert.equal(api.launched.length, 0);
 });
+
+for (const change of ['permissions', 'removed', 'lead', 'disabled', 'start failed']) {
+  test(`a send behind another rechecks the seat and run when its turn comes: ${change}`, async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers(), saved = Promise.withResolvers();
+    const role = { ...roles[1], access: 'all' }, calls = [];
+    const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role], runs: [], conductor: true };
+    const api = setup([], { scope: () => structuredClone(room), awaitStart: () => false,
+      record(_room, entry) { if (entry.blocks[0].text === 'two') saved.resolve(); return true; },
+      launch(_room, member, request) {
+        calls.push([member.model, request.readOnly]);
+        if (calls.length > 1) return { runId };
+        if (change === 'start failed') room.runs.push({ seat: role.id, id: runId, state: 'starting' });
+        entered.resolve();
+        return release.promise;
+      } });
+    const send = text => api.send('p', 't', { targets: [{ seat: role.id }], text });
+    const first = send('one');
+    await entered.promise;
+    const second = send('two');
+    await saved.promise;
+    room.runs = [];
+    if (change === 'permissions') Object.assign(role, { model: 'replacement', access: 'read' });
+    if (change === 'removed') room.roles = [];
+    if (change === 'lead') room.leadSeat = role.id;
+    if (change === 'disabled') room.conductor = false;
+    release.resolve({ reason: 'ended' });
+    await first;
+    const allowed = change === 'permissions' || change === 'start failed';
+    assert.equal((await second).deliveries[0].status, allowed ? 'started' : change === 'disabled' ? 'waiting' : 'failed', change);
+    assert.deepEqual(calls.slice(1), allowed ? [[role.model, role.access !== 'all']] : [], change);
+    api.dispose();
+  });
+}
 
 test('the room wakes a role when its board and receipt show the old worker has gone', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-room-gone-'));
@@ -318,6 +435,292 @@ test('a recovered uppercase message ID reserves its lowercase ID through withdra
     recovered.dispose();
   }
   assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+function offlineQueue(t) {
+  const pendingDirectory = fs.mkdtempSync(path.join(os.tmpdir(), 'room-pending-'));
+  t.after(() => fs.rmSync(pendingDirectory, { recursive: true, force: true }));
+  const role = { ...roles[2], presence: { state: 'offline' } }, updates = new Map(), reports = [];
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role, roles[1]], runs: [], conductor: true };
+  const open = overrides => setup([], { pendingDirectory, scheduleTimer: () => ({}), scope: () => room,
+    completeTargets: (_room, entry, items) => updates.set(entry.id, items), report: error => reports.push(error), ...overrides });
+  const api = open();
+  const add = async () => (await api.send('p', 't', { targets: [{ seat: role.id }], text: '请看' })).messageId;
+  const file = id => path.join(pendingDirectory, id + '.json');
+  return { api, add, open, file, role, pendingDirectory, updates, reports };
+}
+
+test('only the pending message at the front of a seat is in flight on disk', async t => {
+  const f = offlineQueue(t), ids = [await f.add(), await f.add()];
+  f.api.dispose();
+  f.role.presence.state = 'online';
+  // Both writes take the same number of steps, independent of the order of filesystem callbacks.
+  for (const name of ['mkdir', 'writeFile', 'rename']) t.mock.method(fs.promises, name, async (...args) => fs[name + 'Sync'](...args));
+  let claimed;
+  const launches = [];
+  const api = f.open({ launch(_room, _role, { messageId }) {
+    claimed ??= ids.filter(id => JSON.parse(fs.readFileSync(f.file(id), 'utf8')).inFlight === 0);
+    launches.push(messageId);
+    return { runId };
+  } });
+  await api.refreshRoom('p', 't');
+  assert.deepEqual(claimed, [launches[0]]);
+  assert.deepEqual(launches.sort(), ids.sort());
+});
+
+test('a second retry cannot claim the seat while the first receipt is being saved', async t => {
+  const f = offlineQueue(t), ids = [await f.add(), await f.add()], held = Promise.withResolvers(), release = Promise.withResolvers();
+  f.api.dispose();
+  const api = f.open({ scope: () => ({ project: { id: 'p' }, terminalId: 't', segmentId: 's', roles, conductor: true, runs: [{ id: runId, seat: 'docs', state: 'running' }] }) });
+  for (const name of ['mkdir', 'writeFile']) t.mock.method(fs.promises, name, async (...args) => fs[name + 'Sync'](...args));
+  let first, saved = false;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    first ??= to;
+    const receipt = JSON.parse(fs.readFileSync(from)).inFlight === null;
+    if (to !== first) assert.ok(saved, 'the first receipt is on disk before the next claim');
+    if (receipt) { held.resolve(); await release.promise; }
+    fs.renameSync(from, to);
+    if (receipt) saved = true;
+  });
+  const refreshing = api.refreshRoom('p', 't');
+  await held.promise;
+  const claimed = ids.filter(id => JSON.parse(fs.readFileSync(f.file(id))).inFlight === 0);
+  release.resolve();
+  await refreshing;
+  assert.deepEqual([claimed, api.sent.length], [[api.sent[0][3]], 2]);
+});
+
+test('damaged pending records fail for their original targets without launching', async t => {
+  const f = offlineQueue(t);
+  for (const corrupt of [job => { job.entry.deliveries[0].target.seat = 'review'; }, job => { delete job.entry.deliveries[0].status; },
+    job => { delete job.entry.deliveries; }, job => { job.inFlight = '0'; }, job => { job.inFlight = 1; }]) {
+    const id = await f.add(), file = f.file(id), job = JSON.parse(fs.readFileSync(file, 'utf8'));
+    corrupt(job);
+    fs.writeFileSync(file, JSON.stringify(job));
+  }
+  f.api.dispose();
+  f.role.presence.state = 'online';
+  const api = f.open();
+  await api.refreshRoom('p', 't');
+  assert.equal(api.launched.length, 0);
+  for (const items of f.updates.values()) assert.deepEqual(items, [
+    { target: { seat: 'docs' }, runId: null, status: 'failed', reason: '待送留言文件已损坏，无法继续投递。' },
+  ]);
+  assert.deepEqual(fs.readdirSync(f.pendingDirectory), []);
+});
+
+test('unreadable pending files are preserved and reported once', async t => {
+  const f = offlineQueue(t), unreadable = await f.add();
+  fs.writeFileSync(f.file(unreadable), '{"projectId":');
+  f.api.dispose();
+  for (let i = 0; i < 2; i++) {
+    const api = f.open();
+    await api.refreshRoom('p', 't');
+    assert.equal(api.launched.length, 0);
+    api.dispose();
+  }
+  const files = fs.readdirSync(f.pendingDirectory);
+  assert.deepEqual([files.length, files[0].startsWith(unreadable), files[0].endsWith('.json'), f.reports.length], [1, true, false, 1]);
+  assert.equal(fs.readFileSync(path.join(f.pendingDirectory, files[0]), 'utf8'), '{"projectId":');
+});
+
+test('recovered mail waits for a readable owner record and never delivers without one', async t => {
+  const f = offlineQueue(t), id = await f.add();
+  await f.add();
+  f.api.dispose();
+  f.role.presence.state = 'online';
+  const { entry } = JSON.parse(fs.readFileSync(f.file(id), 'utf8'));
+  let readable = false;
+  const api = f.open({ async saved(_project, _pane, key) {
+    if (!readable) throw new Error('read failed');
+    return key === id ? entry : null;
+  } });
+  await assert.rejects(api.withdraw('p', 't', id, entry.targets[0]), /read failed/);
+  readable = true;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual(api.launched.map(item => item.options.messageId), [id]);
+});
+
+test('an intact pending file waits unchanged across restarts until its original returns', async t => {
+  const f = offlineQueue(t), id = await f.add(), file = f.file(id), bytes = fs.readFileSync(file);
+  f.api.dispose();
+  f.role.presence.state = 'online';
+  let original = null;
+  const open = () => f.open({ saved: () => original });
+  const first = open();
+  await first.refreshRoom('p', 't');
+  assert.deepEqual([first.launched, fs.readdirSync(f.pendingDirectory), fs.readFileSync(file)], [[], [id + '.json'], bytes]);
+  first.dispose();
+  const next = open();
+  await next.refreshRoom('p', 't');
+  original = JSON.parse(bytes).entry;
+  await Promise.all([next.refreshRoom('p', 't'), next.refreshRoom('p', 't')]);
+  assert.deepEqual([next.launched.map(item => item.options.messageId), fs.readdirSync(f.pendingDirectory)], [[id], []]);
+});
+
+test('a saved final receipt wins over both waiting and interrupted files, per broadcast recipient', async t => {
+  const f = offlineQueue(t);
+  for (const status of ['failed', 'delivered', 'withdrawn']) {
+    const id = await f.add(), file = f.file(id), record = JSON.parse(fs.readFileSync(file));
+    const target = { seat: 'review' };
+    record.entry.targets.push(target);
+    record.entry.deliveries.push({ target, status: 'waiting' });
+    const receipt = { target: record.entry.targets[0], runId, status, reason: '保存的结果' };
+    const original = structuredClone(record.entry);
+    original.deliveries[0] = receipt;
+    record.entry.blocks[0].text = '旧内容';
+    if (status !== 'withdrawn') Object.assign(record, { inFlight: 0, inboxRunId: runId });
+    fs.writeFileSync(file, JSON.stringify(record));
+    const api = f.open({ saved: () => original });
+    await Promise.all([api.refreshRoom('p', 't'), api.refreshRoom('p', 't')]);
+    assert.deepEqual(f.updates.get(id), [receipt, { target, runId, status: 'started' }]);
+    assert.deepEqual(api.launched.map(x => [x.role.id, x.options.text.includes('请看')]), [['review', true]]);
+    api.dispose();
+  }
+});
+
+test('an interrupted inbox stays untouched without the original and a reservation alone cannot supply the run', async t => {
+  const f = offlineQueue(t), id = await f.add(), file = f.file(id), record = JSON.parse(fs.readFileSync(file));
+  f.api.dispose();
+  const bytes = JSON.stringify({ ...record, inFlight: 0, candidateRunId: runId });
+  fs.writeFileSync(file, bytes);
+  f.role.presence.state = 'online';
+  let original = null;
+  for (let i = 0; i < 2; i++) {
+    const api = f.open({ saved: () => original });
+    await Promise.all([api.refreshRoom('p', 't'), api.refreshRoom('p', 't')]);
+    assert.equal(fs.readFileSync(file, 'utf8'), bytes);
+    if (i) {
+      original = record.entry;
+      await api.refreshRoom('p', 't');
+      const [item] = f.updates.get(id);
+      assert.deepEqual([item.status, item.runId, fs.existsSync(file)], ['unknown', null, false]);
+    }
+    assert.deepEqual(api.launched, []);
+    api.dispose();
+  }
+});
+
+test('a local launch interrupted after handoff keeps its proven run and never starts a replacement', async t => {
+  const f = offlineQueue(t), id = await f.add(), record = JSON.parse(fs.readFileSync(f.file(id)));
+  f.api.dispose();
+  fs.writeFileSync(f.file(id), JSON.stringify({ ...record, inFlight: 0, candidateRunId: runId }));
+  f.role.presence.state = 'online';
+  const api = f.open({ saved: () => record.entry, scope: () => ({
+    project: { id: 'p', kind: 'local' }, terminalId: 't', segmentId: 's', roles: [f.role], runs: [], conductor: true,
+    provesTarget: (key, run) => key === id && run === runId,
+  }) });
+  await Promise.all([api.refreshRoom('p', 't'), api.refreshRoom('p', 't')]);
+  const [item] = f.updates.get(id);
+  assert.deepEqual([item.status, item.runId, api.launched], ['unknown', runId, []]);
+});
+
+test('a waiting message is claimed on disk before a live run gets proof', async t => {
+  const f = offlineQueue(t), id = await f.add(), claims = [];
+  f.api.dispose();
+  const api = f.open({
+    scope: () => ({ project: { id: 'p' }, terminalId: 't', segmentId: 's', roles, conductor: true, runs: [{ id: runId, seat: 'docs', state: 'running' }] }),
+    authorize() { claims.push(JSON.parse(fs.readFileSync(f.file(id))).inFlight); return true; },
+  });
+  await api.refreshRoom('p', 't');
+  assert.deepEqual([claims, api.sent.length], [[0], 1]);
+});
+
+test('a crash after claiming a seat only stops retries once inbox delivery has begun', async t => {
+  for (const sent of [false, true]) {
+    const f = offlineQueue(t), id = await f.add(), file = f.file(id);
+    f.api.dispose();
+    const runs = [{ id: runId, seat: 'docs', state: 'running' }];
+    const scope = () => ({ project: { id: 'p' }, terminalId: 't', segmentId: 's', roles, conductor: true, runs });
+    let snapshot;
+    const first = f.open({ scope,
+      authorize() { if (!sent) snapshot = fs.readFileSync(file); return true; },
+      intervene() { if (sent) snapshot = fs.readFileSync(file); return { status: 'delivered' }; },
+    });
+    await first.refreshRoom('p', 't');
+    first.dispose();
+    fs.writeFileSync(file, snapshot, { mode: 0o600 });
+    runs[0].state = 'done';
+    runs.push({ id: 'replacement', seat: 'docs', state: 'running' });
+    const next = f.open({ scope });
+    await Promise.all([next.refreshRoom('p', 't'), next.refreshRoom('p', 't')]);
+    assert.deepEqual(next.sent.map(args => args[1]), sent ? [] : ['dispatch:replacement']);
+    assert.equal(f.updates.get(id)[0].status, sent ? 'unknown' : 'delivered');
+  }
+});
+
+for (const damage of ['truncated', 'redirected']) {
+  test(`a ${damage} pending file settles the saved recipients once across restarts`, async t => {
+    const f = offlineQueue(t), id = await f.add(), file = f.file(id), job = JSON.parse(fs.readFileSync(file, 'utf8'));
+    f.api.dispose();
+    const delivered = { target: { seat: 'review' }, runId, status: 'delivered' };
+    const queued = { target: { seat: 'writer' }, runId: null, status: 'queued', blockedBy: { seat: 'review' } };
+    job.entry.targets.push(queued.target, delivered.target);
+    job.entry.deliveries.push(queued, delivered);
+    let original = structuredClone(job.entry);
+    job.entry.targets[0].seat = job.entry.deliveries[0].target.seat = 'review';
+    fs.writeFileSync(file, damage === 'truncated' ? '' : JSON.stringify(job));
+    const claim = path.join(f.pendingDirectory, id + '.claimed');
+    fs.writeFileSync(claim, '["seat:review"]', { mode: 0o600 });
+    f.role.presence.state = 'online';
+    const changes = [], launches = [];
+    const open = () => f.open({
+      saved: async (project, pane, key) => project === 'p' && pane === 't' && key === id ? original : null,
+      launch: (_room, role) => { launches.push(role.id); return { runId }; },
+      completeTargets(_room, entry, deliveries) { original = { ...entry, deliveries }; changes.push(original); },
+    });
+    for (let i = 0; i < 2; i++) {
+      const api = open();
+      await api.refreshRoom('p', 'other');
+      await Promise.all([api.refreshRoom('p', 't'), api.refreshRoom('p', 't')]);
+      api.dispose();
+    }
+    const failed = seat => ({ target: { seat }, runId: null, status: 'failed', reason: '待送留言文件已损坏，无法继续投递。' });
+    assert.deepEqual([launches, changes.length, original.targets], [[], 1, [{ seat: 'docs' }, queued.target, delivered.target]]);
+    assert.deepEqual(original.deliveries, [failed('docs'), failed('writer'), delivered]);
+    assert.equal(fs.existsSync(claim), false);
+  });
+}
+
+test('damaged files without a stored receipt are preserved and settled once for the original recipient', async t => {
+  const f = offlineQueue(t), originals = new Map(), raw = new Map(), changes = [];
+  for (const damage of ['truncated', 'redirected', 'invalid receipt']) {
+    const id = await f.add(), job = JSON.parse(fs.readFileSync(f.file(id), 'utf8'));
+    const entry = structuredClone(job.entry);
+    delete entry.deliveries;
+    originals.set(id, entry);
+    if (damage === 'redirected') job.entry.targets[0].seat = job.entry.deliveries[0].target.seat = 'review';
+    if (damage === 'invalid receipt') job.entry.deliveries[0].target.seat = 'review';
+    raw.set(id, damage === 'truncated' ? '{"projectId":' : JSON.stringify(job));
+    fs.writeFileSync(f.file(id), raw.get(id));
+  }
+  f.api.dispose();
+  f.role.presence.state = 'online';
+  for (let i = 0; i < 2; i++) {
+    const api = f.open({ saved: (_project, _pane, id) => originals.get(id),
+      completeTargets(_room, entry, deliveries) { originals.set(entry.id, { ...entry, deliveries }); changes.push(entry.id); } });
+    await Promise.all([...originals.keys()].map(id => assert.rejects(api.withdraw('p', 't', id, { seat: 'docs' }), /撤回/)).concat(api.refreshRoom('p', 't')));
+    assert.deepEqual([api.launched.length, changes.toSorted()], [0, [...raw.keys()].sort()]);
+    api.dispose();
+  }
+  for (const [id, entry] of originals) {
+    const file = fs.readdirSync(f.pendingDirectory).find(name => name.startsWith(id));
+    assert.deepEqual(entry.deliveries.map(item => [item.target.seat, item.status]), [['docs', 'failed']]);
+    assert.equal(fs.readFileSync(path.join(f.pendingDirectory, file), 'utf8'), raw.get(id));
+  }
+});
+
+test('pending mail expiring during a writer check never starts a role', async () => {
+  const role = { ...roles[2], access: 'all' };
+  const room = { project: { id: 'p' }, terminalId: 't', segmentId: 's', roles: [role], runs: [], conductor: true };
+  let now = 0, latest, launches = 0;
+  const api = setup([], { scope: () => room, now: () => now, blockedWriter: async () => { now++; return null; },
+    launch: () => ++launches === 1 ? { blockedBy: { seat: 'review', name: '审查' } } : { runId },
+    completeTargets: (_room, _entry, items) => { latest = items[0]; } });
+  await api.send('p', 't', { text: '等候', targets: [{ seat: role.id }] });
+  now = 86400000 - 1;
+  await api.refreshRoom('p', 't');
+  assert.deepEqual([launches, latest.status, latest.reason], [1, 'failed', '排队 24 小时仍未送出']);
 });
 
 test('offline retries during SSH image upload and launch keep the first 24-hour deadline', async () => {

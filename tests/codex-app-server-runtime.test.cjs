@@ -28,10 +28,11 @@ function memoryServer(reply) {
 }
 
 const picture = 'data:image/png;base64,AA==';
-async function ownerPane(t, history = []) {
+async function ownerPane(t, history = [], onRequest) {
   const spec = { agent: 'codex', owner: 'gui', projectId: 'p', terminalId: 't', providerSessionId: 'thread', cwd: os.tmpdir(), env: { CODEX_HOME: os.tmpdir() } };
   const sent = new Map(), events = [], project = { id: 'p' };
   const child = memoryServer(({ id, method, params }, send) => {
+    if (onRequest?.({ id, method, params }, send, child)) return;
     if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.166.0' } });
     if (!params.threadId) return send({ id, error: { code: -32602 } });
     if (method === 'thread/resume') return send({ id, result: { thread: { id: 'thread' }, sandbox: { type: 'dangerFullAccess' } } });
@@ -48,24 +49,71 @@ async function ownerPane(t, history = []) {
     send({ id, result: {} });
   });
   let armed = false, alerts = 0;
-  const host = { sessions: new Map(), nativeSpecs: new Map([['t', spec]]), PromptQueue, CompletionWork, ActionLog: class {}, ConversationLog: class {},
+  const log = [], diagnosticLog = { record: entry => log.push(entry) };
+  const host = { diagnosticLog, sessions: new Map(), nativeSpecs: new Map([['t', spec]]), PromptQueue, CompletionWork, ActionLog: class {}, ConversationLog: class {},
     store: { findTerminal: () => ({ project }), setRestore() {}, expectCompletion: (_, value = true) => { armed = value; },
       complete() { if (!armed) return false; armed = false; return true; } },
     notifyCompletion() { alerts++; }, createNativeUsage: () => ({ apply() {} }), bindDispatchInbox() {}, scheduleState() {}, broadcast() {}, summarizeTask() {}, async scrubProjectSkills() {} };
   Object.assign(host, createTurnActivity(host), createShellEvents(host));
   const codex = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
-  const router = createRouter({ codex, claude: { facts: () => [] }, settings: { get: () => ({}) }, resolveSpec: () => spec, emit: event => events.push(event),
+  const router = createRouter({ codex, diagnosticLog, claude: { facts: () => [] }, settings: { get: () => ({}) }, resolveSpec: () => spec, emit: event => events.push(event),
     changed: (id, event) => { if (event) host.structuredEvent(id, event); }, rememberNativeInput: host.rememberNativeInput });
   t.after(() => router.close());
   const { runtimeSessionId } = await router.start('t', { agent: 'codex', resume: true });
   const notify = (method, params) => child.stdout.write(JSON.stringify({ method, params: { turnId: 'turn', ...params } }) + '\n');
   return { events, pane: host.sessions.get('t'), alerts: () => alerts, snapshot: () => router.snapshot('t').events,
+    log, notify, resumeTask: beforeSend => router.continueInterrupted('t', runtimeSessionId, beforeSend),
     send: (clientMessageId, text, images, source = 'owner') => router.send('t', runtimeSessionId, { clientMessageId, text, images }, source),
     echo(key, clientId) {
       for (const method of ['item/started', 'item/completed']) notify(method, { item: { type: 'userMessage', id: 'item-' + key, clientId, content: sent.get(key) } });
     },
     end: () => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }) };
 }
+
+for (const mode of ['confirmed', 'unconfirmed', 'automatic']) test(`a broken pipe after a ${mode} input disconnects once without replay`, async t => {
+  let writes = 0;
+  const f = await ownerPane(t, [], ({ id, method, params }, send, child) => {
+    if (params.itemsView === 'notLoaded') return send({ id, result: { data: [{ id: 'previous', status: 'interrupted' }] } });
+    if (method !== 'turn/start' || !params.threadId) return;
+    ++writes;
+    if (mode === 'confirmed') send({ id, result: { turn: { id: 'turn' } } });
+    child.stdin.emit('error', Object.assign(new Error('pipe'), { code: mode === 'automatic' ? 'ECONNRESET' : 'EPIPE' }));
+    child.exitCode = 5; child.emit('exit', 5); child.emit('close', 5);
+    return true;
+  });
+  const status = mode === 'confirmed' ? 'delivered' : 'unknown';
+  if (mode === 'automatic') await assert.rejects(f.resumeTask(() => {}), /未确认投递/);
+  else assert.equal((await f.send('once', 'Start')).status, status);
+  const states = f.events.filter(e => e.type === 'session.state').map(e => e.payload.state);
+  assert.deepEqual([writes, f.events.findLast(e => e.type === 'input.receipt')?.payload.status, states], [1, status, ['starting', 'idle', 'disconnected']]);
+});
+
+test('a failed automatic continuation is logged against its turn only, without replay or a startup failure', async t => {
+  let sent = 0, cleared = 0;
+  const f = await ownerPane(t, [], ({ id, method, params }, send) => {
+    if (method === 'turn/start' && params.threadId) sent++;
+    if (params.itemsView !== 'notLoaded') return;
+    send({ id, result: { data: [{ id: 'previous', status: 'interrupted' }] } });
+    return true;
+  });
+  await f.resumeTask(() => cleared++);
+  const error = { codexErrorInfo: 'httpConnectionFailed', message: 'private conversation' };
+  f.notify('error', { error, willRetry: true });
+  f.notify('turn/completed', { turn: { id: 'turn', status: 'failed', error } });
+  await f.resumeTask(() => cleared++);
+  assert.deepEqual([cleared, sent, f.log.map(e => [e.event, e.reason, e.code])], [1, 1, [['auto_continue_failed', 'auto_continue_turn', 'httpConnectionFailed']]]);
+  assert.doesNotMatch(JSON.stringify(f.log), /private conversation|继续/);
+});
+
+test('a failed check for interrupted work leaves the conversation idle and sends nothing', async t => {
+  const f = await ownerPane(t, [], ({ id, params }, send) => {
+    if (params.itemsView !== 'notLoaded') return;
+    send({ id, error: { code: -32000, message: 'private data' } });
+    return true;
+  });
+  await assert.rejects(f.resumeTask(assert.fail), { code: -32000 });
+  assert.deepEqual([f.pane.nativeState, f.log.map(e => [e.event, e.reason])], ['idle', [['auto_continue_failed', 'auto_continue_check']]]);
+});
 
 test('Codex owner echoes without client IDs settle the right inputs and complete the steered turn once', async t => {
   const f = await ownerPane(t);
@@ -134,6 +182,203 @@ test('a Codex resend confirmed by its completed item retires one draft even if t
   assert.deepEqual(snapshot.filter(e => e.payload.content?.unsent).map(e => e.itemId), ['refused-b']);
 });
 
+function heldStartup(t, hold, windowsAsk = false) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const held = Promise.withResolvers(), events = [];
+  const child = memoryServer(({ id, method, params }, send) => {
+    if (windowsAsk && method === 'thread/start' && !params.config?.['windows.sandbox']) {
+      return send({ id, result: { thread: { id: 'read-only' }, sandbox: { type: 'readOnly' } } });
+    }
+    if (method === hold && (method !== 'thread/resume' || params.threadId)) return held.resolve(reply => send({ id, ...reply }));
+    if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.166.0' } });
+    if (!params.threadId) return send({ id, error: { code: -32602 } });
+    if (method === 'thread/resume') return send({ id, result: { thread: { id: params.threadId } } });
+    send({ id, result: { data: [], turn: { id: 'live' } } });
+  });
+  const factory = createCodexRuntime({ platform: windowsAsk ? 'win32' : process.platform, resolveExecutable: () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+  const session = factory.create({ cwd: os.tmpdir(), env: { CODEX_HOME: os.tmpdir() } }, e => events.push(e));
+  t.after(() => session.close());
+  const opened = hold === 'thread/start' ? session.start(windowsAsk ? { owner: 'gui', permissions: 'ask' } : {}) : session.resume({ providerSessionId: 'saved' });
+  return { session, child, events, reply: held.promise, opened };
+}
+
+for (const [method, stage, uncertain] of [
+  ['initialize', 'initialize', false], ['thread/start', 'thread_start', true], ['thread/resume', 'thread_resume', true], ['thread/turns/list', 'history', false],
+]) test(`a reset during ${method} shows the last redacted line only to the owner`, async t => {
+  const { readRuntimeDiagnostics } = require('../electron/features/native-session/diagnostics.cjs');
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const f = heldStartup(t, method), stderr = '{"model":"private-model","custom_key":"private-key","prompt":"private-words"}';
+  await f.reply;
+  f.child.stderr.write('earlier output\n' + stderr + '\n');
+  f.child.stdin.emit('error', Object.assign(new Error(stderr), { code: 'ECONNRESET' }));
+  f.child.signalCode = 'SIGTERM'; f.child.emit('exit', null, 'SIGTERM'); f.child.emit('close', null, 'SIGTERM');
+  const error = await f.opened.catch(failure => failure);
+  const info = await readRuntimeDiagnostics({ diagnostics: () => ({ stderr, processError: stderr }) }, error);
+  const summary = `${stage}: process_exited${stage === method ? '' : ', ' + method} (signal SIGTERM)`, line = stderr.replace('private-key', '<secret>');
+  assert.deepEqual([error.stage, error.method, error.category, error.uncertain, error.code, error.cause, error.exitCode, error.signal, info.stderr],
+    [stage, method, 'write_failed', uncertain, 'write_failed', 'ECONNRESET', null, 'SIGTERM', summary]);
+  assert.deepEqual([error.detail, nativePolicy.startupMessage(error, {})], [summary + ' · stderr: ' + line, 'Codex 被系统终止了（信号 SIGTERM），最后的报错：' + line]);
+});
+
+test('startup stderr masks credential fields and bearer tokens before clipping even without an exit', async t => {
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const f = heldStartup(t, 'thread/resume'), reply = await f.reply;
+  f.child.stderr.write('config / ' + JSON.stringify({ custom_key: 'x'.repeat(300) + '"hidden', token: 'hidden', secret: 'hidden',
+    password: 'hidden words', Authorization: 'hidden' }) + ' Bearer hidden\n');
+  reply({ error: { code: -32000, message: 'rejected request' } });
+  const error = await f.opened.catch(failure => failure);
+  const line = 'config / {"custom_key":"<secret>","token":"<secret>","secret":"<secret>","password":"<secret>","Authorization":"<secret>"} Bearer <secret>';
+  assert.equal(error.detail, 'thread_resume: rpc -32000, thread/resume · stderr: ' + line);
+  assert.equal(nativePolicy.startupMessage(error, {}), 'Codex app-server 连接失败，请重试。 ' + line);
+});
+
+test('an SSH launch failure masks the remote host and credentials before initialization', async t => {
+  const child = memoryServer(assert.fail), opened = Promise.withResolvers(), attached = Promise.withResolvers();
+  Object.defineProperty(child, 'opened', { get() { attached.resolve(); return opened.promise; } });
+  const factory = createCodexRuntime({ launchRemote: async () => ({ cwd: os.tmpdir(), child, hosts: ['remote-fixture'] }), stopChild: async () => {} });
+  const session = factory.create({ kind: 'ssh' }, () => {});
+  t.after(() => session.close());
+  const failure = session.start().catch(error => error);
+  await attached.promise;
+  child.stderr.write('remote-fixture: custom_\x1b[31mkey\x1b[0m=hidden Authorization: Bearer hidden\n');
+  opened.reject(new Error('process_failed'));
+  const error = await failure;
+  assert.equal(error.detail, 'spawn: process_failed · stderr: <host>: custom_key=<secret> Authorization: <secret>');
+});
+
+for (const code of [-32000, 'private-code']) test(`a ${typeof code} RPC code cannot expose the rejected startup request`, async t => {
+  const f = heldStartup(t, 'thread/resume'), reply = await f.reply;
+  reply({ error: { code, message: 'Unauthorized config {"model":"private-model","contents":"private-words"}' } });
+  const error = await f.opened.catch(failure => failure);
+  assert.deepEqual([error.code, error.method, error.uncertain], [typeof code === 'number' ? code : 'invalid_response', 'thread/resume', false]);
+  assert.doesNotMatch(JSON.stringify([error, f.events]), /private-|Unauthorized/);
+});
+
+for (const method of ['skills/list', 'config/read']) test(`a disconnect during ${method} names that read without an uncertain resume`, async t => {
+  const f = heldStartup(t, method);
+  await f.reply;
+  f.child.exitCode = 7; f.child.emit('exit', 7); f.child.emit('close', 7);
+  await assert.rejects(f.opened, { code: 'disconnected', stage: 'host_setup', method, uncertain: false, exitCode: 7 });
+});
+
+for (const exit of [false, true]) for (const kind of ['nested JSON', 'arguments', 'joined arguments']) test(`startup masks ${kind} on ${exit ? 'exit' : 'refusal'}`, async t => {
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const f = heldStartup(t, 'thread/resume'), reply = await f.reply;
+  const values = { key: 'hidden "quoted" hidden', token: 'hidden', secret: 'hidden', password: 'hidden words', authorization: 'Bearer hidden' };
+  const line = kind === 'nested JSON' ? JSON.stringify({ error: JSON.stringify(values) })
+    : kind === 'joined arguments' ? '--password hidden"some hidden" --key "hidden"_"more hidden" --token=hidden\'other hidden\' secret:pre`x hidden`post --secret a"x \\" hidden"b'
+    : '--key hidden --token v}hidden --secret v;hidden --password v,hidden --authorization Bearer "hidden words" --api-key=v;hidden key:v,hidden password="hidden words"}hidden';
+  f.child.stderr.write('earlier line\nfailed ' + line + ' end\n');
+  if (exit) { f.child.exitCode = 2; f.child.emit('exit', 2); f.child.emit('close', 2); }
+  else reply({ error: { code: -32000, message: 'rejected' } });
+  const error = await f.opened.catch(failure => failure), shown = nativePolicy.startupMessage(error, {});
+  assert.match(shown, /failed .*<secret>.* end$/);
+  assert.doesNotMatch(shown + error.detail + error.diagnosticDetail, /hidden|earlier line|quoted/);
+});
+
+for (const [method, code, category, hint] of [
+  ['thread/resume', -32000, 'auth', '请先登录'], ['turn/start', -32601, 'unsupported', '请升级'],
+]) test(`a definite ${category} refusal during ${method} explains what to do without echoing the request`, async t => {
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const f = heldStartup(t, method), reply = await f.reply;
+  reply({ error: { code, message: category === 'auth' ? 'Not logged in. private request' : 'Method not found. private request' } });
+  const error = await f.opened.catch(failure => failure), shown = nativePolicy.startupMessage(error, {});
+  assert.deepEqual([error.category, error.method, error.uncertain, shown.includes(hint)], [category, method, false, true]);
+  assert.doesNotMatch(shown + JSON.stringify(error), /private request/);
+});
+
+for (const confirmation of ['notice', 'reply', 'both']) test(`a start ${confirmation} binds the new id before a same-read disconnect`, async t => {
+  const f = heldStartup(t, 'thread/start'), reply = await f.reply;
+  const announce = thread => f.child.stdout.write(JSON.stringify({ method: 'thread/started', params: { thread } }) + '\n');
+  announce({ id: 'probe', ephemeral: true });
+  announce({ id: '' });
+  if (confirmation !== 'reply') announce({ id: 'created' });
+  if (confirmation !== 'notice') reply({ result: { thread: { id: 'created' } } });
+  assert.deepEqual(f.events.filter(e => e.providerSessionId).map(e => e.providerSessionId), ['created']);
+  f.child.exitCode = 2; f.child.emit('exit', 2); f.child.emit('close', 2);
+  const error = await f.opened.catch(failure => failure), lost = f.events.findIndex(e => e.payload.state === 'disconnected');
+  assert.ok(lost > 0 && f.events.slice(0, lost).find(e => e.providerSessionId)?.providerSessionId === 'created');
+  assert.deepEqual([error.method, error.uncertain], confirmation === 'notice' ? ['thread/start', true] : [undefined, false]);
+});
+
+for (const outcome of ['notice', 'reply', 'refusal']) test(`Windows ask retires a read-only id before the replacement ${outcome}`, async t => {
+  const f = heldStartup(t, 'thread/start', true), reply = await f.reply;
+  const announce = id => f.child.stdout.write(JSON.stringify({ method: 'thread/started', params: { thread: { id } } }) + '\n');
+  announce('read-only');
+  if (outcome === 'notice') announce('writable');
+  if (outcome === 'reply') reply({ result: { thread: { id: 'writable' }, sandbox: { type: 'workspaceWrite' } } });
+  const ids = f.events.filter(e => e.type === 'context.compacting' && e.payload.active === false).map(e => e.providerSessionId);
+  assert.deepEqual(ids, outcome === 'refusal' ? ['read-only', null] : ['read-only', null, 'writable']);
+  if (outcome === 'reply') return assert.equal((await f.opened).providerSessionId, 'writable');
+  if (outcome === 'notice') { f.child.exitCode = 2; f.child.emit('exit', 2); f.child.emit('close', 2); }
+  else reply({ error: { code: -32000 } });
+  await assert.rejects(f.opened, { code: outcome === 'notice' ? 'process_exited' : -32000 });
+});
+
+test('a newly allocated thread without a start acknowledgement remains uncertain at the deadline', async t => {
+  const f = heldStartup(t, 'thread/start');
+  await f.reply;
+  f.child.stdout.write(JSON.stringify({ method: 'thread/started', params: { thread: { id: 'created' } } }) + '\n');
+  t.mock.timers.tick(30000);
+  await assert.rejects(f.opened, { code: 'rpc_timeout', method: 'thread/start', uncertain: true });
+});
+
+test('a slow capability probe still validates its empty parameters after the control deadline', async t => {
+  const f = heldStartup(t, 'turn/steer'), reply = await f.reply;
+  t.mock.timers.tick(60000);
+  reply({ error: { code: -32600, message: 'Invalid request: missing field `threadId`' } });
+  assert.equal((await f.opened).providerSessionId, 'saved');
+});
+
+test('a silent capability probe reports its own timeout and method, never unsupported capabilities', async t => {
+  const { nativePolicy } = require('../electron/features/codex-app-server/adapter.cjs');
+  const f = heldStartup(t, 'turn/interrupt');
+  await f.reply;
+  t.mock.timers.tick(120000);
+  await assert.rejects(f.opened, error => error.code === 'rpc_timeout' && !error.uncertain && error.detail.includes('capability_probe: rpc_timeout, turn/interrupt rpc_timeout')
+    && nativePolicy.startupMessage(error, {}) === 'Codex 等了 120 秒仍没有回应，请重试。');
+});
+
+test('a reset during a capability probe survives the following process exit', async t => {
+  const f = heldStartup(t, 'turn/start');
+  await f.reply;
+  f.child.stdin.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }));
+  f.child.exitCode = 2; f.child.emit('exit', 2); f.child.emit('close', 2);
+  await assert.rejects(f.opened, { stage: 'capability_probe', method: 'turn/start', code: 'write_failed', cause: 'ECONNRESET', uncertain: false, exitCode: 2, signal: null });
+});
+
+test('probe exit diagnostics keep only the method, classification and exit status', async t => {
+  const { readRuntimeDiagnostics } = require('../electron/features/native-session/diagnostics.cjs');
+  const f = heldStartup(t, 'turn/steer');
+  await f.reply;
+  const stderr = 'config = {"model":"private","custom_key":"hidden"}';
+  f.child.stderr.write(stderr);
+  f.child.exitCode = 1; f.child.emit('exit', 1); f.child.emit('close', 1);
+  const error = await f.opened.catch(failure => failure);
+  const line = stderr.replace('hidden', '<secret>');
+  assert.deepEqual([error.code, error.cause, error.ended.lastError, error.detail.endsWith(' · stderr: ' + line)], ['process_exited', 'process_exited', line, true]);
+  assert.deepEqual(await readRuntimeDiagnostics({ diagnostics: () => ({ stderr }) }, error),
+    { exitCode: 1, signal: null, stderr: 'capability_probe: process_exited, turn/steer process_exited (exit 1)' });
+});
+
+test('a history timeout after resume leaves the original thread usable and ignores a late history reply', async t => {
+  const f = heldStartup(t, 'thread/turns/list'), reply = await f.reply;
+  t.mock.timers.tick(30000);
+  const opened = await f.opened;
+  reply({ result: { data: [{ id: 'old', items: [{ id: 'late', type: 'agentMessage', text: 'late' }] }] } });
+  assert.deepEqual([opened.providerSessionId, f.session.snapshot().state, f.events.some(e => e.replay), f.events.find(e => e.type === 'error')?.payload.code],
+    ['saved', 'idle', false, 'history_unavailable']);
+  assert.equal((await f.session.send({ clientMessageId: 'new', text: 'new' })).status, 'delivered');
+});
+
+test('losing the server while reading history cannot produce an idle session', async t => {
+  const f = heldStartup(t, 'thread/turns/list');
+  await f.reply;
+  f.child.emit('exit', 1); f.child.emit('close', 1);
+  await assert.rejects(f.opened, { code: 'process_exited' });
+  assert.equal(f.events.some(e => e.payload.state === 'idle' || e.payload.code === 'history_unavailable'), false);
+});
+
 test('a stop timeout preserves both the original startup error and the failed session state', async () => {
   const events = [];
   const child = memoryServer(({ id }, send) => send({ id, result: { userAgent: 'codex/0.165.0' } }));
@@ -154,6 +399,31 @@ test('a stop timeout preserves the history result and disposes the transport', a
     stopChild: async () => { throw new Error('process_stop_timeout'); } });
   assert.deepEqual(await factory.history({ cwd, env: {} }), { id: 'history-thread', title: 'Prior thread', at: 5000 });
   assert.equal(disposed, true);
+});
+
+test('a missing executable refuses a lookup before any request, just as it refuses a start', async () => {
+  const factory = createCodexRuntime({ resolveExecutable: () => null, spawnProcess: assert.fail });
+  const spec = { cwd: os.tmpdir(), env: {} };
+  for (const lookup of [factory.history(spec), factory.models(spec), factory.create(spec, () => {}).start()]) {
+    await assert.rejects(lookup, error => error.code === 'codex_cli_required' && error.stage === 'resolve_executable'
+      && !('method' in error) && error.uncertain === false && error.exitCode === null);
+  }
+});
+
+for (const [method, stage, category, code] of [
+  ['initialize', 'initialize'], ['thread/list', 'history'], ['thread/read', 'history'], ['model/list', 'models'],
+  ['thread/list', 'history', 'auth', -32000], ['initialize', 'initialize', 'unsupported', -32601],
+]) test(`a read-only ${method} ${category || 'exit'} identifies the request without an uncertain write`, async () => {
+  const child = memoryServer(({ id, method: current }, send) => {
+    if (current !== method) return send({ id, result: current === 'initialize' ? { userAgent: 'codex/0.166.0' } : { data: [] } });
+    if (category) return send({ id, error: { code, message: 'Not logged in. private request' } });
+    child.exitCode = 7; child.emit('exit', 7); child.emit('close', 7);
+  });
+  const factory = createCodexRuntime({ resolveExecutable: () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+  const error = await factory[stage === 'models' ? 'models' : 'history']({ cwd: os.tmpdir(), env: {}, providerSessionId: 'saved' }).catch(failure => failure);
+  assert.deepEqual([error.stage, error.method, error.code, error.category, error.uncertain, error.exitCode, error.signal],
+    [stage, method, code ?? 'process_exited', category ?? 'process_exited', false, category ? null : 7, null]);
+  assert.doesNotMatch(JSON.stringify(error), /private request/);
 });
 
 test('changing the Codex working directory rewrites both slash forms at path boundaries', () => {
@@ -431,10 +701,18 @@ test('a permissions RPC gets its full response deadline after a queued write', a
 });
 
 test('EPIPE rejects written requests without rewriting them and truncated frames disconnect', async () => {
-  const f = rpcFixture(), failed = assert.rejects(f.rpc.request('turn/start', {}), error => error.uncertain === true);
+  const f = rpcFixture(), failed = assert.rejects(f.rpc.request('turn/start', {}), { code: 'write_failed', cause: 'EPIPE', uncertain: true });
   f.child.stdin.emit('error', Object.assign(new Error('synthetic'), { code: 'EPIPE' })); await failed; assert.equal(f.writes.length, 1);
   const g = rpcFixture(), pending = assert.rejects(g.rpc.request('read', {}), /truncated_frame/);
   g.child.stdout.end('{'); await pending;
+});
+
+test('synchronous pipe errors carry only recognized connection failures', async () => {
+  for (const code of ['EPIPE', ['ECONNRESET'], 'private config']) {
+    const { child, rpc } = rpcFixture();
+    child.stdin.write = () => { throw Object.assign(new Error('private'), { code }); };
+    await assert.rejects(rpc.request('turn/start', {}), error => error.code === 'write_failed' && error.cause === (code === 'EPIPE' ? code : undefined));
+  }
 });
 
 test('snapshot reconstructs an item after more than one event window of deltas', () => {
@@ -525,9 +803,7 @@ test('a failed start carries its stage, exit code and redacted stderr tail, and 
     }
     closed = true; child.emit('close', 127);
     const error = await failed;
-    assert.match(error.detail, /^initialize: (?:disconnected|process_exited) \(exit 127\) · stderr: /, 'stdout may end before the exit is seen');
-    assert.match(error.detail, /No such file or directory$/, 'the last stderr line, the one that names the cause, is kept');
-    assert.doesNotMatch(error.detail, /early line one|abcdefsecret123|sk-proj-abcdefghijklmn|\x1b/, 'three lines at most, secrets and colours removed');
+    assert.match(error.detail, /^initialize: (?:disconnected|process_exited) \(exit 127\) · stderr: \/usr\/bin\/env: 'node': No such file or directory$/);
     assert.ok(!events.some(event => JSON.stringify(event).includes('No such file')), 'stderr is never published as an event');
   }
   const { startupDetail } = require('../electron/features/agents/start-failure.cjs');
@@ -586,7 +862,7 @@ test('resuming a long conversation waits for a silent Codex past the control dea
   assert.equal(settled, false);
   t.mock.timers.tick(1);
   const error = await silent.resumed.then(() => assert.fail('a silent Codex must fail'), failure => failure);
-  assert.equal(error.code, 'rpc_timeout');
+  assert.deepEqual([error.code, error.method, error.uncertain], ['rpc_timeout', 'thread/resume', true]);
   assert.equal(silent.written.filter(method => method === 'thread/resume').length, 1, 'no second attempt');
   assert.equal(nativePolicy.startupMessage(error, {}), 'Codex 等了 120 秒仍没有回应，请重试。');
 });
@@ -599,6 +875,7 @@ test('a Codex that exits or is stopped while starting is described by its exit a
     [3, null, 'early line\n\x1b[2m2026-12-02T07:59:23.729011Z\x1b[0m \x1b[31mERROR\x1b[0m codex_core::config: invalid config token=abcdefsecret123\n',
       'Codex 启动后退出了（退出码 3），最后的报错：invalid config token=<secret>'],
     [1, null, '', 'Codex 启动后退出了（退出码 1），请重试。'],
+    [1, null, 'custom_key=' + 'x'.repeat(4096), 'Codex 启动后退出了（退出码 1），请重试。'],
     [null, 'SIGKILL', 'killed\n', 'Codex 被系统终止了（信号 SIGKILL），最后的报错：killed'],
   ]) {
     const child = new EventEmitter(), initialized = Promise.withResolvers();

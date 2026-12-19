@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss } = require('./helpers/css-rules.cjs');
+const { Tokenizer } = require('marked');
 const { THEMES } = require('../src/shared/themes.ts');
 const { markdownTitle, readingMarked } = require('../src/features/reading/markdown-escape.ts');
 
@@ -53,6 +54,49 @@ test('a pair late in a long paragraph is still found, and a long line keeps its 
   assert.match(parse('word '.repeat(2000) + 'a  \nb', { breaks: false }), /a<br>b/);
 });
 
+test('a mark past an unbroken run of ASCII longer than one search stretch is still found', () => {
+  for (const run of ['a'.repeat(257), 'a'.repeat(2000), 'x1/'.repeat(400)]) {
+    for (const after of [' ==结论==', '\n==结论==', '。==结论==', ' 说明 ==结论==']) assert.deepEqual(marks(parse(run + after)), [['key', '结论']], `${run.length}${after}`);
+  }
+  assert.match(parse(`(${'a'.repeat(300)}@example.org ==x==`), /^<p>\(<a href="mailto:a{300}@example\.org">/, 'an address is not cut to look for a mark');
+});
+
+test('a symbol inside a link, code, a formula, a tag or an address closes no pair, and all of it is kept', () => {
+  const link = '<a href="https://example.org/?v=YQ==">手册</a>';
+  assert.equal(parse('==[手册](https://example.org/?v=YQ==)=='), `<p><mark class="reading-mark is-key">${link}</mark></p>\n`);
+  assert.ok(parse('> [!TIP]\n> | 项 |\n> | --- |\n> | ==[手册](https://example.org/?v=YQ==)== |').includes(`<td><mark class="reading-mark is-key">${link}</mark></td>`));
+  for (const [source, tone, words] of [
+    ['++支持 ``C++`` 编译++', 'done', '支持 <code>C++</code> 编译'], ['==用 `a==` 比较==', 'key', '用 <code>a==</code> 比较'],
+    ['==<b title="a==">文本</b>==', 'key', '&lt;b title="a=="&gt;文本&lt;/b&gt;'], ['==[示例](a.md "b==")==', 'key', '<a href="a.md" title="b==">示例</a>'],
+    ['??看 <https://example.org/a??> 吗??', 'open', '看 <a href="https://example.org/a??">https://example.org/a??</a> 吗'],
+    ['==[手册][v==]==\n\n[v==]: https://example.org/', 'key', '<a href="https://example.org/">手册</a>'], ['??a \\?? b??', 'open', 'a ?? b'],
+    ['==见 https://example.org/?a=x==&b=1 说明==', 'key', '见 <a href="https://example.org/?a=x==&amp;b=1">https://example.org/?a=x==&amp;b=1</a> 说明'],
+    ['==见 https://example.org/?v=YQ== 说明==', 'key', '见 <a href="https://example.org/?v=YQ==">https://example.org/?v=YQ==</a> 说明'],
+  ]) assert.deepEqual(marks(parse(source)), [[tone, words]], source);
+  const formula = parse('!!检查 $5!!$ 失败!!');
+  assert.match(formula, /^<p><mark class="reading-mark is-risk">检查 [^]*class="katex"[^]* 失败<\/mark><\/p>\n$/);
+  assert.ok(formula.includes('5!!'), 'the formula keeps its double factorial');
+  assert.deepEqual(marks(parse('==https://example.org== 与 ==重点==')).map(([, words]) => words.replace(/<[^>]+>/g, '')), ['https://example.org', '重点']);
+  assert.deepEqual(marks(parse('==C:\\work\\== 与 ==重点==')), [['key', 'C:\\work\\'], ['key', '重点']], 'a folder’s last backslash still closes');
+});
+
+test('words full of openers that close late or never are each read a few times, however many come before them', t => {
+  const { tag } = Tokenizer.prototype, count = 200; let read = 0;
+  t.after(() => { Tokenizer.prototype.tag = tag; });
+  Tokenizer.prototype.tag = function(source) { if (source.startsWith('<?')) read++; return tag.call(this, source); };
+  for (const part of ['==a <?b==c ', '==a`b` <? `c` ']) {
+    read = 0; assert.ok(parse(part.repeat(count)).includes('&lt;?'), part);
+    assert.ok(read <= count * 4, `${part}: ${read} reads of ${count} openers`);
+  }
+});
+
+test('while a pair is still arriving its symbols stay as they are, and it is coloured once whole', () => {
+  for (const source of ['==[手册](https://example.org/?v=YQ==)==', '++支持 ``C++`` 编译++', '==<b title="a==">文本</b>==', '!!构建失败!!']) {
+    for (let length = 1; length < source.length; length++) assert.deepEqual(marks(parse(source.slice(0, length))), [], source.slice(0, length));
+    assert.equal(marks(parse(source)).length, 1, source);
+  }
+});
+
 test('formulas and titles keep their meaning beside a mark', () => {
   const html = parse('$a+b$ 是 ==结论==');
   assert.match(html, /class="katex"/);
@@ -67,6 +111,13 @@ test('a quote opening with one of the five markers alone on its line becomes a t
   assert.match(parse('> [!warning]\n>\n> 段落'), /^<blockquote class="reading-alert is-warning">\n<p class="reading-alert-title"><\/p>\n<p>段落<\/p>/);
   assert.match(parse('> [!TIP]\n> 内容', { breaks: false }), /<p class="reading-alert-title"><\/p>\n<p>内容<\/p>/);
   for (const source of ['> [!NOTE] 同一行', '> [!NOTE]**x**', '> [!INFO]\n> x', '> 普通引用', '```\n> [!NOTE]\n```']) assert.doesNotMatch(parse(source), /reading-alert/, source);
+});
+
+test('an escaped callout marker stays text in a plain quote', () => {
+  for (const marker of ['[\\!WARNING]', '[!WARNING\\]', '\\[!WARNING]', '\\[!WARNING\\]']) {
+    assert.equal(parse(`> ${marker}\n> [文档](guide.md)`), '<blockquote>\n<p>[!WARNING]<br><a href="guide.md">文档</a></p>\n</blockquote>\n', marker);
+  }
+  assert.match(parse('> 外层\n>\n> > [!TIP]\n> > 内层'), /^<blockquote>\n<p>外层<\/p>\n<blockquote class="reading-alert is-tip">/);
 });
 
 test('a mermaid fence is marked for drawing only once its closing fence has arrived', () => {

@@ -45,7 +45,7 @@ function roomSeatName(room, seat, frozen) {
 async function liveSeatRun(runs, room, seat, stateOf) {
   const ids = room.roles.map(role => role.id);
   for (const run of runs) {
-    if (run.end || seatOf(run.seat, ids) !== seat) continue;
+    if (run.end || seatOf(run.seat, ids) !== seat || room.includesRun?.(run) === false) continue;
     const state = await stateOf(run).catch(() => null);
     if (state) return { id: run.id, seat, title: run.title, state };
   }
@@ -188,8 +188,10 @@ async function launchRemoteRole(room, role, request, deps) {
   try {
     response = await remoteLaunch(room, payload);
   } catch (error) {
+    if (room.launchAttempt?.handoff && room.launchAttempt.binding.signed === 'started') return { runId };
     await unadmit?.(room, binding);
     if (prepared.stashed) clearBrokerImages?.(room, runId);
+    if (error?.conductorOff || error?.prepareAgain) throw error;
     const message = typeof error?.message === 'string' ? error.message.trim() : '';
     return { reason: /[一-鿿]/.test(message) ? message : remoteLaunchFailure(error?.code, message, role.agent) };
   }
@@ -202,7 +204,18 @@ async function launchRemoteRole(room, role, request, deps) {
   return { reason: remoteLaunchFailure(response?.code, response?.reason, role.agent) };
 }
 
-function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
+async function localSeatRun(dispatch, runs, room, role) {
+  // A dead helper never holds the seat. Check the role itself before checking other writers.
+  const env = { ...process.env, AGENTRIX_BOOTSTRAP: room.session.bootstrapFile };
+  return liveSeatRun(runs.values(), room, role.id, async run => {
+    const location = await locateTeam(run.cwd, { details: true });
+    if (!['found', 'outside_git'].includes(location.status)) return null;
+    const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env });
+    return receipt && !receipt.ended && !receipt.settled ? (receipt.started ? 'running' : 'starting') : null;
+  });
+}
+
+function createRoomLaunch({ integrationDir, current, checkTarget, admit, unadmit, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
   report, tempRoot = os.tmpdir(), now = Date.now }) {
   return async function launch(room, role, request) {
     const { session, project } = room;
@@ -221,15 +234,7 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
     const runs = new Map(), registry = leadRunRegistry(session.bootstrapFile, tempRoot, runs, Date.now, readRoleBinding);
     if (!registry) return { reason: '角色运行无法绑定到这个窗格。' };
     await registry.load();
-    // Its receipt decides whether a listed run still lives, so a dead helper never holds the seat. The seat's own run comes before
-    // the writer check: a message to a role that is itself writing joins its run instead of queueing behind it.
-    const readEnv = { ...process.env, AGENTRIX_BOOTSTRAP: session.bootstrapFile };
-    const busyRun = await liveSeatRun(runs.values(), room, role.id, async run => {
-      const location = await locateTeam(run.cwd, { details: true });
-      if (!['found', 'outside_git'].includes(location.status)) return null;
-      const receipt = await dispatch.readDetachedRun(dispatch.detachedRuns(run.cwd, false, location.team), run.id, { env: readEnv });
-      return receipt && !receipt.ended && !receipt.settled ? (receipt.started ? 'running' : 'starting') : null;
-    });
+    const busyRun = await localSeatRun(dispatch, runs, room, role);
     if (busyRun) return { busyRun };
     if (!readOnly) {
       const blockedBy = blockingWriter(await writerBoard(cwd), room);
@@ -245,12 +250,13 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
       if (images.length) await fs.writeFile(path.join(artifacts.folder, 'room-images.json'), JSON.stringify(images), { flag: 'wx', mode: 0o600 });
       await fs.writeFile(brief, `${text}\n\n${ownerInstructions(readOnly)}`
         + (includeBackground ? '\n先阅读随任务提供的项目记录背景。' : ''), { mode: 0o600 });
-      if (!current(room)) throw new Error('窗格会话已变化，请重试。');
+      if (checkTarget) room = checkTarget(room, role.id) ?? room;
+      else if (!current(room)) throw new Error('窗格会话已变化，请重试。');
       const store = dispatch.detachedRuns(cwd, true), create = store.create.bind(store);
       if (!readOnly) team = await writerBoard(cwd);
       store.create = value => {
         const saved = create(value);
-        binding = { id: value.id, seat: role.id, title, cwd, out, artifacts, agent: role.agent, allow, readOnly,
+        binding = { id: value.id, seat: role.id, title, cwd, out, artifacts, agent: role.agent, allow, readOnly, segmentId: room.segmentId,
           calledAt: value.createdAt, observedStartAt: value.createdAt, origin: 'owner', ownerMessageId: messageId };
         return saved;
       };
@@ -263,10 +269,13 @@ function createRoomLaunch({ integrationDir, current, admit, unadmit, remoteLaunc
           try {
             if (!readOnly && options?.roleAccess && options.roleAccess !== 'all') throw new Error('角色权限已变化，请重新发送。');
             if (!readOnly) await reserveWriter(team, room, binding, role);
+            room = checkTarget?.(room, role.id) ?? room;
             if (!await admit(room, binding)) throw new Error('项目记录暂时无法保存投递凭据。');
             admitted = true;
             await registry.save([binding]);
+            room = checkTarget?.(room, role.id) ?? room;
           } catch (error) {
+            if (admitted) await registry.save([], binding.id);
             await store.update(binding.id, { settled: true, exitCode: 1 }).catch(report);
             throw error;
           }

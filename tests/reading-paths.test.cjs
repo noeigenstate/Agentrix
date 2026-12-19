@@ -159,9 +159,9 @@ test('a path shown short reads as its file name, the full path kept on hover and
     if (previousDocument === undefined) delete globalThis.document; else globalThis.document = previousDocument;
     if (previousFilter === undefined) delete globalThis.NodeFilter; else globalThis.NodeFilter = previousFilter;
   });
-  const mark = (data, short) => {
+  const mark = (data, short, closest = () => null) => {
     let replaced = null;
-    const node = { data, parentElement: { tagName: 'P', closest: () => null }, replaceWith: fragment => { replaced = fragment.parts; } };
+    const node = { data, parentElement: { tagName: 'P', closest }, replaceWith: fragment => { replaced = fragment.parts; } };
     let walked = false;
     globalThis.NodeFilter = { SHOW_TEXT: 4 };
     globalThis.document = { createTreeWalker: () => ({ get currentNode() { return node; }, nextNode: () => !walked && (walked = true) }),
@@ -176,6 +176,10 @@ test('a path shown short reads as its file name, the full path kept on hover and
   assert.deepEqual(mark(`报告 ${full} 已生成`, false)[1], { text: full, path: full, title: 'Ctrl+click to show in File Explorer', className: undefined });
   assert.deepEqual(mark('见 a.md', true)[1], { text: 'a.md', path: 'a.md', title: 'Ctrl+click to show in File Explorer', className: undefined },
     'a bare name stays as it is');
+  const source = 'A[读写] --> B[请求/响应]', drawn = mark(source, true, selector => /^pre\b/.test(selector) ? {} : null);
+  assert.equal(drawn.map(part => part.text ?? part).join(''), source, 'a diagram is drawn from its source, which keeps every word');
+  assert.deepEqual(mark(`type ${full}`, true, selector => selector === 'pre' ? {} : null)[1], { text: full, path: full, title: 'Ctrl+click to show in File Explorer', className: undefined },
+    'a code block is shown and copied as written, its paths still revealed');
 });
 
 test('modifier capture reveals paths, preserves plain click and selection, and reports IPC errors through the usual callback', async t => {

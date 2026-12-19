@@ -293,7 +293,8 @@ async function assertCleanNewConversation(f) {
   const page = await f.history.history(f.project.id, f.terminalId);
   assert.deepEqual([page.segments, page.nextCursor], [[], null], 'a new conversation shows none of the old one');
   assert.equal(await f.savedSeams(), 1, 'the saved segments hold exactly one new-conversation seam');
-  assert.deepEqual(f.cleared, [{ projectId: f.project.id, terminalId: f.terminalId, entries: [], replace: true }]);
+  const { conversation } = await f.roomHost.entries(f.project.id, f.terminalId);
+  assert.deepEqual(f.cleared, [{ projectId: f.project.id, terminalId: f.terminalId, conversation, entries: [], replace: true }]);
 }
 
 test('empty SSH Claude session: waiting mail delivers after auto-reconnect with no new-conversation seam and reply lands after message', async t => {
@@ -337,7 +338,9 @@ test('empty SSH Claude session: waiting mail delivers after auto-reconnect with 
     replyTo: sent.messageId, replyText: '自动重连后正常收到并回答。', answer: '处理完毕',
   }));
 
-  const entries = await f.roomHost.entries(f.project.id, f.terminalId);
+  const { conversation, entries } = await f.roomHost.entries(f.project.id, f.terminalId);
+  assert.equal(conversation, f.pushed.find(entry => entry.id === sent.messageId).conversation);
+  assert.ok(entries.every(entry => entry.conversation === conversation));
   const ownerIdx = entries.findIndex(entry => entry.id === sent.messageId);
   const replyIdx = entries.findIndex(entry => entry.replyTo?.entryId === sent.messageId);
   assert.ok(ownerIdx >= 0 && replyIdx > ownerIdx, 'role reply must appear right after the owner message');
@@ -379,7 +382,7 @@ test('empty SSH Claude session: manual reconnect ("重新连接此对话") after
   await f.deliverFrames(makeSignedRoleFrames(f.terminalId, f.sessions.get(f.terminalId).sessionKey, runId, 'dev', {
     replyTo: sent.messageId, replyText: '手动重连后已答复。',
   }));
-  const entries = await f.roomHost.entries(f.project.id, f.terminalId);
+  const { entries } = await f.roomHost.entries(f.project.id, f.terminalId);
   const ownerIdx = entries.findIndex(entry => entry.id === sent.messageId);
   const replyIdx = entries.findIndex(entry => entry.replyTo?.entryId === sent.messageId);
   assert.ok(ownerIdx >= 0 && replyIdx > ownerIdx);
@@ -575,7 +578,7 @@ test('empty SSH session restarted while waiting mail is pending reuses its empty
   app2.runtimes[0].completeTurn('conv-first-after-restart', '总指挥第一句');
   assert.deepEqual((await app2.history.history(app2.project.id, app2.terminalId)).segments, []);
   assert.equal(await app2.savedSeams(), 0, 'binding providerSessionId after empty-segment reuse must not create a seam');
-  const entries = await app2.roomHost.entries(app2.project.id, app2.terminalId);
+  const { entries } = await app2.roomHost.entries(app2.project.id, app2.terminalId);
   const ownerIdx = entries.findIndex(entry => entry.id === waiting.messageId);
   const replyIdx = entries.findIndex(entry => entry.replyTo?.entryId === waiting.messageId);
   assert.ok(ownerIdx >= 0 && replyIdx > ownerIdx);

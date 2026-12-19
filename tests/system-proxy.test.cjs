@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { proxyUrl, systemProxyEnvironment, adoptSystemProxy } = require('../electron/system-proxy.cjs');
+const { proxyUrl, systemProxyEnvironment, adoptSystemProxy, sessionProxy } = require('../electron/system-proxy.cjs');
 
 test('Chromium proxy rules become proxy URLs', () => {
   assert.equal(proxyUrl('PROXY 127.0.0.1:7897'), 'http://127.0.0.1:7897');
@@ -40,6 +40,91 @@ test('a stalled endpoint does not discard the proxy resolved for another endpoin
     resolveProxy: url => url.includes('anthropic') ? Promise.resolve('PROXY 127.0.0.1:7897') : new Promise(() => {}),
   } });
   assert.equal(env.HTTPS_PROXY, 'http://127.0.0.1:7897');
+});
+
+test('a late result reaches the next launch even if the other endpoint never answers', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = {}, late = Promise.withResolvers();
+  const startup = adoptSystemProxy({ env, session: { resolveProxy: url => url.includes('chatgpt') ? late.promise : new Promise(() => {}) } });
+  t.mock.timers.tick(3000);
+  assert.deepEqual(await startup, {});
+  const queued = { env: { ...env } }, sync = sessionProxy(queued, env);
+  late.resolve('PROXY proxy.example:8080');
+  await late.promise;
+  sync();
+  assert.equal(env.https_proxy, 'http://proxy.example:8080');
+  assert.deepEqual(queued.env, env);
+});
+
+test('only a confirmed answer supersedes a late proxy, including after a failed refresh', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [rule, direct] of [[null, false], [['PROXY invalid:80'], false], ['DIRECT rubbish', false], ['DIRECT', true], [' direct ; PROXY fallback.example:80', true]]) {
+    const env = {}, late = Promise.withResolvers();
+    const first = adoptSystemProxy({ env, session: { resolveProxy: () => late.promise } });
+    t.mock.timers.tick(3000); await first;
+    const spec = { env: {} }, sync = sessionProxy(spec, env);
+    await adoptSystemProxy({ env, session: { resolveProxy() { if (!rule) throw new Error('offline'); return rule; } } });
+    late.resolve('PROXY late.example:80'); await late.promise;
+    sync();
+    assert.equal(env.HTTPS_PROXY, direct ? undefined : 'http://late.example:80');
+    assert.deepEqual(spec.env, env);
+  }
+});
+
+test('queued launches use a new explicit proxy even without a newer discovery, keeping local overrides', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const override of [false, true]) {
+    const env = {}, late = Promise.withResolvers(), pane = { Https_Proxy: 'http://pane.example:80' };
+    const first = adoptSystemProxy({ env, session: { resolveProxy: () => late.promise } });
+    t.mock.timers.tick(3000); await first;
+    const spec = { env: {}, shellEnv: { ...pane }, roleServer: { env: {} } }, sync = sessionProxy(spec, env);
+    if (override) {
+      await adoptSystemProxy({ env, session: { resolveProxy: () => 'PROXY found.example:80' } });
+      sync();
+    }
+    const explicit = override ? { HTTPS_PROXY: 'http://manual.example:80' } : { All_Proxy: 'socks5://manual.example:80' };
+    Object.assign(env, explicit);
+    late.resolve('PROXY late.example:80'); await late.promise;
+    sync(); sync();
+    assert.deepEqual([spec.env, spec.shellEnv, spec.roleServer.env], [explicit, pane, explicit]);
+    env.HTTPS_PROXY = 'http://changed.example:80'; sync();
+    assert.deepEqual(spec.env, { ...explicit, HTTPS_PROXY: env.HTTPS_PROXY });
+  }
+});
+
+test('a retry replaces only injected values in the launch and its child environments, including a change to DIRECT', async () => {
+  const env = { No_Proxy: '.local' };
+  let rule = 'PROXY proxy.example:8080';
+  const discover = () => adoptSystemProxy({ env, session: { resolveProxy: async () => rule } });
+  await discover();
+  const spec = { env: { ...env }, shellEnv: { ...env }, roleServer: { env: { ...env } } };
+  const sync = sessionProxy(spec, env);
+  rule = 'SOCKS5 proxy.example:1080';
+  await discover(); sync();
+  for (const target of [env, spec.env, spec.shellEnv, spec.roleServer.env]) {
+    assert.deepEqual(target, { No_Proxy: '.local', ALL_PROXY: 'socks5h://proxy.example:1080', all_proxy: 'socks5h://proxy.example:1080' });
+  }
+  rule = 'DIRECT';
+  await discover(); sync();
+  assert.deepEqual(spec.env, { No_Proxy: '.local' });
+  assert.deepEqual(env, spec.env);
+});
+
+test('late lookups respect newer proxy discovery and user settings changed during or after discovery', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const env = {}, late = Promise.withResolvers();
+  const startup = adoptSystemProxy({ env, session: { resolveProxy: () => late.promise } });
+  t.mock.timers.tick(3000); await startup;
+  await adoptSystemProxy({ env, session: { resolveProxy: async () => 'PROXY newer.example:80' } });
+  late.resolve('PROXY old.example:80'); await late.promise;
+  assert.equal(env.HTTP_PROXY, 'http://newer.example:80');
+  const gate = Promise.withResolvers();
+  const retry = adoptSystemProxy({ env, session: { resolveProxy: () => gate.promise } });
+  env.HTTP_PROXY = 'http://mine.example:80';
+  gate.resolve('PROXY system.example:80'); await retry;
+  let calls = 0;
+  await adoptSystemProxy({ env, session: { resolveProxy: () => ++calls } });
+  assert.deepEqual([env.HTTP_PROXY, calls], ['http://mine.example:80', 0]);
 });
 
 test('failed lookups leave direct connections alone and explicit proxies skip discovery', async () => {

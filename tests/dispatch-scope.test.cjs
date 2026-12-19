@@ -91,6 +91,7 @@ async function fixture(t, extraFiles = {}) {
     for (const [target, content] of worker.writes) { fs.mkdirSync(path.dirname(target), { recursive: true }); fs.writeFileSync(target, content); }
     fs.writeFileSync(worker.written, 'done');
     await opened(worker.release);
+    if (worker.answer) emit({ type: 'item.upsert', payload: { kind: 'agent-message', status: 'completed', content: { text: worker.answer } } });
     emit({ type: 'turn.completed', payload: { status: 'completed' } });
     return { status: 'completed' };
   });
@@ -123,6 +124,15 @@ async function fixture(t, extraFiles = {}) {
   }
   return { root, main, linked, start };
 }
+
+test('no-result strips quote prefixes and standalone alerts before taking the last lines', async t => {
+  const f = await fixture(t), worker = f.start('alert', 'a/**', []);
+  worker.answer = '> [!WARNING]\r\n> Paused.\r\n> [!TIP]\r\n> Check a > b.\r\n> [!NOTE] inline';
+  fs.writeFileSync(worker.writeGate, 'go'); fs.writeFileSync(worker.release, 'done');
+  await worker.result;
+  assert.equal(worker.end().reason, 'no-result');
+  assert.equal(worker.end().detail, 'Paused. / Check a > b. / [!NOTE] inline');
+});
 
 test('the end result reports branch-only and commit-only changes without moving either ref back', { timeout: 15000 }, async t => {
   const f = await fixture(t);

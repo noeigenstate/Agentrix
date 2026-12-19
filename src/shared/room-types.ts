@@ -69,13 +69,18 @@ export type RoomEntry = {
   blocks: RoomBlock[];
   targets?: RoomTarget[];
   deliveries?: RoomDelivery[];
+  // The conversation an owner's message was said in, by main's own name for it: the same in every segment of it, after a reconnection and once the pane is back in it.
+  conversation?: string;
   delivery?: 'failed';
   replyTo?: { entryId: string; excerpt: string };
   // An agent's entry with a paragraph that opens with the owner's @ (@主人 / @Owner): the window marks that paragraph.
   mentionsOwner?: true;
   // An owner's message the lead got as well: the lead's conversation holds it with every mark, so the room keeps it only as the record of the send
-  // (its targets, delivery proof and the quote a reply answers) and never draws it a second time.
+  // (its targets, delivery proof and the quote a reply answers) and never draws it a second time: who refused it is said under a quote of it.
   withLead?: true;
+  // An owner's message of an earlier segment of the same conversation that somebody refused and was not sent again since, in main's answer to entries()
+  // alone: the window says who refused it, under a quote of it, and draws no bubble.
+  earlier?: true;
 };
 
 export type RoomSegment = {
@@ -112,10 +117,11 @@ export type RoomMember = {
 };
 // The roles marked; a message to nobody (or to the lead) goes the box's own way to the lead. withLead: the lead was marked too and got the
 // same message its own way; main records the send once as the lead's as well (RoomEntry.withLead). messageId: a lowercase UUID the window gives the message, which
-// main then uses as its id in the answer and in every entry it pushes; a malformed or repeated one is refused before anything goes out.
-export type RoomSendInput = { messageId?: string; text: string; images?: string[]; targets: RoomTarget[]; withLead?: true };
-// queued: in the inbox of a role at work, main's last word on it; with blockedBy it waits for that role's file changes and main says more, as of waiting.
-// unknown: main cannot tell whether it arrived, and says no more of it.
+// main then uses as its id in the answer and in every entry it pushes; a malformed or repeated one is refused before anything goes out. resendOf: the
+// owner's message this one sends again; main marks the members of it that refused that one (RoomDelivery.resentAs) and ignores an id it does not know.
+export type RoomSendInput = { messageId?: string; text: string; images?: string[]; targets: RoomTarget[]; withLead?: true; resendOf?: string };
+// queued: in the inbox of a role at work, which may still refuse it (its run ended with the message unread); with blockedBy it waits for that role's file
+// changes and main says more, as of waiting. unknown: main cannot tell whether it arrived, and says more only if it learns it later.
 export type RoomDeliveryStatus = 'delivered' | 'queued' | 'started' | 'resumed' | 'failed' | 'waiting' | 'withdrawn' | 'unknown';
 export type RoomDelivery = {
   target: RoomTarget;
@@ -125,46 +131,121 @@ export type RoomDelivery = {
   expiresAt?: number;
   blockedBy?: { seat: string; name: string };
   accessNote?: 'scope_required';
+  // The message that sent it to this member again after it refused this one.
+  resentAs?: string;
 };
-// What main's word on one member of a message says outright: it has the message (one the owner withdrew is owed to nobody either), it refused it, or
-// nobody can tell. One offline, or queued behind another role's file changes, may still go either way (null); queued behind nobody, the message is in the
-// inbox of the role at work, which has it.
-export type DeliveryTold = 'taken' | 'refused' | 'unknown';
-type DeliveryWord = { status: RoomDeliveryStatus; blockedBy?: unknown };
+// What main's word on one member of a message says outright: it has the message (one the owner withdrew, or sent the member again since, is owed to nobody
+// either), it refused it, or nobody can tell. One offline, or queued behind another role's file changes, may still go either way (null); queued behind nobody, the message is in the
+// inbox of the role at work: it is owed to nobody as long as main says no more, and main may still say that the role refused it.
+export type DeliveryTold = 'taken' | 'queued' | 'refused' | 'unknown';
+type DeliveryWord = { status: RoomDeliveryStatus; blockedBy?: unknown; resentAs?: string };
 const TOLD: Record<RoomDeliveryStatus, DeliveryTold | null> = { delivered: 'taken', started: 'taken', resumed: 'taken', withdrawn: 'taken', failed: 'refused',
   unknown: 'unknown', waiting: null, queued: null };
-export const deliveryTold = ({ status, blockedBy }: DeliveryWord): DeliveryTold | null => status === 'queued' && blockedBy == null ? 'taken' : TOLD[status] ?? null;
-// The one rule by which a word that comes takes the place of the one before it, on a send's record and on a bubble alike: what may still go either way never
-// takes that of a word said outright, nor does unknown that of a refusal. answer: the answer to the call that sent the message; what main's room said
+export const deliveryTold = ({ status, blockedBy, resentAs }: DeliveryWord): DeliveryTold | null => resentAs ? 'taken'
+  : status === 'queued' && blockedBy == null ? 'queued' : TOLD[status] ?? null;
+// The one rule by which a word that comes takes the place of the one before it, on a send's record and on a bubble alike: who has the message has it for good
+// (a refusal that comes after is an older word, as the first read's can be); what may still go either way never takes the place of a word said outright, nor
+// does queued or unknown (an older word that comes late) that of a refusal. answer: the answer to the call that sent the message; what main's room said
 // meanwhile is the later and better word, so the answer only settles what nothing settled yet.
 export function takesPlace(told: DeliveryTold | null, before: DeliveryTold | null, answer = false) {
+  if (before === 'taken') return told === 'taken' && !answer;
   if (answer) return told !== null && (before === null || before === 'unknown');
-  return told === null ? before === null : !(before === 'refused' && told === 'unknown');
+  if (told === 'queued' || told === 'unknown') return before !== 'refused';
+  return told !== null || before === null;
 }
-// The words held of a message's members with those that came, each member by itself (same): one the words leave out keeps its own. The same list when
-// nothing changed.
+// The words held of a message's members with those that came, each member by itself (same): one the words leave out keeps its own, and one sent again
+// since stays so, as main keeps that mark and a word without it is an older one. The same list when nothing changed.
 export function mergeWords<T extends DeliveryWord>(held: readonly T[], came: readonly T[], same: (a: T, b: T) => boolean, answer = false): readonly T[] {
   const next = [...held];
   for (const word of came) {
     const at = next.findIndex(other => same(other, word));
     if (at < 0) next.push(word);
-    else if (takesPlace(deliveryTold(word), deliveryTold(next[at]), answer)) next[at] = word;
+    else if ((word.resentAs || !next[at].resentAs) && takesPlace(deliveryTold(word), deliveryTold(next[at]), answer)) next[at] = word;
   }
   return next.length === held.length && next.every((word, index) => word === held[index]) ? held : next;
 }
+
+// ── Who a run is ──
+// Main names a member by its seat or by a run of it. Whose each run is has one place, here: it is learned wherever the two stand side by side (the room's
+// entries, a receipt, the team), and the marks, the receipts, the drafts and whom a message is sent to again all read it here. RUNS_KNOWN tells the window
+// that another run has a name, so what was kept by the run alone is merged with its seat's.
+const ranBy = new Map<string, string>();
+export const RUNS_KNOWN = 'agentrix:runs-known';
+export function knowRuns(runs: Iterable<readonly [runId: string | null | undefined, seat: string | null | undefined]>) {
+  let learned = false;
+  for (const [runId, seat] of runs) if (runId && seat && !ranBy.has(runId)) { ranBy.set(runId, seat); learned = true; }
+  if (learned) globalThis.window?.dispatchEvent?.(new CustomEvent(RUNS_KNOWN));
+}
+type TeamRuns = Pick<RoomMember, 'seat' | 'running'> & { lastRunId?: string | null };
+export const knowTeam = (team: readonly TeamRuns[]) => knowRuns(team.flatMap(({ seat, running, lastRunId }) => [lastRunId, ...running.map(run => run.runId)].map(runId => [runId, seat] as const)));
+export const seatOf = (target: RoomTarget): string | null => 'seat' in target ? target.seat : ranBy.get(target.runId) ?? null;
+// One person by name: the seat, or `run:<id>` for a run nobody knows. A name kept since is read as it is known now (namedNow): by the seat, once the run has one.
+export const STRANGER = 'run:';
+export const isStranger = (person: string) => person.startsWith(STRANGER);
+export const namedNow = (person: string) => isStranger(person) ? ranBy.get(person.slice(STRANGER.length)) ?? person : person;
+export const isPerson = (name: string, person: string) => namedNow(name) === person;
+export const personOf = (target: RoomTarget): string => seatOf(target) ?? STRANGER + ('runId' in target ? target.runId : '');
+export const samePerson = (a: { target: RoomTarget }, b: { target: RoomTarget }) => personOf(a.target) === personOf(b.target);
+// A message's members each once, by their seats where they are known: the words on one person's seat and run are one word, and who has it has it.
+export const perPerson = (deliveries: readonly RoomDelivery[]): readonly RoomDelivery[] => mergeWords([], deliveries.map(word => {
+  const seat = seatOf(word.target); return 'seat' in word.target || !seat ? word : { ...word, target: { seat } }; }), samePerson);
+
+// Main's newest word on each member of each of the owner's messages to them, by the message's id. Its one place is here, whoever sent the message: what the room
+// pushes or answers to a read goes in, and so does the answer to the send (answer), which is as much main's record of who has it and whose its run is. The
+// room's entries and the drafts read it here. One with no words is a message main has all the same: another is marked as sent again by it.
+const words = new Map<string, Map<string, readonly RoomDelivery[]>>();
+export const wordsOn = (terminalId: string, messageId: string) => words.get(terminalId)?.get(messageId);
+export function hearWords(terminalId: string, messageId: string, came: readonly RoomDelivery[], answer = false) {
+  knowRuns(came.map(({ runId, target }) => [runId, 'seat' in target ? target.seat : null] as const));
+  const messages = words.get(terminalId) ?? new Map<string, readonly RoomDelivery[]>();
+  const now = mergeWords(perPerson(messages.get(messageId) ?? []), perPerson(came), samePerson, answer);
+  words.set(terminalId, messages.set(messageId, now));
+  for (const { resentAs } of came) if (resentAs && !messages.has(resentAs)) messages.set(resentAs, []);
+  return now;
+}
+
 // What main's room says, told in the window (the event ROOM_TOLD) the moment it comes, before the room's own items change and whatever view is drawn: main's
-// words on the owner's messages to members, by the message's id, and whether main began another conversation in the terminal (renewed).
+// words on the owner's messages to members, by the message's id. What it says of a message of another conversation is never told.
 export const ROOM_TOLD = 'agentrix:room-told';
-export type RoomTold = { terminalId: string; messages: ReadonlyArray<{ messageId: string; deliveries: readonly RoomDelivery[] }>; renewed: boolean };
-// Which conversation a terminal is in, counted: the window's one count, moved on by whoever first learns of another one (the room's replacing push, the new
-// session drawn, main's answer to /new) and by the terminal closing. What waits for an answer keeps the number it began with and, once that is another,
-// does nothing more. A switch of the lead goes on with the same conversation.
-const conversations = new Map<string, number>();
-export const conversationIn = (terminalId: string) => conversations.get(terminalId) ?? 0;
-export const anotherConversation = (terminalId: string) => { conversations.set(terminalId, conversationIn(terminalId) + 1); };
-onWorkspaceGone(({ terminalIds }) => terminalIds.forEach(anotherConversation));
+export type RoomTold = { terminalId: string; messages: ReadonlyArray<{ messageId: string; deliveries: readonly RoomDelivery[] }> };
+// A message of the owner's that cannot go out again by itself, as the room recorded it, told in the window (the event ROOM_RETURNED) for their unsent drafts:
+// its pictures are gone (missing: how many), or nobody knows who refused it. refused: who refused it (personOf), as the team has them (null: nobody it knows),
+// with main's reason.
+export const ROOM_RETURNED = 'agentrix:room-returned';
+export type RoomReturned = { terminalId: string; messageId: string; text: string; quote: { who: string; excerpt: string } | null; missing: number;
+  refused: ReadonlyArray<{ person: string; member: RoomMember | null; reason?: string }> };
+// A member the team does not list, or cannot be read for, goes by its seat.
+export const unlisted = (seat: string): RoomMember => ({ seat, name: seat, model: null, agent: 'claude', running: [], lastRunId: null, billing: 'subscription' });
+
+// ── The conversation a terminal is in ──
+// Main names it with all it says of the room (nowIn), and each of the owner's messages names its own: one of another conversation is offered, drafted and heard
+// nowhere (isCurrent), and is current again once the terminal is back in its own. Where the window learns of another one first (anotherConversation: the new
+// session drawn, or main's answer to /new), the terminal is in none until main names it. A switch of the lead goes on with the same conversation.
+// conversationIn counts the moves, for what waits for an answer: it keeps the number it began with and does nothing more once that is another.
+// CONVERSATION_LEFT tells the window of each the moment it is made: every store then lets go of what it holds of the conversation left.
+export const CONVERSATION_LEFT = 'agentrix:conversation-left';
+const moves = new Map<string, number>(), current = new Map<string, string | null>();
+export const conversationIn = (terminalId: string) => moves.get(terminalId) ?? 0;
+// An entry that names none (a main that does not say it) is taken as it comes.
+export const isCurrent = (terminalId: string, { speaker, conversation }: Pick<RoomEntry, 'speaker' | 'conversation'>) =>
+  speaker.kind !== 'owner' || conversation === undefined || conversation === current.get(terminalId);
+function moveOn(terminalId: string, to: string | null) {
+  current.set(terminalId, to); words.delete(terminalId);
+  moves.set(terminalId, conversationIn(terminalId) + 1);
+  globalThis.window?.dispatchEvent?.(new CustomEvent(CONVERSATION_LEFT, { detail: { terminalId } }));
+}
+export const anotherConversation = (terminalId: string) => moveOn(terminalId, null);
+// replaced: what main says takes the place of the whole room, so it is another conversation even where none was named before.
+export function nowIn(terminalId: string, conversation: string | null | undefined, replaced = false) {
+  const before = current.get(terminalId);
+  if (conversation === undefined || conversation === before) return;
+  if (before === null || before === undefined && !replaced) current.set(terminalId, conversation); else moveOn(terminalId, conversation);
+}
+onWorkspaceGone(({ terminalIds }) => { for (const id of terminalIds) { moves.set(id, conversationIn(id) + 1); current.delete(id); words.delete(id); } });
 export type RoomSendResult = { messageId: string; deliveries: RoomDelivery[] };
-export type RoomEntriesEvent = { projectId: string; terminalId: string; entries: RoomEntry[] };
+// conversation: the one the pane is in now, null for none. replace: the pane's entries are these alone.
+export type RoomEntriesRead = { entries: RoomEntry[]; conversation: string | null };
+export type RoomEntriesEvent = RoomEntriesRead & { projectId: string; terminalId: string; replace?: boolean };
 
 export type RoomHistoryApi = {
   history(
@@ -177,7 +258,7 @@ export type RoomHistoryApi = {
   send(projectId: string, terminalId: string, input: RoomSendInput): Promise<Result<RoomSendResult>>;
   withdraw(projectId: string, terminalId: string, messageId: string, target: RoomTarget): Promise<Result<void>>;
   stopAndResume(projectId: string, terminalId: string, runId: string): Promise<Result<void>>;
-  entries(projectId: string, terminalId: string): Promise<Result<RoomEntry[]>>;
+  entries(projectId: string, terminalId: string): Promise<Result<RoomEntriesRead>>;
   onEntries(callback: (event: RoomEntriesEvent) => void): () => void;
 };
 // The part of the room a message box uses.

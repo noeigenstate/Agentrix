@@ -7,6 +7,8 @@ const ts = require('typescript');
 const React = require('react');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { progressOf } = require('../electron/features/run-steps/run-steps.mjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
 // The member window, rendered without Electron or a DOM: a small renderer walks the element tree, keeps each component's hooks by its place in
 // the tree, runs effects when their dependencies change and draws again until nothing changes. Hosts are plain objects; an element with a ref
@@ -612,4 +614,49 @@ test('a specialty replica opened by its run seat (developer/frontend#2) finds it
   const win = await open(t, { items, runs: { b: view('b', [], { seat: 'developer/frontend#2' }) }, seat: 'developer/frontend#2', runId: 'b' });
   assert.equal(win.ui.text(win.ui.find(node => node.props.id === 'member-window-p')), '前端 #2');
   assert.ok(win.ui.find(node => node.type === 'button' && node.props['aria-label'] === '在群聊里 @ 前端'), 'its @ reaches 前端');
+});
+
+test('经过 gives up its earliest steps first and never the last one, for as many steps as it can hold', () => {
+  const css = readCss('src/features/agents/member-window.css'), shrink = selector => Number(css.rule(`.member-window-route > span${selector}`)['flex-shrink']);
+  assert.equal(shrink(':last-child'), 0, 'the step in progress keeps its whole width');
+  assertRule(css, '.member-window-route > span', { flex: '0 1 auto', 'min-width': '0', 'text-overflow': 'ellipsis' });
+  const earlier = [3, 4, 5, 6].map(place => shrink(`:nth-last-child(${place})`));
+  assert.ok(earlier.every((value, index) => value >= 1e4 * (earlier[index - 1] ?? 1)), `the earlier the step, the sooner it goes: ${earlier}`);
+});
+
+// ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+async function drawnPage(t, body, sheets) {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
+  return page;
+}
+
+test('drawn: at any width 经过 stays one line with the step in progress whole, the steps before it going from the front', browserTest, async t => {
+  const steps = ['跑检查（第 2 次）', '改文件（第 3 次）', '跑检查（第 3 次）', '改文件（第 4 次）', '跑检查（第 4 次）'];
+  const route = `<p class="member-window-route">经过 … › ${steps.map((word, index) => `<span>${index ? ' › ' : ''}${word}</span>`).join('')}<span> › <b>改文件（第 5 次）</b></span></p>`;
+  const page = await drawnPage(t, route, ['features/agents/member-window.css']);
+  const drawn = await page.evaluate(() => {
+    const line = document.querySelector('p'), spans = [...line.children], out = [];
+    for (let width = 900; width >= 240; width -= 7) {
+      line.style.width = `${width}px`;
+      out.push({ width, height: line.clientHeight, whole: spans.map(span => span.scrollWidth <= span.clientWidth), gone: spans.map(span => span.clientWidth === 0), seen: spans.at(-1).getBoundingClientRect().right <= line.getBoundingClientRect().right + 1 });
+    }
+    return out;
+  });
+  for (const { width, height, whole, gone, seen } of drawn) {
+    assert.deepEqual([height, whole.at(-1), seen, gone[0]], [16, true, true, false], `${width}px: one line, the last step whole, the first keeps its …`);
+    const first = whole.indexOf(true);
+    assert.ok(whole.slice(first).every(Boolean), `${width}px: no later step is cut while an earlier one is whole (${whole})`);
+    assert.ok(gone.slice(1, Math.max(1, first - 1)).every(Boolean), `${width}px: only one step is partly cut (${gone})`);
+  }
+  assert.ok(drawn[0].whole.every(Boolean) && !drawn.at(-1).whole[3], 'the widths cover everything shown and most steps left out');
 });

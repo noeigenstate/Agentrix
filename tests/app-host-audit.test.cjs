@@ -80,7 +80,7 @@ test('B1 and B5 native errors are logged and every warning reaches the workspace
   const { publicState } = createPublicState({ store, app: { getVersion: () => 'test' }, t: tText, localShell: () => ({ kind: 'bash' }) });
   assert.deepEqual(reported, [error]);
   assert.deepEqual(failed, [true]);
-  assert.deepEqual(store.warnings, [backup, '原生会话暂不可用，请重启 Agentrix。', 'recovery warning', 'upgrade warning']);
+  assert.deepEqual(store.warnings, [backup, '原生会话暂不可用，请重试。', 'recovery warning', 'upgrade warning']);
   assert.equal(publicState().warning, store.warnings.map(tText).join(' '));
 });
 

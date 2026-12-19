@@ -3,7 +3,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
-const { randomUUID } = require('node:crypto');
+const { createHash, randomUUID } = require('node:crypto');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -140,6 +140,89 @@ test('the last already-read role releases a reminder held for it even when its o
   await h.finish(last, []); await h.finish(last, []);
   assert.deepEqual(h.sent.map(text => notice(text) && text.includes(first)), [true]);
 });
+
+for (const alone of [true, false]) {
+  test(`a ${alone ? 'single handback' : 'batch with a risk'} read while the pane goes away reaches the returning conversation once`, async t => {
+    const h = await pane(t), { host, s } = h, ids = [], released = [], refused = [];
+    host.dispatchRefused = packet => refused.push(packet);
+    write(s.bootstrapFile + '.seats', { build: seat, other: seat, second: seat, third: seat });
+    await h.begin('owner');
+    for (const name of alone ? ['build'] : ['build', 'other', 'second', 'third']) ids.push(await h.launch(name, alone));
+    await h.end();
+    const read = host.readLeadHandback, reading = Promise.withResolvers(), resume = Promise.withResolvers();
+    let count = 0;
+    host.readLeadHandback = async (...args) => {
+      const result = await read(...args);
+      if (++count === (alone ? 1 : ids.length + 1)) { reading.resolve(); await resume.promise; }
+      return result;
+    };
+    const sending = Promise.all(ids.map((id, index) => {
+      h.writeResult(id, index ? [] : risks);
+      return host.roleEnded(s, h.project, { id, reason: 'exit', needsDecision: alone }, replay => released.push(replay));
+    }));
+    await reading.promise;
+    host.sessions.delete('pane');
+    resume.resolve();
+    await sending;
+    assert.deepEqual([refused, released, h.sent], [[], [], []]);
+    host.sessions.set('pane', s);
+    await host.flushRoleEnds('pane');
+    await h.begin(); // The scripted send acknowledges the input but does not start the summary turn itself.
+    await host.resumeRoleBatches(s, h.project);
+    await host.flushRoleEnds('pane');
+    assert.deepEqual([released, h.sent.map(text => ids.every(id => text.includes(id)) && text.includes('Risk check ' + ids[0])), h.arms],
+      [ids.map(() => false), [true], []]);
+  });
+}
+
+for (const path of ['rejection', 'restoration', 'cancelled switch', 'session replacement']) {
+  test(`a whole batch with a decision and a risk stays together after ${path}`, async t => {
+    const h = await pane(t), { host, s, project } = h, ids = [], sent = [], released = [];
+    const queued = path === 'rejection' || path === 'session replacement';
+    write(s.bootstrapFile + '.seats', { build: seat, other: seat, third: seat, fourth: seat });
+    await h.begin('owner');
+    for (const name of ['build', 'other', 'third', 'fourth']) ids.push(await h.launch(name, false));
+    await h.end();
+    const decision = ids[queued ? 3 : 1], read = host.readLeadHandback, gate = Promise.withResolvers();
+    host.readLeadHandback = async (...args) => {
+      await gate.promise;
+      const result = await read(...args);
+      if (args[2] === decision) result.needsDecision = [{ question: 'Ready?', options: [{ label: 'Yes', effect: 'Proceed' }], recommendation: 'Yes' }];
+      return result;
+    };
+    host.nativeSessions.send = async (_, runtime, message) => {
+      sent.push(message);
+      return { status: queued && sent.length === 1 ? 'queued' : 'consumed' };
+    };
+    const finish = (id, lead = s) => host.roleEnded(lead, project, { id, reason: 'exit', needsDecision: id === decision }, () => released.push(id));
+    ids.forEach((id, index) => h.writeResult(id, index ? [] : risks));
+    if (path === 'restoration') {
+      const reads = ids.map(id => finish(id));
+      host.sessions.delete('pane');
+      gate.resolve();
+      await Promise.all(reads);
+      host.sessions.set('pane', s);
+    } else {
+      gate.resolve();
+      if (!queued) host.nativeSessions.switchState = () => ({ phase: 'preparing' });
+      for (const id of ids) await finish(id);
+      host.nativeSessions.switchState = () => ({ phase: 'stable' });
+    }
+    if (queued) {
+      const { clientMessageId } = sent[0];
+      const receipt = status => host.roleInputEvent(s, { type: 'input.receipt', payload: { status, clientMessageId } });
+      host.roleInputEvent(s, { type: 'turn.started', turnId: 'summary', payload: { clientMessageId, origin: 'automatic' } });
+      if (path === 'rejection') receipt('rejected');
+      else host.sessions.set('pane', { ...s, nativeRuntimeSessionId: 'next' });
+      await finish(ids[0], host.sessions.get('pane'));
+      receipt('consumed');
+    } else await host.resumeRoleBatches(s, project);
+    await host.flushRoleEnds('pane');
+    await host.flushRoleEnds('pane');
+    assert.deepEqual([sent.length, released.length, host.pendingRoleEnds('pane')], [path === 'rejection' ? 2 : 1, queued ? 5 : 4, undefined]);
+    assert.ok(sent.every(({ text }) => ids.every(id => text.includes(`(${id})`)) && text.includes('Risk check ' + ids[0]) && text.includes('Decision: Ready?')));
+  });
+}
 
 test('a mixed batch sends its unread result before the next turn can remind the lead about the read one', async t => {
   const h = await pane(t);
@@ -305,6 +388,55 @@ test('a later fresh seat checks the same owner task, while a further high-risk c
     await h.begin(); await h.tools.waive_check({ runIds: [fix], reason: 'Covered by its own test' }); await h.end();
     assert.deepEqual([h.sent.filter(notice).length, h.shown], [before + 1, []]);
   }
+});
+
+test('an older thread with an unchecked risk can be opened after upgrading on another thread', async t => {
+  const h = await pane(t), id = randomUUID(), projectPath = fs.realpathSync.native(h.project.path);
+  const channel = createHash('sha256').update(JSON.stringify(['pane', projectPath, 'claude', 'older'])).digest('hex');
+  const root = path.join(h.host.directory, 'role-delivery', channel);
+  fs.mkdirSync(root, { mode: 0o700 });
+  const key = randomUUID();
+  fs.writeFileSync(path.join(root, 'key'), key, { mode: 0o600 });
+  write(path.join(root, 'endpoint.json'), { id: channel, key, projectId: 'pane', projectPath, sessionKey: randomUUID() });
+  write(path.join(root, 'risk-checks.json'), { version: 1, rounds: [{ id: randomUUID(), risks: [{ id, endedAt: 1 }] }] });
+  h.host.markRoleNotice('pane', { kind: 'finished', id });
+  await h.restart('older');
+  await h.restart('older');
+  assert.deepEqual([h.s.roleDeliveryId, h.sent.filter(notice).map(text => text.includes(id))], [channel, [true]]);
+});
+
+test('taking over a busy lead keeps both thread aliases for its later risk reminder', async t => {
+  const h = await pane(t), { s, host } = h;
+  await h.begin('owner');
+  const id = await h.launch();
+  await h.finish(id);
+  s.calls.calls.set('busy', { dispatch: true });
+  await h.end();
+  const next = { ...s, agent: 'codex', nativeRuntimeSessionId: randomUUID() };
+  createSwitchHost(host).retainAgentState(next, s);
+  next.roleDeliveryId = bindRoleConversation(next.bootstrapFile, next.agent, 'next', next.inheritedRoleDelivery).id;
+  host.sessions.set('pane', next);
+  await h.restart('other');
+  await h.restart();
+  await h.restart();
+  assert.deepEqual([next.roleDeliveryId, h.s.roleDeliveryId, h.sent.filter(notice).map(text => text.includes(id))], [s.roleDeliveryId, s.roleDeliveryId, [true]]);
+});
+
+test('a batch reminder stays delivered after 512 signed single handbacks on another thread', async t => {
+  const h = await pane(t), { host, project } = h;
+  await h.begin('owner');
+  const id = await h.launch('build', false);
+  await h.finish(id);
+  await h.end();
+  await h.restart();
+  assert.deepEqual(h.sent.filter(notice).map(text => text.includes(id)), [true]);
+  await h.restart('other');
+  const entries = Array.from({ length: 512 }, (_, i) => ({ id: randomUUID(), cwd: project.path, calledAt: i + 1, origin: 'lead', seat: 'other' }));
+  await leadRunRegistry(h.s.bootstrapFile, host.directory, new Map(), host.now).save(entries);
+  for (const run of entries) await h.finish(run.id, []);
+  await h.restart();
+  await h.restart();
+  assert.deepEqual([entries.every(run => host.hasRoleNotice('pane', { id: run.id, kind: 'finished' })), h.sent.filter(notice).length], [true, 1]);
 });
 
 test('an early, failed or different-task check leaves one reminder, then one unchecked notice across restarts', async t => {

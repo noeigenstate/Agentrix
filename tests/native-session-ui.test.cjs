@@ -8,7 +8,8 @@ const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
-const { waitFor } = require('../scripts/wait.mjs');
+const { timeoutScale, waitFor } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { hookHarness: harnessFor, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const hookHarness = (filename, overrides) => harnessFor(filename, { './routing-command.ts': routingCommand, ...overrides });
@@ -988,6 +989,8 @@ function closeTerminal() {
 }
 // The unsent drafts as the owner reads them: the words, and whom each was for with what goes along; and 取回 on one of them.
 const unsentOf = view => elements(view.tree()).filter(node => node.type === 'li').map(({ props: { children: [words, about] } }) => [words?.props?.children ?? '', about.props.children]);
+// What each unsent draft says of who refused it, in its own entry.
+const whyOf = view => elements(view.tree()).filter(node => node.type === 'li').map(item => elements(item).find(node => node.props.className === 'reading-notice-why')?.props.children ?? null);
 const takeBack = (view, at = 0) => { elements(view.tree()).filter(node => node.type === 'button' && node.props.children === '取回')[at].props.onClick(); view.tree(); };
 // The session component with real hooks, the heavy neighbours stood in. `show` replaces the model's events; `change` is the terminal's SwitchState.
 // base: the session's numbers, and what a test puts in place of a neighbour (the drafts' store, the handoff, the voice controller, main's room).
@@ -1007,6 +1010,7 @@ function sessionView(events, bridge, base = {}) {
   // The message box's helpers are the reading view's real ones, run on the same hooks as the view (the harness is made just below).
   const readingFile = file => harness.load(`src/features/reading/${file}`);
   Object.defineProperties(parts, {
+    missedWords: { get: () => load('features/reading/PendingPromptEntries.tsx').missedWords },
     splitQuote: { value: load('features/reading/message-quote.ts').splitQuote }, isCommandDraft: { get: () => readingFile('useCommandPalette.ts').isCommandDraft },
     useComposerHistory: { get: () => readingFile('useComposerHistory.ts').useComposerHistory }, useCommandPalette: { get: () => readingFile('useCommandPalette.ts').useCommandPalette },
     useMentions: { get: () => readingFile('useMentions.ts').useMentions }, MentionPalette: { get: () => harness.load('src/features/reading/MentionPalette.tsx').MentionPalette },
@@ -1396,7 +1400,7 @@ test('the working line is the round’s: each round counts from its own start, a
 });
 
 // A session cut off while it ran (its process exited, its connection broke) still has its conversation at the provider: the way back is to reconnect
-// to the same one, never a new conversation. The owner's own stop and a start that failed keep their line (the tests around these).
+// to the same one, never a new conversation. One that failed while its conversation is known has both ways; the owner's own stop keeps its line.
 const CONVERSATION = '0f8fad5b-d9cb-469f-a165-70867728950e';
 test('a cut-off session keeps its conversation number; only a disconnected one is cut off, not the owner’s stop or a failed start', () => {
   const model = require('../src/features/native-session/native-model.ts'), ev = stream({ provider: 'agy', transport: 'agy-acp' });
@@ -1417,7 +1421,7 @@ test('a session cut off offers 重新连接此对话 with its own conversation, 
     {}, { provider: 'agy', transport: 'agy-acp' });
   try {
     const cut = view.find(node => node.type === view.NativeCutOff);
-    assert.deepEqual(cut?.props, { terminalId: 't1', agent: 'agy', name: 'Antigravity', reason: 'process_exited', conversation: CONVERSATION });
+    assert.deepEqual(cut?.props, { terminalId: 't1', agent: 'agy', name: 'Antigravity', reason: 'process_exited', conversation: CONVERSATION, children: false });
     assert.equal(view.find(node => node.type === 'button' && node.props.children === '开始新的对话'), undefined, 'no new conversation is offered');
     assert.equal(view.box().props.disabled, true);
     assert.equal(view.box().props.placeholder, '连接已断开，重新连接后可以继续发消息', 'the box says how to go on, not that the session is over');
@@ -1427,6 +1431,33 @@ test('a session cut off offers 重新连接此对话 with its own conversation, 
     assert.equal(stopped.find(node => node.type === stopped.NativeCutOff), undefined, 'the owner’s stop is not a cut-off');
     assert.ok(stopped.find(node => node.type === 'button' && node.props.children === '开始新的对话'));
   } finally { stopped.done(); }
+});
+
+// Claude Code starts with the first message after a reopen: main ends the session with a bare code, and the sentence comes as an error and as the send's refusal.
+test('a failed session whose conversation is known offers 重新连接此对话 beside 开始新的对话 and tells its error once; without a number, or stopped by the owner, it keeps its line', async () => {
+  const words = 'Claude Code 启动后退出（退出码 1），尚未发送消息。错误输出：ECONNREFUSED', known = { providerSessionId: CONVERSATION };
+  const failedWith = (ev, extra) => [ev('session.state', { state: 'idle' }, extra), ev('error', { code: 'sdk_start_failed', message: words, retryable: false, willRetry: false, stage: 'startup' }),
+    ev('session.state', { state: 'failed', reason: 'sdk_start_failed' })];
+  const fresh = view => view.find(node => node.type === 'button' && node.props.children === '开始新的对话'), cut = view => view.find(node => node.type === view.NativeCutOff)?.props;
+  const errorsOf = view => elements(view.tree()).filter(node => node.props?.className === 'form-error native-error');
+  const view = sessionView(ev => [ev('session.state', { state: 'idle' }, known)], { send: async () => ({ ok: false, error: words }) });
+  try {
+    view.type('hello'); view.press(); await settle();
+    assert.deepEqual([errorsOf(view).length, whyOf(view)], [1, [`总指挥 未送达：${words}`]], 'a session that goes on says why beside the box');
+    view.show(failedWith(stream(), known));
+    assert.deepEqual([cut(view).agent, cut(view).reason, cut(view).conversation], ['claude', words, CONVERSATION]);
+    assert.deepEqual([errorsOf(view), alertOf(view), whyOf(view)], [[], undefined, ['总指挥 未送达']], 'the line with the way back is the one place that says it');
+    assert.equal(view.box().props.placeholder, '连接已断开，重新连接后可以继续发消息');
+    assert.ok(fresh(view)); fresh(view).props.onClick(); assert.deepEqual(view.dismissed, ['t1']);
+  } finally { view.done(); }
+  for (const [name, events] of [['no number', ev => failedWith(ev)], ['stopped', ev => [ev('session.state', { state: 'stopped', reason: null }, known)]]]) {
+    const other = sessionView(events, {});
+    try {
+      assert.deepEqual([cut(other), !!fresh(other), other.box().props.placeholder], [undefined, true, '会话已结束，不能再发消息'], name);
+    } finally { other.done(); }
+  }
+  const odd = sessionView(ev => [ev('session.state', { state: 'mystery' }, known)], {});
+  try { assert.deepEqual([cut(odd), fresh(odd)], [undefined, undefined], 'a state the window does not know ends nothing'); } finally { odd.done(); }
 });
 
 test('重新连接此对话 resumes the same agent and conversation, shows it is under way, and a refusal says main’s reason and can be tried again', async () => {
@@ -1450,8 +1481,12 @@ test('重新连接此对话 resumes the same agent and conversation, shows it is
     assert.match(text(), /<span class="form-error" role="alert"> 读取 Antigravity 的历史对话超时，请重试。<\/span>/, 'main’s reason, as main said it');
     assert.deepEqual([button().props.disabled, button().props.children, refreshed], [false, '重新连接此对话', []], 'it can be tried again; the view stays');
     button().props.onClick(); await settle();
+    answers.shift()({ ok: false, error: 'Antigravity 的后台程序意外退出了。' }); await settle();
+    assert.equal(text().match(/后台程序意外退出了/g).length, 1, 'a refusal that is the sentence already told is told once');
+    assert.equal(button().props.disabled, false);
+    button().props.onClick(); await settle();
     answers.shift()({ ok: true, value: { runtimeSessionId: 'rs2' } }); await settle();
-    assert.deepEqual([calls.length, refreshed], [2, ['t1']], 'a reconnection that works reads the new session in');
+    assert.deepEqual([calls.length, refreshed], [3, ['t1']], 'a reconnection that works reads the new session in');
     assert.doesNotMatch(text(), /form-error/);
   } finally { harness.dispose(); if (previous) Object.defineProperty(globalThis, 'window', previous); else delete globalThis.window; }
 });
@@ -1861,7 +1896,7 @@ test('questions are answered one by one with options, your own words or a secret
 });
 
 // ---- the grid cell ------------------------------------------------------------------------------------------------------------------
-function gridMarkup(terminals, { focused = false, native = [], moved = [], handoffs = [] } = {}) {
+function gridMarkup(terminals, { focused = false, native = [], moved = [], handoffs = [], roleNotice } = {}) {
   const marker = (name, props) => React.createElement('div', { className: name, 'data-terminal': props.terminalId ?? props.id, 'data-phase': props.switchState?.phase ?? '' });
   const load = makeLoader({
     './LeadStart': { LeadStart: props => marker('start-stub', props) }, './TerminalPane': { TerminalPane: props => marker('pane-stub', props) },
@@ -1870,7 +1905,7 @@ function gridMarkup(terminals, { focused = false, native = [], moved = [], hando
     '../native-session/draft-handoff.ts': { useHandoff: (id, session, state) => { handoffs.push([id, session, state?.phase ?? null]); return {}; } },
     '../native-session/native-store.ts': { useNativeValue: select => select(new Map(native.map(id => [id, { shown: true }]))), nativeShown: entry => !!entry?.shown, ensureNativeSession() {} },
   });
-  return renderToStaticMarkup(React.createElement(load('features/terminal/ProjectTerminals.tsx').ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', terminals }, focused, fontSize: 13, activeId: null, setActiveId() {}, onExpand() { throw new Error('expanded'); }, onAction: async () => {}, onError() {}, onOpenLink() {} }));
+  return renderToStaticMarkup(React.createElement(load('features/terminal/ProjectTerminals.tsx').ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', terminals }, roleNotice, focused, fontSize: 13, activeId: null, setActiveId() {}, onExpand() { throw new Error('expanded'); }, onAction: async () => {}, onError() {}, onOpenLink() {} }));
 }
 const terminal = (id, patch = {}) => ({ id, title: id, sessionId: null, status: 'stopped', cliActive: false, agentStarting: false, needsInput: null, ...patch });
 
@@ -1882,6 +1917,19 @@ test('a native session takes the card’s cell where a terminal would, with no l
   assert.match(back, /pane-stub/); assert.match(back, /class="note-stub" data-terminal="t1"/); assert.doesNotMatch(back, /native-stub/, 'a terminal that runs shows the terminal, not the old native view');
   const both = gridMarkup([terminal('t1'), terminal('t2')], { focused: true, native: ['t2'] });
   assert.deepEqual([(both.match(/native-stub/g) ?? []).length, (both.match(/start-stub/g) ?? []).length], [1, 1], 'an expanded project: the native split beside the one still to be started');
+});
+
+test('the notice of the first role stands over its own card, above the end of the conversation and never over the message box', () => {
+  const grid = gridMarkup([terminal('t1'), terminal('t2')], { focused: true, native: ['t1', 't2'], roleNotice: { terminalId: 't2', message: '角色说明', dismiss() {} } });
+  assert.match(grid, /data-terminal="t2" data-phase=""><\/div><div class="native-toast native-toast-dismissible" role="status">/, 'right in its split, where the rule below places it');
+  assert.equal(grid.match(/native-toast-dismissible/g).length, 1);
+  assertRule(readCss('src/features/native-session/native-panel.css'), '.terminal-split-body > .native-toast', { bottom: 'calc(anchor(--conversation-end bottom, 0px) + 12px)' });
+});
+
+test('why a switch failed wraps in the path note and is never cut', () => {
+  const words = readCss('src/features/native-session/native-session.css').rule('.native-path-summary > span');
+  assert.deepEqual(['overflow', 'text-overflow', 'white-space'].map(property => words[property]), [undefined, undefined, undefined]);
+  assert.equal(words['overflow-wrap'], 'anywhere');
 });
 
 // ---- guards -------------------------------------------------------------------------------------------------------------------------
@@ -2536,7 +2584,7 @@ test('the native view offers its draft to a switch: the words, the pictures and 
   } finally { view.done(); }
 });
 
-test('a card nobody offers a draft for (the raw terminal) hands main an empty draft, so its switch is never left preparing; a picture main would refuse stays out of the draft instead of stopping it', async () => {
+test('a card nobody offers a draft for (the raw terminal) hands main an empty draft, so its switch is never left preparing; a picture main would refuse stays out of the draft, which says one is missing, instead of stopping it', async () => {
   const answers = [], hook = handoffHook({ answer: async (...args) => { answers.push(args); return { ok: true, value: { changeId: 3, version: 0, accepted: true } }; } }, { state: switchState({ phase: 'preparing' }), identity: { runtimeSessionId: 'rs7' } });
   try {
     hook.render(); await settle();
@@ -2547,7 +2595,9 @@ test('a card nobody offers a draft for (the raw terminal) hands main an empty dr
   try {
     pictures.render().offer({ text: 'x', images: ['data:image/gif;base64,AAAA', 'data:image/png;base64,BBBB'], undelivered: [{ clientMessageId: 'u', text: 'y', images: ['data:image/gif;base64,AAAA'] }] });
     pictures.set({ state: switchState({ phase: 'preparing' }) }); pictures.render(); await settle();
-    assert.deepEqual(seen.at(-1).handoff.draft, { version: 1, text: 'x', images: ['data:image/png;base64,BBBB'], undelivered: [{ clientMessageId: 'u', text: 'y', images: [] }] });
+    const lacking = { seats: [], withLead: true, missingImages: 1 };
+    assert.deepEqual(seen.at(-1).handoff.draft, { version: 1, text: '', images: [], undelivered: [],
+      rooms: [{ key: 'box', text: 'x', images: ['data:image/png;base64,BBBB'], box: true, ...lacking }, { key: 'u', text: 'y', images: [], ...lacking }] });
   } finally { pictures.done(); }
 });
 
@@ -2565,7 +2615,16 @@ const PICTURE = body => `data:image/png;base64,${body.repeat(4)}`;
 // One terminal's card across switches between CLIs: the real draft handoff and each session's real view. The test moves main's state on; main
 // holds the draft it accepted and gives it back (`bring`). sends: each message the lead got, with its pictures; talks: the same with the members main's
 // room took it for; ids: the id each message to members went out with, which main answers with. `main`, `lead` and `role` answer for each and can be replaced.
+// The conversation main has the terminal in, and the one each message of the room was said in: by its id, else by its part of the history, else the one it is in
+// when main first has it. ahead: /new began it, and its room was not replaced yet.
+const MAIN = { at: 1, ahead: false, said: new Map() };
+const saidIn = (...names) => {
+  const known = names.map(name => MAIN.said.get(name)).find(Boolean) ?? MAIN.at;
+  for (const name of names) if (name && !MAIN.said.has(name)) MAIN.said.set(name, known);
+  return `talk-${known}`;
+};
 function switchCard(t) {
+  Object.assign(MAIN, { at: 1, ahead: false, said: new Map() });
   const { validHandoff } = require('../electron/features/native-session/validate.cjs');
   const sends = [], talks = [], ids = [], views = [], held = {}, state = (phase, patch) => switchState({ phase, fromAgent: 'claude', toAgent: 'codex', ...patch });
   const took = (log, entry, result) => { if (result.ok && result.value.status !== 'rejected') log.push(entry); return result; };
@@ -2577,7 +2636,7 @@ function switchCard(t) {
   const hook = card.hook = handoffHook({ answer }, { state: null, runtimeId: 'rs1' });
   const send = async (_id, _session, message, text, images = []) => took(sends, [text, images], await card.lead(message));
   const talk = async (_project, _terminal, { messageId, targets, text, images = [] }) => {
-    const seats = targets.map(target => target.seat); ids.push(messageId);
+    const seats = targets.map(target => target.seat); ids.push(messageId); saidIn(messageId);
     const answer = await card.role(seats); if (answer.ok) answer.value.messageId = messageId;
     return took(talks, [seats, text, images], answer);
   };
@@ -2602,7 +2661,7 @@ function switchCard(t) {
     },
     // /new: main begins another conversation, and the new session's view takes over.
     async renew(view, id) {
-      window.agentrix.nativeSession.newConversation = async () => ({ ok: true, value: { runtimeSessionId: id } });
+      window.agentrix.nativeSession.newConversation = async () => { MAIN.at++; MAIN.ahead = true; return { ok: true, value: { runtimeSessionId: id } }; };
       await card.post(view, '/new'); const next = card.open(id); hook.set({ runtimeId: id }); await draw(next);
       return next;
     },
@@ -2727,10 +2786,36 @@ test('a window loaded again during a switch takes main’s copy once, and what i
   await card.draw(before); before.type('before'); await card.picture(before, 'A'); await card.move(before, 'preparing'); await card.move(before, 'switching');
   reload();
   const view = card.open('rs1'); await card.move(view, 'switching'); await card.bring(view);
-  assert.deepEqual([card.shown(view), card.unsent(view)], [['before', [], null, [PICTURE('A')]], [['refused', '发给 总指挥']]], 'the words and pictures; main has no quote and no @ marks');
+  assert.deepEqual([card.shown(view), card.unsent(view)], [['before', [], null, [PICTURE('A')]], [['refused', MARKED]]], 'the words and pictures, with the quote and the member of the one that has them');
   await card.write(view, 'before, during');
   const next = card.open('rs2'); card.hook.set({ runtimeId: 'rs2' }); await card.move(next, 'stable', { outcome: 'switched' }); await card.bring(next);
   assert.deepEqual([card.shown(next), card.unsent(next).length], [['before, during', ['backend'], 'the plan', [PICTURE('A')]], 1]);
+});
+
+test('main’s copy carries whom a draft goes to, its quote and the message it sends again: after a reload during a switch it is sent to who refused it alone, as that message', async t => {
+  const card = switchCard(t), before = card.open('rs1'); let named = sendsNamed(), room = liveRoom(t); room.run(before);
+  card.role = async () => roomAnswer({ backend: 'failed' });
+  await card.write(before, 'old'); await card.mark(before, 'lead'); await card.post(before); const [id] = card.ids;
+  const refused = more => room.push(id, { backend: 'failed' }, { ...SAID, withLead: true, ...more });
+  refused(); assert.deepEqual([card.sends.length, card.unsent(before)], [1, [['old', MARKED]]]);
+  await card.write(before, 'in the box'); await card.mark(before, 'frontend');
+  await card.move(before, 'preparing'); await card.move(before, 'switching'); reload();
+  const view = card.open('rs2'); card.hook.set({ runtimeId: 'rs2' }); await card.move(view, 'switching'); await card.bring(view); await card.move(view, 'stable', { outcome: 'switched' });
+  assert.deepEqual([card.shown(view), card.unsent(view)], [['in the box', ['backend', 'frontend'], 'the plan', []], [['old', MARKED]]], 'by their names, and refused as it was');
+  room = liveRoom(t); room.run(view); named = sendsNamed(); refused({ earlier: true });
+  assert.deepEqual([card.unsent(view), /重新发送/.test(room.html(view))], [[['old', MARKED]], false], 'one way to send it again');
+  card.role = async () => delivered('backend'); card.takeBack(view); await card.post(view);
+  assert.deepEqual([card.sends.length, named], [1, [TO_AGAIN(id)]], 'the lead has it already');
+});
+
+test('a message the lead got that a member refuses late is on no copy: after a reload during a switch the room alone offers it, to that member', async t => {
+  const card = switchCard(t), before = card.open('rs1'); let room = liveRoom(t); room.run(before);
+  card.role = async () => roomAnswer({ backend: 'queued' }); await card.write(before, 'old'); await card.mark(before, 'lead'); await card.post(before);
+  const tell = (status, more) => room.push(card.ids[0], { backend: status }, { ...SAID, withLead: true, ...more }); tell('queued'); tell('failed'); await card.draw(before);
+  await card.move(before, 'preparing'); await card.move(before, 'switching'); reload();
+  const view = card.open('rs2'); card.hook.set({ runtimeId: 'rs2' }); await card.move(view, 'switching'); await card.bring(view); await card.move(view, 'stable', { outcome: 'switched' });
+  room = liveRoom(t); room.run(view); tell('failed', { earlier: true });
+  assert.deepEqual([card.held[3].undelivered, card.unsent(view), room.html(view).match(/重新发送/g).length], [[], [], 1]);
 });
 
 test('a member marked while the team is still being read goes to the draft it was asked for, wherever that is by then', async t => {
@@ -2790,6 +2875,31 @@ test('a message both refuse, the lead by a rejected receipt, waits whole among t
   card.lead = async () => ({ ok: true, value: { status: 'queued' } }); card.role = async seats => delivered(seats[0]);
   card.takeBack(next); await card.post(next);
   assert.deepEqual([card.sends, card.talks], [[[`${QUOTED}@总指挥 @后端 old`, [PICTURE('A')]]], [TO_BACKEND('old', [PICTURE('A')])]]);
+});
+
+test('each unsent message says in its own entry who refused it and why: told anew when it is refused again, and gone once its words are the owner’s again', async t => {
+  const card = switchCard(t), view = card.open('rs1'); card.role = async () => OFFLINE;
+  const refuse = async (error, words, ...seats) => { card.lead = async () => ({ ok: false, error }); for (const seat of seats) await card.mark(view, seat); await card.post(view, words); };
+  await refuse('busy', 'one'); await refuse('', 'two', 'backend'); await refuse('full', 'three', 'lead', 'backend');
+  const LEAD = '总指挥 未送达：', ROLE = '后端 未送达：offline';
+  assert.deepEqual(whyOf(view), [`${LEAD}busy`, ROLE, `${LEAD}full；${ROLE}`]);
+  card.takeBack(view); await refuse('closed');
+  assert.deepEqual([card.unsent(view).map(([words]) => words), whyOf(view)], [['two', 'three', 'one'], [ROLE, `${LEAD}full；${ROLE}`, `${LEAD}closed`]]);
+  card.takeBack(view, 2); card.takeBack(view); assert.equal(whyOf(view).at(-1), `${LEAD}closed`, 'looked at and left as it was');
+  card.takeBack(view, 1); view.type('one, changed'); view.tree(); card.takeBack(view);
+  assert.deepEqual([card.unsent(view).at(-1), whyOf(view).at(-1)], [['one, changed', '发给 总指挥'], null]);
+});
+
+test('a reason main gives after the refusal itself still comes to the entry: with its answer, from its room, and on a draft taken back and left meanwhile', async t => {
+  const card = switchCard(t), view = card.open('rs1'), answer = Promise.withResolvers(), rejected = id => view.ev('input.receipt', { clientMessageId: id, status: 'rejected' });
+  card.lead = id => { view.show([...idle(view.ev), rejected(id)]); return answer.promise; };
+  await card.post(view, 'one'); assert.deepEqual(whyOf(view), ['总指挥 未送达'], 'the event alone gives none');
+  card.role = () => new Promise(() => {}); await card.mark(view, 'backend'); await card.post(view, 'two'); assert.equal(whyOf(view).length, 1);
+  tellRoom(card.ids[0], { status: 'failed', reason: 'gave up' });
+  assert.deepEqual(whyOf(view), ['总指挥 未送达', '后端 未送达：gave up']);
+  card.takeBack(view); card.takeBack(view);
+  answer.resolve({ ok: true, value: { status: 'rejected', reason: 'switch_in_progress' } }); await card.draw(view);
+  assert.deepEqual([card.unsent(view), whyOf(view)], [[['one', '发给 总指挥']], ['总指挥 未送达：会话正在切换，请稍后重试。']]);
 });
 
 test('spaces and line breaks alone are a draft too: taking another back puts them among the unsent ones', async t => {
@@ -2879,24 +2989,24 @@ test('a send only some refuse is one whole draft for those alone, and who took i
   assert.deepEqual(card.unsent(view), [['old', '发给 前端 · 带引用']]);
 });
 
-test('an answer that never comes loses no draft: what was refused waits for those who refused it, and what nobody answered stands as unknown, the lead’s once its session is gone and a role’s once its conversation is', async t => {
+test('an answer that never comes loses no draft: what was refused waits for those who refused it, and the lead’s stands as unknown once its session is gone; another conversation leaves those there as the owner’s own', async t => {
   const one = await sendToBoth(t);
   one.lead(true); await one.card.draw(one.view);
   assert.deepEqual(one.card.unsent(one.view), FOR('总指挥'), 'the role never answers');
   const switched = await one.card.cross(one.view, 'rs2');
   assert.deepEqual(one.card.unsent(switched), FOR('总指挥'), 'the lead switched: main still tells of the role');
-  assert.deepEqual(one.card.unsent(await one.card.renew(switched, 'rs3')), FOR('后端、总指挥', DOUBT));
+  assert.deepEqual(one.card.unsent(await one.card.renew(switched, 'rs3')), FOR('总指挥'), 'its answer is still awaited');
   const two = await sendToBoth(t); let next = await two.card.cross(two.view, 'rs2');
   assert.deepEqual(two.card.unsent(next), FOR('总指挥', DOUBT), 'nothing else shows the lead’s in the new session');
-  next = await two.card.renew(next, 'rs3'); assert.deepEqual(two.card.unsent(next), FOR('后端、总指挥', DOUBT));
-  two.role(delivered('backend')); await two.card.draw(next);
-  assert.deepEqual(two.card.unsent(next), FOR('总指挥', DOUBT), 'a late answer takes its member off');
-  two.lead(); await two.card.draw(next);
-  assert.deepEqual([two.card.unsent(next), two.card.shown(next)], [[], ['', [], null, []]], 'all took it: the draft is over');
+  next = await two.card.renew(next, 'rs3'); two.role(OFFLINE); two.lead(); await two.card.draw(next);
+  assert.deepEqual([two.card.unsent(next), two.card.shown(next)], [[...FOR('总指挥'), ...FOR('后端')], EMPTY[0]],
+    'the owner’s own stays as it is, and who refused it only now has one beside it');
+  const late = await sendToBoth(t), after = await late.card.cross(late.view, 'rs2'); late.lead(); await late.card.draw(after);
+  assert.deepEqual(late.card.unsent(after), [], 'it took it after all: the draft is over');
   const ended = await sendToBoth(t);
   ended.view.show([ended.view.ev('session.state', { state: 'stopped', reason: 'user' })]); await ended.card.draw(ended.view);
   ended.view.find(node => node.type === 'button' && node.props.children === '开始新的对话').props.onClick();
-  assert.deepEqual([ended.card.unsent(ended.view), ended.view.dismissed], [FOR('后端、总指挥', DOUBT), ['t1']], 'another conversation begun from an ended session');
+  assert.deepEqual([ended.card.unsent(ended.view), ended.view.dismissed], [[], ['t1']], 'another conversation begun from an ended session says nothing of what is still awaited');
   // Main's receipt stands in for an answer to the lead's send that never comes.
   const three = await sendToBoth(t); let id;
   three.card.lead = message => { id = message; return new Promise(() => {}); }; three.card.role = async () => delivered('backend');
@@ -2932,14 +3042,36 @@ test('a message main refuses after taking it goes back as the draft it was sent 
   assert.deepEqual(other.unsent(await other.cross(left, 'rs2')), FOR('总指挥'), 'its conversation is gone');
 });
 
-test('who refuses a send after its conversation is gone gets it back as it was, whatever the owner made of the draft that stood for them by then', async t => {
+test('who refuses a send after its conversation is gone has a draft apart, and the one there is the owner’s to change; both are messages of their own', async t => {
   const { card, view, lead, role } = await sendToBoth(t); lead(true); await card.draw(view);
   assert.deepEqual(card.unsent(view), FOR('总指挥'));
   const next = await card.renew(view, 'rs2');
-  assert.deepEqual(card.unsent(next), FOR('后端、总指挥', DOUBT));
-  card.takeBack(next); next.find(node => node.type === next.parts.MentionTargets).props.onRemove('backend'); next.type('new'); next.tree();
-  role(OFFLINE); await card.draw(next);
+  card.takeBack(next); next.type('new'); next.tree(); role(OFFLINE); await card.draw(next);
   assert.deepEqual([card.shown(next), card.unsent(next)], [['new', ['lead'], 'the plan', [PICTURE('A')]], FOR('后端')]);
+});
+
+// Every way the window gets into another conversation, with main in it too.
+const LEAVES = {
+  'main answers /new': (card, view) => card.renew(view, 'rs2'),
+  'main replaces the room': async (card, view, room) => { room.replace(); await card.draw(view); return view; },
+  'begun from an ended session': async (card, view) => {
+    view.show([view.ev('session.state', { state: 'stopped', reason: 'user' })]); await card.draw(view);
+    MAIN.at++; MAIN.ahead = true; view.find(node => node.type === 'button' && node.props.children === '开始新的对话').props.onClick(); await card.draw(view); return view;
+  },
+};
+test('a send not answered yet when another conversation begins still hears its answer: what never went out comes back whole, as a message of its own; what main took leaves nothing', async t => {
+  const TAKEN = [[false, false, '后端、总指挥'], [true, false, '后端'], [false, true, '总指挥'], [true, true, null]];
+  for (const [way, leave] of Object.entries(LEAVES)) for (const [lead, role, names] of TAKEN) {
+    const { card, view, usual, ...answer } = await sendToBoth(t), room = liveRoom(t), name = `${way}; refused by ${names}`; room.run(view);
+    const next = await leave(card, view, room);
+    assert.deepEqual([card.shown(next), card.unsent(next)], EMPTY, `${name}: nothing is said of it meanwhile`);
+    answer.role(role ? delivered('backend') : OFFLINE); answer.lead(lead ? undefined : false); await card.draw(next);
+    const back = names ? FOR(names) : []; assert.deepEqual([card.shown(next), card.unsent(next)], [EMPTY[0], back], name);
+    room.push(card.ids[0], { backend: 'failed' }, { withLead: true }); await card.draw(next);
+    assert.deepEqual([card.unsent(next), /重新发送/.test(room.html(next))], [back, false], `${name}: what the old room says later is nobody’s`);
+    if (role || !way.startsWith('main answers')) continue;
+    usual(); const named = sendsNamed(); card.takeBack(next); await card.post(next); assert.deepEqual([named, card.unsent(next)], [[TO_AGAIN(undefined)], []], name);
+  }
 });
 
 test('a message main cannot tell the fate of is not a delivered one: it waits as unknown at once, also when only the connection says so, and nobody else is in doubt', async t => {
@@ -3002,20 +3134,20 @@ test('a message the lead had in its queue and then gave back joins the draft of 
 });
 
 // What main's room says of one member of a message, as the room tells it in the window the moment it comes.
-const tellRoom = (messageId, delivery) => window.dispatchEvent(new CustomEvent('agentrix:room-told', { detail: { terminalId: 't1', renewed: false,
-  messages: [{ messageId, deliveries: [{ target: { seat: 'backend' }, ...delivery }] }] } }));
-test('a role main keeps the message for is neither sent to nor refused until its room says more, also when the lead switches; only another conversation puts it in doubt', async t => {
-  const KEPT = [{ status: 'waiting', reason: 'offline' }, { status: 'queued', blockedBy: { seat: 'test', name: '测试' } }], ENDS = { started: [], queued: [], withdrawn: [], failed: FOR('后端'), unknown: FOR('后端', DOUBT) };
+const tellRoom = (messageId, delivery) => window.dispatchEvent(new CustomEvent('agentrix:room-told', { detail: { terminalId: 't1',
+  messages: [{ messageId, deliveries: require('../src/shared/room-types.ts').hearWords('t1', messageId, [{ target: { seat: 'backend' }, ...delivery }]) }] } }));
+test('a role main keeps the message for is neither sent to nor refused until its room says more, also when the lead switches: a late refusal makes no draft, and another conversation ends the wait', async t => {
+  const KEPT = [{ status: 'waiting', reason: 'offline' }, { status: 'queued', blockedBy: { seat: 'test', name: '测试' } }], ENDS = { started: [], queued: [], withdrawn: [], failed: [], unknown: FOR('后端', DOUBT) };
   for (const kept of KEPT) for (const [later, unsent] of Object.entries(ENDS)) for (const then of ['stays', 'cross', 'renew']) {
     const card = switchCard(t), view = card.open('rs1');
     card.role = async () => ({ ok: true, value: { deliveries: [{ target: { seat: 'backend' }, ...kept }] } });
     await card.write(view, 'old'); await card.picture(view, 'A'); await card.post(view); view.leave();
     const again = card.open('rs1'); await card.draw(again); tellRoom(card.ids[0], kept);
     const next = then === 'stays' ? again : await card[then](again, 'rs2'), name = `${kept.status}, ${then}, ${later}`;
-    assert.deepEqual(card.unsent(next), then === 'renew' ? ENDS.unknown : [], name);
+    assert.deepEqual(card.unsent(next), [], name);
     tellRoom(card.ids[0], { status: later });
-    assert.deepEqual(card.unsent(next), unsent, name);
-    if (then !== 'renew') assert.deepEqual(card.unsent(await card.renew(next, 'rs3')), unsent, `${name}: main’s last word, also in another conversation`);
+    assert.deepEqual(card.unsent(next), then === 'renew' ? [] : unsent, name);
+    if (then !== 'renew') assert.deepEqual(card.unsent(await card.renew(next, 'rs3')), later === 'unknown' ? FOR('后端') : [], `${name}: the owner’s own in another conversation`);
   }
 });
 
@@ -3032,11 +3164,12 @@ test('a message in the inbox of a role at work is taken: it is on no unsent draf
 // The room's real live source beside a view, handed what the view hands it and run again only for what changed. `push` is main's room:entries for the
 // owner's messages (id, each member's status, and more of the entry); `html` is what the conversation draws of them.
 function liveRoom(t) {
-  let push, effects = [], at = 0; const TEXT = `${QUOTED}old`;
+  let push, effects = [], at = 0, clicks = []; const TEXT = `${QUOTED}old`;
   const useEffect = (run, deps) => { const index = at++; if (deps.some((value, each) => value !== effects[index]?.[each])) run(); effects[index] = deps; };
   const hooks = { ...React, useEffect, useMemo: make => make(), useRef: current => ({ current }), useSyncExternalStore: (_, read) => read() };
-  const source = rendererLoader({ react: hooks, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './Markdown': { Markdown: ({ text }) => text },
-    './Timeline': { TimelineStep: ({ children }) => React.createElement('section', null, children) }, './i18n': { t: fill, currentLanguage: () => 'zh' },
+  const runtime = require('react/jsx-runtime'), jsx = make => (type, props, ...rest) => { if (props?.children === '重新发送') clicks.push(props.onClick); return make(type, props, ...rest); };
+  const source = rendererLoader({ react: hooks, 'react/jsx-runtime': { ...runtime, jsx: jsx(runtime.jsx), jsxs: jsx(runtime.jsxs) }, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
+    './Markdown': { Markdown: ({ text }) => text }, './Timeline': { TimelineStep: ({ children }) => React.createElement('section', null, children) }, './i18n': { t: fill, currentLanguage: () => 'zh' },
     './useSeatNames.ts': { useTeam: () => ({ names: new Map(TEAM.map(({ seat, name }) => [seat, { name, custom: true }])), lead: 'lead' }) },
     './room-mentions.ts': require('../src/features/reading/room-mentions.ts'), './workspace-gone.ts': require('../src/shared/workspace-gone.ts'),
     // One count of conversations for the room and the drafts, as in the window.
@@ -3049,23 +3182,26 @@ function liveRoom(t) {
     RoomLiveSource({ ...props, onInserts: list => { drawn = list; } }); view.tree();
     return { drawn, props };
   };
-  return { run, above: (...ids) => showInHistory('p1', 't1', ids), html: view => run(view).drawn.map(({ node }) => renderToStaticMarkup(node)).join('\n'),
-    push: (id, each, more) => push({ projectId: 'p1', terminalId: 't1', entries: [{ id: `s:room:${id}`, at: 1, speaker: { kind: 'owner' },
+  const html = view => { clicks = []; return run(view).drawn.map(({ node }) => renderToStaticMarkup(node)).join('\n'); };
+  // press: the owner's click on each 重新发送 it draws.
+  return { run, html, above: (...ids) => showInHistory('p1', 't1', ids), press: view => { html(view); clicks.forEach(click => click()); },
+    push: (id, each, more) => push({ projectId: 'p1', terminalId: 't1', conversation: `talk-${MAIN.at}`, entries: [{ id: `s:room:${id}`, at: 1, speaker: { kind: 'owner' },
+      conversation: saidIn(id, more?.segmentId),
       blocks: [{ kind: 'text', text: TEXT }, { kind: 'images', items: [{ status: 'ready', src: PICTURE('A') }] }], targets: Object.keys(each).map(seat => ({ seat })),
       deliveries: Object.entries(each).map(([seat, status]) => ({ target: { seat }, runId: null, status })), ...more }] }),
     // Main began another conversation: every pane drops its entries.
-    replace: () => push({ projectId: 'p1', terminalId: 't1', entries: [], replace: true }) };
+    replace: () => { if (!MAIN.ahead) MAIN.at++; MAIN.ahead = false; push({ projectId: 'p1', terminalId: 't1', entries: [], replace: true, conversation: `talk-${MAIN.at}` }); } };
 }
 const roomAnswer = each => ({ ok: true, value: { deliveries: Object.entries(each).map(([seat, status]) => ({ target: { seat }, runId: null, status })) } });
 
-test('a member main gave up on a day later is on an unsent draft: the lead took the same message, or the lead changed and the history above draws it', async t => {
+test('a member main gave up on a day later is on no draft: the room offers the message once, also when the lead took it or changed and the history above draws it', async t => {
   const both = switchCard(t), view = both.open('rs1'), room = liveRoom(t); room.run(view);
   both.role = async () => roomAnswer({ backend: 'waiting' });
   await both.write(view, 'old'); await both.mark(view, 'lead'); await both.picture(view, 'A'); await both.post(view);
   room.push(both.ids[0], { backend: 'waiting' }, { withLead: true }); room.run(view);
   assert.deepEqual([both.sends.length, both.unsent(view)], [1, []], 'the lead has it, and the member is still awaited');
-  room.push(both.ids[0], { backend: 'failed' }, { withLead: true }); room.run(view);
-  assert.deepEqual(both.unsent(view), FOR('后端'));
+  room.push(both.ids[0], { backend: 'failed' }, { withLead: true });
+  assert.deepEqual([room.html(view).match(/重新发送/g)?.length, both.unsent(view)], [1, []]);
 
   const alone = switchCard(t), first = alone.open('rs1'), later = liveRoom(t); later.run(first);
   alone.role = async () => roomAnswer({ backend: 'waiting' });
@@ -3073,8 +3209,7 @@ test('a member main gave up on a day later is on an unsent draft: the lead took 
   const [id] = alone.ids; later.push(id, { backend: 'waiting' }); assert.match(later.html(first), /等后端上线/);
   const next = await alone.cross(first, 'rs2'); later.above(`s:room:${id}`);
   later.push(id, { backend: 'failed' });
-  assert.equal(later.html(next), '', 'the history above the switch line draws the message, with no button');
-  assert.deepEqual(alone.unsent(next), FOR('后端'));
+  assert.deepEqual([later.html(next).match(/重新发送/g)?.length, alone.unsent(next)], [1, []]);
 });
 
 test('a role’s last word finds its send whenever it comes, before main’s answer too; one main cannot tell of stands as unknown, and its bubble says so with no 重新发送', async t => {
@@ -3099,13 +3234,81 @@ test('重新发送 is on the bubble only of a message this window has no record 
   card.members = async () => ({ ok: false, error: 'no team' }); again(); await card.draw(view);
   assert.deepEqual([asked, buttons()], [[], 1], 'the team could not be read: nothing went and the button stays');
   card.members = async () => ({ ok: true, value: TEAM }); again(); again(); await card.draw(view);
-  assert.deepEqual([asked, card.unsent(view), buttons()], [[['backend']], [[`${QUOTED}old`, '发给 后端 · 1 张图片']], 0]);
+  assert.deepEqual([asked, card.unsent(view), buttons()], [[['backend']], [['old', '发给 后端 · 1 张图片 · 带引用']], 0]);
   room.push('m4', { backend: 'failed', test: 'failed' }); assert.equal(buttons(), 1, 'a member no record stands for keeps it');
   // Fifty bubbles later the room's own copy of the message is drawn, and the record still decides.
   const [id] = card.ids; room.push(id, { backend: 'failed' }); card.role = async () => delivered('backend');
   for (let count = 0; count < 50; count++) await view.parts.sendToRoom({ projectId: 'p1', terminalId: 't1', targets: [TEAM[1]], text: `later ${count}` });
   assert.ok(!view.parts.roomSent('t1').some(({ messageId }) => messageId === id));
   assert.match(room.html(view), new RegExp(`data-room-entry="s:room:${id}".*未送达`)); assert.equal(buttons(), 1);
+});
+
+test('the answer to a send is main’s record too: who has the message by it has it for good, also when the room later names them by the run the answer gave', async t => {
+  for (const [runId, target] of [[null, { seat: 'backend' }], ['run-answered', { runId: 'run-answered' }]]) {
+    const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view);
+    card.role = async () => ({ ok: true, value: { deliveries: [{ target: { seat: 'backend' }, runId, status: 'delivered' }] } });
+    await card.write(view, 'old'); await card.post(view);
+    room.push(card.ids[0], {}, { ...SAID, targets: [target], deliveries: [{ target, runId: null, status: 'failed', reason: 'x' }] }); await card.draw(view);
+    const html = room.html(view); assert.match(html, /已送达/); assert.doesNotMatch(html, /未送达|重新发送/); assert.deepEqual(card.unsent(view), []);
+  }
+});
+
+test('every way to send a message again tells main which one it was: a draft taken back and the room’s 重新发送; a message of its own names none', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t), named = [], { send } = window.agentrix.room; room.run(view);
+  window.agentrix.room.send = (project, terminal, input) => { named.push('resendOf' in input ? input.resendOf : null); return send(project, terminal, input); };
+  card.role = async () => roomAnswer({ backend: 'failed' });
+  await card.write(view, 'old'); await card.picture(view, 'A'); await card.post(view); card.takeBack(view); await card.post(view);
+  card.takeBack(view); await card.post(view, 'something else');
+  room.push('m4', { backend: 'failed' });
+  room.run(view).props.resend.send('m4', { text: 'old', images: [] }, [{ name: '后端', seat: 'backend', status: 'failed' }]); await card.draw(view);
+  assert.deepEqual(named, [null, card.ids[0], null, 'm4']);
+});
+
+// What the room has of the owner's message in words alone, and what went to main's room by each send: the members, the words and the message it sends again.
+const SAID = { blocks: [{ kind: 'text', text: `${QUOTED}old` }] }, TO_AGAIN = id => [['backend'], `${QUOTED}old`, id];
+function sendsNamed() {
+  const named = [], { send } = window.agentrix.room;
+  window.agentrix.room.send = (project, terminal, input) => { named.push([input.targets.map(({ seat }) => seat), input.text, input.resendOf]); return send(project, terminal, input); };
+  return named;
+}
+
+test('the room’s 重新发送 refused at once waits as a whole draft, its quote apart; taken back, it names the newest message main has, by the answer or by the mark on the one before', async t => {
+  for (const marked of [false, true]) {
+    const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view); const named = sendsNamed();
+    card.role = async () => roomAnswer({ backend: 'failed' });
+    room.push('m1', { backend: 'failed' }, SAID); room.press(view); await card.draw(view);
+    assert.deepEqual(card.unsent(view), [['old', MARKED]]);
+    if (marked) room.push('m1', {}, { ...SAID, deliveries: [{ target: { seat: 'backend' }, runId: null, status: 'failed', resentAs: card.ids[0] }] });
+    card.takeBack(view); assert.deepEqual(card.shown(view), WHOLE('old'));
+    await card.post(view); assert.deepEqual(named, [TO_AGAIN('m1'), TO_AGAIN(card.ids[0])]);
+  }
+});
+
+test('sent again from the room and refused late, a message is on no draft: the room offers the new one, once', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view);
+  card.role = async () => roomAnswer({ backend: 'queued' });
+  room.push('m1', { backend: 'failed' }, SAID); room.press(view); await card.draw(view);
+  assert.doesNotMatch(room.html(view), /重新发送/);
+  const [id] = card.ids; room.push(id, { backend: 'queued' }, SAID); room.push(id, { backend: 'failed' }, SAID); await card.draw(view);
+  assert.deepEqual([card.unsent(view), room.html(view).match(/重新发送/g)?.length, room.run(view).drawn.some(({ key }) => key === `refused:s:room:${id}`)], [[], 1, true]);
+});
+
+test('a member sent the message again, or who got it, while the team is read for 重新发送 is sent nothing', async t => {
+  for (const [meanwhile, sends] of [[{ status: 'failed', resentAs: 'm9' }, 0], [{ status: 'delivered' }, 0], [{ status: 'failed' }, 1]]) {
+    const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t), team = Promise.withResolvers(); room.run(view);
+    const word = said => room.push('m1', {}, { ...SAID, deliveries: [{ target: { seat: 'backend' }, runId: null, ...said }] });
+    word({ status: 'failed' }); card.members = () => team.promise;
+    room.press(view); word(meanwhile); team.resolve({ ok: true, value: TEAM }); await card.draw(view);
+    assert.deepEqual([card.ids.length, card.unsent(view)], [sends, []]);
+    closeTerminal();
+  }
+});
+
+test('an answer that says the message was sent to the member again already leaves nothing to send: no draft and no button', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view);
+  card.role = async () => ({ ok: true, value: { deliveries: [{ target: { seat: 'backend' }, runId: null, status: 'failed', reason: 'x', resentAs: 'm9' }] } });
+  await card.write(view, 'old'); await card.post(view);
+  assert.deepEqual([card.unsent(view), /重新发送/.test(room.html(view))], [[], false]);
 });
 
 test('what main says before a new conversation is its last word, also when its answer to the send comes after: only who refused it stands on the draft', async t => {
@@ -3120,24 +3323,23 @@ test('what main says before a new conversation is its last word, also when its a
   assert.deepEqual([card.talks.at(-1)[0], card.unsent(next)], [['frontend'], []], 'who has it never gets it again');
 });
 
-test('a new conversation main tells of late puts only the old one’s messages in doubt, and drops nothing the room said in the new one', async t => {
+test('a new conversation main tells of late ends the wait for the old one’s messages alone, and drops nothing the room said in the new one', async t => {
   const card = switchCard(t), view = card.open('rs1'), begun = Promise.withResolvers(), waits = async () => roomAnswer({ backend: 'waiting' });
   window.agentrix.nativeSession.newConversation = () => begun.promise; card.role = waits;
   await card.write(view, 'old'); await card.picture(view, 'A'); await card.post(view); await card.post(view, '/new'); view.leave();
   const next = card.open('rs2'); await card.draw(next); await card.write(next, 'new'); await card.post(next);
   assert.deepEqual(card.unsent(next), [], 'both are still awaited');
   begun.resolve({ ok: true, value: { runtimeSessionId: 'rs2' } }); await card.draw(next);
-  assert.deepEqual([card.unsent(next), next.forgotten], [FOR('后端', DOUBT), []]);
-  tellRoom(card.ids[1], { status: 'failed' });
-  assert.deepEqual(card.unsent(next), [...FOR('后端', DOUBT), ['new', MARKED]], 'main still tells how the new one ended');
+  for (const id of card.ids) tellRoom(id, { status: 'unknown' });
+  assert.deepEqual([card.unsent(next), next.forgotten], [[['new', `${MARKED}${DOUBT}`]], []], 'main still tells how the new one ended');
 });
 
 // The bubbles of the messages to members this window drew for the terminal, by their last line.
 const bubblesOf = view => view.parts.roomSent('t1').map(({ text }) => text.split('\n').at(-1));
-test('a new conversation takes the old one’s bubbles away by where each was sent, also when main tells of it late: one already sent in the new one stays, and so does every unsent draft', async t => {
+test('a new conversation takes the old one’s bubbles away by where each was sent, also before main tells of it: one already sent in the new one stays, and so does every unsent draft', async t => {
   const card = switchCard(t), first = card.open('rs1'), begun = Promise.withResolvers();
   await card.write(first, 'before the switch'); await card.post(first);
-  const view = await card.cross(first, 'rs2');
+  const view = await card.cross(first, 'rs2'), page = window;
   card.role = async () => roomAnswer({ backend: 'failed' }); await card.write(view, 'refused'); await card.post(view);
   card.role = async () => delivered('backend');
   window.agentrix.nativeSession.newConversation = async () => ({ ok: false, error: 'busy' }); await card.post(view, '/new'); await card.draw(view);
@@ -3145,9 +3347,10 @@ test('a new conversation takes the old one’s bubbles away by where each was se
   window.agentrix.nativeSession.newConversation = () => begun.promise; await card.post(view, '/new');
   // Sent again from the old conversation's own bubble while main still begins the new one.
   view.find(node => node.props?.onInserts).props.resend.send('m0', { text: 'again', images: [] }, [{ name: '后端', seat: 'backend', status: 'failed' }]); await turns();
-  view.leave(); const next = card.open('rs3'); await card.draw(next); await card.write(next, 'new'); await card.post(next);
+  view.leave(); const next = card.open('rs3'); page.agentrix = window.agentrix; globalThis.window = page;
+  await card.draw(next); await card.write(next, 'new'); await card.post(next);
   const unsent = card.unsent(next);
-  assert.deepEqual(bubblesOf(next), ['before the switch', 'refused', 'again', 'new']);
+  assert.deepEqual(bubblesOf(next), ['new']);
   begun.resolve({ ok: true, value: { runtimeSessionId: 'rs3' } }); await card.draw(next);
   assert.deepEqual([bubblesOf(next), card.unsent(next), unsent[0]], [['new'], unsent, ['refused', MARKED]]);
 });
@@ -3184,7 +3387,7 @@ test('an unsent draft of a message that may have arrived says that sending it ag
 // What ends after a wait, and what main says between two views (the conversation is the terminal's, not a view's).
 test('main’s last word that comes while no view is drawn, the room cleared right after it, still decides who stands on the draft', async t => {
   const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t), begun = Promise.withResolvers(); room.run(view);
-  card.role = async () => roomAnswer({ backend: 'waiting', frontend: 'waiting' });
+  card.role = () => new Promise(() => {});
   await card.write(view, 'old'); await card.mark(view, 'frontend'); await card.picture(view, 'A'); await card.post(view);
   window.agentrix.nativeSession.newConversation = () => begun.promise; await card.post(view, '/new'); view.leave();
   room.push(card.ids[0], { backend: 'started', frontend: 'failed' }); room.replace();
@@ -3289,7 +3492,8 @@ test('a bubble and its send record keep main’s last word on each member when a
   answer.resolve(roomAnswer({ backend: 'waiting', frontend: 'waiting' })); await card.draw(view); steady('the answer to the send');
   room.push(id, { backend: 'started' }); steady('a push of one member');
   room.push(id, { backend: 'started', frontend: 'unknown' }); steady('unknown after a refusal');
-  room.replace(); steady('the room cleared');
+  // Cleared for another conversation: the bubble goes, and the draft stays with who refused it.
+  room.replace(); assert.deepEqual([said(), card.unsent(view)], ['', FOR('前端')]);
 });
 
 test('a command main refuses once another conversation began waits among the unsent drafts, never in the new one’s box', async t => {
@@ -3298,12 +3502,57 @@ test('a command main refuses once another conversation began waits among the uns
     card.shell = () => ran.promise; await card.draw(view); await card.post(view, '!make');
     const next = await card[then](view, 'rs2'); ran.resolve(OFFLINE); await card.draw(next);
     assert.deepEqual([next.box().props.value, card.unsent(next)], then === 'cross' ? ['!make', []] : ['', [['!make', '发给 总指挥']]], then);
+    assert.deepEqual(whyOf(next), then === 'cross' ? [] : ['总指挥 未送达：offline'], then);
   }
+});
+
+// What the message box says of the draft in it, above the words.
+const hintsOf = view => elements(view.tree()).filter(node => node.props.className === 'reading-attachments').flatMap(elements).filter(node => node.type === 'span').map(({ props }) => props.children)
+  .filter(words => typeof words === 'string');
+const UNSURE = '送达状态未知，重发可能重复', LOST = '原来的 1 张图片没有保留，请重新附图', WHOM = '无法确认原来的收件人，请重新选择';
+test('what a draft lacks and that it may have arrived is said among the unsent ones and in the box, and still is after a reload and another switch, until a picture is attached', async t => {
+  const card = switchCard(t); let view = card.open('rs1');
+  const again = async (id, changeId) => {
+    await card.move(view, 'preparing', { changeId }); await card.move(view, 'switching', { changeId }); reload();
+    view = card.open(id); card.hook.set({ runtimeId: id }); await card.move(view, 'switching', { changeId }); await card.bring(view, changeId); await card.move(view, 'stable', { changeId, outcome: 'switched' });
+  };
+  card.role = async () => roomAnswer({ backend: 'unknown' }); await card.write(view, 'old'); await card.post(view);
+  card.hook.module.bringBack({ terminalId: 't1', messageId: 'm1', text: '', quote: null, missing: 1, refused: [{ person: 'backend', member: TEAM[1] }] }); await card.draw(view);
+  assert.deepEqual([card.unsent(view), whyOf(view)], [[['old', `${MARKED}${DOUBT}`], ['', '发给 后端']], [null, `后端 未送达 · ${LOST}`]]);
+  card.takeBack(view); assert.deepEqual(hintsOf(view), [UNSURE]); await again('rs2', 4);
+  assert.deepEqual([hintsOf(view), whyOf(view)], [[UNSURE], [`后端 未送达 · ${LOST}`]]);
+  card.takeBack(view); await again('rs3', 5);
+  assert.deepEqual([hintsOf(view), card.unsent(view)], [[LOST], [['old', `${MARKED}${DOUBT}`]]]);
+  await card.picture(view, 'B'); assert.ok(!hintsOf(view).includes(LOST));
+});
+
+test('重新发送 for a member nobody knows answers the click: the words wait without anybody to go to, and go out once the owner marks whom they are for', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view);
+  room.push('m1', {}, { ...SAID, deliveries: [{ target: { runId: 'gone' }, runId: null, status: 'failed', reason: 'x' }] });
+  room.press(view); await card.draw(view); room.press(view); await card.draw(view);
+  assert.deepEqual([card.unsent(view), whyOf(view), room.html(view).match(/重新发送/g)], [[['old', '带引用']], [WHOM], null]);
+  card.takeBack(view); await card.post(view);
+  assert.deepEqual([card.sends, card.talks, card.shown(view), hintsOf(view)], [[], [], ['old', [], 'the plan', []], []], 'nothing is guessed');
+  const alerts = () => elements(view.tree()).filter(node => node.props?.role === 'alert').map(({ props }) => props.children);
+  assert.deepEqual(alerts(), [WHOM], 'said once, as long as it holds');
+  await card.mark(view, 'backend'); assert.deepEqual([hintsOf(view), alerts()], [[], []], 'no sentence of it is left'); await card.post(view);
+  assert.deepEqual([card.sends, card.talks], [[], [TO_BACKEND('old')]]);
+});
+
+test('a member marked again on a draft taken back makes it a message of its own for everyone marked, and the room offers the first one to who refused it', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t); room.run(view); const named = sendsNamed();
+  card.role = async () => roomAnswer({ backend: 'failed', frontend: 'delivered' });
+  await card.write(view, 'old'); await card.mark(view, 'frontend'); await card.post(view); const [id] = card.ids;
+  room.push(id, { backend: 'failed', frontend: 'delivered' }, SAID); assert.doesNotMatch(room.html(view), /重新发送/);
+  card.takeBack(view); await card.mark(view, 'frontend'); assert.match(room.html(view), /重新发送/);
+  room.push(id, { backend: 'failed', frontend: 'delivered' }, SAID); card.role = async () => roomAnswer({ backend: 'delivered', frontend: 'delivered' }); await card.post(view);
+  assert.deepEqual(named.at(-1), [['backend', 'frontend'], `${QUOTED}old`, undefined]);
 });
 
 // Every way two can answer a send, in either order, with another session drawn at any point (the lead switched, or a new conversation began), and whatever
 // the owner did meanwhile with the draft it left.
-// Expected is the rule read off the end: whoever main told as having it is on no draft, whoever it did not is on one.
+// Expected is the rule read off the end: whoever main told as having it is on no draft, whoever it did not is on one. A draft the owner changed, or there when
+// another conversation began, is their own: no later word changes it. Who answers only after that has a draft too, apart from that one.
 test('who stands on which draft of a send follows from what main said of each alone, in any order, across sessions and beside what the owner made of it', t => {
   const { module: drafts } = switchCard(t).hook, { toldBy } = words(), SAYS = { pending: 'waiting', taken: 'delivered', refused: 'rejected', unknown: 'unknown' };
   const seats = draft => draft.targets.map(target => target.seat), whole = { text: 'old', images: [PICTURE('A')], quote: { who: '前端', excerpt: 'the plan' } };
@@ -3311,8 +3560,10 @@ test('who stands on which draft of a send follows from what main said of each al
   let checked = 0;
   const check = (first, said, cross, back, renewed) => {
     const id = `table-${checked}`, second = first === 'lead' ? 'backend' : 'lead', name = `${first} ${said[first]}, then ${second} ${said[second]}; another ${renewed ? 'conversation' : 'session'}: ${cross}; taken back: ${back}`;
-    const lost = who => who === 'lead' || renewed, gone = ['before', 'between'].includes(cross), box = () => drafts.draftsOf(id).box;
-    const crossAt = point => { if (cross !== point) return; if (renewed) drafts.loseTouch(id); drafts.keepCards(id, 'rs2', []); };
+    const lost = who => who === 'lead' && !renewed, gone = ['before', 'between'].includes(cross), box = () => drafts.draftsOf(id).box;
+    // Whose draft was there when another conversation began.
+    const left = who => renewed && (cross === 'after' || cross === 'between' && who === first);
+    const crossAt = point => { if (cross !== point) return; if (renewed) drafts.leaveConversation(id, 'rs1'); drafts.keepCards(id, 'rs2', []); };
     // Who is on the draft when the owner takes it back, between the two answers.
     const on = MEMBERS.filter(who => who === first && said[who] !== 'pending' ? said[who] !== 'taken' : gone && lost(who));
     if (back !== 'no' && !on.length) return;
@@ -3329,11 +3580,12 @@ test('who stands on which draft of a send follows from what main said of each al
     const held = { no: [], edited: mine, 'for another': [...others, 'frontend'], 'sent again': [], 'as it was': said[second] === 'taken' ? others : mine }[back];
     const listed = MEMBERS.filter(who => ['refused', 'unknown'].includes(end(who))
       && (!mine.includes(who) || who === second && said[who] === 'refused' && ['edited', 'for another'].includes(back)));
-    const { text, images, quote } = box(), { unsent } = drafts.draftsOf(id), doubt = who => end(who) === 'unknown';
+    const { text, images, quote } = box(), { unsent } = drafts.draftsOf(id), doubt = who => !left(who) && end(who) === 'unknown', own = ['edited', 'for another'].includes(back);
     assert.deepEqual([{ text, images, quote }, seats(box()), drafts.isUnsure(id, box())],
-      [held.length ? { ...whole, text: back === 'edited' ? 'new' : 'old' } : { text: '', images: [], quote: null }, held, back !== 'edited' && held.some(doubt)], `in the box: ${name}`);
+      [held.length ? { ...whole, text: back === 'edited' ? 'new' : 'old' } : { text: '', images: [], quote: null }, held, !own && held.some(doubt)], `in the box: ${name}`);
+    const each = renewed && cross === 'between' ? [first, second].filter(who => listed.includes(who)).map(who => [who]) : listed.length ? [listed] : [];
     assert.deepEqual(unsent.map(draft => [draft.text, draft.images, draft.quote, seats(draft), drafts.isUnsure(id, draft)]),
-      listed.length ? [[whole.text, whole.images, whole.quote, listed, listed.some(doubt)]] : [], `among the unsent ones: ${name}`);
+      each.map(of => [whole.text, whole.images, whole.quote, of, of.some(doubt)]), `among the unsent ones: ${name}`);
     checked++;
   };
   for (const first of MEMBERS) for (const lead of Object.keys(SAYS)) for (const backend of Object.keys(SAYS)) for (const cross of POINTS) {
@@ -3469,7 +3721,7 @@ test('main’s copy holds the box and the last 100 unsent messages within its li
   assert.equal(card.unsent(view).length, 230);
 });
 
-test('the draft keeps its text when individual, count and combined picture limits would cause main to refuse it', async () => {
+test('a draft keeps its text and says how many pictures it lacks when individual, count and combined limits would cause main to refuse them', async () => {
   const { validHandoff } = require('../electron/features/native-session/validate.cjs');
   const image = (size, kind = 'png') => `data:image/${kind};base64,` + 'A'.repeat(size);
   const mib = 1024 * 1024, large = image(9 * mib), oversized = image(10 * mib), small = image(4), invalid = 'data:image/png;base64,%%';
@@ -3486,9 +3738,9 @@ test('the draft keeps its text when individual, count and combined picture limit
     hook.set({ state }); hook.render(); await settle();
     assert.equal(validHandoff(answers[0]), true);
     const { draft } = answers[0].handoff;
-    assert.equal(draft.text, 'current draft');
-    assert.deepEqual(draft.images.map(value => value.length), [large.length, large.length, large.length, ...Array(5).fill(small.length)]);
-    assert.deepEqual(draft.undelivered, [{ clientMessageId: 'unsent', text: 'keep these words', images: [small] }]);
+    assert.deepEqual([draft.text, draft.images, draft.undelivered], ['', [], []]);
+    assert.deepEqual(draft.rooms.map(({ text, box, images, missingImages }) => [text, box, images.map(value => value.length), missingImages]),
+      [['current draft', true, [large.length, large.length, large.length, ...Array(5).fill(small.length)], 4], ['keep these words', undefined, [], 2], ['', undefined, [], 1]]);
     assert.equal(hook.render().locked, true);
   } finally { hook.done(); }
 });
@@ -4300,4 +4552,35 @@ test('the owner’s first message sent before this session ran goes once the ses
       assert.equal(sends.length, 1, 'never sent twice');
     } finally { view.done(); }
   }
+});
+
+// ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+async function drawnPage(t, body, sheets) {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1600, height: 900 } });
+  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
+  return page;
+}
+
+test('drawn: each card’s role notice keeps above its own message box however tall it grows, and a failed switch is read whole in a narrow card', browserTest, async t => {
+  const split = (id, draft, width) => `<section id="${id}" style="position:absolute;display:flex;top:0;left:${id === 'a' ? 0 : 700}px;width:${width}px;height:600px"><div class="terminal-split-body">
+    <div class="native-path-note" role="status"><div class="native-path-summary"><svg width="14" height="14"></svg><span>${'Could not switch to the new orchestrator. '.repeat(4)}</span><button class="button secondary small">Retry the switch</button><button class="icon-button">x</button></div></div>
+    <div class="reading-view"><div class="reading-scroll-area"><div class="reading-scroll"></div></div><div class="reading-composer"><textarea>${draft}</textarea></div></div>
+    <div class="native-toast native-toast-dismissible" role="status">${'Roles now run with the same account. '.repeat(4)}</div></div></section>`;
+  const page = await drawnPage(t, split('a', 'one line', 475) + split('b', 'one\ntwo\nthree\nfour', 640), ['features/workspace/workspace.css', 'features/reading/reading.css', 'features/native-session/native-session.css', 'features/native-session/native-panel.css']);
+  const cards = await page.evaluate(() => ['a', 'b'].map(id => {
+    const at = selector => document.querySelector(`#${id} ${selector}`), box = selector => at(selector).getBoundingClientRect(), words = at('.native-path-summary > span'), note = box('.native-path-note');
+    return { above: Math.round(box('.reading-scroll-area').bottom - box('.native-toast').bottom), clear: box('.native-toast').bottom <= box('.reading-composer').top, box: Math.round(box('.reading-composer').height),
+      cut: words.scrollWidth > words.clientWidth, inside: note.left >= box('.terminal-split-body').left && note.right <= box('.terminal-split-body').right, lines: note.height > 40 };
+  }));
+  for (const { box, ...card } of cards) assert.deepEqual(card, { above: 12, clear: true, cut: false, inside: true, lines: true }, `message box ${box}px`);
+  assert.ok(cards[1].box > cards[0].box, 'the second card’s box is the taller one');
 });

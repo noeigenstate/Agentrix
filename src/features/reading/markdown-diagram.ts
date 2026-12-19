@@ -125,14 +125,14 @@ async function finish(svg: string, font: string): Promise<Drawing> {
 const waiting = new Map<HTMLElement, DiagramLabels>();
 function nextWanted(): Wanted | undefined {
   for (const reply of waiting.keys()) {
-    for (const { source, key, font } of missing(reply)) {
-      const prepared = drawings.has(key) ? 'kind' : prepareDiagram(source);
+    for (const { source, key, font, over } of missing(reply)) {
+      const prepared = over || drawings.has(key) ? 'kind' : prepareDiagram(source);
       if (typeof prepared !== 'string') return { key, font, prepared };
     }
   }
 }
 // Not once it is late (drawNext): its source is then kept as its answer.
-const isWanted = (key: string) => !drawings.has(key) && [...waiting.keys()].some(reply => missing(reply).some(diagram => diagram.key === key));
+const isWanted = (key: string) => !drawings.has(key) && [...waiting.keys()].some(reply => missing(reply).some(diagram => !diagram.over && diagram.key === key));
 
 // One drawing at a time, and its picture in a task after it, so the window paints and answers in between.
 let working = false;
@@ -185,7 +185,7 @@ function diagramSheet() {
   return sheet;
 }
 
-// A diagram the window refuses says why in one line above its source.
+// A diagram the window refuses, or one past a reply's first SHOWN, says why in one line above its source.
 function refuse(frame: HTMLElement, label: string) {
   const line = document.createElement('p'); line.className = 'reading-diagram-note'; line.textContent = label;
   frame.querySelector(':scope > .reading-diagram-note')?.remove();
@@ -194,16 +194,28 @@ function refuse(frame: HTMLElement, label: string) {
 
 export const hasDiagrams = (html: string | null | undefined) => !!html?.includes(DIAGRAM_SOURCE);
 
-// The source button's word, and the line above a refused diagram by its reason.
-export type DiagramLabels = Record<'source' | Refusal, string>;
+// The source button's word, and the line above a diagram not drawn by its reason ('more': a reply draws SHOWN).
+export type DiagramLabels = Record<'source' | 'more' | Refusal, string>;
 
-// The first SHOWN diagrams of a reply on the page that do not show this theme's drawing yet.
+// The face diagrams are drawn in, the window's own (--font-ui). A reply with a diagram asks for it before its new words go
+// into the page (Markdown.tsx), and it is read again only when the page's root changes (a theme, or a face set on it).
+// From those words until their pictures are back nothing may read a style or a size: in this window that lays the whole page
+// out, and the reply, shorter while its diagrams are still their source, would pull the conversation up from its end.
+let font = '';
+const readFont = () => { font = getComputedStyle(document.documentElement).fontFamily; };
+export function keepFont() {
+  if (font) return;
+  readFont();
+  new MutationObserver(readFont).observe(document.documentElement, { attributes: true });
+}
+
+// The diagrams of a reply on the page that do not show this theme's drawing or their line yet; over: past the first SHOWN.
 function missing(reply: HTMLElement) {
   if (!reply.isConnected) return [];
-  const theme = currentTheme(), font = getComputedStyle(reply).fontFamily;
-  return [...reply.querySelectorAll<HTMLElement>(`.reading-code:has(> pre.${DIAGRAM_SOURCE})`)].slice(0, SHOWN).map(frame => {
+  const theme = currentTheme();
+  return [...reply.querySelectorAll<HTMLElement>(`.reading-code:has(> pre.${DIAGRAM_SOURCE})`)].map((frame, index) => {
     const pre = frame.querySelector(':scope > pre')!, source = pre.textContent ?? '';
-    return { frame, pre, source, font, key: `${theme}\n${font}\n${source}` };
+    return { frame, pre, source, font, key: `${theme}\n${font}\n${source}`, over: index >= SHOWN };
   }).filter(({ frame, key }) => frame.dataset.drawn !== key);
 }
 
@@ -212,8 +224,8 @@ function missing(reply: HTMLElement) {
 // moves; after a theme change the old drawing stays until the new one goes in. One that cannot be put in stays its source.
 function place(reply: HTMLElement, labels: DiagramLabels) {
   let waits = false;
-  for (const { frame, pre, source, key } of missing(reply)) {
-    let drawing = drawings.get(key);
+  for (const { frame, pre, source, key, over } of missing(reply)) {
+    let drawing: Drawing | 'more' | undefined = over ? 'more' : drawings.get(key);
     if (drawing === undefined) {
       const prepared = prepareDiagram(source);
       if (typeof prepared !== 'string') { waits = true; continue; }

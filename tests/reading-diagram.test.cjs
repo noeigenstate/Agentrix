@@ -82,15 +82,20 @@ async function harness(dir, alias = {}) {
   fs.writeFileSync(path.join(dir, 'entry.tsx'), [
     `import { flushSync } from ${at('node_modules/react-dom/index.js')};`,
     `import { createRoot } from ${at('node_modules/react-dom/client.js')};`,
-    `import { createElement } from ${at('node_modules/react/index.js')};`,
+    `import { createElement, useRef } from ${at('node_modules/react/index.js')};`,
     `import { Markdown } from ${at('src/features/reading/Markdown.tsx')};`,
+    `import { useStickToBottom } from ${at('src/features/reading/useStickToBottom.ts')};`,
     `import { sanitizeDiagram } from ${at('src/features/reading/markdown-diagram.ts')};`,
     `import { dressDiagram } from ${at('src/features/reading/diagram-look.ts')};`,
     `import { readingMarked } from ${at('src/features/reading/markdown-escape.ts')};`,
     ...['src/shared/styles/themes.css', 'src/shared/styles/typography.css', 'src/features/reading/reading.css'].map(file => `import ${at(file)};`),
-    'const view = createRoot(document.getElementById("root"));',
+    'const view = createRoot(document.getElementById("root")), entries = [{ id: "reply" }];',
+    'const Follow = ({ text }: { text: string }) => { const scroller = useRef(null), content = useRef(null); useStickToBottom(scroller, content, entries, "c");',
+    '  return createElement("div", { className: "reading-view", style: { display: "flex", height: 300 } }, createElement("div", { ref: scroller, className: "reading-scroll" },',
+    '    createElement("div", { ref: content, className: "reading-content" }, createElement(Markdown, { text })))); };',
     '(window as any).harness = { sanitizeDiagram, dressDiagram, parse: (text: string) => readingMarked.parse(text, { breaks: true }),',
-    '  show: (text: string, key = "") => flushSync(() => view.render(createElement(Markdown, { text, key }))),',
+    '  show: (text: string, key = "", paths?: "short") => flushSync(() => view.render(createElement(Markdown, { text, key, paths }))),',
+    '  follow: (text: string) => flushSync(() => view.render(createElement(Follow, { text }))),',
     '  inside: (selector: string) => [...document.querySelectorAll(".reading-diagram")].flatMap(picture => [...picture.shadowRoot!.querySelectorAll(selector)]) };',
   ].join('\n'));
   const { build } = await import(pathToFileURL(path.join(root, 'node_modules/vite/dist/node/index.js')).href);
@@ -241,7 +246,8 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
       });
       await page.evaluate(text => window.harness.show(text), fences(sources));
       await page.waitForFunction(([drawn, refused]) => window.harness.inside('.drawing > svg').length === drawn
-        && document.querySelectorAll('.reading-diagram-note').length === refused, [Math.min(sources.length, 6) - refused, refused]);
+        && [...document.querySelectorAll('.reading-code')].slice(0, 6).filter(frame => frame.querySelector('.reading-diagram-note')).length === refused,
+      [Math.min(sources.length, 6) - refused, refused]);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
       return page.evaluate(() => { window.__beat.on = false; return window.__beat.gap; });
     };
@@ -262,6 +268,61 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     await page.evaluate(text => window.harness.show(text), fences(everyday));
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.reading-code')].map(frame => !!frame.querySelector('.reading-diagram'))),
       [true, true, true, true, true, true, false]);
+  });
+
+  await t.test('the diagrams past the sixth of a reply stay their source with a line saying so, in the same commit as the words', async () => {
+    const eight = fences(Array.from({ length: 8 }, (_, index) => `pie title 图 ${index}\n  "通过" : ${index + 1}\n`));
+    const notes = () => [...document.querySelectorAll('.reading-code')].map(frame => frame.querySelector(':scope > .reading-diagram-note + pre')?.previousSibling.textContent ?? '');
+    const told = shown => { assert.deepEqual(shown.map(Boolean), [...Array(6).fill(false), true, true]); for (const note of shown.slice(6)) assert.match(note, /最多画 6 张图|at most 6 diagrams/); };
+    told(await page.evaluate(`(window.harness.show(${JSON.stringify(eight)}), (${notes})())`));
+    await page.waitForFunction(() => window.harness.inside('.drawing > svg').length === 6);
+    told(await page.evaluate(`(window.harness.show(${JSON.stringify(eight + '\n\n后文')}), (${notes})())`));
+  });
+
+  await t.test('a reply growing under its drawn diagrams stays at the bottom in every paint, also while its height stays the same; scrolled up it stays put, and back at the end it follows again', async () => {
+    const other = await browser.newPage();
+    // In the app's window reading any element's style, the page's root too, lays the whole page out: its sheets have rules that
+    // follow the layout (:has(), anchors). Which rules do so changes with the browser, so here every read does.
+    await other.addInitScript(() => {
+      const read = window.getComputedStyle;
+      window.getComputedStyle = (...asked) => { document.documentElement.getBoundingClientRect(); return read.apply(window, asked); };
+    });
+    await other.goto(url);
+    // The conversation's own sheet makes its scroller a size container: reading a style in it lays the page out.
+    await other.addStyleTag({ path: path.join(root, 'src/features/reading/reading-flow.css') });
+    for (const count of [1, 3]) {
+      // Each far taller drawn than as its source.
+      const reply = fences(Array.from({ length: count }, (_, index) => `flowchart TB\n  ${index}甲 --> 乙 --> 丙 --> 丁 --> 戊\n`)) + '\n\n接着写：';
+      await other.evaluate(text => window.harness.follow(text), reply);
+      await other.waitForFunction(count => window.harness.inside('.drawing > svg').length === count, count);
+      const seen = await other.evaluate(async reply => {
+        // A task asked for in a frame runs once that frame is painted.
+        const channel = new MessageChannel(), painted = () => new Promise(resolve => { channel.port1.onmessage = resolve; requestAnimationFrame(() => channel.port2.postMessage(0)); });
+        const scroller = document.querySelector('.reading-scroll'), far = [], heights = [];
+        await painted(); await painted();
+        for (const more of ['', '字', '字字', '字字字', '字字字\n\n下一段', '字字字\n\n下一段接着写']) {
+          window.harness.follow(reply + more); await painted();
+          far.push(Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop)); heights.push(scroller.scrollHeight);
+        }
+        const scrolls = scroller.scrollTop > 0, wheel = async deltaY => { scroller.dispatchEvent(new WheelEvent('wheel', { deltaY })); scroller.scrollTop += deltaY; await painted(); await painted(); };
+        await wheel(-100);
+        const held = scroller.scrollTop, moved = [];
+        for (const more of ['', '甲', '甲\n\n乙']) { window.harness.follow(reply + more); await painted(); moved.push(scroller.scrollTop - held); }
+        await wheel(10000);
+        window.harness.follow(reply + '甲\n\n乙\n\n丙'); await painted();
+        return { far, sameLine: new Set(heights.slice(0, 4)).size, scrolls, held: held > 0, moved, again: Math.round(scroller.scrollHeight - scroller.clientHeight - scroller.scrollTop) };
+      }, reply);
+      assert.deepEqual(seen, { far: [0, 0, 0, 0, 0, 0], sameLine: 1, scrolls: true, held: true, moved: [0, 0, 0], again: 0 }, `${count} drawn`);
+    }
+    await other.close();
+  });
+
+  await t.test('a member\'s report, its paths shown by their file names, draws a label with a slash from the source as written', async () => {
+    const source = 'flowchart LR\nA[读写] --> B[请求/响应]\n';
+    await page.evaluate(text => window.harness.show(text, 'report', 'short'), '见 src/features/app.ts\n\n' + fences([source]));
+    await drawn(page);
+    assert.deepEqual(await page.evaluate(() => [document.querySelector('p .reading-path-short').textContent, document.querySelector('.reading-code pre').textContent]), ['app.ts', source]);
+    assert.match(await page.evaluate(() => window.harness.inside('g.node[data-id="B"]')[0].textContent), /请求\/响应/);
   });
 
   await t.test('a flowchart\'s boxes take their place\'s colour from the window\'s sheet, over any colour or class its text asked for', async () => {
@@ -573,5 +634,26 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     await page.waitForFunction(id => (window.harness.inside('svg')[0]?.id ?? id) !== id, dark);
     assert.notEqual(await colours(), before);
     assert.deepEqual(errors, []);
+  });
+
+  await t.test('a diagram is drawn in the window\'s face of the moment: another with the theme, or set on the page alone', async () => {
+    const other = await browser.newPage();
+    await other.goto(url);
+    await other.addStyleTag({ content: ':root[data-theme="light"] { --font-ui: Georgia; }' });
+    const face = () => other.evaluate(() => getComputedStyle(window.harness.inside('g.node text, g.node span')[0]).fontFamily);
+    const redrawn = id => other.waitForFunction(id => (window.harness.inside('svg')[0]?.id ?? id) !== id, id);
+    await other.evaluate(text => window.harness.show(text), flow);
+    await drawn(other);
+    let id = await svgId(other);
+    assert.doesNotMatch(await face(), /Georgia/);
+    await other.evaluate(() => { document.documentElement.dataset.theme = 'light'; });
+    await redrawn(id);
+    assert.match(await face(), /^Georgia/);
+    id = await svgId(other);
+    await other.evaluate(() => { document.documentElement.style.setProperty('--font-ui', 'Verdana'); });
+    await other.evaluate(text => window.harness.show(text), flow + '\n\n后文');
+    await redrawn(id);
+    assert.match(await face(), /^Verdana/);
+    await other.close();
   });
 });

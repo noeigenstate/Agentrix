@@ -17,7 +17,9 @@ export function fitTerminal(terminal: Terminal) {
   const scrollbar = terminal.options.scrollback === 0 ? 0 : terminal.options.overviewRuler?.width || SCROLLBAR_WIDTH;
   const width = Math.max(0, size(room, 'width')) - size(own, 'padding-left') - size(own, 'padding-right') - scrollbar;
   const height = size(room, 'height') - size(own, 'padding-top') - size(own, 'padding-bottom');
-  const cols = Math.max(2, Math.floor(width / cell.width)), rows = Math.max(1, Math.floor(height / cell.height));
+  // main takes 2 to 500 columns and 2 to 250 rows (electron/features/terminal/ipc.cjs).
+  const fitted = (room: number, cell: number, most: number) => Math.min(most, Math.max(2, Math.floor(room / cell)));
+  const cols = fitted(width, cell.width, 500), rows = fitted(height, cell.height, 250);
   if (Number.isNaN(cols) || Number.isNaN(rows) || (cols === terminal.cols && rows === terminal.rows)) return;
   // A full redraw at the new size, as the addon does.
   core._renderService.clear();

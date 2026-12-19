@@ -8,6 +8,8 @@ const { modeNote, launchNote, routingChangeNote } = require('../electron/feature
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { startupNote } = require('../electron/features/agents/handoff.cjs');
 const { createNativeHost, launchRemote } = require('../electron/features/native-session/host.cjs');
+const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
+const { bindRoleConversation, leadRunRegistry } = require('../electron/features/agents/lead-runs.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
@@ -236,7 +238,7 @@ function trackModeDelivery(router, nativeHost) {
     tellRemoteRouting: (...args) => track(nativeHost.tellRemoteRouting(...args)), settle };
 }
 
-async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = false, resumeId = null, replayOnResume = false, applyRemote = refreshRemoteRouting } = {}) {
+async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = false, resumeId = null, replayOnResume = false, applyRemote = refreshRemoteRouting, routerOptions } = {}) {
   const { RoutingStore } = require('../electron/features/routing/store.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-mode-defer-'));
   const project = kind === 'ssh' ? { id: 'p', kind: 'ssh', name: 'Remote', path: '/srv/app', ssh: { host: 'srv' } }
@@ -259,7 +261,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
     routing: () => routing, send() {}, report: assert.fail, translate: s => s,
     claimModeNote: (...args) => presentation.claimModeNote?.(...args) });
   const seatOf = { claude: { model: 'claude-opus-4-6', effort: 'high' }, codex: { model: 'gpt-5.4', effort: 'high' }, agy: { model: 'gemini-3.1-pro', effort: 'high' } }[agent];
-  const deps = { sessions, nativeSpecs: specs, store, routing, rooms, roomHost, adapterOf, randomUUID, report: assert.fail,
+  const deps = { sessions, nativeSpecs: specs, store, routing, rooms, roomHost, adapterOf, randomUUID, report: assert.fail, directory: root,
     send() {}, broadcast() {}, scheduleState() {}, findProject: () => project, path,
     writeSeatMap: () => '', startupNote: () => '', READING_NOTE: '', handoffFile: () => '',
     updateDispatchLaunchSeats() {}, updateDispatchSeats() {}, updateBootstrapLead() {},
@@ -274,6 +276,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
           bootstrapFile, remoteConnection: remote };
         sessions.set(id, s);
       }
+      deps.roleInputEvent?.(sessions.get(id), event);
     },
     nativeSpec(id, selected, resume, validateOnly) {
       if (validateOnly) return;
@@ -287,7 +290,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
     } };
   const nativeHost = createNativeHost(deps);
   const router = createRouter({ ...nativeHost.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
-    reconnectOptions: { delays: [0] }, settings: { get: () => ({}) } });
+    reconnectOptions: { delays: [0] }, settings: { get: () => ({}) }, ...routerOptions });
   const delivery = trackModeDelivery(router, nativeHost);
   deps.nativeSessions = delivery.sessions;
   presentation = createSessionPresentation({
@@ -317,6 +320,98 @@ function connectSsh(f, RemoteConnection) {
   const deps = { ...f.deps, RemoteConnection, startupNote, prepareAskpass: () => '', createRemoteCodexProcess() {} };
   f.state.connect = spec => launchRemote(deps, spec, {});
 }
+
+async function sshHandback(t, routerOptions) {
+  const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'ssh', initialConductor: true, routerOptions });
+  const h = f.deps, s = h.sessions.get('pane'), id = randomUUID();
+  Object.assign(h, createRoleNotices(h), createNativeHost(h));
+  s.reportedThreadId = f.router.providerSessionId('pane');
+  return { ...f, s, id, end: () => h.roleEnded(s, f.project, { type: 'dispatch-end', id, reason: 'exit', exitCode: 0 }) };
+}
+
+test('a reversible SSH lead switch holds a known thread’s end until rollback wakes that thread once', async t => {
+  let target;
+  const f = await sshHandback(t, { chooseSwitchTarget: () => target, prepareConversation() {},
+    prepareHandoff: () => ({ handoffFile: __filename }), sendSwitchHandoff() {} });
+  const transfer = async () => {
+    const { changeId } = f.router.switchState('pane');
+    const handoff = { changeId, draft: { version: 0, text: '', images: [], undelivered: [] } };
+    f.router.answer('pane', f.router.snapshot('pane').runtimeSessionId, 'draft', { handoff });
+    await f.router.settled();
+  };
+  target = { agent: 'agy', path: 'native', model: 'gemini-3.1-pro' };
+  await f.router.reconcileLead(f.project.id, new Set(['pane']));
+  await f.end();
+  await transfer();
+  // A rebind flush can happen before the first owner input even when the router defers its own flush.
+  await f.end();
+  assert.equal(f.deps.pendingRoleEnds('pane')?.size, 1);
+  f.runtime().disconnect();
+  await f.router.settled();
+  await transfer();
+  assert.deepEqual([f.router.providerSessionId('pane'), f.state.runtimes.map(rt => rt.sent.map(msg => msg.clientMessageId))],
+    [f.s.reportedThreadId, [[], [], [f.id]]]);
+});
+
+test('/new rejects an earlier SSH handback even when the provider returns the same thread id', async t => {
+  const f = await sshHandback(t), refused = Promise.withResolvers();
+  f.deps.dispatchRefused = r => refused.resolve(r.id);
+  f.deps.nativeSessions = { ...f.router, awaitingLeadInput: () => true };
+  await f.end();
+  f.deps.nativeSessions = f.router;
+  f.state.seq = 0;
+  await f.router.newConversation('pane', f.s.nativeRuntimeSessionId);
+  await f.sendOwner('new');
+  assert.deepEqual([f.router.providerSessionId('pane'), await refused.promise, f.runtime().sent.map(msg => msg.text)], [f.s.reportedThreadId, f.id, ['new']]);
+  const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
+  const store = { settings: {}, findTerminal: () => ({ record: { restore: { agent: 'codex', threadId: f.s.reportedThreadId } } }) };
+  const restarted = createHostInputs({ ...f.deps, store, routing: null, sessions: new Map(), nativeSpecs: new Map() }).nativeSpec('pane', 'codex', true);
+  assert.ok(restarted.leadScope && restarted.leadScope === f.sessions.get('pane').nativeSpec.leadScope);
+});
+
+for (const order of ['event first', 'no id', 'after refusal']) test(`a lost SSH queue before turn start can be delivered on the next turn (${order})`, async t => {
+  const f = await sshHandback(t), runtime = f.runtime(), send = runtime.send, attempts = [];
+  runtime.send = async input => {
+    if (!input.internal) return send(input);
+    const key = input.clientMessageId;
+    attempts.push(key);
+    if (attempts.length === 1 && order === 'after refusal') {
+      runtime.receipt(key, 'rejected');
+      return { status: 'rejected', clientMessageId: key };
+    }
+    if (attempts.length === (order === 'after refusal' ? 2 : 1)) {
+      runtime.receipt(key, 'unknown');
+      return order === 'no id' ? { status: 'unknown' } : { status: 'queued', clientMessageId: key };
+    }
+    return send(input);
+  };
+  await f.end();
+  if (order === 'after refusal') await f.sendOwner('continue');
+  await f.sendOwner('next');
+  await f.sendOwner('again');
+  assert.deepEqual([new Set(attempts).size, runtime.sent.filter(m => m.internal).length, f.deps.hasRoleNotice('pane', { kind: 'finished', id: f.id })],
+    [order === 'after refusal' ? 3 : 2, 1, true]);
+});
+
+for (const prior of [true, false]) test(`enabling conductor mode wakes a restored batch of failed starts once (prior input: ${prior})`, async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', initialConductor: true }), h = f.deps, s = f.sessions.get('pane');
+  if (prior) await f.sendOwner('begin');
+  await f.save(false, {});
+  s.sessionKey = s.nativeSpec.sessionKey;
+  s.bootstrapFile = s.nativeSpec.bootstrapFile = path.join(fs.mkdtempSync(path.join(h.directory, 'runtime-')), 'pane.json');
+  fs.writeFileSync(s.bootstrapFile, JSON.stringify({ projectId: 'pane', projectPath: f.project.path, sessionKey: s.sessionKey }), { mode: 0o600 });
+  updateBootstrapMode(s.bootstrapFile, false);
+  const ids = Array.from({ length: 4 }, randomUUID), batch = { id: randomUUID(), members: ids };
+  s.roleDeliveryId = bindRoleConversation(s.bootstrapFile, s.agent, f.router.providerSessionId('pane')).id;
+  await leadRunRegistry(s.bootstrapFile, h.directory, new Map(), Date.now).save(ids.map((id, i) => ({ id, batch, cwd: f.project.path, calledAt: i + 1 })));
+  h.readRoleReceipt = async () => ({ settled: true, startFailed: { code: 'timeout' }, exitCode: 1 });
+  Object.assign(h, createRoleNotices(h), createNativeHost(h));
+  await h.leadTurnEnded(s.nativeSpec, batch.id);
+  assert.equal(h.pendingRoleEnds('pane')?.size, 1);
+  await f.save(true, {});
+  await f.save(true, {});
+  assert.deepEqual([h.pendingRoleEnds('pane'), f.runtime().sent.filter(m => ids.every(id => m.text.includes(id))).length], [undefined, 1]);
+});
 
 test('SSH reconnect opens with the saved team and the original launch seats without resending the guide', async t => {
   const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
@@ -450,6 +545,23 @@ test('overlapping SSH saves tell the lead each applied mode once', async t => {
   assert.match(f.runtime().sent[1].text, /stopped your running turn to apply this: carry that work on in this mode/);
 });
 
+test('switching SSH mode back during the interrupt resumes once and leaves the next idle change idle', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'codex', kind: 'ssh', initialConductor: true,
+    applyRemote(remote, refresh, info, { changed }) { remote.appliedRouting = info; changed(true); } });
+  await f.sendOwner('first');
+  const runtime = f.runtime(), interrupt = runtime.interrupt, stopping = Promise.withResolvers(), resume = Promise.withResolvers();
+  runtime.begin();
+  runtime.interrupt = async () => { stopping.resolve(); await resume.promise; await interrupt(); };
+  const off = f.save(false, {});
+  await stopping.promise;
+  const on = f.save(true, {});
+  resume.resolve();
+  await Promise.all([off, on]);
+  await f.save(false, {});
+  assert.deepEqual(runtime.sent.slice(1).map(input => [/in conductor mode/.test(input.text), /stopped your running turn/.test(input.text)]),
+    [[true, true], [false, false]]);
+});
+
 test('a deferred SSH mode note uses the applied mode and team while a later save is pending', async t => {
   const f = await modeSwitchFixture(t, { agent: 'claude', kind: 'ssh' });
   await f.save(true, {});
@@ -553,6 +665,52 @@ test('a queued note needs a delivery receipt and an unconfirmed one leaves the o
   assert.deepEqual(runtime.sent.map(input => !!input.roomNote), [true, true, false]);
 });
 
+for (const initialConductor of [false, true]) test('a queued replacement carries the first rules once after a written ' +
+  (initialConductor ? 'team' : 'mode') + ' note is rejected', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'agy', initialConductor });
+  await f.sendOwner('start');
+  const runtime = f.runtime(), send = runtime.send, reviewer = { reviewer: { enabled: true } };
+  runtime.send = async input => { runtime.sent.push(input); return { status: 'queued' }; };
+  await f.save(true, reviewer);
+  if (initialConductor) await f.sendOwner('review');
+  const first = runtime.sent.at(-1);
+  assert.match(first.roomNote ?? first.text, /in conductor mode.*reviewer = .*toOwner: true/);
+  runtime.receipt(first.clientMessageId, 'delivered');
+  await f.save(true, { developer: { enabled: true } });
+  await f.sendOwner('develop');
+  runtime.receipt(first.clientMessageId, 'rejected');
+  runtime.receipt(runtime.sent.at(-1).clientMessageId, 'consumed');
+  runtime.send = send;
+  await f.sendOwner('again');
+  await f.save(true, reviewer);
+  await f.sendOwner('review again');
+  const words = /owner has just switched|in conductor mode|(?:reviewer|developer) =|toOwner: true/g;
+  const full = [...(initialConductor ? [] : ['owner has just switched']), 'in conductor mode', 'developer =', 'toOwner: true'];
+  assert.deepEqual(runtime.sent.slice(2).map(input => input.roomNote?.match(words)), [full, undefined, ['reviewer =']]);
+});
+
+for (const native of [false, true]) test(`a pending return from ${native ? 'native mode' : 'solo'} keeps the next team's rules complete`, async t => {
+  const f = await modeSwitchFixture(t, { agent: 'agy', initialConductor: true });
+  const reviewer = { reviewer: { enabled: true } }, runtime = f.runtime(), send = runtime.send;
+  await f.save(true, reviewer);
+  await f.sendOwner('begin');
+  runtime.send = async input => { runtime.sent.push(input); return { status: 'delivered' }; };
+  await f.save(!native, {});
+  if (!native) await f.sendOwner('solo');
+  await f.save(true, reviewer);
+  if (!native) await f.sendOwner('review');
+  await f.save(true, { developer: { enabled: true } });
+  await f.sendOwner('develop');
+  const [, leaving, returning, next] = runtime.sent;
+  runtime.receipt(leaving.clientMessageId, 'consumed');
+  runtime.receipt(returning.clientMessageId, 'rejected');
+  runtime.receipt(next.clientMessageId, 'consumed');
+  runtime.send = send;
+  await f.sendOwner('again');
+  assert.deepEqual(next.roomNote.match(/owner has just switched|developer =|toOwner: true/g), [...(native ? ['owner has just switched'] : []), 'developer =', 'toOwner: true']);
+  assert.equal(runtime.sent.at(-1).roomNote, undefined);
+});
+
 async function overlappingNotes(t) {
   const f = await modeSwitchFixture(t, { agent: 'codex', initialConductor: true });
   const runtime = f.runtime(), send = runtime.send, first = randomUUID(), second = randomUUID();
@@ -607,6 +765,30 @@ test('the last delivery before the bounded history becomes the baseline when all
   for (const id of ids.slice(1)) runtime.receipt(id, 'rejected');
   await f.sendOwner('unchanged');
   assert.equal(runtime.sent.at(-1).roomNote, undefined);
+  runtime.receipt(ids[0], 'rejected');
+  await f.sendOwner('retry');
+  await f.sendOwner('again');
+  assert.deepEqual(runtime.sent.slice(-2).map(input => input.roomNote?.match(/reviewer =|toOwner: true/g)), [['reviewer =', 'toOwner: true'], undefined]);
+});
+
+test('an evicted native mode notice still requires a complete return to conductor mode after 259 deliveries', async t => {
+  const f = await modeSwitchFixture(t, { agent: 'agy', initialConductor: true }), rt = f.runtime(), send = rt.send;
+  await f.save(true, { reviewer: { enabled: true } });
+  await f.sendOwner('start');
+  rt.send = async input => { rt.sent.push(input); return { status: 'delivered' }; };
+  await f.save(false, {});
+  for (let i = 0; i < 258; i++) {
+    await f.save(true, { [i % 2 ? 'developer' : 'reviewer']: { enabled: true } });
+    if (i) await f.sendOwner('change');
+  }
+  const notes = rt.sent.slice(1);
+  rt.receipt(notes[0].clientMessageId, 'consumed');
+  for (const note of notes.slice(1, -1)) rt.receipt(note.clientMessageId, 'rejected');
+  rt.receipt(notes.at(-1).clientMessageId, 'consumed');
+  rt.send = send;
+  await f.sendOwner('again');
+  assert.match(notes.at(-1).roomNote, /owner has just switched.*developer = .*toOwner: true/);
+  assert.deepEqual([notes.length, rt.sent.at(-1).roomNote], [259, undefined]);
 });
 
 test('a conductor started with its roles hears a role added later', async t => {

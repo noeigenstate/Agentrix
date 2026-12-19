@@ -1,15 +1,23 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
+require('./fixtures/team-isolation.cjs');
 const { randomUUID } = require('node:crypto');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomEntries } = require('../electron/app/room-entries.cjs');
-const { createRoomHost } = require('../electron/app/room-host.cjs');
+const { createRoomHost, createOwnerRunRegistry, createSshRunStore } = require('../electron/app/room-host.cjs');
+const { roomRecord, roomTargetRecord } = require('../electron/features/memory/room-records.cjs');
 const { createRoomHistory } = require('../electron/app/room-history.cjs');
+const { createRoomSegments } = require('../electron/app/room-segments.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
+const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { createMainMemory } = require('../electron/features/memory/ipc.cjs');
 const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
+const { bindRoleConversation, watchedLeadRunFile } = require('../electron/features/agents/lead-runs.cjs');
 
 // The room host hands each run to the room's entries (electron/app/room-entries.cjs): the lead's dispatch names the role sent, so the window draws the
 // role's answer in its own name and model from the run's first second, before the role says anything itself.
@@ -40,9 +48,7 @@ test('a run with no known role keeps the dispatch as before, and a run the owner
 });
 
 function hostFixture(t, intervene, presence) {
-  const base = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(base, { recursive: true });
-  const root = fs.mkdtempSync(path.join(base, 'room-stop-'));
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-stop-'));
   const cwd = path.join(root, 'repo');
   fs.mkdirSync(cwd);
   initMemoryTestGit(cwd);
@@ -57,18 +63,395 @@ function hostFixture(t, intervene, presence) {
   const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'backend', name: '后端', enabled: true, presence }];
   const seats = { roles, lead: 'lead', conductor: true, effective: { backend: { model: 'sonnet' } } };
   const session = { terminalId, agent: 'claude', nativeRuntimeSessionId: 'segment', cliProviderId: 'thread', calls: { calls: new Map() } };
-  const makeHost = (mem = memory, report = assert.fail, pendingDirectory, previous = []) => {
+  const makeHost = (mem = memory, report = assert.fail, pendingDirectory, previous = [], published = () => {}) => {
     const context = () => ({ project, cwd, terminalId, segmentId: session.nativeRuntimeSessionId, segmentIds: [...previous, session.nativeRuntimeSessionId], session, lead });
     const pushed = [];
     const host = createRoomHost({ history: { context, pendingDirectory }, memory: mem, intervene, report,
+      integrationDir: session.bootstrapFile && path.resolve(__dirname, '../integration'),
       routing: () => ({ seatsInfo: () => seats }),
-      send: (channel, packet) => channel === 'room:entries' && pushed.push(...packet.entries) });
+      send(channel, packet) {
+        if (channel !== 'room:entries') return;
+        pushed.push(...packet.entries);
+        published(packet.entries[0]);
+      } });
     return { host, pushed };
   };
-  const makeHistory = (mem = memory) => createRoomHistory({ userData, memory: mem, findTerminal: id => id === terminalId ? { project } : null,
+  const makeHistory = (mem = memory, publish) => createRoomHistory({ userData, memory: mem, publish, findTerminal: id => id === terminalId ? { project } : null,
     getSession: () => session, readRoomRecords: (proj, filter, dir) => mem.openProjectMemory(proj, 'room-records', filter, dir) });
-  return { cwd, project, terminalId, session, seats, memory, openMemory, makeHost, history: makeHistory(), makeHistory };
+  return { cwd, userData, project, terminalId, session, seats, memory, openMemory, makeHost, history: makeHistory(), makeHistory };
 }
+
+function bindMember(f, key, seat) {
+  const call = { key, dispatch: true, seat, sourceAgent: 'claude', cwd: f.cwd, title: seat, startedAt: Date.now() };
+  f.session.calls.calls.set(key, call);
+  return call;
+}
+
+function historyRouter(t, f, rooms) {
+  const handlers = {}, settings = { get: () => ({}) }, { session, terminalId } = f;
+  let disconnect;
+  const agy = { create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    let state = 'starting';
+    const update = (next, reason = null) => stream.publish('session.state', { state: state = next, reason });
+    disconnect = () => update('disconnected', 'process_exited');
+    return {
+      async resume() {
+        Object.assign(session, { agent: spec.agent, nativeSpec: spec, nativeRuntimeSessionId: spec.runtimeSessionId, cliProviderId: spec.providerSessionId });
+        stream.provider(spec.providerSessionId);
+        update('idle');
+        return { providerSessionId: spec.providerSessionId };
+      },
+      snapshot: () => ({ ...stream.snapshot(), state, requests: [] }), async close() { state = 'stopped'; },
+    };
+  } };
+  const router = createRouter({ agy, claude: { usage: { summary: () => ({}) } }, rooms, settings, roomError: assert.fail, emit() {},
+    resolveSpec: (terminalId, agent) => ({ terminalId, agent, projectId: f.project.id, owner: 'gui', cwd: f.cwd, providerSessionId: session.cliProviderId }) });
+  registerIpc({ handle: (name, fn) => { handlers[name] = fn; }, router, settings, claude: {} });
+  t.after(() => router.close());
+  return {
+    async resume(sessionId) {
+      const prior = router.snapshot(terminalId);
+      if (prior) await router.stop(terminalId, prior.runtimeSessionId);
+      return handlers['native:resume'](terminalId, { agent: 'agy', sessionId });
+    },
+    async reconnect() { disconnect(); await router.settled(); },
+  };
+}
+
+const resendable = ({ conversation, entries }) => entries.filter(entry => entry.conversation === conversation
+  && entry.deliveries?.some(item => item.status === 'failed' && !item.resentAs)).length;
+
+test('native resume selects a separate room for B and restores the same refusals when returning to A', async t => {
+  const f = hostFixture(t), { history, memory, project, terminalId } = f, packets = [];
+  const router = historyRouter(t, f, history), a = randomUUID(), b = randomUUID();
+  let status = 'rejected';
+  const host = createRoomHost({ history, memory, routing: () => ({ seatsInfo: () => f.seats }), report: assert.fail,
+    intervene: async () => ({ status }), send: (channel, packet) => { if (channel === 'room:entries') packets.push(packet); } });
+  t.after(async () => { host.dispose(); await history.flush(); });
+  const send = text => host.send(project.id, terminalId, { text, targets: [{ seat: 'backend' }] });
+  const read = () => host.entries(project.id, terminalId);
+  await router.resume(a);
+  bindMember(f, 'run-b', 'backend');
+  const refused = await send('甲拒收'), first = packets.at(-1);
+  status = 'delivered';
+  const received = await send('甲已送达');
+  await router.resume(b);
+  const other = await send('乙已送达'), pushed = packets.at(-1), away = await read();
+  await router.resume(a);
+  const back = await read();
+  assert.notEqual(first.conversation, away.conversation);
+  assert.deepEqual([pushed.conversation, back.conversation], [away.conversation, first.conversation]);
+  assert.deepEqual([first, pushed, away, back].map(resendable), [1, 0, 0, 1]);
+  assert.deepEqual([away, back].map(packet => packet.entries.map(e => e.id)), [[other.messageId], [refused.messageId, received.messageId]]);
+});
+
+test('legacy A to B and back keep live mail and the roster separate while older messages still page in', async t => {
+  const f = hostFixture(t), { project, terminalId, session, seats, memory } = f;
+  seats.roles.push({ id: 'frontend', name: '前端', enabled: true });
+  seats.effective.frontend = { model: 'sonnet' };
+  const { file } = createRoomSegments(f.userData).room(project.id, terminalId);
+  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+  function open(id, providerSessionId) {
+    Object.assign(session, { nativeRuntimeSessionId: id, cliProviderId: providerSessionId });
+    const to = { id, agent: session.agent, providerSessionId, cwd: f.cwd, startedAt: Date.now(), seatNames: {}, runIds: [] };
+    const record = { version: 1, operationId: randomUUID(), at: to.startedAt, reason: 'new-conversation', to };
+    fs.appendFileSync(file, JSON.stringify(record) + '\n', { mode: 0o600 });
+    const history = f.makeHistory();
+    const host = createRoomHost({ history, memory, routing: () => ({ seatsInfo: () => seats }), report: assert.fail, send() {},
+      intervene: async () => ({ status: id === 'first' ? 'rejected' : 'delivered' }) });
+    t.after(() => host.dispose());
+    return { host, history };
+  }
+  async function send({ host }, seat, key) {
+    const call = bindMember(f, key, seat);
+    const { messageId } = await host.send(project.id, terminalId, { text: key, targets: [{ seat }] });
+    Object.assign(call, { done: true, finishedAt: Date.now() });
+    await host.observe(project, session, call, { type: 'dispatch-end', id: key });
+    session.calls.calls.clear();
+    return messageId;
+  }
+  async function check({ host, history }, messages, runs, prior) {
+    const live = await host.entries(project.id, terminalId), roster = await host.members(project.id, terminalId);
+    assert.deepEqual(live.entries.filter(e => e.deliveries).map(e => e.id), messages);
+    assert.deepEqual(roster.map(member => member.lastRunId).filter(Boolean), runs);
+    const page = await history.history(project.id, terminalId);
+    assert.deepEqual(page.segments.flatMap(group => group.entries.filter(e => e.deliveries).map(e => [e.id, e.conversation])), [prior]);
+  }
+  const a = await send(open('first', 'A'), 'backend', 'run-A');
+  const other = open('second', 'B'), b = await send(other, 'frontend', 'run-B');
+  await check(other, [b], ['run-B'], [a, 'first']);
+  await check(open('third', 'A'), [], [], [b, 'second']);
+});
+
+test('automatic reconnect, a cross-CLI lead switch and reopening either history after restart keep one room chain', async t => {
+  const f = hostFixture(t), { history, project, terminalId, session } = f, a = randomUUID();
+  const router = historyRouter(t, f, history);
+  const { runtimeSessionId } = await router.resume(a);
+  await router.reconnect();
+  assert.notEqual(session.nativeRuntimeSessionId, runtimeSessionId);
+  assert.deepEqual(history.context(project.id, terminalId).segmentIds, [runtimeSessionId]);
+  const next = { ...session.nativeSpec, agent: 'codex', runtimeSessionId: 'next', providerSessionId: randomUUID() };
+  history.commit({ spec: session.nativeSpec }, next, Date.now(), {});
+  Object.assign(session, { agent: next.agent, nativeRuntimeSessionId: next.runtimeSessionId, cliProviderId: next.providerSessionId });
+  const chain = [runtimeSessionId, next.runtimeSessionId];
+  assert.deepEqual(history.context(project.id, terminalId).segmentIds, chain);
+  await history.flush();
+  const reopened = f.makeHistory();
+  assert.deepEqual(reopened.context(project.id, terminalId).segmentIds, chain);
+  await historyRouter(t, f, reopened).resume(a);
+  await reopened.flush();
+  assert.deepEqual(f.makeHistory().context(project.id, terminalId).segmentIds, chain);
+});
+
+test('room packets follow the conversation across reconnect, /new and returning to a selected history', async t => {
+  const f = hostFixture(t), { project, terminalId, session, memory } = f, packets = [];
+  const history = f.makeHistory(memory, packet => packets.push(packet));
+  const host = createRoomHost({ history, memory, report: assert.fail, routing: () => ({ seatsInfo: () => f.seats }),
+    intervene: async () => ({ status: 'rejected' }), send: (channel, packet) => { if (channel === 'room:entries') packets.push(packet); } });
+  t.after(async () => { host.dispose(); await history.flush(); });
+  const read = () => host.entries(project.id, terminalId);
+  const send = resendOf => host.send(project.id, terminalId, { text: '请复查', targets: [{ seat: 'backend' }], resendOf });
+  const select = (id, thread = id) => {
+    session.nativeRuntimeSessionId = id;
+    session.cliProviderId = thread;
+    return { owner: 'gui', projectId: project.id, terminalId, agent: session.agent, runtimeSessionId: id, providerSessionId: thread, cwd: f.cwd };
+  };
+  select('empty', null);
+  assert.deepEqual(await read(), { conversation: null, entries: [] });
+  history.observe(select('first'), 1);
+  bindMember(f, 'review', 'backend');
+  const { messageId } = await send(), { conversation } = packets[0];
+  assert.equal(typeof conversation, 'string');
+  assert.deepEqual([packets[0].projectId, packets[0].terminalId, packets[0].entries[0].conversation], [project.id, terminalId, conversation]);
+
+  const reconnected = select('reconnected');
+  history.observe(reconnected, 2);
+  const prior = await read();
+  assert.deepEqual([prior.conversation, prior.entries[0].conversation, prior.entries[0].earlier], [conversation, conversation, true]);
+  const retry = await send(messageId);
+  const batch = packets.find(packet => packet.entries.length === 2);
+  assert.deepEqual(batch.entries.map(e => [e.id, e.conversation]), [[retry.messageId, conversation], [messageId, conversation]]);
+  assert.equal(batch.conversation, conversation);
+
+  const pending = read();
+  history.commit({ spec: reconnected }, select('fresh'), 3, { newConversation: true });
+  const fresh = await read();
+  assert.equal(typeof fresh.conversation, 'string');
+  assert.notEqual(fresh.conversation, conversation);
+  assert.deepEqual(packets.at(-1), { projectId: project.id, terminalId, conversation: fresh.conversation, entries: [], replace: true });
+  const late = await pending;
+  assert.deepEqual([late.conversation, late.entries[0].conversation], [fresh.conversation, conversation]);
+  select('outside');
+  assert.notEqual((await read()).conversation, fresh.conversation);
+  select('restored', 'reconnected');
+  assert.equal((await read()).conversation, conversation);
+  const before = packets.length;
+  await send();
+  assert.equal(packets[before].conversation, conversation);
+});
+
+function answer(f, host, replyTo, runId) {
+  return host.message(f.project, f.session, { kind: 'owner-reply', id: randomUUID(), at: Date.now(), replyTo, text: '收到',
+    from: { runId, seat: f.session.calls.calls.get(runId).seat }, to: { kind: 'owner' } });
+}
+
+function bindPane(f) {
+  const folder = fs.mkdtempSync(path.join(path.dirname(f.cwd), 'runtime-'));
+  f.session.sessionKey = randomUUID();
+  f.session.bootstrapFile = path.join(folder, 'pane.json');
+  fs.writeFileSync(f.session.bootstrapFile, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, projectId: f.terminalId,
+    projectPath: f.cwd, sessionKey: f.session.sessionKey, pipeName: 'fixture' }), { mode: 0o600 });
+  bindRoleConversation(f.session.bootstrapFile, 'claude', 'thread');
+}
+
+function localLauncher(t, f, started) {
+  bindPane(f);
+  t.mock.method(require('../integration/dispatch.cjs'), 'startDetached', async (argv, { store, roleArtifacts, beforeLaunch, onEvent }) => {
+    const id = randomUUID(), out = path.join(roleArtifacts.folder, 'answer.md');
+    t.after(() => fs.rmSync(roleArtifacts.folder, { recursive: true, force: true }));
+    store.create({ id, argv, cwd: f.cwd, out, roleArtifacts, createdAt: Date.now() });
+    await beforeLaunch(id);
+    const brief = fs.readFileSync(argv[argv.indexOf('--brief') + 1], 'utf8');
+    await started(id, brief, onEvent);
+  });
+}
+
+function endOtherRun(f, host) {
+  const call = bindMember(f, randomUUID(), 'other');
+  Object.assign(call, { done: true, finishedAt: call.startedAt + 1 });
+  return host.observe(f.project, f.session, call, { type: 'dispatch-end', id: call.key });
+}
+
+test('offline mail follows a reconnect while the local launch waits for the signed registry', async t => {
+  const presence = { state: 'offline' }, f = hostFixture(t, assert.fail, presence), previous = [], starts = [];
+  localLauncher(t, f, (id, _brief, emit) => { starts.push(f.session.nativeRuntimeSessionId); emit({ type: 'dispatch.started', id }); });
+  const receipt = Promise.withResolvers(), waiting = Promise.withResolvers();
+  const { host } = f.makeHost(f.memory, assert.fail, f.history.pendingDirectory, previous, entry => {
+    if (entry.deliveries && entry.deliveries[0].status !== 'waiting') receipt.resolve(entry.deliveries[0]);
+  });
+  t.after(() => host.dispose());
+  const sent = await host.send(f.project.id, f.terminalId, { text: '上线后请看', targets: [{ seat: 'backend' }] });
+  assert.equal(sent.deliveries[0].status, 'waiting');
+  const lock = watchedLeadRunFile(f.session.bootstrapFile, f.terminalId) + '.lock', owner = path.join(lock, process.pid + '-' + randomUUID());
+  fs.mkdirSync(lock, { mode: 0o700 });
+  fs.writeFileSync(owner, '', { mode: 0o600 });
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => { if (to === lock) waiting.resolve(); return rename(from, to); });
+  presence.state = 'online';
+  const ending = endOtherRun(f, host);
+  await waiting.promise;
+  previous.push(f.session.nativeRuntimeSessionId);
+  f.session.nativeRuntimeSessionId = 'reconnected';
+  fs.unlinkSync(owner);
+  fs.rmdirSync(lock);
+  await ending;
+  assert.deepEqual([await receipt.promise.then(item => item.status), starts], ['started', ['reconnected']]);
+});
+
+test('a local launch rechecks the seat after publishing the signed run list', async t => {
+  const f = hostFixture(t, assert.fail);
+  let launches = 0;
+  localLauncher(t, f, () => { launches++; });
+  const rename = fs.renameSync;
+  t.mock.method(fs, 'renameSync', (from, to) => {
+    rename(from, to);
+    if (path.basename(to) === 'runs.json') f.seats.lead = 'backend';
+  });
+  const { host } = f.makeHost(f.memory, assert.fail, f.history.pendingDirectory);
+  t.after(() => host.dispose());
+  const result = await host.send(f.project.id, f.terminalId, { text: '请看', targets: [{ seat: 'backend' }] });
+  assert.deepEqual([f.seats.lead, launches, result.deliveries[0].status], ['backend', 0, 'failed']);
+});
+
+test('a roster-only change while saving the proof prevents a running role taking the message', async t => {
+  let calls = 0;
+  const f = hostFixture(t, async () => { calls++; return { status: 'delivered' }; });
+  bindMember(f, 'run', 'backend');
+  const open = f.memory.openProjectMemory;
+  t.mock.method(f.memory, 'openProjectMemory', async (...args) => {
+    const result = await open(...args);
+    if (args[2].entries?.[0]?.id.startsWith('room:target:')) f.seats.roles[1].enabled = false;
+    return result;
+  });
+  const { host } = f.makeHost();
+  const { deliveries } = await host.send(f.project.id, f.terminalId, { text: '请看', targets: [{ seat: 'backend' }] });
+  assert.deepEqual([calls, deliveries[0].status], [0, 'failed']);
+});
+
+test('a local retry rechecks the conversation after saving its candidate run', async t => {
+  const presence = { state: 'offline' }, f = hostFixture(t, assert.fail, presence);
+  let launched = 0;
+  localLauncher(t, f, (id, _brief, emit) => { launched++; emit({ type: 'dispatch.started', id }); });
+  const directory = f.history.pendingDirectory, { host } = f.makeHost(f.memory, assert.fail, directory);
+  t.after(() => host.dispose());
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '旧留言', targets: [{ seat: 'backend' }] });
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to === path.join(directory, messageId + '.json') && JSON.parse(fs.readFileSync(to)).candidateRunId) f.session.nativeRuntimeSessionId = 'next';
+  });
+  presence.state = 'online';
+  await host.refreshRoom(f.project.id, f.terminalId);
+  const { entries } = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, key: messageId });
+  assert.deepEqual([f.session.nativeRuntimeSessionId, launched, entries[0].deliveries[0].status], ['next', 0, 'failed']);
+});
+
+for (const mode of ['direct', 'retry', 'refresh-first', 'silent', 'new']) test(`a signed local launch after key rotation (${mode})`, async t => {
+  const presence = { state: 'offline' }, f = hostFixture(t, assert.fail, presence);
+  const directory = f.history.pendingDirectory, messageId = randomUUID(), results = [];
+  localLauncher(t, f, async (id, brief, emit) => {
+    const proof = async () => (await f.memory.openProjectMemory(f.project, 'room-records', {
+      terminalId: f.terminalId, segmentId: 'segment', target: { messageId, runId: id },
+    })).proved;
+    if (mode === 'silent') {
+      const call = { ...bindMember(f, id, 'backend'), unconfirmed: true };
+      await host.observe(f.project, f.session, call, { type: 'dispatch-start', id, unconfirmed: true, sessionId: null });
+      results.push(await proof());
+      return emit({ id, type: 'dispatch.start-failed' });
+    }
+    bindPane(f);
+    if (mode === 'new') f.session.nativeRuntimeSessionId = 'new';
+    const { host: reopened, pushed } = f.makeHost(f.openMemory(), assert.fail, directory);
+    if (mode === 'refresh-first') await reopened.refreshRoom(f.project.id, f.terminalId);
+    const call = bindMember(f, id, 'backend');
+    if (mode !== 'retry') await reopened.observe(f.project, f.session, call, { type: 'dispatch-start', id, seat: call.seat, sessionId: 'worker' });
+    const reply = () => answer(f, reopened, /message_id=([\w-]+)/.exec(brief)[1], id);
+    results.push(await reply(), await proof(), await reply());
+    if (mode === 'new') assert.deepEqual([pushed, reopened.claimNote(f.project.id, f.terminalId)], [[], null]);
+    reopened.dispose();
+    emit({ id, type: 'dispatch.started' });
+  });
+  const { host } = f.makeHost(f.memory, assert.fail, directory);
+  const send = () => host.send(f.project.id, f.terminalId, { messageId, text: '请看', targets: [{ seat: 'backend' }] });
+  const retry = mode === 'retry' || mode === 'refresh-first';
+  if (retry) await send();
+  presence.state = 'online';
+  if (retry) await host.refreshRoom(f.project.id, f.terminalId);
+  else await send();
+  host.dispose();
+  if (mode === 'new') f.session.nativeRuntimeSessionId = 'segment';
+  const saved = (await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId)).entries.filter(entry => entry.replyTo?.entryId === messageId);
+  assert.deepEqual([results, saved.length], mode === 'silent' ? [[false], 0] : [[true, true, false], 1]);
+});
+
+for (const retry of [false, true]) for (const early of [false, true]) for (const seats of [['backend'], ['docs'], ['backend', 'docs']]) {
+  test(`local ${seats} replies once with retry=${retry}, before receipt=${early}`, async t => {
+    const messageId = randomUUID(), running = randomUUID(), answers = [];
+    const presence = { state: 'offline' };
+    const f = hostFixture(t, async (_pane, call) => {
+      if (early) answers.push(await answer(f, host, messageId, call.slice(9)));
+      return { status: 'delivered' };
+    }, presence);
+    f.seats.roles.push({ id: 'docs', name: '文档', enabled: true, presence });
+    f.seats.effective.docs = { model: 'sonnet' };
+    const directory = f.history.pendingDirectory, file = path.join(directory, messageId + '.json');
+    const phases = [];
+    localLauncher(t, f, async (id, brief, onEvent) => {
+      if (retry) phases.push(JSON.parse(fs.readFileSync(file)).candidateRunId === id);
+      await host.observe(f.project, f.session, bindMember(f, id, 'backend'), { type: 'dispatch-start', id });
+      if (early) answers.push(await answer(f, host, /message_id=([\w-]+)/.exec(brief)[1], id));
+      onEvent({ id, type: 'dispatch.started' });
+    });
+    const { host, pushed } = f.makeHost(f.memory, assert.fail, directory);
+    const send = () => host.send(f.project.id, f.terminalId, { text: '请看', messageId, targets: seats.map(seat => ({ seat })) });
+    if (retry) await send();
+    presence.state = 'online';
+    bindMember(f, running, 'docs');
+    const open = f.memory.openProjectMemory;
+    t.mock.method(f.memory, 'openProjectMemory', (...args) => {
+      const row = args[2].entries?.[0];
+      if (retry && row?.id.startsWith('room:target:') && row.run_id !== running) phases.push(JSON.parse(fs.readFileSync(file)).preparing);
+      return open(...args);
+    });
+    if (retry) await host.refreshRoom(f.project.id, f.terminalId);
+    else await send();
+    const { deliveries } = pushed.findLast(entry => entry.id === messageId);
+    assert.deepEqual(deliveries.map(item => item.status), seats.map(seat => seat === 'docs' ? 'delivered' : 'started'));
+    if (retry && seats.includes('backend')) assert.deepEqual(phases, [true, true]);
+    if (!early) for (const item of deliveries) answers.push(await answer(f, host, messageId, item.runId));
+    host.dispose();
+    const reopened = f.makeHost(f.openMemory()).host;
+    const { entries: stored } = await reopened.entries(f.project.id, f.terminalId);
+    assert.deepEqual([answers, stored.filter(item => item.replyTo?.entryId === messageId).length], [seats.map(() => true), seats.length]);
+    for (const item of deliveries) assert.equal(await answer(f, reopened, messageId, item.runId), false);
+  });
+}
+
+test('a legacy queued retry missing its first receipt cannot reply before recovery', async t => {
+  const f = hostFixture(t, assert.fail), id = randomUUID(), run = bindMember(f, 'old', 'backend'), target = { seat: run.seat };
+  const entry = { id, roomId: f.terminalId, segmentId: 'segment', at: Date.now(), speaker: { kind: 'owner' }, targets: [target], blocks: [{ kind: 'text', text: '请看' }] };
+  const directory = f.history.pendingDirectory;
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ projectId: f.project.id, images: [], inFlight: 0,
+    entry: { ...entry, deliveries: [{ target, status: 'waiting' }] } }), { mode: 0o600 });
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [roomRecord(f.terminalId, entry), roomTargetRecord(f.terminalId, 'segment', id, run.key, entry.at)] });
+  const { host } = f.makeHost(f.openMemory(), assert.fail, directory);
+  assert.equal(await answer(f, host, id, run.key), false);
+  await host.refreshRoom(f.project.id, f.terminalId);
+  assert.equal(await answer(f, host, id, run.key), false);
+  host.dispose();
+});
 
 test('plain-text room messages reopen with the original text and each target’s delivery status and failure reason', async t => {
   let receipt = { status: 'unknown', reason: '无法确认是否送达。' };
@@ -95,13 +478,327 @@ test('plain-text room messages reopen with the original text and each target’s
   assert.deepEqual(failed.deliveries, [{ target, runId: 'run-b', status: 'failed', reason: receipt.reason }]);
 
   const reopened = f.makeHost(f.openMemory()).host;
-  const entries = await reopened.entries(f.project.id, f.terminalId);
+  const { entries } = await reopened.entries(f.project.id, f.terminalId);
   for (const result of [unknown, queued, delivered, mixed, failed]) {
     const entry = entries.find(item => item.id === result.messageId);
     assert.deepEqual(entry.blocks, [{ kind: 'text', text }]);
     assert.deepEqual(entry.deliveries, result.deliveries);
     assert.equal(entry.delivery, result === failed ? 'failed' : undefined);
   }
+});
+
+test('a refusal addressed by run and resent to its roster seat has no second resend after restart', async t => {
+  const received = [];
+  let status = 'rejected';
+  const f = hostFixture(t, async (_id, call) => {
+    if (status === 'delivered') received.push(call);
+    return { status };
+  });
+  const { host } = f.makeHost();
+  bindMember(f, 'r-b', 'developer/backend');
+  const send = (app, target, resendOf) => app.send(f.project.id, f.terminalId, { text: '旧留言', targets: [target], resendOf });
+  const original = await send(host, { runId: 'r-b' });
+  status = 'delivered';
+  const retry = await send(host, { seat: 'backend' }, original.messageId);
+  host.dispose();
+  const reopened = f.makeHost(f.openMemory()).host;
+  t.after(() => reopened.dispose());
+  const read = await reopened.entries(f.project.id, f.terminalId);
+  assert.equal(read.entries.find(entry => entry.id === original.messageId).deliveries[0].resentAs, retry.messageId);
+  assert.equal(resendable(read), 0);
+  await assert.rejects(send(reopened, { seat: 'backend' }, original.messageId), /留言编号重复/);
+  assert.deepEqual(received, ['dispatch:r-b']);
+});
+
+test('a saved resend marks only matching refusals across lead switches, withdrawal and restart', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }), { state: 'offline' });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  bindMember(f, 'run', 'docs');
+  const previous = [], directory = f.history.pendingDirectory, { host, pushed } = f.makeHost(f.memory, assert.fail, directory, previous);
+  const targets = [{ seat: 'missing' }, { runId: 'retired' }, { seat: 'docs' }, { seat: 'backend' }];
+  const send = (targets, resendOf) => host.send(f.project.id, f.terminalId, { text: '原文', targets, resendOf, withLead: true });
+  const original = await send(targets);
+  f.session.nativeRuntimeSessionId = 'next';
+  await send([targets[0]], original.messageId);
+  assert.equal(pushed.findLast(entry => entry.id === original.messageId).deliveries[0].resentAs, undefined);
+  previous.push('segment');
+  const list = async app => (await app.entries(f.project.id, f.terminalId)).entries;
+  const earlier = (await list(host)).find(entry => entry.earlier);
+  const retry = await send([targets[1]], original.messageId);
+  const updated = pushed.findLast(entry => entry.id === original.messageId);
+  assert.deepEqual(updated, { ...earlier, deliveries: original.deliveries.map((item, i) => i === 1 ? { ...item, resentAs: retry.messageId } : item) });
+  await host.withdraw(f.project.id, f.terminalId, original.messageId, targets[3]);
+  host.dispose();
+  const reopened = f.makeHost(f.openMemory(), assert.fail, directory, previous).host;
+  assert.equal((await list(reopened)).find(entry => entry.earlier).deliveries[1].resentAs, retry.messageId);
+  await reopened.send(f.project.id, f.terminalId, { text: '补发', targets: [targets[0]], resendOf: original.messageId });
+  const last = f.makeHost(f.openMemory(), assert.fail, directory, previous).host;
+  assert.equal((await list(last)).some(entry => entry.earlier), false);
+  reopened.dispose();
+  last.dispose();
+});
+
+test('a saved resend of an unknown delivery keeps its link after a late refusal and restart', async t => {
+  const late = Promise.withResolvers(), revised = Promise.withResolvers();
+  const f = hostFixture(t, async (_pane, _call, _text, id) => id === messageId ? { status: 'unknown', late: late.promise } : { status: 'rejected' });
+  bindMember(f, 'review', 'backend');
+  const directory = f.history.pendingDirectory, messageId = randomUUID();
+  const { host, pushed } = f.makeHost(f.memory, assert.fail, directory, [], entry => {
+    if (entry.id === messageId && entry.deliveries?.[0].status === 'failed') revised.resolve();
+  });
+  const target = { seat: 'backend' }, waiting = { seat: 'docs' };
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true, presence: { state: 'offline' } });
+  f.seats.effective.docs = { model: 'sonnet' };
+  const send = payload => host.send(f.project.id, f.terminalId, { text: '原文', ...payload });
+  await send({ messageId, targets: [target, waiting] });
+  const resent = await send({ targets: [target], resendOf: messageId });
+  assert.deepEqual(pushed.findLast(e => e.id === messageId).deliveries.map(d => d.resentAs), [resent.messageId, undefined]);
+  late.resolve({ status: 'rejected' });
+  await revised.promise;
+  await host.withdraw(f.project.id, f.terminalId, messageId, waiting);
+  host.dispose();
+  const { entries } = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
+  const [item] = entries.find(entry => entry.id === messageId).deliveries;
+  assert.deepEqual([item.status, item.resentAs], ['failed', resent.messageId]);
+});
+
+test('a legacy uppercase owner id and reply keep one identity through withdrawal and resend', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), directory = f.history.pendingDirectory;
+  const id = randomUUID().toUpperCase(), lower = id.toLowerCase(), runId = 'Review', at = Date.now();
+  const targets = ['backend', 'docs', 'other'].map(seat => ({ seat }));
+  const entry = { id, at, roomId: f.terminalId, segmentId: 'segment', speaker: { kind: 'owner' }, targets, blocks: [{ kind: 'text', text: '旧留言' }],
+    deliveries: [{ target: targets[0], runId, status: 'delivered' }, { target: targets[1], status: 'waiting' }, { target: targets[2], status: 'failed' }] };
+  const old = { ...entry, id: `segment:room:reply:${id}:${runId}`, speaker: { ...backend, runId }, replyTo: { entryId: id }, blocks: [{ kind: 'text', text: '答复' }] };
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [roomRecord(f.terminalId, entry), roomRecord(f.terminalId, old),
+    roomTargetRecord(f.terminalId, entry.segmentId, id, runId, at)] });
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  fs.writeFileSync(path.join(directory, id + '.json'), JSON.stringify({ projectId: f.project.id, images: [], entry, inFlight: null }), { mode: 0o600 });
+  const { host } = f.makeHost(f.openMemory(), assert.fail, directory);
+  bindMember(f, runId, 'backend');
+  await host.withdraw(f.project.id, f.terminalId, lower, targets[1]);
+  assert.equal(await answer(f, host, lower, runId), false);
+  const resent = await host.send(f.project.id, f.terminalId, { text: '旧留言', targets: [targets[2]], resendOf: lower });
+  host.dispose();
+  const { entries: rows } = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
+  assert.deepEqual(rows.filter(row => row.id.toLowerCase() === lower).map(row => [row.deliveries[1].status, row.deliveries[2].resentAs]), [['withdrawn', resent.messageId]]);
+});
+
+test('earlier failures have their own latest twenty slots beside a full current segment', async t => {
+  const f = hostFixture(t), target = { seat: 'docs' };
+  const rows = Array.from({ length: 124 }, (_, i) => roomRecord(f.terminalId, {
+    id: randomUUID(), roomId: f.terminalId, segmentId: i < 23 ? 'old' : 'segment', at: i + 1, speaker: { kind: 'owner' },
+    targets: [target], blocks: [{ kind: 'text', text: '请看' }], deliveries: [{ target, status: 'failed', ...(i === 22 && { resentAs: randomUUID() }) }],
+  }));
+  await f.memory.openProjectMemory(f.project, 'write', { entries: rows });
+  const { host } = f.makeHost(f.openMemory(), assert.fail, undefined, ['old']);
+  const { conversation, entries } = await host.entries(f.project.id, f.terminalId);
+  assert.ok(entries.every(entry => entry.conversation === conversation));
+  assert.deepEqual(entries.filter(entry => entry.earlier).map(e => e.at), Array.from({ length: 20 }, (_, i) => i + 3));
+  assert.deepEqual(entries.filter(entry => !entry.earlier).map(e => e.at), Array.from({ length: 100 }, (_, i) => i + 25));
+});
+
+test('late room receipts revise one message without resending or confirming unknown targets', async t => {
+  const late = new Map(['yes', 'no', 'uncertain'].map(id => [id, Promise.withResolvers()]));
+  let calls = 0;
+  const f = hostFixture(t, async (_pane, call) => {
+    calls++;
+    return { status: 'unknown', late: late.get(call.slice('dispatch:'.length)).promise };
+  });
+  const targets = [...late.keys()].map(runId => ({ runId }));
+  for (const { runId } of targets) f.session.calls.calls.set(runId, { dispatch: true, key: runId, seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+  const revised = Promise.withResolvers();
+  const { host, pushed } = f.makeHost({ openProjectMemory: () => ({ available: true }) }, assert.fail, undefined, [], entry => {
+    if (entry.deliveries?.[0].status === 'delivered' && entry.deliveries[1].status === 'failed') revised.resolve();
+  });
+  const result = await host.send(f.project.id, f.terminalId, { text: '请检查', targets });
+  assert.deepEqual(result.deliveries.map(item => item.status), ['unknown', 'unknown', 'unknown']);
+  late.get('yes').resolve({ status: 'consumed' });
+  late.get('no').resolve({ status: 'rejected', reason: '未收到' });
+  late.get('uncertain').resolve({ status: 'unknown' });
+  await revised.promise;
+  await host.refreshRoom(f.project.id, f.terminalId);
+  const last = pushed.at(-1);
+  assert.deepEqual([last.id, last.deliveries.map(item => item.status), last.deliveries[1].reason, calls], [result.messageId, ['delivered', 'failed', 'unknown'], '未收到', 3]);
+  assert.equal(await host.message(f.project, f.session, { kind: 'owner-reply', id: randomUUID(), replyTo: result.messageId, at: Date.now(),
+    text: '收到', from: { runId: 'no', seat: 'backend' }, to: { kind: 'owner' } }), false);
+});
+
+for (const retry of [false, true]) test(`a run awaiting startup cannot reply live or after restart (retry=${retry})`, async t => {
+  const f = hostFixture(t, assert.fail, { state: 'offline' }), directory = f.history.pendingDirectory;
+  const { host } = f.makeHost(f.memory, assert.fail, directory);
+  const id = randomUUID(), runId = 'unconfirmed';
+  const send = () => host.send(f.project.id, f.terminalId, { messageId: id, text: '复查', targets: [{ seat: 'backend' }] });
+  if (retry) await send();
+  f.session.calls.calls.set(runId, { dispatch: true, key: runId, seat: 'backend', sourceAgent: 'claude', startedAt: 100, unconfirmed: true });
+  const waiting = Promise.withResolvers(), schedule = global.setTimeout;
+  t.mock.method(global, 'setTimeout', (fn, ms, ...args) => {
+    if (ms === 60_000) waiting.resolve(fn);
+    return schedule(fn, ms, ...args);
+  });
+  const sending = retry ? host.refreshRoom(f.project.id, f.terminalId) : send();
+  const failStart = await waiting.promise;
+  const reply = app => app.message(f.project, f.session, { kind: 'owner-reply', id: randomUUID(), replyTo: id,
+    from: { runId, seat: 'backend' }, to: { kind: 'owner' }, at: Date.now(), text: '收到' });
+  const live = await reply(host), reopened = f.makeHost(f.openMemory(), assert.fail, directory).host;
+  const afterRestart = await reply(reopened);
+  reopened.dispose();
+  failStart();
+  await sending;
+  const { entries } = await host.entries(f.project.id, f.terminalId);
+  host.dispose();
+  assert.deepEqual([live, afterRestart, entries.some(e => e.replyTo?.entryId === id)], [false, false, false]);
+  assert.equal(entries.find(e => e.id === id).deliveries[0].status, 'failed');
+});
+
+test('a closed record store cannot spool or deliver a duplicate owner message after restart', async t => {
+  const received = [];
+  const f = hostFixture(t, async (_pane, _call, text) => { received.push(text); return { status: 'delivered' }; });
+  f.session.calls.calls.set('run-b', { dispatch: true, key: 'run-b', seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+  const messageId = randomUUID(), send = (host, text) => host.send(f.project.id, f.terminalId, { messageId, text, targets: [{ seat: 'backend' }] });
+  await send(f.makeHost().host, '原文');
+  await f.memory.flush();
+  await assert.rejects(send(f.makeHost().host, '重复'), { message: '项目记录暂时读不了，这条留言没有发出，请稍后再试。' });
+  const { entries } = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
+  assert.deepEqual([received.length, entries.find(entry => entry.id === messageId)?.blocks[0].text], [1, '原文']);
+});
+
+test('a reply quotes the exact owner ID even when a newer entry has the same suffix', async t => {
+  const f = hostFixture(t);
+  f.session.calls.calls.set('run-b', { dispatch: true, key: 'run-b', seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+  const id = randomUUID(), entry = { id: id.toUpperCase(), roomId: f.terminalId, segmentId: 'segment', at: 10,
+    speaker: { kind: 'owner' }, blocks: [{ kind: 'text', text: '原文' }] };
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [
+    roomRecord(f.terminalId, entry), roomTargetRecord(f.terminalId, 'segment', entry.id, 'run-b', 10),
+    roomRecord(f.terminalId, { ...entry, id: 'segment:room:' + id, blocks: [{ kind: 'text', text: '另一条' }] }),
+  ] });
+  const { host, pushed } = f.makeHost(f.openMemory());
+  const reply = replyTo => host.message(f.project, f.session, { id: randomUUID(), kind: 'owner-reply', replyTo, at: 20,
+    from: { runId: 'run-b', seat: 'backend' }, to: { kind: 'owner' }, text: '收到' });
+  assert.deepEqual([await reply(id), await reply(entry.id)], [true, false]);
+  assert.deepEqual(pushed[0].replyTo, { entryId: entry.id, excerpt: '原文' });
+});
+
+test('a rejected run cannot reply to a broadcast accepted by another run, even after restart', async t => {
+  const f = hostFixture(t, async (_pane, call) => ({ status: call === 'dispatch:refused' ? 'rejected' : 'delivered' }));
+  const targets = ['accepted', 'refused'].map(runId => ({ runId }));
+  for (const { runId } of targets) f.session.calls.calls.set(runId, { dispatch: true, key: runId, seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+  const { host } = f.makeHost();
+  const { messageId, deliveries } = await host.send(f.project.id, f.terminalId, { text: '请复查', targets });
+  assert.deepEqual(deliveries.map(item => item.status), ['delivered', 'failed']);
+  const reply = (room, runId) => room.message(f.project, f.session, { id: randomUUID(), kind: 'owner-reply', replyTo: messageId,
+    from: { runId, seat: 'backend' }, to: { kind: 'owner' }, at: Date.now(), text: '收到' });
+  const live = await reply(host, 'refused'), reopened = f.makeHost(f.openMemory()).host;
+  assert.deepEqual([live, await reply(reopened, 'refused'), await reply(reopened, 'accepted')], [false, false, true]);
+});
+
+test('a failed revocation survives restart before the broadcast receipt exists', async t => {
+  const refused = Promise.withResolvers(), pending = Promise.withResolvers(), started = Promise.withResolvers();
+  const f = hostFixture(t, async (_pane, call) => {
+    if (call === 'dispatch:refused') return { status: 'rejected' };
+    started.resolve();
+    return pending.promise;
+  });
+  const targets = ['refused', 'accepted'].map(runId => ({ runId })), messageId = randomUUID();
+  for (const { runId } of targets) f.session.calls.calls.set(runId, { dispatch: true, key: runId, seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+  const directory = f.history.pendingDirectory;
+  const { host } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (data.entries?.[0].id.startsWith('room:revoked:')) return { available: false, spooled: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, refused.resolve, directory);
+  const sending = host.send(f.project.id, f.terminalId, { text: '复查', targets, messageId });
+  await Promise.all([started.promise, refused.promise]);
+  host.dispose();
+  const { host: reopened } = f.makeHost(f.openMemory(), assert.fail, directory);
+  const reply = runId => reopened.message(f.project, f.session, { id: randomUUID(), kind: 'owner-reply', replyTo: messageId.toUpperCase(),
+    from: { runId, seat: 'backend' }, to: { kind: 'owner' }, at: Date.now(), text: '收到' });
+  const answers = [await reply('refused'), await reply('accepted')];
+  pending.resolve({ status: 'delivered' });
+  await sending;
+  reopened.dispose();
+  assert.deepEqual(answers, [false, true]);
+});
+
+test('a saved broadcast refusal releases its fallback marker when pending mail is withdrawn', async t => {
+  const f = hostFixture(t, async () => ({ status: 'rejected' }), { state: 'offline' });
+  const runId = 'busy', waiting = { seat: 'backend' };
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  f.session.calls.calls.set(runId, { key: runId, seat: 'docs', dispatch: true, sourceAgent: 'claude', startedAt: 100 });
+  const directory = f.history.pendingDirectory;
+  const { host } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (data.entries?.[0].id.startsWith('room:revoked:')) return { available: false, spooled: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, () => {}, directory);
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '群发', targets: [{ runId }, waiting] });
+  await host.withdraw(f.project.id, f.terminalId, messageId, waiting);
+  host.dispose();
+  assert.deepEqual(fs.readdirSync(directory), []);
+});
+
+test('restart removes an orphaned claim and revocation only after the refusal is saved', async t => {
+  const f = hostFixture(t, async () => ({ status: 'rejected' })), directory = f.history.pendingDirectory;
+  const runId = 'docs', id = randomUUID(), target = { runId };
+  f.session.calls.calls.set(runId, { key: runId, seat: 'backend', dispatch: true, sourceAgent: 'claude', startedAt: 100 });
+  const { host } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    const row = data.entries?.[0];
+    if (row?.id.startsWith('room:revoked:') || row?.metadata?.roomEntry?.deliveries) return { available: false, spooled: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, () => {}, directory);
+  await host.send(f.project.id, f.terminalId, { text: '原文', targets: [target], messageId: id });
+  host.dispose();
+  const file = path.join(directory, id + '.json'), { entry } = JSON.parse(fs.readFileSync(file));
+  fs.rmSync(file);
+  fs.writeFileSync(path.join(directory, id + '.claimed'), '[]', { mode: 0o600 });
+  const next = f.makeHost(f.openMemory(), assert.fail, directory).host;
+  const refresh = () => next.refreshRoom(f.project.id, f.terminalId);
+  await refresh();
+  assert.equal(fs.readdirSync(directory).length, 2);
+  await f.memory.openProjectMemory(f.project, 'write', { entries: [roomRecord(f.terminalId, entry)] });
+  await Promise.all([refresh(), refresh()]);
+  assert.deepEqual(fs.readdirSync(directory), []);
+  next.dispose();
+});
+
+for (const change of ['roster', 'proof', 'new conversation']) {
+  test(`a switch during the ${change === 'roster' ? 'second roster read' : 'proof write'} checks the submitted conversation (${change})`, async t => {
+    const received = [], previous = [], messageId = randomUUID();
+    const f = hostFixture(t, async (_pane, call) => { received.push(call); return { status: 'delivered' }; });
+    const online = key => f.session.calls.calls.set(key, { key, dispatch: true, seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
+    online('original');
+    let reads = 0;
+    const { host, pushed } = f.makeHost({ async openProjectMemory(project, op, data, cwd) {
+      const result = await f.memory.openProjectMemory(project, op, data, cwd);
+      if (change === 'roster' ? data.runSegments && ++reads === 2 : data.entries?.[0]?.id === `room:target:${messageId}:original`) {
+        if (change !== 'new conversation') previous.push('segment');
+        f.session.nativeRuntimeSessionId = 'next';
+        if (change === 'roster') { f.session.calls.calls.clear(); online('replacement'); }
+      }
+      return result;
+    } }, assert.fail, undefined, previous);
+    const { deliveries } = await host.send(f.project.id, f.terminalId, { text: '请复查', targets: [{ seat: 'backend' }], messageId });
+    if (change === 'new conversation') {
+      const proof = await f.openMemory().openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'segment', target: { messageId, runId: 'original' } });
+      assert.deepEqual([received, deliveries[0].status, proof.proved], [[], 'failed', false]);
+    } else {
+      const run = change === 'roster' ? 'replacement' : 'original';
+      assert.deepEqual([received, deliveries[0].status, pushed[0].segmentId], [[`dispatch:${run}`], 'delivered', change === 'roster' ? 'next' : 'segment']);
+    }
+  });
+}
+
+test('unfinished owner runs outlast ended runs at the registry and SSH file limits', async t => {
+  const f = hostFixture(t);
+  const binding = i => ({ id: 'run-' + i, ownerMessageId: 'msg-' + i, terminalId: f.terminalId, origin: 'owner', ssh: true, ...(i && { endedAt: i }) });
+  const runs = Array.from({ length: 512 }, (_, i) => binding(i));
+  const store = createSshRunStore(f.history.pendingDirectory, assert.fail);
+  const registry = createOwnerRunRegistry({ load: () => runs, save: store.save });
+  await registry.admit('ssh', binding(512));
+  const restored = createOwnerRunRegistry(store);
+  assert.deepEqual([restored.ssh.size, restored.get('run-0')?.ownerMessageId, restored.get('run-1')], [512, 'msg-0', null]);
+  const small = createSshRunStore(f.history.pendingDirectory, assert.fail, { maxBytes: 500 });
+  await small.save(new Map(runs.map(run => [run.id, run])));
+  assert.ok(small.load().some(run => run.id === 'run-0'));
 });
 
 test('a message to a member reaches its live replica and names that replica in the lead note', async t => {
@@ -120,7 +817,7 @@ test('all online recipients keep delivered results and a restart republishes onl
   for (const { runId } of targets) f.session.calls.calls.set(runId, { dispatch: true, key: runId, seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
   const directory = f.history.pendingDirectory;
   const { host } = f.makeHost({ openProjectMemory(project, op, ...args) {
-    if (op === 'write' && received.length === targets.length) return { available: false };
+    if (args[0].entries?.[0]?.metadata?.roomEntry?.deliveries && received.length === targets.length) return { available: false };
     return f.memory.openProjectMemory(project, op, ...args);
   } }, error => errors.push(error.message), directory);
   const result = await host.send(f.project.id, f.terminalId, { text: '请复查', targets });
@@ -154,7 +851,7 @@ async function noteFixture(t, { text = 'B', targets = ['review', 'docs'], failRe
   online('review');
   const previous = [], errors = [];
   const { host, pushed } = f.makeHost({ openProjectMemory(project, op, ...args) {
-    if (failReceipt && received && op === 'write') { failReceipt = false; return { available: false }; }
+    if (failReceipt && received && args[0].entries?.[0]?.metadata?.roomEntry?.deliveries) { failReceipt = false; return { available: false }; }
     return f.memory.openProjectMemory(project, op, ...args);
   } }, error => errors.push(error.message), undefined, previous);
   const result = await host.send(f.project.id, f.terminalId, { text, targets: targets.map(seat => ({ seat })) });
@@ -190,6 +887,132 @@ test('a delivery after the first claim tells the new lead only about the new rec
   assert.equal(f.claim().text, '你不在场时的对话\n主人 对 docs：B');
 });
 
+test('a pending recipient keeps the first claim across 512 other delivery notes', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }), { state: 'offline' });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  const online = seat => f.session.calls.calls.set(seat, { dispatch: true, key: seat, seat, sourceAgent: 'claude', startedAt: 100 });
+  online('docs');
+  const { host } = f.makeHost({ openProjectMemory: () => ({ available: true }) });
+  t.after(() => host.dispose());
+  const claim = () => host.claimNote(f.project.id, f.terminalId)?.text;
+  await host.send(f.project.id, f.terminalId, { text: '复查', targets: [{ seat: 'docs' }, { seat: 'backend' }] });
+  assert.equal(claim(), '你不在场时的对话\n主人 对 文档：复查');
+  for (let i = 0; i < 512; i++) {
+    await host.send(f.project.id, f.terminalId, { text: String(i), targets: [{ seat: 'docs' }] });
+    assert.ok(claim());
+  }
+  online('backend');
+  await host.refreshRoom(f.project.id, f.terminalId);
+  assert.equal(claim(), '你不在场时的对话\n主人 对 后端：复查');
+});
+
+test('a full conversation refuses a waiting notice before recording or sending and withdrawal frees one place', async t => {
+  let calls = 0;
+  const f = hostFixture(t, async () => { calls++; return { status: 'delivered' }; }, { state: 'offline' });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  f.session.calls.calls.set('docs', { dispatch: true, key: 'docs', seat: 'docs', sourceAgent: 'claude', startedAt: 100 });
+  const { host, pushed } = f.makeHost({ openProjectMemory: () => ({ available: true }) });
+  t.after(() => host.dispose());
+  const target = { seat: 'backend' };
+  const send = () => host.send(f.project.id, f.terminalId, { text: '检查', targets: [target, { seat: 'docs' }] });
+  const first = await send();
+  for (let i = 1; i < 511; i++) await send();
+  const last = await Promise.allSettled([send(), send()]);
+  assert.deepEqual([last.find(item => item.reason)?.reason.message, calls, pushed.length], ['待送留言已达上限，请撤回一条或等留言送达后再发。', 512, 1024]);
+  await host.withdraw(f.project.id, f.terminalId, first.messageId, target);
+  assert.deepEqual((await send()).deliveries.map(item => item.status), ['waiting', 'delivered']);
+});
+
+test('claimed recipients stay out of the next lead note after restart while unclaimed ones remain', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }), { state: 'offline' });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  const online = key => f.session.calls.calls.set(key, { key, dispatch: true, seat: key, sourceAgent: 'claude', startedAt: 100 });
+  online('docs');
+  const open = (report = assert.fail) => f.makeHost(f.openMemory(), report, f.history.pendingDirectory).host;
+  const errors = [], host = open(error => errors.push(error.message));
+  const send = text => host.send(f.project.id, f.terminalId, { text, targets: [{ seat: 'docs' }, { seat: 'backend' }] });
+  await send('已取走');
+  const rename = fs.renameSync;
+  const broken = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (to.endsWith('.claimed')) throw new Error('claim failed');
+    rename(from, to);
+  });
+  const failed = host.claimNote(f.project.id, f.terminalId);
+  broken.mock.restore();
+  assert.deepEqual([failed, errors], [null, ['claim failed']]);
+  host.claimNote(f.project.id, f.terminalId);
+  await send('已退回');
+  host.claimNote(f.project.id, f.terminalId).restore();
+  host.dispose();
+  const next = open();
+  online('backend');
+  await next.refreshRoom(f.project.id, f.terminalId);
+  const note = next.claimNote(f.project.id, f.terminalId).text;
+  next.dispose();
+  assert.match(note, /主人 对 后端：已取走/);
+  assert.match(note, /主人 对 文档、后端：已退回/);
+});
+
+const claimCases = ['partial', 'crash', 'return', 'restore', 'restore-cut', 'restore-journal', 'mixed', 'mixed-cut', 'unclaimed'];
+for (const mode of claimCases) test(`a partial claim cannot lose either notice after restart (${mode})`, async t => {
+  const mixed = mode.startsWith('mixed'), restore = mode.startsWith('restore'), prior = restore || mode === 'partial';
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), directory = f.history.pendingDirectory;
+  const targets = ['backend', 'docs', 'other'].map(seat => ({ seat }));
+  for (const id of ['docs', 'other']) {
+    f.seats.roles.push({ id, name: id, enabled: true, presence: { state: 'offline' } });
+    f.seats.effective[id] = { model: 'sonnet' };
+  }
+  const online = key => f.session.calls.calls.set(key, { key, dispatch: true, seat: key, sourceAgent: 'claude', startedAt: 100 });
+  const open = () => f.makeHost(f.openMemory(), () => {}, directory).host;
+  const host = open(), claim = app => app.claimNote(f.project.id, f.terminalId)?.text;
+  online('backend');
+  for (const text of ['首条', '次条']) await host.send(f.project.id, f.terminalId, { text, targets: mixed && text === '首条' ? targets.slice(0, 1) : targets });
+  if (prior) {
+    assert.match(claim(host), /后端/);
+    online('docs');
+    await host.refreshRoom(f.project.id, f.terminalId);
+  }
+  const note = restore && host.claimNote(f.project.id, f.terminalId);
+  if (mode === 'restore-journal') await Promise.resolve();
+  const rename = fs.renameSync;
+  let snapshot, writes = 0;
+  const fault = t.mock.method(fs, 'renameSync', (from, to) => {
+    if (mode === 'restore-journal' && to.endsWith('claims.pending')) throw new Error('journal unavailable');
+    if (to.endsWith('.claimed') && ++writes === (mode === 'mixed' ? 1 : 2) && mode !== 'return') throw new Error('claim failed');
+    rename(from, to);
+    if (to.endsWith('.claimed') && writes === (mode === 'return' ? 2 : 1)) {
+      snapshot = fs.readdirSync(directory).map(name => [name, fs.readFileSync(path.join(directory, name))]);
+    }
+  });
+  if (restore) note.restore();
+  else if (mode === 'return' || mode === 'mixed-cut') assert.ok(claim(host));
+  else if (mode !== 'unclaimed') assert.equal(claim(host), undefined);
+  if (mode === 'return') assert.ok(fs.existsSync(path.join(directory, 'claims.pending')));
+  fault.mock.restore();
+  host.dispose();
+  if (mode.endsWith('cut') || ['crash', 'return'].includes(mode)) {
+    for (const [name, bytes] of snapshot) fs.writeFileSync(path.join(directory, name), bytes, { mode: 0o600 });
+  }
+  const next = open();
+  if (mixed || restore || mode === 'unclaimed') {
+    await Promise.all([1, 2].map(() => next.refreshRoom(f.project.id, f.terminalId)));
+    const early = claim(next);
+    for (const text of ['首条', '次条']) assert.ok(early.includes(`主人 对 ${prior ? 'docs' : '后端'}：${text}`));
+    assert.equal(claim(next), undefined);
+  }
+  online('docs');
+  online('other');
+  await next.refreshRoom(f.project.id, f.terminalId);
+  const notice = claim(next);
+  const who = restore ? 'other' : mode === 'crash' || mode === 'return' ? '后端、docs、other' : 'docs、other';
+  for (const text of mixed ? ['次条'] : ['首条', '次条']) assert.ok(notice.includes(`主人 对 ${who}：${text}`));
+  assert.deepEqual([claim(next), fs.readdirSync(directory)], [undefined, []]);
+  next.dispose();
+});
+
 test('restoring a rejected claim merges recipients that arrived while the claim was in flight', async t => {
   const f = await noteFixture(t);
   const note = f.claim();
@@ -198,6 +1021,139 @@ test('restoring a rejected claim merges recipients that arrived while the claim 
   assert.equal(f.claim().text, '你不在场时的对话\n主人 对 review、docs：B');
   note.restore();
   assert.equal(f.claim(), null);
+});
+
+for (const step of ['save', 'claim', 'restore']) test(`a preview survives only until it is taken (${step})`, async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), errors = [], directory = f.history.pendingDirectory;
+  const open = () => f.makeHost(f.openMemory(), e => errors.push(e.message), directory).host;
+  const take = () => host.claimNote(f.project.id, f.terminalId);
+  let host = open();
+  bindMember(f, 'run', 'backend');
+  const method = step === 'save' ? 'renameSync' : 'rmSync', original = fs[method];
+  t.mock.method(fs, method, (...args) => {
+    const file = args[method === 'renameSync' ? 1 : 0];
+    if (!errors.length && step !== 'restore' && path.dirname(file) === directory + '-notes' && file.endsWith('.json')) throw Error('busy');
+    return original(...args);
+  });
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '原文', targets: [{ seat: 'backend' }] });
+  if (step === 'restore') take().restore();
+  if (step === 'claim') assert.match(take().text, /原文/);
+  host.dispose();
+  host = open();
+  const first = take(), repeat = take();
+  host.dispose();
+  assert.deepEqual([!!first, repeat, fs.existsSync(path.join(directory, messageId + '.claimed')), errors],
+    [step !== 'claim', null, false, step === 'restore' ? [] : ['busy']]);
+});
+
+test('a replay fills the notice gap after a saved reply, once even if the event id changes', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), directory = f.history.pendingDirectory;
+  const boot = memory => f.makeHost(memory, assert.fail, directory).host;
+  bindMember(f, 'run', 'backend');
+  let host = boot({ async openProjectMemory(...args) {
+    const result = await f.memory.openProjectMemory(...args);
+    if (args[2].entries?.[0]?.metadata.roomEntry?.replyTo) throw Error('interrupted');
+    return result;
+  } });
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '原文', targets: [{ seat: 'backend' }] });
+  const take = () => host.claimNote(f.project.id, f.terminalId)?.text;
+  take();
+  await assert.rejects(answer(f, host, messageId, 'run'), /interrupted/);
+  host.dispose();
+  for (const expected of ['你不在场时的对话\n后端 对 主人：收到', undefined]) {
+    host = boot(f.openMemory());
+    assert.deepEqual([await answer(f, host, messageId, 'run'), take(), take()], [false, expected, undefined]);
+    host.dispose();
+  }
+});
+
+for (const late of [false, true]) test(`an omitted broadcast counts once on a later delivery (late receipt=${late})`, async t => {
+  const receipt = Promise.withResolvers(), delivered = Promise.withResolvers();
+  const f = hostFixture(t, async (_pane, call) => late && call === 'dispatch:docs' ? { status: 'unknown', late: receipt.promise } : { status: 'delivered' });
+  const directory = f.history.pendingDirectory;
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true, presence: { state: 'offline' } });
+  f.seats.effective.docs = { model: 'sonnet' };
+  bindMember(f, 'run', 'backend');
+  if (late) bindMember(f, 'docs', 'docs');
+  const seen = entry => { if (entry.id === id && entry.deliveries?.every(item => item.status === 'delivered')) delivered.resolve(); };
+  const id = randomUUID(), { host } = f.makeHost(f.memory, assert.fail, directory, [], seen);
+  const send = (seats, messageId = randomUUID()) => host.send(f.project.id, f.terminalId, { messageId, text: '请看', targets: seats.map(seat => ({ seat })) });
+  for (let i = 0; i < 8; i++) await send(['backend']);
+  const { deliveries } = await send(['backend', 'docs'], id);
+  assert.deepEqual(deliveries.map(item => item.status), ['delivered', late ? 'unknown' : 'waiting']);
+  let next = host;
+  if (late) receipt.resolve({ status: 'delivered' });
+  else {
+    host.dispose();
+    await f.memory.flush();
+    next = f.makeHost(f.openMemory(), assert.fail, directory, [], seen).host;
+    bindMember(f, 'docs', 'docs');
+    await endOtherRun(f, next);
+  }
+  t.after(() => next.dispose());
+  await delivered.promise;
+  const lines = next.claimNote(f.project.id, f.terminalId).text.split('\n');
+  assert.deepEqual([lines.length, lines.at(-1), next.claimNote(f.project.id, f.terminalId)], [10, '另有 1 条，请查项目记录。', null]);
+});
+
+test('eight partially delivered previews keep the omitted count across restart', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), directory = f.history.pendingDirectory;
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true, presence: { state: 'offline' } });
+  f.seats.effective.docs = { model: 'sonnet' };
+  bindMember(f, 'run', 'backend');
+  const { host } = f.makeHost(f.memory, assert.fail, directory);
+  for (let i = 0; i < 10; i++) await host.send(f.project.id, f.terminalId, { text: '原文' + i, targets: [{ seat: 'backend' }, { seat: 'docs' }].slice(0, i < 8 ? 2 : 1) });
+  host.dispose();
+  const next = f.makeHost(f.openMemory(), assert.fail, directory).host;
+  const lines = next.claimNote(f.project.id, f.terminalId).text.split('\n');
+  assert.deepEqual([lines.length, lines.at(-1), next.claimNote(f.project.id, f.terminalId)], [10, '另有 2 条，请查项目记录。', null]);
+  next.dispose();
+});
+
+test('unclaimed deliveries, later recipients and replies survive two restarts and a returned note', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }), { state: 'offline' });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  const open = () => f.makeHost(f.openMemory(), assert.fail, f.history.pendingDirectory).host;
+  let host = open();
+  const claim = () => host.claimNote(f.project.id, f.terminalId);
+  const send = (text, seats) => host.send(f.project.id, f.terminalId, { text, targets: seats.map(seat => ({ seat })) });
+  bindMember(f, 'docs', 'docs');
+  const first = await send('首条', ['docs', 'backend']);
+  claim();
+  await answer(f, host, first.messageId, 'docs');
+  await send('直发', ['docs']);
+  bindMember(f, 'backend', 'backend');
+  await host.refreshRoom(f.project.id, f.terminalId);
+  for (let i = 0; i < 3; i++) {
+    host.dispose();
+    host = open();
+    await host.refreshRoom(f.project.id, f.terminalId);
+    if (!i) { const note = claim(); note.restore(); note.restore(); }
+  }
+  const lines = claim().text.split('\n').slice(1).sort();
+  assert.deepEqual(lines, ['主人 对 后端：首条', '主人 对 文档：直发', '文档 对 主人：收到'].sort());
+  host.dispose();
+  host = open();
+  await host.refreshRoom(f.project.id, f.terminalId);
+  assert.equal(claim(), null);
+  host.dispose();
+});
+
+for (const same of [true, false]) test(`a late reply stays with its original conversation (same=${same})`, async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' })), previous = [];
+  const { host, pushed } = f.makeHost(f.memory, assert.fail, f.history.pendingDirectory, previous);
+  bindMember(f, 'run', 'backend');
+  const { messageId } = await host.send(f.project.id, f.terminalId, { text: '旧留言', targets: [{ seat: 'backend' }] });
+  const claim = () => host.claimNote(f.project.id, f.terminalId);
+  claim();
+  if (same) previous.push('segment');
+  previous.push('new');
+  f.session.nativeRuntimeSessionId = 'next-lead';
+  assert.equal(await answer(f, host, messageId, 'run'), true);
+  const rows = await f.memory.openProjectMemory(f.project, 'room-records', { terminalId: f.terminalId, segmentId: 'segment' });
+  assert.deepEqual([rows.rows.filter(r => r.entry.replyTo).length, pushed.some(e => e.replyTo), !!claim()], [1, same, same]);
+  host.dispose();
 });
 
 test('a late role reply and an old claim cannot replace the next conversation’s notes on the same terminal', async t => {
@@ -236,7 +1192,7 @@ test('retrying a receipt after terminal reuse updates only the original conversa
   const f = hostFixture(t, async () => { delivered = true; return { status: 'delivered' }; });
   f.session.calls.calls.set('run-b', { dispatch: true, key: 'run-b', seat: 'backend', sourceAgent: 'claude', startedAt: 100 });
   const { host, pushed } = f.makeHost({ openProjectMemory(project, op, ...args) {
-    if (op === 'write' && delivered) {
+    if (args[0].entries?.[0]?.metadata?.roomEntry?.deliveries && delivered) {
       delivered = false;
       writing.resolve();
       return receipt.promise;
@@ -303,7 +1259,7 @@ test('withdrawing offline mail pushes the new receipt for the same message befor
   await host.withdraw(f.project.id, f.terminalId, messageId, target);
   const withdrawn = [{ target, runId: null, status: 'withdrawn' }];
   assert.deepEqual(latest().deliveries, withdrawn);
-  const entries = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
+  const { entries } = await f.makeHost(f.openMemory()).host.entries(f.project.id, f.terminalId);
   assert.deepEqual(entries.find(entry => entry.id === messageId).deliveries, withdrawn);
 });
 
@@ -361,7 +1317,7 @@ test('room host records owner/lead/unattributed stops, marks process loss as fai
 
   // 7. Reopening history on a fresh host and through roomHistory matches the live stops.
   const reopened = f.makeHost().host;
-  const freshEntries = await reopened.entries(f.project.id, f.terminalId);
+  const { entries: freshEntries } = await reopened.entries(f.project.id, f.terminalId);
   const historyPage = await f.history.history(f.project.id, f.terminalId);
   for (const list of [freshEntries, historyPage.activeEntries]) {
     const byId = new Map(list.map(entry => [entry.id, entry.blocks[0]]));
@@ -399,7 +1355,7 @@ test('reopening history fills in next from project memory even when the replacem
 
   const nextMemory = f.openMemory();
   const reopened = f.makeHost(nextMemory).host;
-  const entries = await reopened.entries(f.project.id, f.terminalId);
+  const { entries } = await reopened.entries(f.project.id, f.terminalId);
   const page = await f.makeHistory(nextMemory).history(f.project.id, f.terminalId);
   for (const list of [entries, page.activeEntries]) {
     const stop = list.find(entry => entry.id === `segment:room:stop:${firstRun}`).blocks[0];

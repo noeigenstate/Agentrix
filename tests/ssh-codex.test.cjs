@@ -7,6 +7,7 @@ const { createRemoteCodexProcess } = require('../electron/features/ssh/codex-pro
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
 
 function transport(t, root, mode = 'normal') {
   const events = new EventEmitter(), calls = [], processes = new Map();
@@ -32,6 +33,23 @@ function transport(t, root, mode = 'normal') {
   t.after(async () => { for (const child of processes.values()) if (child.exitCode === null && child.signalCode === null) { const ended = once(child, 'close'); child.kill(); await ended; } });
   return { connection, calls };
 }
+
+test('cancelling SSH sign-in after an idle Codex disconnect stops even a reconnect that would succeed next', async t => {
+  const cwd = os.tmpdir(), { connection } = transport(t, cwd);
+  let attempts = 0;
+  const codex = createCodexRuntime({ launchRemote: async () => {
+    if (++attempts === 2) throw Object.assign(new Error('已取消 SSH 连接。'), { code: 'ssh_auth_cancelled' });
+    return { cwd, child: createRemoteCodexProcess(connection) };
+  } });
+  const router = createRouter({ codex, claude: {}, settings: { get: () => ({}) }, emit() {}, reconnectOptions: { delays: [0, 0] },
+    resolveSpec: terminalId => ({ terminalId, owner: 'gui', kind: 'ssh', projectId: 'p', agent: 'codex', cwd, providerSessionId: 'saved' }) });
+  t.after(() => router.close());
+  await router.start('pane', { agent: 'codex', resume: true });
+  connection.close();
+  await router.settled();
+  assert.equal(attempts, 2);
+  assert.match(router.snapshot('pane').events.findLast(e => e.type === 'session.state').payload.reason, /已取消 SSH 连接/);
+});
 
 test('SSH Codex starts, sends, resumes and reads accounts solely through its remote byte channel', async t => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'r13-ssh-')), seen = [];

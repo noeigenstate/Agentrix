@@ -281,6 +281,25 @@ test('a disconnected helper cannot interrupt worker cleanup when the runtime pub
   await Promise.all([closed.promise, result]);
 });
 
+test('only room controls retain late receipts, bound to the original connection and control', async t => {
+  const transport = registrationChannel(), runId = randomUUID(), projectId = 'project';
+  const server = transport.createDispatchControl({ resolveRun: () => ({ runId, projectId, cwd: os.tmpdir(), allow: [] }) });
+  const { address } = await server.listen();
+  const ready = Promise.withResolvers(), finish = Promise.withResolvers();
+  const client = await transport.connectDispatchControl({ address, runId, projectId, onControl(id) { ready.resolve(id); return finish.promise; } });
+  t.after(() => { client.close(); server.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const control = { messageId: randomUUID(), type: 'intervene', room: true, text: '请看' };
+  const pushed = server.pushControl(runId, control);
+  await ready.promise;
+  const normal = server.pushControl(runId, { type: 'stop', messageId: randomUUID() });
+  t.mock.timers.tick(3000);
+  const receipt = await pushed;
+  finish.resolve({ status: 'rejected', reason: '已结束' });
+  assert.deepEqual([receipt.status, (await normal).late], ['unknown', undefined]);
+  assert.deepEqual(await receipt.late, { runId, messageId: control.messageId, status: 'rejected', reason: '已结束' });
+});
+
 test('a disconnected in-flight push reports unknown and never resends automatically', async t => {
   const id = randomUUID(), control = createDispatchControl({ resolveRun: () => ({ runId: id, projectId: 'p', cwd: os.tmpdir(), allow: [] }) });
   const { address } = await control.listen(); t.after(() => control.close());

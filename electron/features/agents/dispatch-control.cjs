@@ -46,7 +46,7 @@ function makeReceiptRoom(receipts, limit) {
   return !!oldest && receipts.delete(oldest[0]);
 }
 function rememberReceipt(receipts, id, signature, task) {
-  const receipt = { signature, settled: false, promise: task.finally(() => { receipt.settled = true; }) };
+  const receipt = { signature, settled: false, promise: task.finally(() => { receipt.settled = !receipt.waiting; }) };
   receipts.set(id, receipt);
   return receipt.promise;
 }
@@ -293,7 +293,22 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       if (!makeReceiptRoom(receipts, 10000)) return Promise.reject(new Error('control_limit'));
       const client = clients.get(runId);
       const promise = !client ? Promise.resolve({ messageId: control.messageId, status: 'queued' }) : new Promise(resolve => {
-        const timer = setTimeout(() => { client.pending.delete(control.messageId); resolve({ messageId: control.messageId, status: 'unknown' }); }, 3000);
+        const timer = setTimeout(() => {
+          const { messageId } = control;
+          if (control.type !== 'intervene' || control.room !== true) {
+            client.pending.delete(messageId);
+            return resolve({ messageId, status: 'unknown' });
+          }
+          // The caller gets its timeout now. Keep this slot in the bounded receipt cache until this connection answers or closes.
+          const cached = receipts.get(key), late = Promise.withResolvers();
+          cached.waiting = true;
+          client.pending.set(messageId, { resolve(result) {
+            cached.promise = Promise.resolve(result);
+            cached.settled = true;
+            late.resolve({ ...result, runId });
+          } });
+          resolve({ messageId, status: 'unknown', late: late.promise });
+        }, 3000);
         client.pending.set(control.messageId, { resolve, timer });
         try {
           // The push is a wake-up. The helper obtains the actual control from its durable inbox.

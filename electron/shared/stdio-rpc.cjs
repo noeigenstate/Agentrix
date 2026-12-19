@@ -50,7 +50,7 @@ function observeProcess(child, read, fail, passthroughErrorCodes) {
   const pipesClosed = pipes.map(pipe => pipe?.once ? new Promise(resolve => pipe.once('close', resolve)) : null);
   const passthrough = new Set(passthroughErrorCodes);
   child.stdout.on('end', () => { ending = true; read.end(); fail('disconnected'); });
-  child.stdin.on('error', error => fail(passthrough.has(error.code) ? error.code : 'write_failed'));
+  child.stdin.on('error', error => fail(passthrough.has(error?.code) ? error.code : 'write_failed', error?.code));
   child.on('error', error => {
     ending = true; processError ||= error;
     fail(PROCESS_ERROR_CODES.has(error.code) || passthrough.has(error.code) ? error.code : 'process_failed');
@@ -113,10 +113,14 @@ function createRpc(child, {
 } = {}) {
   const pending = new Map(), listening = new Set();
   let counter = 0, closed = false, blocked = false, queue = [], queuedBytes = 0;
-  function fail(code = 'disconnected') {
+  function fail(code = 'disconnected', writeCode) {
     if (closed) return;
     closed = true;
-    for (const task of pending.values()) { task.clear(); task.reject(Object.assign(new Error(code), { code, uncertain: task.sent })); }
+    const pipe = code === 'write_failed' && (writeCode === 'ECONNRESET' || writeCode === 'EPIPE');
+    for (const task of pending.values()) {
+      task.clear();
+      task.reject(Object.assign(new Error(code), { code, uncertain: task.sent, ...(pipe && { cause: writeCode }) }));
+    }
     pending.clear(); queue = []; queuedBytes = 0;
     onDisconnect(code);
   }
@@ -130,7 +134,7 @@ function createRpc(child, {
         blocked = !child.stdin.write(line);
         if (task?.timeoutFromWrite && pending.has(id)) task.arm();
         task?.onWritten?.();
-      } catch { fail('write_failed'); }
+      } catch (error) { fail('write_failed', error?.code); }
     }
   }
   function write(message, task) {

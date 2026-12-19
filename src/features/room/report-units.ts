@@ -1,6 +1,8 @@
 // A role's report split into the pieces the room shows one under another: a paragraph, a heading, one top-level list item with everything nested
 // under it, a code block, a quote or a table. The words are never changed: joined again they are the report (only the space between two pieces
 // differs), and each piece is laid out as Markdown on its own. Pure, so the view and its tests share it.
+import { wholePieces } from '../reading/markdown-escape.ts';
+
 export type ReportUnitKind = 'text' | 'heading' | 'item' | 'code' | 'rule';
 export type ReportUnit = { kind: ReportUnitKind; text: string };
 // lead: the report's opening (its first one or two sentences, or its heading), drawn larger; the pieces after it are drawn whole under it.
@@ -12,16 +14,26 @@ const RULE = /^ {0,3}([-*_])(?: *\1){2,} *$/, SETEXT = /^ {0,3}(?:=+|-+) *$/;
 export const LEAD_SENTENCES = 2;
 // A sentence ends at a full stop, question or exclamation mark (with the closing quotes after it), or at an English one before a space.
 const SENTENCE_END = /[。！？!?]+[」』”’"）)]*|\.(?=\s)/g;
-// A cut never falls inside inline code or a bold run, which would break the Markdown on both sides of it.
+const cover = (text: string) => '-'.repeat(text.length);
+// The line with the Markdown a cut would break covered before the sentences are looked for, so a mark's own !! or ?? ends none. A mark whose
+// words end their sentence ends it too, as closing quotes do.
+function covered(line: string) {
+  let words = '';
+  for (const { at, text, mark } of wholePieces(line)) {
+    words += line.slice(words.length, at) + (mark && /[。！？!?]..$/.test(text) ? `${cover(text.slice(3))}。””` : cover(text));
+  }
+  return words + line.slice(words.length);
+}
+// Nor inside a bold run, or after code that is still open.
 const balanced = (text: string) => (text.match(/`/g)?.length ?? 0) % 2 === 0 && (text.match(/\*\*/g)?.length ?? 0) % 2 === 0;
 
 // Where the opening of a paragraph ends: after its second sentence, or at its first line break when that comes earlier.
 export function leadCut(text: string, sentences = LEAD_SENTENCES): number {
-  const line = text.indexOf('\n'), end = line < 0 ? text.length : line;
+  const line = text.indexOf('\n'), end = line < 0 ? text.length : line, words = covered(text.slice(0, end));
   let count = 0;
-  for (const match of text.slice(0, end).matchAll(SENTENCE_END)) {
+  for (const match of words.matchAll(SENTENCE_END)) {
     const at = match.index + match[0].length;
-    if (balanced(text.slice(0, at)) && ++count === sentences) return at;
+    if (balanced(words.slice(0, at)) && ++count === sentences) return at;
   }
   return end;
 }
@@ -51,15 +63,19 @@ export function reportUnits(text: string): ReportUnit[] {
   return units;
 }
 
+// An opening quote (a callout with its marker line) or table is one piece: cut, its words would leave it. A quote no longer than an opening
+// still leads; a longer one, like a table, is drawn whole in the normal size.
+const WHOLE = /^ {0,3}[>|]/, QUOTE_MARKS = /^ {0,3}> ?(?:\[!\w+\][ \t]*$)?/gm;
+
 // The report as the room shows it: its opening, then every other piece in order, none folded or dropped. A first paragraph longer than the opening is
 // cut after it (between sentences, never inside a word), its rest the next piece.
 export function leadReport(units: readonly ReportUnit[]): ShownUnit[] {
-  let list = [...units];
-  const first = units[0];
-  if (first?.kind === 'text') {
-    const cut = leadCut(first.text), rest = first.text.slice(cut).trim();
-    if (rest) list = [{ kind: 'text', text: first.text.slice(0, cut).trimEnd() }, { kind: 'text', text: rest }, ...units.slice(1)];
+  let list = [...units], lead = units[0]?.kind === 'text' || units[0]?.kind === 'heading';
+  if (units[0]?.kind === 'text') {
+    const { text } = units[0], whole = WHOLE.test(text), words = whole ? text.replace(QUOTE_MARKS, '').trim() : text;
+    const cut = leadCut(words), rest = words.slice(cut).trim();
+    if (whole) lead = !rest;
+    else if (rest) list = [{ kind: 'text', text: text.slice(0, cut).trimEnd() }, { kind: 'text', text: rest }, ...units.slice(1)];
   }
-  const lead = list[0] && (list[0].kind === 'text' || list[0].kind === 'heading') ? 1 : 0;
-  return list.map((unit, index) => ({ ...unit, lead: index < lead }));
+  return list.map((unit, index) => ({ ...unit, lead: lead && index === 0 }));
 }

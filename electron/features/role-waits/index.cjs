@@ -4,25 +4,48 @@ const validWait = wait => typeof wait?.id === 'string' && wait.id && timestamp(w
   && Number.isFinite(wait.minutes) && wait.minutes > 0 && (wait.endedAt === null || timestamp(wait.endedAt) && wait.endedAt >= wait.startedAt);
 const live = entry => entry.active && !entry.call.done && !entry.call.reviewed;
 
+const closedKey = (runId, id) => ({ id: `role-wait:${runId}:closed:${id}`, kind: 'system', closedFor: runId });
+
+// The in-memory end wins immediately, including over a rollback while the journal was unwritable.
+function saveClosed(entry, deps) {
+  for (const id of entry.unsaved) {
+    try {
+      if (deps.markRoleNotice?.(entry.terminalId, closedKey(entry.runId, id)) === false) return;
+      entry.unsaved.delete(id);
+    } catch (error) { deps.report?.(error); return; }
+  }
+}
+
 // A missing file reads as []. Give a lost list or a clock rollback one poll to recover.
 // A replacement list can omit earlier waits, so compare only registrations it still contains.
-function rememberWaits(entry, waits, at) {
+function rememberWaits(entry, waits, at, deps) {
   if (!Array.isArray(waits) || !waits.every(validWait)) return;
-  const current = new Map(waits.map(({ id, startedAt, minutes, endedAt }) => [id, { startedAt, minutes, endedAt }]));
+  // A closed wait cannot reopen, even if a missing file is later replaced with a pre-close snapshot.
+  const current = new Map(waits.map(row => [row.id, entry.closed.get(row.id) ?? { ...row }]));
   if (current.size !== waits.length) return;
-  const uncertain = !current.size && entry.waits.size > 0 || waits.some(row => {
+  let uncertain = !current.size && entry.waits.size > 0;
+  for (const row of current.values()) {
     const previous = entry.waits.get(row.id);
-    return row.startedAt > at || row.endedAt > at || previous && (row.startedAt !== previous.startedAt
-      || row.minutes !== previous.minutes || previous.endedAt !== null && row.endedAt !== previous.endedAt);
-  });
-  if (uncertain) {
-    if (!entry.waitsPaused) { entry.waitsPaused = true; return; }
-    entry.waits.clear();
-    return [];
+    if (row.startedAt > at || row.endedAt > at || previous && (row.startedAt !== previous.startedAt || row.minutes !== previous.minutes)) {
+      current.delete(row.id);
+      uncertain = true;
+      continue;
+    }
+    if (entry.closed.has(row.id)) continue;
+    const { id, startedAt, minutes, endedAt } = row;
+    // After a restart the pane journal can disprove a stale open registration, but cannot supply its exact end time.
+    if (endedAt === null) {
+      if (deps.hasRoleNotice?.(entry.terminalId, closedKey(entry.runId, id))) current.delete(id);
+      continue;
+    }
+    entry.closed.set(id, { id, startedAt, minutes, endedAt });
+    entry.unsaved.add(id);
   }
-  entry.waitsPaused = false;
+  saveClosed(entry, deps);
+  if (uncertain && !entry.waitsPaused) { entry.waitsPaused = true; return; }
+  entry.waitsPaused = uncertain;
   entry.waits = current;
-  return waits;
+  return [...current.values()];
 }
 
 // Charge the gaps between waits. Moving the cursor only forward counts nested and overlapping waits once.
@@ -163,7 +186,7 @@ function createRoleWaits(deps) {
       if (!folder || receipt.helperPid != null && await deps.processAlive(receipt.helperPid) !== true) return;
       const rows = await deps.readRoleWaits(folder, entry.runId);
       if (!live(entry)) return;
-      const at = now(), waits = rememberWaits(entry, rows, at);
+      const at = now(), waits = rememberWaits(entry, rows, at, deps);
       if (!waits) return;
       next = await checkTimers(entry, deps, receipt, waits, at);
     } catch { /* An unreadable receipt or wait list cannot prove that a command is unregistered. */ }
@@ -182,7 +205,8 @@ function createRoleWaits(deps) {
       if (!team?.conductor) return;
       const role = (team.currentRoles ?? team.roles)?.find(row => row.id === (call.baseSeat ?? call.seat));
       entry = { key, runId, terminalId, project, call, cwd: call.cwd || project.path, active: true, fresh: role?.enabled !== false && role?.fresh === true,
-        commands: new Map(), waits: new Map(), sizes: new Map(), sent: new Set(), observed: deps.readRunView && call.startedAt < openedAt ? new Set() : null };
+        commands: new Map(), waits: new Map(), closed: new Map(), unsaved: new Set(), sizes: new Map(), sent: new Set(),
+        observed: deps.readRunView && call.startedAt < openedAt ? new Set() : null };
       watches.set(key, entry);
       schedule(entry, 0);
     }

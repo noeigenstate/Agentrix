@@ -65,12 +65,24 @@ function validModeAnswer(answer) {
   return exact(answer, ['mode']) && exact(answer.mode, ['changeId', 'requestId', 'action']) && count(answer.mode.changeId)
     && id(answer.mode.requestId) && ['wait', 'now'].includes(answer.mode.action);
 }
+// A draft of a message to the roles, or of one the lead's inputs cannot say whole: main keeps it and gives it back as it is, and reads nothing in it.
+const ids = value => Array.isArray(value) && value.length <= 100 && value.every(id);
+const recipients = value => ids(value.seats) && typeof value.withLead === 'boolean';
+function validRoomDraft(draft) {
+  return exact(draft, ['key', 'text', 'quote', 'seats', 'withLead', 'runs', 'resendOf', 'images', 'missingImages', 'box', 'unsure'])
+    && id(draft.key) && text(draft.text, undefined, true)
+    && (draft.quote === undefined || exact(draft.quote, ['who', 'excerpt']) && [draft.quote.who, draft.quote.excerpt].every(value => text(value, undefined, true)))
+    && recipients(draft) && (draft.runs === undefined || ids(draft.runs)) && (draft.unsure === undefined || exact(draft.unsure, ['seats', 'withLead']) && recipients(draft.unsure))
+    && (draft.resendOf === undefined || id(draft.resendOf)) && Array.isArray(draft.images) && validImages(draft.images)
+    && (draft.missingImages === undefined || count(draft.missingImages)) && (draft.box === undefined || typeof draft.box === 'boolean');
+}
 function validHandoff(answer) {
   if (!exact(answer, ['handoff']) || !exact(answer.handoff, ['changeId', 'draft']) || !count(answer.handoff.changeId)) return false;
   const draft = answer.handoff.draft;
-  return exact(draft, ['version', 'text', 'images', 'undelivered']) && count(draft.version) && (draft.text === '' || text(draft.text))
+  return exact(draft, ['version', 'text', 'images', 'undelivered', 'rooms']) && count(draft.version) && (draft.text === '' || text(draft.text))
     && Array.isArray(draft.images) && validImages(draft.images) && Array.isArray(draft.undelivered) && draft.undelivered.length <= 100
     && draft.undelivered.every(input => exact(input, ['clientMessageId', 'text', 'images']) && id(input.clientMessageId) && text(input.text, 262144, !!input.images?.length) && validImages(input.images))
+    && (draft.rooms === undefined || Array.isArray(draft.rooms) && draft.rooms.length <= 100 && draft.rooms.every(validRoomDraft))
     // Four 5 MiB images each grow by one third in base64.
     && JSON.stringify(answer).length <= 32 * 1024 * 1024;
 }

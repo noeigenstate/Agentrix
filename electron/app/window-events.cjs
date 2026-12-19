@@ -74,25 +74,31 @@ function registerRendererRecovery({ window, getSettings, isQuitting, showRendere
     clearTimeout(timer); timer = null;
     onRendererReset(contents);
   };
+  const recover = () => {
+    timer = null;
+    if (window.isDestroyed()) return;
+    // An install error can cancel quit. Keep the crash pending without keeping the app alive.
+    if (isQuitting()) {
+      timer = setTimeout(recover, 250);
+      timer.unref();
+    } else if (attempts === 3) {
+      stopped = true;
+      showRendererFailure();
+    } else {
+      attempts++;
+      window.reload();
+    }
+  };
   contents.on('did-navigate', reset);
   contents.on('render-process-gone', (_event, details) => {
     onRendererReset(contents);
     console.error(`Window renderer gone: ${JSON.stringify({ reason: details.reason, exitCode: details.exitCode, terminalRenderer: getSettings().terminalRenderer })}`);
-    if (isQuitting() || window.isDestroyed() || details.reason === 'clean-exit' || stopped || timer) return;
+    if (window.isDestroyed() || details.reason === 'clean-exit' || stopped || timer) return;
     const now = Date.now();
     if (now - lastCrash >= 60_000) attempts = 0;
     lastCrash = now;
-    if (attempts === 3) {
-      stopped = true;
-      showRendererFailure();
-      return;
-    }
-    timer = setTimeout(() => {
-      timer = null;
-      if (isQuitting() || window.isDestroyed()) return;
-      attempts++;
-      window.reload();
-    }, 250 * 2 ** attempts);
+    if (attempts === 3) recover();
+    else timer = setTimeout(recover, 250 * 2 ** attempts);
   });
   const closed = () => {
     contents.off('destroyed', closed);
