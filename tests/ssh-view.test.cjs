@@ -497,3 +497,16 @@ test('a view that fails to start comes back to a terminal that says why, with no
   await waitFor(() => pane.view(project.id), 'the view on the next try');
   assert.deepEqual(pane.reports, []);
 });
+
+test('a view the server can never run comes back to a terminal as well: a start that will not be tried again by itself still leaves one', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), project = pane.add();
+  // The router bars its own retries after this failure (a server whose worker lacks the CLI); the pane must not be left with nothing.
+  pane.failure = Object.assign(new Error('Remote SSH worker does not support this CLI.'), { category: 'unsupported' });
+  pane.host.startTerminal(project.id);
+  const first = pane.sessions.get(project.id);
+  await waitFor(() => pane.notices(project.id).length, 'the line');
+  assert.match(pane.notices(project.id)[0], /^\[Agentrix\] Agentrix 版面没有启动成功：.+已回到终端，输入 agentrix 可重试。$/);
+  await waitFor(() => pane.shell(project.id), 'the terminal');
+  assert.notEqual(pane.sessions.get(project.id), first, 'the terminal the view took is replaced by a new one');
+  assert.deepEqual([pane.opened, pane.startupErrors.size], [[], 0]);
+});

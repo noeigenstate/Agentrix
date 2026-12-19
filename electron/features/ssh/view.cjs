@@ -105,8 +105,9 @@ function createSshView(deps) {
       const { project } = deps.store.findTerminal(id), seat = deps.routing?.seatsInfo?.(project.id)?.leadAgent;
       if (seat && seat !== agent) void deps.nativeSessions.reconcileLead?.(project.id, new Set([id]))?.catch(deps.report);
     } catch (error) { failure = error; } finally { opening.delete(id); }
-    // The login is let go even when going back to a terminal fails.
-    try { if (failure && !(automatic && deps.nativeSessions?.startupBlocked?.(id))) back(id, s, failure); } finally { release?.(); }
+    // The login is let go even when going back to a terminal fails. A sign-in the owner cancelled opens no terminal by itself: that
+    // one would ask to sign in again. Every other failure leaves a terminal that says why.
+    try { if (failure && !(automatic && failure.code === 'ssh_auth_cancelled')) back(id, s, failure); } finally { release?.(); }
   }
 
   async function enter(id, s, own) {
