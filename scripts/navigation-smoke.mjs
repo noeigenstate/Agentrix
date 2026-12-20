@@ -223,11 +223,16 @@ try {
   const editor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
   await editor.fill('# 未保存草稿\n\n[查看文档目录](docs/nested/)\n');
   await page.getByRole('button', { name: '预览', exact: true }).click();
+  // With the project's page open, a folder link shows the folder in the file tree and leaves what is open beside it alone:
+  // the unsaved draft stays, and nothing is asked about it.
+  await nested.click();
+  await waitFor(async () => (await nested.getAttribute('aria-expanded')) === 'false', 'the linked folder is closed before the Markdown link');
   await page.getByRole('link', { name: '查看文档目录', exact: true }).click();
-  assert.ok(await page.getByRole('heading', { name: '未保存草稿', exact: true }).isVisible(), 'cancel keeps the unsaved Markdown draft');
+  await waitFor(async () => (await nested.getAttribute('aria-expanded')) === 'true', 'the Markdown folder link opens the folder in the file tree');
+  assert.ok(await page.getByRole('heading', { name: '未保存草稿', exact: true }).isVisible(), 'a folder link leaves the unsaved Markdown draft open');
+  assert.equal(await page.locator('.file-preview').count(), 1, 'the preview beside the tree stays');
+  // Leaving the project below is what asks about the draft; it is let go there.
   await app.evaluate(() => { globalThis.editorCloseReply = 1; });
-  await page.getByRole('link', { name: '查看文档目录', exact: true }).click();
-  await page.locator('.file-preview').waitFor({ state: 'detached' });
   await page.getByRole('treeitem', { name: 'note.txt', exact: true }).waitFor();
   assert.equal((await fixtureTerminal(remote, remoteId)).sessionId, sessionId);
   assert.deepEqual(await app.evaluate(() => globalThis.navigationOpened), [local.path], 'remote navigation never opens an external app');
