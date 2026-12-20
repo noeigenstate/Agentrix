@@ -38,7 +38,7 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
   const look = () => page.evaluate(() => {
     const box = name => document.querySelector(name).getBoundingClientRect(), tabs = box('.explorer-tabs'), tools = box('.explorer-tools'), row = box('.tree-row');
     const hit = document.elementFromPoint(tools.right - 14, row.top + 1), middle = at => (at.top + at.bottom) / 2;
-    return { level: middle(tools) - middle(tools.top >= tabs.bottom ? row : tabs),
+    return { level: middle(box('.explorer-tools button')) - middle(tools.top >= tabs.bottom ? row : tabs),
       gap: box('.file-tree').top - tabs.bottom, wrapped: tools.top >= tabs.bottom, right: tools.right === box('.explorer-bar').right, hit: hit.closest('.explorer-tools') ? 'tools' : 'tree' };
   });
   for (const width of [1400, 1080]) for (const [agent, git, wraps] of [['', '', false], ['', count(12), true], [count(5), count(4), true], [count('999+'), count('999+'), true]]) {
@@ -54,26 +54,31 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
     assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1');
     await page.locator('.explorer-tools button').last().hover();
     assert.equal((await look()).hit, used.hit, `${width}px ${git}: the pointer reaches them`);
-    // A slow pointer, 1px at a time: from each tab straight to each action, and straight down on it.
+    // A slow pointer, 1px at a time, straight down on each action from the tabs' height; leaving the bar over the first row, it meets the row.
     const centres = name => page.locator(name).evaluateAll(nodes => nodes.map(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; }));
     const tabs = await centres('.explorer-tabs button'), tools = await centres('.explorer-tools button');
-    for (const [x, y] of tools) for (const [fromX, fromY] of [...tabs, [x, tabs[0][1]]]) {
+    for (const [x, y] of tools) for (const [fromX, fromY] of [[x, tabs[0][1]]]) {
       await page.mouse.move(700, 700); await page.mouse.move(fromX, fromY);
       await page.mouse.move(x, y, { steps: Math.ceil(Math.max(Math.hypot(x - fromX, y - fromY), 1)) });
       assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.explorer-tools button'), [x, y]), `${width}px ${git}: ${fromX},${fromY} to ${x},${y}`);
+    }
+    if (idle.wrapped) {
+      const row = await page.locator('.tree-row').first().evaluate(node => { const at = node.getBoundingClientRect(); return [at.left + 24, at.top + at.height / 2]; });
+      await page.mouse.move(...tabs[0]); await page.mouse.move(...row, { steps: 20 });
+      assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.tree-row'), row), width + 'px ' + git + ': from a tab down to the first row, the click is the row’s');
     }
   }
   await page.mouse.move(700, 700); await page.locator('.explorer-tools button').last().focus();
   assert.equal((await look()).hit, 'tools', 'the keyboard brings them out too');
 });
 
-test('the sidebar’s bar ends where the file tree starts, and a bridge joins the tabs to the wrapped actions while the bar is hovered', () => {
+test('the sidebar’s bar ends where the file tree starts, and nothing unseen lies over the tree’s first row', () => {
   const sheet = readCss('src/features/files/files.css');
   assertRule(sheet, '.explorer-bar', { margin: '6px var(--space-2) 0' }, 'no negative margin: the tree would cover the bar and end its hover');
-  assertRule(sheet, '.explorer-tabs', { margin: '2px 0 var(--space-2)', 'z-index': '2' }, 'above the bridge, so it takes no click from a tab');
-  assertRule(sheet, '.explorer-tools', { margin: '2px 0 calc(-1 * var(--h-control) - 2px) auto', 'pointer-events': 'none' }, 'level with the tabs, and no height of their own');
-  assertRule(sheet, '.explorer-bar:hover .explorer-tools::before', { content: "''", position: 'absolute', 'z-index': '-1', inset: '-6px 0 0 -144px' },
-    'the bridge laps over the bar’s last 4px and lies behind the actions');
+  assertRule(sheet, '.explorer-tabs', { margin: '2px 0 var(--space-2)' }, 'level with the actions on a shared row');
+  assertRule(sheet, '.explorer-tools', { margin: '0 0 calc(-1 * var(--h-control) - 2px) auto', 'padding-top': '2px', 'pointer-events': 'none' },
+    'level with the tabs, no height of their own, and no gap between the bar and them');
+  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src/features/files/files.css'), 'utf8'), /\.explorer-tools::(before|after)/, 'a clear bridge over the first row took the click meant for its file');
 });
 
 test('drawn: the editor’s change bars and deletion notches stand clear of the line numbers, inside the gutter', browserTest, async t => {
