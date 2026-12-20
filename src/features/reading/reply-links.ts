@@ -47,5 +47,5 @@ export async function openReplyLink(projectId: string, path: string, copies: Map
   if (!treeShown(projectId)) return isPicture(path) ? showPopup({ kind: 'image', projectId, path }) : onOpenLink?.(path);
   const result = await window.agentrix.openLink(projectId, path);
   if (!result.ok) onError(result.error);
-  else if (result.value.kind !== 'external') revealInTree(projectId, result.value.path);
+  else if (result.value.kind !== 'external') revealInTree(projectId, result.value.path, result.value.kind === 'directory');
 }

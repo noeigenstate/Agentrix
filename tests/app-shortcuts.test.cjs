@@ -128,7 +128,7 @@ test('a folder link shows the folder in the open project\'s file tree and leaves
   await preview().props.onOpenLink('docs');
   assert.equal(preview()?.props.filePath, 'readme.md', 'the document with the link stays open');
   await card().props.onOpenLink('p', 'src/features');
-  assert.deepEqual(reveals, [['p', 'docs'], ['p', 'src/features']]); assert.deepEqual(popups, []);
+  assert.deepEqual(reveals, [['p', 'docs', true], ['p', 'src/features', true]], 'a linked folder is opened in the tree, not only lit'); assert.deepEqual(popups, []);
   await card().props.onOpenLink('p', 'docs/a.md');
   assert.deepEqual(popups.splice(0), [{ kind: 'file', projectId: 'p', path: 'docs/a.md' }], 'a file opens as before');
   shown = false; app.render();

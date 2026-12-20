@@ -131,7 +131,7 @@ export function App() {
   const showRoom = useCallback(async () => { if (!await allowNavigation()) return false; setPreviewFile(null); return true; }, [allowNavigation]);
   // A folder of the project open in the workbench is shown in its file tree; what is open beside the tree stays.
   const showProjectLocation = useCallback(async (id: string, result: ProjectLocation | undefined) => {
-    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path) || !await focusProject(id)) return;
+    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path, true) || !await focusProject(id)) return;
     if (result.kind === 'file') setPreviewFile({ projectId: id, path: result.path });
   }, [focusProject]);
   const openTerminalLink = useCallback(async (id: string, target: string) => {
@@ -141,7 +141,7 @@ export function App() {
   // header or a shortcut opens its page. With that page already open, a folder is shown in its file tree instead.
   const openLinkInPopup = useCallback(async (id: string, target: string) => {
     const result = await perform(api.openLink(id, target));
-    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path)) return;
+    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path, true)) return;
     showPopup({ kind: result.kind === 'file' ? 'file' : 'folder', projectId: id, path: result.path });
   }, [perform]);
   const popup = usePopup();

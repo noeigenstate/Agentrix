@@ -213,10 +213,10 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', dismiss); };
   }, [moreOpen]);
   // A path shown from elsewhere (a link in a reply): the Files tab, its folders opened and read again; the row is lit
-  // for a moment once found, and a path not found clears after a while. Nothing is opened or selected.
-  useTreeReveal(project.id, path => {
+  // for a moment once found, and a path not found clears after a while. A folder a link names is opened too; no file is opened and nothing is selected.
+  useTreeReveal(project.id, (path, open) => {
     const parts = path.split('/').filter(Boolean);
-    onExpandedChange([...new Set([...expandedPaths, '', ...parts.slice(0, -1).map((_, index) => parts.slice(0, index + 1).join('/'))])]);
+    onExpandedChange([...new Set([...expandedPaths, '', ...parts.slice(0, open ? parts.length : -1).map((_, index) => parts.slice(0, index + 1).join('/'))])]);
     setTab('files');
     setRevision(revision + 1); setReveal({ path: parts.join('/'), found: false, revision: revision + 1 });
   });

@@ -78,7 +78,7 @@ test('the sidebar’s bar ends where the file tree starts, and nothing unseen li
   assertRule(sheet, '.explorer-tabs', { margin: '2px 0 var(--space-2)' }, 'level with the actions on a shared row');
   assertRule(sheet, '.explorer-tools', { margin: '0 0 calc(-1 * var(--h-control) - 2px) auto', 'padding-top': '2px', 'pointer-events': 'none' },
     'level with the tabs, no height of their own, and no gap between the bar and them');
-  assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src/features/files/files.css'), 'utf8'), /\.explorer-tools::(before|after)/, 'a clear bridge over the first row took the click meant for its file');
+  assert.deepEqual(sheet.blocks.filter(block => block.selectors.some(selector => selector.includes('.explorer-tools::'))), [], 'a clear bridge over the first row took the click meant for its file');
 });
 
 test('drawn: the editor’s change bars and deletion notches stand clear of the line numbers, inside the gutter', browserTest, async t => {
