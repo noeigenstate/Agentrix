@@ -34,7 +34,7 @@ export function stuckWords(stuck: MemberStuck, now: number, t: Translate) {
   return t(stuck.reason === 'not_ending' ? '任务已经停下，但没能正常结束' : '没能启动');
 }
 
-const clock = (at: number) => { const date = new Date(at); return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; };
+const clock = (at: number) => { const date = new Date(at); return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`; };
 
 // "离线 · why", the allowance's return time when main gives one; an unknown reason is plain 离线.
 export function offlineWords(presence: MemberPresence, t: Translate) {

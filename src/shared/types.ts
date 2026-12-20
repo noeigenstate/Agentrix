@@ -264,7 +264,8 @@ type GitDiffLine = { type: ' ' | '+' | '-' | '\\'; text: string };
 export type GitHunk = { header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; lines: GitDiffLine[]; patch: string };
 export type GitDiff = { repository: boolean; binary: boolean; text: boolean; added: number; removed: number; hunks: GitHunk[]; patch: string };
 export type GitCommitFiles = { files: { path: string; status: string; originalPath: string | null }[]; total: number; truncated: boolean };
-type TextPage = { index: number; count: number; byteStart: number; byteEnd: number; encoding: string };
+export type FilePageRequest = number | { byteStart: number } | { byteEnd: number };
+type TextPage = { index: number; count: number; byteStart: number; byteEnd: number; encoding: string; bom: number; pageBytes: number };
 export type Distribution = 'development' | 'installed' | 'portable' | 'macos' | 'linux';
 export type AppUpdateState = { supported: boolean; currentVersion: string; distribution: Distribution; channel: 'stable' | 'beta'; agreementVersion: string; agreed: boolean; status: 'unavailable' | 'idle' | 'checking' | 'current' | 'downloading' | 'ready' | 'error'; version: string | null; percent: number; error: string | null };
 // Worker seats follow accepted routing. The lead uses its launch seat.
@@ -564,7 +565,7 @@ type Bridge = {
   // or its session went away first, its connection is not ready or refuses it, the write failed, or two seconds went by.
   pasteTerminal(id: string, text: string, sessionId: string): Promise<Result<void>>;
   onTerminalPaste(callback: (packet: TerminalPaste) => void): () => void;
-  readFile(id: string, relativePath: string, pageIndex?: number): Promise<Result<FilePreview>>;
+  readFile(id: string, relativePath: string, page?: FilePageRequest): Promise<Result<FilePreview>>;
   saveFile(id: string, relativePath: string, pageIndex: number, revision: string, content: string): Promise<Result<FilePreview>>;
   confirmEditorClose(filename: string): Promise<Result<'save' | 'discard' | 'cancel'>>;
   editorDirty(dirty: boolean, id?: string, filename?: string): void;

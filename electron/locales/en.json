@@ -3847,5 +3847,21 @@
   "更新失败可恢复": "Recovers from a failed update",
   "安装更新失败时窗口会自己恢复可用；某一个编码助手出问题时，其他助手照常能用。": "When installing an update fails the window comes back by itself, and a problem with one coding assistant leaves the others working.",
   "弹窗底色统一": "Even dialog surfaces",
-  "各主题下设置、团队、文件等弹窗和下拉菜单的底色与圆角统一，窄窗口里团队弹窗的按钮整齐换行；颜色标记在更多写法下正确显示。": "In every theme the Settings, team and file dialogs and the dropdown menus share one ground and rounded corners, the team dialog’s buttons wrap neatly in a narrow window, and colour marks show correctly in more ways of writing them."
+  "各主题下设置、团队、文件等弹窗和下拉菜单的底色与圆角统一，窄窗口里团队弹窗的按钮整齐换行；颜色标记在更多写法下正确显示。": "In every theme the Settings, team and file dialogs and the dropdown menus share one ground and rounded corners, the team dialog’s buttons wrap neatly in a narrow window, and colour marks show correctly in more ways of writing them.",
+  "光标紧跟提示符": "Cursor stays put",
+  "改缩放、加分屏或首次展开项目后，终端光标紧跟提示符；cmd 里敲的字不再跑到第一行。": "After a zoom change, a new split or a project’s first opening, the terminal cursor stays right after the prompt; in cmd, what you type no longer lands on the first line.",
+  "收起拖动更顺": "Smoother motion",
+  "收起项目、拖动卡片换位时的停顿明显变短，多个项目同时输出时不再明显卡顿；拖动之后对话停在原来的位置，不再跳回开头。": "Collapsing a project and dragging cards pause far less, and several projects writing at once no longer stutter; after a drag a conversation stays where it was instead of jumping to its start.",
+  "大文件翻页准": "Exact file pages",
+  "大文件按页编辑时，翻页、跳页和保存的内容前后衔接，不重不漏；会把一个字拆开的保存会被拒绝，不再写坏文件。": "When a large file is edited page by page, paging, jumping and saving join up with nothing repeated or missing; a save that would split a character is refused instead of damaging the file.",
+  "还原只动一个": "One file only",
+  "Git 面板里还原、保留一处修改只影响点名的那个文件；差异过期时会提示而不是照做，带特殊字符的文件名和空文件也能正确处理。": "Reverting or keeping a change in the Git panel touches only the named file; an outdated diff is refused rather than applied, and names with special characters and empty files are handled correctly.",
+  "重发只补缺的": "Resend fills gaps",
+  "重发留言只发给还没收到的人，大家其实都已收到时不再多出一条；关掉窗格后立刻退出，再打开不会接上旧对话。": "Sending a message again reaches only those who have not got it, and adds nothing when everyone already has; closing a pane and quitting right away no longer reopens into the old conversation.",
+  "交回不重复提醒": "No repeat handbacks",
+  "重新打开软件后，角色早已交回的结果不再重复提醒总指挥；还在核实的交回不会丢，也不会提前或发到别的对话。": "After reopening the app, results roles handed back long ago no longer wake the lead again; a handback still being verified is not lost, sent early or sent to another conversation.",
+  "图表尺寸合适": "Charts fit",
+  "回复里的饼图、时序图、甘特图在对话栏里完整显示，栏窄时可以横向滚动；展开项目后流程图不再多出错位的阴影。": "Pie, sequence and Gantt charts in replies show whole in the conversation and scroll sideways when it is narrow; a flowchart no longer gains a misplaced shadow after its project opens.",
+  "界面细节修整": "Interface polish",
+  "团队与模型弹窗不再伸出窗口；文件侧栏不再空出一行，改动色条不压行号；小卡片的输入提示和活动栏里的型号不再被切断；文件弹窗里按 Tab 只在弹窗内循环。": "The team and models dialog stays inside the window; the file sidebar loses its empty row and change bars no longer cover line numbers; the small card’s hint and model names in the activity bar are no longer cut off; Tab stays inside a file popup."
 }

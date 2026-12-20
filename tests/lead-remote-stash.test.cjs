@@ -11,6 +11,7 @@ const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
 const { ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
+const { createRoomObservations } = require('../electron/app/room-host.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { dispatchFrame, verifyDispatchFrame } = require('../electron/features/agents/dispatch-events.cjs');
 
@@ -111,6 +112,116 @@ test('an SSH takeover uses the original binding for legacy ends and ends receive
   }
 });
 
+async function pollExit(s, end) {
+  const { calls } = s, call = calls.calls.get(end.id);
+  s.remoteConnection.request = async () => ({ alive: false, receipt: { ended: { ...end, agent: 'claude' }, endedAt: end.endedAt } });
+  for (const at of [10000, 16000]) {
+    calls.now = () => at;
+    await calls.checkRemoteDispatch(end.id, call, calls.calls);
+  }
+}
+
+for (const mode of ['decision', 'files', 'switched', 'earlier record', 'still unavailable', 'restart', 'restart old', 'restart unreadable',
+  'live unreadable', 'live old', 'poll current', 'poll old']) {
+  test(`a signed SSH handback after an unreadable declaration checks the original conversation (${mode})`, async t => {
+    const { h, project, sent, refused, restart, bind, flush } = remote(t), { s } = h, id = randomUUID(), deliveries = [];
+    let segmentId = 'first', unavailable = true, exit;
+    s.remoteConnection = { onExit(fn) { exit = fn; } };
+    const room = () => createRoomObservations({
+      context: () => ({ project, session: h.s, terminalId: 'pane', segmentId, segmentIds: [segmentId] }),
+      ownerRun: () => null, report: assert.ifError, feed: { async run() {} },
+      async read(_, op) {
+        if (op !== 'room-records') return null;
+        if (unavailable) return { available: false };
+        return mode === 'earlier record' || mode.endsWith('old') ? { available: true, segmentId: 'earlier' } : { available: true };
+      },
+    });
+    const roleEnded = h.roleEnded, model = { model: 'opus', effort: 'high', fast: false };
+    Object.assign(h, { AgentCalls, broadcast() {}, scheduleState() {}, send() {}, rememberClaudeSource() {},
+      roomHost: { ...room(), isOwnerRun: () => false }, roleEnded: (...args) => deliveries.push(roleEnded(...args)) }, createDispatchIntake(h));
+    const inbox = h.bindDispatchInbox(s, project);
+    t.after(() => { h.disposeDispatchInbox(); h.s.calls?.dispose(); });
+    const send = (seq, event) => inbox.accept(dispatchFrame({ id, ...event }, { seq, projectId: 'pane', sessionKey: s.sessionKey }), () => {});
+    const task = { agent: 'claude', role: '执行', title: 'Task', cwd: project.path };
+    await send(1, { ...task, type: 'dispatch-declared', helperPid: process.pid, worktree: project.path, requested: model, source: 'dispatch', at: 1000 });
+    const poll = mode.startsWith('poll');
+    unavailable = poll || mode === 'still unavailable' || mode.startsWith('restart') || mode.startsWith('live');
+    if (mode === 'switched') segmentId = 'new';
+    if (poll) {
+      const write = fs.writeFileSync, prefix = path.join(roleInputDirectory(h, 'pane'), id + '.json.');
+      h.report = error => assert.equal(error.code, 'EACCES');
+      t.mock.method(fs, 'writeFileSync', (file, ...args) => {
+        if (!String(file).startsWith(prefix)) return write(file, ...args);
+        fs.writeFileSync.mock.restore();
+        throw Object.assign(new Error('denied'), { code: 'EACCES' });
+      });
+    } else await send(2, { ...task, type: 'dispatch-start', ...model, brief: 'brief', out: 'answer', startedAt: 1001, sessionId: randomUUID() });
+    const end = { id, type: 'dispatch-end', ...model, reason: 'exit', exitCode: 0, endedAt: 1002, outputTokens: null, activeMs: null,
+      filesChangedCount: mode === 'files' ? 1 : 0, needsDecision: mode !== 'files' };
+    const finish = () => send(poll ? 2 : 3, end);
+    if (unavailable) {
+      assert.deepEqual([(await finish()).accepted, refused, sent], [false, [], []]);
+      if (poll) {
+        await pollExit(s, end);
+        assert.deepEqual([sent, refused, s.calls.calls.get(id).done], [[], [], false]);
+      }
+      unavailable = mode.endsWith('unreadable');
+    }
+    if (!mode.startsWith('restart')) {
+      await finish();
+      await finish();
+      await Promise.all(deliveries);
+    }
+    if (mode.startsWith('restart') || mode === 'live old') {
+      if (mode === 'live old') unavailable = true;
+      exit();
+      h.disposeDispatchInbox();
+      s.calls.dispose();
+      restart();
+      h.roomHost = { ...room(), isOwnerRun: () => false };
+      await bind();
+      await flush();
+      await flush();
+    }
+    assert.deepEqual([sent, refused], ['switched', 'earlier record'].includes(mode) || mode.endsWith('old') ? [[], [id]] : [[id], []]);
+  });
+}
+
+test('a signed SSH end survives a crash during room verification without a background flush sending it early', async t => {
+  const { h, project, sent, refused, restart, bind, flush } = remote(t), { s } = h, id = randomUUID(), acks = [];
+  const reading = Promise.withResolvers(), model = { model: 'opus', effort: 'high', fast: false };
+  let exit, reads = 0;
+  s.remoteConnection = { onExit(fn) { exit = fn; } };
+  Object.assign(h, { AgentCalls, broadcast() {}, scheduleState() {}, send() {}, roomHost: {
+    isOwnerRun: () => false, needsLeadNotice: () => true,
+    async observe(_, session, call, event) {
+      if (event.type === 'dispatch-declared') return { available: false };
+      if (++reads === 1) { reading.resolve(call.done); return new Promise(() => {}); }
+    },
+  } }, createDispatchIntake(h));
+  const inbox = h.bindDispatchInbox(s, project);
+  const send = (seq, event) => inbox.accept(dispatchFrame({ id, ...event }, { seq, projectId: 'pane', sessionKey: s.sessionKey }), ack => acks.push(ack.seq));
+  await send(1, { type: 'dispatch-declared', helperPid: process.pid, agent: 'claude', title: 'Task', role: '执行',
+    cwd: project.path, worktree: project.path, requested: model, source: 'dispatch', at: 1000 });
+  void send(2, { type: 'dispatch-end', ...model, reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null,
+    needsDecision: true, answer: 'private answer' });
+  const done = await reading.promise;
+  await flush();
+  assert.deepEqual([done, acks, reads, sent], [true, [1], 1, []]);
+  exit();
+  h.disposeDispatchInbox();
+  s.calls.dispose();
+  const saved = fs.readFileSync(path.join(roleInputDirectory(h, 'pane'), id + '.json'), 'utf8');
+  assert.equal(saved.includes(s.sessionKey) || saved.includes('private answer'), false);
+  restart();
+  await bind();
+  await flush();
+  await flush();
+  restart();
+  await bind();
+  assert.deepEqual([sent, refused, reads], [[id], [], 2]);
+});
+
 for (const mode of ['pending', 'backlog', 'old files', 'old decision', 'same', 'blocked']) {
   test(`a signed SSH end belongs to the conversation at dispatch and its original room (${mode})`, async t => {
     const { h, project, restart, sent, refused, end, bind } = remote(t), old = randomUUID(), id = randomUUID();
@@ -160,6 +271,7 @@ for (const mode of ['pending', 'backlog', 'old files', 'old decision', 'same', '
     }
     await Promise.all(deliveries);
     const current = ['same', 'pending', 'blocked'].includes(mode);
+    if (!current) assert.equal(fs.existsSync(path.join(roleInputDirectory(h, 'pane'), id + '.json')), false);
     assert.deepEqual([s.calls.calls.get(id).done, !!ownerDecisionsOf(h.sessions).get('pane'), deliveries.length], [true, current, Number(current)]);
     assert.deepEqual([sent, refused], [mode === 'pending' ? [old, id] : current ? [id] : [], current ? [] : [id]]);
   });
@@ -220,6 +332,20 @@ for (const damage of ['absent', 'directory', 'invalid']) test(`an ${damage} SSH 
   fs.writeFileSync(file, original, { mode: 0o600 });
   await bind();
   assert.deepEqual([sent, refused], [[current], [old]]);
+});
+
+test('a held SSH retry skips verification of its saved copy after rejection and queue loss', async t => {
+  const { h, sent, end, flush, marked } = remote(t), id = randomUUID(), checked = [];
+  h.awaitingRoleVerification = async (_, runId) => { checked.push(runId); return false; };
+  h.status = 'queued';
+  await end(id);
+  for (const status of ['rejected', 'unknown']) {
+    h.roleInputEvent(h.s, { type: 'input.receipt', payload: { clientMessageId: sent.at(-1), status } });
+    if (status === 'unknown') h.status = 'consumed';
+    await flush();
+  }
+  await flush();
+  assert.deepEqual([checked, sent.length, new Set(sent).size, marked(id)], [[], 3, 3, true]);
 });
 
 test('an explicit consumption before or after the SSH queue acknowledgement cancels a pending retry', async t => {
@@ -380,12 +506,7 @@ for (const stage of ['blocked', 'poll', 'before ack', 'queued', 'lost', 'rebound
       fs.writeFileSync(root, 'blocked', { mode: 0o600 });
       assert.deepEqual([(await send(2, end)).accepted, acks, sent], [false, [1], []]);
       if (stage === 'poll') {
-        const call = calls.calls.get(end.id);
-        s.remoteConnection.request = async () => ({ alive: false, receipt: { ended: { ...end, agent: 'claude' }, endedAt: end.endedAt } });
-        for (const at of [10000, 16000]) {
-          calls.now = () => at;
-          await calls.checkRemoteDispatch(end.id, call, calls.calls);
-        }
+        await pollExit(s, end);
         assert.deepEqual([(await send(2, end)).accepted, acks, sent], [false, [1], ids]);
       }
       fs.unlinkSync(root);

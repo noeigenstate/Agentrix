@@ -166,6 +166,34 @@ test('a late restore retries the lookup and opens only the thread it found, shar
   }
 });
 
+test('closing both panes as proxy refresh resolves skips their history retries and leaves both start slots free', async t => {
+  const armed = clock(t, ['setTimeout']), backoff = armed(1000);
+  const proxy = Promise.withResolvers(), refreshing = Promise.withResolvers(), reads = [], opened = [];
+  let refreshes = 0;
+  const { router } = fixture(t, [], {
+    providerSessionId: null, onOpen: (_, __, spec) => opened.push(spec.terminalId),
+    readHistory(id) {
+      reads.push(id);
+      if (reads.length <= 2) throw Object.assign(new Error('Disconnected'), { code: 'process_exited' });
+      return { codex: null };
+    },
+    refreshProxy() {
+      if (++refreshes === 2) refreshing.resolve();
+      return proxy.promise;
+    },
+  });
+  const panes = ['a', 'b'], restoring = panes.map(id => router.start(id, { agent: 'codex', resume: true, restoring: true }));
+  await backoff;
+  t.mock.timers.tick(1000);
+  await refreshing.promise;
+  proxy.resolve();
+  await proxy.promise;
+  await Promise.all([...panes.map(id => router.forget(id)), ...restoring]);
+  const next = Promise.allSettled(['c', 'd'].map(id => router.start(id, { agent: 'codex' })));
+  assert.deepEqual([reads, opened], [['a', 'b'], ['c', 'd']]);
+  assert.ok((await next).every(result => result.status === 'fulfilled'));
+});
+
 test('only an explicit empty history lets a resume start a new conversation', async t => {
   for (const result of [{}, { codex: { id: '' } }, { codex: null }]) {
     const f = fixture(t, [], { providerSessionId: null, readHistory: () => result });
@@ -302,6 +330,55 @@ test('a released read-only thread is forgotten immediately and buffered events c
     await f.start({ resume: false, restoring });
     assert.deepEqual(active, ['read-only', null, 'writable']);
     assert.deepEqual(saved, active);
+  }
+});
+
+test('an empty SSH Codex pane starts fresh on each stable disconnect and resumes the same thread after a message', async t => {
+  let now = 0, active, persisted;
+  const opens = [];
+  const f = fixture(t, [], {
+    now: () => now, reconnectOptions: { delays: [0] },
+    resolveSpec: terminalId => ({ terminalId, kind: 'ssh', owner: 'gui', projectId: 'p' }),
+    onOpen(stream, id) {
+      active = stream;
+      opens.push(id);
+      if (id && id !== persisted) throw Object.assign(new Error('missing'), { code: -32600, stage: 'thread_resume', missingThread: true });
+      stream.provider(id || `thread-${opens.length}`);
+    },
+  });
+  async function disconnect() {
+    active.publish('session.state', { state: 'disconnected', reason: 'disconnected' });
+    await f.router.settled();
+  }
+  await f.start({ resume: false });
+  await disconnect();
+  now += 60_001;
+  await disconnect();
+  assert.deepEqual([opens, f.router.snapshot('t').state], [[false, false, false], 'idle']);
+  await f.router.send('t', f.router.snapshot('t').runtimeSessionId, { clientMessageId: 'm', text: 'hello' }, 'owner');
+  persisted = f.router.providerSessionId('t');
+  active.turn('turn');
+  active.publish('turn.started', { origin: 'user', clientMessageId: 'm' });
+  active.publish('turn.completed', { status: 'completed' });
+  await disconnect();
+  now += 60_001;
+  await disconnect();
+  assert.deepEqual([opens.slice(3), f.router.snapshot('t').state, f.sent], [['thread-3', 'thread-3'], 'idle', ['hello']]);
+});
+
+test('an uncertain SSH thread start or resume stops the reconnect attempts', async t => {
+  for (const method of ['thread/start', 'thread/resume']) {
+    let active;
+    const resume = method === 'thread/resume';
+    const f = fixture(t, [null, { code: 'rpc_timeout', method, uncertain: true }], {
+      reconnectOptions: { delays: [0, 0, 0] },
+      resolveSpec: terminalId => ({ terminalId, kind: 'ssh', owner: 'gui', projectId: 'p', providerSessionId: resume ? 'saved' : null }),
+      onOpen(stream, id) { active = stream; stream.provider(id || 'new'); },
+    });
+    await f.start({ resume });
+    active.publish('session.state', { state: 'disconnected', reason: 'disconnected' });
+    await f.router.settled();
+    assert.deepEqual([f.attempts.length, f.router.snapshot('t').state], [2, 'disconnected']);
   }
 });
 

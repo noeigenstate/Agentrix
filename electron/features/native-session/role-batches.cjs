@@ -176,12 +176,12 @@ function createRoleBatches(deps, send) {
     return true;
   }
 
-  function settle(entry, batch) {
+  function settle(entry, batch, members = batch?.members) {
     entry.batch = batch;
     if (!batch?.members && deps.turnOf?.(entry.terminalId) !== batch?.id) entry.over ??= deps.now();
     if (!batch || !batch.members && (deps.now() - entry.over > SEAL_MS || deps.now() - entry.since >= UNSEALED_MS)) return letGo(entry, batch, true);
-    if (batch.members) {
-      const running = batch.members.filter(member => !finished(entry, member));
+    if (members) {
+      const running = members.filter(member => !finished(entry, member));
       if (!running.length) return letGo(entry, batch);
       const stuck = new Map(running.flatMap(member => { const found = deps.stuck?.(entry.terminalId, member.id); return found ? [[member.id, found]] : []; }));
       if (stuck.size || deps.now() - entry.since >= coalesceMs) return letGo(entry, batch, false, runningNote(running, stuck));
@@ -230,8 +230,8 @@ function createRoleBatches(deps, send) {
     const batch = await deps.readBatch(bootstrap, entry.member ?? entry.held.keys().next().value).catch(() => null);
     if (entry.released) return;
     const project = entry.project ?? entry.held.values().next().value.project;
-    let pressing = false, unbegun = false;
-    for (const member of batch?.members ?? []) {
+    let pressing = false, unbegun = false, members = batch?.members;
+    for (const member of members ?? []) {
       if (finished(entry, member) || !member.cwd) continue;
       // Nothing (undefined) when it could not be read now; null when it has none.
       const receipt = deps.readReceipt ? await Promise.resolve(deps.readReceipt(member.cwd, member.id, bootstrap)).catch(() => undefined) : null;
@@ -243,8 +243,15 @@ function createRoleBatches(deps, send) {
       unbegun ||= !event && receipt !== null && !receipt?.admitted && !receipt?.started;
       if (!event) continue;
       const result = await Promise.resolve(deps.readResult?.(entry.terminalId, project, member.id, binding)).catch(() => null) ?? null;
+      // A receipt cannot settle which conversation owns a pending signed end. The inbox will release it.
+      const deferred = await deps.awaitingVerification?.(entry.terminalId, member.id);
       if (entry.released) return;
       if (finished(entry, member)) continue;
+      if (deferred) {
+        // Leave it out of this notice only. The whole batch still needs its end before a project check.
+        members = members.filter(other => other !== member);
+        continue;
+      }
       entry.since ??= deps.now();
       entry.held.set(member.id, { project, event, result, binding });
       pressing ||= urgent({ event, result });
@@ -259,7 +266,7 @@ function createRoleBatches(deps, send) {
       if (!unbegun || deps.now() - entry.watched >= HOLD_MS) return forget(entry);
       return poll(entry);
     }
-    await (pressing ? letGo(entry, batch) : settle(entry, batch));
+    await (pressing ? letGo(entry, batch) : settle(entry, batch, members));
   }
 
   // Ends a wait: a later end of its batch waits anew.

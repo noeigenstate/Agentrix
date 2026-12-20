@@ -612,10 +612,13 @@ test('Claude 计费方式: never chosen it shows what sessions do, a choice is s
 test('the terminal font field commits only an Enter outside the IME composition', t => {
   const { hookHarness } = require('./helpers/hook-harness.cjs');
   const { elements } = require('./helpers/renderer-fixtures.cjs');
-  const h = hookHarness('src/features/settings/TerminalFontSettings.tsx', { './i18n': { t: text => text } });
+  const h = hookHarness('src/features/settings/TerminalFontSettings.tsx', { './i18n': { t: text => text }, './platform': { isMac: false },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) });
   t.after(() => h.dispose());
   const updates = [], settings = { terminalFontFamily: '', terminalCjkFontFamily: '' };
   const tree = h.render('TerminalFontSettings', { settings, update: patch => updates.push(patch) }).result;
+  const rows = elements(tree).filter(node => node.type === 'label').map(row => elements(row.props.children)[0].props.children[0].props.size);
+  assert.deepEqual(rows, [19, 19], 'each font row opens with an icon of the other rows’ size, so its words line up with theirs');
   const field = elements(tree).find(node => node.props?.list === 'terminalCjkFontFamily-suggestions');
   const enter = (value, isComposing) => field.props.onKeyDown({ key: 'Enter', nativeEvent: { isComposing }, currentTarget: { value } });
   enter('si yuan', true); assert.deepEqual(updates, []);

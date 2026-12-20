@@ -151,7 +151,7 @@ test('expanding a card reads every size it starts from in one go, before the fli
     window: { innerWidth: 1280, innerHeight: 800, addEventListener: noop, removeEventListener: noop },
     getComputedStyle: () => { log.push(['read', 'style']); return { visibility: 'visible' }; },
   }, () => view?.dispose());
-  view = hookHarness('src/features/workspace/useProjectFocusMotion.ts', { './motion': { motionReduced: () => false, observeMotion: () => noop } });
+  view = hookHarness('src/features/workspace/useProjectFocusMotion.ts', { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': { holdTurns: () => noop, spread: () => noop } });
   const page = motionPage(log);
   view.render('useProjectFocusMotion', 'smooth').result.root.current = page.shell;
   view.render('useProjectFocusMotion', 'smooth').result.focus('p');

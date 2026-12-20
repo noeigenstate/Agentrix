@@ -1,7 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { writeFileAtomic } = require('../../atomic-write.cjs');
-const { isNoticeText } = require('../agents/lead-runs.cjs');
+const { isNoticeText, readLeadRoles } = require('../agents/lead-runs.cjs');
 
 const noticeId = id => typeof id === 'string' && /^[\w-]{1,100}$/.test(id);
 // 'waiting' keys come only from older journals (the retired role-wait notice); keyed apart so they never match an end.
@@ -60,6 +60,7 @@ async function indexJournals(deps, folder, journals, forgotten, typed) {
 function createRoleNotices(deps) {
   // journals: a pane's journal, read when that pane is first asked about. typed: per pane, the older typed records by thread.
   const journals = new Map(), typed = new Map(), forgotten = new Set();
+  const verified = new Map();
   let indexing;
   const directory = () => deps.directory ?? deps.app.getPath('userData');
   const folder = () => path.join(directory(), 'terminal-role-notices');
@@ -67,6 +68,7 @@ function createRoleNotices(deps) {
   // Each member of a signed batch can be delivered separately. Only the desktop writes these receipts.
   const batchFolder = id => path.join(folder(), id + '.batches');
   const receipt = (id, run) => path.join(batchFolder(id), run + '.json');
+  const saveReceipt = (id, run, batch) => writeFileAtomic(receipt(id, run), JSON.stringify({ batch, id: run }));
   function journal(id) {
     if (!noticeId(id)) return null;
     // A closed primary pane can start again under the project's id.
@@ -88,12 +90,34 @@ function createRoleNotices(deps) {
     }
     return journals.get(id);
   }
-  function hasRoleNotice(id, key, data = journal(id)) {
-    if (!data) return false;
+  function inJournal(data, key) {
     if (key.closedFor && data.closedWaits?.[key.closedFor]?.includes(noticeKey(key))) return true;
-    if (key.kind === 'finished' && (data.batchNotices?.includes(key.id) || noticeId(key.id) && fs.existsSync(receipt(id, key.id)))) return true;
+    if (key.kind === 'finished' && data.batchNotices?.includes(key.id)) return true;
     return data.nativeNotices?.includes(noticeKey(key)) || data.notices.some(notice => received(notice) &&
       notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
+  }
+  function hasRoleNotice(id, key, data = journal(id)) {
+    return !!data && (key.kind === 'finished' && noticeId(key.id) && (verified.get(id)?.has(key.id) || fs.existsSync(receipt(id, key.id))) || inJournal(data, key));
+  }
+  // Older panes kept only the last 512 notices. Preserve those and the inbox's verified deliveries without
+  // appending to the journal: even one new notice could evict the next batch's only receipt.
+  async function restoreBatchNotices({ terminalId, sessionKey, bootstrapFile }, delivered, current) {
+    const data = journal(terminalId);
+    if (!data) return;
+    const runs = await readLeadRoles(bootstrapFile, { terminalId, sessionKey });
+    for (const { id, batch } of runs) {
+      if (!current()) return;
+      if (!noticeId(batch?.id) || fs.existsSync(receipt(terminalId, id))) continue;
+      if (!inJournal(data, { id, kind: 'finished' }) && !await delivered(id)) continue;
+      if (!current()) return;
+      try { saveReceipt(terminalId, id, batch.id); }
+      catch (error) {
+        // A failed migration cannot undo the delivery the inbox just verified.
+        if (!verified.has(terminalId)) verified.set(terminalId, new Set());
+        verified.get(terminalId).add(id);
+        deps.report(error);
+      }
+    }
   }
   function markRoleNotice(id, key) {
     const data = journal(id);
@@ -106,8 +130,11 @@ function createRoleNotices(deps) {
         const prior = data.closedWaits?.[key.closedFor] ?? [];
         next.closedWaits = { ...data.closedWaits, [key.closedFor]: [...prior, noticeKey(key)] };
       } else {
-        if (key.kind === 'finished' && noticeId(key.id) && noticeId(key.batch)) writeFileAtomic(receipt(id, key.id), JSON.stringify({ batch: key.batch, id: key.id }));
-        next.nativeNotices = [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512);
+        if (key.kind === 'finished' && noticeId(key.id) && noticeId(key.batch)) saveReceipt(id, key.id, key.batch);
+        // A reply interrupted before turn end is recovered before the signed run list is bound.
+        // Keep it with the journal's batch receipts so it cannot evict another run's only proof.
+        if (key.answered && key.kind === 'finished') next.batchNotices = [...(data.batchNotices ?? []), key.id];
+        else next.nativeNotices = [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512);
         if (key.kind === 'finished' && data.closedWaits?.[key.id]) {
           next.closedWaits = { ...data.closedWaits };
           delete next.closedWaits[key.id];
@@ -129,6 +156,7 @@ function createRoleNotices(deps) {
   }
   function forget(id) {
     journals.delete(id);
+    verified.delete(id);
     typed.delete(id);
     forgotten.add(id);
   }
@@ -150,7 +178,7 @@ function createRoleNotices(deps) {
       try { await fs.promises.rm(fileOf(id), { force: true }); await fs.promises.rm(batchFolder(id), { force: true, recursive: true }); } catch (error) { deps.report(error); }
     }
   }
-  return { roleNoticeSender, hasRoleNotice, markRoleNotice, forgetRoleNotices, warmRoleNotices, pruneOrphanRoleNotices };
+  return { roleNoticeSender, hasRoleNotice, markRoleNotice, restoreBatchNotices, forgetRoleNotices, warmRoleNotices, pruneOrphanRoleNotices };
 }
 
 module.exports = { createRoleNotices };

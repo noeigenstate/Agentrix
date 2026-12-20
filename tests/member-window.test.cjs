@@ -303,11 +303,28 @@ test('stages show now, stopped and the end point, a phase entered twice says 第
   const acts = { learn: 'read', edit: 'edit', check: 'check' };
   const long = progressOf(['learn', 'edit', 'check', 'edit', 'check', 'edit', 'check', 'edit'].map(phase => step(acts[phase], phase)), { live: true, failed: false });
   assert.deepEqual([routeOf(long, tr).cut, routeOf(long, tr).parts.length], [true, 6], 'the last six stretches, the rest cut');
-  assert.deepEqual(countWords([], tr).map(word => word.text), ['刚开始']);
-  assert.deepEqual(countWords([{ key: 'looked', value: 3, failed: 0 }, { key: 'researched', value: 2, failed: 0 }, { key: 'commands', value: 1, failed: 0 }], tr).map(word => word.text),
+  assert.deepEqual([59_000, 60_000].map(elapsed => countWords([], elapsed, tr).map(word => word.text)), [['刚开始'], []], 'only the first minute is 刚开始');
+  assert.deepEqual(countWords([{ key: 'looked', value: 3, failed: 0 }, { key: 'researched', value: 2, failed: 0 }, { key: 'commands', value: 1, failed: 0 }], 3_600_000, tr).map(word => word.text),
     ['看了 3 处界面', '查了 2 项资料', '运行了 1 条命令']);
-  const fresh = await open(t, { items: [task('n', 'frontend')], runs: { n: view('n', []) } });
+  const fresh = await open(t, { items: [task('n', 'frontend', { startedAt: Date.now() - 5_000 })], runs: { n: view('n', []) } });
   assert.equal(fresh.ui.text(fresh.ui.byClass('member-window-counts')[0]), '刚开始');
+});
+
+test('a run minutes old with nothing counted has no 刚开始; its head and its task use one word for one state, and a step and a message one form of the time', async t => {
+  const startedAt = Date.now() - 367_000, morning = new Date(2026, 0, 5, 7, 2).getTime(), say = step('say', null, { said: '正在核对窗口。', at: morning });
+  const fe = speaker('frontend', 'm', '前端'), room = [sent('m', 'frontend'),
+    record('talk:m1', morning + 360_000, fe, { kind: 'role-talk', askId: 'm1', from: fe, to: speaker('backend', 'b', '后端'), question: '用哪种颜色？', answer: null })];
+  const shown = async patch => {
+    const win = await open(t, { items: [task('m', 'frontend', { startedAt, ...patch })], runs: { m: view('m', [say], { startedAt }) }, room });
+    const word = name => win.ui.text(win.ui.byClass(name)[0]).replace(/[\d:]+$/, '');
+    return { win, words: [word('member-window-status'), word('member-window-tag')] };
+  };
+  const { win, words } = await shown({});
+  assert.deepEqual(win.ui.byClass('member-window-counts'), []);
+  assert.deepEqual(words, ['运行中', '运行中']);
+  assert.deepEqual((await shown({ state: 'starting' })).words, ['启动中', '启动中']);
+  const times = win.ui.all(win.ui.byClass('member-window-log')[0]).filter(node => node.type === 'time').map(node => win.ui.text(node));
+  assert.deepEqual(times, ['07:02', '07:08']);
 });
 
 test('a memory step reads as the note kept, updated or taken back; a step without one reads as before', async t => {

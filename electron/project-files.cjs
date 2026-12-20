@@ -93,7 +93,10 @@ function imageTypeFromBytes(bytes) {
   if (bytes[0] === 0xff && bytes[1] === 0xd8 && bytes[2] === 0xff) return 'image/jpeg';
   if (/^GIF8[79]a/.test(bytes.toString('ascii', 0, 6))) return 'image/gif';
   if (bytes.toString('ascii', 0, 4) === 'RIFF' && bytes.toString('ascii', 8, 12) === 'WEBP') return 'image/webp';
-  if (bytes.toString('ascii', 0, 2) === 'BM') return 'image/bmp';
+  if (bytes.length >= 26 && bytes.toString('latin1', 0, 2) === 'BM') {
+    const size = bytes.readUInt32LE(2), reserved = bytes.readUInt32LE(6), pixels = bytes.readUInt32LE(10), dib = bytes.readUInt32LE(14);
+    if (!reserved && dib >= 12 && 14 + dib <= pixels && pixels < size) return 'image/bmp';
+  }
   if (bytes.subarray(0, 4).equals(Buffer.from([0, 0, 1, 0]))) return 'image/x-icon';
   if (bytes.toString('ascii', 4, 8) === 'ftyp' && /avif|avis/.test(bytes.toString('ascii', 8))) return 'image/avif';
   return null;
@@ -103,6 +106,11 @@ function textEncoding(head) {
   if (head[0] === 0xff && head[1] === 0xfe) return { encoding: 'utf-16le', bom: 2 };
   if (head[0] === 0xfe && head[1] === 0xff) return { encoding: 'utf-16be', bom: 2 };
   return { encoding: 'utf-8', bom: head.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) ? 3 : 0 };
+}
+
+function textKind(extension) {
+  if (extension === '.html' || extension === '.htm') return 'html';
+  return ['.md', '.markdown', '.mdown', '.mkd'].includes(extension) ? 'markdown' : 'text';
 }
 
 function isWithin(root, candidate) {
@@ -133,9 +141,50 @@ async function listDirectory(project, relativePath = '', offset = 0) {
   return { path: relativePath, entries, total: files.length, nextOffset: offset + entries.length < files.length ? offset + entries.length : null };
 }
 
-async function readProjectFile(project, relativePath, pageIndex = 0) {
+function textPage(size, bom, encoding, byteStart, byteEnd, requestedEnd) {
+  const startIndex = Math.max(0, Math.floor((byteStart - bom) / TEXT_PAGE_BYTES));
+  const count = Math.max(startIndex + 1, Math.ceil((size - bom) / TEXT_PAGE_BYTES));
+  const index = requestedEnd === size ? count - 1 : startIndex;
+  return { index, count, byteStart, byteEnd, encoding, bom, pageBytes: TEXT_PAGE_BYTES };
+}
+
+function checkPageNumber(value) {
+  if (!Number.isSafeInteger(value) || value < 0) throw new Error('无效的文件页码。');
+}
+
+// Numbers address fixed jumps. Adjacent reads use exactly one edge of the displayed range.
+function checkPageRequest(request) {
+  if (typeof request === 'number') return checkPageNumber(request);
+  const keys = request && typeof request === 'object' ? Object.keys(request) : [];
+  if (keys.length !== 1 || !['byteStart', 'byteEnd'].includes(keys[0])) throw new Error('无效的文件页码。');
+  checkPageNumber(request[keys[0]]);
+}
+
+function pageBounds(request, size, bom, encoding) {
+  const align = value => encoding === 'utf-8' ? value : value + value % 2;
+  const start = typeof request === 'number' ? bom + request * TEXT_PAGE_BYTES : Math.max(bom, align(request.byteStart ?? bom));
+  // A stale start beyond a shortened file also asks for the page ending at EOF.
+  if (request.byteEnd > bom || start >= size) {
+    const end = start >= size ? size : Math.min(size, align(request.byteEnd));
+    return { start: Math.max(bom, end - TEXT_PAGE_BYTES), end };
+  }
+  return { start, end: Math.min(size, start + TEXT_PAGE_BYTES) };
+}
+
+function splitsText(data, offset, encoding, keepCRLF = false) {
+  const width = encoding === 'utf-8' ? 1 : 2;
+  if (offset + width > data.length) return false;
+  const unit = i => width === 1 ? data[i] : encoding === 'utf-16le' ? data.readUInt16LE(i) : data.readUInt16BE(i);
+  const right = unit(offset);
+  if (width === 1 && (right & 0xc0) === 0x80) return true;
+  if (offset < width) return false;
+  const left = unit(offset - width);
+  return (keepCRLF && left === 13 && right === 10) || (left >= 0xd800 && left <= 0xdbff && right >= 0xdc00 && right <= 0xdfff);
+}
+
+async function readProjectFile(project, relativePath, request = 0) {
   if (!relativePath) throw new Error('请选择一个文件。');
-  if (!Number.isSafeInteger(pageIndex) || pageIndex < 0) throw new Error('无效的文件页码。');
+  checkPageRequest(request);
   const resolved = await resolveProjectPath(project, relativePath);
   const handle = await fs.open(resolved, 'r');
   try {
@@ -143,19 +192,14 @@ async function readProjectFile(project, relativePath, pageIndex = 0) {
     if (!stat.isFile()) throw new Error('只能预览普通文件。');
     const base = { path: relativePath, name: path.basename(relativePath), size: stat.size, modifiedAt: stat.mtimeMs, revision: fileRevision(stat) };
     const extension = path.extname(relativePath).toLowerCase();
-    const isHtml = extension === '.html' || extension === '.htm';
-    const isMarkdown = ['.md', '.markdown', '.mdown', '.mkd'].includes(extension);
     const signature = Buffer.alloc(Math.min(stat.size, 64));
     await handle.read(signature, 0, signature.length, 0);
     const imageType = imageTypeFromBytes(signature) || IMAGE_TYPES[extension];
     if (imageType) return { ...base, kind: 'image', mimeType: imageType };
     if (VIDEO_TYPES[extension]) return { ...base, kind: 'video', mimeType: VIDEO_TYPES[extension] };
     const { encoding, bom } = textEncoding(signature);
-    const count = Math.max(1, Math.ceil((stat.size - bom) / TEXT_PAGE_BYTES));
-    const index = Math.min(pageIndex, count - 1);
-    const start = bom + index * TEXT_PAGE_BYTES;
-    const end = Math.min(stat.size, start + TEXT_PAGE_BYTES);
-    const readStart = Math.max(bom, start - 2);
+    const { start, end } = pageBounds(request, stat.size, bom, encoding);
+    const readStart = Math.max(bom, start - 4);
     // Reads stay bounded even for multi-gigabyte files or files growing live.
     const buffer = Buffer.alloc(Math.max(0, Math.min(stat.size, end + 4) - readStart));
     let bytesRead = 0;
@@ -164,26 +208,31 @@ async function readProjectFile(project, relativePath, pageIndex = 0) {
       if (!chunk.bytesRead) break;
       bytesRead += chunk.bytesRead;
     }
-    // Both adjacent pages move the same boundary forward over a character or CRLF pair.
-    const boundary = position => {
-      let offset = Math.max(0, Math.min(bytesRead, position - readStart));
-      if (encoding === 'utf-8') {
-        while (offset < bytesRead && (buffer[offset] & 0xc0) === 0x80) offset++;
-        if (offset > 0 && offset < bytesRead && buffer[offset - 1] === 13 && buffer[offset] === 10) offset++;
-      } else if (offset >= 2 && offset + 1 < bytesRead) {
-        const unit = i => encoding === 'utf-16le' ? buffer.readUInt16LE(i) : buffer.readUInt16BE(i);
-        if (unit(offset) >= 0xdc00 && unit(offset) <= 0xdfff && unit(offset - 2) >= 0xd800 && unit(offset - 2) <= 0xdbff) offset += 2;
-        else if (unit(offset - 2) === 13 && unit(offset) === 10) offset += 2;
+    if (fileRevision(await handle.stat()) !== base.revision) throw new Error(CHANGED);
+    const bytes = buffer.subarray(0, bytesRead);
+    const boundary = (position, anchor) => {
+      const offset = Math.min(bytesRead, position - readStart), width = encoding === 'utf-8' ? 1 : 2;
+      // Keep an exact edge even inside CRLF. A fixed jump or stale offset can fall inside a character.
+      if (position === anchor && !splitsText(bytes, offset, encoding)) return offset;
+      const split = i => splitsText(bytes, i, encoding, true);
+      let aligned = offset;
+      while (split(aligned)) aligned += width;
+      // Keep the last character on the last numbered page if moving past it would empty that page.
+      if (aligned > offset && readStart + aligned === stat.size && position !== request.byteEnd) {
+        aligned = offset;
+        while (aligned > 0 && split(aligned)) aligned -= width;
       }
-      return offset;
+      return aligned;
     };
-    const byteStart = boundary(start);
-    const byteEnd = boundary(end);
+    const byteStart = boundary(start, request.byteStart);
+    const byteEnd = boundary(end, request.byteEnd);
     const data = buffer.subarray(byteStart, byteEnd);
     if (encoding === 'utf-8' && data.includes(0)) return { ...base, kind: 'unsupported', reason: '二进制文件不支持文本预览。' };
     try {
       const content = new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
-      return { ...base, kind: isHtml ? 'html' : isMarkdown ? 'markdown' : 'text', content, page: { index, count, byteStart: readStart + byteStart, byteEnd: readStart + byteEnd, encoding } };
+      const page = textPage(stat.size, bom, encoding, readStart + byteStart, readStart + byteEnd, request.byteEnd);
+      base.revision = rangeRevision(base.revision, page.byteStart, page.byteEnd, content.includes('\r\n'));
+      return { ...base, kind: textKind(extension), content, page };
     } catch {
       return { ...base, kind: 'unsupported', reason: '暂不支持此文件的文本编码。' };
     }
@@ -191,11 +240,10 @@ async function readProjectFile(project, relativePath, pageIndex = 0) {
 }
 
 const CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
-// A save answers with the bytes it wrote as its page and a revision naming them, `${file revision}#${start}-${end}-${crlf}`:
-// the editor's next save replaces exactly those bytes. The fixed 256 KB page moved when the written text grew or shrank,
-// and an older draft written over it would drop or repeat the start of the next page.
+// Reads and saves bind the next edit to these exact bytes, independently of the displayed page number.
 const LOCKED = /^([^#]+)#(\d+)-(\d+)-([01])$/;
 const LOCKED_BYTES = 4 * 1024 * 1024;
+const rangeRevision = (revision, start, end, crlf) => `${revision}#${start}-${end}-${crlf ? 1 : 0}`;
 
 async function lockedRange(project, relativePath, revision) {
   const match = LOCKED.exec(revision);
@@ -215,26 +263,30 @@ async function lockedRange(project, relativePath, revision) {
     const first = encoding === 'utf-8' && byteStart === 0 ? 0 : bom;
     if (!Number.isSafeInteger(byteEnd) || byteStart < first || byteEnd < byteStart || byteEnd > stat.size || byteEnd - byteStart > LOCKED_BYTES
       || (byteStart - bom) % unit || (byteEnd - byteStart) % unit) throw new Error('请重新读取文件后编辑。');
-    const data = Buffer.alloc(byteEnd - byteStart);
-    const { bytesRead } = await handle.read(data, 0, data.length, byteStart);
-    // The range must still be whole characters of a text file: one cut inside a character is refused.
+    // Inspect the units on both sides even for an empty insertion, which always decodes on its own.
+    const from = Math.max(0, byteStart - unit), start = byteStart - from, end = byteEnd - from;
+    const buffer = Buffer.alloc(Math.min(stat.size, byteEnd + unit) - from);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, from);
+    if (bytesRead !== buffer.length || splitsText(buffer, start, encoding) || splitsText(buffer, end, encoding)) throw new Error('请重新读取文件后编辑。');
+    const data = buffer.subarray(start, end);
     try {
-      if (bytesRead !== data.length || (encoding === 'utf-8' && data.includes(0))) throw new Error('not text');
+      if (encoding === 'utf-8' && data.includes(0)) throw new Error('not text');
       new TextDecoder(encoding, { fatal: true, ignoreBOM: true }).decode(data);
     } catch { throw new Error('请重新读取文件后编辑。'); }
-    const kind = extension === '.html' || extension === '.htm' ? 'html' : ['.md', '.markdown', '.mdown', '.mkd'].includes(extension) ? 'markdown' : 'text';
-    return { kind, revision: match[1], crlf: match[4] === '1', page: { byteStart, byteEnd, encoding } };
+    return { kind: textKind(extension), revision: match[1], crlf: match[4] === '1', page: { byteStart, byteEnd, encoding } };
   } finally { await handle.close(); }
 }
 
 async function saveProjectFile(project, relativePath, pageIndex, revision, content) {
   if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
   if (typeof revision !== 'string') throw new Error('请重新读取文件后编辑。');
+  checkPageNumber(pageIndex);
   const locked = await lockedRange(project, relativePath, revision);
+  // Older callers sent only a file revision for a fixed page.
   const preview = locked || await readProjectFile(project, relativePath, pageIndex);
   if (!['text', 'html', 'markdown'].includes(preview.kind)) throw new Error('此文件不支持文本编辑。');
   const expected = locked ? locked.revision : revision;
-  if (preview.revision !== expected) throw new Error(CHANGED);
+  if (!locked && preview.revision.split('#')[0] !== expected) throw new Error(CHANGED);
   const resolved = await resolveProjectPath(project, relativePath);
   const temporary = path.join(path.dirname(resolved), `.agentrix-edit-${randomUUID()}.tmp`);
   // Textareas normalize line endings; retain the source file's convention.
@@ -285,13 +337,11 @@ async function saveProjectFile(project, relativePath, pageIndex, revision, conte
   }
   const after = await fs.stat(resolved);
   // Another program replaced the file right after this save: it is read again, without a written range to keep.
-  if (after.ino !== written.stat.ino || after.size !== written.stat.size || after.mtimeMs !== written.stat.mtimeMs) return readProjectFile(project, relativePath, pageIndex);
-  // The page shown is the one holding the written text, even when emptying the last page left it past the new end.
-  const index = Math.max(0, Math.floor((byteStart - bom) / TEXT_PAGE_BYTES));
-  const count = Math.max(index + 1, Math.ceil((after.size - bom) / TEXT_PAGE_BYTES));
+  if (after.ino !== written.stat.ino || after.size !== written.stat.size || after.mtimeMs !== written.stat.mtimeMs) return readProjectFile(project, relativePath, { byteStart });
+  const current = fileRevision(after);
   return { path: relativePath, name: path.basename(relativePath), size: after.size, modifiedAt: after.mtimeMs,
-    revision: `${fileRevision(after)}#${byteStart}-${written.byteEnd}-${crlf ? 1 : 0}`, kind: preview.kind, content: normalized,
-    page: { index, count, byteStart, byteEnd: written.byteEnd, encoding } };
+    revision: rangeRevision(current, byteStart, written.byteEnd, crlf), kind: preview.kind, content: normalized,
+    page: textPage(after.size, bom, encoding, byteStart, written.byteEnd) };
 }
 
 module.exports = { findFiles, listDirectory, readProjectFile, saveProjectFile, resolveProjectPath, IMAGE_TYPES, VIDEO_TYPES, TEXT_PAGE_BYTES };

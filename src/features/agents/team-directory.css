@@ -74,6 +74,7 @@ p.team-member-notice { color: var(--text-2); font-size: var(--fs-meta); line-hei
 .agent-team-foot { position: sticky; bottom: 0; flex: none; display: flex; flex-direction: column; gap: 2px; margin: auto -8px 0;
   padding: 4px 0 0; border-top: 1px solid var(--divider); background: var(--bg-sidebar); }
 .team-config-hint { margin: 0 8px; color: var(--text-2); font-size: var(--fs-meta); line-height: var(--lh-meta); }
+.team-directory-members > .team-config-hint { margin-top: var(--space-2); }
 
 /* The card's right-click menu, where the pointer or the card is. */
 .team-menu { position: fixed; top: auto; right: auto; width: max-content; min-width: 182px; }

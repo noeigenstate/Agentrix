@@ -1,0 +1,197 @@
+// Layout faults seen in the real window, each drawn by headless Chromium from the app's own style sheets and the markup its component renders.
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
+
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+const THEMES = ['mono', 'light'];
+async function drawnPage(t, body, sheets, scale = 1) {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1200, height: 800 }, deviceScaleFactor: scale });
+  await page.setContent(`<!doctype html><html lang="zh" data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>${body}</body></html>`);
+  const all = ['shared/styles/themes.css', 'shared/styles/styles.css', ...sheets, 'shared/styles/workbench.css', 'shared/styles/typography.css'];
+  for (const sheet of all) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
+  return page;
+}
+const setTheme = (page, theme) => page.evaluate(name => { document.documentElement.dataset.theme = name; }, theme);
+
+// 10 or more Git changes, or a narrow window: the tabs leave the actions no room beside them.
+const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400px"><div class="explorer-content"><header class="explorer-title"><h2>项目</h2></header>
+  <div class="explorer-bar"><div class="explorer-tabs"><button>Agent${agent}</button><button>文件</button><button>Git${git}</button></div>
+  <div class="explorer-tools">${'<button class="icon-button"></button>'.repeat(3)}</div></div>
+  <div class="file-tree"><button class="tree-row">.git</button><button class="tree-row">src</button></div></div></aside>`;
+const count = value => `<span class="explorer-tab-count">${value}</span>`;
+
+test('drawn: the file tree stands 8px under the tabs whether or not the actions fit beside them, and hidden actions take no click from it', browserTest, async t => {
+  const page = await drawnPage(t, '<main></main>', ['features/files/files.css']);
+  const look = () => page.evaluate(() => {
+    const box = name => document.querySelector(name).getBoundingClientRect(), tabs = box('.explorer-tabs'), tools = box('.explorer-tools'), row = box('.tree-row');
+    const hit = document.elementFromPoint(tools.right - 14, row.top + 6);
+    return { gap: box('.file-tree').top - tabs.bottom, wrapped: tools.top >= tabs.bottom, right: tools.right === box('.explorer-bar').right, hit: hit.closest('.explorer-tools') ? 'tools' : 'tree' };
+  });
+  for (const width of [1400, 1080]) for (const [agent, git, wraps] of [['', '', false], ['', count(12), true], [count(5), count(4), true], [count('999+'), count('999+'), true]]) {
+    await page.setViewportSize({ width, height: 800 });
+    await page.locator('main').evaluate((main, html) => { main.innerHTML = html; }, explorer(agent, git));
+    await page.mouse.move(700, 700);
+    const idle = await look(), wrapped = width === 1080 || wraps;
+    assert.deepEqual([idle.gap, idle.right, idle.hit], [8, true, 'tree'], `${width}px ${git}`);
+    if (wraps) assert.equal(idle.wrapped, true, `${width}px ${git}`);
+    await page.locator('.explorer-tabs button').first().hover();
+    const used = await look();
+    assert.deepEqual([used.gap, used.hit], [8, idle.wrapped && wrapped ? 'tools' : 'tree'], `${width}px ${git}: shown, they lie over the tree and move nothing`);
+    assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1');
+  }
+  await page.mouse.move(700, 700); await page.locator('.explorer-tools button').last().focus();
+  assert.equal((await look()).hit, 'tools', 'the keyboard brings them out too');
+});
+
+test('drawn: the editor’s change bars and deletion notches stand clear of the line numbers, inside the gutter', browserTest, async t => {
+  const marks = ['git-added', 'git-modified', 'git-deleted-after', 'git-deleted-before'];
+  const page = await drawnPage(t, `<div class="file-editor" style="height:200px"><div class="editor-gutter" style="width:calc(3ch + 30px)"><div>${marks.map((mark, at) =>
+    `<span class="${mark}" style="height:24px">${at + 100}</span>`).join('')}</div></div></div>`, ['features/files/files.css']);
+  const drawn = await page.evaluate(() => [...document.querySelectorAll('.editor-gutter span')].map(line => {
+    const mark = getComputedStyle(line, /deleted/.test(line.className) ? '::after' : '::before'), words = document.createRange(); words.selectNodeContents(line);
+    const left = line.getBoundingClientRect().left + parseFloat(mark.left), width = parseFloat(mark.width) + parseFloat(mark.borderLeftWidth);
+    return left >= line.closest('.editor-gutter').getBoundingClientRect().left && left + width + 4 <= words.getBoundingClientRect().left;
+  }));
+  assert.deepEqual(drawn, [true, true, true, true]);
+});
+
+test('drawn: with three splits the free fourth place has the panel’s own colour and the lines between the splits stay', browserTest, async t => {
+  const slots = '<div class="terminal-slot"><section class="terminal-split"></section></div>'.repeat(3);
+  const page = await drawnPage(t, `<div class="focus-mode"><div class="panel-terminal-area terminal-grid has-splits"
+    style="width:401px;height:401px;--terminal-columns:2;--terminal-rows:2">${slots}</div></div>`,
+    ['features/workspace/workspace.css']);
+  for (const theme of THEMES) {
+    await setTheme(page, theme);
+    const shot = (await page.locator('.terminal-grid').screenshot()).toString('base64');
+    const pixels = await page.evaluate(async data => {
+      const image = new Image(); image.src = `data:image/png;base64,${data}`; await image.decode();
+      const canvas = new OffscreenCanvas(image.width, image.height), draw = canvas.getContext('2d'); draw.drawImage(image, 0, 0);
+      const probe = document.createElement('i'); document.querySelector('.focus-mode').append(probe);
+      const colour = token => { probe.style.color = `var(${token})`; return getComputedStyle(probe).color; };
+      const at = (x, y) => { const [r, g, b] = draw.getImageData(x, y, 1, 1).data; return `rgb(${r}, ${g}, ${b})`; };
+      return { free: at(300, 300) === colour('--bg-app'), split: at(100, 100) === colour('--bg-app'),
+        lines: [[200, 100], [100, 200], [200, 300], [300, 200], [200, 200]].every(([x, y]) => at(x, y) === colour('--divider')),
+        edge: at(400, 300) === colour('--bg-app') };
+    }, shot);
+    assert.deepEqual(pixels, { free: true, split: true, lines: true, edge: true }, theme);
+  }
+});
+
+test('drawn: a task in a reply’s list has its box only; a plain item keeps its dot and a numbered task its number', browserTest, async t => {
+  const box = '<input type="checkbox" disabled>';
+  const page = await drawnPage(t, `<div class="conversation-feed" data-agent="claude"><div class="reading-markdown"><ul><li>${box} 已做</li><li><p>${box} 没做</p></li>
+    <li>普通<ul><li>${box} 子项</li><li>子项</li></ul></li></ul>
+    <ol><li>${box} 一</li></ol></div></div>`, ['features/reading/reading.css']);
+  const dots = await page.evaluate(() => [...document.querySelectorAll('ul > li')].map(item => getComputedStyle(item, '::before').display));
+  assert.deepEqual(dots, ['none', 'none', 'block', 'none', 'block']);
+  assert.equal(await page.locator('ol > li').evaluate(item => getComputedStyle(item).listStyleType), 'decimal');
+});
+
+test('drawn: the member window’s steps start under the task’s title and their times end under its tag', browserTest, async t => {
+  const step = (kind, words, caret = '') => `<li><div class="member-window-step is-${kind}"><span class="member-window-mark"></span>
+    <span class="member-window-step-text">${words}</span><time>07:02</time>
+    <span class="member-window-caret">${caret}</span></div></li>`;
+  const page = await drawnPage(t, `<div class="member-window is-single" style="width:880px;height:600px"><header class="member-window-head"></header><section class="member-window-main">
+    <div class="member-window-top"><div class="member-window-title"><h2>核对界面</h2><span class="member-window-tag">处理中</span></div></div>
+    <div class="member-window-body"><div class="member-window-log"><ul class="member-window-steps">${step('say', '说：正在核对窗口。')}
+    ${step('done', '读文件', '<svg width="12" height="12"></svg>')}
+    <li class="member-window-talk"><div class="room-talk-message"><b>开发</b></div></li></ul></div></div></section></div>`,
+  ['features/agents/member-window.css', 'features/room/room-talk.css']);
+  const drawn = await page.evaluate(() => {
+    const box = node => node.getBoundingClientRect(),
+      title = box(document.querySelector('h2')).left, tag = box(document.querySelector('.member-window-tag')).right, all = name => [...document.querySelectorAll(name)].map(box);
+    return { starts: [box(document.querySelector('.is-say .member-window-step-text')), box(document.querySelector('.is-done .member-window-mark')),
+        box(document.querySelector('.room-talk-message b'))].map(at => at.left - title),
+      ends: all('.member-window-step time').map(at => at.right - tag),
+      caret: all('.member-window-caret').every((at, index) => at.right < all('.member-window-step time')[index].left) };
+  });
+  assert.deepEqual(drawn, { starts: [0, 0, 0], ends: [0, 0], caret: true });
+});
+
+const agents = [['Claude', '<dl class="api-usage"><div class="api-row"><dt>通道</dt><dd>原生模式</dd></div><div class="api-row"><dt>额度</dt><dd>未知</dd></div></dl>'],
+  ['Codex', `<dl class="api-usage"><div class="api-row"><dt>通道</dt><dd>原生模式</dd></div></dl><div class="activity-metrics"><div class="activity-metric activity-tokens">
+    <span class="activity-metric-label">额度</span>
+    <small>未知</small></div><div class="activity-metric activity-limit"><span class="activity-metric-label">5 小时额度</span><span class="activity-meter"></span><b>100%</b></div></div>`]];
+const pane = `<div class="project-panel has-activity" style="position:relative;height:700px">
+  <aside class="activity-pane"><section class="activity-card activity-api"><div class="api-agents">${agents.map(([name, rows]) =>
+  `<section class="api-agent"><h4 class="api-agent-title">${name}</h4>${rows}</section>`).join('')}</div></section><section class="activity-card activity-routing-key">
+  <span class="activity-routing-rows">
+  <span class="activity-routing-row"><span class="activity-routing-role">产品经理</span><strong class="activity-routing-model"><span class="activity-routing-model-name">GPT-6.2-Sol</span>
+  <svg class="activity-routing-hammer" width="14" height="14"></svg></strong>
+  <span class="activity-routing-setting">high<span class="activity-routing-fast"> · 快速</span></span></span></span></section></aside></div>`;
+
+test('drawn: the activity pane shows a working role’s model whole from its narrowest, its columns stay in line and its rows one distance apart', browserTest, async t => {
+  const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
+  for (const width of [1100, 800, 760]) {
+    const drawn = await page.evaluate(size => {
+      const panel = document.querySelector('.project-panel'); panel.style.width = `${size}px`;
+      const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)];
+      const left = [...all('.api-row dd'), document.querySelector('.activity-tokens small'),
+        document.querySelector('.activity-meter'), document.querySelector('.activity-routing-model')].map(node => Math.round(box(node).left));
+      const tops = all('.api-agent').map(agent => [...agent.querySelectorAll('.api-agent-title, .api-row, .activity-metric')].map(row => box(row).top))
+        .map(rows => rows.slice(1).map((top, at) => Math.round(top - rows[at])));
+      return { pane: Math.round(box(document.querySelector('.activity-pane')).width), cut:
+        all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name')
+          .filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
+        columns: new Set(left).size, tops };
+    }, width);
+    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: 1, tops: [[24, 22], [24, 22, 22]] }, `a ${drawn.pane}px pane`);
+  }
+  assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 260, 'the last was the narrowest');
+});
+
+test('a menu’s red words are readable on the menu and on its hovered row, in both themes', () => {
+  assertRule(readCss('src/shared/styles/styles.css'), '.danger-text', { color: 'var(--danger-text) !important' });
+  const themes = readCss('src/shared/styles/themes.css'), dark = themes.blocks.find(({ properties }) => properties['--danger-text']?.startsWith('#')).properties;
+  const light = { ...dark, ...themes.rule(':root[data-theme="light"]') }, workbench = themes.rule('.workspace-layout:not(:has(> .home-layer))');
+  const value = (set, name) => { const found = set[name]; return found.startsWith('var(') ? value(set, found.slice(4, -1)) : found; };
+  const light1 = hex => [1, 3, 5].map(at => parseInt(hex.slice(at, at + 2), 16) / 255)
+    .map(part => part <= .03928 ? part / 12.92 : ((part + .055) / 1.055) ** 2.4).reduce((sum, part, at) => sum + part * [.2126, .7152, .0722][at], 0);
+  const contrast = (a, b) => { const [high, low] = [light1(a), light1(b)].sort((x, y) => y - x); return (high + .05) / (low + .05); };
+  for (const [name, set] of [['dark', dark], ['light', light], ['dark workbench', { ...dark, ...workbench }]])
+    for (const ground of ['--bg-menu', '--bg-hover', '--bg-selected', '--bg-sidebar']) {
+    if (name === 'light' && ground === '--bg-selected') continue;
+    assert.ok(contrast(value(set, '--danger-text'), value(set, ground)) >= 4.5, `${name} on ${ground}`);
+  }
+});
+
+test('drawn: the guide’s shortcut names each stay on one line beside their keys', browserTest, async t => {
+  const { SHORTCUT_ACTIONS, shortcut } = rendererLoader()('src/features/shortcuts/shortcuts.ts');
+  const keys = SHORTCUT_ACTIONS.map(({ id, label }) => `<div><dt>${label}</dt><dd><kbd>${shortcut(id)}</kbd></dd></div>`).join('');
+  const page = await drawnPage(t, `<div class="guide-body" style="width:474px"><dl class="guide-keys">${keys}</dl></div>`, ['features/settings/settings.css', 'features/guide/guide.css']);
+  const drawn = await page.evaluate(() => { const list = document.querySelector('dl'), names = [...list.querySelectorAll('dt')];
+    return { wide: list.scrollWidth <= list.clientWidth, lines: new Set(names.map(name => name.offsetHeight)).size, longest: names.map(name => name.textContent).includes('放大或还原当前项目') }; });
+  assert.deepEqual(drawn, { wide: true, lines: 1, longest: true });
+});
+
+test('drawn: a small picture has 16px around it in the file popup, and one as large as the window still fills it whole', browserTest, async t => {
+  const page = await drawnPage(t, '<main></main>', ['features/files/file-popup.css']);
+  for (const [width, height, room] of [[64, 48, [16, 16]], [500, 300, [16, 16]], [900, 660, null], [4000, 3000, [0, 0]]]) {
+    const drawn = await page.evaluate(async ([w, h]) => {
+      const canvas = document.createElement('canvas'); canvas.width = w; canvas.height = h;
+      document.querySelector('main').innerHTML = `<div class="file-popup-overlay"><section class="file-popup is-picture"><header class="file-popup-head"><strong>small.png</strong>
+        <button class="icon-button"></button></header>
+        <div class="file-popup-body"><div class="file-popup-picture"><img src="${canvas.toDataURL()}"></div></div></section></div>`;
+      const image = document.querySelector('img'); await image.decode();
+      const at = image.getBoundingClientRect(), box = document.querySelector('.file-popup-picture').getBoundingClientRect(),
+        popup = document.querySelector('.file-popup').getBoundingClientRect();
+      return { room: [at.top - box.top, box.bottom - at.bottom].map(Math.round), whole: at.top >= box.top - 1 && at.bottom <= box.bottom + 1 && at.left >= box.left - 1 && at.right <= box.right + 1,
+        ratio: Math.abs(at.width / at.height - w / h) < .02, inside: popup.top >= 40 && popup.bottom <= innerHeight - 32 };
+    }, [width, height]);
+    assert.deepEqual([drawn.whole, drawn.ratio, drawn.inside], [true, true, true], `${width}×${height}`);
+    if (room) assert.ok(drawn.room.every((space, at) => Math.abs(space - room[at]) <= 1), `${width}×${height}: ${drawn.room}`);
+  }
+});

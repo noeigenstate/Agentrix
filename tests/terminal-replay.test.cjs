@@ -899,6 +899,43 @@ test('a pane asks for its size again once the view that changed it has left, als
   }
 });
 
+const at = term => [term.buffer.active.cursorX, term.buffer.active.cursorY];
+// Each width in turn, from 48 columns on, with the cell behind the same text.
+for (const [name, text, places] of [
+  ['a prompt', 'title\r\n\r\n' + 'p'.repeat(63) + ' ', [[77, 64, 2], [48, 16, 3], [30, 4, 4], [100, 64, 2], [63, 1, 3]]],
+  ['wide characters', 'title\r\n' + '路径中文'.repeat(8) + '> ', [[77, 66, 1], [63, 4, 2], [48, 18, 2], [30, 6, 3], [64, 2, 2]]],
+  ['a cursor moved back in its line', 'title\r\n' + 'q'.repeat(100) + '\x1b[20D', [[77, 19, 2], [48, 0, 3], [100, 96, 1], [30, 6, 4]]],
+  ['a prompt below a full screen', 'line\r\n'.repeat(30) + 'p'.repeat(63) + ' ', [[77, 64, 11], [30, 4, 11], [63, 1, 11]]],
+]) test('the cursor stays behind its text as the width changes, and ConPTY hears so: ' + name, async t => {
+  const { mount, print, written, fitTo } = pane(t);
+  fitTo([48, 12]); const term = mount(); await parsed(term);
+  print(text); await parsed(term);
+  for (const [cols, x, y] of places) {
+    fitTo([cols, 12]); await parsed(term);
+    written.length = 0; print(cursor); await parsed(term);
+    assert.deepEqual([cols, at(term), written], [cols, [x, y], [`\x1b[${y + 1};${x + 1}R`]]);
+  }
+});
+
+test('output after a new width follows the prompt, in the view that saw it live and in one that draws the history', async t => {
+  const { mount, print, fitTo } = pane(t), prompt = 'p'.repeat(63) + ' ';
+  fitTo([48, 12]); const term = mount(); await parsed(term);
+  print(prompt); fitTo([64, 12]); await parsed(term);
+  assert.deepEqual(at(term), [64, 0], 'a row filled to its end');
+  fitTo([77, 12]); print('dir'); await parsed(term);
+  const other = mount(); await parsed(other);
+  for (const view of [term, other]) assert.deepEqual([view.buffer.active.getLine(0).translateToString(true), at(view)], [prompt + 'dir', [67, 0]]);
+});
+
+test('a new width leaves the cursor alone where its line is not wrapped anew: over SSH and in a full-screen program', async t => {
+  const { mount, print, fitTo } = pane(t, true);
+  fitTo([48, 12]); const term = mount(); await parsed(term);
+  print('p'.repeat(63) + ' '); fitTo([77, 12]); await parsed(term);
+  assert.deepEqual(at(term), [16, 1]);
+  print('\x1b[?1049h\x1b[H' + 'f'.repeat(90)); fitTo([100, 12]); await parsed(term);
+  assert.deepEqual(at(term), [13, 1]);
+});
+
 test('a view that joins as the other changes the size and leaves asks for its own size once, and ends at it', async t => {
   const { mount, close, fitTo, resizes } = pane(t), listen = window.agentrix.onTerminalSize, sizes = [];
   fitTo([42, 12]); const other = mount(); await parsed(other);

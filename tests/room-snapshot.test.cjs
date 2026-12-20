@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
@@ -80,9 +81,7 @@ test('normal quit waits for the room journal after native sessions settle', asyn
 });
 
 function roomDirectory(t) {
-  const output = path.join(__dirname, '../.test-output');
-  fs.mkdirSync(output, { recursive: true });
-  const parent = fs.realpathSync(output);
+  const parent = fs.realpathSync(os.tmpdir());
   const root = fs.mkdtempSync(path.join(parent, 'room-fixture-'));
   t.after(() => {
     assert.equal(path.dirname(fs.realpathSync(root)), parent);

@@ -38,7 +38,7 @@ async function nodeRun(directory) {
   assert.deepEqual(await fs.readFile(file), before, 'a refused save leaves the file as it was');
   // An old client's plain revision saves the fixed page as before.
   page = await readProjectFile(project, 'big.txt', 1);
-  answer = await saveProjectFile(project, 'big.txt', 1, page.revision, page.content.replace(/\r\n/g, '\n').replace('b', 'B'));
+  answer = await saveProjectFile(project, 'big.txt', 1, page.revision.split('#')[0], page.content.replace(/\r\n/g, '\n').replace('b', 'B'));
   out.plain = { content: answer.content, byteStart: answer.page.byteStart, byteEnd: answer.page.byteEnd, file: (await fs.readFile(file)).toString('base64') };
   await fs.writeFile(file, 'external');
   out.external = await saveProjectFile(project, 'big.txt', 1, answer.revision, 'x').then(() => 'saved', error => error.message);
@@ -72,7 +72,7 @@ for template in spec["refused"]:
     out["refused"].append(result if isinstance(result, str) else "saved")
 assert read() == before
 page = worker.preview("big.txt", 1)
-answer = save(1, page["revision"], page["content"].replace("\r\n", "\n").replace("b", "B", 1))
+answer = save(1, page["revision"].split("#")[0], page["content"].replace("\r\n", "\n").replace("b", "B", 1))
 out["plain"] = {"content": answer["content"], "byteStart": answer["page"]["byteStart"], "byteEnd": answer["page"]["byteEnd"], "file": base64.b64encode(read()).decode("ascii")}
 open(name, "wb").write(b"external")
 result = save(1, answer["revision"], "x")

@@ -18,7 +18,7 @@ function profileKey(spec) {
 function createStartGate() {
   const queues = new Map();
   return function enter(spec, signal) {
-    if (spec.kind === 'ssh' || spec.owner === 'dispatch') return null;
+    if (spec.kind === 'ssh' || spec.owner === 'dispatch' || signal.aborted) return null;
     const key = profileKey(spec);
     const queue = queues.get(key) || [];
     const slot = Promise.withResolvers();

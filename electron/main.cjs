@@ -496,6 +496,8 @@ if (!app.requestSingleInstanceLock()) {
       checkClaude('focus').catch(() => {}); checkCodex('focus').catch(() => {}); checkManualInstalls('focus').catch(report);
     });
     store = new WorkspaceStore(path.join(app.getPath('userData'), 'workspace.json'), { systemTheme: systemTheme(), report });
+    // A pane closed just before the last exit ends its conversation chain here, before reopening it clears the close mark.
+    await rooms.recoverClosed(store.projects).catch(report);
     startupRestores = createStartupRestores(store);
     void host.warmRoleNotices();
     const modelProbes = createModelProbes({

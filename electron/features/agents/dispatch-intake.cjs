@@ -12,6 +12,7 @@ const ROLE_NOTICE_TIMEOUT = 30000;
 // What a run's end says when its SSH channel went away: the words the server's helper records for the same end (integration/dispatch.cjs onHangup).
 const CONNECTION_GONE = 'SSH 连接已断开，角色已在远端结束。';
 const UUID_RE = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
+const needsRoomCheck = event => event?.needsDecision === true || event?.filesChangedCount > 0;
 const SSH_MAX_IMAGES = 4;
 const SSH_MAX_RAW_BYTES = 4 * 1024 * 1024;
 const SSH_MAX_DATA_URL_BYTES = 5_600_000;
@@ -360,11 +361,16 @@ function createDispatchIntake(deps) {
     entry.deliverySession = s.sessionKey;
     entry.scope = s.nativeSpec?.leadScope;
     entry.deliveryKey = dispatchKeyId(channel.key);
-    entry.delivery = new DispatchInbox({ directory: path.join(channel.root, 'events'), projectId: s.terminalId,
+    const delivery = entry.delivery = new DispatchInbox({ directory: path.join(channel.root, 'events'), projectId: s.terminalId,
       sessionKey: channel.key, recover: true, ...handlers(entry),
       received: id => deps.hasRoleNotice?.(s.terminalId, { id, kind: 'finished' }) });
+    // The first sweep can replay a missing end before it reaches an already delivered sibling.
+    const current = () => !delivery.disposed && s.roleDeliveryId === channel.id;
+    void delivery.enqueue(() => deps.restoreBatchNotices?.(s, id => delivery.scan(id, true), current)).catch(error => deps.report?.(error));
     // Once the outbox gave back what it holds, the pane looks after its batches (native-session/host.cjs resumeRoleBatches).
-    void entry.delivery.sweep().then(() => deps.resumeRoleBatches?.(s, project)).catch(error => deps.report?.(error));
+    void delivery.sweep().then(() => {
+      if (current()) return deps.resumeRoleBatches?.(s, project);
+    }).catch(error => deps.report?.(error));
   }
 
   // True when the event is a dispatch event, which ends its handling, whether or not the gate accepted it.
@@ -417,14 +423,13 @@ function createDispatchIntake(deps) {
     const notify = ending && !stale && (passThrough
       ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
       : !ownerRun || event.needsDecision || event.filesChangedCount > 0);
-    const verify = notify && deps.roomHost?.needsLeadNotice && (event.needsDecision || event.filesChangedCount > 0);
-    const stash = () => notify && project.kind === 'ssh' && event.version === 1 && admissionKey && call?.dispatch
-      && deps.stashRemoteEnd?.(s, project, event) === false;
-    // A poll can have ended the card while the signed end was waiting for disk.
-    if (!verify && stash()) return DispatchInbox.RETRY;
+    const verify = notify && deps.roomHost?.needsLeadNotice && needsRoomCheck(event);
+    const remote = notify && project.kind === 'ssh' && event.version === 1 && admissionKey && call?.dispatch;
+    // A disconnect skips a finished card. Save the SSH end before finishing it or waiting for the room.
+    if (remote && deps.stashRemoteEnd?.(s, project, event, verify ? call : undefined) === false) return DispatchInbox.RETRY;
     const release = notify && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
-    // When verification precedes an unsuccessful stash the card is already done. The unacknowledged frame still owns its wake.
+    // A retry after an unreadable room still owns its wake even though the card is already done.
     if (!accepted && !(verify && call?.done && event.version === 1 && admissionKey)) {
       release?.(false);
       return accepted;
@@ -447,15 +452,23 @@ function createDispatchIntake(deps) {
     }
     broadcast();
     if (!declared && !starting && !ending) return true;
-    const observed = accepted && !stale && deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
+    const observed = !stale && deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
     if (!ending) return true;
-    // A replay can have a fresh signature. Resolve the original room segment before stashing or waking.
-    if (verify) await observed;
+    const unavailable = verify && (await observed)?.available === false;
     const lead = deps.sessions?.get(s.terminalId) ?? s;
-    const refused = stale || !current(lead) || verify && !deps.roomHost.needsLeadNotice(event.id);
-    if (refused) { release?.(false); discardPrevious(event.id); }
+    const refused = stale || !current(lead) || verify && !unavailable && !deps.roomHost.needsLeadNotice(event.id);
+    if (refused) {
+      if (remote) deps.discardRemoteEnd?.(s, event.id);
+      release?.(false);
+      discardPrevious(event.id);
+    }
     if (notify && !refused) {
-      if (verify && stash()) { release?.(false); return DispatchInbox.RETRY; }
+      // SSH loses its outbox with the channel. Keep the first unchecked end on both sides.
+      // On replay the desktop can also judge it by the conversation saved with that end.
+      if (unavailable && (!remote || accepted)) {
+        release?.(false);
+        return DispatchInbox.RETRY;
+      }
       deps.roleEnded?.(lead, project, event, release);
     } else if (!refused || project.kind !== 'ssh') {
       try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished' }); }
@@ -569,11 +582,12 @@ function createDispatchIntake(deps) {
           return runLiveness(location?.team?.board, call.key, { files, isAlive: AgentCalls.alive,
             validate: entry => typeof entry.cwd === 'string' && samePath(entry.cwd, call.cwd) });
         },
-        // Over SSH the server reads the helper and its receipt; the pane's own check brings its end.
-        remoteDispatch: project.kind === 'ssh' ? call => {
+        remoteDispatch: project.kind === 'ssh' ? async call => {
           const remote = current()?.remoteConnection;
           if (!remote || remote.closed || !/^[a-f\d-]{36}$/i.test(call.key) || typeof call.cwd !== 'string') return null;
-          return remote.request('dispatch-run', { runId: call.key, cwd: call.cwd }, { timeout: 10000 });
+          const result = await remote.request('dispatch-run', { runId: call.key, cwd: call.cwd }, { timeout: 10000 });
+          // A signed end awaiting room verification takes precedence over the exit receipt, even if its local save failed.
+          return await awaitingRoleVerification(id, call.key) ? null : result;
         } : null,
         dispatchLost: async event => {
           const call = calls.byId(`dispatch:${event.id}`);
@@ -714,8 +728,13 @@ function createDispatchIntake(deps) {
   }
 
   function settleRoleDelivery(terminalId, id) { return inboxes.get(terminalId)?.delivery?.sweep(id); }
+  async function awaitingRoleVerification(terminalId, id) {
+    const entry = inboxes.get(terminalId);
+    if (!entry || !deps.roomHost?.needsLeadNotice) return false;
+    return needsRoomCheck(await entry.inbox.pendingEnd(id)) || needsRoomCheck(await entry.delivery?.pendingEnd(id));
+  }
   return { acceptDispatchEvent, dispatchReading, clearDispatchAccount, bindDispatchInbox, bindRoleDelivery, disposeDispatchInbox, settleRoleDelivery,
-    callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
+    awaitingRoleVerification, callsOf, dispatchedOnly, resolveIntervention, stopRemoteRun, interveneRemoteRun, launchRemoteRun, readRemoteWriters, readRemoteReceipt,
     uploadRemoteImages, stashBrokerImages, resolveBrokerImages, clearBrokerImages, waitStuckRole };
 
 }

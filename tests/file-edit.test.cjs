@@ -43,6 +43,15 @@ test('page boundaries keep CRLF and Unicode intact through edits on either side 
         expected = expected.replace(before, after);
         assert.deepEqual(await fs.readFile(filename), encode(expected), `${encoding} page ${index}`);
       }
+      const disk = await fs.readFile(filename), parts = [];
+      for (let byteStart = bom.length; byteStart < disk.length;) {
+        const next = await readProjectFile(project, 'boundary.txt', { byteStart });
+        assert.ok(next.page.byteStart === byteStart && next.page.byteEnd > byteStart);
+        assert.ok(!(parts.at(-1)?.endsWith('\r') && next.content.startsWith('\n')));
+        parts.push(next.content);
+        byteStart = next.page.byteEnd;
+      }
+      assert.ok(encode(parts.join('')).equals(disk));
     }
   }
 });

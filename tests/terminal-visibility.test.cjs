@@ -411,7 +411,7 @@ test('splits have no title or status bars: a corner cluster (grip, restart, clos
   assertRule(css, '.terminal-split:hover .terminal-split-tools, .terminal-split:focus-within .terminal-split-tools', {
     opacity: '1', 'pointer-events': 'auto',
   }, 'shown by the pointer or by keyboard focus');
-  const { TERMINAL_SPLITS } = loadUI('workspace/useProjectReorder.ts', { motion: {} });
+  const { TERMINAL_SPLITS } = loadUI('workspace/useProjectReorder.ts', { motion: {}, 'held-turns': {} });
   const split = { dataset: { terminalId: 'codex' } }, grip = { closest: selector => selector === '[data-terminal-id]' ? split : null };
   assert.deepEqual(TERMINAL_SPLITS.item({ closest: selector => selector === '.terminal-split-grip' ? grip : null }), { element: split, id: 'codex' });
   assert.equal(TERMINAL_SPLITS.item({ closest: () => null }), null, 'only the grip picks a split up');

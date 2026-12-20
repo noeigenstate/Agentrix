@@ -8,6 +8,7 @@ const { hookHarness } = require('./helpers/hook-harness.cjs');
 const starts = require('../src/features/terminal/lead-starts.ts');
 const first = require('../src/shared/first-message.ts');
 const capabilities = require('../electron/features/cli-adapters/capabilities.mjs');
+const fitting = require('../src/shared/useFittingHint.ts');
 
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
 const elements = node => Array.isArray(node) ? node.flatMap(elements)
@@ -18,7 +19,7 @@ const installed = (patch = {}) => ({ npm: true, installing: null, error: '', mes
 function leadStart(calls, {
   routing = routingOf('opus'), agents = installed(), kind = 'local', armed = true, native = true, startError = null, resumed = null,
   next = { path: 'subscription', reason: null }, listed = [], terminals = [{ id: 't1', sessionId: null, status: 'stopped' }], split = false, kept = false, error = null,
-  hooks = {}, terminalError = null, startGate = null, sshWithheld = null,
+  hooks = {}, terminalError = null, startGate = null, sshWithheld = null, fit = 0,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
   if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
@@ -62,6 +63,8 @@ function leadStart(calls, {
     './feed-parts': { TimelineStep: props => React.createElement('div', { className: `step is-${props.kind}` }, props.children),
       UserMessage: props => React.createElement('p', { className: 'owner-words' }, props.text) },
     './UserAvatar': { UserAvatar: () => null },
+    // `fit`: which hint the box has room for (the measuring is tests/forced-layout.test.cjs).
+    './useFittingHint': { ...fitting, useFittingHint: (_box, hints) => hints[fit] ?? '' },
   }, hooks, () => { changes++; wake?.(); });
   const errors = [], props = { terminalId: 't1', projectId: 'p', kind, agents, armed, split, error,
     onNewTerminal: () => calls.push(['new terminal']),
@@ -127,6 +130,19 @@ test('a pane not in use is the conversation: pressing, typing and Tab start noth
     assert.equal(view.box().props.value, '', 'the box emptied');
     assert.match(view.text(), /<div class="step is-user">[\s\S]*<p class="owner-words">做个登录页<\/p>[\s\S]*正在启动 Claude Code…/, 'the words show as the owner’s, then one line while the CLI starts');
   } finally { view.done(); }
+});
+
+test('in a narrow card the box shows the longest hint that fits, and keeps the full one as its tooltip and description', async () => {
+  const full = '给它发消息 · Enter 发送，Shift+Enter 换行';
+  for (const [fit, hint] of [[0, full], [2, '给它发消息'], [9, '发消息']]) {
+    const view = leadStart([], { armed: false, fit });
+    try {
+      await view.run();
+      const { placeholder, title, 'aria-describedby': note } = view.box().props;
+      assert.deepEqual([placeholder, title], [hint, hint === full ? undefined : full]);
+      assert.equal(elements(view.render()).find(node => note && node.props.id === note)?.props.children, title, 'the description is the full hint');
+    } finally { view.done(); }
+  }
 });
 
 test('an empty box sends nothing, and the send button sends the words as Enter does', async () => {

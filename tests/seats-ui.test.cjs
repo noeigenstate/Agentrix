@@ -210,7 +210,7 @@ function dialogHarness(t, info, props = {}) {
   globalThis.document = { activeElement: null, elementFromPoint: () => null, addEventListener: (type, fn) => listeners.push([type, fn]), removeEventListener: (type, fn) => { const at = listeners.findIndex(entry => entry[0] === type && entry[1] === fn); if (at >= 0) listeners.splice(at, 1); } };
   const h = mount(t, 'SeatsDialog.tsx', 'SeatsDialog',
     { info, projectId: 'p1', terminalId: 't1', onClose: () => closed.push(true), ...props.dialog },
-    { language: props.language });
+    { language: props.language, ...props.stubs });
   const outsideMouseDown = target => listeners.filter(entry => entry[0] === 'mousedown').forEach(entry => entry[1]({ target }));
   const fire = (type, event) => listeners.filter(entry => entry[0] === type).forEach(entry => entry[1](event));
   return Object.assign(h, { calls, closed, refreshes, deliver: next => { current = next; changed?.(); }, outsideMouseDown, fire });
@@ -2166,5 +2166,25 @@ test('drawn: in English the dialog’s header cuts no button and touches no edge
         apart: boxes.every((a, i) => boxes.slice(i + 1).every(b => a.right <= b.left || b.right <= a.left || a.bottom <= b.top || b.bottom <= a.top)), status: dialog.querySelector('[data-routing-status]').clientHeight };
     }), window - 32);
     assert.deepEqual(drawn, drawn.map(() => ({ spilt: [], room: true, apart: true, status: 20 })), `${window}px`);
+  }
+});
+
+// Every size the app's window takes, at 100% and at 125% (a zoomed window lays out on 1/1.25 of its pixels).
+test('drawn: with 10 roles the dialog stays 16px inside every window and its chart scrolls to the last row’s model buttons', browserTest, async t => {
+  const extra = Object.fromEntries(['后端', '安全', '前端'].map((name, at) => [`x-more-${at}`, { from: 'developer', name, definition: { description: '按任务单实现并自测', access: 'scoped' } }]));
+  const h = dialogHarness(t, seatsInfo({ project: extra, config: { roles: extra, conductor: true } }), { language: 'zh', stubs: { '../team-memory/TeamMemoryTab': { TeamMemoryTab: () => null } } });
+  const markup = renderToStaticMarkup(h.render());
+  assert.equal(markup.match(/data-pick="/g).length, 10);
+  const page = await drawnPage(t, markup, ['features/agents/seats-dialog.css']);
+  for (const [width, height] of [[1024, 700], [1100, 720], [1400, 900], [1700, 1000], [1900, 1040]]) for (const zoom of [1, 1.25]) {
+    await page.setViewportSize({ width: Math.round(width / zoom), height: Math.round(height / zoom) });
+    const drawn = await page.evaluate(() => {
+      const chart = document.querySelector('.seats-chart'), box = document.querySelector('.seats-dialog').getBoundingClientRect();
+      chart.scrollTop = chart.scrollHeight;
+      const row = [...chart.querySelectorAll('[data-pick]')].slice(-3).map(button => ({ button, at: button.getBoundingClientRect() }));
+      return { inside: box.top >= 16 && box.left >= 16 && box.bottom <= innerHeight - 16 && box.right <= innerWidth - 16, tall: Math.round(box.height) === Math.min(1000, innerHeight - 32),
+        reached: row.map(({ button, at }) => at.bottom <= box.bottom && button.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))) };
+    });
+    assert.deepEqual(drawn, { inside: true, tall: true, reached: [true, true, true] }, `${width}×${height} at ${zoom * 100}%`);
   }
 });

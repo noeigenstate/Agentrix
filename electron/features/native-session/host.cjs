@@ -137,12 +137,20 @@ function matchesRemoteScope(deps, s, notice) {
   return notice.scope === proof?.legacy || !!proof?.pending && notice.scope === scopeDigest(s, notice.project, proof.pending);
 }
 
-// SSH has no local dispatch outbox. Save only the fields used in the wake, never the session key or the worker's answer.
+// A room read that failed before recording the run needs its card again after a restart.
+// Keep only the card fields, never the channel key, the brief or the answer.
+function remoteCard(call) {
+  const { startedAt, sourceAgent, title, seat, cwd, readOnly, model, roomOwner, toOwner } = call;
+  return { startedAt, sourceAgent, title, seat, cwd, readOnly, model, roomOwner, toOwner };
+}
+
 function saveRemoteEnd(directory, notice, answered = false) {
-  const { id, reason, exitCode, stoppedBy } = notice.event;
+  const { id, reason, exitCode, stoppedBy, endedAt, needsDecision, filesChangedCount } = notice.event;
   if (!directory || !runIdPattern.test(id) || notice.saved && notice.savedRetry === notice.retry && notice.answered === answered) return;
   const file = path.join(directory, id + '.json');
-  writeJson(file, { projectId: notice.project.id, scope: notice.scope, retry: notice.retry, answered, event: { id, reason, exitCode, stoppedBy } });
+  const card = !answered && notice.call ? remoteCard(notice.call) : undefined;
+  writeJson(file, { projectId: notice.project.id, scope: notice.scope, retry: notice.retry, answered, card,
+    event: { id, reason, exitCode, stoppedBy, ...(card && { endedAt, needsDecision, filesChangedCount }) } });
   notice.saved = file;
   notice.savedRetry = notice.retry;
   notice.answered = answered;
@@ -162,10 +170,35 @@ function readRemoteEnd(directory, name) {
   const row = readJson(saved, null);
   if (!row || row.event?.id !== name.slice(0, -5) || typeof row.projectId !== 'string' || !/^[a-f\d]{64}$/.test(row.scope)
     || row.retry != null && !runIdPattern.test(row.retry)) return;
-  const { id, reason, exitCode, stoppedBy } = row.event;
+  const { id, reason, exitCode, stoppedBy, endedAt, needsDecision, filesChangedCount } = row.event;
   if (typeof reason !== 'string' || !/^[a-z-]{1,32}$/.test(reason) || exitCode != null && !Number.isSafeInteger(exitCode)) return;
+  const event = { type: 'dispatch-end', id, reason, exitCode, stoppedBy };
+  let call;
+  if (row.card != null) {
+    const { startedAt, title, cwd, sourceAgent, model, seat } = row.card;
+    if (!Number.isFinite(endedAt) || !Number.isFinite(startedAt) || typeof title !== 'string' || title.length > 1024 || typeof cwd !== 'string' || cwd.length > 4096
+      || typeof sourceAgent !== 'string' || model != null && typeof model !== 'string' || seat != null && typeof seat !== 'string'
+      || needsDecision != null && typeof needsDecision !== 'boolean' || filesChangedCount != null && (!Number.isSafeInteger(filesChangedCount) || filesChangedCount < 0)) return;
+    Object.assign(event, { endedAt, needsDecision, filesChangedCount });
+    call = { ...remoteCard(row.card), key: id, dispatch: true, done: true, finishedAt: endedAt };
+    if (reason !== 'exit' || exitCode !== 0) call.failure = { reason, exitCode, stoppedBy };
+  }
   return { saved, savedRetry: row.retry, project: { id: row.projectId, kind: 'ssh' }, scope: row.scope, retry: row.retry, answered: row.answered === true,
-    event: { type: 'dispatch-end', id, reason, exitCode, stoppedBy } };
+    event, call };
+}
+
+// Several turns can have live replies before any of them settles. Retire only the runs of that input.
+function updateAnswers(pane, fresh, add) {
+  if (!add && !pane.answered?.size) return;
+  const ids = pane.answered ??= new Set(), file = path.join(pane.directory, 'answered.json');
+  const before = ids.size;
+  for (const { event } of fresh) {
+    if (add) ids.add(event.id);
+    else ids.delete(event.id);
+  }
+  if (!add && before === ids.size) return;
+  if (ids.size) writeJson(file, [...ids]);
+  else fs.rmSync(file, { force: true });
 }
 const roleBinding = s => ({ conversation: s.roleDeliveryId, key: s.sessionKey, scope: s.nativeSpec?.leadScope,
   pending: s.nativeSpec?.leadScopePending, bootstrap: s.bootstrapFile });
@@ -241,8 +274,10 @@ function createRoleDelivery(deps) {
       try {
         const answered = readJson(file, []);
         if (Array.isArray(answered) && answered.length && answered.every(runId => runIdPattern.test(runId))) {
-          for (const runId of answered) deps.markRoleNotice?.(id, { id: runId, kind: 'finished' });
+          pane.answered = new Set(answered);
+          for (const runId of answered) if (deps.markRoleNotice?.(id, { id: runId, kind: 'finished', answered: true }) === false) return pane;
           fs.rmSync(file, { force: true });
+          delete pane.answered;
         }
       } catch (error) { deps.report(error); }
     }
@@ -253,6 +288,7 @@ function createRoleDelivery(deps) {
     return change?.phase !== 'stable' ? change : null;
   };
   const batches = createRoleBatches({ readBatch: leadBatch, readReceipt: deps.readRoleReceipt, report: deps.report,
+    awaitingVerification: (id, runId) => deps.awaitingRoleVerification?.(id, runId),
     told: (id, runId) => deps.hasRoleNotice?.(id, { id: runId, kind: 'finished' }) === true,
     pending(id, runId) {
       const pane = ends.get(id);
@@ -315,14 +351,14 @@ function createRoleDelivery(deps) {
   }
   // A signed SSH end must have a local copy before the inbox advances its sequence. A channel lost while
   // the pane is away uses the same store. Never replace a retry or a reply already recorded for this run.
-  function stashRemoteEnd(s, project, event) {
+  function stashRemoteEnd(s, project, event, call) {
     const id = s.terminalId, pane = pendingFor(id);
     if (deps.hasRoleNotice?.(id, noticeKeyOf({ event }))) return true;
     if (!pane.directory || !runIdPattern.test(event.id)) return false;
     try {
       if (readRemoteEnd(pane.directory, event.id + '.json')) return true;
       if (deps.sessions.get(id) === s) saveRemoteScope(deps, s.nativeSpec, remoteThread(s));
-      const notice = pane.held.get(event.id) ?? { project, event, scope: remoteScope(s, project) };
+      const notice = pane.held.get(event.id) ?? { project, event, call, scope: remoteScope(s, project) };
       saveRemoteEnd(pane.directory, notice);
       return !!notice.saved;
     } catch (error) { deps.report(error); return false; }
@@ -352,6 +388,17 @@ function createRoleDelivery(deps) {
   function forgetSaved(notice) {
     if (!notice.saved) return;
     try { fs.rmSync(notice.saved, { force: true }); } catch (error) { deps.report(error); }
+  }
+  // The signed end belongs to a different room. Withdraw its unchecked copy.
+  function discardRemoteEnd(s, runId) {
+    const pane = ends.get(s.terminalId);
+    if (!pane?.directory || !runIdPattern.test(runId)) return;
+    const notice = pane.held.get(runId) ?? readRemoteEnd(pane.directory, runId + '.json');
+    if (!notice?.call || !matchesRemoteScope(deps, s, notice)) return;
+    pane.held.delete(runId);
+    if (!pane.held.size) releaseAbsent(s.terminalId, pane);
+    forgetSaved(notice);
+    notice.release?.(false);
   }
   function discardPrevious(id, notice) {
     for (const end of notice.members ?? [notice]) {
@@ -439,7 +486,6 @@ function createRoleDelivery(deps) {
       if (s.bootstrapFile || remote) hold(id, { ...notice, release: undefined });
       return;
     }
-    // A held risk reminder can change or expire before delivery.
     const systemText = system?.text;
     if (system && (typeof systemText !== 'string' || !systemText)) return;
     const conversation = s.roleDeliveryId, away = !deps.sessions.has(id);
@@ -452,8 +498,13 @@ function createRoleDelivery(deps) {
       if (changedConversation()) return discardPrevious(id, notice);
       return resume(id, notice, true);
     };
-    // The role ends this lead has still to hear, each with its handback. One the lead already read is recorded as told, so no
-    // other lead gets it either; one of another conversation is let go. A single end awaits only what it reads.
+    // The live inbox checks the room itself. On recovery a readable room can still disprove the saved SSH scope.
+    if (remote && inherited && notice.call && deps.roomHost?.needsLeadNotice) {
+      const observed = await deps.roomHost.observe(project, s, notice.call, notice.event);
+      if (changed() || !matchesRemoteScope(deps, s, notice)) return forward();
+      if (observed?.available !== false && !deps.roomHost.needsLeadNotice(notice.event.id)) return discardPrevious(id, notice);
+    }
+    // A result the lead already read is recorded as told. An end of another conversation is let go.
     const told = system ? [notice] : [];
     let read = false;
     for (const end of system ? [] : members ?? [notice]) {
@@ -522,13 +573,11 @@ function createRoleDelivery(deps) {
     for (const name of names) inFlight.add(name);
     const clientMessageId = notice.retry ?? (system || members?.length > 1 ? deps.randomUUID() : (event ?? members[0].event).id);
     const local = !system && project.kind !== 'ssh';
-    const file = local && pending.directory && path.join(pending.directory, 'answered.json');
     const answered = !system && pending.directory ? () => {
       if (ends.get(id) !== pending) return;
       try {
         if (!local) return saveRemoteEnd(pending.directory, notice, true);
-        writeJson(file, fresh.map(end => end.event.id));
-        pending.answered = clientMessageId;
+        updateAnswers(pending, fresh, true);
       } catch (error) { deps.report(error); }
     } : undefined;
     const settle = rememberRoleInput(inputs, s, clientMessageId, (replay, freshId) => {
@@ -543,10 +592,7 @@ function createRoleDelivery(deps) {
           } catch (error) { answered?.(); throw error; }
           forgetSaved(notice);
         }
-        if (file && pending.answered === clientMessageId) {
-          fs.rmSync(file, { force: true });
-          delete pending.answered;
-        }
+        if (local) updateAnswers(pending, fresh, false);
         if (replay && (freshId || notice.retry || members || notice.alone || !local || deps.sessions.get(id) !== s)) {
           // The router remembers a rejected receipt by input id. A replay keeps the run id but needs another input id.
           return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
@@ -574,10 +620,13 @@ function createRoleDelivery(deps) {
     }
   }
   async function restoreRemoteEnds(id, pending) {
+    const claimed = runId => pending.held.has(runId) || pending.resuming.has(runId) || pending.sending.has('finished:' + runId);
     for (const name of savedEnds(pending.directory)) {
-      if (ends.get(id) !== pending || !deps.sessions.has(id)) return;
       const runId = name.slice(0, -5);
-      if (pending.held.has(runId) || pending.resuming.has(runId) || pending.sending.has('finished:' + runId)) continue;
+      // A live retry must not wait for its own saved copy. A signed end can also claim the run during verification.
+      if (claimed(runId) || await deps.awaitingRoleVerification?.(id, runId)) continue;
+      if (ends.get(id) !== pending || !deps.sessions.has(id)) return;
+      if (claimed(runId)) continue;
       try {
         const notice = readRemoteEnd(pending.directory, name);
         if (notice) await resumeHeld(id, pending, notice);
@@ -613,7 +662,7 @@ function createRoleDelivery(deps) {
   }
   return {
     waiveCheck: risks.waiveCheck,
-    stashRemoteEnd,
+    stashRemoteEnd, discardRemoteEnd,
     // Wakes the pane's lead once with a system notice: { key } keeps it single across retries and restarts.
     deliverSystemNotice(s, project, system = {}) {
       if (typeof system.key !== 'string' || !system.key) return;

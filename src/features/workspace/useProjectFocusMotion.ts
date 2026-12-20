@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { motionReduced, observeMotion } from '../../shared/motion';
+import { holdTurns, spread } from './held-turns';
 
 type Bounds = { left: number; top: number; width: number; height: number };
 type Flight = { id: string; from: Bounds; opening: boolean };
@@ -27,6 +28,7 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
   const currentId = useRef<string | null>(null);
   const pending = useRef<Flight | null>(null);
   const stop = useRef<(() => void) | null>(null);
+  const release = useRef<(() => void) | null>(null);
   const overviewScroll = useRef({ top: 0, left: 0 });
 
   const focus = useCallback((nextId: string | null) => {
@@ -38,8 +40,11 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     const from = (preview || panel)?.getBoundingClientRect();
     const area = shell?.querySelector('.grid-area');
     if (!currentId.current && area) overviewScroll.current = { top: area.scrollTop, left: area.scrollLeft };
+    // Held before the flight in hand is stopped, so a quick return does not lay out what that flight still held.
+    const hold = shell ? holdTurns(shell) : null;
     // A quick return starts at the current animated bounds, without snapping.
-    stop.current?.();
+    stop.current?.(); release.current?.();
+    release.current = hold;
     const animate = mode === 'smooth' || mode === 'system' && !matchMedia('(prefers-reduced-motion: reduce)').matches;
     pending.current = id && from && from.width > 0 && from.height > 0 && animate
       ? { id, from, opening: !!nextId } : null;
@@ -54,25 +59,30 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     const scrolled = overviewScroll.current;
     if (!focusedId && area && (scrolled.top || scrolled.left)) { area.scrollTop = scrolled.top; area.scrollLeft = scrolled.left; }
     const flight = pending.current; pending.current = null;
-    if (!shell || !flight) return;
+    const land = () => { release.current?.(); release.current = null; };
+    if (!shell || !flight) { land(); return; }
     const panel = shell.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(flight.id)}"]`);
     const slot = panel?.parentElement;
-    if (!panel || !slot) return;
+    if (!panel || !slot) { land(); return; }
     // The shell's mark changes where the card lands (the grid stops clipping), so it goes on first. Every size the flight starts from is then
     // read in one go. The card's own mark goes on with its sizes after the reads: the grid alone sizes the slot (container-type: size), and a card
     // lifted out before its sizes are set would be laid out once without them and again with them.
     const opening = flight.opening;
     shell.dataset.focusMotion = opening ? 'opening' : 'closing';
+    // The other cards come back unseen (their fade starts after 60 ms), so each is laid out in a frame of its own and not all in the click's.
+    const others = opening ? [] : [...shell.querySelectorAll<HTMLElement>('.project-slot')].filter(item => item !== slot);
+    const wait = (waits: boolean) => others.forEach(other => other.toggleAttribute('data-slot-waits', waits));
+    wait(true);
     const shown = !!slot.getClientRects().length && getComputedStyle(panel).visibility !== 'hidden';
     const first = shown ? course(shell, slot, flight.from) : null;
-    const siblings = first && !opening ? [...shell.querySelectorAll<HTMLElement>('.project-slot')].filter(item => item !== slot && item.getClientRects().length) : [];
+    const siblings = first ? others.filter(item => item.getClientRects().length) : [];
     const sidebar = first && opening ? shell.querySelector('.focus-sidebar') : null;
-    if (!first) { delete shell.dataset.focusMotion; return; }
+    if (!first) { delete shell.dataset.focusMotion; wait(false); land(); return; }
     // An attribute React does not own: the card's className is rewritten when, say, opening it marks its round as seen.
     panel.dataset.focusFlight = '';
 
     const duration = opening ? 720 : 560;
-    const deadline = performance.now() + duration;
+    const started = performance.now(), deadline = started + duration;
     let animation: Animation | null = null;
     let target = first.target;
     let finished = false;
@@ -86,10 +96,12 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       stopMotion();
       animation?.cancel();
       supporting.forEach(item => item.cancel());
+      stopEntering(); wait(false);
       delete panel.dataset.focusFlight;
       panel.style.removeProperty('--focus-width');
       panel.style.removeProperty('--focus-height');
       delete shell.dataset.focusMotion;
+      land();
       if (stop.current === clear) stop.current = null;
     };
     // Writes only: what to write was read before.
@@ -118,6 +130,10 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       // visible zoom and turn the remaining motion into an abrupt snap.
       fly(leg, Math.max(opening ? 380 : 280, deadline - performance.now()));
     };
+    const stopEntering = spread(siblings, sibling => {
+      sibling.removeAttribute('data-slot-waits');
+      supporting.push(sibling.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, delay: Math.max(0, 60 + started - performance.now()), fill: 'both' }));
+    });
     const observer = new ResizeObserver(retarget);
     const stopMotion = observeMotion(() => { if (motionReduced()) clear(); });
     stop.current = clear;
@@ -127,12 +143,9 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
     if (sidebar) supporting.push(sidebar.animate([
       { opacity: 0, transform: 'translateX(-14px)' }, { opacity: 1, transform: 'translateX(0)' },
     ], { duration: 360, delay: 120, easing: 'cubic-bezier(.2,.8,.2,1)', fill: 'both' }));
-    for (const sibling of siblings) supporting.push(sibling.animate([
-      { opacity: 0 }, { opacity: 1 },
-    ], { duration: 240, delay: 60, fill: 'both' }));
     return clear;
   }, [focusedId, mode]);
 
-  useEffect(() => () => stop.current?.(), []);
+  useEffect(() => () => { stop.current?.(); release.current?.(); }, []);
   return { root, focusedId, focus };
 }

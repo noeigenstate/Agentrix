@@ -536,19 +536,19 @@
   },
   "dynamicLoads": {
     "src/features/reading/markdown-diagram.ts": {
-      "digest": "4994ecf62c2d06f23a0bfa44a8f1494f2ec64eb221bfad60e3c96ea7f9277de3",
+      "digest": "b666862555dccbdda03fd462b3daaaa6fd12446de1d7cbd71e2148f5d2a9cd82",
       "targets": [],
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
     "src/features/reading/diagram-stage.ts": {
-      "digest": "b8496ec868e51ed9b09cf2fab86b8268bcbcde25d38b35749c09ba6fb2c0926d",
+      "digest": "725142197f71b3ce61265fb450353eb58d20e5ed9ba55ff072bf9753ef9f5492",
       "targets": [
         "src/features/reading/diagram-stage-gl.ts"
       ],
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "0ff204be08077d4c295c9d6d6e29316718aed5c325387289f007bae6df9f16cb",
+      "digest": "bf9c5d32de6dfa090bb6d0fe8c33eca5ca01ec3c1e1c72e5805594243742eee2",
       "targets": [
         "integration/dispatch.cjs"
       ],

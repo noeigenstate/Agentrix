@@ -17,7 +17,7 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
       if (!await allowEditorClose()) return { applied: false };
       project = findProject(id);
     }
-    return projectGit.read(project, 'apply', { patch, reverse: options?.reverse === true, cached: options?.cached === true });
+    return projectGit.read(project, 'apply', { path: options?.path, patch, reverse: options?.reverse === true, cached: options?.cached === true });
   });
   handle('project:git-confirm-revert', async (id, relative, count) => {
     findProject(id);

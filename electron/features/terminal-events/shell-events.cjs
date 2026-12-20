@@ -413,8 +413,12 @@ function structuredEvent(deps, id, event, autoContinue) {
   const continued = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
-    // Only the restore continuation's own automatic turn arms completion; wakeups and background turns never do.
-    if (event.payload.origin === 'user' || continued) { s.completionWork.begin(event.receivedAtMs); deps.store.expectCompletion(project.id); }
+    // A restore continuation may earn a new alert, but only an owner turn acknowledges the previous one.
+    const ownerTurn = event.payload.origin === 'user';
+    if (ownerTurn || continued) {
+      s.completionWork.begin(event.receivedAtMs);
+      deps.store.expectCompletion(project.id, true, { acknowledge: ownerTurn });
+    }
     s.activityInputAt = event.receivedAtMs;
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }

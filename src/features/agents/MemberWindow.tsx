@@ -107,7 +107,7 @@ function WindowHead({ id, name, seat, member, row, info, live, waiting, onMentio
   const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
   const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
   const words = mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
-    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(live[0].item.state === 'starting' ? '启动中' : '处理中') : t('待命');
+    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(STATE_WORDS[rowState(live[0])]) : t('待命');
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
   return <header className="member-window-head">
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
@@ -152,16 +152,18 @@ function RunBody({ row, runId, read, view, state, now, pinned, name, talk, proje
   talk: readonly TalkMessage[]; projectId: string;
 }) {
   const title = row?.item.title ?? view?.title ?? '', live = isLiveState(state);
-  const time = durationOf(row?.item.startedAt ?? view?.startedAt ?? null, live ? null : view?.endedAt ?? row?.item.endedAt ?? null, now);
+  const startedAt = row?.item.startedAt ?? view?.startedAt ?? null, time = durationOf(startedAt, live ? null : view?.endedAt ?? row?.item.endedAt ?? null, now);
   const missing: Missing | null = !runId ? 'helper' : isRemote(read.view) ? 'remote' : view?.missing ?? null;
   const steps = view?.steps ?? [], progress = view?.progress;
+  // An ended run, or one whose start nobody recorded, has not just started.
+  const counts = progress ? countWords(progress.counts, live ? now - (knownTime(startedAt) ?? 0) : Infinity, t) : [];
   return <>
     <div className="member-window-top">
       <div className="member-window-title"><h2 title={title}>{title}</h2>
         <span className={`member-window-tag ${DOT[state]}`}>{t(STATE_WORDS[state])}{time && <time>{time}</time>}</span></div>
       {pinned && <p className="member-window-sub">{t('从对话里打开的这一次任务')}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
-      {progress && (live || progress.counts.length > 0) && <p className="member-window-counts">{countWords(progress.counts, t).map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
+      {counts.length > 0 && <p className="member-window-counts">{counts.map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
     </div>
     <Log row={row} read={read} view={view} state={state} missing={missing} name={name} time={time} talk={talk} projectId={projectId} />
   </>;

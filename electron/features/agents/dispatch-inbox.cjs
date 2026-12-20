@@ -64,7 +64,7 @@ class DispatchInbox {
     if (frame.projectId !== this.projectId) return this.refuse(frame, 'dispatch.project_mismatch');
     if (Buffer.byteLength(JSON.stringify(frame)) > 16384) return this.refuse(frame, 'dispatch.oversize_event');
     this.revive(frame.id);
-    if (this.recover && !this.runs.has(frame.id)) await this.restore(frame.id);
+    if (this.recover && !this.runs.has(frame.id) && await this.restore(frame.id) === DispatchInbox.RETRY) return { accepted: false };
     let run = this.runs.get(frame.id);
     const key = run?.admitted ? run.key : this.sessionKey;
     if (!key || frame.keyId !== dispatchKeyId(key)) return this.refuse(frame, 'dispatch.session_mismatch');
@@ -127,14 +127,28 @@ class DispatchInbox {
     run.reclaimed = ack.seq;
   }
   sweep(runId) { return this.enqueue(() => this.scan(runId)); }
-  async restore(id) {
-    const folder = path.join(this.directory, id), key = this.sessionKey;
-    const read = async name => {
-      try {
-        const frame = await readFrame(path.join(folder, name + '.json'));
-        return frame.id === id && frame.projectId === this.projectId && verifyDispatchFrame(frame, key) ? frame : null;
-      } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
-    };
+  async readSaved(id, name) {
+    try {
+      const frame = await readFrame(path.join(this.directory, id, name + '.json'));
+      return frame.id === id && frame.projectId === this.projectId && verifyDispatchFrame(frame, this.sessionKey) ? frame : null;
+    } catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  }
+  // A sibling can wake its batch before the sweep reaches this run, including an end acknowledged before a restart.
+  async pendingEnd(id) {
+    const run = this.runs.get(id);
+    if (run?.ended || this.settled.has(id) || !uuid(id)) return;
+    for (const { event } of run?.pending.values() ?? []) if (event?.type === 'dispatch-end') return event;
+    if (!this.recover || !this.directory) return;
+    try {
+      if (!(await fs.lstat(path.join(this.directory, id))).isDirectory()) return;
+      const end = await this.readSaved(id, 'dispatch-end');
+      if (end?.type !== 'dispatch-end') return;
+      const ack = await this.readSaved(id, 'ack');
+      if (ack?.type === 'dispatch-ack' && ack.seq >= end.seq || (await this.readSaved(id, end.seq))?.mac === end.mac) return admitDispatch(end)?.event;
+    } catch (error) { if (error.code !== 'ENOENT') this.refuse({ id }, 'dispatch.outbox_unreadable'); }
+  }
+  async restore(id, receiptsOnly = false) {
+    const key = this.sessionKey, read = name => this.readSaved(id, name);
     const ack = await read('ack');
     if (ack?.type !== 'dispatch-ack') return;
     const delivered = await read('delivered');
@@ -144,6 +158,7 @@ class DispatchInbox {
       this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted: true, ended: true, delivered: !!delivered });
       return;
     }
+    if (receiptsOnly) return;
     let admitted = false, ended = false;
     for (const type of ['dispatch-declared', 'dispatch-start', 'dispatch-end']) {
       const frame = await read(type);
@@ -152,19 +167,20 @@ class DispatchInbox {
       // A run is known from its declaration or, as advance admits it, from the start of a failed start its launcher reported.
       if (!event || !admitted && type !== 'dispatch-declared' && !(type === 'dispatch-start' && event.unconfirmed === true)) continue;
       if (this.disposed) return;
-      await this.apply(event, key);
+      // An earlier process acknowledged the frame, but its delivery can still be awaiting room verification.
+      if (await this.apply(event, key) === DispatchInbox.RETRY) return DispatchInbox.RETRY;
       admitted = true;
       ended = type === 'dispatch-end';
     }
     if (admitted) this.runs.set(id, { key, seq: ack.seq, reclaimed: ack.seq, pending: new Map(), admitted, ended });
   }
-  async scan(runId) {
+  async scan(runId, receiptsOnly = false) {
     if (!this.directory) return;
     try {
       const stat = await fs.lstat(this.directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('dispatch.outbox_unreadable');
       if (runId !== undefined) {
-        if (uuid(runId)) await this.scanRun(runId);
+        if (uuid(runId)) return await this.scanRun(runId, receiptsOnly);
         return;
       }
       const folders = await fs.readdir(this.directory, { withFileTypes: true }), names = new Set(folders.map(folder => folder.name));
@@ -175,13 +191,15 @@ class DispatchInbox {
       }
     } catch (error) { if (error.code !== 'ENOENT') this.refuse(null, 'dispatch.outbox_unreadable'); return; }
   }
-  async scanRun(id) {
+  async scanRun(id, receiptsOnly = false) {
     if (this.settled.has(id)) return;
     const directory = path.join(this.directory, id);
     try {
       const stat = await fs.lstat(directory);
       if (!stat.isDirectory() || stat.isSymbolicLink()) return;
-      if (this.recover && !this.runs.has(id)) await this.restore(id);
+      if (this.recover && !this.runs.has(id) && await this.restore(id, receiptsOnly) === DispatchInbox.RETRY) return;
+      // A replayed end may immediately wake its whole batch. Recover its siblings' receipts before applying any event.
+      if (receiptsOnly) return this.runs.get(id)?.delivered;
       const sequences = (await fs.readdir(directory)).filter(file => /^[1-9]\d*\.json$/.test(file))
         .map(file => Number(file.slice(0, -5))).filter(Number.isSafeInteger).sort((a, b) => a - b);
       for (const seq of sequences) {

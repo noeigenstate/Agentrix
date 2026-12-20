@@ -1187,6 +1187,66 @@ class RemoteFilesTest(unittest.TestCase):
         self.worker.stop()
         self.temp.cleanup()
 
+    def git_fixture(self, *names, content=b"original\n"):
+        if GIT_TOO_OLD: self.skipTest("the Git panel needs Git 2.11")
+        def git(*args):
+            subprocess.check_call(["git", "--literal-pathspecs", *args], cwd=str(self.root))
+        git("init", "-q")
+        git("config", "core.autocrlf", "false")
+        for name in names:
+            (self.root / name).parent.mkdir(exist_ok=True)
+            (self.root / name).write_bytes(content)
+        if names: git("add", ".")
+        return git
+
+    def test_git_reverts_only_the_named_file_without_repository_prefixes(self):
+        name, path = "同名 [id].txt", "sub/同名 [id].txt"
+        git = self.git_fixture(name, path)
+        git("config", "diff.noprefix", "true")
+        files = [self.root / name, self.root / path]
+        for file in files: file.write_bytes(b"change\n")
+        patch = self.worker.git("diff", dict(path=path))["output"]
+        self.worker.git("apply", dict(path=path, patch=patch, reverse=True))
+        self.assertEqual([file.read_bytes() for file in files], [b"change\n", b"original\n"])
+
+    def test_git_requires_a_single_literal_patch_target(self):
+        name, other = "sub/[ab].txt", "sub/a.txt"
+        self.git_fixture(name, other)
+        a, b = (self.worker.git("diff", dict(path=path, staged=True))["output"] for path in (name, other))
+        with self.assertRaisesRegex(ValueError, "无效的文件路径"): self.worker.git("diff", dict(path="sub", staged=True))
+        for patch in (b, a + b):
+            with self.assertRaisesRegex(ValueError, "无效的补丁"): self.worker.git("apply", dict(path=name, patch=patch, cached=True, reverse=True))
+        self.worker.git("apply", dict(path=name, patch=a, cached=True, reverse=True))
+        self.assertEqual(self.worker.git("diff", dict(path=other, staged=True))["output"], b)
+
+    def test_git_rejects_reverting_new_files_staged_after_unstaging(self):
+        git = self.git_fixture()
+        name = "新建 [id].txt"
+        (self.root / name).touch()
+        patch = self.worker.git("diff", dict(path=name, untracked=True))["output"]
+        self.worker.git("apply", dict(path=name, patch=patch, cached=True))
+        self.worker.git("apply", dict(path=name, patch=patch, cached=True, reverse=True))
+        git("add", "--", name)
+        with self.assertRaisesRegex(ValueError, "无效的补丁"): self.worker.git("apply", dict(path=name, patch=patch, reverse=True))
+        self.assertEqual((self.root / name).read_bytes(), b"")
+
+    def test_git_accepts_only_current_hunks_in_a_subproject(self):
+        self.git_fixture("sub/notes", content=b"old\n" + b"-\n" * 12 + b"old\n")
+        file = self.root / "sub/notes"
+        self.worker.root = str(file.parent)
+        file.write_bytes(file.read_bytes().replace(b"old", b"new"))
+        first = self.worker.git("diff", dict(path="notes"))["output"].rsplit("\n@@ ", 1)[0] + "\n"
+        self.worker.git("apply", dict(patch=first, reverse=True))
+        self.assertEqual(file.read_bytes(), b"old\n" + b"-\n" * 12 + b"new\n")
+        with self.assertRaisesRegex(ValueError, "无效的补丁"): self.worker.git("apply", dict(path="notes", patch=first, cached=True))
+
+    def test_git_untracked_diff_excludes_tracked_ignored_and_missing_paths(self):
+        self.git_fixture("tracked")
+        (self.root / ".gitignore").write_bytes(b"ignored\n")
+        (self.root / "ignored").touch()
+        for name in ("tracked", "ignored", "missing"):
+            self.assertEqual(self.worker.git("diff", dict(path=name, untracked=True))["output"], "", name)
+
     @unittest.skipIf(GIT_TOO_OLD, "the Git panel needs Git 2.11; older Git is named instead")
     def test_git_reads_status_history_and_commit_paths_without_mutation(self):
         def git(*args):
@@ -1350,14 +1410,120 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(Path(path).read_text(encoding="utf-8"), "No earlier work is included in this handoff.\n")
 
 
+    def test_preview_replaced_between_path_check_and_open_cannot_hide_the_new_suffix(self):
+        path = self.root / "race.txt"
+        path.write_bytes(b"a" * remote.PAGE_BYTES + b"B")
+        old = self.worker.preview(path.name, 1)
+        filename = self.worker.resolve(path.name)
+        stat, pending = os.stat, [old]
+
+        def replace_after_stat(name, *args, **kwargs):
+            info = stat(name, *args, **kwargs)
+            if pending and name == filename:
+                self.worker.save_file(path.name, 1, pending.pop()["revision"], base64.b64encode(b"B-KEEP"))
+            return info
+
+        with mock.patch.object(os, "stat", replace_after_stat):
+            page = self.worker.preview(path.name, 1)
+        self.assertEqual((page["content"], page["size"]), ("B-KEEP", remote.PAGE_BYTES + 6))
+        with self.assertRaisesRegex(ValueError, "刷新"):
+            self.worker.save_file(path.name, 1, old["revision"], base64.b64encode(b"C"))
+        self.assertTrue(path.read_bytes().endswith(b"B-KEEP"))
+
+    def test_paging_after_save_starts_at_the_written_end(self):
+        size, path = remote.PAGE_BYTES, self.root / "big.txt"
+        rest = b"TAIL1\nTAIL2\n" + b"b" * size
+        for draft in (b"a" * (size - 12), b"a" * size + b"XY", b"a" * (size + 8), b""):
+            path.write_bytes(b"a" * size + rest)
+            first = self.worker.preview(path.name, 0)
+            saved = self.worker.save_file(path.name, 0, first["revision"], base64.b64encode(draft))
+            connected = remote.Worker(lambda _: None)
+            connected.root = self.worker.root
+            second = connected.preview(path.name, {"byteStart": saved["page"]["byteEnd"]})
+            self.assertEqual(second["content"].encode(), rest[:size])
+            edited = self.worker.save_file(path.name, second["page"]["index"], second["revision"], base64.b64encode(b"saved"))
+            if draft:
+                previous = connected.preview(path.name, {"byteEnd": edited["page"]["byteStart"]})
+                self.assertEqual(previous["content"].encode(), draft[-size:])
+            tail = connected.preview(path.name, {"byteStart": edited["page"]["byteEnd"]})
+            self.assertEqual(draft + b"saved" + tail["content"].encode(), path.read_bytes())
+            self.assertEqual(path.read_bytes(), draft + b"saved" + rest[size:])
+
+    def test_paging_preserves_exact_edges_inside_a_new_crlf(self):
+        size, path = remote.PAGE_BYTES, self.root / "joined.txt"
+        path.write_bytes(b"a" * (size - 1) + b"\rZ")
+        second = self.worker.preview(path.name, 1)
+        saved = self.worker.save_file(path.name, 1, second["revision"], base64.b64encode(b"\nTAIL"))
+        edge = saved["page"]["byteStart"]
+        left = self.worker.preview(path.name, {"byteEnd": edge})
+        right = self.worker.preview(path.name, {"byteStart": edge})
+        self.assertEqual((left["page"]["byteEnd"], right["page"]["byteStart"]), (size, size))
+        self.assertEqual((left["content"] + right["content"]).encode(), path.read_bytes())
+
+    def test_only_byte_end_at_eof_assigns_the_last_index_to_a_range_starting_on_the_previous_page(self):
+        size, path = 3 * remote.PAGE_BYTES + 1, self.root / "end.txt"
+        path.write_bytes(b"a" * size)
+        requests = ({"byteEnd": size}, {"byteStart": size - remote.PAGE_BYTES}, {"byteEnd": size - remote.PAGE_BYTES}, 3)
+        self.assertEqual([self.worker.preview(path.name, request)["page"]["index"] for request in requests], [3, 2, 1, 3])
+
+    def test_final_character_spanning_a_fixed_jump_keeps_the_last_page_nonempty(self):
+        size, path = remote.PAGE_BYTES, self.root / "end.txt"
+        original = "a" * (2 * size - 1) + "🙂"
+        path.write_bytes(original.encode())
+        pages = [self.worker.preview(path.name, i)["content"] for i in range(3)]
+        self.assertTrue(pages[-1] and "".join(pages) == original)
+        tail = self.worker.preview(path.name, {"byteEnd": path.stat().st_size})
+        self.assertEqual(tail["content"].encode(), path.read_bytes()[-size:])
+
+    def test_save_ranges_cannot_split_characters_even_when_empty(self):
+        path = self.root / "cuts.txt"
+        for encoding, text, cut in (("utf-8", "中Z", 1), ("utf-16le", "\ufeff🙂Z", 4), ("utf-16be", "\ufeff🙂Z", 4)):
+            data = text.encode(encoding)
+            path.write_bytes(data)
+            page = self.worker.preview(path.name, 0)
+            for start, end in ((cut, cut), (page["page"]["bom"], cut), (cut, len(data))):
+                forged = "%s#%d-%d-0" % (page["revision"].split("#")[0], start, end)
+                with self.assertRaisesRegex(ValueError, "重新读取"):
+                    self.worker.save_file(path.name, 0, forged, base64.b64encode(b"X"))
+            self.assertEqual(path.read_bytes(), data)
+
+    def test_preview_validates_anchors_and_reads_current_bytes_after_truncation(self):
+        path = self.root / "file.txt"
+        path.write_bytes(b"latest")
+        for request in (True, {}, {"byteEnd": False}, {"byteStart": -1}, {"byteEnd": 2**53}, {"byteStart": 0, "byteEnd": 2}):
+            with self.assertRaisesRegex(ValueError, "页码"):
+                self.worker.preview(path.name, request)
+        page = self.worker.preview(path.name, {"byteStart": remote.PAGE_BYTES})
+        self.assertEqual(page["content"], "latest")
+        with self.assertRaisesRegex(ValueError, "1 MB"):
+            self.worker.save_file(path.name, 0, page["revision"], base64.b64encode(b"x" * (1024 * 1024 + 1)))
+
+    def test_bm_text_stays_editable_and_bitmaps_are_images(self):
+        path = self.root / "sample"
+        path.write_bytes(b"BMI = weight / height")
+        page = self.worker.preview("sample", 0)
+        self.assertEqual(page["kind"], "text")
+        for draft in (b"BM25 search index\n" * 4, b"BM"):
+            page = self.worker.save_file("sample", 0, page["revision"], base64.b64encode(draft))
+        self.assertEqual(path.read_bytes(), b"BM")
+        path.write_bytes(bytes.fromhex("424d3a0000000000000036000000280000000100000001000000010018000000000004000000000000000000000000000000000000000000ff00"))
+        self.assertEqual(self.worker.preview("sample", 0)["mimeType"], "image/bmp")
+
     def test_large_unicode_pages_are_lossless(self):
-        content = "A" * (remote.PAGE_BYTES - 1) + "中文🙂\ufeff内容\n" * 40000
+        content = "A" * (remote.PAGE_BYTES - 1) + "中文🙂\ufeff内容\r\n" * 40000
         for encoding, bom in (("utf-8", b""), ("utf-16le", b"\xff\xfe"), ("utf-16be", b"\xfe\xff")):
             (self.root / "large.txt").write_bytes(bom + content.encode(encoding))
             first = self.worker.preview("large.txt", 0)
             pages = [self.worker.preview("large.txt", index) for index in range(first["page"]["count"])]
             self.assertEqual("".join(page["content"] for page in pages), content)
             for left, right in zip(pages, pages[1:]): self.assertEqual(left["page"]["byteEnd"], right["page"]["byteStart"])
+            end, backwards = first["size"], []
+            while end > len(bom):
+                page = self.worker.preview("large.txt", {"byteEnd": end})
+                self.assertTrue(page["page"]["byteStart"] < end == page["page"]["byteEnd"])
+                backwards.append(page["content"])
+                end = page["page"]["byteStart"]
+            self.assertEqual("".join(reversed(backwards)), content)
 
     def test_page_edits_preserve_unicode_encoding_and_reject_conflicts(self):
         for encoding, bom in (("utf-8", b"\xef\xbb\xbf"), ("utf-16le", b"\xff\xfe"), ("utf-16be", b"\xfe\xff")):

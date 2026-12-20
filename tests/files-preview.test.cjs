@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { TEXT_PAGE_BYTES: pageBytes } = require('../electron/project-files.cjs');
 
 function popupModule(bridge) {
   const filename = path.resolve('src/features/files/file-popup.ts'), mod = new Module(filename, module);
@@ -102,8 +103,9 @@ const button = (ui, label) => find(ui, node => node.type === 'button' && (node.p
 const text = ui => elements(ui.tree).flatMap(node => [node.props?.children].flat()).filter(value => typeof value === 'string').join(' ');
 function deferred() { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; }
 function preview(content, revision = 'r1', kind = 'text', index = 0, count = 1, id = `${kind}-${revision}-${index}`) {
-  return { ok: true, value: { kind, content, revision, name: 'test.txt', path: 'test.txt', size: content.length, modifiedAt: 1,
-    page: { index, count, encoding: 'utf8' }, ...(kind === 'text' ? {} : { url: `project-preview://${id}/test.md`, previewId: id }) } };
+  const byteStart = index * pageBytes, byteEnd = byteStart + Buffer.byteLength(content);
+  return { ok: true, value: { kind, content, revision, name: 'test.txt', path: 'test.txt', size: byteEnd + (count - index - 1) * pageBytes, modifiedAt: 1,
+    page: { index, count, byteStart, byteEnd, pageBytes, bom: 0, encoding: 'utf8' }, ...(kind === 'text' ? {} : { url: `project-preview://${id}/test.md`, previewId: id }) } };
 }
 const keyEvent = () => ({ ctrlKey: true, key: 's', preventDefault() {}, stopPropagation() {} });
 function editor(autoSave = true, overrides = {}) {
@@ -217,13 +219,51 @@ test('guard starts a save before the debounce and drains edits before allowing c
 
 test('editor page navigation waits for all drafts, then reads the new page', async t => {
   const reads = [];
-  const ui = editor(true, { readFile: async (...args) => { reads.push(args); return preview(`page ${args[2]}`, 'r1', 'text', args[2], 3); } });
+  const ui = editor(true, { readFile: async (...args) => { reads.push(args); return preview(`page ${reads.length}`, 'r1', 'text', reads.length - 1, 3); } });
   t.after(() => ui.restore()); ui.render(); await ui.settle();
   ui.edit('A'); ui.tick(); ui.edit('B'); ui.tick();
   button(ui, '下一页').props.onClick(); ui.render();
   ui.saves[0].resolve(preview('A', 'r2', 'text', 0, 3)); await ui.settle(); assert.equal(reads.length, 1);
   ui.saves[1].resolve(preview('B', 'r3', 'text', 0, 3)); await ui.settle();
-  assert.deepEqual(reads[1], ['p', 'test.txt', 1]); assert.equal(textarea(ui).props.value, 'page 1');
+  assert.deepEqual(reads[1], ['p', 'test.txt', { byteStart: 1 }]); assert.equal(textarea(ui).props.value, 'page 2');
+});
+
+test('navigation uses the saved range even when the displayed page changes or a page was emptied', async t => {
+  const reads = [];
+  const ui = editor(false, { readFile: async (_, __, request) => {
+    reads.push(request);
+    return preview('page', 'r1', 'text', reads.length === 2 ? 1 : 0, 3);
+  } });
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  const click = async label => {
+    const control = button(ui, label);
+    assert.equal(control.props.disabled, false);
+    control.props.onClick(); await ui.settle();
+  };
+  await click('下一页');
+  ui.edit('saved'); ui.save();
+  const moved = preview('saved', 'r2', 'text', 2, 3);
+  ui.saves[0].resolve(moved); await ui.settle();
+  await click('上一页');
+  assert.deepEqual(reads[2], { byteEnd: moved.value.page.byteStart });
+  ui.edit(''); ui.save();
+  const empty = preview('', 'r3');
+  empty.value.size = 8;
+  ui.saves[1].resolve(empty); await ui.settle();
+  await click('下一页');
+  assert.deepEqual(reads[3], { byteStart: 0 });
+  jump(ui, 2); await ui.settle();
+  assert.equal(reads[4], 1, 'a typed page number is read by count, not from an edge the window worked out');
+});
+
+test('the last-page button reads up to the file end, and a typed last page number is read by count like any other', async t => {
+  const reads = [], first = preview('a'.repeat(pageBytes), 'r1', 'text', 0, 3);
+  first.value.size = 2 * pageBytes + 3;
+  const ui = editor(false, { readFile: async (_, __, request) => { reads.push(request); return first; } });
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  button(ui, '末页').props.onClick(); await ui.settle();
+  jump(ui, 3); await ui.settle();
+  assert.deepEqual(reads.slice(1), [{ byteEnd: first.value.size }, 2]);
 });
 
 test('discard after an in-flight save restores the most recently saved baseline', async t => {
@@ -377,6 +417,22 @@ test('popup releases once when a target switches between read and render continu
   assert.deepEqual(ui.closed, ['between-continuations']);
 });
 
+test('refresh prevents entering Markdown and HTML editors until the new text arrives', async () => {
+  for (const [kind, label] of [['markdown', '编辑'], ['html', '源码']]) {
+    const pending = deferred();
+    let reads = 0;
+    const ui = editor(false, { readFile: async () => reads++ ? pending.promise : preview('old', 'r1', kind) });
+    try {
+      ui.update({ filePath: kind === 'markdown' ? 'test.md' : 'test.html' }); await ui.settle();
+      button(ui, '刷新文件').props.onClick(); await ui.settle();
+      assert.equal(button(ui, label).props.disabled, true);
+      assert.equal(textarea(ui), undefined);
+      pending.resolve(preview('new', 'r2', kind)); await ui.settle();
+      assert.equal(button(ui, label).props.disabled, false);
+    } finally { ui.restore(); }
+  }
+});
+
 test('inline HTML preview isolates the frame and the unsaved editor describes Command-S on Mac', async t => {
   const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
   stubGlobals(t, { requestAnimationFrame: () => 0 });
@@ -436,6 +492,7 @@ test('text files keep refresh and copy while editing; refresh asks first when un
   button(ui, '刷新文件').props.onClick(); await ui.settle();
   assert.equal(ui.confirms.length, 1); assert.equal(reads.length, 1); assert.equal(textarea(ui).props.value, 'draft');
   ui.save(); ui.saves[0].resolve({ ok: false, error: '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。' }); await ui.settle();
+  assert.equal(textarea(ui).props.value, 'draft'); assert.equal(ui.dirties.at(-1), true);
   const beside = find(ui, node => node.type === 'button' && node.props.className === 'text-button' && node.props.children === '刷新文件');
   answer = 'discard'; beside.props.onClick(); await ui.settle();
   assert.equal(ui.confirms.length, 2); assert.equal(reads.length, 2); assert.equal(textarea(ui).props.value, 'v2');

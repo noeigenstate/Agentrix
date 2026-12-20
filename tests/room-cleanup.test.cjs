@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const leadRuns = require('../electron/features/agents/lead-runs.cjs');
@@ -20,9 +21,7 @@ const dispatch = require('../integration/dispatch.cjs');
 const roleArtifacts = require('../integration/role-artifacts.cjs');
 
 function tempDirectory(t, prefix) {
-  const base = path.resolve(__dirname, '../.test-output');
-  fs.mkdirSync(base, { recursive: true });
-  const directory = fs.mkdtempSync(path.join(base, prefix));
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
   return directory;
 }

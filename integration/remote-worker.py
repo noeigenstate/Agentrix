@@ -457,7 +457,9 @@ def image_type(data):
     if data.startswith(b"\xff\xd8\xff"): return "image/jpeg"
     if data[:6] in (b"GIF87a", b"GIF89a"): return "image/gif"
     if data[:4] == b"RIFF" and data[8:12] == b"WEBP": return "image/webp"
-    if data.startswith(b"BM"): return "image/bmp"
+    if len(data) >= 26 and data.startswith(b"BM"):
+        size, reserved, pixels, dib = struct.unpack_from("<IIII", data, 2)
+        if not reserved and dib >= 12 and 14 + dib <= pixels < size: return "image/bmp"
     if data.startswith(b"\0\0\1\0"): return "image/x-icon"
     if data[4:8] == b"ftyp" and (b"avif" in data[8:] or b"avis" in data[8:]): return "image/avif"
     return None
@@ -1149,6 +1151,57 @@ class Worker:
         version = self.git_version()
         return [] if version and version < (2, 28) else ["--no-relative"]
 
+    @staticmethod
+    def validate_git_path(path):
+        if not isinstance(path, str) or not path or len(path) > 4096 or re.search(r"^[a-zA-Z]:|^/|[\0\\]", path) or ".." in path.split("/"):
+            raise ValueError("无效的文件路径。")
+
+    def git_diff(self, run, prefix, path, staged=False, untracked=False):
+        options = ["--no-color", "--no-ext-diff", "--no-textconv", "--no-renames", "--src-prefix=a/", "--dst-prefix=b/",
+                   "-U3", "--raw", "-z", "-p"] + self.no_relative()
+        if untracked:
+            # Only a file still outside the index and not ignored can be compared with /dev/null.
+            others = run(["--literal-pathspecs", "ls-files", "--others", "--exclude-standard", "-z", "--", path])
+            if others != path + "\0": return ""
+            top = re.sub(r"\r?\n$", "", run(["rev-parse", "--show-toplevel"]))
+            output = run(["diff", "--no-index"] + options + ["--", "/dev/null", prefix + path], ok=(0, 1), cwd=top)
+        else:
+            args = ["--literal-pathspecs", "diff"] + (["--cached"] if staged else [])
+            output = run(args + options + ["--", path])
+        if not output: return ""
+        # A literal directory still selects its children. Require one raw record for this exact path.
+        body = output.partition("\0")[2]
+        name = prefix + path + "\0\0"
+        if not body.startswith(name): raise ValueError("无效的文件路径。")
+        return body[len(name):]
+
+    def git_apply(self, run, prefix, value):
+        patch = value["patch"]
+        # Git unquotes the paths. A type change has two records for the same file.
+        stat = run(["apply", "--numstat", "-z", "-"], text=patch)
+        match = re.fullmatch(r"\d+\t\d+\t([^\0]+)\0(?:\d+\t\d+\t\1\0)*", stat)
+        if not match or not match.group(1).startswith(prefix):
+            raise ValueError("无效的补丁。")
+        path = match.group(1)[len(prefix):]
+        if not path or path != value.get("path", path):
+            raise ValueError("无效的补丁。")
+        if "path" not in value: self.validate_git_path(path)
+
+        cached, reverse = value.get("cached") is True, value.get("reverse") is True
+        staged = cached and reverse
+        # An intent-to-add entry can have a new-file patch in the worktree diff.
+        current = self.git_diff(run, prefix, path, staged=staged)
+        if not staged and not current:
+            current = self.git_diff(run, prefix, path, untracked=True)
+        if patch != current:
+            # A single hunk from the window includes the same file header as the full patch.
+            header, *hunks = re.split(r"^@@ ", current, flags=re.MULTILINE)
+            header += "@@ "
+            if not patch.startswith(header) or patch[len(header):] not in hunks:
+                raise ValueError("无效的补丁。")
+        args = ["apply"] + (["-R"] if reverse else []) + (["--cached"] if cached else [])
+        run(args + ["--whitespace=nowarn", "-"], text=patch)
+
     def git(self, action, value=None):
         if action not in ("status", "history", "files", "diff", "apply"): raise ValueError("无效的 Git 请求。")
         # The Git panel reads porcelain v2 status (Git 2.11) and ISO dates (2.2). An older Git, such as CentOS 7's
@@ -1157,10 +1210,13 @@ class Worker:
         if version and version < (2, 11): raise ValueError("远程 Git 版本 %s 太旧，Git 面板需要 2.11 或更高版本。" % ".".join(str(part) for part in version))
         if action == "history" and (type(value) is not int or not 0 <= value <= 100000): raise ValueError("无效的历史页码。")
         if action == "files" and (not isinstance(value, str) or not re.fullmatch(r"(?:[a-fA-F0-9]{40}|[a-fA-F0-9]{64})", value)): raise ValueError("无效的提交标识。")
+        if action == "apply":
+            patch = value.get("patch") if isinstance(value, dict) else None
+            if not isinstance(patch, str) or not patch or len(patch) > 1024 * 1024:
+                raise ValueError("无效的补丁。")
+            if "path" in value: self.validate_git_path(value["path"])
         if action == "diff":
-            target = value.get("path") if isinstance(value, dict) else None
-            if not isinstance(target, str) or not target or len(target) > 4096 or "\0" in target or "\\" in target or target.startswith("/") or ".." in target.split("/"): raise ValueError("无效的文件路径。")
-        if action == "apply" and (not isinstance(value, dict) or not isinstance(value.get("patch"), str) or not value["patch"] or len(value["patch"]) > 1024 * 1024): raise ValueError("无效的补丁。")
+            self.validate_git_path(value.get("path") if isinstance(value, dict) else None)
         env = {key: val for key, val in os.environ.items() if key.upper() not in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR", "GIT_NAMESPACE", "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES")}
         env.update(GIT_OPTIONAL_LOCKS="0", GIT_TERMINAL_PROMPT="0", GIT_NO_LAZY_FETCH="1", LC_ALL="C")
         # text: a patch for git's standard input. ok: exit codes whose output is still wanted.
@@ -1189,15 +1245,9 @@ class Worker:
                     if "does not have any commits yet" in str(error) or "bad default revision" in str(error): data = ""
                     else: raise
             elif action == "diff":
-                options = ["--no-color", "--no-ext-diff", "--no-textconv"] + self.no_relative() + ["-U3"]
-                if value.get("untracked") is True:
-                    # Nothing in the index to compare with: against nothing, from the top of the repository
-                    # so the header names the file the way every other patch does.
-                    top = re.sub(r"\r?\n$", "", run(["rev-parse", "--show-toplevel"]))
-                    data = run(["diff", "--no-index"] + options + ["--", "/dev/null", prefix + value["path"]], ok=(0, 1), cwd=top)
-                else: data = run(["diff"] + (["--cached"] if value.get("staged") is True else []) + options + ["--", value["path"]])
+                data = self.git_diff(run, prefix, value["path"], staged=value.get("staged") is True, untracked=value.get("untracked") is True)
             elif action == "apply":
-                run(["apply"] + (["-R"] if value.get("reverse") is True else []) + (["--cached"] if value.get("cached") is True else []) + ["--whitespace=nowarn", "-"], text=value["patch"])
+                self.git_apply(run, prefix, value)
                 data = ""
             else:
                 parents = run(["show", "-s", "--format=%P", value + "^{commit}", "--"]).strip().split()
@@ -1614,88 +1664,142 @@ class Worker:
             raise ValueError("generated-images 里同名的文件太多。")
         finally: os.close(folder)
 
-    def preview(self, relative, page_index):
-        if type(page_index) is not int or page_index < 0: raise ValueError("无效的文件页码。")
-        meta = self.metadata(relative)
-        if not meta["file"]: raise ValueError("只能预览普通文件。")
-        base = {key: meta[key] for key in ("path", "name", "size", "modifiedAt")}
-        base["revision"] = self.file_revision(os.stat(self.resolve(relative)))
+    @staticmethod
+    def text_encoding(head):
+        if head.startswith(b"\xff\xfe"): return "utf-16le", 2
+        if head.startswith(b"\xfe\xff"): return "utf-16be", 2
+        return "utf-8", 3 if head.startswith(b"\xef\xbb\xbf") else 0
+
+    @staticmethod
+    def text_kind(extension):
+        if extension in (".html", ".htm"): return "html"
+        return "markdown" if extension in (".md", ".markdown", ".mdown", ".mkd") else "text"
+
+    @staticmethod
+    def text_page(size, bom, encoding, byte_start, byte_end, requested_end=None):
+        start_index = max(0, (byte_start - bom) // PAGE_BYTES)
+        count = max(start_index + 1, (size - bom + PAGE_BYTES - 1) // PAGE_BYTES)
+        index = count - 1 if requested_end == size else start_index
+        return {"index": index, "count": count, "byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding, "bom": bom, "pageBytes": PAGE_BYTES}
+
+    @staticmethod
+    def check_page_number(value):
+        if type(value) is not int or not 0 <= value < 2**53: raise ValueError("无效的文件页码。")
+
+    @staticmethod
+    def page_bounds(request, size, bom, encoding):
+        def align(value):
+            return value if encoding == "utf-8" else value + value % 2
+        anchor = request if isinstance(request, dict) else {}
+        start = bom + request * PAGE_BYTES if type(request) is int else max(bom, align(anchor.get("byteStart", bom)))
+        if anchor.get("byteEnd", 0) > bom or start >= size:
+            end = size if start >= size else min(size, align(anchor["byteEnd"]))
+            return max(bom, end - PAGE_BYTES), end
+        return start, min(size, start + PAGE_BYTES)
+
+    @staticmethod
+    def splits_text(data, offset, encoding, keep_crlf=False):
+        width = 1 if encoding == "utf-8" else 2
+        if offset + width > len(data): return False
+        order = "little" if encoding == "utf-16le" else "big"
+        right = int.from_bytes(data[offset:offset + width], order)
+        if width == 1 and right & 0xc0 == 0x80: return True
+        if offset < width: return False
+        left = int.from_bytes(data[offset - width:offset], order)
+        return (keep_crlf and left == 13 and right == 10) or (0xd800 <= left <= 0xdbff and 0xdc00 <= right <= 0xdfff)
+
+    def preview(self, relative, request):
+        if isinstance(request, dict):
+            if len(request) != 1 or not ("byteStart" in request or "byteEnd" in request): raise ValueError("无效的文件页码。")
+            self.check_page_number(next(iter(request.values())))
+        else: self.check_page_number(request)
+        filename = self.resolve(relative)
+        # Check the path for non-files, but take all preview data from one open file, even across a replacement.
+        if not stat.S_ISREG(os.stat(filename).st_mode): raise ValueError("只能预览普通文件。")
         extension = os.path.splitext(relative)[1].lower()
-        with open(self.resolve(relative), "rb") as source:
+        with open_regular(filename) as source:
+            info = os.fstat(source.fileno())
+            base = {"path": relative, "name": os.path.basename(filename), "size": info.st_size,
+                    "modifiedAt": int(info.st_mtime * 1000), "revision": self.file_revision(info)}
             prefix = source.read(64)
             mime = image_type(prefix) or IMAGE_TYPES.get(extension)
             if mime: return dict(base, kind="image", mimeType=mime)
             if extension in VIDEO_TYPES: return dict(base, kind="video", mimeType=VIDEO_TYPES[extension])
-            encoding, bom = "utf-8", 0
-            if prefix.startswith(b"\xff\xfe"): encoding, bom = "utf-16le", 2
-            elif prefix.startswith(b"\xfe\xff"): encoding, bom = "utf-16be", 2
-            elif prefix.startswith(b"\xef\xbb\xbf"): bom = 3
-            count = max(1, (meta["size"] - bom + PAGE_BYTES - 1) // PAGE_BYTES)
-            index = min(page_index, count - 1)
-            start = bom + index * PAGE_BYTES
-            end = min(meta["size"], start + PAGE_BYTES)
-            read_start = max(bom, start - 2)
+            encoding, bom = self.text_encoding(prefix)
+            start, end = self.page_bounds(request, info.st_size, bom, encoding)
+            read_start = max(bom, start - 4)
             source.seek(read_start)
-            data = source.read(max(0, min(meta["size"], end + 4) - read_start))
-            # Match local paging: adjacent pages move past the same character or CRLF pair.
-            def boundary(position):
-                offset = max(0, min(len(data), position - read_start))
-                if encoding == "utf-8":
-                    while offset < len(data) and data[offset] & 0xc0 == 0x80: offset += 1
-                    if 0 < offset < len(data) and data[offset - 1:offset + 1] == b"\r\n": offset += 1
-                elif offset >= 2 and offset + 1 < len(data):
-                    order = "little" if encoding == "utf-16le" else "big"
-                    unit = int.from_bytes(data[offset:offset + 2], order)
-                    previous = int.from_bytes(data[offset - 2:offset], order)
-                    if 0xdc00 <= unit <= 0xdfff and 0xd800 <= previous <= 0xdbff: offset += 2
-                    elif previous == 13 and unit == 10: offset += 2
-                return offset
-            byte_start, byte_end = boundary(start), boundary(end)
+            data = source.read(min(info.st_size, end + 4) - read_start)
+            if self.file_revision(os.fstat(source.fileno())) != base["revision"]: raise ValueError(FILE_CHANGED)
+            anchor = request if isinstance(request, dict) else {}
+            def boundary(position, edge):
+                offset = min(len(data), position - read_start)
+                width = 1 if encoding == "utf-8" else 2
+                # Keep an exact edge even inside CRLF. A fixed jump or stale offset can fall inside a character.
+                if position == edge and not self.splits_text(data, offset, encoding): return offset
+                def split(i): return self.splits_text(data, i, encoding, True)
+                aligned = offset
+                while split(aligned): aligned += width
+                # Leave the final character on the last numbered page instead of emptying it.
+                if aligned > offset and read_start + aligned == info.st_size and position != anchor.get("byteEnd"):
+                    aligned = offset
+                    while aligned > 0 and split(aligned): aligned -= width
+                return aligned
+            byte_start, byte_end = boundary(start, anchor.get("byteStart")), boundary(end, anchor.get("byteEnd"))
             page = data[byte_start:byte_end]
             if encoding == "utf-8" and b"\0" in page: return dict(base, kind="unsupported", reason="二进制文件不支持文本预览。")
             try: content = page.decode(encoding)
             except UnicodeError: return dict(base, kind="unsupported", reason="此文件的编码不支持预览。")
-            return dict(base, kind="html" if extension in (".html", ".htm") else "markdown" if extension in (".md", ".markdown", ".mdown", ".mkd") else "text", content=content, page={"index": index, "count": count, "byteStart": read_start + byte_start, "byteEnd": read_start + byte_end, "encoding": encoding})
+            page = self.text_page(info.st_size, bom, encoding, read_start + byte_start, read_start + byte_end, anchor.get("byteEnd"))
+            base["revision"] = self.range_revision(base["revision"], page["byteStart"], page["byteEnd"], "\r\n" in content)
+            return dict(base, kind=self.text_kind(extension), content=content, page=page)
 
     @staticmethod
     def file_revision(info):
-        return "%s:%s:%s:%s:%s" % (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns)
+        # Windows path stat reports creation time as ctime, while fstat can report change time.
+        ctime = getattr(info, "st_birthtime_ns", info.st_ctime_ns) if os.name == "nt" else info.st_ctime_ns
+        return "%s:%s:%s:%s:%s" % (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, ctime)
 
-    # Matches lockedRange in electron/project-files.cjs: a save answers with the bytes it wrote and a revision naming
-    # them, "<file revision>#<start>-<end>-<crlf>", and the editor's next save replaces exactly those bytes.
+    @staticmethod
+    def range_revision(revision, start, end, crlf):
+        return "%s#%d-%d-%d" % (revision, start, end, 1 if crlf else 0)
+
+    # Reads and saves bind the next edit to the exact bytes shown in the window.
     def locked_range(self, relative, revision):
         match = re.fullmatch(r"([^#]+)#([0-9]+)-([0-9]+)-([01])", revision)
         if not match: return None
         byte_start, byte_end = int(match.group(2)), int(match.group(3))
         filename = self.resolve(relative)
-        with open(filename, "rb") as source:
-            # The revision is taken by path, as preview takes it: Windows reports another change time through an open handle.
-            info = os.stat(filename)
-            if not stat.S_ISREG(info.st_mode) or self.file_revision(info) != match.group(1): raise ValueError(FILE_CHANGED)
+        with open_regular(filename) as source:
+            info = os.fstat(source.fileno())
+            if self.file_revision(info) != match.group(1): raise ValueError(FILE_CHANGED)
             head = source.read(64)
             extension = os.path.splitext(relative)[1].lower()
             if image_type(head) or extension in IMAGE_TYPES or extension in VIDEO_TYPES: raise ValueError("此文件不支持文本编辑。")
-            encoding, bom = "utf-8", 0
-            if head.startswith(b"\xff\xfe"): encoding, bom = "utf-16le", 2
-            elif head.startswith(b"\xfe\xff"): encoding, bom = "utf-16be", 2
-            elif head.startswith(b"\xef\xbb\xbf"): bom = 3
+            encoding, bom = self.text_encoding(head)
             unit = 1 if encoding == "utf-8" else 2
             # A first page saved with U+FEFF typed at its start now begins with a UTF-8 BOM that is part of the written range.
             first = 0 if encoding == "utf-8" and byte_start == 0 else bom
             if byte_start < first or byte_end < byte_start or byte_end > info.st_size or byte_end - byte_start > LOCKED_BYTES \
                     or (byte_start - bom) % unit or (byte_end - byte_start) % unit: raise ValueError("请重新读取文件后编辑。")
-            source.seek(byte_start)
-            data = source.read(byte_end - byte_start)
-        # The range must still be whole characters of a text file: one cut inside a character is refused.
+            # An empty insertion also needs the units on both sides to prove it is between characters.
+            origin = max(0, byte_start - unit)
+            start, end = byte_start - origin, byte_end - origin
+            length = min(info.st_size, byte_end + unit) - origin
+            source.seek(origin)
+            buffer = source.read(length)
+        if len(buffer) != length or self.splits_text(buffer, start, encoding) or self.splits_text(buffer, end, encoding):
+            raise ValueError("请重新读取文件后编辑。")
+        data = buffer[start:end]
         try:
-            if len(data) != byte_end - byte_start or (encoding == "utf-8" and b"\0" in data): raise UnicodeError("not text")
+            if encoding == "utf-8" and b"\0" in data: raise UnicodeError("not text")
             data.decode(encoding)
         except UnicodeError: raise ValueError("请重新读取文件后编辑。")
-        kind = "html" if extension in (".html", ".htm") else "markdown" if extension in (".md", ".markdown", ".mdown", ".mkd") else "text"
-        return {"kind": kind, "revision": match.group(1), "crlf": match.group(4) == "1", "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
+        return {"kind": self.text_kind(extension), "revision": match.group(1), "crlf": match.group(4) == "1",
+                "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
 
     def save_file(self, relative, page_index, revision, data):
-        if type(page_index) is not int or page_index < 0: raise ValueError("无效的文件页码。")
+        self.check_page_number(page_index)
         content_bytes = base64.b64decode(data, validate=True)
         if len(content_bytes) > 1024 * 1024: raise ValueError("本次编辑内容超过 1 MB，请分段保存。")
         content = content_bytes.decode("utf-8")
@@ -1704,7 +1808,7 @@ class Worker:
         preview = locked or self.preview(relative, page_index)
         if preview["kind"] not in ("text", "html", "markdown"): raise ValueError("此文件不支持文本编辑。")
         expected = locked["revision"] if locked else revision
-        if preview["revision"] != expected: raise ValueError(FILE_CHANGED)
+        if not locked and preview["revision"].split("#")[0] != expected: raise ValueError(FILE_CHANGED)
         filename = self.resolve(relative)
         temporary = None
         # Textareas normalize line endings; retain the source file's convention.
@@ -1713,13 +1817,13 @@ class Worker:
         byte_start, byte_end, encoding = preview["page"]["byteStart"], preview["page"]["byteEnd"], preview["page"]["encoding"]
         encoded = content.encode(encoding)
         with open(filename, "r+b") as source:
-            info, opened = os.stat(filename), os.fstat(source.fileno())
-            if (info.st_dev, info.st_ino) != (opened.st_dev, opened.st_ino) or self.file_revision(info) != expected: raise ValueError("文件已变化，请刷新后重新编辑。")
+            info = os.fstat(source.fileno())
+            if self.file_revision(info) != expected: raise ValueError("文件已变化，请刷新后重新编辑。")
             head = source.read(3)
             source.seek(byte_end)
             # The BOM of the file as written: text saved at the start of the file can add or remove one.
             written_head = (head[:byte_start] + encoded + source.read(3))[:3]
-            bom = 2 if encoding != "utf-8" else 3 if written_head == b"\xef\xbb\xbf" else 0
+            _, bom = self.text_encoding(written_head)
             descriptor, temporary = tempfile.mkstemp(prefix=".agentrix-edit-", dir=os.path.dirname(filename))
             try:
                 with os.fdopen(descriptor, "wb") as destination:
@@ -1745,14 +1849,12 @@ class Worker:
                 if temporary and os.path.exists(temporary): os.unlink(temporary)
         after = os.stat(filename)
         # Another program replaced the file right after this save: it is read again, without a written range to keep.
-        if (after.st_ino, after.st_size, after.st_mtime_ns) != (written.st_ino, written.st_size, written.st_mtime_ns): return self.preview(relative, page_index)
-        # The page shown is the one holding the written text, even when emptying the last page left it past the new end.
-        index = max(0, (byte_start - bom) // PAGE_BYTES)
-        count = max(index + 1, (after.st_size - bom + PAGE_BYTES - 1) // PAGE_BYTES)
+        if (after.st_ino, after.st_size, after.st_mtime_ns) != (written.st_ino, written.st_size, written.st_mtime_ns): return self.preview(relative, {"byteStart": byte_start})
+        current = self.file_revision(after)
         written_end = byte_start + len(encoded)
         return {"path": relative, "name": os.path.basename(filename), "size": after.st_size, "modifiedAt": int(after.st_mtime * 1000),
-                "revision": "%s#%d-%d-%d" % (self.file_revision(after), byte_start, written_end, 1 if crlf else 0), "kind": preview["kind"], "content": content,
-                "page": {"index": index, "count": count, "byteStart": byte_start, "byteEnd": written_end, "encoding": encoding}}
+                "revision": self.range_revision(current, byte_start, written_end, crlf), "kind": preview["kind"], "content": content,
+                "page": self.text_page(after.st_size, bom, encoding, byte_start, written_end)}
 
     def handoff_path(self):
         """Where this terminal's handoff of the folder's earlier work lies on this computer: a private temporary folder."""

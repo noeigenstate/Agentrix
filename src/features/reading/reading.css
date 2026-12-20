@@ -79,6 +79,8 @@
 .reading-markdown ul > li { list-style: none; position: relative; }
 .reading-markdown ul > li::before { content: ''; position: absolute; left: -15px; top: .72em; width: 7px; height: 7px; border-radius: 50%; background: var(--list-marker, var(--usage)); }
 .reading-markdown ul ul > li::before { background: transparent; box-shadow: inset 0 0 0 1.5px var(--list-marker, var(--usage)); }
+/* A task's box is its mark. */
+.reading-markdown ul > li:has(> input, > p > input)::before { display: none; }
 .reading-markdown ol > li::marker { color: var(--list-number, var(--usage)); font-weight: var(--fw-strong); }
 /* Inline code is a quiet tint in the ink of the words around it: a thin pad, a small radius and a hairline edge, so a line full of names and paths still
    reads as a sentence. At .9em Cascadia's taller lower case stands level with the text around it. */

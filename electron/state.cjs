@@ -484,10 +484,12 @@ class WorkspaceStore {
     this.#saveProjects(ids.map(id => records.get(id)));
   }
 
-  expectCompletion(id, expected = true) {
+  expectCompletion(id, expected = true, { acknowledge = false } = {}) {
     const project = this.projects.find(p => p.id === id);
-    if (!project || project.completionArmed === expected) return;
-    this.#saveChanges(project, { completionArmed: expected });
+    if (!project) return;
+    const unread = acknowledge ? 0 : project.unread;
+    if (project.completionArmed === expected && project.unread === unread) return;
+    this.#saveChanges(project, { completionArmed: expected, unread });
   }
 
   complete(id, eventId, now = Date.now()) {

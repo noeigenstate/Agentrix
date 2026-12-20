@@ -80,8 +80,7 @@ dialog { color: var(--text-1); }
 .summary-status.is-error { font-weight: 600; }
 .summary-settings > .setting-row { align-items: flex-start; }
 .summary-settings > .setting-row .select-trigger { flex: none; width: 250px; max-width: 46%; }
-/* Wide enough for the longer font hint beside the list arrow the browser keeps room for. */
-.setting-row.terminal-font-row input { width: 250px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
+.setting-row.terminal-font-row input { width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
 .setting-row.terminal-font-row input::placeholder { color: var(--text-2); opacity: 1; }
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }

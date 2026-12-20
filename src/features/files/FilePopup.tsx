@@ -1,13 +1,32 @@
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, CaretLeft, CaretRight, File, FileText, FilmStrip, Folder, Globe, Image as ImageIcon, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FilePreview as Preview } from '../../shared/types';
 import { TextContent } from './FilePreview';
 import { closePopup, openLinkInPopup, showPopup, type PopupTarget } from './file-popup';
 import { t } from '../../shared/i18n';
+import { HIDDEN_NOTE } from '../../shared/useFittingHint.ts';
 import './file-popup.css';
 const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({ default: module.MarkdownPreview })));
 
+const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), iframe:not([tabindex="-1"]), video, [tabindex="0"]';
+
 type Shown = { kind: 'preview'; preview: Preview } | { kind: 'picture'; url: string } | { kind: 'folder'; listing: DirectoryListing } | { kind: 'document'; content: string } | { kind: 'error'; message: string };
+
+// The browser drops the focus on the window behind when what held it goes: a control removed or disabled, or a frame clicked before its page
+// arrived. The card takes it at once, and gives it back to a page button that works again.
+function useHeldFocus(card: RefObject<HTMLDivElement | null>, target: PopupTarget, shown: Shown | null) {
+  const paused = useRef<HTMLElement | null>(null);
+  const hold = () => {
+    const at = document.activeElement, stopped = card.current?.querySelector<HTMLElement>(':focus:disabled') ?? null;
+    if (stopped || at === document.body) { paused.current = stopped; card.current?.focus({ preventScroll: true }); }
+    else if (at !== card.current) paused.current = null;
+    else if (paused.current?.matches(':enabled')) paused.current.focus({ preventScroll: true });
+  };
+  // Not on every render: on its way into a frame the focus is on nothing for a moment, and must not be called back.
+  useLayoutEffect(hold, [target, shown]);
+  // A frame that loses the focus tells only the window.
+  useEffect(() => { window.addEventListener('focus', hold); return () => window.removeEventListener('focus', hold); }, []);
+}
 
 // A page, document, picture, video or folder shown over the current view, read only: Escape, the close button or a
 // click beside it puts it away. A link inside a document, or an entry of a folder, opens the same way; a web address
@@ -16,6 +35,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const [loaded, setLoaded] = useState<{ target: PopupTarget; page: number; value: Shown } | null>(null);
   const [selected, setSelected] = useState<{ target: PopupTarget; page: number } | null>(null);
   const [pageInput, setPageInput] = useState('1');
+  const [arrived, setArrived] = useState<string | null>(null);
   const pageIndex = selected?.target === target ? selected.page : 0;
   const shown = loaded?.target === target && loaded.page === pageIndex ? loaded.value : null;
   // Keep the controls in place while the selected page loads, but never show the previous page as it.
@@ -23,6 +43,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const textPage = previous?.kind === 'text' || previous?.kind === 'markdown' ? previous.page : null;
   const loading = !shown;
   const card = useRef<HTMLDivElement>(null);
+  useHeldFocus(card, target, shown);
   const fileName = target.path.split(/[\\/]/).filter(Boolean).at(-1) || target.path;
   const name = target.kind === 'folder' && !target.path ? t('项目根目录') : fileName;
   useEffect(() => {
@@ -67,6 +88,10 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
     window.addEventListener('keydown', keys, true);
     return () => { window.removeEventListener('keydown', keys, true); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
+  // Tab stays in the popup: past its last control or before its first lies an unseen stop that hands the focus on to its other end. A key handler
+  // would miss the Tab that leaves a page's frame.
+  const edge = (to: 0 | -1) => <span tabIndex={0} aria-hidden="true" style={HIDDEN_NOTE}
+    onFocus={() => [...card.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].at(to)?.focus()} />;
   const openLink = (link: string) => {
     if (target.kind === 'image' || target.kind === 'picture') return;
     void openLinkInPopup(target.projectId, link, onError);
@@ -88,7 +113,9 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   else if (shown.kind === 'document') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={shown.content} baseUrl="about:blank" onOpenLink={openLink} /></Suspense></div>;
   else if (shown.kind === 'picture') body = <Picture url={shown.url} name={fileName} />;
   else if (preview?.kind === 'image') body = <Picture url={preview.url} name={fileName} />;
-  else if (preview?.kind === 'html') body = <iframe className="html-preview-frame" title={t('HTML 页面预览')} src={preview.url} sandbox="allow-scripts" referrerPolicy="no-referrer" />;
+  // Tab passes over the frame until its page has arrived: the arrival moves the frame to another process, which takes the focus from it.
+  else if (preview?.kind === 'html') body = <iframe className="html-preview-frame" title={t('HTML 页面预览')} src={preview.url} sandbox="allow-scripts"
+    referrerPolicy="no-referrer" tabIndex={arrived === preview.url ? undefined : -1} onLoad={() => setArrived(preview.url)} />;
   else if (preview?.kind === 'markdown') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={preview.content} baseUrl={preview.url} onOpenLink={openLink} /></Suspense></div>;
   else if (preview?.kind === 'video') body = <div className="file-popup-video"><video src={preview.url} controls autoPlay preload="metadata" playsInline aria-label={t('视频预览')} /></div>;
   else if (preview?.kind === 'text') body = <TextContent key={pageIndex} content={preview.content} />;
@@ -96,6 +123,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const wide = preview?.kind === 'html' || preview?.kind === 'text' || preview?.kind === 'markdown' || shown?.kind === 'document' || !!textPage;
   const picture = shown?.kind === 'picture' || preview?.kind === 'image';
   return <div className="file-popup-overlay" onMouseDown={event => { if (event.target === event.currentTarget) closePopup(); }}>
+    {edge(-1)}
     <div ref={card} className={`file-popup${wide ? ' is-wide' : ''}${picture ? ' is-picture' : ''}`} role="dialog" aria-modal="true" aria-label={name} tabIndex={-1}>
       <div className="file-popup-head"><Icon size={15} /><strong title={target.path}>{name}</strong><small>{t('Esc 关闭')}</small>
         <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={closePopup}><X size={15} /></button></div>
@@ -109,6 +137,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
         <button type="button" className="preview-option" disabled={pageIndex >= textPage.count - 1 || loading} onClick={() => selectPage(textPage.count - 1)}>{t('末页')}</button>
       </form>}
     </div>
+    {edge(0)}
   </div>;
 }
 

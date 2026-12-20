@@ -115,16 +115,17 @@
 .member-window-report .member-window-facts { margin: 0; color: var(--text-2); font-size: 12px; line-height: 20px; }
 .member-window-stage { margin-top: 12px; }
 .member-window-log > section:first-of-type .member-window-stage { margin-top: 0; }
-.member-window-steps { display: flex; flex-direction: column; gap: 2px; margin: 0; padding: 0; list-style: none; }
-.member-window-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) auto 16px; align-items: center; column-gap: 8px; width: 100%; min-height: 32px;
+/* A row's words start and its time ends on the column's edges, under the title and its tag; its hover fill reaches 8px past them. */
+.member-window-steps { display: flex; flex-direction: column; gap: 2px; margin: 0 -8px; padding: 0; list-style: none; }
+.member-window-step { display: grid; grid-template-columns: 16px minmax(0, 1fr) 16px auto; align-items: center; column-gap: 8px; width: 100%; min-height: 32px;
   padding: 4px 8px; border: 0; border-radius: 8px; background: transparent; color: var(--text-1); text-align: left; transition: background-color 120ms ease; }
 button.member-window-step:hover { background: var(--bg-hover); }
 /* Said words carry no mark: their text starts at the row's edge instead of after an empty icon column. */
-.member-window-step.is-say { grid-template-columns: minmax(0, 1fr) auto 16px; color: var(--text-2); }
+.member-window-step.is-say { grid-template-columns: minmax(0, 1fr) 16px auto; color: var(--text-2); }
 .member-window-step.is-say .member-window-mark { display: none; }
 .member-window-step.is-run { font-weight: 600; }
 .member-window-step-text { min-width: 0; overflow-wrap: anywhere; }
-.member-window-step time { color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
+.member-window-step time { order: 1; color: var(--text-3); font-size: 12px; font-variant-numeric: tabular-nums; }
 .member-window-mark { display: grid; place-items: center; width: 16px; height: 16px; color: var(--text-3); }
 .member-window-mark.is-ok { color: var(--success); }
 .member-window-mark.is-bad { color: var(--danger); }

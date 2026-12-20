@@ -13,6 +13,8 @@ const { createNativeHost } = require('../electron/features/native-session/host.c
 const { COALESCE_MS, HOLD_MS, UNSEALED_MS } = require('../electron/features/native-session/role-batches.cjs');
 const { AgentCalls } = require('../electron/features/agents/agent-calls.cjs');
 const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
+const { createRoomObservations } = require('../electron/app/room-host.cjs');
+const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { SILENCE_MS } = require('../electron/features/agents/member-stuck.cjs');
 
@@ -414,6 +416,48 @@ function localInbox(t, { deps, s, project, folder }) {
     deps.resumeRoleBatches = watch;
   };
 }
+
+for (const mode of ['current', 'old', 'changed files']) test(`an unverified batch member stays out of its sibling's notice until the room is readable (${mode})`, async t => {
+  const h = nativeLead(t, 'codex'), { deps, folder, project, s } = h, checks = [];
+  deps.runBatchCheck = (_, members) => { checks.push(members.map(member => member.id)); };
+  h.restart();
+  const bind = localInbox(t, h), origin = mode === 'old' ? 'old' : 'current';
+  const { key, root } = bindRoleConversation(s.bootstrapFile, s.agent, 'same-thread'), directory = path.join(root, 'events');
+  const ids = [randomUUID(), randomUUID()].sort(), [a, b] = ids, batch = { id: randomUUID(), members: ids };
+  const model = { model: 'opus', effort: 'high', fast: false }, pending = [], refused = [];
+  let available = false;
+  const room = createRoomObservations({
+    context: () => ({ project, session: s, terminalId: 'pane', segmentId: 'current' }),
+    ownerRun: () => null, report: assert.ifError, feed: { async run() {} },
+    async read(_, op, { observedRunId }) {
+      if (op === 'room-records' && observedRunId === a) return available ? { segmentId: origin } : { available: false };
+    },
+  });
+  const deliver = deps.roleEnded;
+  Object.assign(deps, { broadcast() {}, roomHost: { ...room, isOwnerRun: () => false },
+    roleEnded: (...args) => pending.push(deliver(...args)), dispatchRefused: packet => refused.push(packet) });
+  await leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now).save(ids.map(id => ({ id, batch, cwd: project.path, calledAt: 1 })));
+  for (const id of ids) {
+    const box = new DispatchOutbox({ directory, id, sessionKey: key, projectId: 'pane', recover: true });
+    box.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', title: 'Task', role: '执行',
+      cwd: project.path, worktree: project.path, requested: model, source: 'dispatch', at: 1000 });
+    const event = end(id, { ...model, endedAt: 1001, outputTokens: null, activeMs: null,
+      ...(id === b && mode === 'changed files' ? { filesChangedCount: 1 } : { needsDecision: true }) });
+    box.append(event);
+    h.receipts.set(id, { settled: true, ended: { ...event, agent: 'claude' } });
+  }
+  await bind(s);
+  await Promise.all(pending);
+  const seq = () => JSON.parse(fs.readFileSync(path.join(directory, a, 'ack.json'), 'utf8')).seq;
+  assert.deepEqual([seq(), h.texts(), checks], [1, [told([b])], []]);
+  available = true;
+  await s.calls.dispatchReplay();
+  await Promise.all(pending);
+  await s.calls.dispatchReplay();
+  assert.deepEqual([seq(), h.texts(), refused], origin === 'current' ? [2, [told([b]), told([a])], []]
+    : [2, [told([b])], [{ id: a, code: 'dispatch.conversation_changed' }]]);
+  assert.deepEqual(checks, []);
+});
 
 test('a closed pane and /new retire both delivered and held batches even when the thread number returns', async t => {
   for (const close of [true, false]) for (const held of [true, false]) {

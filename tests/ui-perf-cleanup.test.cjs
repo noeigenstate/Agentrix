@@ -1,5 +1,9 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const path = require('node:path');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const gone = require('../src/shared/workspace-gone.ts');
@@ -169,4 +173,92 @@ test('a picture closed while it is dragged stops listening to the window', t => 
   assert.equal(listening.size, resize + 2);
   h.dispose();
   assert.equal(listening.size, 0);
+});
+
+// ---- the file popup in a real browser: marked aria-modal, so the window behind it never takes the focus while it is open ----
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 120000 * timeoutScale };
+
+// The real popup over a page with a button before and after it, and a bridge that answers its read with the given file. fell counts the drawn
+// frames that found the focus on the window behind: for moves within the window only, as the browser reports that too while the focus is on its way
+// into a frame.
+const ENTRY = `
+import { createElement } from 'react';
+import { createRoot } from 'react-dom/client';
+import { FilePopup } from '/src/features/files/FilePopup.tsx';
+import { applyLanguage } from '/src/shared/i18n.ts';
+applyLanguage('zh');
+const root = createRoot(document.getElementById('popup'));
+window.showFile = (path, value) => {
+  window.agentrix = { readFile: async () => ({ ok: true, value }), closePreview: async () => {} };
+  root.render(createElement(FilePopup, { key: path, target: { kind: 'file', projectId: 'p', path }, onError() {} }));
+};
+window.focused = () => { const at = document.activeElement; return at === document.body ? 'BODY' : at.getAttribute('aria-label') ?? (at.textContent || at.tagName); };
+window.fell = 0;
+const watch = () => { if (document.querySelector('.file-popup') && document.activeElement === document.body) window.fell++; requestAnimationFrame(watch); };
+watch();`;
+async function bundle() {
+  const { build } = await import('vite');
+  const result = await build({ root: path.join(__dirname, '..'), configFile: false, logLevel: 'silent', publicDir: false,
+    plugins: [{ name: 'popup-entry', resolveId: id => id === 'popup-entry' ? '\0popup-entry.js' : null, load: id => id === '\0popup-entry.js' ? ENTRY : null }],
+    build: { write: false, minify: false, rollupOptions: { input: 'popup-entry', output: { format: 'iife', codeSplitting: false } } } });
+  return result.output.find(item => item.type === 'chunk').code;
+}
+async function popupPage(t) {
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1000, height: 700 } });
+  await page.setContent('<!doctype html><body><button>before</button><div id="popup"></div><button>after</button></body>');
+  await page.addScriptTag({ content: await bundle() });
+  // The focus enters and leaves a frame's page through another process, after the key itself is done with: each stop is waited for.
+  const reaches = async (stop, message) => {
+    await page.waitForFunction(name => window.focused() === name, stop, { timeout: 10000 * timeoutScale }).catch(() => {});
+    assert.equal(await page.evaluate(() => window.focused()), stop, message);
+  };
+  return {
+    page, reaches,
+    walk: async (key, stops) => { for (const [index, stop] of stops.entries()) { await page.keyboard.press(key); await reaches(stop, `${key} ${index + 1} of ${stops}`); } },
+    show: async (name, value, ready) => { await page.evaluate(([path, file]) => window.showFile(path, file), [name, value]); await page.locator(ready).waitFor(); },
+  };
+}
+const textFile = { kind: 'text', content: 'line', page: { index: 0, count: 3 } };
+
+test('drawn: Tab and Shift+Tab go round the popup’s own controls, a page’s frame included, and never reach the window behind', browserTest, async t => {
+  const { page, reaches, walk, show } = await popupPage(t);
+  await show('a.txt', textFile, '.file-popup pre');
+  await walk('Tab', ['关闭', '文件文本内容', '文件页码', '跳转', '下一页', '末页', '关闭', '文件文本内容']);
+  await walk('Shift+Tab', ['关闭', '末页', '下一页']);
+  await show('b.html', { kind: 'html', url: 'data:text/html,<button>inside</button>' }, '.file-popup iframe:not([tabindex])');
+  await walk('Tab', ['关闭', 'IFRAME']);
+  await page.frameLocator('.file-popup iframe').locator('button:focus').waitFor();
+  await page.keyboard.press('Tab');
+  await reaches('关闭', 'the Tab that leaves the frame comes back to the popup');
+});
+
+test('drawn: the popup keeps the focus when what held it goes: a page button while it loads, a text replaced, a frame whose page arrives', browserTest, async t => {
+  const { page, reaches, walk, show } = await popupPage(t);
+  await show('a.txt', textFile, '.file-popup pre');
+  await page.evaluate(() => { window.agentrix.readFile = () => new Promise(resolve => { window.answer = value => resolve({ ok: true, value }); }); });
+  const next = page.getByRole('button', { name: '下一页' });
+  await next.focus(); await page.keyboard.press('Enter');
+  await reaches('a.txt', 'the next page is loading');
+  await page.evaluate(value => window.answer(value), { ...textFile, page: { index: 1, count: 3 } });
+  await reaches('下一页', 'the next page is shown');
+  await page.locator('.file-popup pre').focus(); await next.evaluate(button => button.click());
+  await reaches('a.txt', 'the focused text gave way to the next page');
+  let arrive; const held = new Promise(resolve => { arrive = resolve; });
+  await page.route('http://slow.test/', async route => { await held; await route.fulfill({ contentType: 'text/html', body: '<button>inside</button>' }); });
+  await show('slow.html', { kind: 'html', url: 'http://slow.test/' }, '.file-popup iframe');
+  await walk('Tab', ['关闭']); await page.keyboard.press('Tab');
+  await reaches('关闭', 'Tab passes over a frame whose page is on its way');
+  assert.equal(await page.evaluate(() => window.fell), 0, 'the focus is never on the window behind');
+  // A click can still enter it; the browser tells of the lost focus a moment after the page arrives.
+  await page.locator('.file-popup iframe').click(); await reaches('IFRAME');
+  arrive(); await page.locator('.file-popup iframe:not([tabindex])').waitFor();
+  await reaches('slow.html', 'the page arrived in the clicked frame');
+  await walk('Tab', ['关闭', 'IFRAME']);
 });

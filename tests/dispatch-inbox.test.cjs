@@ -87,7 +87,9 @@ test('a targeted sweep replays only its run and leaves other runs for the period
   assert.deepEqual(applied, ids);
 });
 
-test('recovery retires an acknowledged end journaled just before a crash without reapplying its declaration', async t => {
+for (const journaled of [true, false]) test(journaled
+  ? 'recovery retires an acknowledged end journaled just before a crash without reapplying its declaration'
+  : 'an acknowledged end still awaiting room verification remains available on the next sweep', async t => {
   const { DispatchInbox } = require('../electron/features/agents/dispatch-inbox.cjs');
   const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
   const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-answered-')), id = randomUUID(), applied = [];
@@ -99,11 +101,18 @@ test('recovery retires an acknowledged end journaled just before a crash without
   box.append({ type: 'dispatch-end', id, ...model, reason: 'exit', exitCode: 0, endedAt: 1001, outputTokens: null, activeMs: null });
   await first.sweep();
   first.dispose();
-  const next = new DispatchInbox({ ...spec, received: run => run === id, apply: event => applied.push(event.type) });
+  let received = journaled, ends = 0;
+  const next = new DispatchInbox({ ...spec, received: run => run === id && received, apply(event) {
+    applied.push(event.type);
+    if (event.type === 'dispatch-end') {
+      if (++ends === 1) return DispatchInbox.RETRY;
+      received = true;
+    }
+  } });
   t.after(() => next.dispose());
   await next.sweep();
   await next.sweep();
-  assert.deepEqual([applied, fs.existsSync(path.join(directory, id, 'delivered.json'))], [[], true]);
+  assert.deepEqual([journaled ? applied : ends, fs.existsSync(path.join(directory, id, 'delivered.json'))], [journaled ? [] : 2, true]);
 });
 
 test('replayed SSH wakes apply the lost end once and send a signed cumulative acknowledgment to the same channel', async t => {

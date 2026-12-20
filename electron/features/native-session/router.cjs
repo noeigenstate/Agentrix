@@ -256,11 +256,11 @@ function createRouter({
   const leadCandidates = new WeakSet(), restoredPanes = new Map(), emptySegments = new Map();
   const roomSegmentIdOf = record => record?.roomSegmentId ?? record?.spec.runtimeSessionId;
   const providerId = record => record?.providerSessionId ?? record?.spec.providerSessionId ?? null;
-  // A fresh SSH thread has an id before it has a turn. Its room stays empty across the first idle reconnect.
+  // A fresh SSH thread can have an id before its first turn, even after repeated reconnects.
   const historyId = record => {
     const { spec } = record;
     if (!remoteNative(spec) || record.nativePolicy.rememberModelOptions) return providerId(record);
-    if (!spec.providerSessionId && !record.turnRevision && !record.ownerInput && !record.autoReconnected) return null;
+    if (!spec.providerSessionId && !record.turnRevision && !record.ownerInput) return null;
     return record.savedId ?? null;
   };
   function retainedSegment(id, agent, previous, requestedResume, sessionId, providerSessionId) {
@@ -430,7 +430,7 @@ function createRouter({
     if (record.spec.owner === 'dispatch') return false;
     const isSsh = remoteNative(record.spec);
     if (!isSsh && (!record.nativePolicy.historyList || !providerId(record))) return false;
-    if (record.autoReconnected && (!isSsh || now() - (record.reconnectedAt || 0) < reconnectStableMs)) return false;
+    if (record.reconnectedAt != null && (!isSsh || now() - record.reconnectedAt < reconnectStableMs)) return false;
     if (previousState !== 'idle' || record.turnActive || record.lastTurnStatus === 'unknown') return false;
     if (record.ownerSends || [...record.inputs.values()].includes('queued') || record.runtime.snapshot().requests?.length) return false;
     const switchPhase = switches.state(id)?.phase;
@@ -477,7 +477,6 @@ function createRouter({
     const next = makeRecord(nextSpec, true);
     next.savedId = record.savedId;
     next.handoff = record.handoff;
-    next.autoReconnected = true;
     next.roomSegmentId = roomSegmentIdOf(record);
     next.roomStartedAt = record.roomStartedAt;
     next.lock = lock;
@@ -624,7 +623,7 @@ function createRouter({
     if (event.type === 'turn.started') { record.turnActive = true; record.lastTurnStatus = null; }
     if (event.type === 'turn.completed') {
       record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
-      if (!event.replay && event.payload.status === 'completed') record.autoReconnected = false;
+      if (!event.replay && event.payload.status === 'completed') record.reconnectedAt = null;
     }
     if (event.type === 'session.state' && ended.has(event.payload.state) && switches.failed(id, spec.runtimeSessionId)) return;
     if (event.type === 'session.state') {
@@ -747,11 +746,15 @@ function createRouter({
   async function resolveHistoryResume(run, nativePolicy, checkAlive) {
     const { spec, agent } = run, { terminalId: id } = spec;
     for (;;) {
+      // The lookup launches its own process. Keep the pane's place through the following open.
+      run.slot = run.takeSlot();
+      if (run.slot?.wait) { await run.slot.wait; checkAlive(); }
       let latest;
       try {
         latest = (await history(id, { agent }))?.[agent];
         if (latest !== null && !validId(latest?.id)) throw Object.assign(new Error('没有启动成功。'), { code: 'invalid_history' });
       } catch (error) {
+        run.slot?.release();
         if (await retryStartup(run, nativePolicy, error)) continue;
         checkAlive();
         failedStarts.set(id, !run.automatic && transientStartCode(error, nativePolicy) ? 'lookup' : 'blocked');
@@ -771,6 +774,7 @@ function createRouter({
     run.release = (cancel = false) => {
       if (starting.get(id) !== run) return;
       if (cancel) run.controller.abort();
+      run.slot?.release();
       busy.delete(id); starting.delete(id); run.resolve();
     };
     busy.add(id);
@@ -836,7 +840,8 @@ function createRouter({
     const replays = resume && !!spec.providerSessionId && !!nativePolicy.replayHistory;
     record.staged = replays || shared;
     for (;;) {
-      const slot = enterStart(spec, signal);
+      const slot = run.slot ?? run.takeSlot();
+      run.slot = null;
       let failure;
       try {
         if (!record.announced && (record.staged || slot?.wait)) {
@@ -911,9 +916,13 @@ function createRouter({
     if (automatic && failedStarts.get(id) === 'lookup') resume = true;
     const requestedResume = resume === true;
     const startGen = forgotten.get(id) || 0;
-    const isAlive = () => !closed && (forgotten.get(id) || 0) === startGen;
-    const checkAlive = () => { if (!isAlive()) throw new Error('session_closed'); };
     const run = holdPane(id, agent, automatic, join, sessionId);
+    const isAlive = () => !closed && !run.controller.signal.aborted && (forgotten.get(id) || 0) === startGen;
+    const checkAlive = () => { if (!isAlive()) throw new Error('session_closed'); };
+    run.takeSlot = () => {
+      checkAlive();
+      return enterStart(run.spec, run.controller.signal);
+    };
     try {
       if (reconnecting.has(id)) await cancelReconnect(id);
       checkAlive();

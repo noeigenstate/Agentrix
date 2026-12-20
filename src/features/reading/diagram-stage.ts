@@ -58,11 +58,18 @@ const nearest = (shapes: Shape[], x: number, y: number) => shapes.reduce((best, 
   return far < best[1] ? [index, far] : best;
 }, [0, Infinity])[0];
 
+// Where a piece lies in its drawing's own pixels. Never read from the screen: the card around the drawing may be scaled just
+// then, on its way open, and what is read is kept.
+function boundsOf(piece: SVGGraphicsElement) {
+  const { x, y, width, height } = piece.getBBox(), matrix = piece.getCTM()!, corner = (x: number, y: number) => new DOMPoint(x, y).matrixTransform(matrix);
+  return new DOMQuad(corner(x, y), corner(x + width, y), corner(x + width, y + height), corner(x, y + height)).getBounds();
+}
+
 // A box's outline: a rectangle (with its rounding), an ellipse, or a diamond when its corner and the quarter of its top
 // lie outside the fill.
-function shapeOf(node: SVGGElement, box: DOMRect): Shape {
-  const body = node.querySelector<SVGGeometryElement>('rect, circle, ellipse, path, polygon'), rect = (body ?? node).getBoundingClientRect();
-  const hw = rect.width / 2, hh = rect.height / 2, shape = { x: rect.left - box.left + hw, y: rect.top - box.top + hh, hw, hh, kind: 0, radius: 0, at: 0 };
+function shapeOf(node: SVGGElement): Shape {
+  const body = node.querySelector<SVGGeometryElement>('rect, circle, ellipse, path, polygon'), rect = boundsOf(body ?? node);
+  const hw = rect.width / 2, hh = rect.height / 2, shape = { x: rect.x + hw, y: rect.y + hh, hw, hh, kind: 0, radius: 0, at: 0 };
   if (body instanceof SVGRectElement) shape.radius = Math.min(parseFloat(getComputedStyle(body).rx) || 0, hw, hh);
   else if (body instanceof SVGCircleElement || body instanceof SVGEllipseElement) shape.kind = 1;
   else if (body) {
@@ -73,15 +80,15 @@ function shapeOf(node: SVGGElement, box: DOMRect): Shape {
 }
 
 // A line's points from its start (the box it leaves) to its end, every step px, with the stretches under a label masked out.
-// The place of both the line and the drawing is asked again after every pause, in which the conversation may have scrolled.
-function* routeOf(path: () => SVGPathElement | null, length: number, step: number, corner: () => DOMRect, labels: DOMRect[]): Generator<void, Route> {
+// The line is asked for again after every pause, in which a growing reply may have put a new picture in place.
+function* routeOf(path: () => SVGPathElement | null, length: number, step: number, labels: DOMRect[]): Generator<void, Route> {
   if (length < SAMPLE) return { points: new Float32Array(0), mask: new Float32Array(0), length: 0, step, at: 0, ink: [] };
   const count = Math.ceil(length / step) + 1, points = new Float32Array(count * 2), mask = new Float32Array(count);
   for (let start = 0; start < count; start += POINTS) {
     yield;
-    const line = path()!, matrix = line.getScreenCTM()!, box = corner();
+    const line = path()!, matrix = line.getCTM()!;
     for (let index = start; index < Math.min(start + POINTS, count); index++) {
-      const at = line.getPointAtLength(Math.min(index * step, length)).matrixTransform(matrix), x = at.x - box.left, y = at.y - box.top;
+      const { x, y } = line.getPointAtLength(Math.min(index * step, length)).matrixTransform(matrix);
       points.set([x, y], index * 2);
       mask[index] = labels.some(label => x > label.left - 3 && x < label.right + 3 && y > label.top - 3 && y < label.bottom + 3) ? 0 : 1;
     }
@@ -107,13 +114,13 @@ function ranks(count: number, links: number[][]) {
   }
 }
 
-// Where each box, line and label of a drawn flowchart is, in pixels from the drawing's corner, and when each appears:
+// Where each box, line and label of a drawn flowchart is, in the drawing's own pixels, and when each appears:
 // a box at its step in the flow, a line half a step before the later of its two boxes. The lines are read at SAMPLES
 // points in all, never closer than SAMPLE px. None for a drawing whose lines are too long to read even COARSEST px apart: it
 // stays still. Read in small steps, the picture found anew in each.
 function* measure(reading: Reading): Generator<void, Layout | null> {
-  const all = (pieces: string) => reading.svg.querySelectorAll<SVGGElement>(pieces), corner = () => reading.svg.getBoundingClientRect();
-  const { width, height } = corner(), count = all(EDGE).length, shapes: Shape[] = [], inks: number[][] = [], labels: DOMRect[] = [], lengths: number[] = [], routes: Route[] = [];
+  const all = (pieces: string) => reading.svg.querySelectorAll<SVGGElement>(pieces);
+  const { width, height } = reading.svg.viewBox.baseVal, count = all(EDGE).length, shapes: Shape[] = [], inks: number[][] = [], labels: DOMRect[] = [], lengths: number[] = [], routes: Route[] = [];
   if (!all(NODE).length) return null;
   const path = (edge: number) => all(EDGE)[edge].querySelector<SVGPathElement>(':scope > path:not(.marker)');
   for (let edge = 0; edge < count; edge++) { lengths.push(path(edge)?.getTotalLength() ?? 0); yield; }
@@ -124,15 +131,15 @@ function* measure(reading: Reading): Generator<void, Layout | null> {
   const fallback = rgb(getComputedStyle(reading.svg).color, [1, 1, 1]);
   for (let index = 0; index < all(NODE).length; index++) {
     const node = all(NODE)[index];
-    shapes.push(shapeOf(node, corner()));
+    shapes.push(shapeOf(node));
     inks.push(rgb(getComputedStyle(node.querySelector(':scope > :is(rect, circle, ellipse, path, polygon)') ?? node).stroke, fallback));
     yield;
   }
   for (const label of all(LABEL)) {
-    const rect = label.getBoundingClientRect(), box = corner();
-    if (rect.width) labels.push(new DOMRect(rect.x - box.x, rect.y - box.y, rect.width, rect.height));
+    const rect = boundsOf(label);
+    if (rect.width) labels.push(rect);
   }
-  for (let edge = 0; edge < count; edge++) routes.push(yield* routeOf(() => path(edge), lengths[edge], step, corner, labels));
+  for (let edge = 0; edge < count; edge++) routes.push(yield* routeOf(() => path(edge), lengths[edge], step, labels));
   yield;
   measured++;
   const ends = routes.map(({ points: p }) => p.length ? [nearest(shapes, p[0], p[1]), nearest(shapes, p[p.length - 2], p[p.length - 1])] : [0, 0]);

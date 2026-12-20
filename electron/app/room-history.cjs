@@ -96,7 +96,7 @@ function switchEntry(roomId, from, to) {
 }
 
 function activeFor(room, live, saved, legacyAgent) {
-  const last = room.segments.at(-1);
+  const last = room.active;
   if (live) {
     const liveId = live.nativeRuntimeSessionId, agent = live.agent ?? live.nativeSpec?.agent;
     const providerSessionId = live.claudeSessionId || live.cliProviderId || live.nativeSpec?.providerSessionId || null;
@@ -115,12 +115,16 @@ function activeFor(room, live, saved, legacyAgent) {
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
   publish = () => {}, loaded = () => true }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
+  const forgetting = new Set();
+  function release(terminalId) {
+    if (forgetting.delete(terminalId)) journal.forgetTerminal(terminalId, findTerminal(terminalId));
+  }
   function historyScope(projectId, terminalId) {
     // Before the workspace is read at startup no pane is known yet: that is not a closed pane, and nothing of it may be dropped.
     if (!loaded()) throw Object.assign(new Error('工作区尚未加载。'), { notReady: true });
     const found = findTerminal(terminalId);
     if (found?.project?.id !== projectId) throw new Error('项目或窗格已关闭。');
-    const room = journal.room(projectId, terminalId);
+    const room = journal.room(projectId, terminalId, found.record);
     const active = activeFor(room, getSession(terminalId), found.record?.restore, legacyAgent);
     return { project: found.project, room, active };
   }
@@ -187,10 +191,16 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
   }
   return {
-    history, pendingDirectory: require('node:path').join(userData, 'room-pending'), flush: journal.flush,
+    history, recoverClosed: journal.recoverClosed, pendingDirectory: require('node:path').join(userData, 'room-pending'),
+    flush() {
+      forgetting.forEach(release);
+      return journal.flush();
+    },
     forgetTerminal(terminalId) {
       for (const [id, entry] of cursors) if (entry.room?.terminalId === terminalId) cursors.delete(id);
-      journal.forgetTerminal(terminalId);
+      // terminal:close updates the workspace just after disposal. Quitting also disposes panes but leaves them open.
+      forgetting.add(terminalId);
+      queueMicrotask(() => release(terminalId));
     },
     context(projectId, terminalId) {
       const { active, project, room } = historyScope(projectId, terminalId), session = getSession(terminalId);

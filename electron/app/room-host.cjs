@@ -414,6 +414,9 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
     const result = await readOwner(history.context(projectId, terminalId), { key: id, owner: true });
     return result.entries?.[0] ?? null;
   }
+  function latest(room, id) {
+    return recent.get(entryKey(room, id))?.entry ?? saved(room.project.id, room.terminalId, id);
+  }
   async function sent({ projectId, terminalId }, id) {
     const room = history.context(projectId, terminalId), sentId = id.toLowerCase();
     // Accepted writes may still be in the durable queue.
@@ -472,7 +475,7 @@ function createRoomStorage(history, memory, send, { say, stageReply }, getObserv
   function forgetTerminal(terminalId) {
     for (const [key, item] of recent) if (item.entry.roomId === terminalId) recent.delete(key);
   }
-  return { feed, read, write, sent, saved, load, entries, forgetTerminal };
+  return { feed, read, write, sent, saved, latest, load, entries, forgetTerminal };
 }
 
 function createRoomStartWaits(checkTarget) {
@@ -933,7 +936,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const { hasPending, ...api } = createRoomSend({
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
     blockedWriter: (room, prior) => blockedWriter(room, prior, remoteWriters),
-    sent, saved, recovered: notes.delivered, latest: async (room, key) => (await storage.load(room, { key, owner: true }))[0],
+    sent, saved, recovered: notes.delivered, latest: storage.latest,
     record: messages.record, authorize: messages.authorize, revoke: messages.revoke, completeTargets: messages.completeTargets, settled: messages.settled,
     intervene, launch, awaitStart: starts.wait, stop, current, checkTarget, translate, previewImage,
     confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent,
@@ -1011,7 +1014,7 @@ function taskLinks(observations, feed, report) {
   return { recordOf, linkStoppedTask, findNextRun };
 }
 
-function createRunOrigins({ read, write, load }) {
+function createRunOrigins({ read, write, load, report }) {
   const opening = new Map();
   async function confirmLaunch(room, binding) {
     // Only the local signed run list survives a restart as evidence of the exact brief.
@@ -1026,26 +1029,37 @@ function createRunOrigins({ read, write, load }) {
     if (!await write(room, proof)) throw new Error('项目记录暂时无法保存送达状态。');
     return binding.seat;
   }
-  async function firstObservation(room, call, event, binding) {
-    const replay = room.session.calls?.replaying;
-    const saved = await read(room, 'room-records', { observedRunId: call.key });
+  async function firstObservation(room, id, binding, launch) {
+    let saved;
+    try { saved = await read(room, 'room-records', { observedRunId: id }); }
+    catch (error) { report(error); saved = { available: false }; }
     if (saved?.segmentId) return saved;
     if (binding?.segmentId) return { segmentId: binding.segmentId };
     if (binding?.ownerMessageId) {
       const [owner] = await load(room, { key: binding.ownerMessageId, owner: true });
       return owner?.roomId === room.terminalId ? { segmentId: owner.segmentId } : null;
     }
-    if (saved?.available === false || call.roomOwner || replay || event?.version === 1 && event.type !== 'dispatch-declared' && !event.unconfirmed) return null;
-    return { segmentId: room.segmentId };
+    return saved?.available === false ? saved : launch;
   }
-  function originalRun(room, call, event, direct) {
-    const key = entryKey(room, call.key, false);
-    if (opening.has(key)) return opening.get(key);
-    const first = firstObservation(room, call, event, direct).finally(() => opening.delete(key));
-    opening.set(key, first);
-    return first;
+  async function originalRun(room, call, event, direct) {
+    const key = entryKey(room, call.key, false), prior = opening.get(key);
+    // A live declaration supplies a possible origin only. A stored segment takes precedence,
+    // even if the first successful read happens at start or end, after the pane has moved on.
+    const live = !call.roomOwner && !room.session.calls?.replaying && (event?.version !== 1 || event.type === 'dispatch-declared' || event.unconfirmed);
+    const launch = prior ? prior.launch : live ? { segmentId: room.segmentId, lead: room.lead } : null;
+    const look = () => firstObservation(room, call.key, direct, launch);
+    const first = prior ? prior.first.then(result => result?.available === false ? look() : result) : look();
+    const entry = { first, launch, terminalId: room.terminalId };
+    bounded(opening, key, entry, 1024);
+    let result;
+    try { result = await first; }
+    finally { if (result?.available !== false && opening.get(key) === entry) opening.delete(key); }
+    return result;
   }
-  return { confirmLaunch, originalRun };
+  function forgetOrigins(terminalId) {
+    for (const [key, entry] of opening) if (entry.terminalId === terminalId) opening.delete(key);
+  }
+  return { confirmLaunch, originalRun, forgetOrigins };
 }
 
 async function finishObservedRun({ read, write, load, feed, say, stageReply }, room, row, known, call, event, direct, replay, findNextRun) {
@@ -1079,7 +1093,7 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply }, r
 function createRoomObservations(deps) {
   const { context, write, feed, ownerRun, syncOwnerRun, report, observed: observations = new Map() } = deps;
   const { recordOf, findNextRun, linkStoppedTask } = taskLinks(observations, feed, report);
-  const { confirmLaunch, originalRun } = createRunOrigins(deps);
+  const { confirmLaunch, originalRun, forgetOrigins } = createRunOrigins(deps);
   let seq = 0;
   async function observe(project, session, call, event) {
     if (!call?.dispatch) return;
@@ -1097,6 +1111,7 @@ function createRoomObservations(deps) {
     // Dispatch mutates the same call in place as the signed frames arrive.
     call = { ...call };
     const first = observations.get(call.key) ?? await originalRun(room, call, event, direct);
+    if (first?.available === false) return first;
     if (!first?.segmentId || first.endedAt != null && !call.done) return;
     let known = observations.get(call.key);
     const started = confirmed && confirmLaunch(room, direct);
@@ -1147,6 +1162,7 @@ function createRoomObservations(deps) {
 
   return { observe, message,
     forgetTerminal(terminalId) {
+      forgetOrigins(terminalId);
       for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);
     },
     needsLeadNotice(id) {

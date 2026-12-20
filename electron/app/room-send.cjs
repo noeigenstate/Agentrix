@@ -385,12 +385,14 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       checkSendImages(images, room.project.kind === 'ssh');
     }
     const entry = { id: messageId, roomId: room.terminalId, segmentId: room.segmentId, turnId: null,
-      at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets, ...(withLead && { withLead: true }),
+      at: now(), speaker: { kind: 'owner' }, provenance: 'owner_ipc', targets: targets.slice(), ...(withLead && { withLead: true }),
       blocks: [{ kind: 'text', text }, ...(items.length ? [{ kind: 'images', items, count: items.length }] : [])] };
-    const save = original => record(room, entry, pending.waiting(room), original);
-    if (!await pending.recordSend(room, entry, resendOf, save)) throw new Error('项目记录暂时无法保存消息，请重试。');
+    const delivered = await pending.recordSend(room, entry, resendOf, async original => {
+      if (!await record(room, entry, pending.waiting(room), original)) throw new Error('项目记录暂时无法保存消息，请重试。');
+    });
+    if (delivered) return delivered;
     const seen = new Map(), groups = [], batch = {};
-    const deliveries = await Promise.all(targets.map(async (target, index) => {
+    const deliveries = await Promise.all(entry.targets.map(async (target, index) => {
       const prior = targetRun(room, target), key = prior?.id ?? target.runId ?? `seat:${target.seat}`;
       groups[index] = key;
       if (!seen.has(key)) seen.set(key, sendTo(room, target, prior, text, messageId, images, batch));

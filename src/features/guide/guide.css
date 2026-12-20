@@ -14,7 +14,8 @@
 .guide-body p { margin: 0 0 8px; }
 /* A long list (a small window, more notes) scrolls in its own quiet region and shrinks to the room the card has; the right padding keeps the scrollbar off the text. */
 .guide-notes { position: relative; min-height: 0; max-height: min(440px, 52vh); padding-right: 8px; overflow-y: auto; background: var(--bg-card); }
-.guide-keys { display: grid; grid-template-columns: 1fr 1fr; gap: 8px 24px; margin: 8px 0 0; text-align: left; }
+/* Each column takes what its rows need: in two equal ones the longest name wrapped beside its keys. */
+.guide-keys { display: grid; grid-template-columns: auto auto; gap: 8px 24px; margin: 8px 0 0; text-align: left; }
 .guide-keys > div { display: flex; justify-content: space-between; align-items: center; gap: 12px; }
 .guide-keys dt { font-size: 12px; }
 .guide-keys dd { margin: 0; }

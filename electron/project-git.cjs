@@ -19,6 +19,42 @@ function validateQuery(action, value) {
   if (action === 'files' && (typeof value !== 'string' || !/^(?:[a-f\d]{40}|[a-f\d]{64})$/i.test(value))) throw new Error('无效的提交标识。');
   if (action === 'diff') { if (!value || typeof value !== 'object') throw new Error('无效的 Git 请求。'); validatePath(value.path); }
   if (action === 'apply' && (!value || typeof value !== 'object' || typeof value.patch !== 'string' || !value.patch || value.patch.length > MAX_OUTPUT)) throw new Error('无效的补丁。');
+  if (action === 'apply' && value.path !== undefined) validatePath(value.path);
+}
+async function fileDiff(run, prefix, { path, staged, untracked }) {
+  const options = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '--no-renames', '--src-prefix=a/', '--dst-prefix=b/', '-U3', '--raw', '-z', '-p'];
+  let output;
+  if (untracked) {
+    // A view opened before staging must no longer compare the file with /dev/null.
+    const others = await run(['--literal-pathspecs', 'ls-files', '--others', '--exclude-standard', '-z', '--', path]);
+    if (others !== path + '\0') return '';
+    const top = (await run(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
+    output = await run(['-C', top, 'diff', '--no-index', ...options, '--', '/dev/null', prefix + path], { exitCodes: [1] });
+  } else {
+    output = await run(['--literal-pathspecs', 'diff', ...(staged ? ['--cached'] : []), ...options, '--', path]);
+  }
+  if (!output) return '';
+  // Even a literal directory selects its children. Require a single raw record with the exact repository path.
+  const first = output.indexOf('\0'), name = '\0' + prefix + path + '\0\0';
+  if (first < 0 || !output.startsWith(name, first)) throw new Error('无效的文件路径。');
+  return output.slice(first + name.length);
+}
+async function applyPatch(run, prefix, { path, patch, cached, reverse }) {
+  // Git decodes quoted paths. A type change reports a deletion and an addition, both for the same path.
+  const stat = await run(['apply', '--numstat', '-z', '-'], { input: patch });
+  const target = scopedPath(/^\d+\t\d+\t([^\0]+)\0(?:\d+\t\d+\t\1\0)*$/.exec(stat)?.[1], prefix);
+  if (!target || (path !== undefined && path !== target)) throw new Error('无效的补丁。');
+  validatePath(target);
+  // Recheck the current diff first. Intent-to-add entries also produce new-file patches.
+  const staged = cached && reverse;
+  let output = await fileDiff(run, prefix, { path: target, staged });
+  if (!staged && !output) output = await fileDiff(run, prefix, { path: target, untracked: true });
+  if (patch !== output) {
+    // Match the window's raw hunk. Git can omit the space on empty context lines.
+    const [header, ...hunks] = output.split(/(?<=\n)(?=@@ )/);
+    if (!patch.startsWith(header) || !hunks.includes(patch.slice(header.length))) throw new Error('无效的补丁。');
+  }
+  await run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { input: patch });
 }
 async function readGitRaw(directory, action, value) {
   validateQuery(action, value);
@@ -38,18 +74,9 @@ async function readGitRaw(directory, action, value) {
   try {
     const prefix = (await run(['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '');
     if (action === 'status') return { repository: true, prefix, output: await run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none', '--', '.']) };
-    if (action === 'diff') {
-      const options = ['--no-color', '--no-ext-diff', '--no-textconv', '--no-relative', '-U3'];
-      // An untracked file has nothing in the index to compare with; against nothing it is one added hunk.
-      // Run from the top of the repository so its header names the file as every other patch does.
-      if (value.untracked) {
-        const top = (await run(['rev-parse', '--show-toplevel'])).replace(/\r?\n$/, '');
-        return { repository: true, prefix, output: await run(['-C', top, 'diff', '--no-index', ...options, '--', '/dev/null', prefix + value.path], { exitCodes: [1] }) };
-      }
-      return { repository: true, prefix, output: await run(['diff', ...(value.staged ? ['--cached'] : []), ...options, '--', value.path]) };
-    }
+    if (action === 'diff') return { repository: true, prefix, output: await fileDiff(run, prefix, value) };
     if (action === 'apply') {
-      await run(['apply', ...(value.reverse ? ['-R'] : []), ...(value.cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { input: value.patch });
+      await applyPatch(run, prefix, value);
       return { repository: true, prefix, output: '' };
     }
     if (action === 'history') {

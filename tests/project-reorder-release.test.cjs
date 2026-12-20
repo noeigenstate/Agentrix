@@ -10,7 +10,7 @@ const reordered = ['b', 'c', 'a', 'd', 'e', 'f'];
 // event delivery and animation clock) is simulated; insertion and finish logic come from source.
 function fixture(t, initial = reordered, { deferCommit = false } = {}) {
   let workspace = [...initial], hook, cursor = 0, sequence = 0, effects = [], clock = 0, reduced = false, motionChange;
-  let styleWrites = 0;
+  let styleWrites = 0, held = 0;
   const values = [], dependencies = [], frames = new Map(), timers = new Map(), animations = [];
   const commits = [], pendingCommits = [], captured = new Set();
   const host = () => {
@@ -45,7 +45,17 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
     getBoundingClientRect: () => slots[id].getBoundingClientRect(), animate,
   }]));
   const area = { scrollTop: 0, getBoundingClientRect: () => rect(20, 40, 1244, 592) };
-  const grid = { ...host(), scrollLeft: 0, scrollTop: 0,
+  // As in the browser: insertBefore and appendChild take a child out and put it in again, which drops its scroll position; moveBefore keeps it.
+  const put = (node, before) => {
+    const children = grid.children.filter(child => child !== node);
+    children.splice(before ? children.indexOf(before) : children.length, 0, node); grid.children = children; node.parentNode = grid;
+  };
+  const inserting = {
+    insertBefore(node, before) { put(node, before); node.scrollTop = 0; return node; },
+    appendChild(node) { return this.insertBefore(node, null); },
+    moveBefore(node, before) { if (node.parentNode !== this) throw new Error('moveBefore takes only a child already in the page'); put(node, before); },
+  };
+  const grid = { ...host(), __proto__: inserting, scrollLeft: 0, scrollTop: 0, children: Object.values(slots),
     closest: () => area, querySelectorAll: () => order().map(id => slots[id]),
     getBoundingClientRect: () => rect(30, 50, 1224, 572),
     setPointerCapture: id => captured.add(id), hasPointerCapture: id => captured.has(id), releasePointerCapture: id => captured.delete(id),
@@ -64,12 +74,14 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
     useRef(initial) { const index = cursor++; if (!(index in values)) values[index] = { current: initial }; return values[index]; },
     useEffect: effect, useLayoutEffect: effect,
   };
-  stubGlobals(t, { window, document, getComputedStyle: () => ({ transform: 'none' }),
+  for (const slot of grid.children) slot.parentNode = grid;
+  stubGlobals(t, { window, document, Node: { prototype: inserting }, getComputedStyle: () => ({ transform: 'none' }),
     requestAnimationFrame(fn) { const id = ++sequence; frames.set(id, fn); return id; }, cancelAnimationFrame: id => frames.delete(id),
   });
   const { useProjectReorder } = rendererLoader({
     react, 'react-dom': { flushSync(fn) { fn(); render(); } },
     './motion': { motionReduced: () => reduced, observeMotion(fn) { motionChange = fn; return () => {}; } },
+    './held-turns': { holdTurns() { held++; return () => { held--; }; } },
   })('src/features/workspace/useProjectReorder.ts');
   function commit(next) {
     commits.push(Array.from(next));
@@ -100,7 +112,7 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
   const flushPromises = () => new Promise(resolve => setImmediate(resolve));
   const finishLanding = async () => { for (const animation of animations) animation.finish(); await flushPromises(); render(); };
   return {
-    down, activate, frame, finishLanding,
+    down, activate, frame, finishLanding, grid, slots,
     // A delivered movement is observed after its display frame; queueMove models coalesced input within one frame.
     move(index, overrides) { document.dispatch('pointermove', { ...point(index), ...overrides }); frame(); },
     queueMove(index, overrides) { document.dispatch('pointermove', { ...point(index), ...overrides }); },
@@ -117,7 +129,7 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
     resolveCommit() { assert.equal(pendingCommits.length, 1); pendingCommits.shift()(); },
     get drag() { return hook.drag; }, get order() { return Array.from(order()); }, get workspace() { return [...workspace]; },
     get commits() { return commits; }, get captured() { return captured.size; },
-    get styleWrites() { return styleWrites; }, get scrollTop() { return area.scrollTop; }, get animations() { return animations; },
+    get held() { return held; }, get styleWrites() { return styleWrites; }, get scrollTop() { return area.scrollTop; }, get animations() { return animations; },
     motionOff() { reduced = true; motionChange(); render(); },
   };
 }
@@ -249,6 +261,33 @@ test('switching motion off settles an in-flight reorder and its landing without 
   f.resolveCommit(); await f.finishLanding();
   assert.equal(f.drag, null); assert.deepEqual(f.workspace, original);
   f.motionOff(); assert.ok(f.animations.every(animation => animation.playState !== 'running'), 'cancelled landings never restart');
+});
+
+test('a press holds the conversations out of sight until the card has landed, and lets go once however the drag ends', async t => {
+  const f = fixture(t);
+  f.down('a', 'terminal'); assert.equal(f.held, 0, 'a press inside a terminal moves no card');
+  f.down(); assert.equal(f.held, 1, 'held before the card lifts');
+  f.release(2); assert.equal(f.held, 0, 'a plain click');
+  for (const ending of ['Escape', 'blur', 'pointercancel', 'lostpointercapture']) {
+    f.down(); f.activate(); f.move(1); f.cancel(ending); f.frame(); await f.finishLanding();
+    assert.equal(f.held, 0, ending);
+  }
+  f.down(); f.activate(); f.release(0); f.frame();
+  assert.equal(f.held, 1, 'still held while the card lands');
+  await f.finishLanding(); assert.equal(f.held, 0);
+});
+
+test('the moves a drag makes keep what is scrolled in the cards, and a card new to the grid still goes in', t => {
+  const f = fixture(t, original), { grid, slots } = f, { a, b, c, d, e } = slots;
+  a.scrollTop = 9255; b.scrollTop = 40;
+  f.down(); f.activate(); f.move(1);
+  // React's two ways of moving a child: in front of another, and to the end.
+  assert.equal(grid.insertBefore(a, c), a); assert.equal(grid.appendChild(b), b);
+  assert.deepEqual(grid.children, [a, c, d, e, slots.f, b]);
+  assert.deepEqual([a.scrollTop, b.scrollTop], [9255, 40]);
+  const added = { parentNode: null }; grid.insertBefore(added, c);
+  assert.equal(grid.children[1], added);
+  f.cancel('blur');
 });
 
 test('edge auto-scroll has the same speed on remote and high-refresh displays', t => {

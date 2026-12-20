@@ -1,6 +1,7 @@
 import { useEffect, useLayoutEffect, useRef, useState, type MouseEvent, type PointerEvent } from 'react';
 import { flushSync } from 'react-dom';
 import { motionReduced, observeMotion } from '../../shared/motion';
+import { holdTurns } from './held-turns';
 
 type Drag = { id: string; targetId: string | null };
 type Rect = { left: number; top: number };
@@ -11,6 +12,8 @@ export type ReorderTarget = {
   slots: string; slotId: (slot: HTMLElement) => string;
   item: (target: Element) => { element: HTMLElement; id: string } | null;
   area: (container: HTMLElement) => HTMLElement;
+  // Its cards hold conversations and lie in the app's shell, where those wait out of sight during a drag. The team dialog's role cards do neither.
+  turns?: true;
 };
 // Project cards on the grid, picked up by their header.
 const PROJECTS: ReorderTarget = {
@@ -19,7 +22,7 @@ const PROJECTS: ReorderTarget = {
     const header = target.closest<HTMLElement>('.panel-header'), panel = header?.closest<HTMLElement>('[data-project-id]');
     return header && panel && !target.closest('button:not(.panel-name), [role="menu"]') ? { element: panel, id: panel.dataset.projectId! } : null;
   },
-  area: container => container.closest<HTMLElement>('.grid-area')!,
+  area: container => container.closest<HTMLElement>('.grid-area')!, turns: true,
 };
 // A project's terminal splits, picked up by the grip in their corner; they scroll in their own area.
 export const TERMINAL_SPLITS: ReorderTarget = {
@@ -28,8 +31,18 @@ export const TERMINAL_SPLITS: ReorderTarget = {
     const grip = target.closest<HTMLElement>('.terminal-split-grip'), split = grip?.closest<HTMLElement>('[data-terminal-id]');
     return grip && split ? { element: split, id: split.dataset.terminalId! } : null;
   },
-  area: container => container,
+  area: container => container, turns: true,
 };
+
+// React moves a child with insertBefore or appendChild, which take it out of the page and put it in again: what was scrolled in it starts over
+// and the focus in it is lost. moveBefore, which TypeScript's DOM types do not have yet, moves it as it is; it takes only a child already there.
+function keepMoved(grid: HTMLElement & { moveBefore?(node: Node, before: Node | null): void }) {
+  grid.insertBefore = <T extends Node>(node: T, before: Node | null) => {
+    if (node.parentNode !== grid) return Node.prototype.insertBefore.call(grid, node, before) as T;
+    grid.moveBefore!(node, before); return node;
+  };
+  grid.appendChild = node => grid.insertBefore(node, null);
+}
 
 export function useProjectReorder(enabled: boolean, context: string, ids: string[], onReorder: (ids: string[]) => Promise<unknown>) {
   return useReorder(enabled, context, ids, onReorder, PROJECTS);
@@ -86,6 +99,8 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
     const startX = event.clientX, startY = event.clientY;
     let x = startX, y = startY, active = false, ended = false, settling = false, dirty = false, frame = 0;
     let lastFrame: number | null = null;
+    // From the press on, so the frame that lifts the card does not pay for it as well.
+    const release = target.turns && holdTurns(grid.closest<HTMLElement>('.app-shell')!);
     let draft = [...ids]; let landing: Animation | undefined; let lastIndex = ids.indexOf(sourceId);
     const slots = () => [...grid.querySelectorAll<HTMLElement>(target.slots)];
     const snapshot = () => { before.current = new Map(slots().filter(slot => slot.getClientRects().length).map(slot => [target.slotId(slot), slot.getBoundingClientRect()])); };
@@ -134,6 +149,7 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
       // Capture on the stable grid: moving a card's DOM node must not cancel
       // the pointer gesture or leave its terminal in a selection operation.
       grid.setPointerCapture(pointerId);
+      keepMoved(grid);
       for (const [name, value] of Object.entries({ left: origin.left, top: origin.top, width: origin.width, height: origin.height })) panel.style.setProperty(`--drag-${name}`, `${value}px`);
       panel.style.setProperty('--drag-x', '0px'); panel.style.setProperty('--drag-y', '0px');
       flushSync(() => { setOrder(draft); setDrag({ id: sourceId, targetId: null }); });
@@ -163,7 +179,7 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
     const clear = () => {
       ended = true; cancel.current = null;
       animations.current = animations.current.filter(animation => animation !== landing);
-      flushSync(() => { setDrag(null); setOrder(null); }); landing?.cancel();
+      flushSync(() => { setDrag(null); setOrder(null); }); landing?.cancel(); release?.();
     };
     const finish = (save: boolean) => {
       if (ended || settling) return;

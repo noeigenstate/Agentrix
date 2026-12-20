@@ -81,7 +81,7 @@ function bootInstance({ userData, project, terminalId, memories, cleanups }, {
     agentCwd: PROJECT_PATH, remoteConnection: remote,
   };
   const sessions = new Map([[terminalId, session]]);
-  const store = { findTerminal: id => id === terminalId ? { project, record: { id } } : null };
+  const store = { findTerminal: id => id === terminalId ? { project, record: id === project.id ? project : { id } } : null };
   const roles = [
     { id: 'lead', name: '总指挥', enabled: true },
     { id: 'dev', name: '开发', enabled: true, definition: { access: 'read' }, presence },
@@ -133,12 +133,12 @@ function bootInstance({ userData, project, terminalId, memories, cleanups }, {
   return { memory, history, host, intake, session, remote, roles, pushed, acks, launches, roleEnds, deliverFrames, observeLead };
 }
 
-function createRestartHarness(t) {
+function createRestartHarness(t, primary = false) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-restart-'));
   const userData = path.join(root, 'profile');
   fs.mkdirSync(userData, { recursive: true, mode: 0o700 });
   const project = { id: 'ssh-proj', kind: 'ssh', path: PROJECT_PATH, ssh: { host: 'example-host' } };
-  const terminalId = 'pane-ssh', memories = [], cleanups = [];
+  const terminalId = primary ? project.id : 'pane-ssh', memories = [], cleanups = [];
   t.after(async () => {
     for (const stop of cleanups) stop();
     for (const mem of memories) await mem.flush();
@@ -174,8 +174,32 @@ test('a restored SSH pre-booking cannot answer before the launch channel is call
   assert.deepEqual([premature, answer, app.launches.length], [0, false, 1]);
 });
 
+for (const thread of [null, 'thread-A']) test(`closing the primary SSH pane keeps old mail out of a fresh session (prior thread=${thread})`, async t => {
+  const h = createRestartHarness(t, true), { project, terminalId } = h;
+  const first = h.boot({ runtimeSessionId: 'A', providerSessionId: thread, presence: { state: 'offline' } });
+  first.observeLead('A', thread, 100);
+  const sent = await first.host.send(project.id, terminalId, { text: '旧留言', targets: [{ seat: 'dev' }] });
+  assert.equal(sent.deliveries[0].status, 'waiting');
+  // terminal:close disposes the session before the workspace marks the primary pane closed.
+  first.history.forgetTerminal(terminalId);
+  first.host.forgetTerminal(terminalId);
+  project.primaryTerminalClosed = true;
+  await first.memory.flush();
+  await first.history.flush();
+  first.host.dispose();
+  project.primaryTerminalClosed = false;
+  const next = h.boot({ runtimeSessionId: 'B', presence: { state: 'online' } });
+  t.after(() => next.host.dispose());
+  const chain = () => next.history.context(project.id, terminalId).segmentIds;
+  const before = chain();
+  next.observeLead('B', null, 200);
+  await next.history.flush();
+  await next.host.refreshRoom(project.id, terminalId);
+  assert.deepEqual([before, chain(), next.launches.length], [[], ['B'], 0]);
+});
+
 test('SSH pending offline mail delivered on restart shows reply after owner message and handback even after lead opens a new segment', async t => {
-  const h = createRestartHarness(t);
+  const h = createRestartHarness(t, true);
 
   // 1. Before disconnect: seg-1 is active and dev has already answered the owner once (session dev-sess-1).
   const app1 = h.boot({ runtimeSessionId: 'seg-1', providerSessionId: 'thread-1', presence: { state: 'online' } });
@@ -195,6 +219,7 @@ test('SSH pending offline mail delivered on restart shows reply after owner mess
   await app1.history.flush();
   await app1.memory.flush();
   // Simulate app quit (forgetTerminal runs during quit).
+  app1.history.forgetTerminal(h.terminalId);
   app1.host.forgetTerminal(h.terminalId);
 
   // 4. App restarts: fresh memory/history/host/intake. SSH reconnects before lead reports its new thread-2.

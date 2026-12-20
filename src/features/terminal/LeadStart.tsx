@@ -7,6 +7,7 @@ import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
 import { holdFirstMessage, takeFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
+import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { TimelineStep, UserMessage } from '../reading/feed-parts';
 import { type NativeBridge, nativeBridge } from '../native-session/native-bridge.ts';
 import { refreshNativeSession } from '../native-session/native-store.ts';
@@ -25,6 +26,9 @@ type OnAction = <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
 // and whether the CLI keeps exiting (then a new terminal of the owner's is offered for running it by hand).
 type Notice = { text: string; section?: 'agents'; seats?: true; retry?: true; exits?: true };
 type Seat = AgentProvider | null | 'unreadable';
+
+// The message box's hints, as the conversation that takes the pane over writes them: the longest that fits its line is shown.
+const hints = () => [t('给它发消息 · Enter 发送，Shift+Enter 换行'), t('给它发消息 · Enter 发送'), t('给它发消息'), t('发消息')];
 
 const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
 const failed = (): Notice => ({ text: t('没有启动成功。'), retry: true });
@@ -177,6 +181,7 @@ export function LeadStart({
     if (back) setText(current => current || back.text);
   }, [terminalId]); // eslint-disable-line react-hooks/exhaustive-deps -- asked once for each pane the box stands for
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
+  const shown = hints(), hint = useFittingHint(box, shown) || shown.at(-1)!, hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
   const block = seatBlock(seat, agents, remote), refused = remoteRefusal(agent, remote);
   const begin = (current: AgentProvider, words: string | null) => {
@@ -225,8 +230,8 @@ export function LeadStart({
     </div>
     {runningCount > 0 && <button type="button" className="text-button lead-start-running" onClick={onExpand}>{t('{count} 个终端运行中 · 点击展开', { count: runningCount })}</button>}
     <div className="reading-composer">
-      <textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={t('给它发消息 · Enter 发送，Shift+Enter 换行')}
-        onChange={event => setText(event.target.value)} onKeyDown={onKeyDown} />
+      <textarea ref={box} rows={1} value={text} aria-label={t('给 {name} 发消息', { name })} placeholder={hint} {...fullHint}
+        onChange={event => setText(event.target.value)} onKeyDown={onKeyDown} />{fullHint['aria-describedby'] && <span id={hintId} style={HIDDEN_NOTE}>{shown[0]}</span>}
       <button type="button" className="icon-button reading-send" title={t('发送')} aria-label={t('发送')} disabled={!sendable} onClick={send}><PaperPlaneRight size={15} weight="fill" /></button>
     </div>
   </div>;

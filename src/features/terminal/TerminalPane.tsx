@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Terminal, type IDisposable, type IEvent } from '@xterm/xterm';
+import { Terminal, type IBuffer, type IDisposable, type IEvent } from '@xterm/xterm';
 import { fitTerminal } from './terminal-fit';
 import type { PasteId, Result, TerminalPacket, TerminalReply, TerminalResize, TerminalView } from '../../shared/types';
 import { createTerminalLinkProvider } from './terminal-links';
@@ -19,8 +19,8 @@ const FILE_POSITION = /^(?!(?:javascript|vbscript|data|blob|about|file):)[\w.-]+
 // The terminal text weight chosen in Settings, which App writes on the document; 400 when none is chosen.
 const chosenWeight = () => Number(document.documentElement.dataset.terminalWeight) || Number(terminalOptions.fontWeight);
 
-// Private parts of xterm 6: its signal for the owner's input, and its list of writes, empty once all of them are parsed.
-type Internals = { _core?: { coreService?: { onUserInput?: IEvent<void> }; _writeBuffer?: { _writeBuffer?: unknown[] } } };
+// Private parts of xterm 6: its signal for the owner's input, its list of writes, empty once all of them are parsed, and its cursor.
+type Internals = { _core?: { coreService?: { onUserInput?: IEvent<void> }; _writeBuffer?: { _writeBuffer?: unknown[] }; buffer?: { x: number; y: number } } };
 
 // How long the history may keep its pane from being fitted: a program can print without a pause, and xterm can lose a callback.
 const REPLAY_WAIT_MS = 2000;
@@ -95,6 +95,32 @@ function outputQueue(terminal: Terminal, parsed: () => void) {
   };
 }
 
+// The cells of a row whose line goes on in the next one: the last stays empty when the wide character due there had no room.
+function rowCells(buffer: IBuffer, row: number, cols: number) {
+  const last = buffer.getLine(row)?.getCell(cols - 1), next = buffer.getLine(row + 1)?.getCell(0);
+  return next?.getWidth() === 2 && last?.getWidth() === 1 && !last.getChars() ? cols - 1 : cols;
+}
+
+// xterm 6 wraps the cursor's line anew at another width but leaves the cursor in its old column. ConPTY prints nothing on a resize: it
+// asks xterm for the cursor and goes on from there. So the cursor is put back behind the text it stood behind.
+function resizeTerminal(terminal: Terminal, cols: number, rows: number) {
+  const buffer = terminal.buffer.active, cursor = (terminal as unknown as Internals)._core?.buffer;
+  // Only these lines are wrapped anew.
+  if (!cursor || cols === terminal.cols || buffer.type !== 'normal' || !terminal.options.reflowCursorLine) return terminal.resize(cols, rows);
+  const at = buffer.baseY + buffer.cursorY;
+  let row = at, cells = buffer.cursorX;
+  while (row > 0 && buffer.getLine(row)?.isWrapped) cells += rowCells(buffer, --row, terminal.cols);
+  const start = terminal.registerMarker(row - at);
+  terminal.resize(cols, rows);
+  row = start.line;
+  start.dispose();
+  if (row < 0) return; // The line's start has left the history.
+  for (; cells >= rowCells(buffer, row, cols) && buffer.getLine(row + 1)?.isWrapped; row++) cells -= rowCells(buffer, row, cols);
+  // Behind a full row the cursor waits past its last cell, as after printing it.
+  cursor.x = cells > cols ? cols - 1 : cells;
+  cursor.y = Math.max(0, Math.min(row - buffer.baseY, rows - 1));
+}
+
 // Each part of the history is drawn at the size it was printed at, so it wraps as it did in the view that saw it live. A size
 // nothing was printed at is taken too: it can have cost that view rows.
 function drawHistory(terminal: Terminal, output: ReturnType<typeof outputQueue>, history: {
@@ -103,7 +129,7 @@ function drawHistory(terminal: Terminal, output: ReturnType<typeof outputQueue>,
   const { data, cols, rows, sizes } = history, parts = sizes?.length ? sizes : [{ at: 0, cols, rows }];
   parts.forEach(({ at, cols, rows }, index) => {
     const last = index === parts.length - 1, part = data.slice(at, parts[index + 1]?.at);
-    if (cols && rows) output.afterOutput(() => terminal.resize(cols, rows));
+    if (cols && rows) output.afterOutput(() => resizeTerminal(terminal, cols, rows));
     if (part || last) output.write(part, reply, last ? drawn : undefined);
   });
 }
@@ -213,7 +239,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   const takeSize = (packet: TerminalResize) => {
     if (packet.seq <= lastSeq) return;
     lastSeq = packet.seq;
-    output.afterOutput(() => terminal.resize(packet.cols, packet.rows));
+    output.afterOutput(() => resizeTerminal(terminal, packet.cols, packet.rows));
     // While the history is still being drawn the pane asks once it is.
     if (packet.again) { size.know(); if (live) pane.settled(); }
   };

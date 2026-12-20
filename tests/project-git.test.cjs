@@ -6,6 +6,7 @@ const os = require('node:os');
 const { promisify } = require('node:util');
 const exec = promisify(require('node:child_process').execFile);
 const { readGitRaw, parseStatus, parseHistory, parseFiles, parseDiff, ProjectGit, gitEnvironment } = require('../electron/project-git.cjs');
+const { registerGitIpc } = require('../electron/features/git/ipc.cjs');
 
 async function fixture(t) {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-git-'));
@@ -144,4 +145,114 @@ test('a file\'s changes come as hunks that can be kept (staged) or reverted one 
   assert.equal(parseDiff(await readGitRaw(f.dir, 'diff', { path: 'image.bin' })).binary, true);
   await assert.rejects(readGitRaw(sub, 'diff', { path: '../notes.txt' }), /无效的文件路径/);
   await assert.rejects(readGitRaw(sub, 'apply', { patch: '' }), /无效的补丁/);
+});
+
+test('Git stages only the selected hunk when diff.suppressBlankEmpty omits the context space', async t => {
+  const { fileDiff } = await import('../src/features/git/git-diff.ts');
+  const f = await fixture(t), name = 'notes.txt';
+  await f.git('config', 'diff.suppressBlankEmpty', 'true');
+  const base = 'start\n\nfirst\n' + 'unchanged\n'.repeat(12) + 'last\n';
+  await f.write(name, base); await f.git('add', name);
+  const first = base.replace('first', 'FIRST');
+  await f.write(name, first.replace('last', 'LAST'));
+  const diff = fileDiff(parseDiff(await readGitRaw(f.dir, 'diff', { path: name })), name);
+  await readGitRaw(f.dir, 'apply', { path: name, patch: diff.hunks[0].patch, cached: true });
+  assert.equal(await f.git('show', ':' + name), first.trim());
+});
+
+test('Git keeps, unstages and reverts only the literal file with brackets, spaces and Unicode', async t => {
+  const f = await fixture(t), name = '目录/页面 [id].tsx', neighbor = '目录/页面 i.tsx';
+  for (const file of [name, neighbor]) await f.write(file, 'base\n');
+  await f.git('add', '.'); await f.git('commit', '-m', 'base');
+  for (const file of [name, neighbor]) await f.write(file, 'edited\n');
+  const diff = async (path, staged = false) => (await readGitRaw(f.dir, 'diff', { path, staged })).output;
+  const patch = await diff(name);
+  await readGitRaw(f.dir, 'apply', { path: name, patch, reverse: true });
+  const read = file => fs.readFile(path.join(f.dir, file), 'utf8');
+  assert.deepEqual(await Promise.all([read(name), read(neighbor)]), ['base\n', 'edited\n']);
+  await f.write(name, 'edited\n');
+  await readGitRaw(f.dir, 'apply', { path: name, patch, cached: true });
+  assert.equal(await f.git('show', ':' + neighbor), 'base');
+  await f.git('add', '.');
+  await readGitRaw(f.dir, 'apply', { path: name, patch: await diff(name, true), cached: true, reverse: true });
+  assert.deepEqual(await Promise.all([f.git('show', ':' + name), f.git('show', ':' + neighbor)]), ['base', 'edited']);
+});
+
+test('Git treats * and ? literally even for index-only names on Windows', async t => {
+  const f = await fixture(t);
+  await f.write('item1.txt', 'one\n'); await f.git('add', '.');
+  const blob = await f.git('rev-parse', ':item1.txt');
+  // Windows cannot create these on disk. Only put them in the disposable index.
+  await f.git('config', 'core.protectNTFS', 'false');
+  for (const name of ['item*.txt', 'item?.txt']) {
+    await f.git('update-index', '--add', '--cacheinfo', '100644,' + blob + ',' + name);
+    const { output } = await readGitRaw(f.dir, 'diff', { path: name, staged: true });
+    await readGitRaw(f.dir, 'apply', { path: name, patch: output, cached: true, reverse: true });
+    assert.equal(await f.git('ls-files'), 'item1.txt');
+  }
+});
+
+test('Git rejects directory, mismatched and multiple paths before applying a patch', async t => {
+  const f = await fixture(t), handlers = new Map();
+  registerGitIpc({ handle: (key, fn) => handlers.set(key, fn), findProject: id => ({ id, path: f.dir }), projectGit: new ProjectGit(), affectsEditor: () => false });
+  for (const name of ['a', 'b']) await f.write('sub/' + name, 'before\n');
+  await f.git('add', '.');
+  for (const name of ['a', 'b']) await f.write('sub/' + name, 'after\n');
+  const a = await readGitRaw(f.dir, 'diff', { path: 'sub/a' }), b = await readGitRaw(f.dir, 'diff', { path: 'sub/b' });
+  for (const patch of [b.output, a.output + b.output]) {
+    await assert.rejects(handlers.get('project:git-apply')('p', patch, { path: 'sub/a', reverse: true }), /无效的补丁/);
+  }
+  await assert.rejects(readGitRaw(f.dir, 'diff', { path: 'sub' }), /无效的文件路径/);
+  assert.equal(await f.git('diff', '--name-only'), 'sub/a\nsub/b');
+});
+
+for (const content of ['fresh\n', '']) test(`Git rejects stale untracked actions after staging a ${content ? 'new' : 'blank'} file`, async t => {
+  const f = await fixture(t), name = '新 [a].txt', query = { path: name, untracked: true };
+  await f.write(name, content);
+  const fresh = parseDiff(await readGitRaw(f.dir, 'diff', query));
+  assert.equal(fresh.hunks.length, content ? 1 : 0);
+  await readGitRaw(f.dir, 'apply', { patch: fresh.patch, cached: true });
+  assert.equal((await readGitRaw(f.dir, 'diff', query)).output, '');
+  await assert.rejects(readGitRaw(f.dir, 'apply', { patch: fresh.patch, reverse: true }), /无效的补丁/);
+  assert.equal(await fs.readFile(path.join(f.dir, name), 'utf8'), content);
+  const staged = await readGitRaw(f.dir, 'diff', { path: name, staged: true });
+  await readGitRaw(f.dir, 'apply', { patch: staged.output, cached: true, reverse: true });
+  await readGitRaw(f.dir, 'apply', { patch: fresh.patch, reverse: true });
+  await assert.rejects(fs.stat(path.join(f.dir, name)), { code: 'ENOENT' });
+  assert.equal((await f.status()).total, 0);
+});
+
+test('Git stages an intent-to-add file and rejects its old worktree patch after staging', async t => {
+  const f = await fixture(t), name = 'held.txt';
+  await f.write(name, 'held\n'); await f.git('add', '-N', '--', name);
+  const { output: patch } = await readGitRaw(f.dir, 'diff', { path: name });
+  await readGitRaw(f.dir, 'apply', { path: name, patch, cached: true });
+  assert.equal(await f.git('show', ':' + name), 'held');
+  await assert.rejects(readGitRaw(f.dir, 'apply', { path: name, patch, reverse: true }), /无效的补丁/);
+  assert.equal(await fs.readFile(path.join(f.dir, name), 'utf8'), 'held\n');
+});
+
+test('Git unstages a type change with delete and add records for the same path only once', async t => {
+  const f = await fixture(t), name = 'link.txt';
+  await f.write(name, 'regular\n'); await f.git('add', name); await f.git('commit', '-m', 'base');
+  await f.write('target.txt', 'target.txt');
+  const target = await f.git('hash-object', '-w', 'target.txt');
+  await f.git('update-index', '--add', '--cacheinfo', '120000,' + target + ',' + name);
+  const { output: patch } = await readGitRaw(f.dir, 'diff', { path: name, staged: true });
+  const undo = () => readGitRaw(f.dir, 'apply', { path: name, patch, cached: true, reverse: true });
+  await undo();
+  assert.equal(await f.git('diff', '--cached'), '');
+  await assert.rejects(undo(), /无效的补丁/);
+});
+
+test('Git applies a deleted empty file as a whole without hunks', async t => {
+  const f = await fixture(t), name = 'empty';
+  await f.write(name, ''); await f.git('add', '.'); await f.git('commit', '-m', 'empty');
+  await fs.unlink(path.join(f.dir, name));
+  const { output: patch } = await readGitRaw(f.dir, 'diff', { path: name });
+  await readGitRaw(f.dir, 'apply', { patch, cached: true });
+  assert.equal((await f.status()).files[0].index, 'D');
+  await readGitRaw(f.dir, 'apply', { patch, cached: true, reverse: true });
+  await readGitRaw(f.dir, 'apply', { patch, reverse: true });
+  assert.equal(await fs.readFile(path.join(f.dir, name), 'utf8'), '');
 });

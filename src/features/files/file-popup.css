@@ -15,8 +15,10 @@
 .file-popup-body { display: flex; flex-direction: column; flex: 1; min-height: 0; overflow: hidden; }
 .file-popup-pagination { flex: none; color: var(--text-3); border-color: var(--divider); }
 .file-popup-pagination input { color: var(--text-1); background: var(--bg-input); border-color: var(--border); font: inherit; }
-.file-popup-picture { display: grid; place-items: center; min-height: 0; overflow: hidden; background: var(--bg-app); user-select: none; }
-.file-popup-picture img { display: block; max-width: calc(100vw - 64px); max-height: calc(100vh - 124px); object-fit: contain; }
+/* 16px around a picture, which give way as it needs the room. */
+.file-popup-picture { display: grid; grid-template: minmax(0, 16px) auto minmax(0, 16px) / minmax(0, 16px) auto minmax(0, 16px);
+  place-items: center; min-height: 0; overflow: hidden; background: var(--bg-app); user-select: none; }
+.file-popup-picture img { display: block; grid-area: 2 / 2; max-width: calc(100vw - 64px); max-height: calc(100vh - 124px); object-fit: contain; }
 .file-popup-picture.is-larger { cursor: zoom-in; }
 /* At its own size it fills the window and moves under the mouse; no scroll bars. */
 .file-popup-picture.is-full { display: flex; width: calc(100vw - 64px); height: calc(100vh - 124px); overflow: auto; scrollbar-width: none; cursor: grab; }

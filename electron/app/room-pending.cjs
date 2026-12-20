@@ -74,6 +74,16 @@ function lateReceipt(item, result) {
   return { ...result, target: item.target, ...(item.resentAs && { resentAs: item.resentAs }) };
 }
 
+// Pending mail proves the original exists, even when a read during resend comes back empty.
+async function readOriginal(required, read) {
+  if (!required) return read();
+  let original, cause;
+  try { original = await read(); }
+  catch (error) { cause = error; }
+  if (!original) throw new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。', { cause });
+  return original;
+}
+
 // Merge per recipient. A late receipt can settle a queued or uncertain delivery, never undo a settled one.
 function reconcile(record, original) {
   const deliveries = record.entry.deliveries.map((item, i) => {
@@ -167,22 +177,32 @@ function createRoomPending({ directory, scope, retry, publish, validate, saved, 
     if (typeof resendOf !== 'string' || !messageIdPattern.test(resendOf.toLowerCase())) return save();
     const id = resendOf.toLowerCase();
     return serialized(id, async () => {
-      const original = await latest?.(room, id);
+      // A late receipt can be durable only in the pending file when the project write failed.
+      const { record: pending } = await reopen(id, room.project.id, room.terminalId, room);
+      const original = pending?.unpublished ? pending.entry : await readOriginal(pending, () => latest?.(room, id));
       if (original?.speaker?.kind !== 'owner' || original.roomId !== room.terminalId || original.id.toLowerCase() !== id
         || !hasSegment(room, original.segmentId) || !Array.isArray(original.deliveries)) return save();
       // Resolve the old and new addresses against the same roster under the original message's lock.
-      const recipients = new Set(entry.targets.map(target => recipientOf(room, target)));
+      const targets = entry.targets, addresses = targets.map(target => recipientOf(room, target));
+      const received = new Map();
+      for (const item of original.deliveries) {
+        if (item?.target && ['delivered', 'started', 'resumed'].includes(item.status)) received.set(recipientOf(room, item.target), item.runId ?? null);
+      }
+      const recipients = new Set(addresses.filter(address => !received.has(address)));
+      if (!recipients.size) {
+        const deliveries = targets.map((target, i) => ({ target, runId: received.get(addresses[i]), status: 'delivered' }));
+        return { messageId: original.id, deliveries };
+      }
       const matches = item => item?.target && recipients.has(recipientOf(room, item.target));
       if (original.deliveries.some(item => item?.resentAs && matches(item))) throw new Error('留言编号重复。');
+      entry.targets = targets.filter((_, i) => recipients.has(addresses[i]));
       const refused = item => ['failed', 'unknown'].includes(item?.status) && matches(item);
       if (!original.deliveries.some(refused)) return save();
       const mark = item => refused(item) ? { ...item, resentAs: entry.id } : item;
-      if (!await save({ ...original, deliveries: original.deliveries.map(mark) })) return false;
-      const pending = records.get(id);
-      if (pending?.projectId === room.project.id && pending.entry.roomId === room.terminalId) {
+      await save({ ...original, deliveries: original.deliveries.map(mark) });
+      if (pending) {
         pending.entry = { ...pending.entry, deliveries: pending.entry.deliveries.map(mark) };
       }
-      return true;
     });
   }
   async function discard(id) {
@@ -258,7 +278,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, saved, 
     return record.entry.deliveries;
   }
   // A truncated file has no pane identity. Look up its ID as each pane opens, under the same lock as delivery and withdrawal.
-  async function verified(id, projectId, terminalId) {
+  async function verified(id, projectId, terminalId, resending = false) {
     let record = records.get(id);
     if (record && (record.projectId !== projectId || record.entry.roomId !== terminalId)) return;
     if (!record && !unverified.has(id) && markers.has(id)) {
@@ -277,7 +297,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, saved, 
       return;
     }
     if (!unverified.has(id)) return record;
-    const original = await saved?.(projectId, terminalId, id);
+    const original = await readOriginal(resending && record, () => saved?.(projectId, terminalId, id));
     // A readable store can still be catching up. Leave retries untouched until their owner record appears.
     if (original === null) return;
     const targets = record?.entry.targets;
@@ -314,14 +334,20 @@ function createRoomPending({ directory, scope, retry, publish, validate, saved, 
     markers.delete(id);
     unverified.delete(id);
   }
+  async function reopen(id, projectId, terminalId, room) {
+    const reopening = unverified.has(id);
+    const record = await verified(id, projectId, terminalId, !!room);
+    if (!record) return {};
+    room ??= await scope(projectId, terminalId);
+    if (reopening && !record.unpublished) recovered?.(room, record.entry, record.entry.deliveries);
+    return { record, room };
+  }
   function refresh(id, projectId, terminalId) {
     return serialized(id, async () => {
       let record, room;
-      const reopening = unverified.has(id);
       try {
-        record = await verified(id, projectId, terminalId);
+        ({ record, room } = await reopen(id, projectId, terminalId));
         if (!record) return;
-        room = await scope(projectId, terminalId);
       } catch (error) {
         // The workspace is still loading (a slow start): the mail waits for the next look.
         if (error?.notReady === true) return;
@@ -329,7 +355,6 @@ function createRoomPending({ directory, scope, retry, publish, validate, saved, 
         if (records.has(id)) await discard(id);
         return;
       }
-      if (reopening && !record.unpublished) recovered?.(room, record.entry, record.entry.deliveries);
       for (let i = 0; i < record.entry.deliveries.length; i++) {
         const item = record.entry.deliveries[i];
         if (!pendingDelivery(item)) continue;

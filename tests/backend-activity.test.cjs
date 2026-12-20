@@ -6,6 +6,7 @@ require('./fixtures/team-isolation.cjs');
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
+const os = require('node:os');
 const path = require('node:path');
 const { WorkspaceStore } = require('../electron/state.cjs');
 const { ConversationLog } = require('../electron/conversation.cjs');
@@ -19,17 +20,15 @@ const { defineMain } = require('./helpers/main-modules.cjs');
 // A project whose conversation is a native session: main's structured-event handler creates the session record from the
 // session's own "starting" event, as it does in the app.
 async function harness(t, agent = 'claude') {
-  const scratch = path.resolve(__dirname, '../.test-output/bug-fixes-work/backend/unit-tmp');
-  await fs.mkdir(scratch, { recursive: true });
-  const directory = await fs.mkdtemp(path.join(scratch, 'lifecycle-'));
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-lifecycle-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const store = new WorkspaceStore(path.join(directory, 'workspace.json'));
   const project = store.add(directory).project, id = project.id, sessions = new Map();
   let now = 2000, alerts = 0, armings = 0;
   const expectCompletion = store.expectCompletion.bind(store);
-  store.expectCompletion = (projectId, expected = true) => {
+  store.expectCompletion = (...args) => {
     const armed = project.completionArmed;
-    expectCompletion(projectId, expected);
+    expectCompletion(...args);
     if (!armed && project.completionArmed) armings++;
   };
   const context = { sessions, store, Date: class extends Date { static now() { return now; } }, now: () => now,
@@ -38,9 +37,68 @@ async function harness(t, agent = 'claude') {
     dashboard: { run() {} }, nativeSessions: { stop: async () => {}, tokenRate: () => null },
     PromptQueue, CompletionWork, ActionLog, ConversationLog, createNativeUsage, retainAgentState() {}, bindDispatchInbox() {}, t: text => text };
   defineMain(context, 'applyActivity', 'replayCompletion');
-  context.structuredEvent = createShellEvents(context).structuredEvent;
+  Object.assign(context, createShellEvents(context));
   return { project, store, context, id, s: () => sessions.get(id), alerts: () => alerts, armings: () => armings, now: value => { now = value; } };
 }
+
+async function unreadRound(t) {
+  const h = await harness(t), spec = h.context.nativeSpecs.get(h.id);
+  spec.runtimeSessionId = 'runtime';
+  let at = h.context.now();
+  const emit = (type, payload, turnId, extra) => h.context.structuredEvent(h.id, { type, payload, turnId,
+    transport: 'claude-sdk', runtimeSessionId: spec.runtimeSessionId, providerSessionId: 'provider', receivedAtMs: ++at, ...extra });
+  emit('session.state', { state: 'starting' });
+  emit('turn.started', { origin: 'user', clientMessageId: 'first' }, 'one');
+  emit('turn.completed', { status: 'completed' }, 'one');
+  assert.deepEqual([h.project.unread, h.alerts()], [1, 1]);
+  return { ...h, emit, spec };
+}
+
+test('starting another owner turn clears the old alert even if interrupted before a reload', async t => {
+  const h = await unreadRound(t), clientMessageId = 'second';
+  h.context.rememberNativeInput(h.spec, { clientMessageId, text: 'Next request' }, 'owner');
+  h.emit('input.receipt', { clientMessageId, status: 'queued' });
+  assert.equal(h.project.unread, 1);
+  h.emit('turn.started', { origin: 'user', clientMessageId }, 'two');
+  assert.deepEqual([h.project.unread, h.project.completionArmed], [0, true]);
+  h.emit('input.receipt', { clientMessageId, status: 'consumed' }, 'two');
+  h.emit('turn.completed', { status: 'interrupted' }, 'two');
+  h.emit('session.state', { state: 'idle' });
+  const saved = new WorkspaceStore(h.store.filename).findTerminal(h.id).project;
+  assert.deepEqual([h.s().codexActivity, saved.unread, saved.completionArmed, h.alerts()], ['interrupted', 0, false, 1]);
+});
+
+test('a native command that starts a turn acknowledges once and idle or background events cannot rearm it', async t => {
+  const h = await unreadRound(t);
+  h.context.rememberNativeInput(h.spec, { clientMessageId: 'compact', text: '/compact' }, 'owner');
+  h.emit('turn.started', { origin: 'user', clientMessageId: 'compact' }, 'two');
+  assert.equal(h.project.unread, 0);
+  h.emit('turn.completed', { status: 'completed' }, 'two');
+  h.emit('session.state', { state: 'idle' });
+  h.context.replayCompletion(h.project, h.s());
+  h.emit('turn.started', { origin: 'automatic', clientMessageId: 'wake' }, 'three');
+  h.emit('turn.completed', { status: 'completed' }, 'three');
+  assert.deepEqual([h.project.unread, h.armings(), h.alerts()], [1, 2, 2]);
+});
+
+test('replaying a turn and automatically continuing a restored session leave earlier completions unread', async t => {
+  const h = await unreadRound(t);
+  h.emit('turn.started', { origin: 'user', clientMessageId: 'first' }, 'one', { replay: true });
+  assert.deepEqual([h.project.unread, h.project.completionArmed], [1, false]);
+  h.context.rememberNativeInput(h.spec, { clientMessageId: 'restore', text: '继续' }, 'system');
+  h.emit('turn.started', { origin: 'automatic', clientMessageId: 'restore' }, 'two');
+  assert.deepEqual([h.project.unread, h.project.completionArmed], [1, true]);
+});
+
+test('a prompt in an ordinary terminal leaves the project completion alone', async t => {
+  const h = await unreadRound(t), id = h.store.addTerminal(h.id, { ownerShell: true });
+  const shell = { projectId: h.id, terminalId: id, sessionKey: 'fixture' };
+  h.context.sessions.set(id, shell);
+  h.context.acceptDispatchEvent = () => false;
+  h.context.acceptShellEvent = () => true;
+  h.context.onEvent({ type: 'shell-prompt', projectId: id, sessionKey: shell.sessionKey });
+  assert.deepEqual([shell.ready, h.project.unread, h.project.completionArmed], [true, 1, false]);
+});
 
 test('D1 D3 D5 real CLI shell then compact completes and notifies once through the product main process', {
   skip: !process.env.AGENTRIX_REAL_CLAUDE && 'set AGENTRIX_REAL_CLAUDE', timeout: 60000,

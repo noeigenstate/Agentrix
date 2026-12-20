@@ -8,6 +8,7 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const tokens = require('../src/features/reading/mention-tokens.ts');
 const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets, watchRoomSent,
   withdrawFromRoom, withoutMention, withReceipts } = require('../src/features/reading/room-mentions.ts');
+const { wordsOn } = require('../src/shared/room-types.ts');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
 const { findFiles } = require('../electron/project-files.cjs');
 
@@ -30,6 +31,16 @@ afterEach(() => { if (previousWindow) Object.defineProperty(globalThis, 'window'
 const searches = [];
 const withMain = room => Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: Object.assign(new EventTarget(), { agentrix: {
   findFiles: async (projectId, query) => { searches.push(query); return { ok: true, value: FILES }; }, room } }) });
+// Main's answer to a send it took: under the id the message went out with.
+const taken = deliveries => async (_project, _terminal, { messageId }) => ({ ok: true, value: { messageId, deliveries } });
+// The real bubbles, their surroundings plain.
+const bubbleParts = () => hookHarness('src/features/reading/PendingPromptEntries.tsx', {
+  '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
+  './Timeline': { TimelineStep: ({ children, who }) => React.createElement('section', { 'data-who': who }, children) },
+  './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
+  './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
+  './message-quote': require('../src/features/reading/message-quote.ts'), './time': time,
+}).load('src/features/reading/PendingPromptEntries.tsx');
 
 test('members match by name or seat in main’s order, the lead first; a path’s characters leave only files, and a marked member is not listed again', () => {
   const names = (query, marked = []) => memberMatches(TEAM, query, marked).map(({ member, lead }) => `${member.name}${lead ? '*' : ''}`);
@@ -306,7 +317,7 @@ test('a message to members is a bubble at once, takes main’s receipt per membe
   assert.deepEqual(await going, { error: null, deliveries: each, missed: [] }, 'the caller is told of each, not only the bubble');
   assert.deepEqual(roomSent('room-t')[0].deliveries, each);
 
-  withMain({ send: async () => ({ ok: true, value: { messageId: 'm2', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'failed', reason: 'not_running' }] } }) });
+  withMain({ send: taken([{ target: { seat: 'review' }, runId: null, status: 'failed', reason: 'not_running' }]) });
   assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-t', text: 'again', targets: [TEAM[3]] }),
     { error: null, deliveries: [{ name: '审查', seat: 'review', status: 'failed', reason: 'not_running' }], missed: [] },
     'every member failed: the bubble stays with its reason and the words go back');
@@ -317,9 +328,46 @@ test('a message to members is a bubble at once, takes main’s receipt per membe
   assert.deepEqual(roomSent('room-t').map(message => message.text), ['check this', 'again'], 'a refused message leaves no bubble');
 });
 
+// Main answers a send under the id the window gave the message; another id names the message everybody had already, so nothing new was sent.
+test('a message sent again that everybody has by now leaves the first bubble alone, with main’s word on it, and nobody as failed', async () => {
+  const say = status => TEAM.slice(1, 3).map(({ seat }) => ({ target: { seat }, runId: null, status })), targets = TEAM.slice(1, 3);
+  const bubbles = () => roomSent('room-again').map(({ messageId, state, deliveries }) => [messageId, state, deliveries.map(({ status }) => status)]);
+  const send = (messageId, answer, resendOf) => {
+    withMain({ send: async () => answer }); return sendToRoom({ projectId: 'p1', terminalId: 'room-again', messageId, text: 'check this', targets, resendOf }); };
+  const ok = (messageId, status) => ({ ok: true, value: { messageId, deliveries: say(status) } });
+  for (const before of ['unknown', 'failed']) {
+    const first = `first-${before}`, kept = bubbles(); await send(first, ok(first, before));
+    const result = await send(`again-${before}`, ok(first, 'delivered'), first);
+    assert.deepEqual([result.error, result.deliveries.map(({ status }) => status), result.missed], [null, ['delivered', 'delivered'], []]);
+    assert.deepEqual(bubbles(), [...kept, [first, 'answered', ['delivered', 'delivered']]], before);
+    assert.equal(wordsOn('room-again', `again-${before}`), undefined, 'main has no message by the new id');
+  }
+});
+
+test('a message sent again names on its bubble only whom main sent it to now; who had the first one by then is told on that one alone', async () => {
+  const { RoomSentEntries } = bubbleParts(), word = (seat, status, more) => ({ target: { seat }, runId: null, status, ...more });
+  const drawn = () => RoomSentEntries({ messages: roomSent('room-part') }).map(node => renderToStaticMarkup(node).replace(/<[^>]+>/g, '|').replace(/\|+/g, '|'));
+  const tell = (messageId, ...deliveries) => window.dispatchEvent(new CustomEvent('agentrix:room-told', { detail: { terminalId: 'room-part', messages: [{ messageId, deliveries }] } }));
+  const send = (messageId, main, resendOf) => { withMain({ send: main });
+    return sendToRoom({ projectId: 'p1', terminalId: 'room-part', messageId, text: '请复查', targets: TEAM.slice(1, 4), resendOf }); };
+  await send('first', taken(['backend', 'frontend', 'review'].map(seat => word(seat, 'unknown'))));
+  assert.deepEqual(drawn(), ['|@后端| |@前端| |@审查| 请复查|后端 送达状态未知；前端 送达状态未知；审查 送达状态未知|'], 'a send of its own names everyone');
+  const result = await send('again', (...args) => {
+    tell('first', word('backend', 'delivered'), word('frontend', 'delivered'), word('review', 'failed', { resentAs: 'again' }));
+    return taken([word('review', 'waiting')])(...args);
+  }, 'first');
+  assert.deepEqual(result, { error: null, deliveries: [{ name: '审查', seat: 'review', status: 'waiting' }], missed: [] });
+  const [first, again] = drawn();
+  assert.match(first, /^\|@后端\| \|@前端\| \|@审查\| 请复查\|后端 已送达；前端 已送达\|/);
+  assert.equal(again, '|@审查| 请复查|等审查上线|');
+  tell('again', word('review', 'delivered'));
+  assert.equal(drawn()[1], '|@审查| 请复查|已送达|', 'the one receipt leaves its name to the mark');
+  assert.deepEqual(roomSent('room-part')[1].deliveries, [{ name: '审查', seat: 'review', status: 'delivered' }], 'and a later word still knows the member by name');
+});
+
 test('a message the lead got as well adds no bubble of its own: main records it as the lead’s too, and a member it never reached is named', async () => {
   const sent = [];
-  withMain({ send: async (...args) => { sent.push(args); return { ok: true, value: { messageId: 'm9', deliveries: [
+  withMain({ send: async (...args) => { sent.push(args); return { ok: true, value: { messageId: args[2].messageId, deliveries: [
     { target: { seat: 'backend' }, runId: 'r-b', status: 'delivered' }, { target: { seat: 'test' }, runId: null, status: 'failed', reason: '会话无法恢复' }] } }; } });
   const before = roomSent('room-lead').length;
   const result = await sendToRoom({ projectId: 'p1', terminalId: 'room-lead', text: '目前还有遗留问题吗', targets: [TEAM[1], TEAM[4]], withLead: true });
@@ -331,14 +379,7 @@ test('a message the lead got as well adds no bubble of its own: main records it 
 });
 
 test('the bubble says whom it went to and each receipt in the pending bubbles’ words, a member that never got it in the warning line', () => {
-  const harness = hookHarness('src/features/reading/PendingPromptEntries.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
-    './Timeline': { TimelineStep: ({ children, who }) => React.createElement('section', { 'data-who': who }, children) },
-    './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
-    './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
-    './message-quote': require('../src/features/reading/message-quote.ts'), './time': time,
-  });
-  const { RoomSentEntries, withRoomSent, missedWords, UserMessage } = harness.load('src/features/reading/PendingPromptEntries.tsx');
+  const { RoomSentEntries, withRoomSent, missedWords, UserMessage } = bubbleParts();
   const html = messages => renderToStaticMarkup(React.createElement(React.Fragment, null, RoomSentEntries({ messages })));
   // A message the lead got with a role is the lead's one bubble with every mark; a role it never reached is named in words.
   assert.match(renderToStaticMarkup(React.createElement(UserMessage, { text: '@总指挥 @测试 目前还有遗留问题吗', lead: '总指挥', members: ['总指挥', '测试'] })),
@@ -370,13 +411,11 @@ test('the bubble says whom it went to and each receipt in the pending bubbles’
 });
 
 test('a message kept for an offline member is waiting, not delivered: the words stay out of the box and the bubble keeps main’s reason and deadline', async () => {
-  withMain({ send: async () => ({ ok: true, value: { messageId: 'm-wait', deliveries: [
-    { target: { seat: 'review' }, runId: null, status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }] } }) });
+  withMain({ send: taken([{ target: { seat: 'review' }, runId: null, status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }]) });
   assert.deepEqual(await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '上线后看下', targets: [TEAM[3]] }),
     { error: null, deliveries: roomSent('room-wait')[0].deliveries, missed: [] }, 'main keeps it: nothing is named as missed');
   assert.deepEqual(roomSent('room-wait')[0].deliveries, [{ name: '审查', seat: 'review', status: 'waiting', reason: '它的命令行没装', expiresAt: 1000 }]);
-  withMain({ send: async () => ({ ok: true, value: { messageId: 'm-q', deliveries: [
-    { target: { seat: 'backend' }, runId: null, status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }] } }) });
+  withMain({ send: taken([{ target: { seat: 'backend' }, runId: null, status: 'queued', blockedBy: { seat: 'frontend', name: '前端' }, accessNote: 'scope_required' }]) });
   const queued = await sendToRoom({ projectId: 'p1', terminalId: 'room-wait', text: '改下接口', targets: [TEAM[1]] });
   assert.deepEqual(roomSent('room-wait')[1].deliveries, queued.deliveries);
   assert.deepEqual(queued.deliveries, [{ name: '后端', seat: 'backend', status: 'queued', blockedBy: '前端', accessNote: 'scope_required' }]);
@@ -417,15 +456,7 @@ test('a bubble takes the receipts main pushed later by its message id: waiting b
 });
 
 test('the receipts say waiting for an offline member and queued behind a role in the quiet line, with 撤回 and 重新发送 only where the view gives them', () => {
-  const harness = hookHarness('src/features/reading/PendingPromptEntries.tsx', {
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill },
-    './Timeline': { TimelineStep: ({ children, who }) => React.createElement('section', { 'data-who': who }, children) },
-    './Markdown': { Markdown: ({ text }) => React.createElement('div', null, text) }, './UserAvatar': { UserAvatar: () => null },
-    './file-popup': { showPopup() {} }, './pasted-pictures': { withPictures: (text, images) => ({ text, images: images ?? [] }) },
-    './message-quote': require('../src/features/reading/message-quote.ts'),
-    './time': time,
-  });
-  const { DeliveryNotes } = harness.load('src/features/reading/PendingPromptEntries.tsx');
+  const { DeliveryNotes } = bubbleParts();
   const html = props => renderToStaticMarkup(React.createElement(DeliveryNotes, props));
   const waiting = { name: '后端', seat: 'backend', status: 'waiting', reason: '还没给它配模型' };
   const alone = html({ deliveries: [waiting] });
@@ -502,11 +533,11 @@ test('the bubble of a message sent from here never offers 重新发送, the room
 
 test('the bubbles go with their terminal when it closes, a late answer brings none back, and another terminal closing takes none', async () => {
   const { workspaceShown } = require('../src/shared/workspace-gone.ts'), show = (...ids) => workspaceShown([{ id: 'p1', terminals: ids.map(id => ({ id })) }]);
-  const ok = { ok: true, value: { messageId: 'm-gone', deliveries: [{ target: { seat: 'review' }, runId: null, status: 'delivered' }] } };
+  const got = [{ target: { seat: 'review' }, runId: null, status: 'delivered' }], ok = { ok: true, value: { messageId: 'm-gone', deliveries: got } };
   const say = (terminalId, text) => sendToRoom({ projectId: 'p1', terminalId, text, targets: [TEAM[3]] }), texts = id => roomSent(id).map(message => message.text);
   let told = 0; const stop = watchRoomSent(() => { told++; });
   show('gone-a', 'gone-b', 'gone-c');
-  withMain({ send: async () => ok });
+  withMain({ send: taken(got) });
   await say('gone-a', 'before'); await say('gone-b', 'kept');
   show('gone-a', 'gone-b');
   assert.deepEqual([texts('gone-a'), texts('gone-b')], [['before'], ['kept']], 'a terminal that stays in the workspace, on screen or not, keeps its bubbles');

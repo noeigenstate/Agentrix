@@ -2,30 +2,49 @@ import { useCallback, useEffect, useState } from 'react';
 import { ArrowClockwise, ArrowCounterClockwise, Check, GitDiff as GitDiffIcon, PencilSimple, SpinnerGap, ChatsCircle, X } from '@phosphor-icons/react';
 import type { GitDiff, GitHunk } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { fileDiff, newFileModes, type GitDiffMode } from './git-diff';
+import { gitMark } from './git-status';
 
-type GitDiffMode = 'worktree' | 'staged' | 'untracked';
+type Shown = { diff: GitDiff; mode: GitDiffMode };
+async function readChanges(projectId: string, filePath: string, mode: GitDiffMode) {
+  const status = mode === 'untracked' ? await window.agentrix.gitStatus(projectId) : null;
+  // A list that cannot be read (too long for the main process) says no more of this file than a cut-off one.
+  const modes = status ? newFileModes(status.ok ? status.value : { files: [], truncated: true }, filePath) : [mode];
+  let value: Shown | null = null;
+  for (const actual of modes) {
+    const result = await window.agentrix.gitDiff(projectId, filePath, { staged: actual === 'staged', untracked: actual === 'untracked' });
+    if (!result.ok) return result;
+    value = { diff: fileDiff(result.value, filePath), mode: actual };
+    if (value.diff.patch) break;
+  }
+  return { ok: true as const, value };
+}
 
 // One changed file from the Git sidebar, shown as git shows it: the lines that went away in red, the lines
 // that came in green, numbered on both sides. Each hunk is decided on its own: kept (staged, so it leaves the
 // working-tree list) or put back the way it was. A staged hunk can be taken out of the index again.
+// mode is the list the file was opened from; what is drawn follows the state git reports at each read.
 export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, onError, onChanged }: {
   projectId: string; filePath: string; mode: GitDiffMode;
   onClose: () => void; onOpenFile: () => void; onError: (message: string) => void; onChanged: () => void;
 }) {
-  const [diff, setDiff] = useState<GitDiff | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
-  const staged = mode === 'staged', untracked = mode === 'untracked';
   useEffect(() => {
     let active = true; setLoading(true);
-    window.agentrix.gitDiff(projectId, filePath, { staged, untracked }).then(result => {
+    readChanges(projectId, filePath, mode).then(result => {
       if (!active) return;
-      if (result.ok) { setDiff(result.value); setError(''); } else { setDiff(null); setError(result.error); }
-    }).catch(err => { if (active) { setDiff(null); setError(String(err)); } }).finally(() => { if (active) setLoading(false); });
+      if (result.ok) { setShown(result.value); setError(''); } else { setShown(null); setError(result.error); }
+    }).catch(err => { if (active) { setShown(null); setError(String(err)); } }).finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
-  }, [projectId, filePath, staged, untracked, revision]);
+  }, [projectId, filePath, mode, revision]);
+  const diff = shown?.diff, current = shown?.mode || mode;
+  const staged = current === 'staged', untracked = current === 'untracked';
+  // Until the next read is in, the hunks drawn are those of the state before it.
+  const waiting = busy || loading;
 
   // Applies one hunk's patch (or the whole file's) and shows what is left.
   const apply = useCallback(async (patch: string, options: { reverse?: boolean; cached?: boolean }) => {
@@ -56,7 +75,7 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
-    {hunks.map((hunk, index) => <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} disabled={busy || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
+    {hunks.map((hunk, index) => <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} disabled={waiting || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
       onKeep={() => void keep(hunk.patch)} onRevert={staged ? undefined : () => void revert(hunk.patch, 1)} />)}
   </div>;
 
@@ -65,8 +84,8 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
     <div className="file-preview-toolbar"><span title={filePath}>{filePath.split('/').join('  /  ')}</span><div>
       <span className="git-diff-summary">{staged ? t('已暂存') : untracked ? t('新文件') : t('工作区更改')}{diff && !diff.binary ? ` · +${diff.added} −${diff.removed}` : ''}</span>
       {hunks.length > 1 && diff?.text && <>
-        <button className="preview-option editor-action" disabled={busy} title={keepTitle} onClick={() => void keep(diff.patch)}><Check size={14} />{staged ? t('全部取消暂存') : t('全部保留')}</button>
-        {!staged && <button className="preview-option editor-action git-revert" disabled={busy} title={revertTitle} onClick={() => void revert(diff.patch, hunks.length)}><ArrowCounterClockwise size={14} />{t('全部还原')}</button>}
+        <button className="preview-option editor-action" disabled={waiting} title={keepTitle} onClick={() => void keep(diff.patch)}><Check size={14} />{staged ? t('全部取消暂存') : t('全部保留')}</button>
+        {!staged && <button className="preview-option editor-action git-revert" disabled={waiting} title={revertTitle} onClick={() => void revert(diff.patch, hunks.length)}><ArrowCounterClockwise size={14} />{t('全部还原')}</button>}
       </>}
       <button className="preview-option editor-action" onClick={onOpenFile}><PencilSimple size={15} />{t('打开文件')}</button>
       <button className="icon-button" disabled={busy} title={t('刷新更改')} aria-label={t('刷新更改')} onClick={() => setRevision(value => value + 1)}><ArrowClockwise size={16} className={loading ? 'loading-spinner' : undefined} /></button>
@@ -87,9 +106,11 @@ function HunkView({ hunk, index, disabled, keepLabel, keepTitle, revertTitle, on
     else if (line.type === '+') added++;
   }
   const title = t('第 {n} 处', { n: index + 1 });
+  // A hunk without lines is the whole file's change, headed by git's "new file mode", "deleted file mode" or "old mode".
+  const place = hunk.lines.length ? t('原第 {line} 行起', { line: hunk.oldStart }) : t(gitMark(hunk.header.startsWith('new') ? 'A' : hunk.header.startsWith('deleted') ? 'D' : 'M').title);
   return <div className="git-hunk" role="listitem" aria-label={t('第 {n} 处更改', { n: index + 1 })}>
     <div className="git-hunk-bar">
-      <span title={hunk.header}>{title} · {t('原第 {line} 行起', { line: hunk.oldStart })} · <b className="git-added">+{added}</b> <b className="git-deleted">−{removed}</b></span>
+      <span title={hunk.header}>{title} · {place} · <b className="git-added">+{added}</b> <b className="git-deleted">−{removed}</b></span>
       <button type="button" className="git-hunk-action git-keep" disabled={disabled} title={keepTitle} aria-label={`${keepLabel} ${title}`} onClick={onKeep}><Check size={13} weight="bold" />{keepLabel}</button>
       {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} title={revertTitle} aria-label={`${t('还原')} ${title}`} onClick={onRevert}><ArrowCounterClockwise size={13} weight="bold" />{t('还原')}</button>}
     </div>

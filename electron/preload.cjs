@@ -142,7 +142,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   onVoiceCorrected: callback => listen('voice:corrected', callback),
   pasteTerminal: (id, text, sessionId) => ipcRenderer.invoke('terminal:paste', id, text, sessionId),
   onTerminalPaste: callback => listen('terminal:paste', callback),
-  readFile: (id, relativePath, pageIndex = 0) => ipcRenderer.invoke('project:file', id, relativePath, pageIndex),
+  readFile: (id, relativePath, page = 0) => ipcRenderer.invoke('project:file', id, relativePath, page),
   saveFile: (id, relativePath, pageIndex, revision, content) => ipcRenderer.invoke('project:save-file', id, relativePath, pageIndex, revision, content),
   confirmEditorClose: filename => ipcRenderer.invoke('editor:confirm-close', filename),
   editorDirty: (dirty, id, filename) => ipcRenderer.send('editor:dirty', dirty, id, filename),

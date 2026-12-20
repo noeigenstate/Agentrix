@@ -58,9 +58,20 @@ test('failed workspace saves allow the same completion and acknowledgment to be 
   store.expectCompletion(id);
   fail(() => store.complete(id, 'turn'));
   assert.equal(store.complete(id, 'turn'), true);
+  fail(() => store.expectCompletion(id, true, { acknowledge: true }));
   fail(() => store.acknowledge(id));
   store.acknowledge(id);
   assert.equal(store.complete(id, 'background'), false);
+});
+
+test('an owner turn acknowledges even when already armed, without repeating the save', t => {
+  const { store, project } = fixture(t);
+  store.expectCompletion(project.id);
+  store.complete(project.id, 'previous');
+  store.expectCompletion(project.id);
+  const save = t.mock.method(store, 'save');
+  for (let i = 0; i < 2; i++) store.expectCompletion(project.id, true, { acknowledge: true });
+  assert.deepEqual([project.unread, project.completionArmed, save.mock.callCount()], [0, true, 1]);
 });
 
 test('E5 local project identity follows the filesystem spelling on case-insensitive volumes', t => {

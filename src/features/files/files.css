@@ -17,16 +17,18 @@
 .explorer-title-label { color: var(--text-3); }
 .explorer-title-name { font-weight: var(--fw-strong); }
 .explorer-folder { flex-shrink: 0; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
-/* Three tabs and the file actions share a row; where they do not fit (a narrow bar with counts) the actions wrap under the tabs.
+/* Three tabs and the file actions share a row. Where they do not fit (a narrow bar with counts) the actions wrap under the tabs, yet take no height there (their negative
+   margin): hidden, the bar clips them, so they leave no blank line and take no click from the tree; shown, they lie over the tree's top right corner.
    Agent / 文件 / Git: 32px controls in the regular UI size, the open one on the hover grey; the counts are plain meta-grey numbers. */
-.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: var(--space-1); min-width: 0; margin: var(--space-2); }
+.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: var(--space-2); overflow: clip; overflow-clip-margin: 4px; }
 .explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
 .explorer-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-3); border: 0;
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
-.explorer-tools { display: flex; flex-shrink: 0; gap: 2px; opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.explorer-tools { position: relative; z-index: 1; display: flex; align-self: flex-start; flex-shrink: 0; gap: 2px; margin: 0 0 calc(-1 * var(--h-control)) auto; border-radius: var(--radius-control);
+  background: var(--bg-sidebar); opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
 .explorer-tabs button { transition: transform var(--motion-press) var(--ease-out); }
 .explorer-tabs button:active { transform: scale(.97); }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
@@ -34,7 +36,8 @@
 .explorer-more-menu { width: 224px; }
 .explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools,
 .explorer-tools:focus-within { opacity: 1; }
-@media (hover: none) { .explorer-tools { opacity: 1; } }
+.explorer-content:has(.explorer-title:hover) .explorer-bar, .explorer-bar:is(:hover, :has(.explorer-tools:focus-within)) { overflow: visible; }
+@media (hover: none) { .explorer-bar { overflow: visible; } .explorer-tools { margin-bottom: 0; opacity: 1; } }
 /* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }
 /* From 150% scale Chromium composites every scroller, and words on a layer without an opaque background of their own lose their sub-pixel edges: so each
@@ -186,11 +189,13 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .editor-gutter { flex: none; overflow: hidden; box-sizing: border-box; padding: 0 12px 0 18px; border-right: 1px solid var(--divider); font: 400 14px/1.7 var(--font-mono); text-align: right; color: var(--text-3); user-select: none; }
 .editor-gutter > div > span { position: relative; display: block; }
 .editor-gutter .is-current { color: var(--text-1); }
-/* Git in the editor: change bars in the gutter (a bar where lines were added or modified, a notch where lines were deleted); these markers keep their meaning colours. */
-.editor-gutter :is(.git-added, .git-modified)::before { content: ''; position: absolute; left: 5px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; }
+/* Git in the editor: change bars in the gutter (a bar where lines were added or modified, a notch where lines were deleted); these markers keep their meaning colours.
+   They stand in the gutter's 18px left padding, 5px from its edge; a number's own box starts after that padding. */
+.editor-gutter :is(.git-added, .git-modified)::before { content: ''; position: absolute; left: -13px; top: 2px; bottom: 2px; width: 3px; border-radius: 2px; }
 .editor-gutter .git-added::before { background: #5ccf88; }
 .editor-gutter .git-modified::before { background: #5aa4f5; }
-.editor-gutter :is(.git-deleted-after, .git-deleted-before)::after { content: ''; position: absolute; left: 4px; border-left: 6px solid #ef6461; border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
+.editor-gutter :is(.git-deleted-after, .git-deleted-before)::after { content: ''; position: absolute; left: -14px; border-left: 6px solid #ef6461;
+  border-top: 4px solid transparent; border-bottom: 4px solid transparent; }
 .editor-gutter .git-deleted-after::after { bottom: -4px; }
 .editor-gutter .git-deleted-before::after { top: -4px; }
 .editor-surface { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }

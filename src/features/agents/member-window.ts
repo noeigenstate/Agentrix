@@ -89,9 +89,10 @@ export function routeOf(progress: RunProgress, t: Translate): { cut: boolean; pa
     parts: tail.map((item, index) => ({ word: phaseVisit(item.phase, item.visit, t), current: !!progress.current && index === tail.length - 1 })) };
 }
 
-// The up-to-three counts main picked, in words; none yet reads 刚开始.
-export function countWords(counts: readonly Count[], t: Translate): { key: string; text: string; bad: boolean }[] {
-  if (!counts.length) return [{ key: 'start', text: t('刚开始'), bad: false }];
+const JUST_STARTED = 60_000;
+// The up-to-three counts main picked, in words; with none yet a run in its first minute (elapsed, ms) reads 刚开始, an older one has no line.
+export function countWords(counts: readonly Count[], elapsed: number, t: Translate): { key: string; text: string; bad: boolean }[] {
+  if (!counts.length) return elapsed < JUST_STARTED ? [{ key: 'start', text: t('刚开始'), bad: false }] : [];
   const words: Record<Count['key'], (count: Count) => string> = {
     edited: count => t('改了 {count} 个文件', { count: count.value }),
     checks: count => count.failed ? t('检查 {count} 项 · {failed} 项没过', { count: count.value, failed: count.failed }) : t('检查 {count} 项 · 全部通过', { count: count.value }),
@@ -181,5 +182,5 @@ export const logAfterSteps = (state: LogFollow, added: number): LogFollow => add
 export const logScrolled = (state: LogFollow, atEnd: boolean): LogFollow => atEnd ? LOG_START : state.following ? { following: false, unread: 0 } : state;
 export const atLogEnd = (node: { scrollHeight: number; scrollTop: number; clientHeight: number }) => node.scrollHeight - node.scrollTop - node.clientHeight <= 24;
 
-// A step's time of day, 14:07.
-export const clockOf = (at: number) => { const date = new Date(at); return `${date.getHours()}:${String(date.getMinutes()).padStart(2, '0')}`; };
+// A step's time of day, 07:02, as the roles' talk among the steps writes it (src/features/room/RoomTalk.tsx).
+export const clockOf = (at: number) => new Date(at).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', hour12: false });

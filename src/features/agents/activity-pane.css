@@ -118,8 +118,9 @@
 .activity-pane .activity-api > .activity-card-title { margin-bottom: 8px; }
 /* Each agent's connection rows and meters share the same label column. */
 .api-agents { display: grid; gap: 8px; }
-.api-agent { display: grid; gap: 4px; min-width: 0; }
-.api-agent-title { margin: 0; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
+/* Its rows stand 2px apart, whichever list they are in; its name 4px above the first. */
+.api-agent { display: grid; gap: 2px; min-width: 0; }
+.api-agent-title { margin: 0 0 2px; font-size: 13px; font-weight: 600; line-height: 20px; color: var(--flow-ink); }
 h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* A newer release of the CLI: a quiet word after its name that opens the agents settings (AgentsSettings.tsx). */
 .api-agent-update { flex: none; margin-left: 4px; padding: 0 6px; border: 1px solid var(--border-hover); border-radius: 999px; font: inherit; font-size: 11px; font-weight: 500;
@@ -208,6 +209,13 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
   display: inline-block; margin-inline-start: 4px; vertical-align: middle;
 }
 
+/* In a narrow pane (a zoomed or small window) the label columns give the models' names the room they need, all by the same width so they stay in line. */
+@container activity (max-width: 280px) {
+  .activity-metric { grid-template-columns: 68px minmax(0, 1fr) 48px; }
+  .api-row { grid-template-columns: 68px minmax(0, 1fr); }
+  .activity-routing-rows { --routing-label-width: 68px; }
+  .activity-routing-rows:lang(en) { --routing-label-width: 80px; }
+}
 /* Keep quota values and warnings visible. Secondary usage details give up their lines before the routing rows change columns. */
 @container activity (max-height: 820px) {
   .api-agent [data-usage-detail] { display: none; }

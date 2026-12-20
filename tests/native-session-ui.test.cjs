@@ -1703,7 +1703,8 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
   const sends = [], talks = [];
   let answer = delivered('backend');
   const view = sessionView(ev => [ev('session.state', { state: 'running', reason: null })], { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } },
-    { room: { members: async () => ({ ok: true, value: TEAM }), send: async (...args) => { talks.push(args); return answer; } } });
+    { room: { members: async () => ({ ok: true, value: TEAM }), send: async (...args) => { talks.push(args);
+      return answer.ok ? { ok: true, value: { ...answer.value, messageId: args[2].messageId } } : answer; } } });
   globalThis.window.agentrix.findFiles = async () => ({ ok: true, value: [{ path: 'src/a.ts', kind: 'file' }] });
   const marks = () => view.find(node => node.type === view.parts.MentionTargets)?.props.targets.map(target => target.seat);
   const pick = async name => { view.box().props.ref.current = caretAt(name.length + 1); view.type(`@${name}`); view.tree(); t.mock.timers.tick(100); await settle(); keyIn(view, 'Enter'); view.tree(); };
@@ -3262,6 +3263,22 @@ test('every way to send a message again tells main which one it was: a draft tak
   room.push('m4', { backend: 'failed' });
   room.run(view).props.resend.send('m4', { text: 'old', images: [] }, [{ name: '后端', seat: 'backend', status: 'failed' }]); await card.draw(view);
   assert.deepEqual(named, [null, card.ids[0], null, 'm4']);
+});
+
+test('a draft in doubt sent again: one everybody has by now leaves the first message alone and no draft; sent, refused for now or with an id in use it goes as any send', async t => {
+  const refusal = error => async () => ({ ok: false, error }), DOUBTED = ['old', ['unknown']];
+  for (const [name, answer, bubbles, left] of [
+    ['everybody has it', async first => ({ ok: true, value: { ...roomAnswer({ backend: 'delivered' }).value, messageId: first } }), [['old', ['delivered']]], []],
+    ['one did not', async (_, messageId) => ({ ok: true, value: { ...roomAnswer({ backend: 'delivered' }).value, messageId } }), [DOUBTED, ['old', ['delivered']]], []],
+    ['the original cannot be read', refusal('项目记录暂时读不了'), [DOUBTED], [['old', MARKED]]], ['the id is in use', refusal('留言编号重复。'), [DOUBTED], [['old', MARKED]]]]) {
+    const card = switchCard(t), view = card.open('rs1'), drawn = () => view.parts.roomSent('t1').slice(from)
+      .map(({ text, deliveries }) => [text.split('\n').at(-1), deliveries.map(({ status }) => status)]);
+    const from = view.parts.roomSent('t1').length;
+    card.role = async () => roomAnswer({ backend: 'unknown' }); await card.write(view, 'old'); await card.post(view);
+    window.agentrix.room.send = (_project, _terminal, { messageId, resendOf }) => { assert.equal(resendOf, card.ids[0]); return answer(resendOf, messageId); };
+    card.takeBack(view); await card.post(view); await card.draw(view);
+    assert.deepEqual([drawn(), card.unsent(view)], [bubbles, left], name);
+  }
 });
 
 // What the room has of the owner's message in words alone, and what went to main's room by each send: the members, the words and the message it sends again.

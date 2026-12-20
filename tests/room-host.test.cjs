@@ -539,6 +539,110 @@ test('a saved resend marks only matching refusals across lead switches, withdraw
   last.dispose();
 });
 
+for (const published of [true, false]) test(`a receipt arriving during the resend id check skips only the member who already got the message (published=${published})`, async t => {
+  const late = Promise.withResolvers(), revised = Promise.withResolvers(), received = [], original = randomUUID(), retry = randomUUID();
+  const f = hostFixture(t, async (_pane, call, _text, id) => {
+    if (id === original) return call === 'dispatch:r' ? { status: 'unknown', late: late.promise } : { status: 'rejected' };
+    received.push(call);
+    return { status: 'delivered' };
+  });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  bindMember(f, 'r', 'developer/backend');
+  bindMember(f, 'd', 'docs');
+  const { host, pushed } = f.makeHost({ async openProjectMemory(project, op, data, cwd) {
+    if (data.sentId === retry) { late.resolve({ status: 'consumed' }); await revised.promise; }
+    const entry = data.entries?.[0]?.metadata?.roomEntry;
+    if (!published && entry?.id === original && entry.deliveries?.[0].status === 'delivered') return { available: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, published ? assert.fail : error => { assert.equal(error.message, '项目记录暂时无法保存送达状态。'); revised.resolve(); }, undefined, [], entry => {
+    if (entry.id === original && entry.deliveries?.[0].status === 'delivered') revised.resolve();
+  });
+  t.after(() => host.dispose());
+  const send = payload => host.send(f.project.id, f.terminalId, { text: '原文', ...payload });
+  const backend = { seat: 'backend' }, docs = { seat: 'docs' };
+  await send({ messageId: original, targets: [{ runId: 'r' }, docs] });
+  const result = await send({ messageId: retry, resendOf: original, targets: [backend, docs] });
+  assert.deepEqual([received, pushed.find(entry => entry.id === retry).targets, result.deliveries.map(item => item.target)], [['dispatch:d'], [docs], [docs]]);
+  const again = randomUUID(), targets = [backend, { runId: 'r' }];
+  assert.deepEqual(await send({ messageId: again, resendOf: original, targets }),
+    { messageId: original, deliveries: [backend, { runId: 'r' }].map(target => ({ target, runId: 'r', status: 'delivered' })) });
+  assert.deepEqual([received, pushed.some(entry => entry.id === again)], [['dispatch:d'], false]);
+  await assert.rejects(send({ messageId: retry, resendOf: original, targets: [backend] }), { message: '留言编号重复。' });
+});
+
+for (const [waiting, empty] of [[true, false], [false, false], [true, true]]) test(`an unreadable original blocks a resend after restart (waiting=${waiting}, empty=${empty})`, async t => {
+  const original = randomUUID(), retry = randomUUID(), received = [];
+  const f = hostFixture(t, async (_pane, call, _text, id) => {
+    received.push(call);
+    return { status: id === original && call === 'dispatch:d' ? 'rejected' : 'delivered' };
+  });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true }, { id: 'qa', name: '测试', enabled: true, presence: { state: 'offline' } });
+  f.seats.effective.docs = f.seats.effective.qa = { model: 'sonnet' };
+  bindMember(f, 'r', 'backend');
+  bindMember(f, 'd', 'docs');
+  const directory = f.history.pendingDirectory, file = path.join(directory, original + '.json');
+  const targets = [{ seat: 'backend' }, { seat: 'docs' }], qa = { seat: 'qa' };
+  const first = f.makeHost(f.memory, assert.fail, directory).host;
+  await first.send(f.project.id, f.terminalId, { text: '原文', messageId: original, targets: waiting ? [...targets, qa] : targets });
+  first.dispose();
+  await f.memory.flush();
+  const before = waiting && fs.readFileSync(file), memory = f.openMemory();
+  let reads = 0;
+  const { host, pushed } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (data.key === original && ++reads === (waiting ? 2 : 1)) return empty ? { available: true, entries: [] } : { available: false };
+    return memory.openProjectMemory(project, op, data, cwd);
+  } }, assert.fail, directory);
+  t.after(() => host.dispose());
+  if (empty) await host.refreshRoom(f.project.id, f.terminalId);
+  const resend = () => host.send(f.project.id, f.terminalId, { text: '原文', messageId: retry, resendOf: original, targets });
+  await assert.rejects(resend(), { message: '项目记录暂时读不了，这条留言没有发出，请稍后再试。' });
+  assert.deepEqual([received.sort(), pushed, waiting && fs.readFileSync(file)], [['dispatch:d', 'dispatch:r'], [], before]);
+  const result = await resend();
+  if (waiting) await host.withdraw(f.project.id, f.terminalId, original, qa);
+  const receipts = pushed.findLast(entry => entry.id === original).deliveries;
+  assert.deepEqual([received, result.messageId, result.deliveries.map(item => item.target), receipts.map(item => item.resentAs)],
+    [['dispatch:d', 'dispatch:r', 'dispatch:d'], retry, [targets[1]], waiting ? [undefined, retry, undefined] : [undefined, retry]]);
+});
+
+test('a resend before the first refresh reconciles a late receipt saved only in the pending file', async t => {
+  const original = randomUUID(), late = Promise.withResolvers(), failed = Promise.withResolvers(), calls = [];
+  const f = hostFixture(t, async (_pane, run, _text, id) => {
+    calls.push(run);
+    return id === original && run === 'dispatch:r' ? { status: 'unknown', late: late.promise } : { status: 'rejected' };
+  });
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true }, { id: 'qa', name: '测试', enabled: true, presence: { state: 'offline' } });
+  f.seats.effective.docs = f.seats.effective.qa = { model: 'sonnet' };
+  bindMember(f, 'r', 'backend');
+  bindMember(f, 'd', 'docs');
+  const directory = f.history.pendingDirectory, docs = { seat: 'docs' }, backend = { seat: 'backend' };
+  const first = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    const entry = data.entries?.[0]?.metadata?.roomEntry;
+    if (entry?.id === original && entry.deliveries?.[0].status === 'delivered') return { available: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, error => failed.resolve(error.message), directory);
+  const send = (app, data) => app.host.send(f.project.id, f.terminalId, { text: '复查', ...data });
+  await send(first, { messageId: original, targets: [backend, docs, { seat: 'qa' }] });
+  late.resolve({ status: 'consumed' });
+  assert.equal(await failed.promise, '项目记录暂时无法保存送达状态。');
+  await f.memory.flush();
+  first.host.dispose();
+  const memory = f.openMemory();
+  let readable = false;
+  const next = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (!readable && data.key === original) return { available: true, entries: [] };
+    return memory.openProjectMemory(project, op, data, cwd);
+  } }, assert.fail, directory);
+  t.after(() => next.host.dispose());
+  await assert.rejects(send(next, { resendOf: original, targets: [backend] }), /项目记录暂时读不了/);
+  readable = true;
+  const result = await send(next, { resendOf: original, targets: [{ runId: 'r' }, docs] });
+  await next.host.refreshRoom(f.project.id, f.terminalId);
+  const receipts = next.pushed.findLast(entry => entry.id === original).deliveries;
+  assert.deepEqual([calls.sort(), result.deliveries.map(item => item.target), receipts.map(item => [item.status, item.resentAs])],
+    [['dispatch:d', 'dispatch:d', 'dispatch:r'], [docs], [['delivered', undefined], ['failed', result.messageId], ['waiting', undefined]]]);
+});
+
 test('a saved resend of an unknown delivery keeps its link after a late refusal and restart', async t => {
   const late = Promise.withResolvers(), revised = Promise.withResolvers();
   const f = hostFixture(t, async (_pane, _call, _text, id) => id === messageId ? { status: 'unknown', late: late.promise } : { status: 'rejected' });

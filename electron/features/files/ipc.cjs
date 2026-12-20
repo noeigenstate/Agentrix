@@ -69,7 +69,7 @@ function registerFilesIpc(deps) {
 
 function registerFilePreviews({ handle, findProject, remoteFor, previewResources }) {
   const fileSaves = new Set();
-  async function readFile(id, relativePath, pageIndex) {
+  async function readFile(id, relativePath, page = 0) {
     const project = findProject(id);
     let location = { project, relative: relativePath };
     if (project.kind !== 'ssh' && isPageFile(relativePath)) location = await previewLocation(project, relativePath, project.path, previewResources.getProjects?.() || []);
@@ -79,7 +79,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, previewResources
       location.relative = path.posix.relative(root, path.posix.resolve(root, normalized));
       if (location.relative === '..' || location.relative.startsWith('../')) throw failure('SSH_OUTSIDE', SSH_OUTSIDE);
     }
-    const preview = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page: pageIndex || 0 }) : await readProjectFile(location.project, location.relative, pageIndex);
+    const preview = project.kind === 'ssh' ? await remoteFor(id).request('preview', { path: location.relative, page }) : await readProjectFile(location.project, location.relative, page);
     if (['image', 'html', 'markdown', 'video'].includes(preview.kind)) return { ...preview, ...previewResources.open(location.project, location.relative, preview.kind, preview.mimeType) };
     return preview;
   }

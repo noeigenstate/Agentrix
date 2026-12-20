@@ -48,6 +48,7 @@ export function sanitizeDiagram(svg: string) {
   const size = drawingSize(drawing.getAttribute('viewBox'));
   if (!size) return false;
   drawing.setAttribute('width', String(size.width)); drawing.setAttribute('height', String(size.height));
+  thinDates(drawing);
   const box = document.createElement('div'); box.append(drawing);
   return box.innerHTML;
 }
@@ -71,15 +72,38 @@ function keep(key: string, drawing: Drawing) {
   }
 }
 
+// The sizes of every drawing (px). Mermaid gives some kinds a canvas and type of their own (a gantt chart 1200 wide, a pie's
+// title 25), so each is told these: words TYPE, a chart's small print SMALL, its title TITLE (a reply's first heading), and a
+// canvas no words of its own size WIDTH, which a reply's card in the default window shows whole.
+const TYPE = 14, SMALL = 12, TITLE = 18, WIDTH = 540;
 // Every theme draws on Mermaid's neutral one, the only one that writes no colour of its own into a drawing: the colours are
-// the window's (diagram-look.ts). Text is measured at the 14px it is drawn in, boxes padded as Mermaid's own dark theme pads
+// the window's (diagram-look.ts). Text is measured at the size it is drawn in, boxes padded as Mermaid's own dark theme pads
 // them and only as wide as their words (at least 80px), diamonds kept small. A flowchart's lines are smooth curves, its
 // labels wrapped at about eight CJK characters: the heaviest flowchart the limits let through stays within a reply's size.
-// A sequence's participants are as tall as a flowchart's boxes.
-const SIZES = { fontSize: '14px', nodePaddingX: 16, nodePaddingY: 12 };
-const FLOWCHART = { curve: 'basis', rankSpacing: 48, nodeSpacing: 32, padding: 8, minNodeWidth: 80, wrappingWidth: 116 } as const;
-const SEQUENCE = { width: 120, height: 40 } as const;
-const CONFIG = { theme: 'neutral', themeVariables: SIZES, flowchart: FLOWCHART, sequence: SEQUENCE } as const;
+// A sequence's participants are as tall as a flowchart's boxes, and the space beside them is the card's. A radar chart adds
+// 50 on each side for its words; a gantt chart's sections have room for six CJK characters.
+const CONFIG = {
+  theme: 'neutral',
+  themeVariables: { fontSize: `${TYPE}px`, nodePaddingX: 16, nodePaddingY: 12, pieTitleTextSize: `${TITLE}px`, pieSectionTextSize: `${TYPE}px`, pieLegendTextSize: `${TYPE}px` },
+  flowchart: { curve: 'basis', rankSpacing: 48, nodeSpacing: 32, padding: 8, minNodeWidth: 80, wrappingWidth: 116 },
+  sequence: { width: 120, height: 40, diagramMarginX: 8 },
+  gantt: { useWidth: WIDTH, leftPadding: 84, fontSize: SMALL, sectionFontSize: SMALL },
+  xyChart: { width: WIDTH, height: 360, titleFontSize: TITLE, xAxis: { titleFontSize: TYPE }, yAxis: { titleFontSize: TYPE } },
+  quadrantChart: { titleFontSize: TITLE, xAxisLabelFontSize: TYPE, yAxisLabelFontSize: TYPE, quadrantLabelFontSize: TYPE },
+  radar: { width: WIDTH - 100, height: WIDTH - 100 }, sankey: { width: WIDTH }, journey: { titleFontSize: `${TITLE}px` },
+} as const;
+
+// Mermaid writes a date under every tick of a gantt chart, however close they stand: one that would touch the date before it
+// goes, its tick stays. Widths are by character at Mermaid's 10px, since nothing may read a size here (keepFont).
+function thinDates(drawing: SVGSVGElement) {
+  for (const axis of drawing.querySelectorAll('svg.mermaid-gantt > .grid')) {
+    let end = -Infinity;
+    for (const date of axis.querySelectorAll(':scope > .tick > text')) {
+      const x = Number(date.getAttribute('x')), half = [...date.textContent!].reduce((sum, char) => sum + (char > '\u2e7f' ? 5 : 3), 4);
+      if (x - half < end) date.remove(); else end = x + half;
+    }
+  }
+}
 
 // Mermaid's drawing of a prepared diagram. Mermaid is asked first what it reads in the same text: another kind than the
 // checks read, or a diagram inside, is not drawn. Nor is one no longer wanted once Mermaid has read it: that gives undefined.
