@@ -263,7 +263,7 @@ function createSshRoomHarness(t, { language = 'zh', reconnectDelays = [15, 25], 
   };
   t.after(async () => {
     await shutdown();
-    if (root) fs.rmSync(root, { recursive: true, force: true });
+    if (root) await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const drainRefreshes = async () => {

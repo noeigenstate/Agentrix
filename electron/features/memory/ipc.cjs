@@ -794,14 +794,16 @@ function createIdleScheduler({
   function tick() {
     if (disposed || inFlight > 0 || hasIncoming()) return;
     const now = nowOf();
-    let running = false;
+    let running = false, asked = false;
     for (const [dbPath, at] of dueAt) {
       if (at == null || now < at) continue;
       const again = checkProject(dbPath, now);
       dueAt.set(dbPath, again ? now + idleMs : null);
       running ||= again;
+      asked = true;
     }
-    onTick?.({ roleRunning: running });
+    // A timer that fires a moment early asks no project: it reports nothing and is set again below.
+    if (asked) onTick?.({ roleRunning: running });
     schedule();
   }
   return {

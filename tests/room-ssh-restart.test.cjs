@@ -142,7 +142,7 @@ function createRestartHarness(t, primary = false) {
   t.after(async () => {
     for (const stop of cleanups) stop();
     for (const mem of memories) await mem.flush();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   return { userData, project, terminalId, boot: opts => bootInstance({ userData, project, terminalId, memories, cleanups }, opts) };
 }

@@ -38,7 +38,7 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
   const memory = createMainMemory({ userData });
   t.after(async () => {
     await memory.flush();
-    fs.rmSync(root, { recursive: true, force: true });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
 
   const requests = [];
