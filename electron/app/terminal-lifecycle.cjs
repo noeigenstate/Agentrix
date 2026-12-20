@@ -254,6 +254,11 @@ function trimHistory(s) {
   s.dropped = 0;
 }
 
+function killTerminal(deps, terminal) {
+  try { terminal.kill(); }
+  catch (cause) { deps.report?.(new Error('没能结束终端。', { cause })); }
+}
+
 function bindTerminalEvents(deps, s, project, env) {
   const { terminal, terminalId: id, sessionId, sessionKey } = s;
   // A local shell replaces the pane's earlier conversation. An SSH shell may still reopen its saved one.
@@ -287,7 +292,7 @@ function bindTerminalEvents(deps, s, project, env) {
   terminal.on?.('error', () => {
     if (deps.sessions.get(id) !== s || s.terminalFaulted) return;
     s.terminalFaulted = true; s.error = deps.t('终端连接已断开。');
-    try { terminal.kill(); } catch { }
+    killTerminal(deps, terminal);
   });
   terminal.onExit(({ exitCode }) => {
     if (deps.sessions.get(id) !== s) return;
@@ -365,7 +370,7 @@ function disposeTerminal(deps, id, { preserveNative = false, preserveSwitch = fa
   clearTimeout(s.flushTimer);
   s.gate.dispose();
   if (!preserveSwitch) { s.promptQueue?.reset(); s.completionWork?.reset(); }
-  try { if (!s.nativeStructured) s.terminal.kill(); } catch { }
+  if (!s.nativeStructured) killTerminal(deps, s.terminal);
   if (!preserveSwitch || discardStaged) cleanupTerminalFiles(deps, s, !preserveSwitch && !preserveCalls);
 }
 

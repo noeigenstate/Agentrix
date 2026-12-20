@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { explorerView } = require('./helpers/explorer-view.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
@@ -35,6 +36,11 @@ const count = value => `<span class="explorer-tab-count">${value}</span>`;
 
 test('drawn: the file tree stands 8px under the tabs; the actions stand level with the tabs or, where they do not fit, the first row, and hidden take no click', browserTest, async t => {
   const page = await drawnPage(t, '<main></main>', ['features/files/files.css']);
+  // The markup is static, so the tree's own pointer handler is put on it by hand.
+  const { keepTools } = rendererLoader({ '@phosphor-icons/react': {}, './file-icons': {}, './ExplorerFileActions': {}, './GitPanel': {} }, /^\.{1,2}\//)('src/features/files/ProjectExplorer.tsx');
+  await page.evaluate(`document.querySelector('main').addEventListener('pointermove', event => {
+    if (event.target.closest('.file-tree')) (${keepTools})(document.querySelector('.explorer-tools'), event); })`);
+  const gone = () => page.waitForFunction(() => getComputedStyle(document.querySelector('.explorer-tools')).pointerEvents === 'none');
   const look = () => page.evaluate(() => {
     const box = name => document.querySelector(name).getBoundingClientRect(), tabs = box('.explorer-tabs'), tools = box('.explorer-tools'), row = box('.tree-row');
     const hit = document.elementFromPoint(tools.right - 14, row.top + 1), middle = at => (at.top + at.bottom) / 2;
@@ -44,7 +50,7 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
   for (const width of [1400, 1080]) for (const [agent, git, wraps] of [['', '', false], ['', count(12), true], [count(5), count(4), true], [count('999+'), count('999+'), true]]) {
     await page.setViewportSize({ width, height: 800 });
     await page.locator('main').evaluate((main, html) => { main.innerHTML = html; }, explorer(agent, git));
-    await page.mouse.move(700, 700);
+    await page.mouse.move(700, 700); await gone();
     const idle = await look(), wrapped = width === 1080 || wraps;
     assert.deepEqual([idle.gap, idle.level, idle.right, idle.hit], [8, 0, true, 'tree'], `${width}px ${git}`);
     if (wraps) assert.equal(idle.wrapped, true, `${width}px ${git}`);
@@ -54,21 +60,25 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
     assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1');
     await page.locator('.explorer-tools button').last().hover();
     assert.equal((await look()).hit, used.hit, `${width}px ${git}: the pointer reaches them`);
-    // A slow pointer, 1px at a time, straight down on each action from the tabs' height; leaving the bar over the first row, it meets the row.
+    // A slow pointer, 1px at a time: straight down on each action, and on the longest slant over the first row, from the first tab to the first action.
     const centres = name => page.locator(name).evaluateAll(nodes => nodes.map(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; }));
     const tabs = await centres('.explorer-tabs button'), tools = await centres('.explorer-tools button');
-    for (const [x, y] of tools) for (const [fromX, fromY] of [[x, tabs[0][1]]]) {
-      await page.mouse.move(700, 700); await page.mouse.move(fromX, fromY);
+    for (const [[fromX, fromY], [x, y]] of [...tools.map(to => [[to[0], tabs[0][1]], to]), [tabs[0], tools[0]]]) {
+      await page.mouse.move(700, 700); await gone(); await page.mouse.move(fromX, fromY);
       await page.mouse.move(x, y, { steps: Math.ceil(Math.max(Math.hypot(x - fromX, y - fromY), 1)) });
       assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.explorer-tools button'), [x, y]), `${width}px ${git}: ${fromX},${fromY} to ${x},${y}`);
     }
     if (idle.wrapped) {
-      const row = await page.locator('.tree-row').first().evaluate(node => { const at = node.getBoundingClientRect(); return [at.left + 24, at.top + at.height / 2]; });
-      await page.mouse.move(...tabs[0]); await page.mouse.move(...row, { steps: 20 });
-      assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.tree-row'), row), width + 'px ' + git + ': from a tab down to the first row, the click is the row’s');
+      const row = await page.locator('.tree-row').first().evaluate(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; });
+      const rowHit = () => page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.tree-row'), row);
+      for (const tab of tabs) {
+        await page.mouse.move(...tab); await page.mouse.move(...row);
+        assert.deepEqual([await rowHit(), (await look()).hit], [true, 'tools'], `${width}px ${git}: just off a tab, the first row's middle is the row’s and the actions are still there`);
+        await gone(); assert.equal((await look()).hit, 'tree', `${width}px ${git}: after the stay the whole row is the row’s, the pointer still on it`);
+      }
     }
   }
-  await page.mouse.move(700, 700); await page.locator('.explorer-tools button').last().focus();
+  await page.mouse.move(700, 700); await gone(); await page.locator('.explorer-tools button').last().focus();
   assert.equal((await look()).hit, 'tools', 'the keyboard brings them out too');
 });
 
@@ -79,6 +89,37 @@ test('the sidebar’s bar ends where the file tree starts, and nothing unseen li
   assertRule(sheet, '.explorer-tools', { margin: '0 0 calc(-1 * var(--h-control) - 2px) auto', 'padding-top': '2px', 'pointer-events': 'none' },
     'level with the tabs, no height of their own, and no gap between the bar and them');
   assert.deepEqual(sheet.blocks.filter(block => block.selectors.some(selector => selector.includes('.explorer-tools::'))), [], 'a clear bridge over the first row took the click meant for its file');
+});
+
+test('the file actions stay a moment after the pointer leaves the bar, seen and clickable, with motion off too, and come at once', () => {
+  const sheet = readCss('src/features/files/files.css'), still = { transition: 'opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important' };
+  assert.match(sheet.rule('.explorer-tools')['--stay'], /^[2-5]00ms$/, 'a moment, not a state');
+  assertRule(sheet, '.explorer-tools', { 'transition-property': 'opacity, pointer-events', 'transition-duration': 'var(--motion-fast), 0ms',
+    'transition-delay': 'var(--stay)', 'transition-behavior': 'allow-discrete' }, 'seen and clickable exactly as long; only the opacity moves');
+  assertRule(sheet, '.explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools', { opacity: '1', 'pointer-events': 'auto', '--stay': '0ms' });
+  assertRule(sheet, '.explorer-tools:focus-within', { opacity: '1', 'pointer-events': 'auto', '--stay': '0ms' });
+  assertRule(sheet, ':root[data-motion="off"] .explorer-tools', still, 'the stay outlives the rule that stops all motion');
+  assert.deepEqual(sheet.rule(':root[data-motion="system"] .explorer-tools', '@media (prefers-reduced-motion: reduce)'), still);
+});
+
+test('a pointer that crosses the tree towards the file actions starts their stay again, however slow; any other move lets it run out', t => {
+  const { render } = explorerView(t), part = (nodes, name) => nodes.find(node => node.props.className === name);
+  render({}).find(node => node.props['aria-label'] === '资源管理器').props.onClick();
+  const nodes = render({}), box = { left: 180, right: 268, top: 100, bottom: 134 };
+  let stay = ['opacity', 'pointer-events'];
+  const parts = stay.map(transitionProperty => ({ transitionProperty, currentTime: 0 }));
+  part(nodes, 'explorer-tools').props.ref.current = { getBoundingClientRect: () => box, getAnimations: () => parts.filter(one => stay.includes(one.transitionProperty)) };
+  const move = (clientX, clientY, movementX, movementY) => {
+    for (const one of parts) one.currentTime = 300;
+    part(nodes, 'file-tree').props.onPointerMove({ clientX, clientY, movementX, movementY });
+    return parts.map(one => one.currentTime);
+  };
+  assert.deepEqual(move(100, 104, 1, 0), [0, 0], '1px nearer along the first row');
+  assert.deepEqual(move(100, 98, 0, 1), [0, 0], 'down to its height');
+  assert.deepEqual(move(200, 160, 0, -1), [0, 0], 'up from the second row');
+  assert.deepEqual([move(100, 104, -1, 0), move(100, 110, 0, 1), move(200, 160, 0, 1)], [[300, 300], [300, 300], [300, 300]], 'away, or past them');
+  stay = ['opacity'];
+  assert.deepEqual(move(100, 104, 1, 0), [300, 300], 'fading, they no longer take the click, so nothing brings them back');
 });
 
 test('drawn: the editor’s change bars and deletion notches stand clear of the line numbers, inside the gutter', browserTest, async t => {

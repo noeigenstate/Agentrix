@@ -5,6 +5,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { registerQuit } = require('../electron/app/process-lifecycle.cjs');
+const { createDispatchControl, connectDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+const { registerAgyWorker } = require('../electron/features/native-session/worker.cjs');
+const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { createOwnerDecisions } = require('../electron/app/owner-decisions.cjs');
 const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
 const { createEditorGuard } = require('../electron/features/files/editor-guard.cjs');
@@ -18,6 +21,66 @@ function quitHost(overrides) {
     disposeTerminal() {}, disposeDispatchInbox() {}, cleanupAskpass() {}, dashboard: { waitForQuit() {} },
     projectAccounts: { close() {} }, codexAccounts: { dispose() {} }, claudeAccounts: { dispose() {} }, ...overrides } };
 }
+
+async function runningRoles(t, closes) {
+  const control = createDispatchControl({ resolveRun: run => ({ ...run, local: true }) });
+  const { address } = await control.listen();
+  t.after(() => control.close());
+  const ready = new Map();
+  registerAgyWorker({ control, adapterOf, env: () => ({}), runtimeOf: () => ({
+    create: ({ runId }) => ({ start() {}, send: ready.get(runId).resolve, close: closes[runId] }),
+  }) });
+  for (const runId of Object.keys(closes)) {
+    const client = await connectDispatchControl({ address, runId, projectId: 'project', agent: 'agy', allow: [], cwd: os.tmpdir() });
+    const sent = Promise.withResolvers();
+    ready.set(runId, sent);
+    await Promise.race([sent.promise, client.request('agy-acp.run', { prompt: 'work' })]);
+  }
+  return control;
+}
+
+async function quitWithRoles(t, failure) {
+  const steps = [], release = Promise.withResolvers(), fast = Promise.withResolvers();
+  const dispatchControl = await runningRoles(t, {
+    fast: () => { fast.resolve(); if (failure) throw failure; steps.push('fast closed'); },
+    slow: () => release.promise.then(() => steps.push('slow closed')),
+  });
+  const { host, quit } = quitHost({ dispatchControl, nativeSessions: { close: async () => {} }, report: error => steps.push(error) });
+  const exit = host.app.quit;
+  host.app.quit = () => { steps.push('quit'); exit(); };
+  registerQuit(host);
+  host.app.emit('before-quit', { preventDefault() {} });
+  await fast.promise;
+  host.app.emit('before-quit', { preventDefault() {} });
+  release.resolve();
+  await quit;
+  return steps;
+}
+
+test('quit waits for every Antigravity role to finish closing before the app exits', async t => {
+  assert.deepEqual(await quitWithRoles(t), ['fast closed', 'slow closed', 'quit']);
+});
+
+test('quit reports a failed Antigravity close once after the other role closes and exits once', async t => {
+  const failure = new Error('process_stop_timeout');
+  assert.deepEqual(await quitWithRoles(t, failure), ['slow closed', failure, 'quit']);
+});
+
+test('a stuck Antigravity role is reported at the existing quit deadline and the app exits', async t => {
+  const closing = Promise.withResolvers(), release = Promise.withResolvers(), reports = [];
+  const dispatchControl = await runningRoles(t, { stuck: () => { closing.resolve(); return release.promise; } });
+  const close = t.mock.method(dispatchControl, 'close');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { host, quit } = quitHost({ dispatchControl, report: error => reports.push(error.message) });
+  registerQuit(host);
+  host.app.emit('before-quit', { preventDefault() {} });
+  await closing.promise;
+  t.mock.timers.tick(5000);
+  await quit;
+  release.reject(new Error('process_stop_timeout'));
+  await assert.rejects(close.mock.calls[0].result, /process_stop_timeout/);
+  assert.deepEqual(reports, ['Timed out waiting for shutdown cleanup.']);
+});
 
 test('quit closes the control channel, saves restore data and removes the runtime folder only after native sessions finish', async t => {
   const userData = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-quit-'));

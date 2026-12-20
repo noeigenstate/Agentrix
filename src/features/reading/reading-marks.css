@@ -10,8 +10,7 @@
 /* A callout: the tone's 3px edge and a faint wash of it, its title in the tone after the kind's small icon, its words in the reply's own ink. */
 .reading-markdown blockquote.reading-alert { padding: 8px 14px; border-left: 3px solid var(--mark-tone); border-radius: 0 10px 10px 0;
   color: var(--text-1); background: color-mix(in srgb, var(--mark-tone) 6%, transparent); }
-.reading-markdown .reading-alert > p { margin: 4px 0; }
-.reading-markdown .reading-alert-title { display: flex; align-items: center; gap: 6px; color: var(--mark-tone); font-weight: var(--fw-strong); }
+.reading-markdown .reading-alert-title { display: flex; align-items: center; gap: 6px; margin-bottom: var(--space-1); color: var(--mark-tone); font-weight: var(--fw-strong); }
 .reading-alert-title::before { content: ''; flex: none; width: 14px; height: 14px; background: currentColor; mask: var(--alert-icon) center / 14px no-repeat; }
 .reading-alert.is-note { --alert-icon: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='%23000' \
   stroke-width='1.6' stroke-linecap='round'%3E%3Ccircle cx='8' cy='8' r='6.4'/%3E%3Cpath d='M8 7.4v3.8M8 4.9v.1'/%3E%3C/svg%3E"); }
@@ -43,4 +42,4 @@
   background: var(--reading-surface, var(--bg-card)) local; }
 .reading-diagram:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The line over a diagram left as its source. */
-.reading-code > .reading-diagram-note { margin: 0; padding: 6px 14px 0; color: var(--text-2); font-size: calc(var(--fs-meta) * var(--reading-text)); }
+.reading-code > .reading-diagram-note { margin: 0; padding: var(--space-2) var(--space-3) 0; color: var(--text-2); font-size: calc(var(--fs-meta) * var(--reading-text)); }

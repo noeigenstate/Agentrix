@@ -155,17 +155,21 @@ test('stored default reports upgrade in both languages and edits to wording or a
   }
 });
 
-test('owner chat shares diagram, table, callout and inline examples across reports and worker answers', () => {
-  assert.match(OWNER_CHAT_RULE, /Owner chat only.*code, commit messages, files, role briefs and fixed formats/);
-  assert.match(OWNER_CHAT_RULE, /Prefer ```mermaid.*flows\/causes beyond 1–2 sentences.*Markdown tables.*3\+ items, lists or before\/after data/);
-  for (const example of ['> [!NOTE] (blue info)', '[!TIP] (green done)', '[!IMPORTANT] (accent key)', '[!WARNING] (amber risk)', '[!CAUTION] (red block)',
-    'Color key words only, tight on one line', '==key==', '!!risk!!', '++done++', '??decide??', '**Bold** is plain']) assert.ok(OWNER_CHAT_RULE.includes(example), example);
+test('owner chat and worker replies lead with the outcome and limit detail and formatting', () => {
+  assert.match(OWNER_CHAT_RULE, /Owner chat only, except code\/commits\/files\/briefs\/fixed formats/);
+  const formats = [
+    'Result or action first. No itemized recap.', 'Only what affects decisions.', '1 idea per short plain sentence.', 'Numbers over adjectives.',
+    'Short? Plain text.', 'Tables only to compare 3+.', '```mermaid only for flows >2 sentences.', '≤1 callout.',
+    'Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION)', 'Color few keywords, tight inline', '==key==', '!!risk!!', '++done++', '??decide??',
+  ];
   for (const lang of ['zh', 'en']) {
     assert.equal(REPORT_RULE[lang].split(OWNER_CHAT_RULE).length, 2);
     const brief = reportRules(lang);
-    for (const example of ['Prefer ```mermaid for flows/causes', 'Tables for comparisons.', 'Quote line 1 is just > [!NOTE]', '[!TIP]', '[!IMPORTANT]', '[!WARNING]', '[!CAUTION]',
-      'Color key words only, tight on one line', '==key==', '!!risk!!', '++done++', '??decide??']) assert.equal(brief.split(example).length, 2, example);
-    for (const rule of [REPORT_RULE[lang], brief]) assert.doesNotMatch(rule, /short bullets|at most one table|最多一张|代码块、JSON/);
+    for (const rule of [REPORT_RULE[lang], brief]) {
+      for (const example of formats) assert.equal(rule.split(example).length, 2, example);
+      assert.doesNotMatch(rule, /short bullets|at most one table|最多一张|代码块、JSON/);
+    }
+    assert.ok(Buffer.byteLength(brief) <= (lang === 'zh' ? 960 : 683), 'keep each brief within its earlier byte count');
   }
 });
 
@@ -175,7 +179,7 @@ test('a role card or shared brief with the report rule keeps one copy of the own
   for (const source of [{ shared }, { roleCard: REPORT_RULE.zh }]) {
     const brief = briefOf({ cwd, agent: 'codex', allow: [], toOwner: true, ...source }, Buffer.from('Explain.')).toString();
     assert.ok(brief.includes(OWNER_CHAT_RULE) && brief.includes(ROLE_ANSWER_RULE.en));
-    for (const example of ['```mermaid', '[!TIP]', '==key==']) assert.equal(brief.split(example).length, 2, example);
+    for (const example of ['No itemized recap.', '```mermaid', '[!NOTE]', '==key==']) assert.equal(brief.split(example).length, 2, example);
   }
 });
 
@@ -188,8 +192,8 @@ test('orchestrator uses the single report rule and default roles omit file lists
   assert.ok(factoryDefinition(entry, 'orchestrator', 'zh').description.includes(REPORT_RULE.zh));
   assert.ok(factoryDefinition(entry, 'orchestrator', 'en').description.includes(REPORT_RULE.en));
   assert.ok([...REPORT_RULE.zh].length <= 600 && [...REPORT_RULE.en].length <= 600, 'unified report rules stay within the 600-char limit');
-  assert.match(REPORT_RULE.zh, /大白话先说结论.*技术细节只放进交回工具的发现字段/);
-  assert.match(REPORT_RULE.en, /plain result first.*technical details in finish_role\.findings/i);
+  assert.match(REPORT_RULE.zh, /大白话先说结论.*只写影响决定的内容，不逐条复述细节和过程.*技术细节只放进交回工具的发现字段/);
+  assert.match(REPORT_RULE.en, /Technical details only in finish_role\.findings.*Result or action first.*No itemized recap/s);
   assert.match(REPORT_RULE.zh, /单独成段.*@主人.*选项.*建议和理由.*不需要主人决定时不要 @/);
   assert.match(REPORT_RULE.en, /start a paragraph with @Owner only for decisions.*options, recommendation, why/i);
   assert.ok(text.replace(/\r\n/g, '\n').includes(`<!-- agentrix:report-rule -->\n${REPORT_RULE.en}\n<!-- /agentrix:report-rule -->`));
@@ -239,16 +243,14 @@ test('orchestrator uses the single report rule and default roles omit file lists
 
 test('every role kind, CLI, and brief size carries the single unified reporting rule and shared rules', t => {
   assert.match(ROLE_ANSWER_RULE.zh, /首句.*做成了没有或通过没有.*最多 4 条.*每条一句.*300 个汉字/);
-  assert.match(ROLE_ANSWER_RULE.en, /Override templates\. Results only\. Pass\/fail first\..*owner chat.*Add ≤4 one-sentence points.*~300 Chinese chars/s);
-  for (const rule of Object.values(ROLE_ANSWER_RULE)) assert.match(rule, /Plain except owner chat \(reply_owner, finish_role\.answer\)\./);
+  assert.match(ROLE_ANSWER_RULE.en, /Override templates\. Pass\/fail first\..*≤4 points, ~300 Chinese chars/s);
+  for (const rule of Object.values(ROLE_ANSWER_RULE)) assert.match(rule, /Plain except reply_owner\/finish_role\.answer/);
   assert.match(ROLE_ANSWER_RULE.zh, /省略过程和尝试.*文件路径、命令、代码名.*findings 或 verification.*通过、失败数量只放进 verification.*选项只放进 needsDecision/);
-  assert.match(ROLE_ANSWER_RULE.en, /Paths\/commands\/code names in findings\/verification\./);
-  assert.match(ROLE_ANSWER_RULE.en, /Checks, pass\/fail counts only in verification\. Decisions\/options only in needsDecision\./);
-  // The plain-reply skill's wording joined the rule, so a brief says it once.
-  assert.match(ROLE_ANSWER_RULE.zh, /大白话.*不用自造标签、内部名称、任务编号或模块名.*生僻术语在首次出现的句子里解释/);
-  assert.match(ROLE_ANSWER_RULE.en, /Plain words\. Define jargon on first use\. No internal labels, task IDs or module names\./);
-  assert.match(ROLE_ANSWER_RULE.zh, /截图或页面.*最多附 2 个完整路径.*末尾.*各占一行/);
-  assert.match(ROLE_ANSWER_RULE.en, /May end with ≤2 full screenshot\/page paths, one per line\./);
+  assert.match(ROLE_ANSWER_RULE.en, /Keep paths\/commands\/code in findings\/verification, checks\/counts in verification, decisions\/options in needsDecision\./);
+  assert.match(ROLE_ANSWER_RULE.zh, /大白话.*不用自造标签、内部名称、任务编号或模块名.*生僻术语首次即解释/);
+  assert.match(ROLE_ANSWER_RULE.en, /Define jargon\. No internal IDs\/names\./);
+  assert.match(ROLE_ANSWER_RULE.zh, /截图或页面.*最多附 2 个完整路径.*末尾各占一行/);
+  assert.match(ROLE_ANSWER_RULE.en, /End ≤2 full preview paths, 1\/line\./);
   const cwd = temporary(t);
   const factory = require('../electron/features/routing/role-defaults.json');
   const direct = briefOf({ cwd, agent: 'codex', toOwner: true, allow: [] }, Buffer.from('Compare three choices.')).toString();

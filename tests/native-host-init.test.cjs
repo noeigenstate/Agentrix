@@ -104,6 +104,25 @@ test('a failed listener is closed and simultaneous pane and IPC retries share th
   assert.throws(() => f.call('shell', 'pane', 'r', 'm', ''), /无效/);
 });
 
+test('an SSH login cancelled while native sessions are unavailable waits for owner retry across recovery', async t => {
+  const { deps, opened } = fixture(t), { listen, nativeSpec } = deps;
+  deps.listen = async () => { throw new Error('unavailable'); };
+  await assert.rejects(deps.initializeNativeSessions());
+  deps.nativeSessions.setStartupBlocked?.('cancelled', true);
+  deps.nativeSpec = id => ({ ...nativeSpec(id), kind: 'ssh' });
+  deps.isStartupRestore = () => true;
+  deps.startRestored = (id, start, options) => start(id, { ...options, restoring: true });
+  const resume = id => deps.nativeSessions.start(id, { agent: 'codex', resume: true });
+  await resume('cancelled');
+  deps.listen = listen;
+  await resume('other');
+  await resume('cancelled');
+  assert.deepEqual(opened, ['other']);
+  deps.isStartupRestore = () => false;
+  await resume('cancelled');
+  assert.deepEqual([opened, deps.nativeSessions.startupBlocked('cancelled')], [['other', 'cancelled'], false]);
+});
+
 for (const shared of [true, false]) test(`closing a pane during ${shared ? 'listener' : 'provider'} recovery cancels its starts alone`, async t => {
   const f = fixture(t), { deps } = f, ready = Promise.withResolvers(), entered = Promise.withResolvers();
   if (shared) {

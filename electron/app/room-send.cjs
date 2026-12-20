@@ -68,8 +68,8 @@ function ownerText(messageId, text) {
 }
 
 // withLead: the owner marked the lead as well and the lead got the same words its own way, so the record is of one message to all of them.
-function checkSendBase({ text, images = [], targets, withLead, resendOf } = {}) {
-  if (typeof text !== 'string' || text.length > 3800 || !Array.isArray(images) || !text.trim() && !images.length) {
+function checkSendBase({ text, images = [], targets, withLead, resendOf } = {}, imageCount = images?.length) {
+  if (typeof text !== 'string' || text.length > 3800 || !Array.isArray(images) || !text.trim() && !imageCount) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
   if (!validTargets(targets)) throw new Error('请至少选择 1 个角色。');
@@ -83,12 +83,6 @@ function checkSendImages(images, ssh = false) {
   } else if (!validImages(images) || images.reduce((size, image) => size + image.length, 0) > 12 * 1024 * 1024) {
     throw new Error('请输入消息。发给角色的文字最多 3800 字，附件最多 8 张。');
   }
-}
-
-function checkSend(payload, { ssh = false } = {}) {
-  const checked = checkSendBase(payload);
-  checkSendImages(checked.images, ssh);
-  return checked;
 }
 
 // Select the pane's channel in the same turn as send(). Only an unwritten request can follow a replacement.
@@ -168,7 +162,7 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
     run = latest;
   }
   let written = false, keepProof = false;
-  const noProof = () => fail('项目记录暂时无法保存投递凭据。');
+  const noProof = () => retry ? null : fail('项目记录暂时无法保存投递凭据。');
   try {
     if (retry && !await claim({ preparing: true, inboxRunId: run.id })) return null;
     const proof = await authorize(proofRoom, messageId, run.id, { retry: !!retry });
@@ -189,7 +183,9 @@ async function joinRun({ intervene, authorize, revoke, awaitStart, translate, cu
     if (claim && !await claim({ candidateRunId: run.id })) { written = false; return null; }
     if (!current(room)) await refreshRecipient();
     check();
-    const receipt = await submitInbox(intervene, room, run.id, message, imageIds, proof.activate, check);
+    const submitted = submitInbox(intervene, room, run.id, message, imageIds, proof.activate, check);
+    batch.submitted?.();
+    const receipt = await submitted;
     const refusal = reason => fail(reason || (images.length ? '这个角色收不了图片：当前会话拒绝了附件。' : '角色结束前未收到消息。'));
     if (receipt.status === 'rejected' || receipt.status === 'failed') return refusal(receipt.reason);
     keepProof = true;
@@ -249,7 +245,7 @@ function createRoomDelivery(deps) {
         readOnly: strictResume || role.access !== 'all', previous, includeBackground: !!prior && !previous };
       const begin = async options => {
         if (batch.item && !await batch.claim({ preparing: true })) return null;
-        return launch(room, role, options, batch.claim);
+        return launch(room, role, options, batch.claim, !!batch.item);
       };
       const first = await begin(request);
       if (!first) return null;
@@ -296,9 +292,13 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
   const deliver = createRoomDelivery({ intervene, launch, authorize, revoke, awaitStart, uploadRemoteImages, now, translate, current, checkTarget, submissionRoom });
   const pending = createRoomPending({ directory: pendingDirectory, scope: getScope, closed: roomClosed, now, scheduleTimer, publish: completeTargets,
     report, translate, sent, saved, latest, settled, recovered, recipientOf,
-    validate: ({ entry, images }) => checkSend({ text: entry.blocks[0].text, images, targets: entry.targets }),
-    retry(room, item, { entry, images }, claim, receiptSaved) {
-      return deliverToRoom({ ...room, submittedSegmentId: entry.segmentId }, item.target, targetRun(room, item.target), entry.blocks[0].text, entry.id, images, { item, claim, receiptSaved });
+    validate({ entry, images }) {
+      // A late receipt for a picture-only message keeps the picture count without the original files.
+      checkSendBase({ text: entry.blocks[0].text, images, targets: entry.targets }, entry.blocks[1]?.count);
+      checkSendImages(images);
+    },
+    retry(room, item, { entry, images }, claim) {
+      return deliverToRoom({ ...room, submittedSegmentId: entry.segmentId }, item.target, targetRun(room, item.target), entry.blocks[0].text, entry.id, images, { item, claim });
     },
   });
   // Only unrecorded turns can be cancelled. A lead switch or a reconnect keeps the old segment in the chain.
@@ -340,18 +340,22 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
 
   // Reserve in submission order, even when preparation finishes out of order. A failed preparation
   // can reject immediately, but the next turn must still wait for the one ahead of it.
-  function enqueue(key, ready, action, receiptSaved) {
+  function enqueue(key, ready, action, submitted) {
     const ahead = sending.get(key);
     const turn = Promise.all([ready, ahead]).then(([value]) => action(value));
-    const tail = turn.then(() => receiptSaved, () => ahead);
+    const done = turn.then(() => undefined, () => ahead);
+    // An idle seat needs one launch. Once an inbox has the request, its receipt can arrive independently.
+    const tail = submitted ? Promise.race([submitted, done]) : done;
     sending.set(key, tail);
     void tail.then(() => { if (sending.get(key) === tail) sending.delete(key); });
     return turn;
   }
 
-  function deliverToRoom(room, target, prior, text, messageId, images, batch) {
+  async function deliverToRoom(room, target, prior, text, messageId, images, batch) {
     const key = keyOf(room, prior ? seatIn(room, prior.seat) : target.seat);
     if (resuming.has(key)) return failed(target, translate('角色正在结束并继续，请稍后重试。'), prior?.id);
+    const submitted = Promise.withResolvers();
+    batch.submitted = submitted.resolve;
     return enqueue(key, null, async () => {
       // Even an empty queue can have had a launch finish during a preview or a record write.
       const latest = await latestRoom(room.project.id, room.terminalId, room.submittedSegmentId).catch(() => null);
@@ -360,7 +364,7 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
       const run = targetRun(latest, target);
       if (batch.item) return latest.conductor ? retryDelivery(latest, target, run, text, messageId, images, batch) : null;
       return deliver(latest, target, run, text, messageId, images, false, batch);
-    }, batch.receiptSaved);
+    }, submitted.promise);
   }
 
   async function latestRoom(projectId, terminalId, submittedSegmentId) {
@@ -431,6 +435,12 @@ function createRoomSend({ scope, record, intervene, launch, stop, confirmStop, c
     let groups, stage;
     const delivered = await pending.recordSend(room, entry, resendOf, async original => {
       groups = entry.targets.map(target => targetRun(room, target)?.id ?? target.runId ?? `seat:${target.seat}`);
+      if (sendTo === deliverToRoom) pending.retryEarlier(room, entry.targets.filter(target => {
+        const run = targetRun(room, target);
+        const seat = run ? seatIn(room, run.seat) : target.seat;
+        const role = room.roles.find(role => role.id === seat);
+        return role && seat !== room.leadSeat && (run && active(run) || role.presence?.state !== 'offline');
+      }));
       stage = await pending.stage(room, entry, images, groups, async () => {
         if (!await record(room, entry, pending.waiting(room), original)) throw new Error('项目记录暂时无法保存消息，请重试。');
       });

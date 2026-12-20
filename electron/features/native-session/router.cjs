@@ -276,14 +276,14 @@ function createRouter({
   let closed = false;
   const ended = new Set(['stopped', 'failed', 'disconnected']);
   const eventStream = spec => createEventStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now);
-  function history(id, { agent, list = false } = {}) {
+  function lookupHistory(id, agent, list, env) {
     if (closed) return Promise.reject(new Error('session_closed'));
     const key = JSON.stringify([id, agent, list]);
     if (historyReads.has(key)) return historyReads.get(key).task;
     const entry = { terminalId: id, abort: new AbortController() };
     entry.task = Promise.resolve().then(() => {
       if (entry.abort.signal.aborted) throw new Error('session_closed');
-      return readHistory(id, { signal: entry.abort.signal, agent, list });
+      return readHistory(id, { signal: entry.abort.signal, agent, list, env });
     }).finally(() => { if (historyReads.get(key) === entry) historyReads.delete(key); });
     historyReads.set(key, entry); return entry.task;
   }
@@ -751,7 +751,9 @@ function createRouter({
       if (run.slot?.wait) { await run.slot.wait; checkAlive(); }
       let latest;
       try {
-        latest = (await history(id, { agent }))?.[agent];
+        // The session proxy can replace the launch environment without changing the host's original binding.
+        run.syncProxy?.();
+        latest = (await lookupHistory(id, agent, false, spec.env))?.[agent];
         if (latest !== null && !validId(latest?.id)) throw Object.assign(new Error('没有启动成功。'), { code: 'invalid_history' });
       } catch (error) {
         run.slot?.release();
@@ -929,6 +931,9 @@ function createRouter({
       if (closing.has(id)) { await closing.get(id).catch(() => {}); checkAlive(); }
       const { native, nativePolicy } = nativeAdapterOf(agent);
       const spec = run.spec = resolveStartSpec(id, run, resume, launch, nativePolicy);
+      // The host can return the running pane's environments, which a history lookup would update in place.
+      const previous = sessions.get(id);
+      if (previous && !ended.has(previous.runtime.snapshot().state)) throw new Error('请先停止当前会话。');
       if (spec.kind !== 'ssh') run.syncProxy = sessionProxy?.(spec);
       if (spec.kind !== 'ssh' && refreshProxy && failedStarts.has(id)) { await untilAborted(refreshProxy(), run.controller.signal); checkAlive(); }
       // Resolving may dispose the pane's old record; its lock is free only once that close settles.
@@ -937,8 +942,6 @@ function createRouter({
       if (resume && !spec.providerSessionId && spec.kind !== 'ssh') await resolveHistoryResume(run, nativePolicy, checkAlive);
       if (resume && !spec.providerSessionId && nativePolicy.missingResume && launch?.resume) throw new Error(nativePolicy.missingResume);
       resume = resume && !!spec.providerSessionId;
-      const previous = sessions.get(id);
-      if (previous && !ended.has(previous.runtime.snapshot().state)) throw new Error('请先停止当前会话。');
       switches.forget(id);
       if (!restoring) { restoredPanes.delete(id); savePendingLeadSwitch(id, null); }
       if (previous) { sessions.delete(id); if (!previous.closeSettled) await closeRecord(previous); checkAlive(); }
@@ -1398,7 +1401,7 @@ function createRouter({
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
   const policyChanged = () => { for (const record of sessions.values()) record.runtime.policyChanged?.(); };
   return { start, startupBlocked, setStartupBlocked,
-    history,
+    history(id, { agent, list = false } = {}) { return lookupHistory(id, agent, list); },
     async openPrevious(id, changeId) {
       const unavailable = () => new Error('这次切换的原对话已无法打开。');
       const past = switches.previousHistory(id, changeId);

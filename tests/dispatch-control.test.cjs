@@ -281,6 +281,18 @@ test('a disconnected helper cannot interrupt worker cleanup when the runtime pub
   await Promise.all([closed.promise, result]);
 });
 
+test('closing control propagates a disconnect failure even without a separate worker drain', async () => {
+  const transport = registrationChannel(), failure = new Error('process_stop_timeout');
+  const server = transport.createDispatchControl({ resolveRun: run => run });
+  server.onRequest('watch', (_run, _payload, stream) => {
+    stream.onControl(() => { throw failure; });
+  });
+  const { address } = await server.listen();
+  const client = await transport.connectDispatchControl({ address, runId: 'watch', projectId: 'p', cwd: os.tmpdir(), allow: [] });
+  await client.request('watch', {});
+  await assert.rejects(server.close(), error => error === failure);
+});
+
 test('only room controls retain late receipts, bound to the original connection and control', async t => {
   const transport = registrationChannel(), runId = randomUUID(), projectId = 'project';
   const server = transport.createDispatchControl({ resolveRun: () => ({ runId, projectId, cwd: os.tmpdir(), allow: [] }) });

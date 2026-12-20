@@ -10,6 +10,8 @@ const ts = require('typescript');
 const { conversationView } = require('./helpers/conversation-view.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { sourceNodes } = require('./helpers/source-structure.cjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const React = require('react');
 const { renderToStaticMarkup } = require('react-dom/server');
 const en = require('../electron/locales/en.json');
@@ -864,14 +866,12 @@ test('Antigravity replies use the Antigravity mark', () => {
 
 test('a long reply reads at a comfortable measure, its headings by size and space, and wide content scrolls inside the reply', () => {
   const css = readCss('src/features/reading/reading.css');
-  for (const view of ['.reading-view', '.conversation-feed']) assert.equal(css.rule(view)['--reading-max'], 'clamp(800px, 84%, 1200px)', `${view} widens the column with the panel between 800px and 1200px`);
+  assert.equal(css.rule('.reading-view')['--reading-max'], 'clamp(800px, 84%, 1200px)', 'the column widens with the panel between 800px and 1200px');
   const heading = css.rule('.reading-markdown :is(h1, h2, h3, h4, h5, h6)');
   assert.deepEqual([heading.border, heading.padding], ['0', '0'], 'a heading has no left line: that is the quote\'s mark');
   assert.match(css.rule('.reading-markdown blockquote')['border-left'], /^2px solid/);
   const sizes = ['h1', 'h2', 'h3'].map(level => parseFloat(css.rule(`.reading-markdown ${level}`)['font-size']));
   assert.ok(sizes[0] > sizes[1] && sizes[1] > sizes[2] && sizes[2] > parseFloat(heading['font-size']), `h1 > h2 > h3 > h4-h6: ${sizes}`);
-  assertRule(css, '.reading-markdown p', { margin: '10px 0' });
-  assertRule(css, '.reading-markdown li > :is(ul, ol)', { margin: '4px 0' }, 'a nested list stays close to its item');
   assertRule(css, '.reading-markdown :not(pre) > code', { color: 'inherit', padding: '0 .3em' }, 'inline code is a quiet tint in the words\' ink');
   assertRule(css, '.reading-markdown a', { 'overflow-wrap': 'anywhere' });
   assertRule(css, '.reading-markdown', { 'overflow-wrap': 'anywhere', 'min-width': '0' });
@@ -881,6 +881,28 @@ test('a long reply reads at a comfortable measure, its headings by size and spac
   const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
   const url = 'https://example.com/' + 'a'.repeat(200) + '?q=1&r=2';
   assert.match(readingMarked.parse(url), new RegExp(`href="${url.replace(/[?&]/g, match => match === '&' ? '&amp;' : '\\?')}"`), 'a bare address keeps its whole href');
+});
+
+test('a reply’s gaps come from one scale: 4 in a group, 8 under a heading, 12 between blocks, 16 above a small heading, 24 above a section', () => {
+  const css = readCss('src/features/reading/reading.css'), reply = name => `.reading-markdown ${name}`;
+  const gaps = { p: '0 0 var(--space-3)', ul: '0 0 var(--space-3)', ol: '0 0 var(--space-3)', li: '0 0 var(--space-1)', 'li > p': '0 0 var(--space-1)',
+    'li > :is(ul, ol)': 'var(--space-1) 0 0', table: 'var(--space-3) 0', blockquote: 'var(--space-3) 0', hr: 'var(--space-4) 0',
+    ':is(h1, h2, h3, h4, h5, h6)': 'var(--space-4) 0 var(--space-2)' };
+  for (const [name, margin] of Object.entries(gaps)) assertRule(css, reply(name), { margin });
+  assertRule(css, '.reading-code', { margin: 'var(--space-3) 0' });
+  for (const section of ['h1', 'h2']) assertRule(css, reply(section), { 'margin-top': 'var(--space-6)' });
+  assertRule(readCss('src/features/reading/reading-marks.css'), '.reading-markdown .reading-alert-title', { 'margin-bottom': 'var(--space-1)' });
+  // The room's report, talk and questions set their own gaps at these weights, in sheets that come later: a heavier selector here would undo them.
+  assert.deepEqual(css.blocks.filter(({ selectors, properties }) => properties.margin && selectors.some(name => /^\.reading-markdown .*:is\(li\b/.test(name))), []);
+});
+
+test('inside the reading view the feed takes the view’s type and edges, so a focused project’s size and a narrow card’s edge reach the words', () => {
+  const own = ['--reading-inset', '--turn-pad', 'font', 'font-size'];
+  for (const name of ['reading.css', 'reading-flow.css']) {
+    const set = readCss(`src/features/reading/${name}`).declarations.filter(({ property, selectors }) => own.includes(property)
+      && selectors.some(selector => /\.conversation-feed\b[^ ]*\)?$/.test(selector)));
+    assert.deepEqual(set.filter(({ selector }) => selector !== '.conversation-feed:where(:not(.reading-view *))'), [], name);
+  }
 });
 
 // From 150% scale Chromium composites every scroller; text on a layer with no opaque background of its own loses its sub-pixel (ClearType) edges.
@@ -927,4 +949,37 @@ test('the type stacks put each system\'s Latin face before its Chinese one, and 
   assert.match(root['--font-ui'], /^'Segoe UI Variable Text'.*-apple-system.*'Microsoft YaHei UI'.*'PingFang SC'.*'Noto Sans'.*'Noto Sans CJK SC'.*sans-serif$/s);
   assert.match(root['--font-mono'], /^'Cascadia Code'.*Menlo.*'Microsoft YaHei UI'.*'Noto Sans Mono CJK SC'.*monospace$/s);
   assertRule(readCss('src/features/reading/reading.css'), '.reading-markdown', { 'text-autospace': 'normal' });
+});
+
+// ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 60000 * timeoutScale };
+
+test('drawn: a reply keeps its gaps at every width, is 14px in a focused project, and in a narrow card starts under the avatar', browserTest, async t => {
+  const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
+  const reply = readingMarked.parse('## 结论\n\n可以发布。\n\n- 一\n- 二\n  - 三\n\n| 项 | 值 |\n| --- | --- |\n| 一 | 二 |\n\n> [!TIP]\n> 内容\n\n完。\n\n### 小节\n\n> 引用');
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport: { width: 1400, height: 1000 } });
+  const inside = (names, body) => names.reduceRight((held, name) => `<div class="${name}">${held}</div>`, body);
+  const step = `<div class="reading-step is-agent is-claude"><span class="reading-node"></span>${inside(['reading-step-body', 'reading-turn', 'reading-assistant', 'reading-markdown'], reply)}</div>`;
+  await page.setContent(`<!doctype html><html data-theme="light" data-motion="off"><head><meta charset="utf-8"></head><body>
+    ${inside(['app-shell', 'project-panel', 'reading-view', 'reading-scroll-area', 'reading-scroll', 'reading-content conversation-feed'], step)}</body></html>`);
+  for (const sheet of ['features/reading/reading-marks.css', 'features/reading/reading.css', 'features/reading/reading-flow.css', 'shared/styles/themes.css', 'shared/styles/styles.css',
+    'features/workspace/workspace.css', 'shared/styles/typography.css']) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
+  const draw = (width, focus) => page.evaluate(([width, focus]) => {
+    document.querySelector('.app-shell').classList.toggle('focus-mode', focus); document.querySelector('.project-panel').style.cssText = `width:${width}px;height:900px`;
+    const box = node => node.getBoundingClientRect(), words = document.querySelector('.reading-markdown'), gap = (above, below) => Math.round(box(below).top - box(above).bottom);
+    const items = document.querySelectorAll('.reading-markdown > ul > li'), nested = items[1].querySelector('li');
+    return { size: getComputedStyle(words).fontSize, edge: Math.round(box(words).left - box(document.querySelector('.reading-node')).left),
+      gaps: [...words.children].slice(1).map((node, at) => gap(words.children[at], node)), items: gap(items[0], items[1]), dot: getComputedStyle(nested, '::before').width };
+  }, [width, focus]);
+  const laid = { gaps: [8, 12, 12, 12, 12, 16, 12], items: 4, dot: '6px' };
+  assert.deepEqual(await draw(440, false), { size: '13px', edge: 0, ...laid });
+  assert.deepEqual(await draw(620, false), { size: '13px', edge: 48, ...laid });
+  assert.deepEqual(await draw(1240, true), { size: '14px', edge: 48, ...laid });
 });

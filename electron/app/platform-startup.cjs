@@ -6,22 +6,22 @@ const { windowsAppId, windowsDisplayName, registerNotificationIdentity, material
 const { findShell, prepareZshStartup, withoutAppImage, loginShellPath, mergePath } = require('../zsh-terminal.cjs');
 
 function configureApplication(app) {
-  if (process.env.AGENTRIX_DATA_DIR) app.setPath('userData', path.resolve(process.env.AGENTRIX_DATA_DIR));
-  else if (app.isPackaged) app.setPath('userData', path.join(app.getPath('appData'), 'Agentrix'));
-  else {
-    // `npm run dev` / `npm start` run beside the installed app, often from one of its own terminals.
-    const devProfile = path.join(app.getPath('appData'), 'Agentrix Dev');
-    require('../dev-profile.cjs').seedDevProfile(path.join(app.getPath('appData'), 'Agentrix'), devProfile);
-    app.setPath('userData', devProfile);
-  }
+  // Choose the lock's directory now. Only its owner may seed the development workspace.
+  const profile = process.env.AGENTRIX_DATA_DIR;
+  const development = !app.isPackaged && !profile;
+  const userData = profile ? path.resolve(profile) : path.join(app.getPath('appData'), development ? 'Agentrix Dev' : 'Agentrix');
+  app.setPath('userData', userData);
   // Downloaded voice models are shared with the installed app instead of being fetched again for a dev profile.
-  const voiceDirectory = path.join(!app.isPackaged && !process.env.AGENTRIX_DATA_DIR ? path.join(app.getPath('appData'), 'Agentrix') : app.getPath('userData'), 'voice');
+  const shared = development ? path.join(app.getPath('appData'), 'Agentrix') : userData;
   app.setName('Agentrix');
   const installed = isInstalledBuild(app.isPackaged, process.execPath);
-  const build = { packaged: app.isPackaged, installed, profile: process.env.AGENTRIX_DATA_DIR };
+  const build = { packaged: app.isPackaged, installed, profile };
   const appUserModelId = windowsAppId(build);
   if (process.platform === 'win32') app.setAppUserModelId(appUserModelId);
-  return { installed, appUserModelId, relaunchDisplayName: windowsDisplayName(build), voiceDirectory };
+  function initializeDevProfile() {
+    if (development) require('../dev-profile.cjs').seedDevProfile(shared, userData);
+  }
+  return { installed, appUserModelId, relaunchDisplayName: windowsDisplayName(build), voiceDirectory: path.join(shared, 'voice'), initializeDevProfile };
 }
 
 function prepareWindowIcon({ app, shell, root, installed, appUserModelId, relaunchDisplayName }) {

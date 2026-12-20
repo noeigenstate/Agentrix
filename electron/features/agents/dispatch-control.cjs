@@ -128,7 +128,19 @@ async function leadRequest(ciWatch, lead, { method, payload = {} }) {
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
+  const drains = new Set(), disconnects = new Set();
   let server, address, socketDirectory;
+  function track(pending, task) {
+    pending.add(task);
+    const settled = () => pending.delete(task);
+    task.then(settled, settled);
+  }
+  function disconnect(client) {
+    const control = client.control;
+    if (!control) return;
+    client.control = null;
+    track(disconnects, Promise.resolve().then(() => control({ type: 'disconnect' })));
+  }
   function closeListener(listener) {
     if (!listener) return;
     const directory = socketDirectory;
@@ -224,6 +236,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         if (!handler) return send({ type: 'result', requestId, ok: false, error: 'unsupported_request' });
         const result = await handler(client.run, payload, {
           supportsFinish: client.supportsFinish,
+          waitOnClose(task) { track(drains, task); },
           // Closing an existing runtime publishes its last events even after the helper has disconnected.
           emit(event) { if (!socket.destroyed) send({ type: 'event', requestId, event }); },
           onControl(fn) {
@@ -256,8 +269,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       if (!client || client.lead) return;
       if (clients.get(client.run.runId) === client) clients.delete(client.run.runId);
       for (const [messageId, task] of client.pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
-      // A's provider owns disconnect cleanup; application exit keeps today's worker policy.
-      try { void Promise.resolve(client.control?.({ type: 'disconnect' })).catch(() => {}); } catch {}
+      disconnect(client);
     });
     // The helper gives up on registration after 2 s; this idle limit is longer, so the helper's wait is the one that ends it.
     socket.setTimeout(2500, () => socket.destroy());
@@ -317,7 +329,16 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       });
       return rememberReceipt(receipts, key, signature, promise);
     },
-    close() { for (const socket of sockets) socket.destroy(); closeListener(server); },
+    async close() {
+      for (const socket of sockets) socket.destroy();
+      closeListener(server);
+      // A socket may emit close later. Start its disconnect once before taking the shutdown snapshot.
+      for (const client of clients.values()) disconnect(client);
+      const [workers, controls] = await Promise.all([Promise.allSettled(drains), Promise.allSettled(disconnects)]);
+      const failed = [...workers, ...controls].find(result => result.status === 'rejected');
+      if (failed) throw failed.reason;
+      return workers;
+    },
   };
 }
 

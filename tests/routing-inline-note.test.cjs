@@ -72,6 +72,10 @@ test('a local project without a usable skill is not told to look in or write to 
 
 test('native mode, solo leads and teams get the owner chat rule once on launch and mode switches', () => {
   const chat = OWNER_CHAT_RULE.replaceAll('\n', ' ');
+  for (const rule of [READING_NOTE, chat]) {
+    assert.match(rule, /Result or action first\. No itemized recap\./);
+    assert.doesNotMatch(rule, /["\\\n\r]/);
+  }
   const workers = [{ id: 'qa', name: 'QA', enabled: true }];
   for (const remote of [false, true]) {
     for (const conductor of [true, false]) for (const roles of [[], workers]) {

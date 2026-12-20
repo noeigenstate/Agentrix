@@ -1,3 +1,11 @@
+const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
+const { configureApplication, prepareWindowIcon, prepareShellIntegration } = require('./app/platform-startup.cjs');
+const { installed, appUserModelId, relaunchDisplayName, voiceDirectory, initializeDevProfile } = configureApplication(app);
+if (!app.requestSingleInstanceLock()) {
+  console.log(`Agentrix is already running with the profile ${app.getPath('userData')}; its window was brought to the front.`);
+  return app.quit();
+}
+
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
 const { registerApplicationIpc } = require('./app/application-ipc.cjs');
 const { createRoomHistory } = require('./app/room-history.cjs');
@@ -7,12 +15,11 @@ const { stderrTail } = require('./features/agents/start-failure.cjs');
 const { createPublicState, projectTerminalIds } = require('./app/public-state.cjs');
 const { createSessionPresentation } = require('./app/session-presentation.cjs');
 const { createWindowHost, createTranslator } = require('./app/window-host.cjs');
-const { openMainWindow, loadMainWindow, launchFolder } = require('./app/window-startup.cjs');
+const { openMainWindow, loadMainWindow, registerLaunchRequests } = require('./app/window-startup.cjs');
 const { createProjectPreviews, autoProjectImages } = require('./app/project-previews.cjs');
 const { registerQuit, cleanStaleRuntimeFolders, startNativeWithWarnings } = require('./app/process-lifecycle.cjs');
 const { registerWindowIpc } = require('./app/window-ipc.cjs');
 const { registerAppSchemes, registerAppProtocols } = require('./app/protocols.cjs');
-const { configureApplication, prepareWindowIcon, prepareShellIntegration } = require('./app/platform-startup.cjs');
 const { registerWindowContents, registerWindowLifecycle, setShortcutRecording } = require('./app/window-events.cjs');
 const { registerWindowZoom } = require('./app/window-zoom.cjs');
 const { registerMacTitlebar } = require('./app/mac-titlebar.cjs');
@@ -86,7 +93,6 @@ const { setThumbnailer, isGeneratedImage, setGeneratedPreview, setConversationTr
 const { saveDialogOptions, saveTarget } = require('./image-save.cjs');
 const { registerVoiceIpc } = require('./features/voice/ipc.cjs');
 const { createIpcAdapter } = require('./shared/ipc.cjs');
-const { app, BrowserWindow, ipcMain, dialog, Tray, Menu, nativeImage, clipboard, shell, screen, protocol, session: electronSession, net: electronNet, nativeTheme } = require('electron');
 const path = require('node:path');
 const fs = require('node:fs');
 const os = require('node:os');
@@ -133,7 +139,7 @@ const claudeAccounts = createClaudeAccountService({ ClaudeAccountUsage, adapterO
 const root = path.join(__dirname, '..');
 const integrationDir = app.isPackaged ? path.join(process.resourcesPath, 'integration') : path.join(root, 'integration');
 const devUrl = !app.isPackaged ? process.env.AGENTRIX_DEV_URL : null;
-const { installed, appUserModelId, relaunchDisplayName, voiceDirectory } = configureApplication(app);
+initializeDevProfile();
 const dashboard = new DashboardRecords(app.getPath('userData'));
 registerAppSchemes(protocol);
 
@@ -461,24 +467,13 @@ const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routin
   stashImages: (room, runId, refId, images, options) => stashBrokerImages(room.terminalId, runId, refId, images, options),
   clearImages: (room, runId, refId) => clearBrokerImages(room?.terminalId, runId, refId) });
 host.roomHost = roomHost;
-// `agentrix [folder]` in a terminal: the folder (the terminal's own by default) opens as a project, added if new. The first
-// launch keeps its project for the window to ask for once it has loaded; a later one is shown at once.
-let launchProjectId = null;
-function openLaunchFolder(argv, cwd) {
-  const folder = launchFolder(argv, cwd, { packaged: app.isPackaged });
-  if (!folder || !store) return null;
-  const { project } = store.add(folder);
-  projectImageAuto?.enqueue(project); broadcast();
-  return project.id;
-}
-if (!app.requestSingleInstanceLock()) {
-  console.log(`Agentrix is already running with the profile ${app.getPath('userData')}; its window was brought to the front.`);
-  app.quit();
-} else {
-  app.on('second-instance', (_event, argv, cwd) => showWindow(openLaunchFolder(argv, cwd)));
-  // Clicking the Dock icon brings back a window that was closed to the menu bar.
-  app.on('activate', () => showWindow());
-  app.whenReady().then(async () => {
+const { openInitial, takeLaunchProject } = registerLaunchRequests({
+  app, t, report, broadcast, showWindow, get store() { return store; }, get projectImageAuto() { return projectImageAuto; },
+});
+// Clicking the Dock icon brings back a window that was closed to the menu bar.
+app.on('activate', () => showWindow());
+app.whenReady()
+  .then(async () => {
     if (process.platform === 'darwin' && !app.isPackaged && !process.env.AGENTRIX_DATA_DIR) app.dock.setIcon(path.join(root, 'assets/icon-mac.png'));
     fs.mkdirSync(app.getPath('userData'), { recursive: true });
     // Before any terminal or agent starts: they inherit the system proxy only through process.env.
@@ -528,7 +523,7 @@ if (!app.requestSingleInstanceLock()) {
     routing.syncWatchers();
     Promise.all([codexFirst, manualInstalls]).then(() => routing.modelCatalog.refresh('startup')).catch(report);
     projectImageAuto = autoProjectImages({ createProjectImageAuto, store, projectImageCandidates, broadcast, get quitting() { return quitting; } });
-    launchProjectId = openLaunchFolder(process.argv, process.cwd());
+    openInitial(process.argv, process.cwd());
     voiceManager = new VoiceManager({ directory: voiceDirectory, model: store.settings.voiceModel, fetcher: (url, options) => electronNet.fetch(url, options), changed: state => send('voice:state', state) });
     // Download the offline model in the background after installation so dictation works on first use.
     // Waits for startup and session restore first; isolated test profiles skip the 239 MB download.
@@ -565,7 +560,7 @@ if (!app.requestSingleInstanceLock()) {
       allowEditorClose, liveTerminalCount, registerFilesIpc: deps => registerFilesIpc({ ...deps, dialog, app, getWindow: () => window }), remoteFor, fileOperations, clipboardWrites, clipboard, previewResources, affectsEditor,
       send, registerGitIpc, projectGit, setBranch, registerVoiceIpc, voiceManager, registerEditorIpc, registerNativeIpc, registerClipboardIpc,
       registerWindowIpc, registerWorkspaceIpc, requestQuit, AgentCalls, publicState, projectImageAuto, fs,
-      takeLaunchProject: () => { const id = launchProjectId; launchProjectId = null; return id; }, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
+      takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
       saveTarget, adapterOf, folderHistory, registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => window.webContents }), nativeSpecs,
@@ -616,7 +611,6 @@ if (!app.requestSingleInstanceLock()) {
     dialog.showErrorBox(t('Agentrix 无法启动'), t(String(error?.stack || error)));
     app.exit(1);
   });
-}
 registerQuit({
   app, platform: process.platform, showWindow, requestQuit, disposeDispatchInbox, projectAccounts, codexAccounts, claudeAccounts,
   report: error => { console.error('Shutdown cleanup:', error); report(error); },

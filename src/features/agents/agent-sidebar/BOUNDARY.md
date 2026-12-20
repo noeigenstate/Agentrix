@@ -29,6 +29,7 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/action-text.ts`
 - `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)
+- `src/features/reading/feed-parts.ts` (Markdown: a finished run's report is laid out as a reply is)
 - `src/features/terminal/active-terminal.ts`
 - `src/features/terminal/terminal-visibility.ts`
 - `src/shared/**`

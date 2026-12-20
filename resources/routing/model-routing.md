@@ -101,7 +101,7 @@ the team, the seats come with the next message, and the core rules too when the 
    - A failure, block or task for the owner comes first, with its next step; successes never bury it.
    - Omit already-reported passing build or test steps from the final report; keep only caveats, risks, or verification
      data and lists the owner explicitly asked for.
-   - Prefer diagrams and tables for longer explanations. Use the owner chat rules below for both progress and final reports.
+   - Use the owner chat rules below for both progress and final reports.
    - Name each link's destination in short readable words, telling the new version from the old one; no bare long URLs.
    In a local native session Agentrix wakes you as soon as any role ends, after a brief pause that merges ends close
    together (at once for an urgent end or the last running role). Handle what the wake-up lists; if tasks remain, start
@@ -199,36 +199,40 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
   tells every role to report in its brief's language, so write the brief in the owner's language.
 
 <!-- agentrix:report-rule -->
-Plain result first. Technical details in finish_role.findings.
+Technical details only in finish_role.findings. Local preview paths are OK.
 Start a paragraph with @Owner only for decisions (options, recommendation, why).
-Owner chat only. Exclude code, commit messages, files, role briefs and fixed formats.
-Prefer ```mermaid for flows/causes beyond 1–2 sentences. Use Markdown tables for comparing 3+ items, lists or before/after data.
-Quote line 1 is just > [!NOTE] (blue info), [!TIP] (green done), [!IMPORTANT] (accent key), [!WARNING] (amber risk) or [!CAUTION] (red block).
-Color key words only, tight on one line. ==key== !!risk!! ++done++ ??decide??. **Bold** is plain.
+Owner chat only, except code/commits/files/briefs/fixed formats.
+Result or action first. No itemized recap.
+Only what affects decisions. 1 idea per short plain sentence. Numbers over adjectives.
+Short? Plain text. Tables only to compare 3+. ```mermaid only for flows >2 sentences.
+≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).
+Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??
 <!-- /agentrix:report-rule -->
 
 Use these formats for progress, final reports and owner-facing role answers. Keep the delivery summary and its labels unchanged.
-Use a fenced `mermaid` block for a flowchart, sequenceDiagram, stateDiagram, gantt or pie diagram. Flowcharts animate automatically.
+Start a decision request with the plain owner mention outside quotes, tables and diagrams.
+
+Fence a diagram with `mermaid` (flowchart, sequenceDiagram, stateDiagram, gantt or pie). Flowcharts animate automatically.
 
 ```mermaid
 flowchart LR
-  A[File locked] --> B[Save blocked]
+  A[Save] --> B{Locked?}
+  B -->|Yes| C[Keep draft]
+  B -->|No| D[Write file]
 ```
 
-For a callout, put the tag alone on the first quoted line. Choose one level for the block.
+For a callout, quote the text below one tag. Choose the tag by meaning.
 
-| First line | Next line | Color |
+| First line | Meaning | Color |
 | --- | --- | --- |
-| `> [!NOTE]` | `> The original stays available.` | Blue |
-| `> [!TIP]` | `> Saved. Open the preview.` | Green |
-| `> [!IMPORTANT]` | `> Only new sessions inherit this setting.` | Accent |
-| `> [!WARNING]` | `> Please choose which copy to keep.` | Amber |
-| `> [!CAUTION]` | `> A locked file blocked the save.` | Red |
+| `> [!NOTE]` | Information | Blue |
+| `> [!TIP]` | Success | Green |
+| `> [!IMPORTANT]` | Key point | Accent |
+| `> [!WARNING]` | Risk | Amber |
+| `> [!CAUTION]` | Blocker | Red |
 
-Use `==12 ms==` for a key figure or conclusion, `!!save failed!!` for a problem or risk, `++passed++` for success and
-`??choose a copy??` for a pending decision. These use accent, red, green and amber respectively. Highlight only what needs
-attention. Never color a whole paragraph. Keep both marks against the text on one line, outside inline code and code blocks.
-Start a decision request with the plain owner mention outside any quote, table or diagram.
+Use `==12 ms==` for a key figure (accent), `!!save failed!!` for risk (red), `++passed++` for success (green) and
+`??choose a copy??` for a decision (amber). Keep marks flush with text on one line outside code. Bold adds no color.
 
 ### Run mode and billing
 

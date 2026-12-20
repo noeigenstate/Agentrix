@@ -14,10 +14,16 @@
 .room-report-lead .reading-markdown strong { font-weight: inherit; }
 .room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
 
-/* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. */
-.room-report-unit :is(p, ul, ol, pre, blockquote, table) { margin: var(--space-1) 0; }
+/* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. A table and a code block keep the
+   conversation's own gap (reading.css). */
+.room-report-unit :is(p, ul, ol, blockquote) { margin: var(--space-1) 0; }
 .room-report-unit .reading-markdown > :first-child, .room-report-unit .reading-owner-parts > :first-child { margin-top: 0; }
 .room-report-unit .reading-markdown > :last-child, .room-report-unit .reading-owner-parts > :last-child { margin-bottom: 0; }
+/* The pieces are laid out one by one, so a table or a code block on a piece's edge has no gap of its own there: the pieces stand as far apart as the
+   conversation keeps such a block from what is before and after it. */
+.room-report-points:not(:first-child):has(> :first-child > .reading-markdown > :is(table, .reading-code):first-child),
+.room-report-unit + .room-report-unit:has(> .reading-markdown > :is(table, .reading-code):first-child),
+.room-report-unit:has(> .reading-markdown > :is(table, .reading-code):last-child) + .room-report-unit { margin-top: var(--space-3); }
 .room-report-unit :is(ul, ol) { padding-left: 0; }
 .room-report-unit ul { list-style: none; }
 .room-report-unit ol { list-style-position: inside; }
@@ -36,7 +42,9 @@
 .room-report-decide-label { --tone: var(--warning); }
 .room-report-decide-more { font-size: calc(var(--fs-meta) * var(--reading-text, 1)); color: var(--text-3); white-space: nowrap; }
 .room-report-decide-more::before { content: "·"; margin-right: var(--space-1); }
-.room-report-decide-text { flex: 1 1 12em; min-width: 0; }
+/* The words stay beside the label while eight characters fit there (a table cell's least width, reading.css): at the 14px of a project in focus, twelve did
+   not fit on the narrowest window and the words fell under the label. */
+.room-report-decide-text { flex: 1 1 8em; min-width: 0; }
 .room-report-decide-text .reading-markdown > * { margin: 0; }
 
 /* The pictures and pages it names, on the card: thumbnails and short names sit on the card's own white. */

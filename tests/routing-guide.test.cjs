@@ -120,7 +120,11 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /state each user-visible change\s+once in plain words/);
     assert.match(rendered, /A failure, block or task for the owner comes first, with its next step; successes never bury it\./);
     assert.match(rendered, /Omit already-reported passing build or test steps from the final report;/);
-    assert.match(rendered, /Prefer diagrams and tables.*both progress and final reports/);
+    assert.doesNotMatch(rendered, /Prefer diagrams and tables/);
+    assert.match(rendered, /Result or action first\. No itemized recap\./);
+    assert.match(rendered, /Keep the delivery summary and its labels unchanged\./);
+    for (const tag of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) assert.ok(rendered.includes('`> [!' + tag + ']`'));
+    assert.match(rendered, /Bold adds no color\./);
     assert.match(rendered, /```mermaid\r?\nflowchart LR[\s\S]*?\r?\n```/);
     assert.doesNotMatch(rendered, /One point per paragraph|short bullets/);
     assert.match(rendered, /telling the new version from the old one; no bare long URLs\./);

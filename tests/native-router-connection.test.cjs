@@ -4,9 +4,50 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { createNativeSessions } = require('../electron/features/native-session/index.cjs');
+const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { adapterOf } = require('../electron/features/cli-adapters/registry.cjs');
 const { accountConnection } = require('../electron/features/codex-app-server/account.cjs');
 const { defineMain } = require('./helpers/main-modules.cjs');
 const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { adoptSystemProxy, sessionProxy } = require('../electron/system-proxy.cjs');
+
+test('a rejected duplicate resume leaves the running session, shell and role server on a direct connection', async t => {
+  const env = {}, discover = rule => adoptSystemProxy({ env, session: { resolveProxy: () => rule } });
+  await discover('DIRECT');
+  const spec = { agent: 'codex', terminalId: 'pane', owner: 'gui', kind: 'local', env: {}, shellEnv: {}, roleServer: { env: {} } };
+  const codex = { create: () => ({ start() {}, snapshot: () => ({ state: 'idle' }), close() {} }) };
+  const router = createRouter({ codex, claude: {}, settings: { get: () => ({}) }, resolveSpec: () => spec, emit() {},
+    sessionProxy: launch => sessionProxy(launch, env) });
+  t.after(() => router.close());
+  await router.start('pane', { agent: 'codex' });
+  await discover('PROXY proxy.example:8080');
+  assert.equal(env.HTTPS_PROXY, 'http://proxy.example:8080');
+  await assert.rejects(router.start('pane', { agent: 'codex', resume: true }), { message: '请先停止当前会话。' });
+  assert.deepEqual([spec.env, spec.shellEnv, spec.roleServer.env], [{}, {}, {}]);
+});
+
+test('a local history retry after process exit takes the refreshed session proxy and keeps the owner proxy', async t => {
+  let proxy = 'old';
+  const seen = [], project = { id: 'p', kind: 'local' };
+  const spec = { agent: 'codex', terminalId: 'pane', owner: 'gui', kind: project.kind, env: { HTTPS_PROXY: proxy, HTTP_PROXY: 'owner' } };
+  const host = createNativeHost({ adapterOf, nativeSpecs: new Map([['pane', spec]]), findProject: () => project,
+    store: { findTerminal: () => ({ record: {} }) }, randomUUID: () => 'id', t: text => text });
+  const codex = {
+    async history({ env }) {
+      seen.push(env);
+      if (seen.length > 1) return { id: 'thread' };
+      t.mock.method(globalThis, 'setTimeout', retry => { queueMicrotask(retry); return {}; }, { times: 1 });
+      throw Object.assign(new Error('process_exited'), { code: 'process_exited', stage: 'history' });
+    },
+    create: () => ({ resume({ env }) { seen.push(env); }, close() {} }),
+  };
+  const router = createRouter({ codex, claude: {}, settings: { get: () => ({}) }, resolveSpec: () => spec, emit() {},
+    readHistory: host.nativeRouterOptions(null, codex, codex).readHistory, refreshProxy() { proxy = 'new'; },
+    sessionProxy: launch => () => { launch.env = { ...launch.env, HTTPS_PROXY: proxy }; } });
+  t.after(() => router.close());
+  await router.start('pane', { agent: 'codex', resume: true, restoring: true });
+  assert.deepEqual(seen, ['old', 'new', 'new'].map(HTTPS_PROXY => ({ HTTPS_PROXY, HTTP_PROXY: 'owner' })));
+});
 
 // Claude runs only through the Agent SDK: a CLI check that fails leaves no path, never a terminal, and a refused key leaves
 // Claude Code's own sign-in.

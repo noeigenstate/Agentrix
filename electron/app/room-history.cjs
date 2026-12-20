@@ -115,7 +115,7 @@ function activeFor(room, live, saved, legacyAgent) {
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
   publish = () => {}, loaded = () => true }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
-  const forgetting = new Set();
+  const forgetting = new Set(), closedAtStartup = new Set();
   function release(terminalId) {
     if (forgetting.delete(terminalId)) journal.forgetTerminal(terminalId, findTerminal(terminalId));
   }
@@ -123,7 +123,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     // Before the workspace is read at startup no pane is known yet: that is not a closed pane, and nothing of it may be dropped.
     if (!loaded()) throw Object.assign(new Error('工作区尚未加载。'), { notReady: true });
     const found = findTerminal(terminalId);
-    if (found?.project?.id !== projectId) throw new Error('项目或窗格已关闭。');
+    if (found?.project?.id !== projectId) throw Object.assign(new Error('项目或窗格已关闭。'), { roomClosed: true });
     const room = journal.room(projectId, terminalId, found.record);
     const active = activeFor(room, getSession(terminalId), found.record?.restore, legacyAgent);
     return { project: found.project, room, active };
@@ -191,7 +191,12 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     return { activeSegment: active ? publicSegment(active) : null, activeEntries, segments: groups, nextCursor, timelineAvailable };
   }
   return {
-    history, recoverClosed: journal.recoverClosed, pendingDirectory: require('node:path').join(userData, 'room-pending'),
+    history, pendingDirectory: require('node:path').join(userData, 'room-pending'),
+    recoverClosed(projects) {
+      // Reopening a primary can clear the workspace mark before the first pending-mail scan.
+      for (const project of projects) if (project.primaryTerminalClosed) closedAtStartup.add(project.id);
+      return journal.recoverClosed(projects);
+    },
     flush() {
       forgetting.forEach(release);
       return journal.flush();
@@ -209,7 +214,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       // The first segment can itself be the one the owner has just reopened.
       const segmentIds = active ? [...new Set([conversation, ...segments.map(segment => segment.id)])] : [];
       return { project, session, terminalId, segmentId: active?.id, segmentIds, cwd: active?.cwd ?? session?.agentCwd ?? project.path,
-        lead: active ? publicSegment(active).speaker : null };
+        lead: active ? publicSegment(active).speaker : null, closedAtStartup: closedAtStartup.has(terminalId) };
     },
     observe(spec, at, details) {
       if (spec.owner === 'gui' && agents.has(spec.agent)) journal.observe(spec.projectId, spec.terminalId, segmentOf(spec, at, details), at ?? Date.now(), details?.selected);

@@ -3880,5 +3880,22 @@
   "预览细节修好": "Preview details fixed",
   "大文件预览里输入的页码始终落在有效页；网页预览弹窗里按 Esc 能关；新手教程不再挡住 / 和 @ 的列表；甘特图标出今天；浅色主题的字体输入框底色正确。": "A page number typed in a large file preview always lands on a real page; Esc closes a web page popup; the tour no longer covers the / and @ lists; Gantt charts mark today; the font box has the right background in the light theme.",
   "切换不丢草稿": "Drafts survive a switch",
-  "更换助手期间新写的草稿会带到新对话；重新打开软件后，给总指挥的提醒在少见的先后顺序下也不漏。": "A draft written while the assistant is being changed is carried into the new conversation; after reopening the app, reminders for the lead are not missed in rare orders either."
+  "更换助手期间新写的草稿会带到新对话；重新打开软件后，给总指挥的提醒在少见的先后顺序下也不漏。": "A draft written while the assistant is being changed is carried into the new conversation; after reopening the app, reminders for the lead are not missed in rare orders either.",
+  "添加项目失败：{error}": "Could not add the project: {error}",
+  "回复一眼看懂": "Replies read at a glance",
+  "模型的回复先说结论，只写影响你决定的内容，不再把细节逐条复述；对话正文的字号、行距和表格间距重新调过，读起来更清楚。": "A reply now opens with its result and holds only what affects your decision, with no item-by-item recital; the conversation text has a retuned size, line height and table spacing that read more clearly.",
+  "汇报里有表格": "Tables in reports",
+  "成员窗口的最终汇报和对话回复一样排版，表格、列表、代码块正常显示；报告卡里的表格不再挤在一起。": "The final report in a member window is laid out as a reply is, so tables, lists and code blocks show properly; tables in a report card no longer sit against each other.",
+  "文件按钮好点": "File buttons stay in reach",
+  "侧栏文件区的新建、刷新、更多按钮会多留一会儿，从标签斜着移过去也点得到，文件列表的第一行不再被挡住。": "The new, refresh and more buttons of the sidebar file area stay a moment longer, so moving to them at a slant from a tab still reaches them, and nothing covers the first row of the file list.",
+  "留言顺序更稳": "Steadier message order",
+  "给同一位成员的留言，重新打开软件后按你发出的先后送达；一条留言暂时送不了时，不拖住后面的。": "Messages to the same member arrive in the order you sent them after the app is reopened; a message that cannot be delivered yet does not hold back the ones after it.",
+  "关窗清掉留言": "Closing clears waiting messages",
+  "明确关掉窗格后，里面还没送出的留言不再留着；正常退出软件会保留，下次打开接着送。": "After you close a pane, its messages that were not yet delivered are dropped; quitting the app keeps them and they go out the next time it opens.",
+  "再次启动更稳": "Steadier second launch",
+  "软件已经开着时再启动一次，不会动到正在用的数据；启动过程中传来的文件夹都会加入并显示最后一个，添加失败会提示。": "Starting the app again while it is open leaves the data in use untouched; folders passed in during startup are all added and the last one is shown, and a failed add is reported.",
+  "退出等成员收尾": "Quit waits for members",
+  "退出时会在原有时限内等 Antigravity 成员收尾；超时、收尾失败或终端没能结束都会说明。": "Quitting waits, within the existing time limit, for Antigravity members to finish closing; a timeout, a failed close or a terminal that could not be ended is reported.",
+  "代理与登录修正": "Proxy and sign-in fixes",
+  "重新打开软件查历史时使用最新的代理设置；取消 SSH 登录后不会自己再连。": "Looking up history after reopening the app uses the latest proxy setting; after an SSH sign-in is cancelled the app does not reconnect by itself."
 }

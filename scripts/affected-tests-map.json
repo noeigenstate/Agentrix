@@ -548,7 +548,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "783f70ffeb614347ae8fc955be8261007fa6b9041bd4b197e0edb3f671b8086b",
+      "digest": "dfda93102cf41d972d4ee2bcedc457df63b4891ca298193c4b98aba84fdb7c1d",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -692,7 +692,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "ccee0086d976017d7b5797424b257a6e8a230fa1de635ce8bef22eb5210c4a01",
+      "digest": "54a5618797dc1ce91fcf2474757550f849bb06021672c37660a307395038a6bd",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],

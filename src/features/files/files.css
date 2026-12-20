@@ -28,18 +28,26 @@
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
-/* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
+/* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them.
+   A touch screen has no hover, so they stay shown. Once the pointer has left they stay --stay longer, seen and clickable, then fade and leave the click to the row under them:
+   wrapped, the straight way to them from a tab crosses that row, and nothing unseen may lie over it to hold the hover. The stay is the delay of these transitions;
+   keepTools (ProjectExplorer.tsx) starts it again while the pointer still comes nearer. */
 .explorer-tools { position: relative; z-index: 1; display: flex; align-self: flex-start; flex-shrink: 0; gap: 2px;
   margin: 0 0 calc(-1 * var(--h-control) - 2px) auto; padding-top: 2px; border-radius: var(--radius-control); background: var(--bg-sidebar);
-  opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) var(--ease-out); }
+  --stay: 400ms; opacity: 0; pointer-events: none;
+  transition-property: opacity, pointer-events; transition-duration: var(--motion-fast), 0ms; transition-timing-function: var(--ease-out);
+  transition-delay: var(--stay); transition-behavior: allow-discrete; }
+/* The stay is no motion: where the app's motion is off only the fade goes. */
+:root[data-motion="off"] .explorer-tools { transition: opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important; }
+@media (prefers-reduced-motion: reduce) {
+  :root[data-motion="system"] .explorer-tools { transition: opacity 0ms var(--stay), pointer-events 0ms var(--stay) allow-discrete !important; } }
 .explorer-tabs button { transition: transform var(--motion-press) var(--ease-out); }
 .explorer-tabs button:active { transform: scale(.97); }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
 .explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools,
-.explorer-tools:focus-within { opacity: 1; pointer-events: auto; }
-/* Nothing unseen lies over the tree: wrapped, the actions are reached along the bar and straight down, and a pointer that leaves the bar over the first row meets that row. */
+.explorer-tools:focus-within { --stay: 0ms; opacity: 1; pointer-events: auto; }
 @media (hover: none) { .explorer-tools { margin-bottom: 0; opacity: 1; pointer-events: auto; } }
 /* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }

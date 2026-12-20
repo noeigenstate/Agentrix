@@ -11,9 +11,8 @@
   /* The height of a tool pill (a control's height: 2 × 6px padding and one 20px line). */
   --pill-h: var(--h-control);
   /* Two vertical lines: the avatars' (their left edge, and the axis the step rails sit on) and the content edge, which is the reply text's left edge
-     and the composer's: the agent's words, its name, tool groups, status lines, pictures, the result rows. --turn-pad is what the turn's children add to the turn's own
-     left to reach it (the 44px reply inset less the node, 0 in a card narrower than 480px, where the content edge is the avatars'). */
-  --turn-pad: 16px;
+     and the composer's: the agent's words, its name, tool groups, status lines, pictures, the result rows. --turn-pad (reading.css, beside --reading-inset) is what
+     the turn's children add to the turn's own left to reach it (the 44px reply inset less the node, 0 in a card narrower than 480px, where the content edge is the avatars'). */
 }
 .focus-mode :is(.reading-view, .conversation-feed) { --flow-card: var(--bg-card); --flow-inset: var(--bg-input); --step-space: 20px; }
 

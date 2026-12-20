@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
 import {
   ArrowsInLineVertical, ArrowClockwise,
   CaretDown, CaretRight, FolderOpen,
@@ -44,6 +44,16 @@ function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, di
   event.preventDefault();
   event.stopPropagation();
   target?.focus();
+}
+
+// The file actions stay a moment after the pointer has left the bar (files.css, --stay). A move over the tree that brings it nearer to them starts that
+// moment again, so a pointer on its way from a tab finds them however slow it is; one that rests or turns away lets it run out.
+export function keepTools(tools: HTMLElement | null, { clientX: x, clientY: y, movementX, movementY }: Pick<PointerEvent, 'clientX' | 'clientY' | 'movementX' | 'movementY'>) {
+  const stay = (tools?.getAnimations() ?? []) as CSSTransition[];
+  if (!tools || !stay.some(part => part.transitionProperty === 'pointer-events')) return;
+  const box = tools.getBoundingClientRect();
+  const right = Math.max(box.left - x, 0) + Math.min(box.right - x, 0), down = Math.max(box.top - y, 0) + Math.min(box.bottom - y, 0);
+  if (right * movementX + down * movementY > 0) for (const part of stay) part.currentTime = 0;
 }
 
 const indent = (depth: number) => 8 + depth * 14;
@@ -174,7 +184,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   onFilesRemoved: (paths: string[]) => void; onPathRenamed: (oldPath: string, newPath: string) => void;
 }) {
   const [revision, setRevision] = useState(0);
-  const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null);
+  const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('agent'), [gitRevision, setGitRevision] = useState(0);
   const [reveal, setReveal] = useState<Reveal | null>(null);
   const git = useGitStatus(project.id, true, revision);
@@ -244,7 +254,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           <button aria-label={t('资源管理器')} aria-pressed={filesOpen} onClick={() => openTab('files')}>{t('文件')}</button>
           <button aria-label={t('Git 历史')} title={t('Git 历史与未提交更改')} aria-pressed={gitOpen} onClick={() => openTab('git')}>Git{!!changes && <span className="explorer-tab-count">{changes > 999 ? '999+' : changes}</span>}</button>
         </div>
-        {filesOpen && <div className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>
+        {filesOpen && <div ref={tools} className="explorer-tools" onPointerDown={() => window.agentrix.fileTreeFocus(project.id, false)}>
           <button className="icon-button" aria-label={t('新建文件')} title={t('新建文件')} onClick={() => files.openCreate('file')}><FilePlus size={15} /></button>
           <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={() => setRevision(r => r + 1)}><ArrowClockwise size={15} /></button>
           <div className="explorer-more" ref={more}>
@@ -259,6 +269,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
         </div>}
       </div>
       <div ref={files.tree} className="file-tree" hidden={!filesOpen} role="tree" tabIndex={0} aria-multiselectable="true" aria-label={t('{name} 的文件目录', { name: project.name })} onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
+        onPointerMove={event => keepTools(tools.current, event)}
         onFocusCapture={() => window.agentrix.fileTreeFocus(project.id, true)} onBlurCapture={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
         <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
           reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} onListingChanged={active} />

@@ -53,8 +53,19 @@ test('a paste still behind a cursor question when its session is disposed fails,
 
 test('a runtime folder removed from outside does not make terminal cleanup throw in main', t => {
   const f = fixture(t);
+  f.s.terminal.kill = () => {};
   fs.rmSync(f.runtimeDir, { recursive: true, force: true });
   assert.doesNotThrow(() => f.lifecycle.disposeTerminal(f.id));
   assert.equal(f.sessions.has(f.id), false);
+});
+
+test('a terminal that cannot be killed during quit is reported once and cleanup continues', t => {
+  const reports = [], cause = new Error('kill failed');
+  const f = fixture(t, { quitting: true, report: error => reports.push(error) });
+  f.s.terminal.kill = () => { throw cause; };
+  f.lifecycle.disposeTerminal(f.id);
+  f.lifecycle.disposeTerminal(f.id);
+  assert.deepEqual(reports.map(error => [error.message, error.cause]), [['没能结束终端。', cause]]);
+  assert.equal(fs.existsSync(f.s.bootstrapFile), false);
 });
 

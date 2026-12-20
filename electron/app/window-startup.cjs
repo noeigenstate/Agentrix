@@ -66,4 +66,48 @@ function launchFolder(argv, cwd = process.cwd(), { packaged = true } = {}) {
   return null;
 }
 
-module.exports = { createMainWindow, openMainWindow, loadMainWindow, launchFolder };
+function registerLaunchRequests(host) {
+  const { app, t, report, broadcast, showWindow } = host;
+  const folderOf = (argv, cwd) => launchFolder(argv, cwd, { packaged: app.isPackaged });
+  let initialId = null, pending = [];
+
+  function add(folder) {
+    const { project } = host.store.add(folder);
+    host.projectImageAuto.enqueue(project);
+    broadcast();
+    return project.id;
+  }
+
+  function addFromSecondLaunch(folder) {
+    try { return add(folder); }
+    catch (error) {
+      report(t('添加项目失败：{error}', { error: t(String(error?.message || error)) }));
+      return null;
+    }
+  }
+
+  app.on('second-instance', (_event, argv, cwd) => {
+    const folder = folderOf(argv, cwd);
+    if (!folder) return showWindow();
+    if (pending) pending.push(folder);
+    else showWindow(addFromSecondLaunch(folder));
+  });
+
+  return {
+    openInitial(argv, cwd) {
+      const folder = folderOf(argv, cwd);
+      if (folder) initialId = add(folder);
+    },
+    // The window asks after subscribing to workspace changes, focus and errors. Give it just one focus target.
+    takeLaunchProject() {
+      if (!pending) return null;
+      let id = initialId;
+      for (const folder of pending) id = addFromSecondLaunch(folder) ?? id;
+      if (pending.length) showWindow();
+      pending = null;
+      return id;
+    },
+  };
+}
+
+module.exports = { createMainWindow, openMainWindow, loadMainWindow, launchFolder, registerLaunchRequests };

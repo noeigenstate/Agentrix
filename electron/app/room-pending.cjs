@@ -5,18 +5,64 @@ const { randomUUID } = require('node:crypto');
 
 const OFFLINE_TTL = 24 * 60 * 60 * 1000;
 const pendingDelivery = item => item.status === 'waiting' || item.status === 'queued' && !!item.blockedBy;
+const deadline = (entry, item) => item.expiresAt ?? entry.at + OFFLINE_TTL;
 const sameTarget = (a, b) => a?.seat === b?.seat && a?.runId === b?.runId;
 const hasSegment = (room, id) => (room.segmentIds ?? [room.segmentId]).includes(id);
 const messageIdPattern = /^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/;
 const token = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value);
 const validTarget = target => target && typeof target === 'object' && Object.keys(target).length === 1 && token(target.seat ?? target.runId);
 const validTargets = targets => Array.isArray(targets) && targets.length > 0 && targets.every(validTarget);
+const replyRun = item => item?.candidateRunId ?? (item && !pendingDelivery(item)
+  && ['queued', 'unknown', 'delivered', 'started', 'resumed'].includes(item.status) ? item.runId : null);
 
 function validDelivery(item, target) {
   if (!validTarget(item?.target) || !sameTarget(item.target, target)) return false;
+  if (item.runId != null && !token(item.runId)) return false;
+  if (item.candidateRunId !== undefined) return token(item.candidateRunId) && item.status === 'unknown' && item.runId === null;
   if (pendingDelivery(item)) return item.expiresAt == null || Number.isFinite(item.expiresAt);
   if (item.status === 'queued') return token(item.runId);
   return ['delivered', 'started', 'resumed', 'failed', 'withdrawn', 'unknown'].includes(item.status);
+}
+
+function restoreGroups(record) {
+  const { groups = [], entry: { targets, deliveries } } = record;
+  if (!Array.isArray(groups) || groups.length > targets.length) return false;
+  // A direct inbox claim is always staged with the complete group list, unlike legacy waiting mail.
+  if (groups.length < targets.length && deliveries.some(item => item.candidateRunId)) return false;
+  const bySeat = new Map(), byGroup = new Map();
+  for (const [i, { seat, runId }] of targets.entries()) {
+    // Old files can lack groups or cover only the original recipients. Keep the saved keys
+    // and resolve missing aliases from the waiting receipt, never from today's roster.
+    if (i === groups.length) {
+      const item = deliveries[i];
+      const prior = item.status === 'waiting' && token(item.runId) ? item.runId : null;
+      groups.push(runId ?? bySeat.get(seat) ?? prior ?? `seat:${seat}`);
+    }
+    const key = groups[i];
+    if (runId) {
+      if (key !== runId) return false;
+      continue;
+    }
+    if (typeof key !== 'string' || !key || key.startsWith('seat:') && key !== `seat:${seat}`) return false;
+    if (bySeat.has(seat) && bySeat.get(seat) !== key || byGroup.has(key) && byGroup.get(key) !== seat) return false;
+    bySeat.set(seat, key);
+    byGroup.set(key, seat);
+  }
+  record.groups = groups;
+  return true;
+}
+
+function validPayload({ entry, images, groups, unpublished }) {
+  const { blocks, deliveries } = entry;
+  if (!Array.isArray(images) || !Array.isArray(blocks) || blocks[0]?.kind !== 'text') return false;
+  if (blocks.length === 1) return !images.length;
+  const pictures = blocks[1];
+  if (blocks.length !== 2 || pictures?.kind !== 'images' || !Number.isInteger(pictures.count) || pictures.count < 1
+    || !Array.isArray(pictures.items) || pictures.items.length !== (pictures.omitted === true ? 0 : pictures.count)) return false;
+  if (images.length) return pictures.count === images.length;
+  // follow() saves only a late result after a failed publication. It has no retry groups or original images.
+  return groups === undefined && unpublished === true && !deliveries.some(pendingDelivery)
+    && deliveries.some(item => token(item.runId) && ['delivered', 'failed'].includes(item.status));
 }
 
 function change(record, index, delivery, initial = false) {
@@ -48,19 +94,32 @@ function restore(raw, id, validate, translate) {
   if (!token(record?.projectId) || !token(entry?.roomId) || typeof entry.id !== 'string' || entry.id.toLowerCase() !== id
     || entry.speaker?.kind !== 'owner') return null;
   entry.id = id;
-  const items = Array.isArray(entry.deliveries) ? entry.deliveries : [];
+  if (!Array.isArray(entry.deliveries)) entry.deliveries = [];
+  const items = entry.deliveries;
   const original = validTargets(entry.targets);
   const targets = original ? entry.targets : items.map(item => item?.target);
   if (!original && !validTargets(targets)) return null;
   const index = record.inFlight;
   const interrupted = Number.isInteger(index) && validDelivery(items[index], targets[index]) && pendingDelivery(items[index]);
   let valid = original && items.length === targets.length && items.every((item, i) => validDelivery(item, targets[i]))
-    && Number.isFinite(entry.at) && Array.isArray(record.images) && (index === null || interrupted);
+    && Number.isFinite(entry.at) && (index === null || interrupted);
+  if (valid && (!validPayload(record) || !restoreGroups(record))) {
+    // Without a candidate there is nothing to verify against the original before archiving.
+    if (!token(record.candidateRunId) && !items.some(item => token(replyRun(item)))) return null;
+    valid = false;
+  }
   if (valid) {
     try { validate(record); } catch { valid = false; }
   }
+  if (!valid) {
+    // The retry claim names the recipient independently of the damaged receipt's status.
+    if (Number.isInteger(index) && token(record.candidateRunId) && validTarget(items[index]?.target)) {
+      items[index].candidateRunId = record.candidateRunId;
+    }
+    return { ...record, damaged: true, inFlight: null, unpublished: true, entry: { ...entry, targets } };
+  }
   // Reserving a seat and waiting for its start never touch the inbox. Older claims have no phase and may have sent.
-  if (valid && interrupted && record.preparing === true) {
+  if (interrupted && record.preparing === true) {
     record.inFlight = null;
   } else if (interrupted) {
     // A file written before the call cannot prove that the channel took the message.
@@ -69,14 +128,23 @@ function restore(raw, id, validate, translate) {
   delete record.candidateRunId;
   delete record.preparing;
   delete record.inboxRunId;
-  if (valid) return record;
+  return record;
+}
 
-  const deliveries = damagedDeliveries(record.entry, targets, translate);
-  return { ...record, damaged: true, inFlight: null, unpublished: true, entry: { ...entry, targets, deliveries } };
+function sameMessage(entry, original) {
+  return original.speaker?.kind === 'owner' && typeof original.id === 'string' && original.id.toLowerCase() === entry.id && original.roomId === entry.roomId
+    && original.segmentId === entry.segmentId && original.at === entry.at && entry.blocks?.[0]?.kind === 'text'
+    && entry.blocks[0].text === original.blocks?.[0]?.text;
 }
 
 function lateReceipt(item, result) {
   return { ...result, target: item.target, ...(item.resentAs && { resentAs: item.resentAs }) };
+}
+
+async function finishBatch(tasks) {
+  const results = await Promise.allSettled(tasks);
+  const failed = results.find(result => result.status === 'rejected');
+  if (failed) throw failed.reason;
 }
 
 // Pending mail proves the original exists, even when a read during resend comes back empty.
@@ -98,6 +166,8 @@ function reconcile(record, original) {
       && ['delivered', 'failed'].includes(item.status) && record.unpublished) return lateReceipt(stored, item);
     return stored;
   });
+  // Removal can fail after the project and the lead's preview have both been updated.
+  if (deliveries.every((item, i) => !pendingDelivery(item) && item === original.deliveries?.[i])) return null;
   return { ...record, entry: { ...original, id: record.entry.id, deliveries } };
 }
 
@@ -106,15 +176,32 @@ function reconcile(record, original) {
 function createRoomPending({ directory, scope, retry, publish, validate, sent, saved, latest, settled, recovered, recipientOf, closed = () => false, report = () => {}, now = Date.now,
   scheduleTimer = setTimeout, cancelTimer = clearTimeout, translate = text => text }) {
   const records = new Map(), operations = new Map(), unverified = new Set(), markers = new Set();
+  const submission = new WeakMap(), refreshing = new Map(), attempts = new Map();
+  let sequence = 0;
   // Keep updating the original file on case-sensitive disks until the recovered message is settled.
   const legacyFiles = new Map();
   const fileFor = id => path.join(directory, legacyFiles.get(id) ?? id + '.json');
   let timer, disposed = false;
+  // A broadcast has one file. Keep the first claim in the legacy slot and stage other inboxes
+  // like a direct broadcast, so a crash cannot turn a submitted request back into waiting mail.
+  function snapshot(record) {
+    const active = attempts.get(record.entry.id);
+    if (!active) return record;
+    let first;
+    for (const { index, claim } of active.values()) {
+      if (!claim) continue;
+      if (!first) first = { inFlight: index, ...claim };
+      else if (!claim.preparing) record = change(record, index, interruptedDelivery(translate, claim.candidateRunId));
+    }
+    return first ? { ...record, ...first } : record;
+  }
   async function write(record) {
     if (directory) {
-      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      // Disposal can clear both the legacy filename and sibling claims during mkdir.
       const file = fileFor(record.entry.id), temporary = file + '.' + randomUUID();
-      await fs.writeFile(temporary, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
+      const data = JSON.stringify(snapshot(record));
+      await fs.mkdir(directory, { recursive: true, mode: 0o700 });
+      await fs.writeFile(temporary, data, { mode: 0o600, flag: 'wx' });
       try { await fs.rename(temporary, file); }
       catch (error) {
         await fs.rm(temporary, { force: true });
@@ -136,9 +223,14 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     if (disposed || timer || !records.size || !directory) return;
     timer = scheduleTimer(() => {
       timer = null;
-      void Promise.allSettled([...records].map(([id, r]) => refresh(id, r.projectId, r.entry.roomId).catch(report))).finally(schedule);
+      refreshBatch([...records], true);
+      schedule();
     }, 5000);
     timer.unref?.();
+  }
+  function stopTimer() {
+    if (timer) cancelTimer(timer);
+    timer = null;
   }
   async function quarantine(source, notify = true) {
     const archive = source + '.' + randomUUID() + '.corrupt';
@@ -176,6 +268,8 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
           continue;
         }
         if (file !== id + '.json') legacyFiles.set(id, file);
+        if (Number.isSafeInteger(record.order)) sequence = Math.max(sequence, record.order);
+        else record.order = 0;
         records.set(id, record);
       } catch (error) { report(error); }
     }
@@ -184,12 +278,29 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
 
   const claimFile = id => path.join(directory, id + '.claimed');
   const clearClaim = id => directory && fs.rm(claimFile(id), { force: true });
+  // Once every recipient has a receipt, claims no longer need a marker. A late revision
+  // can bring back the queue file. Seed its marker from the already published revision,
+  // leaving unclaimed previews in the note store and any claim rollback untouched.
+  async function keepPublished(id, original) {
+    if (!recovered || !Array.isArray(original.deliveries) || original.deliveries.some(pendingDelivery)) return;
+    const keys = new Set();
+    for (const { status, target, runId } of original.deliveries) {
+      if (!['queued', 'delivered', 'started', 'resumed'].includes(status)) continue;
+      if (!original.withLead) keys.add(target.runId ? 'run:' + target.runId : 'seat:' + target.seat);
+      if (status === 'started' || status === 'resumed') keys.add('start:' + runId);
+    }
+    if (!keys.size) return;
+    try { await fs.writeFile(claimFile(id), JSON.stringify([...keys]), { mode: 0o600, flag: 'wx' }); }
+    catch (error) { if (error.code !== 'EEXIST') throw error; }
+  }
   // Write before the owner record, but keep this file out of live retries. Until a channel can
   // take the message, a restart reports a refusal that the owner can resend with a fresh id.
   async function stage(room, entry, images, groups, save) {
+    // Timestamp ties must follow submission, even when two broadcasts finish in reverse order.
+    submission.set(entry, ++sequence);
     if (!directory) { await save(); return; }
     const deliveries = entry.targets.map(target => ({ target, runId: null, status: 'failed', reason: translate('角色未能收到消息。') }));
-    let record = { projectId: room.project.id, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
+    let record = { projectId: room.project.id, order: sequence, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
     try { await write(record); }
     catch (error) {
       // A broken queue still permits online delivery. Keep a conservative receipt in the project itself.
@@ -226,7 +337,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     const id = resendOf.toLowerCase();
     return serialized(id, async () => {
       // A late receipt can be durable only in the pending file when the project write failed.
-      const { record: pending } = await reopen(id, room.project.id, room.terminalId, room);
+      const { record: pending } = await reopen(id, room.project.id, room.terminalId, room, true);
       const original = pending?.unpublished ? pending.entry : await readOriginal(pending, () => latest?.(room, id));
       if (original?.speaker?.kind !== 'owner' || original.roomId !== room.terminalId || original.id.toLowerCase() !== id
         || !hasSegment(room, original.segmentId) || !Array.isArray(original.deliveries)) return save();
@@ -258,6 +369,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     // Closing a pane can discard waiting mail without a final receipt. Only release already published refusals.
     if (record && !record.unpublished && !unverified.has(id)) await settled?.(record.projectId, record.entry);
     records.delete(id);
+    if (!records.size) stopTimer();
     unverified.delete(id);
     markers.delete(id);
     if (directory && !record?.memoryOnly) {
@@ -307,7 +419,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       }
       catch (error) { report(error); }
     }
-    const record = { projectId: room.project.id, entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
+    const record = { projectId: room.project.id, order: submission.get(entry), entry: { ...entry, deliveries }, images, groups, inFlight: null, unpublished: true };
     try {
       await persist(record);
     } catch (error) {
@@ -328,6 +440,40 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     }
     schedule();
     return record.entry.deliveries;
+  }
+  // The handoff names a run and a message. A broadcast also needs the run's independent
+  // roster binding to identify which seat got it. A sole target is unambiguous after exit.
+  function matchesRecipient(room, target, runId, targets, status) {
+    if (target.runId && !['started', 'resumed'].includes(status)) return target.runId === runId;
+    const address = recipientOf(room, { runId });
+    if (target.seat && address === 'run:' + runId) return targets.length === 1;
+    return address === recipientOf(room, target);
+  }
+  async function checkClaims(record, original) {
+    const { entry, projectId } = record, { targets, id, roomId } = entry;
+    const runs = new Map(), matches = sameMessage(entry, original);
+    let room, damaged = false;
+    for (const [i, target] of targets.entries()) {
+      const stored = original.deliveries?.[i];
+      if (validDelivery(stored, target) && !pendingDelivery(stored)) continue;
+      const item = entry.deliveries[i], runId = replyRun(item);
+      if (!token(runId)) continue;
+      if (!matches || !validTarget(item.target) || !sameTarget(item.target, target)) {
+        damaged = true;
+        continue;
+      }
+      room ??= await scope(projectId, roomId);
+      if (!matchesRecipient(room, target, runId, targets, item.status)) {
+        damaged = true;
+        continue;
+      }
+      const proved = await room.provesTarget?.(id, runId, original);
+      if (proved === null) throw Object.assign(new Error('项目记录暂时读不了，这条留言没有发出，请稍后再试。'), { notReady: true });
+      if (proved) runs.set(i, runId);
+      // A candidate may legitimately have only a reservation. An asserted receipt may not.
+      else if (item.runId) damaged = true;
+    }
+    return { runs, damaged, room };
   }
   // A truncated file has no pane identity. Look up its ID as each pane opens, under the same lock as delivery and withdrawal.
   async function verified(id, projectId, terminalId, resending = false) {
@@ -356,100 +502,175 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
       || !record.entry.deliveries.every(item => item.status === 'failed' && item.runId === null)
       || await sent?.({ projectId, terminalId }, id))) return;
     const targets = record?.entry.targets;
-    const sameRecipients = targets && targets.length === original?.targets?.length && targets.every((target, i) => sameTarget(target, original.targets[i]));
-    if (!original || sameRecipients && !record.damaged) {
-      let room;
-      for (const item of record?.entry.deliveries ?? []) {
-        const runId = item.candidateRunId;
-        if (original && item.status === 'unknown' && token(runId)) {
-          room ??= await scope(projectId, terminalId);
-          if (await room.provesTarget?.(id, runId, original)) item.runId = runId;
-        }
-        delete item.candidateRunId;
-      }
+    const sameRecipients = targets && validTargets(original?.targets) && targets.length === original.targets.length && targets.every((target, i) => sameTarget(target, original.targets[i]));
+    const checks = sameRecipients ? await checkClaims(record, original) : {};
+    const damaged = record?.damaged || checks.damaged || original && !sameRecipients;
+    const source = original === undefined ? record?.entry : original;
+    let deliveries;
+    if (!damaged) deliveries = record?.entry.deliveries.map(({ candidateRunId, ...item }) => item);
+    else if (validTargets(source?.targets)) deliveries = damagedDeliveries(source, source.targets, translate);
+    for (const [i, runId] of checks.runs ?? []) deliveries[i] = { ...deliveries[i], runId };
+    if (!damaged || original === undefined && validPayload(record)) {
+      if (record) record = { ...record, entry: { ...record.entry, deliveries } };
       if (original) {
         record = reconcile(record, original);
-        records.set(id, record);
+        if (!record) {
+          await settled?.(projectId, original);
+          return discard(id);
+        }
+        await keepPublished(id, original);
       }
+      if (record) records.set(id, record);
       unverified.delete(id);
       return record;
     }
-    // Never use an untrustworthy file's recipients or receipts. Keep its bytes after settlement.
+    // The original and the durable outcome must both be available before retiring the only
+    // copy of a candidate. A failed read or write must leave it ready for verification again.
+    if (validTargets(original?.targets) && (!original.deliveries || original.deliveries.some(pendingDelivery))) {
+      const room = checks.room ?? await scope(projectId, terminalId);
+      await publish({ ...room, segmentId: original.segmentId }, original, deliveries);
+    }
     if (record) {
       await quarantine(fileFor(id), false);
       records.delete(id);
       legacyFiles.delete(id);
     }
-    if (validTargets(original.targets) && (!original.deliveries || original.deliveries.some(pendingDelivery))) {
-      const room = await scope(projectId, terminalId);
-      await publish({ ...room, segmentId: original.segmentId }, original, damagedDeliveries(original, original.targets, translate));
-    }
+    if (!original) return;
     if (original.deliveries) await settled?.(projectId, original);
     await clearClaim(id);
     markers.delete(id);
     unverified.delete(id);
   }
-  async function reopen(id, projectId, terminalId, room) {
-    const reopening = unverified.has(id);
-    const record = await verified(id, projectId, terminalId, !!room);
+  async function reopen(id, projectId, terminalId, room, resending = false) {
+    const reopening = unverified.has(id), queued = records.get(id);
+    // A primary survives in the workspace after close. Check its mark before looking for an original
+    // that may no longer be readable, and only apply the startup mark to mail from the previous run.
+    if (projectId === terminalId && queued?.projectId === projectId && queued.entry.roomId === terminalId) {
+      room ??= await scope(projectId, terminalId);
+      if (room.project.primaryTerminalClosed || reopening && room.closedAtStartup) {
+        await discard(id);
+        return {};
+      }
+    }
+    const record = await verified(id, projectId, terminalId, resending);
     if (!record) return {};
     room ??= await scope(projectId, terminalId);
     if (reopening && !record.unpublished) recovered?.(room, record.entry, record.entry.deliveries);
     return { record, room };
   }
-  function refresh(id, projectId, terminalId) {
+  // Start checking earlier mail alongside the new owner write. Only ready requests take a seat,
+  // so a read that never returns cannot keep a direct send out of the inbox.
+  function retryEarlier(room, targets) {
+    if (!targets.length || !records.size) return;
+    const recipients = new Set(targets.map(target => recipientOf(room, target)));
+    const runs = new Set(targets.map(target => target.runId).filter(Boolean));
+    const matches = (record, item, i) => pendingDelivery(item) && deadline(record.entry, item) > now()
+      && (recipients.has(recipientOf(room, item.target)) || runs.has(record.groups?.[i]));
+    const batch = [...records].filter(([, record]) => !record.damaged && record.projectId === room.project.id
+      && record.entry.roomId === room.terminalId && hasSegment(room, record.entry.segmentId)
+      && record.entry.deliveries.some((item, i) => matches(record, item, i)));
+    refreshBatch(batch, true, { room, matches });
+  }
+  function refreshBatch(batch, background = false, direct) {
+    const tasks = [];
+    batch.sort(([, a], [, b]) => a.entry.at - b.entry.at || a.order - b.order);
+    for (const [id, { projectId, entry }] of batch) {
+      let request = refreshing.get(id);
+      if (!request) {
+        request = { ...direct, background };
+        request.task = refresh(id, projectId, entry.roomId, request).then(finishBatch);
+        refreshing.set(id, request);
+        if (background) void request.task.catch(report);
+      } else if (!direct) {
+        // A timer or manual refresh needs every recipient even if a direct send started the read.
+        request.matches = undefined;
+      }
+      if (!background) tasks.push(request.task);
+    }
+    return tasks;
+  }
+  const groupAt = (record, i) => record.groups?.[i] ?? i;
+  function refresh(id, projectId, terminalId, request = {}) {
     return serialized(id, async () => {
       let record, room;
       try {
-        ({ record, room } = await reopen(id, projectId, terminalId));
-        if (!record) return;
+        ({ record, room } = await reopen(id, projectId, terminalId, request.room));
+        if (!record) return [];
       } catch (error) {
-        // The workspace is still loading (a slow start): the mail waits for the next look.
-        if (error?.notReady === true) return;
+        if (error?.notReady === true) return [];
         if (error?.roomClosed !== true) throw error;
         if (records.has(id)) await discard(id);
-        return;
+        return [];
+      } finally {
+        // Once recipient selection starts, a later refresh must check the remaining groups itself.
+        if (refreshing.get(id) === request) refreshing.delete(id);
       }
-      for (let i = 0; i < record.entry.deliveries.length; i++) {
-        const item = record.entry.deliveries[i];
-        if (!pendingDelivery(item)) continue;
-        const expiresAt = item.expiresAt ?? record.entry.at + OFFLINE_TTL;
-        let delivery, claimError;
-        const claim = async ({ preparing, inboxRunId, candidateRunId } = {}) => {
-          if (expiresAt <= now()) return false;
-          try { await write({ ...record, inFlight: i, preparing, inboxRunId, candidateRunId }); }
-          catch (error) { claimError = error; return false; }
-          return expiresAt > now();
-        };
-        const receipt = Promise.withResolvers();
-        try {
-          if (expiresAt > now()) {
-            if (!room.segmentId) continue;
-            if (!hasSegment(room, record.entry.segmentId)) {
-              delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
-            } else delivery = await retry(room, item, record, claim, receipt.promise);
-            if (claimError) throw claimError;
-          }
-          if ((!delivery || pendingDelivery(delivery)) && expiresAt <= now()) {
-            const reason = item.status === 'waiting' ? translate('等了 24 小时仍未上线') : translate('排队 24 小时仍未送出');
-            delivery = { status: 'failed', reason };
-          }
-          if (!delivery) continue;
-          follow({ ...room, segmentId: record.entry.segmentId }, record.entry, delivery);
-          // The claim is for crash recovery only. A failed write cannot undo a known delivery.
-          record = change(record, i, { runId: null, ...delivery, ...(pendingDelivery(delivery) && { expiresAt }) });
-          records.set(id, record);
-          await write(record);
-        } finally { receipt.resolve(); }
+      const active = attempts.get(id) ?? new Map(), tasks = new Set();
+      for (const [index, item] of record.entry.deliveries.entries()) {
+        if (!pendingDelivery(item) || request.matches && !request.matches(record, item, index)) continue;
+        const group = groupAt(record, index);
+        if (active.has(group)) {
+          if (!request.background) tasks.add(active.get(group).task);
+          continue;
+        }
+        const attempt = { index };
+        active.set(group, attempt);
+        attempts.set(id, active);
+        attempt.task = retryOne(room, record, item, attempt);
+        tasks.add(attempt.task);
       }
-      if (record.unpublished || !record.entry.deliveries.some(pendingDelivery)) await finish(room, record);
+      if (!active.size && (record.unpublished || !record.entry.deliveries.some(pendingDelivery))) await finish(room, record);
+      return tasks;
     });
   }
+  async function retryOne(room, record, item, attempt) {
+    const { index } = attempt, { entry } = record, { id } = entry;
+    const expiresAt = deadline(entry, item);
+    let delivery, claimError;
+    const claim = (state = {}) => serialized(id, async () => {
+      if (expiresAt <= now() || !records.has(id)) return false;
+      attempt.claim = state;
+      try { await write(records.get(id)); }
+      catch (error) { claimError = error; return false; }
+      return expiresAt > now();
+    });
+    try {
+      if (expiresAt > now()) {
+        if (!room.segmentId) return;
+        if (!hasSegment(room, entry.segmentId)) {
+          delivery = { status: 'failed', reason: translate('窗格已切换到新的对话。') };
+        } else delivery = await retry(room, item, record, claim);
+        if (claimError) throw claimError;
+      }
+      if ((!delivery || pendingDelivery(delivery)) && expiresAt <= now()) {
+        const reason = item.status === 'waiting' ? translate('等了 24 小时仍未上线') : translate('排队 24 小时仍未送出');
+        delivery = { status: 'failed', reason };
+      }
+    } finally {
+      // Never hold the file lock while the channel is waiting for a receipt. Merge each result
+      // into the latest revision so a sibling claim or a late receipt cannot be overwritten.
+      await serialized(id, async () => {
+        const active = attempts.get(id);
+        if (!active) return;
+        active.delete(groupAt(record, index));
+        if (!active.size) attempts.delete(id);
+        let next = records.get(id);
+        if (!next) return;
+        if (delivery && !claimError) {
+          follow({ ...room, segmentId: entry.segmentId }, entry, delivery);
+          next = change(next, index, { runId: null, ...delivery, ...(pendingDelivery(delivery) && { expiresAt }) });
+          try { await write(next); }
+          finally { records.set(id, next); }
+        }
+        if (!active.size && next.unpublished) await finish(room, next);
+      });
+    }
+  }
   return {
-    recordSend, stage,
+    recordSend, stage, retryEarlier,
     *waiting(room) {
-      for (const [id, { projectId, entry }] of records) {
-        if (projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId) && entry.deliveries.some(pendingDelivery)) yield id;
+      for (const [id, { projectId, entry, damaged }] of records) {
+        if (!damaged && projectId === room.project.id && entry.roomId === room.terminalId && hasSegment(room, entry.segmentId) && entry.deliveries.some(pendingDelivery)) yield id;
       }
     },
     async has(id) {
@@ -465,9 +686,9 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     },
     async refreshRoom(projectId, terminalId) {
       await ready;
-      const ids = [...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId).map(([id]) => id);
-      for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) ids.push(id);
-      await Promise.all(ids.map(id => refresh(id, projectId, terminalId)));
+      const tasks = refreshBatch([...records].filter(([, r]) => r.projectId === projectId && r.entry.roomId === terminalId));
+      for (const id of new Set([...unverified, ...markers])) if (!records.has(id)) tasks.push(refresh(id, projectId, terminalId));
+      await finishBatch(tasks);
     },
     async withdraw(projectId, terminalId, id, target) {
       await ready;
@@ -475,7 +696,7 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
         const record = await verified(id, projectId, terminalId);
         if (!record) throw new Error('找不到可撤回的留言。');
         const i = record.entry.deliveries.findIndex(item => sameTarget(item.target, target) && item.status === 'waiting');
-        if (i < 0 || record.entry.deliveries[i].expiresAt <= now()) throw new Error('这条留言已无法撤回。');
+        if (i < 0 || attempts.get(id)?.has(groupAt(record, i)) || record.entry.deliveries[i].expiresAt <= now()) throw new Error('这条留言已无法撤回。');
         const room = await scope(projectId, terminalId);
         const next = change(record, i, { runId: null, status: 'withdrawn' });
         await persist(next);
@@ -484,19 +705,25 @@ function createRoomPending({ directory, scope, retry, publish, validate, sent, s
     },
     // Checked once the caller has removed the pane. The app also forgets every pane as it quits: that mail stays for the next start.
     async forgetTerminal(terminalId) {
-      const ids = [...records].filter(([, record]) => record.entry.roomId === terminalId).map(([id]) => id);
-      if (!ids.length) return;
-      await new Promise(resolve => setImmediate(resolve));
-      await Promise.all(ids.map(id => serialized(id, async () => {
+      await ready;
+      if (disposed) return;
+      let primary;
+      const mail = [...records].filter(([, record]) => record.entry.roomId === terminalId);
+      await Promise.all(mail.map(([id]) => serialized(id, async () => {
         const record = records.get(id);
-        if (record && !disposed && closed(record.projectId, terminalId)) await discard(id);
+        if (!record || disposed) return;
+        if (closed(record.projectId, terminalId)) return discard(id);
+        if (record.projectId !== terminalId) return;
+        primary ??= scope(terminalId, terminalId);
+        if ((await primary).project.primaryTerminalClosed) await discard(id);
       }).catch(report)));
     },
     dispose() {
       disposed = true;
-      if (timer) cancelTimer(timer);
-      timer = null;
+      stopTimer();
       records.clear();
+      attempts.clear();
+      refreshing.clear();
       unverified.clear();
       markers.clear();
       legacyFiles.clear();

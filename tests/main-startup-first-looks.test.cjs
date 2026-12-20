@@ -1,6 +1,34 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { EventEmitter } = require('node:events');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+const { loadWithStubs } = require('./helpers/load-with-stubs.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
+
+test('only the instance holding the profile lock seeds development settings and starts room recovery', t => {
+  const appData = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-lock-'));
+  t.after(() => fs.rmSync(appData, { recursive: true, force: true }));
+  for (const primary of [false, true]) {
+    const calls = [], paths = { appData };
+    const app = Object.assign(new EventEmitter(), {
+      isPackaged: false, getPath: key => paths[key], setPath: (key, value) => { paths[key] = value; }, setName() {},
+      requestSingleInstanceLock() { calls.push(paths.userData); return primary; },
+      quit: () => calls.push('quit'), whenReady: () => new Promise(() => {}),
+    });
+    const startup = loadWithStubs(require.resolve('../electron/app/platform-startup.cjs'), (name, load) => {
+      if (name === 'node:process') return { platform: 'linux', env: {} };
+      if (name === '../dev-profile.cjs') return { seedDevProfile: () => calls.push('seed') };
+      return load(name);
+    });
+    const stubs = { electron: { app, protocol: { registerSchemesAsPrivileged() {} } }, 'node-pty': {}, './app/platform-startup.cjs': startup,
+      './app/room-history.cjs': { createRoomHistory: () => calls.push('history') },
+      './app/room-host.cjs': { createRoomHost: () => calls.push('rooms') } };
+    loadWithStubs(require.resolve('../electron/main.cjs'), (name, load) => stubs[name] ?? load(name));
+    assert.deepEqual(calls, [path.join(appData, 'Agentrix Dev'), ...(primary ? ['seed', 'history', 'rooms'] : ['quit'])]);
+  }
+});
 
 function fixture() {
   const defer = Promise.withResolvers.bind(Promise);

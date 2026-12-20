@@ -332,6 +332,30 @@ test('offline mail follows a reconnect while the local launch waits for the sign
   assert.deepEqual([await receipt.promise.then(item => item.status), starts], ['started', ['reconnected']]);
 });
 
+for (const running of [true, false]) test(`an unavailable reservation leaves only that message for the next refresh (running=${running})`, async t => {
+  const presence = { state: 'offline' }, received = [], first = randomUUID(), second = randomUUID();
+  const f = hostFixture(t, (_pane, _call, _text, id) => { received.push(id); return { status: 'delivered' }; }, presence);
+  if (!running) localLauncher(t, f, (id, brief, emit) => {
+    received.push(/message_id=([\w-]+)/.exec(brief)[1]);
+    bindMember(f, id, 'backend');
+    emit({ type: 'dispatch.started', id });
+  });
+  let unavailable = true;
+  const { host } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (unavailable && data.entries?.[0]?.id.startsWith('room:target:' + first)) return { available: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, assert.fail, f.history.pendingDirectory);
+  t.after(() => host.dispose());
+  for (const messageId of [first, second]) await host.send(f.project.id, f.terminalId, { text: '请看', messageId, targets: [{ seat: 'backend' }] });
+  if (running) bindMember(f, randomUUID(), 'backend');
+  presence.state = 'online';
+  await host.refreshRoom(f.project.id, f.terminalId);
+  assert.deepEqual(received, [second]);
+  unavailable = false;
+  await host.refreshRoom(f.project.id, f.terminalId);
+  assert.deepEqual(received, [second, first]);
+});
+
 test('a local launch rechecks the seat after publishing the signed run list', async t => {
   const f = hostFixture(t, assert.fail);
   let launches = 0;
@@ -812,6 +836,119 @@ for (const cutAt of ['before the owner write', 'during handoff', 'during queued 
   if (!handoff) assert.deepEqual(inbox, [(await send(host, { resendOf: id })).messageId]);
 });
 
+for (const damage of ['missing images', 'missing group', 'retry marked failed']) for (const handoff of [true, false]) {
+  test(`damaged picture mail keeps only a proved reply (${damage}, handoff=${handoff})`, async t => {
+    const cut = Promise.withResolvers(), messageId = randomUUID(), runId = randomUUID(), inbox = [];
+    const f = hostFixture(t, (_pane, call) => { inbox.push(call); return new Promise(() => {}); }, { state: 'offline' });
+    const directory = f.history.pendingDirectory, file = path.join(directory, messageId + '.json');
+    const first = f.makeHost({ async openProjectMemory(project, op, data, cwd) {
+      const proof = data.entries?.[0]?.id.startsWith('room:handoff:');
+      const result = proof && !handoff ? { available: true } : await f.memory.openProjectMemory(project, op, data, cwd);
+      if (proof) cut.resolve();
+      return result;
+    } }, assert.fail, directory).host;
+    const send = () => first.send(f.project.id, f.terminalId, { messageId, targets: [{ seat: 'backend' }], text: '', images: ['data:image/png;base64,AQID'] });
+    const retry = damage === 'retry marked failed';
+    if (retry) await send();
+    bindMember(f, runId, 'backend');
+    void (retry ? first.refreshRoom(f.project.id, f.terminalId) : send()).catch(cut.reject);
+    await cut.promise;
+    first.dispose();
+    await f.memory.flush();
+    const job = JSON.parse(fs.readFileSync(file));
+    if (retry) job.entry.deliveries[0].status = 'failed';
+    else if (damage === 'missing group') job.groups.pop();
+    else job.entry.blocks.pop();
+    const bytes = Buffer.from(JSON.stringify(job, null, 2));
+    fs.writeFileSync(file, bytes);
+    const { host } = f.makeHost(f.openMemory(), error => assert.match(error.message, /无效的待送留言/), directory);
+    t.after(() => host.dispose());
+    for (let i = 0; i < 2; i++) await host.refreshRoom(f.project.id, f.terminalId);
+    const { entries: [entry] } = await host.entries(f.project.id, f.terminalId);
+    const [item] = entry.deliveries;
+    assert.deepEqual([item.status, item.runId, await answer(f, host, messageId, runId)], ['unknown', handoff ? runId : null, handoff]);
+    const archived = fs.readdirSync(directory).find(name => name.endsWith('.corrupt'));
+    assert.deepEqual([entry.blocks[1]?.count, inbox, archived && fs.readFileSync(path.join(directory, archived))], [1, ['dispatch:' + runId], bytes]);
+  });
+}
+
+async function interruptedBroadcast(t, seats, reserved) {
+  const cut = Promise.withResolvers(), messageId = randomUUID(), inbox = [];
+  const f = hostFixture(t, (_pane, call) => { inbox.push(call); return new Promise(() => {}); });
+  const directory = f.history.pendingDirectory, file = path.join(directory, messageId + '.json');
+  f.seats.roles.push({ id: 'docs', name: '文档', enabled: true });
+  f.seats.effective.docs = { model: 'sonnet' };
+  const runs = seats.map(seat => bindMember(f, randomUUID(), seat).key);
+  let remaining = seats.length;
+  const first = f.makeHost({ async openProjectMemory(project, op, data, cwd) {
+    const row = data.entries?.[0], proof = row?.id.startsWith('room:handoff:');
+    const result = proof && row.metadata.runId === runs[reserved] ? { available: true } : await f.memory.openProjectMemory(project, op, data, cwd);
+    if (proof && !--remaining) cut.resolve();
+    return result;
+  } }, assert.fail, directory).host;
+  void first.send(f.project.id, f.terminalId, { messageId, targets: seats.map(seat => ({ seat })), text: '请复查' }).catch(cut.reject);
+  await cut.promise;
+  first.dispose();
+  await f.memory.flush();
+  const open = (memory = f.openMemory()) => {
+    const { host } = f.makeHost(memory, assert.fail, directory);
+    t.after(() => host.dispose());
+    return host;
+  };
+  return { ...f, file, directory, open, inbox, messageId, runs, job: JSON.parse(fs.readFileSync(file)) };
+}
+
+for (const fault of ['empty read', 'failed write', 'unavailable proof']) test(`a damaged handoff keeps its candidate through a temporary ${fault}`, async t => {
+  const f = await interruptedBroadcast(t, ['backend']);
+  f.job.groups.pop();
+  const bytes = JSON.stringify(f.job);
+  fs.writeFileSync(f.file, bytes);
+  let failing = true;
+  const memory = f.openMemory(), host = f.open({ openProjectMemory(project, op, data, cwd) {
+    if (failing && fault === 'empty read' && data.key === f.messageId) return { available: true, entries: [] };
+    if (failing && fault === 'unavailable proof' && data.target?.messageId === f.messageId) { failing = false; return { available: false }; }
+    if (failing && fault === 'failed write' && data.entries?.[0]?.metadata.roomEntry?.deliveries) return { available: false };
+    return memory.openProjectMemory(project, op, data, cwd);
+  } });
+  const refresh = () => host.refreshRoom(f.project.id, f.terminalId);
+  if (fault !== 'failed write') await refresh();
+  else await assert.rejects(refresh(), /无法保存送达状态/);
+  const retained = fs.existsSync(f.file) && fs.readFileSync(f.file, 'utf8') === bytes;
+  failing = false;
+  await refresh();
+  host.dispose();
+  const next = f.open();
+  await next.refreshRoom(f.project.id, f.terminalId);
+  const archive = fs.readdirSync(f.directory).find(name => name.endsWith('.corrupt'));
+  assert.deepEqual([retained, await answer(f, next, f.messageId, f.runs[0]), f.inbox.length], [true, true, 1]);
+  assert.equal(archive && fs.readFileSync(path.join(f.directory, archive), 'utf8'), bytes);
+});
+
+for (const damage of ['a reserved run copied into an unknown receipt', 'swapped handoff candidates', 'a reservation in its own receipt']) test(`recovery rejects ${damage}`, async t => {
+  const swap = damage === 'swapped handoff candidates', same = damage === 'a reservation in its own receipt';
+  const f = await interruptedBroadcast(t, ['backend', 'docs'], swap ? undefined : 1);
+  const [a, b] = f.job.entry.deliveries;
+  if (swap) {
+    [a.candidateRunId, b.candidateRunId] = [b.candidateRunId, a.candidateRunId];
+    f.job.groups.pop();
+  } else {
+    delete a.candidateRunId;
+    a.runId = f.runs[same ? 0 : 1];
+    if (same) {
+      delete b.candidateRunId;
+      b.runId = f.runs[1];
+    }
+  }
+  const bytes = JSON.stringify(f.job);
+  fs.writeFileSync(f.file, bytes);
+  const next = f.open();
+  await next.refreshRoom(f.project.id, f.terminalId);
+  const { entries: [entry] } = await next.entries(f.project.id, f.terminalId);
+  const archive = fs.readdirSync(f.directory).find(name => name.endsWith('.corrupt'));
+  assert.deepEqual([entry.deliveries.map(item => item.runId), await answer(f, next, f.messageId, f.runs[1])], [[same ? f.runs[0] : null, null], false]);
+  assert.equal(archive && fs.readFileSync(path.join(f.directory, archive), 'utf8'), bytes);
+});
+
 test('a first send interrupted while awaiting startup after a lead switch can be resent under a new id', async t => {
   const inbox = [], previous = ['segment'], waiting = Promise.withResolvers();
   const f = hostFixture(t, (_pane, _call, _text, id) => { inbox.push(id); return { status: 'delivered' }; });
@@ -998,6 +1135,29 @@ test('a message to a member reaches its live replica and names that replica in t
   assert.match(host.claimNote(f.project.id, f.terminalId).text, /后端 #2：请复查/);
 });
 
+for (const retry of [false, true]) test(`a claimed delivery stays read after EBUSY leaves the queue file (retry=${retry})`, async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }), { state: 'offline' });
+  const directory = f.history.pendingDirectory, messageId = randomUUID(), file = path.join(directory, messageId + '.json');
+  const errors = [], rm = fs.promises.rm;
+  t.mock.method(fs.promises, 'rm', async (name, options) => {
+    if (name === file && !errors.length) throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return rm(name, options);
+  });
+  const host = f.makeHost(f.memory, e => errors.push(e.code), directory).host;
+  if (!retry) bindMember(f, 'run', 'backend');
+  await host.send(f.project.id, f.terminalId, { messageId, text: '只提醒一次', targets: [{ seat: 'backend' }] });
+  if (retry) {
+    bindMember(f, 'run', 'backend');
+    await host.refreshRoom(f.project.id, f.terminalId).catch(e => errors.push(e.code));
+  }
+  assert.deepEqual([errors, fs.existsSync(file), host.claimNote(f.project.id, f.terminalId)?.text], [['EBUSY'], true, '你不在场时的对话\n主人 对 后端：只提醒一次']);
+  host.dispose();
+  const { host: next, pushed } = f.makeHost(f.openMemory(), assert.fail, directory);
+  t.after(() => next.dispose());
+  await next.refreshRoom(f.project.id, f.terminalId);
+  assert.deepEqual([next.claimNote(f.project.id, f.terminalId), pushed.length, fs.existsSync(file)], [null, 0, false]);
+});
+
 test('all online recipients keep delivered results and a restart republishes only the missing receipt', async t => {
   const received = [], errors = [];
   const f = hostFixture(t, async (_pane, call) => { received.push(call); return { status: 'delivered' }; });
@@ -1055,6 +1215,40 @@ async function noteFixture(t, { text = 'B', targets = ['review', 'docs'], failRe
     },
   };
 }
+
+for (const kind of ['text', 'picture', 'picture with busy file', 'unclaimed picture']) test(`recovering a late receipt preserves the note claim (${kind})`, async t => {
+  const late = Promise.withResolvers(), persisted = Promise.withResolvers(), messageId = randomUUID(), errors = [];
+  const f = hostFixture(t, () => ({ status: 'queued', late: late.promise }));
+  bindMember(f, 'run-b', 'backend');
+  const directory = f.history.pendingDirectory, file = path.join(directory, messageId + '.json');
+  const { host } = f.makeHost({ openProjectMemory(project, op, data, cwd) {
+    if (data.entries?.[0]?.metadata?.roomEntry?.deliveries?.[0].status === 'delivered') return { available: false };
+    return f.memory.openProjectMemory(project, op, data, cwd);
+  } }, error => errors.push(error.code ?? error.message), directory);
+  const remove = fs.promises.rm;
+  const busy = t.mock.method(fs.promises, 'rm', async (name, options) => {
+    if (name === file && kind === 'picture with busy file') throw Object.assign(new Error('busy'), { code: 'EBUSY' });
+    return remove(name, options);
+  });
+  const content = kind === 'text' ? { text: '请看' } : { text: '', images: ['data:image/png;base64,AQID'] };
+  await host.send(f.project.id, f.terminalId, { messageId, targets: [{ seat: 'backend' }], ...content });
+  busy.mock.restore();
+  if (kind !== 'unclaimed picture') assert.match(host.claimNote(f.project.id, f.terminalId).text, /主人 对 后端/);
+  const rename = fs.promises.rename;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    await rename(from, to);
+    if (to === file) persisted.resolve();
+  });
+  late.resolve({ status: 'consumed' });
+  await persisted.promise;
+  host.dispose();
+  const next = f.makeHost(f.openMemory(), assert.fail, directory).host;
+  t.after(() => next.dispose());
+  await next.refreshRoom(f.project.id, f.terminalId);
+  const { entries: [entry] } = await next.entries(f.project.id, f.terminalId);
+  if (kind === 'unclaimed picture') assert.match(next.claimNote(f.project.id, f.terminalId).text, /主人 对 后端/);
+  assert.deepEqual([errors.at(-1), entry.deliveries[0].status, next.claimNote(f.project.id, f.terminalId)], ['项目记录暂时无法保存送达状态。', 'delivered', null]);
+});
 
 test('retrying a queued receipt after a lead change does not repeat a claimed note', async t => {
   const f = await noteFixture(t, { text: 'A', targets: ['review'], failReceipt: true });

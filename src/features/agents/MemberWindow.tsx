@@ -4,7 +4,7 @@
 // private, so it lights no unread mark. A finished run opened from the conversation stands alone, its report on top. A run that ends while the window is
 // open keeps its steps, its report or reason now on top, until the window closes. There is no message box: @ puts the member in the room's
 // composer. Esc, the close button or a click outside closes it, and focus returns to what opened it.
-import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { ArrowDown, At, CaretRight, Check, Clock, HourglassMedium, X } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -25,13 +25,16 @@ import {
   isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
+import { Markdown } from '../reading/feed-parts';
 import { RoomTalkMessage, useRunTalk, type TalkMessage } from '../room/RoomTalk';
 import './member-window.css';
 
 const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
 // The head's one mark on the avatar, the member list's colours (src/shared/member-state.ts); offline draws a clock instead.
 const HEAD_DOT: Record<Exclude<MemberMark, 'offline'>, string> = { awaiting: 'is-waiting', stuck: 'is-stuck', working: 'is-running', online: 'is-done' };
-const FOCUSABLE = 'button:not(:disabled), [tabindex="0"]';
+// Tab's stops in the window; a table or a code block of the report is one while it scrolls sideways (Chromium's focusable scrollers).
+const FOCUSABLE = 'button:not(:disabled), a[href], [tabindex="0"], .reading-markdown :is(table, pre)';
+const tabStop = (node: HTMLElement) => !/^(?:TABLE|PRE)$/.test(node.tagName) || node.scrollWidth > node.clientWidth;
 
 // The member's live calls and those that ended while the window was open (each with the moment it was last seen live).
 function useMemberTasks(project: Project, info: SeatsInfo | null, seat: string) {
@@ -73,7 +76,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const keys = (event: KeyboardEvent<HTMLDivElement>) => {
     if (event.key === 'Escape') { event.preventDefault(); onClose(true); return; }
     if (event.key !== 'Tab') return;
-    const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []], at = items.indexOf(document.activeElement as HTMLElement);
+    const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].filter(tabStop), at = items.indexOf(document.activeElement as HTMLElement);
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
   const shown = row || layout.pinned;
@@ -181,15 +184,37 @@ function Stages({ progress }: { progress: NonNullable<RunView['progress']> }) {
   </>;
 }
 
-// What the finished run left: its reason (when it did not finish), its report and its counts with the time it took.
-function Report({ view, row, state, time }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null }) {
+// The controls a reply's Markdown carries work in the report as in the conversation: a code block's 源码 and 复制, and a web address, which opens outside.
+function reportClick(event: MouseEvent, projectId: string, onError: (message: string | null) => void) {
+  const at = (selector: string) => (event.target as Element).closest<HTMLElement>(selector), toggle = at('[data-code-source]'), button = at('[data-copy-code]');
+  const told = (result: { ok: true } | { ok: false; error: string }) => { onError(result.ok ? null : result.error); return result.ok; };
+  if (toggle) { toggle.textContent = t(toggle.closest('.reading-code')!.classList.toggle('is-source') ? '预览' : '源码'); return; }
+  if (button) {
+    void window.agentrix.copy(button.closest('.reading-code')?.querySelector(':scope > pre')?.textContent ?? '').then(result => {
+      if (!told(result)) return;
+      button.textContent = t('已复制');
+      setTimeout(() => { button.textContent = t('复制'); }, 1400);
+    });
+    return;
+  }
+  const link = at('a[href]'), href = link?.getAttribute('href') ?? '';
+  if (link) event.preventDefault();
+  if (/^https?:\/\//i.test(href)) void window.agentrix.openLink(projectId, href).then(told);
+}
+
+// What the finished run left: its reason (when it did not finish), its report laid out as a reply of the conversation is (its words as the role wrote
+// them: a feed of its own, reading.css) and the time it took.
+function Report({ view, row, state, time, projectId }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null; projectId: string }) {
+  const [trouble, setTrouble] = useState<string | null>(null);
   const failure = row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
   if (isLiveState(state) || !reason && !view?.report) return null;
   const bad = state !== 'done';
   return <section className="member-window-report">
     <h3>{t(bad ? '最终汇报 · 没做完' : '最终汇报')}</h3>
     {reason && <p className="member-window-reason">{reason}</p>}
-    {view?.report && <p className="member-window-report-text">{view.report}</p>}
+    {view?.report && <div className="member-window-report-text conversation-feed" data-agent={view.agent} onClick={event => reportClick(event, projectId, setTrouble)}>
+      <Markdown text={view.report} /></div>}
+    {trouble && <p className="member-window-error" role="alert">{trouble}</p>}
     {time && <p className="member-window-facts">{t('用时 {time}', { time })}</p>}
   </section>;
 }
@@ -232,7 +257,7 @@ function Log({ row, read, view, state, missing, name, time, talk, projectId }: {
   return <div className="member-window-body">
     <div ref={log} className="member-window-log" tabIndex={0} role="log" aria-label={t('{title} 的处理过程', { title: row?.item.title ?? view?.title ?? name })}
       onScroll={event => { const end = atLogEnd(event.currentTarget); setFollow(current => logScrolled(current, end)); }}>
-      <Report view={view} row={row} state={state} time={time} />
+      <Report view={view} row={row} state={state} time={time} projectId={projectId} />
       {note && <p className="member-window-quiet"><b>{note.title}</b>{note.detail}</p>}
       {!live && sections.length > 0 && view?.report && <h3 className="member-window-stage">{t('处理过程')}</h3>}
       {sections.map(section => <section key={section.key}>

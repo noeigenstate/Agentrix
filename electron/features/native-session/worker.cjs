@@ -145,7 +145,10 @@ function registerAgyWorker({ control, adapterOf, adapterOfModel, runtimeOf, gemi
     };
     const hasResult = roleServer && readRoleResult && (async () => (await readRoleResult(payload.roleResultFolder, run.runId))?.source === 'finish-role');
     const create = async emit => (await runtimeOf(adapter)).create(spec, emit);
-    return driveWorker({ spec, payload, stream, create, approval: { publishRefusal, hasResult } });
+    // This role has no shared runtime shutdown. Its request settles only after driveWorker closes the runtime.
+    const worker = driveWorker({ spec, payload, stream, create, approval: { publishRefusal, hasResult } });
+    stream.waitOnClose?.(worker);
+    return worker;
   });
 }
 

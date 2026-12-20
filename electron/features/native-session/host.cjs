@@ -983,20 +983,19 @@ function nativeProviders(deps, directory, state) {
 function createNativeStartup(deps) {
   let pending, service, providers, closed = false;
   // Until the router owns a start, closing its pane cancels only that pane's outstanding requests.
-  const loading = new Set();
+  const loading = new Set(), blocked = new Set();
   function cancelLoading(id) {
     for (const request of loading) if (id === undefined || request.id === id) {
       request.cancelled = true;
       request.resolve();
     }
   }
-  async function forget(id) {
-    cancelLoading(id);
-    return service?.forget(id);
-  }
+  async function forget(id) { cancelLoading(id); blocked.delete(id); return service?.forget(id); }
   const waiting = {
     start, forget, snapshot: () => null, async applyRouting() {}, remoteModels: unavailable, remoteCheck: unavailable,
-    async close() { closed = true; cancelLoading(); },
+    startupBlocked: id => blocked.has(id),
+    setStartupBlocked(id, value) { if (value) blocked.add(id); else blocked.delete(id); },
+    async close() { closed = true; cancelLoading(); blocked.clear(); },
   };
   async function initialize() {
     const state = {};
@@ -1018,6 +1017,9 @@ function createNativeStartup(deps) {
         } } });
       state.ready = true;
       if (!providers.missing.has('claude')) publishClaude(deps, state.claudeRuntime);
+      // A shell login can be cancelled before the router is available to remember it.
+      for (const id of blocked) service.setStartupBlocked(id, true);
+      blocked.clear();
       const warnings = deps.store?.warnings, index = warnings?.indexOf(unavailableMessage);
       if (index >= 0) warnings.splice(index, 1);
     } catch {
@@ -1036,6 +1038,7 @@ function createNativeStartup(deps) {
   async function start(id, options) {
     if (closed || deps.quitting) unavailable();
     const automatic = deps.isStartupRestore?.(id);
+    if (automatic && waiting.startupBlocked(id)) return;
     const load = service ? providers.missing.get(options.agent) : ensure;
     if (load) {
       const request = { id, ...Promise.withResolvers() };
@@ -1363,7 +1366,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         deps.routing.endSession(project.id, committed ? previous : skillSessionId);
       };
     },
-    readHistory: async (id, { signal, agent: requested, list = false } = {}) => {
+    readHistory: async (id, { signal, agent: requested, list = false, env } = {}) => {
       const project = deps.findProject(id);
       const spec = deps.nativeSpecs.get(id);
       const saved = deps.store.findTerminal(id).record.restore;
@@ -1376,7 +1379,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       if (project.kind === 'ssh' && !deps.support(manifest, 'ssh.native').ok) throw new Error('此 CLI 不支持 SSH 原生会话。');
       const bound = project.kind === 'ssh' || spec?.agent === agent ? spec : null;
       const history = await provider.history({ agent, kind: project.kind, owner: 'gui', projectId: project.id, terminalId: id,
-        cwd: bound?.cwd || saved?.cwd || project.path, env: bound?.env, geminiDir: bound?.geminiDir,
+        cwd: bound?.cwd || saved?.cwd || project.path, env: env ?? bound?.env, geminiDir: bound?.geminiDir,
         sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal }).catch(error => {
         diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId: id,
           code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message),

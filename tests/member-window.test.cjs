@@ -281,6 +281,41 @@ test('a run that ends while the window is open puts its report or reason on top 
   assert.equal(other.ui.text(other.ui.find(node => node.type === 'h2')), 'Task f', 'the ended task stays shown until the window closes');
 });
 
+// The owner saw a report's tables as lines of bars: its words are laid out by the conversation's Markdown, as written, and its controls work here too.
+test('the final report is laid out by the conversation’s Markdown, its words unchanged, its code and links usable and its stops in the Tab order', async t => {
+  const report = '两项里一项没过。\n\n| 检查 | 结果 |\n| --- | --- |\n| 登录页 | ++通过++ |\n\n- 第一条\n- 第二条\n\n```js\nrun();\n```';
+  const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW }) }, win = await open(t, { items: [], runs, runId: 'done' });
+  const [words] = win.ui.byClass('member-window-report-text'), [laid] = win.ui.byClass('md');
+  assert.ok(classes(words).includes('conversation-feed') && words.props['data-agent'] === 'claude', 'a feed of its own: the type and list marks of a reply');
+  assert.deepEqual([words.children.length, words.children[0] === laid, win.ui.text(laid)], [1, true, report]);
+
+  const calls = [], answers = [{ ok: false, error: '剪贴板正忙。' }, { ok: true }];
+  Object.assign(globalThis.window.agentrix, { copy: text => { calls.push(['copy', text]); return Promise.resolve(answers.shift()); },
+    openLink: (id, href) => { calls.push(['open', id, href]); return Promise.resolve({ ok: true }); } });
+  const frame = { querySelector: () => ({ textContent: 'run();' }), classList: { toggle: () => true } };
+  const part = (selector, extra) => { const node = { textContent: '', closest: name => name === selector ? node : name === '.reading-code' ? frame : null, ...extra }; return node; };
+  const click = async target => { let held = false; words.props.onClick({ target, preventDefault: () => { held = true; } }); await win.redraw(); return held; };
+  const copy = part('[data-copy-code]', { textContent: '复制' }), source = part('[data-code-source]'), alert = () => win.ui.text(win.ui.byClass('member-window-error'));
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  await click(copy);
+  assert.deepEqual([copy.textContent, alert()], ['复制', '剪贴板正忙。'], 'a copy that failed says why');
+  await click(copy);
+  assert.deepEqual([copy.textContent, alert()], ['已复制', '']);
+  t.mock.timers.tick(1400);
+  await click(source);
+  assert.deepEqual([copy.textContent, source.textContent], ['复制', '预览']);
+  const link = href => part('a[href]', { getAttribute: () => href });
+  assert.deepEqual([await click(link('https://example.com/a')), await click(link('src/a.ts'))], [true, true], 'the window itself never follows a link');
+  assert.deepEqual(calls, [['copy', 'run();'], ['copy', 'run();'], ['open', 'p', 'https://example.com/a']]);
+
+  const focused = [], stop = (tagName, wide = 0) => ({ tagName, scrollWidth: 100 + wide, clientWidth: 100, focus() { focused.push(this); } });
+  const first = stop('BUTTON'), table = stop('TABLE', 50), box = win.dialog();
+  box.props.ref.current.querySelectorAll = () => [first, table, stop('TABLE')];
+  win.focus.activeElement = table;
+  box.props.onKeyDown({ key: 'Tab', preventDefault() {} });
+  assert.deepEqual(focused, [first], 'a table that scrolls sideways is the last stop, one that fits is none');
+});
+
 test('stages show now, stopped and the end point, a phase entered twice says 第 N 次 with its 经过 line, and the counts follow the run', async t => {
   const back = [step('read', 'learn', { items: ['a.ts'] }), step('edit', 'edit', { items: ['a.ts'] }),
     step('check', 'check', { status: 'failed', phrase: '运行测试', check: { key: 'tests', passed: 13, failed: 1 } }),
@@ -453,6 +488,15 @@ test('the asker’s and the answerer’s windows both draw their talk among the 
   for (const file of ['features/agents/team-directory.ts', 'features/agents/TeamDirectory.tsx']) {
     assert.doesNotMatch(fs.readFileSync(path.join(__dirname, '../src', file), 'utf8'), /features\/room|useRunTalk|role-talk/, file);
   }
+});
+
+test('the report’s own rules take its card’s lines only, and the room’s report card leaves a table’s and a code block’s gap to the conversation’s', () => {
+  const css = readCss('src/features/agents/member-window.css'), inside = css.blocks.flatMap(block => block.selectors).filter(name => name.startsWith('.member-window-report '));
+  assert.ok(inside.length && inside.every(name => /^\.member-window-report > [^ ]+$/.test(name)), `none reaches into the words: ${inside}`);
+  const card = readCss('src/features/room/room-report.css'), takes = /\b(?:pre|table)\b/;
+  const margins = card.blocks.filter(({ properties }) => Object.keys(properties).some(key => key.startsWith('margin')));
+  for (const { selector, properties } of margins.filter(block => takes.test(block.selector))) assert.deepEqual(properties, { 'margin-top': 'var(--space-3)' }, selector);
+  assertRule(readCss('src/features/reading/reading.css'), '.reading-code', { margin: 'var(--space-3) 0' }, 'the gap the conversation keeps');
 });
 
 test('the window draws only with theme colours, and the directory no longer uses the undefined accent', () => {
@@ -656,6 +700,28 @@ async function drawnPage(t, body, sheets) {
   for (const sheet of ['shared/styles/themes.css', 'shared/styles/typography.css', 'shared/styles/styles.css', ...sheets]) await page.addStyleTag({ path: path.join(__dirname, '../src', sheet) });
   return page;
 }
+
+test('drawn: tables and code in the final report and in the room’s report card stand as far from their neighbours as in a reply', browserTest, async t => {
+  const table = '<table><thead><tr><th>检查</th></tr></thead><tbody><tr><td>登录页</td></tr></tbody></table>';
+  const code = '<div class="reading-code"><div class="reading-code-bar"><span>js</span></div><pre><code>run();</code></pre></div>';
+  const blocks = ['<p>先说结论。</p>', table, table, '<p>其余没有变化。</p>', code, code, '<ul><li>一条</li></ul>', table], laid = html => `<div class="reading-markdown">${html}</div>`;
+  const units = blocks.slice(1).map(block => `<div class="room-report-unit is-text">${laid(block)}</div>`).join('');
+  const page = await drawnPage(t, `<div class="focus-mode"><div class="reading-view"><div class="reading-scroll"><div id="reply">${laid(blocks.join(''))}</div>
+    <div id="card" class="room-report"><div class="room-report-body"><div class="room-report-lead"><div class="room-report-unit is-text">${laid(blocks[0])}</div></div>
+    <div class="room-report-points">${units}</div></div></div></div></div></div>
+    <div class="member-window" style="position:absolute;top:0"><section class="member-window-report"><h3>最终汇报</h3>
+    <div id="report" class="member-window-report-text conversation-feed" data-agent="claude">${laid(blocks.join(''))}</div></section></div>`,
+  ['features/reading/reading.css', 'features/reading/reading-flow.css', 'features/agents/member-window.css', 'features/room/room-report.css']);
+  const drawn = await page.evaluate(() => Object.fromEntries(['reply', 'report', 'card'].map(id => {
+    const nodes = [...document.querySelectorAll(`#${id} .reading-markdown > *`)], boxes = nodes.map(node => node.getBoundingClientRect());
+    const { fontSize, lineHeight } = getComputedStyle(nodes[0].parentElement);
+    return [id, { gaps: boxes.slice(1).map((box, at) => Math.round(box.top - boxes[at].bottom)), type: [fontSize, lineHeight],
+      code: document.querySelector(`#${id} .reading-code`).getBoundingClientRect().height }];
+  })));
+  assert.deepEqual(drawn.reply.gaps, [12, 12, 12, 12, 12, 12, 12]);
+  assert.deepEqual(drawn.report, drawn.reply, 'the final report is drawn as the reply is');
+  assert.deepEqual([drawn.card.gaps, drawn.card.code], [drawn.reply.gaps, drawn.reply.code], 'the card keeps the same gaps');
+});
 
 test('drawn: at any width 经过 stays one line with the step in progress whole, the steps before it going from the front', browserTest, async t => {
   const steps = ['跑检查（第 2 次）', '改文件（第 3 次）', '跑检查（第 3 次）', '改文件（第 4 次）', '跑检查（第 4 次）'];

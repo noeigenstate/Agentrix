@@ -756,7 +756,12 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
       return submitted;
     };
     if (!retry && !launch) return { write: persist, activate };
-    return await persist() && { activate };
+    try { return await persist() && { activate }; }
+    catch (error) {
+      if (!retry) throw error;
+      report(error);
+      return false;
+    }
   }
   async function revoke(room, messageId, runId) {
     const targets = messages.get(entryKey(room, messageId))?.targets;
@@ -776,7 +781,8 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
       if (await revocations.revoked(room, messageId, runId)) return false;
       const pending = entry.deliveries === undefined && await hasPending?.(messageId.toLowerCase());
       const proof = await read(room, 'room-records', { segmentId: entry.segmentId, target: { messageId, runId, at: entry.at, pending } });
-      return proof?.proved === true;
+      // A live reply still needs positive proof. Recovery must keep the candidate until the lookup succeeds.
+      return proof?.available === true ? proof.proved === true : null;
     },
     async record(room, entry, waiting = [], original) {
       if (!room.segmentId) throw new Error('请先打开这个窗格的会话。');
@@ -811,9 +817,12 @@ function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBro
       try {
         // Check before issuing a proof and again at admission in case a concurrent launch took the last slot.
         ownerRuns.checkCapacity(room.project.kind, run.id);
-        authorized = await authorize(room, run.ownerMessageId, run.id, { launch: true });
-        if (!authorized) return false;
         const attempt = room.launchAttempt;
+        authorized = await authorize(room, run.ownerMessageId, run.id, { launch: true, retry: attempt?.retry });
+        if (!authorized) {
+          if (attempt?.retry) attempt.cancelled = true;
+          return false;
+        }
         if (attempt?.claim && room.project.kind !== 'ssh' && !await attempt.claim({ candidateRunId: run.id })) attempt.cancelled = true;
         if (attempt?.cancelled) {
           await revoke(room, run.ownerMessageId, run.id);
@@ -866,10 +875,10 @@ function createTrackedLaunch(deps) {
     return submitRemote(() => checkLaunch(room, payload.seat), 'dispatch-launch', payload.runId, payload.messageId,
       latest => deps.remoteLaunch(latest, payload), () => { attempt.handoff = attempt.binding.activate(); });
   }) });
-  return async function begin(room, role, request, claim) {
+  return async function begin(room, role, request, claim, retry) {
     room = deps.checkTarget(room, role.id);
     role = room.roles.find(item => item.id === role.id);
-    const launchAttempt = { claim, role, bootstrapFile: room.session?.bootstrapFile, sessionKey: room.session?.sessionKey };
+    const launchAttempt = { claim, retry, role, bootstrapFile: room.session?.bootstrapFile, sessionKey: room.session?.sessionKey };
     try {
       const result = await launch({ ...room, launchAttempt }, role, request);
       if (launchAttempt.cancelled) return null;
@@ -877,8 +886,10 @@ function createTrackedLaunch(deps) {
       await launchAttempt.handoff;
       return launchAttempt.failedRunId ? { ...result, failedRunId: launchAttempt.failedRunId } : result;
     } catch (error) {
+      // Local beforeLaunch throws on a cancelled admission. SSH returns a non-start result above.
+      if (launchAttempt.cancelled) return null;
       if (!error.prepareAgain) throw error;
-      return begin(room, role, request, claim);
+      return begin(room, role, request, claim, retry);
     } finally {
       if (launchAttempt.binding) {
         delete launchAttempt.binding.activate;
