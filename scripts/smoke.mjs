@@ -546,7 +546,7 @@ try {
   await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '折叠所有文件夹', exact: true }).click();
   await waitFor(async () => await page.getByRole('treeitem', { name: 'src', exact: true }).getAttribute('aria-expanded') === 'false', 'collapse nested folders');
   await fs.writeFile(path.join(projects[0].path, 'new-file.txt'), 'directory refresh');
-  await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
   await page.getByRole('treeitem', { name: 'new-file.txt', exact: true }).waitFor();
   await fs.writeFile(path.join(projects[0].path, 'auto-refresh.txt'), 'automatic directory refresh');
   await application.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].focus());

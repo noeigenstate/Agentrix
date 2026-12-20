@@ -170,7 +170,7 @@ try {
   const conflicted = 'top\n<<<<<<< HEAD\nours\n=======\ntheirs\n>>>>>>> feature\nbottom\n', resolved = 'top\ntheirs\nbottom\n', conflictFile = path.join(plain.path, '冲突.txt');
   await fs.writeFile(conflictFile, conflicted);
   await page.locator('.explorer-tabs').getByRole('button', { name: '资源管理器', exact: true }).click();
-  await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
   await page.getByRole('treeitem', { name: '冲突.txt', exact: true }).click();
   const conflictEditor = page.getByRole('textbox', { name: '文件编辑器', exact: true });
   await page.getByRole('group', { name: '合并冲突（第 2 行）', exact: true }).waitFor();
