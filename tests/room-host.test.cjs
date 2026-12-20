@@ -58,7 +58,7 @@ function hostFixture(t, intervene, presence) {
   const memory = openMemory();
   t.after(async () => {
     for (const instance of memories) await instance.flush();
-    fs.rmSync(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    await fs.promises.rm(root, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
   });
   const roles = [{ id: 'lead', name: '总指挥', enabled: true }, { id: 'backend', name: '后端', enabled: true, presence }];
   const seats = { roles, lead: 'lead', conductor: true, effective: { backend: { model: 'sonnet' } } };
