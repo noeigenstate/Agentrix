@@ -17,7 +17,7 @@ const { createRunFacts } = require('../electron/app/run-facts.cjs');
 
 const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 async function until(predicate) {
-  const end = Date.now() + 15000;
+  const end = Date.now() + 15000 * Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
   while (!predicate()) { if (Date.now() > end) throw new Error('Timed out waiting for synthetic intervention worker'); await pause(20); }
 }
 
