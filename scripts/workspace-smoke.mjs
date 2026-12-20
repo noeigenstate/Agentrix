@@ -233,7 +233,7 @@ try {
   assert.equal(await page.getByRole('treeitem', { name: project.name, exact: true }).count(), 0);
   assert.equal(await page.locator('.explorer-path').count(), 0);
   assert.equal(await page.locator('.explorer-title').getAttribute('title'), `${project.name}\n${project.path}`);
-  await page.getByRole('button', { name: '新建文件', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '新建文件', exact: true }).click();
   await page.getByLabel('文件或文件夹名称', { exact: true }).fill('新文件.txt'); await page.getByRole('button', { name: '创建', exact: true }).click();
   await page.getByRole('treeitem', { name: '新文件.txt', exact: true }).waitFor();
   assert.equal(await fs.readFile(path.join(project.path, '新文件.txt'), 'utf8'), '');
@@ -270,7 +270,7 @@ try {
   assert.equal(await fs.readFile(path.join(project.path, 'external - 副本.txt'), 'utf8'), 'PASTE_IN_CONTENT');
   assert.equal(await fs.readFile(path.join(project.path, 'external.txt'), 'utf8'), 'PASTE_IN_CONTENT', 'paste preserves the existing file');
   await page.getByRole('treeitem', { name: '目标目录', exact: true }).click();
-  await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '粘贴文件', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '粘贴文件', exact: true }).click();
   await waitFor(async () => { try { return await fs.readFile(path.join(project.path, '目标目录/外部文件夹/nested.txt'), 'utf8') === 'NESTED_PASTE_CONTENT'; } catch { return false; } }, 'toolbar pastes into the selected directory');
   await filesFinished();
   await tree.click({ position: blank, button: 'right' });

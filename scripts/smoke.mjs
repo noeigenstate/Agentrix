@@ -355,7 +355,7 @@ try {
   await waitFor(async () => imagePreview.evaluate((image, width) => Math.abs(image.getBoundingClientRect().width - width) < 2, originalDimensions.width), 'image original size');
   await page.getByRole('button', { name: '适应窗口', exact: true }).click();
   await fs.copyFile(path.join(root, 'assets', 'icon.png'), path.join(previewProject, 'image-preview.png'));
-  await page.getByRole('button', { name: '刷新文件', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '刷新文件', exact: true }).click();
   await waitFor(async () => imagePreview.evaluate(image => image.complete && image.naturalWidth === 256), 'image refresh updates the pixels and dimensions');
   const imageUrl = await imagePreview.getAttribute('src');
   await page.getByRole('button', { name: '关闭文件预览', exact: true }).click();
@@ -543,7 +543,7 @@ try {
   assert.equal(await page.getByRole('button', { name: /标记开发完成|在 VS Code 打开/ }).count(), 0);
   assert.ok(await page.locator('.focus-sidebar').getByRole('button', { name: 'Git 历史', exact: true }).isVisible());
   await page.getByRole('treeitem', { name: 'panel.tsx', exact: true }).waitFor();
-  await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '折叠所有文件夹', exact: true }).click();
+  await page.locator('.explorer-bar:visible').first().hover(); await page.getByRole('button', { name: '更多文件操作', exact: true }).click(); await page.getByRole('menuitem', { name: '折叠所有文件夹', exact: true }).click();
   await waitFor(async () => await page.getByRole('treeitem', { name: 'src', exact: true }).getAttribute('aria-expanded') === 'false', 'collapse nested folders');
   await fs.writeFile(path.join(projects[0].path, 'new-file.txt'), 'directory refresh');
   await page.getByRole('button', { name: '刷新项目目录', exact: true }).click();
