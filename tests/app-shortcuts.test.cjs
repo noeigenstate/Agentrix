@@ -114,6 +114,28 @@ test('a removed project with an open editor asks the navigation guard once acros
   assert.equal(app.render().find(node => node.props?.registerGuard)?.props.filePath, 'draft.txt');
 });
 
+test('a folder link shows the folder in the open project\'s file tree and leaves an open file alone; on a small card it opens the popup and expands nothing', async t => {
+  const { appView } = require('./helpers/app-view.cjs');
+  const project = { id: 'p', name: 'Live', terminals: [] }, reveals = [], popups = [], focused = [];
+  let shown = true;
+  const app = appView(t, { project, bridge: { acknowledge: async () => ({ ok: true }), openLink: async (_id, target) => ({ ok: true, value: { kind: target.endsWith('.md') ? 'file' : 'directory', path: target } }) },
+    './tree-reveal.ts': { revealInTree: (...args) => { if (shown) reveals.push(args); return shown; } },
+    './file-popup': { usePopup() {}, showPopup: target => popups.push(target) },
+    './useProjectFocusMotion': { useProjectFocusMotion: () => ({ focusedId: shown ? 'p' : null, focus: id => focused.push(id) }) },
+  });
+  const preview = () => app.render().find(node => node.props?.registerGuard), card = () => app.render().find(node => node.props?.onRevealProject);
+  await app.render().find(node => node.type === app.AgentSidebar).props.children({}).props.onSelectFile('readme.md');
+  await preview().props.onOpenLink('docs');
+  assert.equal(preview()?.props.filePath, 'readme.md', 'the document with the link stays open');
+  await card().props.onOpenLink('p', 'src/features');
+  assert.deepEqual(reveals, [['p', 'docs'], ['p', 'src/features']]); assert.deepEqual(popups, []);
+  await card().props.onOpenLink('p', 'docs/a.md');
+  assert.deepEqual(popups.splice(0), [{ kind: 'file', projectId: 'p', path: 'docs/a.md' }], 'a file opens as before');
+  shown = false; app.render();
+  await card().props.onOpenLink('p', 'src');
+  assert.deepEqual(popups, [{ kind: 'folder', projectId: 'p', path: 'src' }]); assert.deepEqual(focused, []);
+});
+
 // Main's edit keys (Ctrl+Shift+C copies, Ctrl+Shift+V pastes as plain text, Ctrl+Shift+Z redoes) give way to the settings page while it records.
 test('while a shortcut is recorded every key reaches the page; the end of the recording or a reload brings the edit keys back', () => {
   const { EventEmitter } = require('node:events');

@@ -1,6 +1,6 @@
 // The owner's drafts of each terminal, and the copy of them main keeps across a run-mode switch (contract addendum). The drafts live here, in the
-// window, by terminal: a switch, a failed one or a new session moves none of them, and no draft is ever sent by this file. Main takes a copy while a
-// switch is preparing, since its switch waits for one. That copy has one use: a window that holds nothing for the terminal (it was loaded meanwhile)
+// window, by terminal: a switch, a failed one or a new session moves none of them, and no draft is ever sent by this file. Main waits for a copy before
+// switching and keeps it current until the switch ends. That copy has one use: a window that holds nothing for the terminal (it was loaded meanwhile)
 // takes it once. At any other time a copy that arrives is taken off the entry and its content ignored, so none makes or removes a draft.
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { MentionTarget, MessageQuote } from '../reading/feed-parts';
@@ -119,7 +119,7 @@ export const asDraft = ({ clientMessageId, text, images = [] }: NativePendingInp
 
 // ── A send ──
 // One send of the owner's is one record: the draft it was, whole, and how it stands with each one it went to (the lead, a role by its seat). Only what main
-// says outright changes that: taken (it has the message, queued for a role at work included, or began on it), refused, or unknown (main says so, or the lead's
+// says outright changes that: taken (it has the message or began on it), queued (in a role's inbox), refused, or unknown (main says so, or the lead's
 // session is gone). A call without an error, an answer that leaves somebody out and a message main still keeps for somebody say nothing yet: pending.
 // Whoever the call itself says refused it, or may not have got it, stands on one draft of it, whole and once. A role that refuses it once the call was answered
 // makes no draft: the room says so, with the way to send it again (RoomLive.tsx). The lead has no such place, so its refusal makes one whenever it comes.
@@ -135,7 +135,7 @@ export const isRecorded = (terminalId: string, messageId: string) => sendsOf(ter
 const isOf = (send: Sent) => ({ from }: Draft) => from?.send === send;
 const everyDraft = (terminalId: string) => { const { box, unsent } = draftsOf(terminalId); return [box, ...unsent]; };
 // Whether main may still change something by it: a way it did not settle yet, or a draft of it. The lead can refuse even what was delivered to it, in its session.
-const lives = (send: Sent, session = send.session) => [...send.ways.values()].some(state => state === 'pending' || state === 'unknown')
+const lives = (send: Sent, session = send.session) => [...send.ways.values()].some(state => state === 'pending' || state === 'queued' || state === 'unknown')
   || everyDraft(send.terminalId).some(isOf(send)) || send.ways.has(LEAD) && send.session === session;
 
 export const wayOf = (target: MentionTarget) => target.lead ? LEAD : target.seat;
@@ -182,14 +182,18 @@ function settle(send: Sent, way: string, told: Told | null, { answer = false, re
   const turns = told !== before && (takesPlace(told, before, answer) || way === LEAD && before === 'taken' && told === 'refused' && !answer);
   // The lead's refusal comes as an event without its reason, also before the answer that gives it: that answer then only says why.
   if (!turns && !(told === 'refused' && before === 'refused' && reason)) return;
-  if (turns) ways.set(way, told === 'queued' ? 'taken' : told);
-  const mine = everyDraft(terminalId).filter(isOf(send)), draft = mine.find(({ from }) => from!.ways.includes(way)), has = ways.get(way) === 'taken';
+  if (turns) ways.set(way, told);
+  // A role's inbox owes no draft, but main may still report unknown. A late refusal belongs to the room, even before the call returns.
+  const mine = everyDraft(terminalId).filter(isOf(send)), draft = mine.find(({ from }) => from!.ways.includes(way)), has = told === 'taken' || told === 'queued';
   const now = (of: Draft, stands: readonly string[]) => standing(send, of, stands, { ...of.why, [way]: of.why?.[way] || reason });
   if (draft) swapDraft(terminalId, draft, now(draft, draft.from!.ways));
-  else if (turns && !has && (way === LEAD || told === 'unknown' || answer || !send.answered.has(way))) {
+  else if (turns && !has && (way === LEAD || told === 'unknown' || answer || before !== 'queued' && !send.answered.has(way))) {
     const listed = mine.find(({ id }) => id !== draftsOf(terminalId).box.id);
     if (listed) swapDraft(terminalId, listed, now(listed, [...listed.from!.ways, way]));
     else setAside(terminalId, [now({ ...send.draft, id: draftOf(terminalId, send.draft.id) ? crypto.randomUUID() : send.draft.id }, [way])!]);
+  } else if (!send.left && (told === 'queued' || before === 'queued')) {
+    // The view offers a new copy when the list changes. A queued send changes the copy without adding a visible draft.
+    keep(terminalId, ({ unsent }) => ({ unsent: [...unsent] }));
   }
   // Main's card of the same message is that draft too.
   if (way === LEAD && turns && !has) hideCard(terminalId, send.messageId);
@@ -249,7 +253,10 @@ export function loseTouch(terminalId: string, of: (send: Sent) => boolean = () =
 function leftBehind(event: Event) {
   const { terminalId } = (event as CustomEvent<{ terminalId: string }>).detail;
   for (const { from } of everyDraft(terminalId)) from?.ways.forEach(way => from.send.ways.delete(way));
-  for (const send of sendsOf(terminalId)) send.left = true;
+  for (const send of sendsOf(terminalId)) {
+    send.left = true;
+    for (const [way, state] of send.ways) if (state === 'queued') send.ways.set(way, 'taken');
+  }
   for (const kept of [sends, leaving]) kept.delete(terminalId);
   const own = ({ from, ...draft }: Draft): Draft => draft;
   if (held.has(terminalId)) keep(terminalId, ({ box, unsent }) => ({ box: own(box), unsent: unsent.map(own), again: new Map() }));
@@ -296,18 +303,27 @@ export type RoomDraft = { key: string; text: string; quote?: MessageQuote; seats
   missingImages?: number; box?: true; unsure?: { seats: string[]; withLead: boolean } };
 export type HandoffDraft = NativeDraft & { rooms?: RoomDraft[] };
 // As the window offers it, undelivered holds both kinds, the oldest first; carriable makes main's copy of it.
-export type DraftOffer = Pick<NativeDraft, 'text' | 'images'> & { undelivered: Array<NativePendingInput | RoomDraft> };
+export type DraftOffer = Pick<NativeDraft, 'text' | 'images'> & { undelivered: Array<NativePendingInput | RoomDraft>; queued?: RoomDraft[] };
+// withLead also holds for an unmarked quote or missing picture. Tag the draft's short key when the lead alone was explicitly marked.
+// A queued send goes in rooms under its message id, for the window to hear later receipts without offering it to the owner yet.
+const LEAD_MARK = 'lead:', QUEUED_MARK = 'queued:';
 export function forMain(terminalId: string, { box, unsent }: TerminalDrafts, refused: readonly NativePendingInput[]): DraftOffer {
+  if (box === NONE.box && !refused.length) return NO_DRAFT;
   const plainly = (draft: Draft) => !draft.quote && !draft.targets.length && !draft.missing && !draft.nobody && !doubtsOf(draft).length;
   const rolesIn = (ways: readonly string[]) => ({ seats: ways.filter(way => way !== LEAD), withLead: ways.includes(LEAD) });
   const asRoom = (draft: Draft): RoomDraft => {
     const { id, text, quote, targets, images, missing, nobody, from } = draft, again = resendOf(terminalId, draft), doubts = doubtsOf(draft);
-    return { key: id.slice(0, 8), text, ...(quote && { quote }), ...rolesIn(nobody ? [] : targets.length ? targets.map(wayOf) : [LEAD]),
+    const key = (targets.length === 1 && targets[0].lead ? LEAD_MARK : '') + id.slice(0, 8);
+    return { key, text, ...(quote && { quote }), ...rolesIn(nobody ? [] : targets.length ? targets.map(wayOf) : [LEAD]),
       ...(nobody && from && { runs: from.ways.map(way => way.slice(STRANGER.length)) }), ...(again && { resendOf: again }), images, ...(missing && { missingImages: missing }),
       ...(draft === box && { box: true as const }), ...(doubts.length && { unsure: rolesIn(doubts) }) };
   };
+  const queued = sendsOf(terminalId).flatMap(({ roomId, draft, ways }) => {
+    const seats = [...ways].flatMap(([way, state]) => way !== LEAD && state === 'queued' ? [way] : []);
+    return seats.length ? [{ ...asRoom(draft), key: QUEUED_MARK + roomId, seats, withLead: false }] : [];
+  });
   const { text, images } = plainly(box) ? box : blankDraft();
-  return { text, images, undelivered: [...plainly(box) ? [] : [asRoom(box)],
+  return { text, images, ...(queued.length && { queued }), undelivered: [...plainly(box) ? [] : [asRoom(box)],
     ...unsent.map(draft => plainly(draft) ? { clientMessageId: draft.id, text: draft.text, images: draft.images } : asRoom(draft)), ...refused] };
 }
 // Main's copy, for a window that holds nothing for the terminal: its members go by their seats until the team is read (needsTeam). A draft that still is a message
@@ -318,19 +334,27 @@ export function restoreDrafts(terminalId: string, { text, images, undelivered, r
   setAside(terminalId, undelivered.map(asDraft));
   for (const room of rooms) {
     const draft = restored(terminalId, room);
+    if (!draft) continue;
     if (room.box) keep(terminalId, () => ({ box: draft })); else setAside(terminalId, [draft]);
     if (draft.from) catchUp(draft.from.send);
   }
   recognise();
 }
-function restored(terminalId: string, { text, quote, seats, withLead, runs = [], resendOf: again, images, missingImages, unsure }: RoomDraft): Draft {
+function restored(terminalId: string, { key, text, quote, seats, withLead, runs = [], resendOf: again, images, missingImages, unsure }: RoomDraft): Draft | null {
   const roles = [...new Set(seats)], nobody = !roles.length && !withLead, ways = nobody ? runs.map(run => STRANGER + run) : [...withLead ? [LEAD] : [], ...roles];
-  const draft: Draft = { ...blankDraft(), text, images, quote: quote ?? null, targets: [...withLead && roles.length ? [{ ...unlisted('lead'), lead: true as const }] : [], ...roles.map(unlisted)],
+  const marked = withLead && (roles.length || key.startsWith(LEAD_MARK));
+  const draft: Draft = { ...blankDraft(), text, images, quote: quote ?? null, targets: [...marked ? [{ ...unlisted('lead'), lead: true as const }] : [], ...roles.map(unlisted)],
     ...(missingImages && { missing: missingImages }), ...(nobody && { nobody }) };
+  if (key.startsWith(QUEUED_MARK)) {
+    const send = recordOf(terminalId, '', draft, roles, key.slice(QUEUED_MARK.length));
+    for (const role of roles) send.ways.set(role, 'queued');
+    catchUp(send);
+    return null;
+  }
   if (!ways.length || !again && !unsure) return draft;
   const send = recordOf(terminalId, '', draft, ways, again), doubted = (way: string) => way === LEAD ? unsure?.withLead : unsure?.seats.includes(way);
   for (const way of ways) { send.ways.set(way, doubted(way) ? 'unknown' : 'refused'); send.answered.add(way); }
-  return standing(send, draft, ways)!;
+  return standing(send, draft, ways);
 }
 // Whether a draft is for a member that goes by its seat, or for a run nobody is known for, so the team has to be read for it.
 export const needsTeam = ({ box, unsent }: TerminalDrafts) => [box, ...unsent].some(({ targets, nobody }) => nobody || targets.some(({ name, seat }) => name === seat));
@@ -351,19 +375,20 @@ const plain = (text: string) => text.length <= MAX_TEXT && !text.includes('\0');
 // A draft goes whole or not at all, but for its pictures: words come before pictures, the box before the messages, and a newer message before an older one.
 // Pictures go whole too, the box's first and then each message's in their order, until one has no room: that one and all after it stay here, and their draft
 // says how many it lacks. Only an entry of rooms can say that, so an input of the lead's that lacks one becomes one.
-export const carriable = ({ text, images, undelivered }: DraftOffer): Omit<HandoffDraft, 'version'> => {
+export const carriable = ({ text, images, undelivered, queued = [] }: DraftOffer): Omit<HandoffDraft, 'version'> => {
   type Item = { room: RoomDraft; input?: NativePendingInput | 'box' };
   const asRoom = (key: string, text: string, images: string[] = []): RoomDraft => ({ key, text, seats: [], withLead: true, images });
   const all = undelivered.map((each): Item => 'key' in each ? { room: each } : { room: asRoom(each.clientMessageId, each.text, each.images), input: each }), boxed = all.find(({ room }) => room.box);
   const box = boxed ?? { room: { ...asRoom('box', plain(text) ? text : '', images), box: true as const }, input: 'box' as const };
-  const messages = all.filter(item => item !== boxed && (!item.input || item.room.text || item.room.images.length)).slice(boxed || images.length ? 1 - MAX_UNSENT : -MAX_UNSENT);
+  const limit = boxed || images.length ? MAX_UNSENT - 1 : MAX_UNSENT;
+  const messages = all.filter(item => item !== boxed && (!item.input || item.room.text || item.room.images.length)).slice(-limit);
   let left = MAX_ANSWER - FRAME, full = false;
   const fits = ({ room }: Item) => {
     const size = JSON.stringify({ ...room, images: [], missingImages: MAX_TEXT }).length + 1, taken = [room.text, room.quote?.who ?? '', room.quote?.excerpt ?? ''].every(plain) && size <= left;
     if (taken) left -= size;
     return taken;
   };
-  const carried = [...[box].filter(fits), ...messages.reverse().filter(fits).reverse()].map(({ room, input }): Item => {
+  const carry = ({ room, input }: Item): Item => {
     const kept: string[] = [];
     for (const image of room.images) {
       if (kept.length === MAX_IMAGES || image.length > MAX_IMAGE || !TRANSFERABLE.test(image)) continue;
@@ -372,7 +397,11 @@ export const carriable = ({ text, images, undelivered }: DraftOffer): Omit<Hando
     }
     const lost = room.images.length - kept.length + (room.missingImages ?? 0);
     return lost ? { room: { ...room, images: kept, missingImages: lost } } : { room, input };
-  });
+  };
+  const carried = [...[box].filter(fits), ...messages.reverse().filter(fits).reverse()].map(carry);
+  // Only spare places and bytes after the owner's drafts and pictures go to queued sends.
+  const spare = limit - messages.length;
+  if (spare) carried.push(...queued.slice(-spare).map(room => ({ room })).filter(fits).map(carry));
   const whole = carried.find(({ input }) => input === 'box')?.room, entries = carried.flatMap(({ room, input }) => input ? [] : [room]);
   return { text: whole?.text ?? '', images: whole?.images ?? [], undelivered: carried.flatMap(({ input }) => input && input !== 'box' ? [input] : []),
     ...(entries.length && { rooms: entries }) };
@@ -398,26 +427,28 @@ const acceptedBy = (value: unknown, changeId: number, version: number) => {
 
 export function useHandoff(terminalId: string, sessionId: string | null, switchState: SwitchState | null | undefined): Handoff {
   const entry = useNativeEntry(terminalId), state = resolveSwitch(switchState, entry);
-  const changeId = state?.phase === 'preparing' ? state.changeId : null;
+  const changeId = state?.phase === 'preparing' || state?.phase === 'switching' ? state.changeId : null;
   // Events can arrive before the workspace broadcast changes its runtime id. Use the binding of this change,
   // and retry when that binding catches up rather than waiting for another switch-state event.
   const runtimeId = (entry?.model.switchState?.changeId === state?.changeId ? entry?.model.identity?.runtimeSessionId : null)
     ?? sessionId ?? entry?.model.identity?.runtimeSessionId ?? terminalId;
-  // The offered draft is kept in a ref, so typing does not render the parent; each change of it is a new version (main says which it accepted),
-  // and only while preparing does a change wake the sender below.
-  const offered = useRef({ draft: NO_DRAFT, version: 0 }), preparing = useRef(false), [woken, wake] = useState(0);
+  // Continue from main's version after a reload. Only changes during the handoff need to render the parent.
+  const offered = useRef({ draft: NO_DRAFT, version: 0 }), copying = useRef(false), [woken, wake] = useState(0);
   const asking = useRef(''), accepted = useRef('');
-  preparing.current = changeId !== null;
+  if (entry?.handoff?.changeId === changeId) offered.current.version = Math.max(offered.current.version, entry.handoff.draft.version);
+  copying.current = changeId !== null;
   const offer = useCallback((draft: DraftOffer) => {
     if (same(offered.current.draft, draft)) return;
     offered.current = { draft, version: offered.current.version + 1 };
-    if (preparing.current && !asking.current) wake(count => count + 1);
+    if (copying.current && !asking.current) wake(count => count + 1);
   }, []);
   // One answer at a time for a change: what is typed while main takes one goes in the next, so the pictures are not sent again for every key. One main
   // did not accept is offered again with the next update of the switch.
   useEffect(() => {
-    const bridge = nativeBridge(), { draft, version } = offered.current, to = `${runtimeId}/${changeId}`, key = `${to}/${version}`;
+    const bridge = nativeBridge(), { draft, version } = offered.current, to = `${runtimeId}/${changeId}`, key = `${changeId}/${version}`;
     if (changeId === null || !bridge || asking.current === to || accepted.current === key) return;
+    // A newly loaded box has no draft until it reads main's copy. An edit that clears the box has a draft of its own.
+    if (state?.phase === 'switching' && draft === NO_DRAFT) return;
     asking.current = to;
     const settled = (taken: boolean) => {
       if (asking.current !== to) return;

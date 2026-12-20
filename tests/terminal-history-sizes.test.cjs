@@ -10,10 +10,10 @@ const LIMIT = 1024 * 1024;
 // told, in order. The 16 ms output buffer stays full until something sends it.
 function pane(t) {
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  const noop = () => {}, calls = [], handlers = {}, sessions = new Map(), project = { id: 'pane', path: 'project', kind: 'local' };
-  let print, exit, fault;
+  const noop = () => {}, calls = [], exits = [], handlers = {}, sessions = new Map(), project = { id: 'pane', path: 'project', kind: 'local' };
+  let print, fault;
   const terminal = {
-    onData(fn) { print = fn; }, onExit(fn) { exit = fn; }, write: noop,
+    onData(fn) { print = fn; }, onExit(fn) { exits.push(fn); }, write: noop,
     resize(...size) { if (fault) throw fault; calls.push(size); },
   };
   createTerminalLifecycle({
@@ -26,7 +26,7 @@ function pane(t) {
   const register = (name, fn) => { handlers[name] = fn; };
   registerTerminalIpc({ handle: register, listen: register, findProject: noop, getSession: id => sessions.get(id), send: (...event) => calls.push(event) });
   const resize = (cols, rows, sessionId = 'session') => handlers['terminal:resize']('pane', cols, rows, sessionId);
-  return { calls, sessions, session: sessions.get('pane'), resize, print: data => print(data), exit: () => exit({ exitCode: 0 }),
+  return { calls, sessions, session: sessions.get('pane'), resize, print: data => print(data), exit: () => exits.forEach(fn => fn({ exitCode: 0 })),
     fail: error => { fault = error; }, sync: (...args) => handlers['terminal:sync'](...args), attach: view => handlers['terminal:attach']('pane', view),
     detach: view => handlers['terminal:detach']('pane', view) };
 }
@@ -84,8 +84,8 @@ test('the views that stay when one leaves are told the size once more, behind th
   detach(a); detach(a);
   assert.deepEqual(calls.splice(0), ['old', again(3, 42, 12)]);
   assert.deepEqual([attach().seq, segments(attach())], [3, [[90, 22, ''], [42, 12, 'old']].slice(1)], 'the history has no new size');
-  exit(); calls.length = 0; detach(b);
-  assert.deepEqual(calls.splice(0), [again(5, 42, 12)], 'an ended shell’s views go on alike');
+  exit(); detach(b);
+  assert.deepEqual(calls.splice(0), [['', 'ended'], again(5, 42, 12)], 'an ended shell’s views go on alike');
   detach(c);
   assert.deepEqual([calls, session.views.size], [[], 0], 'none is left to ask');
 });

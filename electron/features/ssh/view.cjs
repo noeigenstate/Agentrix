@@ -65,7 +65,7 @@ function createSshView(deps) {
   function look(id) {
     const queued = waiting.get(id), { s } = queued;
     if (!live(id, s) || deps.quitting) return void waiting.delete(id);
-    if (s.ready && !s.inputDirty) {
+    if (s.ready && !s.inputDirty && !s.pastes?.size) {
       waiting.delete(id);
       for (const text of queued.texts) s.terminal.notice(text);
       return;
@@ -130,7 +130,8 @@ function createSshView(deps) {
     const why = await unreachable(deps, s.terminal);
     if (!live(id, s) || deps.nativeSessions?.startupBlocked?.(id)) return;
     if (why) return say(id, s, stays(deps, why));
-    if (s.ownerTyped) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
+    // A paste counts from its key, even while the view is still reading the text.
+    if (s.ownerTyped || s.pastes?.size) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
     const choice = target(deps, id);
     if (choice.refusal) return say(id, s, choice.refusal);
     await open(id, s, choice, true);

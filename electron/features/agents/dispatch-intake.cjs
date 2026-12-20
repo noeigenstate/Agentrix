@@ -424,13 +424,14 @@ function createDispatchIntake(deps) {
       ? event.needsDecision === true || event.reason !== 'exit' || event.outOfScopeCount > 0
       : !ownerRun || event.needsDecision || event.filesChangedCount > 0);
     const verify = notify && deps.roomHost?.needsLeadNotice && needsRoomCheck(event);
-    const remote = notify && project.kind === 'ssh' && event.version === 1 && admissionKey && call?.dispatch;
+    const signed = event.version === 1 && !!admissionKey;
+    const remote = notify && project.kind === 'ssh' && signed && call?.dispatch;
     // A disconnect skips a finished card. Save the SSH end before finishing it or waiting for the room.
     if (remote && deps.stashRemoteEnd?.(s, project, event, verify ? call : undefined) === false) return DispatchInbox.RETRY;
     const release = notify && deps.roleEnded && call && !call.done && !call.reviewed ? holdRoleCompletion(s, project, calls) : undefined;
     const accepted = acceptDispatch(s, { ...event, roomOwner: ownerRun === true }, calls, undefined, admissionKey);
     // A retry after an unreadable room still owns its wake even though the card is already done.
-    if (!accepted && !(verify && call?.done && event.version === 1 && admissionKey)) {
+    if (!accepted && !(verify && call?.done && signed)) {
       release?.(false);
       return accepted;
     }
@@ -456,7 +457,8 @@ function createDispatchIntake(deps) {
     if (!ending) return true;
     const unavailable = verify && (await observed)?.available === false;
     const lead = deps.sessions?.get(s.terminalId) ?? s;
-    const refused = stale || !current(lead) || verify && !unavailable && !deps.roomHost.needsLeadNotice(event.id);
+    const roomRefused = verify && !unavailable && !deps.roomHost.needsLeadNotice(event.id);
+    const refused = stale || !current(lead) || roomRefused;
     if (refused) {
       if (remote) deps.discardRemoteEnd?.(s, event.id);
       release?.(false);
@@ -469,9 +471,10 @@ function createDispatchIntake(deps) {
         release?.(false);
         return DispatchInbox.RETRY;
       }
-      deps.roleEnded?.(lead, project, event, release);
-    } else if (!refused || project.kind !== 'ssh') {
-      try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished' }); }
+      deps.roleEnded?.(lead, project, event, release, signed);
+    } else if (!refused || signed && roomRefused && project.kind !== 'ssh') {
+      // A poll can end the card after a switch. Only a handback rejected by the room settles that run.
+      try { deps.markRoleNotice?.(s.terminalId, { id: event.id, kind: 'finished', refused }); }
       catch (error) { deps.report?.(error); }
     }
     if (!refused && event.mentionsOwner === true) {

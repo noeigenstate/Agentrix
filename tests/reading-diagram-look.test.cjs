@@ -253,4 +253,20 @@ test('Chromium draws every kind in the theme\'s colours: no black, no colour of 
       assert.ok(words.left >= box.left && words.right <= box.right && words.top >= box.top && words.bottom <= box.bottom, JSON.stringify({ size, box, words }));
     }
   });
+
+  await t.test('today\'s line of a gantt chart stops at every word it would cross, in both themes: a milestone\'s name, a bar\'s, a date', async () => {
+    await page.clock.setFixedTime(new Date(2026, 11, 9, 20));
+    for (const theme of ['mono', 'light']) {
+      await page.evaluate(theme => { document.documentElement.dataset.theme = theme; }, theme);
+      await show('gantt\n  title 计划\n  dateFormat YYYY-MM-DD\n  section 发布\n  界面 :a1, 2026-12-01, 4d\n  今天的里程碑 :milestone, m1, 2026-12-09, 0d\n  接口联调 :2026-12-07, 5d\n  收尾 :2026-12-12, 4d');
+      const { lines, words } = await page.evaluate(() => Object.fromEntries(Object.entries({ lines: '.today > line', words: 'text' }).map(([name, selector]) =>
+        [name, window.harness.inside(selector).map(node => { const { left, right, top, bottom } = node.getBoundingClientRect(); return { text: node.textContent, left, right, top, bottom }; })])));
+      const x = lines[0].left, under = words.filter(word => word.left < x && word.right > x);
+      for (const name of [/^今天的里程碑$/, /^接口联调$/, /^2026-12-/]) assert.ok(under.some(({ text }) => name.test(text)), `${name}: ${JSON.stringify({ x, words })}`);
+      // A word's box has about 2px of air over and under its letters.
+      assert.deepEqual(under.filter(word => lines.some(line => line.top < word.bottom - 2 && line.bottom > word.top + 2)).map(({ text }) => text), [], theme);
+      const shown = lines.reduce((sum, { top, bottom }) => sum + bottom - top, 0);
+      assert.ok(shown > 50, `${shown}px of the line left`);
+    }
+  });
 });

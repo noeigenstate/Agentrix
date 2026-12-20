@@ -14,10 +14,19 @@ function validTerminalInput(data) {
   return data.length <= MAX_TEXT + PASTE_START.length + PASTE_END.length && data.startsWith(PASTE_START) && data.endsWith(PASTE_END);
 }
 
-const pasteFailed = () => new Error('终端已变化或尚未就绪，请复制文字后手动粘贴。');
+const NOT_READY = '终端已变化或尚未就绪，请复制文字后手动粘贴。';
+const pasteFailed = () => new Error(NOT_READY);
 
-function checkText(text) {
-  if (typeof text !== 'string' || text.length > MAX_TEXT) throw new Error('无效的文字。');
+class PasteTooLong extends Error {
+  constructor() { super('粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。'); }
+}
+
+function checkText(s, text) {
+  if (typeof text === 'string') {
+    if (text.length <= MAX_TEXT) return;
+    if (s.terminal?.send) throw new PasteTooLong();
+  }
+  throw new Error('无效的文字。');
 }
 
 // One text, pasted or dictated, on its way to the shell. Only a view knows whether the program wants paste markers, so one view
@@ -26,15 +35,11 @@ function checkText(text) {
 // text: undefined while view still reads it, '' when it read none. taken: view has written it, and it may still wait in the gate.
 function addPaste(s, pasteId, view, text, send) {
   const { promise, resolve, reject } = Promise.withResolvers();
-  const reader = text === undefined && view;
-  const post = text => send({ sessionId: s.sessionId, text, lineBreak: null, replyView: s.replyView, pasteId });
   const place = s.gate.reserve(PASTE_WAIT_MS, (written, error = pasteFailed()) => {
     s.pastes.delete(pasteId);
     if (written) return resolve();
+    if (paste.text !== '') paste.warn?.(error);
     reject(error);
-    // The view that read it tells its owner. Once that has left, the answering one does, sent no text.
-    if (!reader || s.views.has(reader) || !s.replyView || paste.text === '') return;
-    try { post(''); } catch { } // A window that cannot be told changes nothing.
   });
   const fail = error => s.gate.drop(place, error);
   // To the answering view. A text the window could not be told of is over: no later view may write what its owner was told had failed.
@@ -43,7 +48,7 @@ function addPaste(s, pasteId, view, text, send) {
     try {
       // A buffered read may already have changed the paste mode, including when another view takes over.
       s.flush();
-      post(paste.text);
+      send({ sessionId: s.sessionId, text: paste.text, lineBreak: null, replyView: paste.view, pasteId });
     } catch (error) { fail(error); }
   };
   const paste = { view, text, taken: false, place, fail, deliver };
@@ -57,6 +62,23 @@ function livePaste(s, pasteId) {
   return s.pastes?.get(pasteId);
 }
 
+// The reader hears the failure in the answer to hold. Until a receipt arrives, the session keeps just the warning,
+// even across a gap between views. Only a successor needs a push.
+function keepPasteWarnings(s, id, send) {
+  const warnings = s.pasteWarnings = new Map();
+  s.terminal?.onExit?.(() => { if (!s.views.size) warnings.clear(); });
+  s.tellWarnings = () => {
+    if (!s.replyView && s.status === 'exited') return warnings.clear();
+    for (const [pasteId, notice] of warnings) {
+      if (notice.reading || s.views.has(notice.replyView)) continue;
+      notice.replyView = s.replyView;
+      if (!s.replyView) continue;
+      try { send('terminal:paste', { id, sessionId: s.sessionId, pasteId, replyView: s.replyView, error: notice.error, text: '', lineBreak: null }); }
+      catch { } // The warning still belongs to this session.
+    }
+  };
+}
+
 function registerPaste({ handle, getSession, send, connected }) {
   let lastPaste = 0;
   const add = (id, s, pasteId, view, text) => addPaste(s, pasteId, view, text, packet => send('terminal:paste', { id, ...packet }));
@@ -64,21 +86,35 @@ function registerPaste({ handle, getSession, send, connected }) {
   handle('terminal:paste', (id, text, sessionId) => {
     const s = getSession(id);
     if (!s || s.sessionId !== sessionId || ['starting', 'exited'].includes(s.status)) throw pasteFailed();
-    checkText(text);
+    checkText(s, text);
     if (!text || !s.replyView) throw pasteFailed();
     const { paste, promise } = add(id, s, ++lastPaste, s.replyView, text);
     paste.deliver();
     return promise;
   });
   // A view is about to read a text to paste, numbered by the view; a number is good for one text, also once that is over.
-  // true: the text is written. false: it is not, and never will be.
+  // true: the text is written. false: it is not, and never will be. Length and read errors carry their own messages.
   handle('terminal:hold', (id, view, pasteId) => {
-    const s = getSession(id);
-    if (!connected(s, view) || s.status === 'exited') return false;
-    s.gate.advance(); // A number used again also ends what is out of time.
+    const s = getSession(id), entry = connected(s, view);
+    if (!entry) return false;
+    if (s.status !== 'exited') s.gate.advance(); // A number used again also ends what is out of time.
     if (typeof pasteId !== 'string' || !pasteId || pasteId.length > 128 || s.heldPastes?.has(pasteId)) return false;
     (s.heldPastes ??= new Set()).add(pasteId);
-    return add(id, s, pasteId, view.viewId).promise.then(() => true, () => false);
+    const warn = (error, reading) => {
+      const replyView = s.views.get(view.viewId) === entry ? view.viewId : undefined;
+      if (replyView && view.pasteErrors !== true) return;
+      s.pasteWarnings.set(pasteId, { replyView, reading, error: error instanceof PasteTooLong ? error.message : NOT_READY });
+      s.tellWarnings();
+    };
+    if (s.status === 'exited') { warn(); return false; }
+    const { paste, promise } = add(id, s, pasteId, view.viewId);
+    paste.warn = error => warn(error, s.replyView || paste.text !== undefined ? undefined : paste.reading);
+    return promise.then(() => true, error => {
+      if (error instanceof PasteTooLong) throw error;
+      // Only the reader can explain a local clipboard error.
+      if (paste.readError) throw new Error(paste.readError);
+      return false;
+    });
   });
 }
 
@@ -120,7 +156,8 @@ function registerTerminalSync({ handle, getSession, send }) {
     const paste = pasteId !== undefined && livePaste(s, pasteId);
     if (pasteId !== undefined) {
       if (!paste) return false;
-      checkText(text);
+      try { checkText(s, text); }
+      catch (error) { if (error instanceof PasteTooLong) paste.fail(error); throw error; }
       paste.text = text;
     }
     s.flush();
@@ -148,12 +185,11 @@ function matches(s, view) {
     && typeof view.viewId === 'string' && view.viewId.length > 0 && view.viewId.length <= 64;
 }
 
-function detachViews(s, page, viewId) {
+function detachViews(s, page, viewId, reading) {
   if (!s.views) return;
   const { size } = s.views;
-  for (const [id, entry] of s.views) {
-    if (entry.page === page && (!viewId || viewId === id)) s.views.delete(id);
-  }
+  for (const [id, entry] of s.views) if (entry.page === page && (!viewId || viewId === id)) s.views.delete(id);
+  if (viewId && size === s.views.size) return;
   if (s.replyView && !s.views.has(s.replyView)) {
     s.replyView = s.views.keys().next().value;
     // A successor answers packets flushed from here on. Pending reads and older waits stay with the PTY.
@@ -161,7 +197,14 @@ function detachViews(s, page, viewId) {
     // Text waiting behind a cursor question is written now.
     else s.gate.disconnect();
   }
+  // An ordinary close can still tell us the clipboard was empty. A lost page cannot.
+  if (!viewId) for (const notice of s.pasteWarnings.values()) {
+    if (notice.reading?.page === page) notice.reading = undefined;
+  }
+  s.tellWarnings();
   for (const paste of s.pastes?.values() ?? []) {
+    if (!viewId && paste.reading?.page === page) paste.reading = undefined;
+    if (reading && paste.view === viewId && paste.text === undefined && !paste.taken) paste.reading = { page, viewId };
     // No view is left to write it.
     if (!s.replyView) paste.fail();
     // A view's writes arrive before it leaves, so it never wrote a text not taken yet. One it still reads stays until it has it.
@@ -172,6 +215,30 @@ function detachViews(s, page, viewId) {
 
 function detachTerminalViews(sessions, page) {
   for (const s of sessions.values()) if (!s.nativeStructured) detachViews(s, page);
+}
+
+// Independent of the snapshot, also after exit. A closed reader may still finish its read. Only the assigned view
+// can clear a warning, and only a live reader can give up its place with a clipboard error.
+function pasteReceipt(s, view, entry, page) {
+  if (typeof view.pasteId !== 'string') return;
+  const notice = s.pasteWarnings?.get(view.pasteId);
+  if (typeof view.empty === 'boolean') {
+    if (notice?.reading?.viewId !== view.viewId || notice.reading.page !== page) return;
+    notice.reading = undefined;
+    if (view.empty) s.pasteWarnings.delete(view.pasteId);
+    else s.tellWarnings();
+    return;
+  }
+  if (!entry) return;
+  if (view.readError === undefined) {
+    if (notice?.replyView === view.viewId) s.pasteWarnings.delete(view.pasteId);
+    return;
+  }
+  const paste = livePaste(s, view.pasteId);
+  if (paste?.view === view.viewId && !paste.taken && typeof view.readError === 'string') {
+    paste.readError = view.readError;
+    paste.fail();
+  }
 }
 
 function registerTerminalViews({ handle, listen, findProject, getSession, connected, getPage, send }) {
@@ -191,6 +258,7 @@ function registerTerminalViews({ handle, listen, findProject, getSession, connec
     const first = !s.views, read = snapshot(s);
     if (first) {
       s.views = new Map();
+      keepPasteWarnings(s, id, send);
       // For the views that stay when one leaves: the terminal may have kept a size only that one had room for, so each asks for its own again.
       s.sizeAgain = () => { try { s.flush(); tellSize(s, id, send, { again: true }); } catch { } }; // A window that cannot be told changes nothing.
     }
@@ -199,18 +267,20 @@ function registerTerminalViews({ handle, listen, findProject, getSession, connec
       const opening = first ? snapshotCursorDeadlines(read.data, s.chunks, s.startupDeadlines, until => s.gate.waitForCursor(s.seq, until)) : null;
       s.startupDeadlines = null;
       s.views.set(view.viewId, { page: getPage(), replyAfter: s.seq, opening });
+      s.tellWarnings();
     }
     return { ...read, first };
   });
   listen('terminal:parsed', (id, view) => {
     const s = getSession(id), entry = connected(s, view);
+    if (matches(s, view) && view.pasteId !== undefined) return pasteReceipt(s, view, entry, getPage());
     if (!entry?.opening) return;
     entry.opening = null;
     if (s.gate.open) s.gate.parsed(entry.replyAfter);
   });
   listen('terminal:detach', (id, view) => {
     const s = getSession(id);
-    if (matches(s, view)) detachViews(s, getPage(), view.viewId);
+    if (matches(s, view)) detachViews(s, getPage(), view.viewId, view.reading === true);
   });
   const responder = (s, view, seq) => {
     const entry = connected(s, view);
@@ -248,6 +318,8 @@ function registerTerminalInput({ listen, getSession, nativeHost, scheduleState, 
     const paste = livePaste(s, pasteId);
     if (!paste || paste.taken) return false;
     if (!data) { paste.fail(); return true; }
+    // The server counts UTF-8 bytes after xterm has folded line endings and added any paste markers (writeShell).
+    if (s.terminal?.send && Buffer.byteLength(data) > MAX_TEXT) { paste.fail(new PasteTooLong()); return false; }
     paste.taken = true;
     try { if (!isTerminalResponse(data)) noteTyping(s, data, s.gate.held.at(-1) === paste.place); }
     catch (error) { paste.fail(); throw error; }

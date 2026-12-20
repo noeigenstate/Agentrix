@@ -641,6 +641,8 @@ type Bridge = {
   onError(callback: (message: string) => void): () => void;
   acknowledgeRolePermissionsNotice(terminalId: string): void;
   minimize(): void; maximize(): void; toggleFullScreen(): void; isFullScreen(): Promise<Result<boolean>>; onFullScreen(callback: (fullScreen: boolean) => void): () => void; close(): void;
+  // Escape pressed while the focus is inside a web page's frame, where the window gets no keys.
+  onFrameEscape(callback: () => void): () => void;
   quit(): Promise<Result<boolean>>;
   onMenuCommand(callback: (command: MenuCommand) => void): () => void;
   setTitlebarState(state: TitlebarState): void;

@@ -74,7 +74,7 @@ async function legacy(t, ...sizes) {
       return sent.map(text => ids.filter(id => text.includes(id)));
     } finally { deps.disposeDispatchInbox(); s.calls.dispose(); }
   }
-  return { ids, frame, restart, interruptReply, journal, events, cwd, ack: (id, seq = 2, extra) => frame(id, 'ack', { type: 'dispatch-ack', id }, seq, extra),
+  return { ids, frame, restart, interruptReply, journal, events, cwd, directory, ack: (id, seq = 2, extra) => frame(id, 'ack', { type: 'dispatch-ack', id }, seq, extra),
     receipts: () => ids.filter(id => fs.existsSync(path.join(notices, 'pane.batches', id + '.json'))),
     close: () => createRoleNotices({ directory, report: assert.ifError }).forgetRoleNotices('pane') };
 }
@@ -99,6 +99,26 @@ test('recovering an interrupted reply before thread binding keeps the oldest of 
   const h = await legacy(t, 1, 1), [answered] = h.ids;
   await h.interruptReply(answered);
   assert.deepEqual([await h.restart(), h.receipts(), await h.restart()], [[], h.ids, []]);
+});
+
+test('a migrated batch frees its journal slot without evicting a system notice or an end with no separate receipt', async t => {
+  const h = await legacy(t, 1), [id] = h.ids, journal = JSON.parse(fs.readFileSync(h.journal, 'utf8'));
+  const ordinary = [id + ':system', ...journal.nativeNotices.slice(1, -1)];
+  save(h.journal, { ...journal, nativeNotices: [...ordinary, id + ':end'] });
+  assert.deepEqual([await h.restart(), h.receipts()], [[], [id]]);
+  const next = randomUUID();
+  createRoleNotices({ directory: h.directory, report: assert.ifError }).markRoleNotice('pane', { id: next, kind: 'system' });
+  assert.deepEqual(JSON.parse(fs.readFileSync(h.journal, 'utf8')).nativeNotices, [...ordinary, next + ':system']);
+});
+
+test('256 batches in another conversation before the first restore keep old deliveries and leave missing members due', async t => {
+  const h = await legacy(t, 2), [missing, told] = h.ids;
+  const notices = createRoleNotices({ directory: h.directory, report: assert.ifError });
+  for (let i = 0; i < 256; i++) {
+    const batch = randomUUID();
+    for (const id of [randomUUID(), randomUUID()]) notices.markRoleNotice('pane', { kind: 'finished', id, batch });
+  }
+  assert.deepEqual([await h.restart(), h.receipts(), await h.restart()], [[[missing]], [missing, told], []]);
 });
 
 for (const reject of [false, true]) test(`two interrupted batches retain independent answers beside 512 journal keys (reject last=${reject})`, async t => {

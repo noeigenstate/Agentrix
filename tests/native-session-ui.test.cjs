@@ -1042,7 +1042,7 @@ function sessionView(events, bridge, base = {}) {
   });
   let entry = build(events(ev));
   const tree = () => harness.render('NativeSession', { terminalId: base.terminalId ?? 't1', projectId: base.projectId ?? 'p1', entry, autoFocus: base.autoFocus ?? false,
-    switchState: change, handoff: handoffOf(), onError() {}, onOpenLink() {} }).result;
+    switchState: change, handoff: handoffOf(), ...base.waits, onError() {}, onOpenLink() {} }).result;
   const find = predicate => elements(tree()).find(predicate), box = () => find(node => node.type === 'textarea');
   return {
     ev, find, box, tree, dismissed, refreshed, forgotten, handoff, parts, toBottom, NativeCutOff, show(list) { entry = build(list); }, switching(state) { change = state; },
@@ -1397,6 +1397,26 @@ test('the working line is the round’s: each round counts from its own start, a
   const drawn = quiet => renderToStaticMarkup(React.createElement(WorkingLine, { agent: 'claude', label: '正在思考', startedAt: now - 200000, lastActivityAt: now - quiet }));
   assert.match(drawn(130000), /（200 秒 · Esc 中断）.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
   assert.doesNotMatch(drawn(100000), /没有新动静/, 'under 120 s it says nothing more');
+});
+
+// The three waits the window knows: a question that does not hold the lead up, a message for the owner to decide, a role waiting for approval.
+// Each drawing here is a new mount, as the line is when the owner's answer moves it to the end of the conversation.
+for (const wait of ['question', 'decision', 'role']) test(`the working line tells of no silence while the owner is waited for (${wait}), and counts it again from the end of the wait`, t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout', 'setInterval'], now: NOW });
+  const { WorkingLine } = load('features/reading/ResultCard.tsx'), QUIET = /没有新动静/;
+  const running = ev => [ev('session.state', { state: 'running' }), ev('turn.started', { origin: 'user', clientMessageId: null }, { receivedAtMs: NOW })];
+  const asking = ev => [...running(ev), ev('request.opened', { requestId: 'q1', kind: 'question', blocking: false }, { receivedAtMs: NOW })];
+  const waits = { decision: wait === 'decision' ? { id: 'native:rs1:a1', at: NOW, excerpt: '' } : null, roleAwaiting: wait === 'role' };
+  const view = sessionView(wait === 'question' ? asking : running, {}, { runtimeSessionId: `wait-${wait}`, waits });
+  const drawn = () => renderToStaticMarkup(React.createElement(WorkingLine, view.find(node => node.type === view.parts.WorkingLine).props));
+  try {
+    drawn(); t.mock.timers.tick(130_000);
+    assert.doesNotMatch(drawn(), QUIET, 'it is the owner’s turn, not a silence');
+    view.show(running(view.ev)); Object.assign(waits, { decision: null, roleAwaiting: false });
+    assert.doesNotMatch(drawn(), QUIET, 'the wait just ended');
+    t.mock.timers.tick(119_000); assert.doesNotMatch(drawn(), QUIET);
+    t.mock.timers.tick(1_000); assert.match(drawn(), /已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/, 'the same 120 s, from the end of the wait');
+  } finally { view.done(); }
 });
 
 // A session cut off while it ran (its process exited, its connection broke) still has its conversation at the provider: the way back is to reconnect

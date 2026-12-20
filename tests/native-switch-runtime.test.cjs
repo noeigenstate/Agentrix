@@ -14,6 +14,7 @@ const { createSwitchHost } = require('../electron/features/terminal/switch-host.
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
 const { loadPreload } = require('./helpers/load-with-stubs.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
 
 const draft = (version = 1) => ({ version, text: 'Owner draft', images: ['data:image/png;base64,AA=='],
   undelivered: [{ clientMessageId: 'unsent', text: 'Not delivered yet' }] });
@@ -203,7 +204,7 @@ test('native:answer rejects an older draft arriving after version 2 during the s
   const handoffFile = path.join(cwd, 'lead-handoff.md');
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   fs.writeFileSync(handoffFile, 'Continue the review.');
-  const settings = { get: () => ({}) };
+  const settings = { get: () => ({}) }, switching = Promise.withResolvers(), resume = Promise.withResolvers();
   const provider = { facts: () => [], create(spec, emit) {
     const stream = createEventStream(spec, emit);
     return { start() { stream.publish('session.state', { state: 'idle', reason: null }); }, snapshot: stream.snapshot, close() {} };
@@ -213,7 +214,9 @@ test('native:answer rejects an older draft arriving after version 2 during the s
     resolveSpec: terminalId => ({ owner: 'gui', projectId: 'p', terminalId, cwd }),
     chooseSwitchTarget: () => ({ agent: 'codex', path: 'native' }),
     reserveLeadHandoff: () => ({ file: handoffFile }), prepareHandoff: () => ({ handoffFile }),
+    activateNative() { switching.resolve(); return resume.promise; },
   });
+  t.after(resume.resolve);
   t.after(() => router.close());
   const handlers = new Map();
   registerIpc({ handle: (name, fn) => handlers.set(name, fn), router, settings, claude: provider });
@@ -222,22 +225,39 @@ test('native:answer rejects an older draft arriving after version 2 during the s
     contextBridge: { exposeInMainWorld(_name, api) { bridge = api.nativeSession; } },
     ipcRenderer: { async invoke(channel, ...args) {
       assert.equal(channel, 'native:answer');
-      assert.equal(router.switchState('t').phase, 'preparing');
       return { ok: true, value: await handlers.get(channel)(...args) };
     } },
   });
   const { runtimeSessionId } = await router.start('t', { agent: 'claude' });
   await router.reconcileLead('p', new Set(['t']));
   const { changeId } = router.switchState('t');
-  const offer = value => bridge.answer('t', runtimeSessionId, `handoff-${changeId}`, { handoff: { changeId, draft: value } });
+  const offer = (draft, id = changeId, pane = 't', runtime = runtimeSessionId) => bridge.answer(pane, runtime, `handoff-${id}`, { handoff: { changeId: id, draft } });
   const latest = { ...draft(2), text: 'Revised draft' };
+  assert.equal(router.switchState('t').phase, 'preparing');
   // Deliver both in the same turn so the queued commit cannot reject the second offer just because preparation ended.
   const [newer, older] = await Promise.all([offer(latest), offer(draft(1))]);
   assert.deepEqual(newer.value, { changeId, version: 2, accepted: true });
   assert.deepEqual(older.value, { accepted: false });
+  await switching.promise;
+  assert.equal(router.switchState('t').phase, 'switching');
+  // A window loaded mid-commit edits the copy it found in the snapshot. It must continue from version 2.
+  const entry = { model: {}, handoff: structuredClone(router.snapshot('t').handoff) };
+  const hook = hookHarness('src/features/native-session/draft-handoff.ts', {
+    './native-store.ts': { useNativeEntry: () => entry, resolveSwitch: state => state },
+    './native-bridge.ts': { nativeBridge: () => bridge },
+  });
+  t.after(() => hook.dispose());
+  const render = () => hook.render('useHandoff', 't', runtimeSessionId, router.switchState('t')).result;
+  const { version, ...copy } = render().incoming, edited = { ...copy, text: 'Edited during the switch' };
+  entry.handoff = null;
+  render().offer(edited); render();
+  assert.deepEqual(router.snapshot('t').handoff.draft, { version: 3, ...edited });
+  const refused = await Promise.all([offer(latest), offer(draft(3)), offer(draft(4), changeId - 1), offer(draft(4), changeId, 'other'), offer(draft(4), changeId, 't', 'other')]);
+  assert.ok(refused.every(result => result.value.accepted === false));
+  resume.resolve();
   await router.settled();
   assert.equal(router.switchState('t').outcome, 'switched');
-  assert.deepEqual(router.snapshot('t').handoff.draft, latest);
+  assert.deepEqual(router.snapshot('t').handoff.draft, { version: 3, ...edited });
 });
 
 test('IPC accepts bounded frozen switch/handoff shapes and rejects extra options, invalid versions and file paths', () => {

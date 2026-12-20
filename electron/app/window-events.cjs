@@ -45,6 +45,8 @@ function registerWindowContents({ window, Menu, clipboard, previewResources, pic
   // standard editing shortcuts for inputs, including SSH password fields.
   for (const reset of ['did-navigate', 'render-process-gone']) contents.on(reset, () => recording.delete(contents));
   contents.on('before-input-event', (event, input) => {
+    // The window gets no keys while the focus is inside a web page's frame. Its file popup closes on Escape, so it is told; the page has the key too.
+    if (input.type === 'keyDown' && input.key === 'Escape' && contents.focusedFrame?.parent) contents.send('window:frame-escape');
     if (input.type !== 'keyDown' || recording.has(contents) || getActiveTerminal() || input.alt) return;
     // An app shortcut (Ctrl+Shift+N adds a project by default) reaches the window, which keeps the usual
     // editing meaning inside text boxes and runs the action elsewhere.

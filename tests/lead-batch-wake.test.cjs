@@ -403,9 +403,9 @@ test('enabling conductor mode joins normal ends with the earlier members of a li
 });
 
 // Observe the watch started by the inbox's initial sweep, without starting a second one.
-function localInbox(t, { deps, s, project, folder }) {
+function localInbox(t, { deps, s, project, folder }, poll = false) {
   Object.assign(deps, { directory: folder, bindRoleConversation, AgentCalls }, createRoleNotices(deps), createDispatchIntake(deps));
-  s.calls = new AgentCalls({ local: false });
+  s.calls = poll ? deps.callsOf(s, project) : new AgentCalls({ local: false });
   t.after(() => { deps.disposeDispatchInbox(); s.calls.dispose(); });
   return async (lead, thread = 'same-thread') => {
     const ready = Promise.withResolvers(), watch = deps.resumeRoleBatches;
@@ -416,6 +416,37 @@ function localInbox(t, { deps, s, project, folder }) {
     deps.resumeRoleBatches = watch;
   };
 }
+
+for (const held of [false, true]) test(`a polled end survives a switch ${held ? 'while held' : 'before polling'} and wakes only its original thread`, async t => {
+  const h = nativeLead(t, 'codex'), { deps, folder, project, s } = h, id = randomUUID();
+  Object.assign(deps, { broadcast() {}, scheduleState() {}, send() {} });
+  const bind = localInbox(t, h, true), { calls } = s, { key, root } = bindRoleConversation(s.bootstrapFile, s.agent, 'same-thread');
+  calls.now = deps.now;
+  calls.dispatchAlive = () => false;
+  calls.feeds.readDispatch = async () => {};
+  const batch = { id: randomUUID(), members: [id] };
+  await leadRunRegistry(s.bootstrapFile, folder, new Map(), deps.now).save([{ id, batch, cwd: project.path, calledAt: 1 }]);
+  const box = new DispatchOutbox({ directory: path.join(root, 'events'), id, sessionKey: key, projectId: 'pane', recover: true });
+  box.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', title: 'Task', role: '执行', cwd: project.path,
+    worktree: project.path, requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: 1000 });
+  await bind(s);
+  const change = () => bind({ ...s, roleDeliveryId: undefined }, 'other');
+  if (held) h.state.phase = 'preparing';
+  else await change();
+  h.receipts.set(id, { settled: true, endedAt: 1500, ended: { ...end(id), agent: 'claude' } });
+  for (h.state.clock of [2000, 3200]) { calls.refresh(id); await calls.work; }
+  if (held) { h.state.phase = 'stable'; await change(); }
+  await deps.flushRoleEnds('pane');
+  assert.deepEqual([calls.calls.get(id).done, h.sent], [true, []]);
+  for (let i = 0; i < 513; i++) deps.markRoleNotice('pane', { id: randomUUID(), kind: 'finished' });
+  deps.disposeDispatchInbox();
+  calls.dispose();
+  s.calls = new AgentCalls({ local: false });
+  Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
+  await bind(s);
+  await deps.resumeRoleBatches(s, project);
+  assert.deepEqual(h.texts(), [told([id])]);
+});
 
 for (const mode of ['current', 'old', 'changed files']) test(`an unverified batch member stays out of its sibling's notice until the room is readable (${mode})`, async t => {
   const h = nativeLead(t, 'codex'), { deps, folder, project, s } = h, checks = [];
@@ -563,7 +594,13 @@ test('an unreadable local binding waits for verification, and a refused live end
   deps.dispatchRefused = event => refused.push(event.id);
   h.receipts.set(id, { settled: true, ended: { ...end(id), agent: 'claude' } });
   await h.ended(id, {}, next);
-  await bind(next);
+  for (let i = 0; i < 512; i++) deps.markRoleNotice('pane', { id: randomUUID(), kind: 'finished' });
+  for (let i = 0; i < 2; i++) {
+    deps.disposeDispatchInbox('pane');
+    Object.assign(deps, createRoleNotices(deps), createNativeHost(deps));
+    await bind(next);
+    await deps.flushRoleEnds('pane');
+  }
   assert.deepEqual([next.roleDeliveryId, refused, h.sent], [s.roleDeliveryId, [id], []]);
 });
 

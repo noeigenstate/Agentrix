@@ -68,6 +68,7 @@ function createRoleNotices(deps) {
   // Each member of a signed batch can be delivered separately. Only the desktop writes these receipts.
   const batchFolder = id => path.join(folder(), id + '.batches');
   const receipt = (id, run) => path.join(batchFolder(id), run + '.json');
+  const hasReceipt = (id, run) => noticeId(run) && fs.existsSync(receipt(id, run));
   const saveReceipt = (id, run, batch) => writeFileAtomic(receipt(id, run), JSON.stringify({ batch, id: run }));
   function journal(id) {
     if (!noticeId(id)) return null;
@@ -97,7 +98,7 @@ function createRoleNotices(deps) {
       notice.roles?.some(role => noticeKey(role) === noticeKey(key)));
   }
   function hasRoleNotice(id, key, data = journal(id)) {
-    return !!data && (key.kind === 'finished' && noticeId(key.id) && (verified.get(id)?.has(key.id) || fs.existsSync(receipt(id, key.id))) || inJournal(data, key));
+    return !!data && (key.kind === 'finished' && (verified.get(id)?.has(key.id) || hasReceipt(id, key.id)) || inJournal(data, key));
   }
   // Older panes kept only the last 512 notices. Preserve those and the inbox's verified deliveries without
   // appending to the journal: even one new notice could evict the next batch's only receipt.
@@ -107,7 +108,7 @@ function createRoleNotices(deps) {
     const runs = await readLeadRoles(bootstrapFile, { terminalId, sessionKey });
     for (const { id, batch } of runs) {
       if (!current()) return;
-      if (!noticeId(batch?.id) || fs.existsSync(receipt(terminalId, id))) continue;
+      if (!noticeId(batch?.id) || hasReceipt(terminalId, id)) continue;
       if (!inJournal(data, { id, kind: 'finished' }) && !await delivered(id)) continue;
       if (!current()) return;
       try { saveReceipt(terminalId, id, batch.id); }
@@ -130,11 +131,19 @@ function createRoleNotices(deps) {
         const prior = data.closedWaits?.[key.closedFor] ?? [];
         next.closedWaits = { ...data.closedWaits, [key.closedFor]: [...prior, noticeKey(key)] };
       } else {
+        // A batch already has its own receipt. A second copy here could evict the only proof
+        // for a conversation that hasn't been opened since the upgrade.
         if (key.kind === 'finished' && noticeId(key.id) && noticeId(key.batch)) saveReceipt(id, key.id, key.batch);
-        // A reply interrupted before turn end is recovered before the signed run list is bound.
-        // Keep it with the journal's batch receipts so it cannot evict another run's only proof.
-        if (key.answered && key.kind === 'finished') next.batchNotices = [...(data.batchNotices ?? []), key.id];
-        else next.nativeNotices = [...(data.nativeNotices ?? []), noticeKey(key)].slice(-512);
+        // An interrupted reply or an end refused after a switch can precede binding its batch.
+        else if (key.kind === 'finished' && (key.answered || key.refused)) next.batchNotices = [...(data.batchNotices ?? []), key.id];
+        else {
+          // Only a receipt on disk can replace a legacy end when the journal rolls over.
+          let prior = data.nativeNotices ?? [];
+          if (prior.length >= 512 && fs.existsSync(batchFolder(id))) {
+            prior = prior.filter(name => typeof name !== 'string' || !name.endsWith(':end') || !hasReceipt(id, name.slice(0, -4)));
+          }
+          next.nativeNotices = [...prior, noticeKey(key)].slice(-512);
+        }
         if (key.kind === 'finished' && data.closedWaits?.[key.id]) {
           next.closedWaits = { ...data.closedWaits };
           delete next.closedWaits[key.id];

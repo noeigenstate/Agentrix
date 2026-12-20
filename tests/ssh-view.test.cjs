@@ -109,8 +109,8 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
     emit() {}, changed: (id, event) => { if (event) host.structuredEvent(id, event); },
     settleStart: (spec, reason) => settleNativeStart(host, spec, reason),
   });
-  const listeners = new Map();
-  registerTerminalIpc({ handle() {}, listen: (name, callback) => listeners.set(name, callback), findProject: host.findProject,
+  const listeners = new Map(), register = (name, callback) => listeners.set(name, callback);
+  registerTerminalIpc({ handle: register, listen: register, send: host.send, findProject: host.findProject,
     getSession: id => sessions.get(id), hasSession: id => sessions.has(id), nativeHost: id => nativeSpecs.has(id), scheduleState() {} });
   t.after(async () => {
     for (const id of [...sessions.keys()]) host.disposeTerminal(id);
@@ -119,6 +119,7 @@ async function paneHost(t, { seats = { leadAgent: 'codex' }, probe = 'reachable'
     fs.rmSync(root, { recursive: true, force: true });
   }, { timeout: 15000 });
   return Object.assign(pane, {
+    listeners,
     add: (folder = '/srv/fixture') => store.addSSH({ host: 'fixture', configFile: fixture.configFile, path: folder }).project,
     type: (id, data) => listeners.get('terminal:write')(id, data),
     text: id => output.get(id) || '',
@@ -297,6 +298,27 @@ test('what the owner typed before the answer came keeps the pane a terminal, and
   pane.lookAgain();
   await waitFor(() => pane.notices(project.id).length, 'the line at the prompt');
   assert.deepEqual(pane.notices(project.id), [`[Agentrix] 你已经在用这个终端，没有自动切换。${stays}`]);
+});
+
+test('a paste still being read when the network answers keeps the SSH terminal and goes before the next key', { timeout: 40000 }, async t => {
+  const pane = await paneHost(t), { id } = pane.add(), probe = Promise.withResolvers();
+  pane.fixture.network.wait = probe.promise;
+  pane.held = [];
+  pane.host.startTerminal(id);
+  await waitFor(() => pane.fixture.network.asked && pane.idle(id), 'the question and prompt');
+  const { sessionId } = pane.sessions.get(id), view = { sessionId, viewId: 'a' };
+  pane.listeners.get('terminal:attach')(id, view);
+  const held = pane.listeners.get('terminal:hold')(id, view, 'a:1');
+  probe.resolve();
+  await waitFor(() => pane.held.length || pane.notices(id).length || pane.view(id), 'the decision');
+  assert.deepEqual([pane.shell(id), pane.held.length, pane.notices(id)], [true, 1, []]);
+  pane.type(id, '\r');
+  pane.listeners.get('terminal:sync')(id, sessionId, 'a:1', 'echo pasted');
+  pane.listeners.get('terminal:write')(id, 'echo pasted', undefined, sessionId, 'a:1');
+  await waitFor(() => pane.idle(id) && pane.text(id).includes('echo pasted\r'), 'the echo and next prompt');
+  pane.lookAgain();
+  await waitFor(() => pane.notices(id).length, 'the line at the next prompt');
+  assert.deepEqual([await held, pane.opened, pane.notices(id)], [true, [], ['[Agentrix] 你已经在用这个终端，没有自动切换。' + stays]]);
 });
 
 test('agentrix typed in an SSH terminal opens the Agentrix view in the same pane without asking the network again', { timeout: 40000 }, async t => {

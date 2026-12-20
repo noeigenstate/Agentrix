@@ -159,6 +159,24 @@ test('remote file links validate the root and try line-suffix removal in order',
   await assert.rejects(open('p', 'javascript:bad'), /只支持网页链接/);
 });
 
+test('a folder link of a local project names the folder by its place in the project, as over SSH, and opens no file manager', async t => {
+  const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { pathToFileURL } = require('node:url');
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-folder-link-')), root = path.join(directory, 'project'), docs = path.join(root, 'docs', '中文 dir');
+  t.after(async () => { await fs.promises.rm(directory, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); });
+  fs.mkdirSync(docs, { recursive: true }); fs.mkdirSync(path.join(directory, 'outside')); fs.writeFileSync(path.join(root, 'a.md'), 'a');
+  fs.symlinkSync(docs, path.join(root, 'linked'), 'junction'); fs.symlinkSync(path.join(directory, 'outside'), path.join(root, 'escape'), 'junction');
+  const h = handlers(), opened = [];
+  require('../electron/features/files/ipc.cjs').registerFilesIpc({ ...h, findProject: () => ({ id: 'p', kind: 'local', path: root }),
+    shell: { openPath: async target => { opened.push(target); return ''; } } });
+  const open = h.handles.get('project:open-link');
+  for (const target of ['docs/中文 dir', './docs/中文 dir/', docs, pathToFileURL(docs).href, 'linked']) assert.deepEqual(await open('p', target), { kind: 'directory', path: 'docs/中文 dir' }, target);
+  for (const target of ['.', root]) assert.deepEqual(await open('p', target), { kind: 'directory', path: '' }, target);
+  assert.deepEqual(await open('p', 'a.md'), { kind: 'file', path: 'a.md' });
+  for (const target of ['../outside', path.join(directory, 'outside')]) await assert.rejects(open('p', target), /无效的项目文件路径/, target);
+  await assert.rejects(open('p', 'escape'), /项目目录之外/);
+  assert.deepEqual(opened, []);
+});
+
 test('reading path reveal selects existing files, opens folders, permits outside results and reports errors without opening files', async t => {
   const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { pathToFileURL } = require('node:url');
   const prefix = path.join(os.tmpdir(), 'agentrix-reading-reveal-'), directory = fs.mkdtempSync(prefix);

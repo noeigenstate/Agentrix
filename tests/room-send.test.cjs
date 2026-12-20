@@ -7,6 +7,7 @@ const { randomUUID } = require('node:crypto');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { createRoomLaunch, blockedByOf } = require('../electron/app/room-launch.cjs');
 const { createRoomSend } = require('../electron/app/room-send.cjs');
+const { createImageTools } = require('../electron/app/images.cjs');
 const { confirmRoleStop } = require('../electron/app/room-host.cjs');
 const { rosterRuns, reconcileRoster } = require('../electron/app/room-runs.cjs');
 const dispatch = require('../integration/dispatch.cjs');
@@ -153,6 +154,62 @@ test('a lead switch during submission keeps the conversation and uses the new ro
     } });
   const result = await api.send('p', 't', { text: '原对话', images: ['data:image/png;base64,AQID'], targets: [{ seat: 'review' }] });
   assert.deepEqual([api.stored[0].segmentId, result.deliveries[0].status, api.sent[0][1]], ['new', 'delivered', `dispatch:${runId}`]);
+});
+
+for (const kind of ['local', 'ssh']) for (const change of ['reconnect', 'switch']) {
+  test(`a slow first preview keeps submission order through a ${kind} ${change}`, async () => {
+    const preview = Promise.withResolvers(), release = Promise.withResolvers(), checked = Promise.withResolvers();
+    const room = { project: { id: 'p', kind }, roles, conductor: true, segmentId: 'a', runs: [], leadSeat: 'lead' };
+    const targets = [{ seat: 'docs' }], first = randomUUID(), second = randomUUID(), starts = [];
+    const api = setup([], { scope: () => structuredClone(room), current: saved => saved.segmentId === room.segmentId,
+      sent(_input, id) { if (id === second) checked.resolve(); },
+      previewImage(src) { preview.resolve(); return release.promise.then(() => src); },
+      uploadRemoteImages: () => ({ status: 'ok', imageIds: ['image'] }),
+      launch(_room, role, { messageId }) {
+        starts.push(messageId);
+        room.runs.push({ id: runId, seat: role.id, state: 'running' });
+        return { runId };
+      } });
+    const one = api.send('p', 't', { targets, text: '图', messageId: first, images: ['data:image/webp;base64,UklGRiQAAABXRUJQ'] });
+    await preview.promise;
+    Object.assign(room, { segmentId: 'b', segmentIds: ['a', 'b'], leadSeat: change === 'switch' ? 'review' : 'lead' });
+    const two = api.send('p', 't', { targets, text: '补充', messageId: second });
+    await checked.promise;
+    release.resolve();
+    await Promise.all([one, two]);
+    assert.deepEqual(api.stored.map(entry => entry.id), [first, second]);
+    assert.deepEqual([starts, api.sent.map(args => args[3])], [[first], [second]]);
+  });
+}
+
+for (const change of ['timeout', 'close', 'new conversation']) test(`a stuck WebP preview releases queued mail on ${change}`, async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const decoding = Promise.withResolvers();
+  const empty = () => ({ isEmpty: () => true });
+  const { roomPreview } = createImageTools({ nativeImage: { createFromDataURL: empty, createFromBuffer: empty },
+    previewResources: { hasUrl: () => false }, BrowserWindow: { fromWebContents: webContents => ({ webContents }) } });
+  const image = 'data:image/webp;base64,' + fs.readFileSync(path.join(__dirname, '../docs/images/demo.webp'), 'base64');
+  const runs = ['docs', 'review'].map(seat => ({ seat, id: seat, state: 'running' }));
+  const room = { project: { id: 'p' }, roles, conductor: true, runs, segmentId: 'old' };
+  const api = setup([], { scope: () => room,
+    previewImage: src => roomPreview({ executeJavaScript() { decoding.resolve(); return new Promise(() => {}); } }, src) });
+  const send = (text, seat = 'docs', images) => api.send('p', 't', { text, targets: [{ seat }], images });
+  const first = send('图', 'docs', [image]);
+  await decoding.promise;
+  const results = Promise.allSettled([first, send('同'), send('另', 'review')]);
+  if (change === 'timeout') {
+    t.mock.timers.tick(10_000);
+    const entries = (await results).map(result => result.value?.messageId);
+    assert.deepEqual([api.stored.map(entry => entry.id), api.sent.map(args => args[3])], [entries, entries]);
+    assert.deepEqual([api.stored[0].blocks[1], api.sent[0][4]], [{ kind: 'images', items: [], count: 1, omitted: true }, [image]]);
+    return;
+  }
+  if (change === 'close') await api.forgetTerminal('t');
+  room.segmentId = 'new';
+  const fresh = send('新');
+  const error = change === 'close' ? '项目或窗格已关闭。' : '窗格已切换到新的对话。';
+  assert.deepEqual((await results).map(result => result.reason?.message), [error, error, error]);
+  assert.deepEqual([(await fresh).deliveries[0].status, api.stored.map(entry => entry.segmentId), api.sent.length], ['delivered', ['new'], 1]);
 });
 
 test('an authorized refusal revokes only that run while another broadcast receipt is pending', async () => {
@@ -450,6 +507,53 @@ function offlineQueue(t) {
   return { api, add, open, file, role, pendingDirectory, updates, reports };
 }
 
+test('startup leaves another instance free to rename its pending mail', async t => {
+  const f = offlineQueue(t), messageId = randomUUID(), rename = fs.promises.rename;
+  let renamed = false;
+  t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (renamed || JSON.parse(fs.readFileSync(from)).entry.deliveries[0].status !== 'waiting') return rename(from, to);
+    const second = f.open();
+    await second.hasPending(messageId);
+    second.dispose();
+    await rename(from, to);
+    renamed = true;
+  });
+  const result = await f.api.send('p', 't', { messageId, targets: [{ seat: f.role.id }], text: '请看' });
+  assert.equal(result.deliveries[0].status, 'waiting');
+  assert.deepEqual([renamed, fs.existsSync(f.file(messageId))], [true, true]);
+});
+
+test('startup removes only stale incomplete replacements of pending mail', async t => {
+  const f = offlineQueue(t), id = await f.add(), file = f.file(id);
+  f.api.dispose();
+  const temporary = file + '.' + randomUUID(), other = file + '.part', archived = temporary + '.corrupt';
+  for (const name of [temporary, other, archived]) fs.writeFileSync(name, '{"projectId":', { mode: 0o600 });
+  const stale = new Date(Date.now() - 120_000);
+  fs.utimesSync(temporary, stale, stale);
+  const api = f.open({ saved: () => null });
+  await api.refreshRoom('p', 't');
+  assert.deepEqual([temporary, file, other, archived].map(name => fs.existsSync(name)), [false, true, true, true]);
+});
+
+test('a crash during a first broadcast distinguishes startup from an interrupted inbox', async t => {
+  const f = offlineQueue(t), waiting = Promise.withResolvers(), contacted = Promise.withResolvers(), held = Promise.withResolvers();
+  const targets = [{ seat: 'docs' }, { seat: 'review' }, { runId }];
+  const runs = [{ id: 'starting', seat: 'docs', state: 'starting' }, { id: runId, seat: 'review', state: 'running' }];
+  const scope = () => ({ project: { id: 'p' }, terminalId: 't', segmentId: 's', roles, conductor: true, runs });
+  const first = f.open({ scope, awaitStart() { waiting.resolve(); return held.promise; },
+    async intervene() { contacted.resolve(); await held.promise; return { status: 'delivered' }; } });
+  const messageId = randomUUID();
+  const sending = first.send('p', 't', { text: '群发', targets, messageId });
+  await Promise.all([waiting.promise, contacted.promise]);
+  const recovered = f.open({ scope, saved: () => first.stored[0] });
+  await Promise.all([recovered.refreshRoom('p', 't'), recovered.refreshRoom('p', 't')]);
+  const receipts = f.updates.get(messageId);
+  held.resolve(false);
+  await sending;
+  assert.deepEqual(receipts?.map(item => item.status), ['failed', 'unknown', 'unknown']);
+  assert.deepEqual([recovered.launched, recovered.sent], [[], []]);
+});
+
 test('only the pending message at the front of a seat is in flight on disk', async t => {
   const f = offlineQueue(t), ids = [await f.add(), await f.add()];
   f.api.dispose();
@@ -490,7 +594,7 @@ test('a second retry cannot claim the seat while the first receipt is being save
   assert.deepEqual([claimed, api.sent.length], [[api.sent[0][3]], 2]);
 });
 
-test('damaged pending records fail for their original targets without launching', async t => {
+test('damaged pending records keep their original targets uncertain without launching', async t => {
   const f = offlineQueue(t);
   for (const corrupt of [job => { job.entry.deliveries[0].target.seat = 'review'; }, job => { delete job.entry.deliveries[0].status; },
     job => { delete job.entry.deliveries; }, job => { job.inFlight = '0'; }, job => { job.inFlight = 1; }]) {
@@ -504,7 +608,7 @@ test('damaged pending records fail for their original targets without launching'
   await api.refreshRoom('p', 't');
   assert.equal(api.launched.length, 0);
   for (const items of f.updates.values()) assert.deepEqual(items, [
-    { target: { seat: 'docs' }, runId: null, status: 'failed', reason: '待送留言文件已损坏，无法继续投递。' },
+    { target: { seat: 'docs' }, runId: null, status: 'unknown', reason: '待送留言文件已损坏，无法继续投递。' },
   ]);
   assert.deepEqual(fs.readdirSync(f.pendingDirectory), []);
 });
@@ -675,9 +779,9 @@ for (const damage of ['truncated', 'redirected']) {
       await Promise.all([api.refreshRoom('p', 't'), api.refreshRoom('p', 't')]);
       api.dispose();
     }
-    const failed = seat => ({ target: { seat }, runId: null, status: 'failed', reason: '待送留言文件已损坏，无法继续投递。' });
+    const unknown = seat => ({ target: { seat }, runId: null, status: 'unknown', reason: '待送留言文件已损坏，无法继续投递。' });
     assert.deepEqual([launches, changes.length, original.targets], [[], 1, [{ seat: 'docs' }, queued.target, delivered.target]]);
-    assert.deepEqual(original.deliveries, [failed('docs'), failed('writer'), delivered]);
+    assert.deepEqual(original.deliveries, [unknown('docs'), unknown('writer'), delivered]);
     assert.equal(fs.existsSync(claim), false);
   });
 }
@@ -705,7 +809,7 @@ test('damaged files without a stored receipt are preserved and settled once for 
   }
   for (const [id, entry] of originals) {
     const file = fs.readdirSync(f.pendingDirectory).find(name => name.startsWith(id));
-    assert.deepEqual(entry.deliveries.map(item => [item.target.seat, item.status]), [['docs', 'failed']]);
+    assert.deepEqual(entry.deliveries.map(item => [item.target.seat, item.status]), [['docs', 'unknown']]);
     assert.equal(fs.readFileSync(path.join(f.pendingDirectory, file), 'utf8'), raw.get(id));
   }
 });

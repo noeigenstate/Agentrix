@@ -512,7 +512,14 @@ class AgentCalls {
   noteWaiting(call, value) {
     const next = value === true || typeof value === 'string' && value ? value : null;
     if (!call?.dispatch || call.done || call.reviewed || (call.awaiting ?? null) === next) return false;
-    if (next) call.awaiting = next; else delete call.awaiting;
+    if (next) {
+      call.awaiting = next;
+      if (call.stuck?.reason === 'silent') delete call.stuck;
+    } else {
+      delete call.awaiting;
+      // The task can resume before the worker's next activity reaches its receipt.
+      call.silenceRestartedAt = this.now();
+    }
     return true;
   }
   setWaiting(id, value) {
@@ -852,7 +859,8 @@ class AgentCalls {
       confirmedAt: confirmedAt ?? receipt.confirmedAt,
       startedAt: receipt.createdAt ?? call.startedAt, turnEndedAt,
       processExitedAt: processExitedAt ?? call.activityExitAt,
-      lastMessageAt, commandRunning, workerAlive: alive === false ? false : workerAlive,
+      lastMessageAt: call.awaiting || lastMessageAt == null ? null : Math.max(lastMessageAt, call.silenceRestartedAt ?? 0),
+      commandRunning, workerAlive: alive === false ? false : workerAlive,
       restartedAt: call.stuckRestartedAt, ended: !!receipt.ended || receipt.settled === true,
     }, at);
   }

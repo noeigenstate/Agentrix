@@ -52,6 +52,44 @@ test('the call snapshot flags missing start and end records and silence, and cle
   assert.equal(stuck(), undefined);
 });
 
+for (const delayed of [false, true]) test(`an owner wait is not silence, including the first refresh after approval (delayed start event=${delayed})`, async t => {
+  let now = 100, waiting = 'owner';
+  const activity = { confirmedAt: now, lastMessageAt: now, workerPid: 71, commandRunning: false };
+  const f = tracker(t, { now: () => now, dispatchAlive: () => true, workerAlive: () => true,
+    readDispatchReceipt: () => ({ activity }), readDispatchWaiting: () => waiting });
+  f.calls.dispatch(delayed ? { ...start(123), type: 'dispatch-declared', at: now, requested: { model: 'gpt-test' } } : start(123));
+  const status = async () => {
+    await f.poll();
+    const { awaiting, stuck } = f.calls.snapshot()[0].items[0];
+    return [awaiting, stuck?.reason];
+  };
+  await f.poll();
+  now += SILENCE_MS;
+  const held = await status();
+  waiting = null;
+  assert.deepEqual([held, await status()], [['owner', undefined], [undefined, undefined]]);
+  now += SILENCE_MS;
+  const silent = await status();
+  waiting = 'owner';
+  activity.processExitedAt = now;
+  now += END_RECORD_MS;
+  assert.deepEqual([silent, await status()], [[undefined, 'silent'], ['owner', 'not_ending']]);
+});
+
+test('approval does not restart the deadline for a missing end after worker exit', async t => {
+  const processExitedAt = 200;
+  let now = processExitedAt + END_RECORD_MS - 1, waiting = 'owner';
+  const f = tracker(t, { now: () => now, dispatchAlive: () => true, readDispatchWaiting: () => waiting,
+    readDispatchReceipt: () => ({ activity: { confirmedAt: 100, processExitedAt } }) });
+  f.calls.dispatch(start(123));
+  await f.poll();
+  assert.equal(f.calls.snapshot()[0].items[0].stuck, undefined);
+  now++;
+  waiting = null;
+  await f.poll();
+  assert.deepEqual(f.calls.snapshot()[0].items[0].stuck, { runId: start().id, reason: 'not_ending', since: processExitedAt });
+});
+
 test('worker exit before start is evidence even while the helper remains alive', async t => {
   const now = 200, receipt = { activity: { processExitedAt: now } };
   const f = tracker(t, { now: () => now, readDispatchReceipt: () => receipt, dispatchAlive: () => true });

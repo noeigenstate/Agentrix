@@ -48,7 +48,7 @@ export function sanitizeDiagram(svg: string) {
   const size = drawingSize(drawing.getAttribute('viewBox'));
   if (!size) return false;
   drawing.setAttribute('width', String(size.width)); drawing.setAttribute('height', String(size.height));
-  thinDates(drawing);
+  thinDates(drawing); cutToday(drawing);
   const box = document.createElement('div'); box.append(drawing);
   return box.innerHTML;
 }
@@ -93,16 +93,42 @@ const CONFIG = {
   radar: { width: WIDTH - 100, height: WIDTH - 100 }, sankey: { width: WIDTH }, journey: { titleFontSize: `${TITLE}px` },
 } as const;
 
+// How wide a gantt chart's words are, by character, since nothing may read a size here (keepFont); AIR is left on each side.
+const AIR = 4;
+const wordsWidth = (words: Element) => [...words.textContent!].reduce((sum, char) => sum + (char > '\u2e7f' ? 10 : 6), 0) * Number(words.getAttribute('font-size')) / 10;
 // Mermaid writes a date under every tick of a gantt chart, however close they stand: one that would touch the date before it
-// goes, its tick stays. Widths are by character at Mermaid's 10px, since nothing may read a size here (keepFont).
+// goes, its tick stays.
 function thinDates(drawing: SVGSVGElement) {
   for (const axis of drawing.querySelectorAll('svg.mermaid-gantt > .grid')) {
     let end = -Infinity;
     for (const date of axis.querySelectorAll(':scope > .tick > text')) {
-      const x = Number(date.getAttribute('x')), half = [...date.textContent!].reduce((sum, char) => sum + (char > '\u2e7f' ? 5 : 3), 4);
+      const x = Number(date.getAttribute('x')), half = wordsWidth(date) / 2 + AIR;
       if (x - half < end) date.remove(); else end = x + half;
     }
   }
+}
+
+// Mermaid draws today's line over a gantt chart's words (a milestone's name, a bar's, a date, the title): it is drawn in
+// pieces instead, between the words it would cross.
+const BEFORE: Record<string, number> = { middle: .5, end: 1 };
+function cutToday(drawing: SVGSVGElement) {
+  const line = drawing.querySelector('svg.mermaid-gantt > .today > line');
+  if (!line) return;
+  const at = (piece: Element, name: string) => Number(piece.getAttribute(name)), x = at(line, 'x1');
+  const crossed = [...drawing.querySelectorAll('text')].flatMap(words => {
+    const width = wordsWidth(words), left = at(words, 'x') - width * (BEFORE[words.getAttribute('text-anchor')!] ?? 0);
+    const y = at(words, 'y'), size = at(words, 'font-size');
+    return left - AIR < x && x < left + width + AIR ? [{ top: y - size * 1.1, bottom: y + size * .3 }] : [];
+  }).sort((a, b) => a.top - b.top);
+  let from = at(line, 'y1');
+  for (const { top, bottom } of [...crossed, { top: at(line, 'y2'), bottom: Infinity }]) {
+    if (top > from) {
+      const piece = line.cloneNode() as Element;
+      piece.setAttribute('y1', String(from)); piece.setAttribute('y2', String(top)); line.before(piece);
+    }
+    from = Math.max(from, bottom);
+  }
+  line.remove();
 }
 
 // Mermaid's drawing of a prepared diagram. Mermaid is asked first what it reads in the same text: another kind than the

@@ -174,7 +174,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       const chosen = items.slice(0, remaining);
       const next = prior[index + 1] ?? active;
       groups.unshift({ segment: publicSegment(segment), entries: chosen.map(item => item.entry).reverse(),
-        switchAfter: !before && next ? switchEntry(terminalId, segment, next) : null });
+        switchAfter: !before && next && segment.nextId === next.id ? switchEntry(terminalId, segment, next) : null });
       if (items.length > remaining) {
         const { at, seq } = chosen.at(-1);
         before = { at: at ?? -1, seq };

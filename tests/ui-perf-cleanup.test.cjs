@@ -175,6 +175,22 @@ test('a picture closed while it is dragged stops listening to the window', t => 
   assert.equal(listening.size, 0);
 });
 
+test('Escape told from inside a page’s frame closes the popup, which listens only while it is open', t => {
+  const listening = new Set(), noop = () => null; let closed = 0;
+  stubGlobals(t, { document: { activeElement: null, body: {} }, window: { addEventListener() {}, removeEventListener() {}, agentrix: {
+    readFile: () => new Promise(() => {}), onFrameEscape: callback => { listening.add(callback); return () => listening.delete(callback); },
+  } } });
+  const h = hookHarness('src/features/files/FilePopup.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './FilePreview': {}, './file-popup': { closePopup: () => closed++ }, './i18n': { t: text => text },
+  });
+  h.render('FilePopup', { target: { kind: 'file', projectId: 'p', path: 'a.html' }, onError() {} });
+  assert.equal(listening.size, 1);
+  for (const escape of listening) escape();
+  assert.equal(closed, 1);
+  h.dispose();
+  assert.equal(listening.size, 0);
+});
+
 // ---- the file popup in a real browser: marked aria-modal, so the window behind it never takes the focus while it is open ----
 const browserPath = [
   process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
@@ -237,6 +253,19 @@ test('drawn: Tab and Shift+Tab go round the popup’s own controls, a page’s f
   await page.frameLocator('.file-popup iframe').locator('button:focus').waitFor();
   await page.keyboard.press('Tab');
   await reaches('关闭', 'the Tab that leaves the frame comes back to the popup');
+});
+
+test('drawn: a page number out of range brings no message of the browser’s: the popup goes to the nearest page', browserTest, async t => {
+  const { page, show } = await popupPage(t);
+  await show('a.txt', textFile, '.file-popup pre');
+  await page.evaluate(() => { window.agentrix.readFile = async (_project, _path, index) => ({ ok: true, value: { kind: 'text', content: `page ${index + 1}`, page: { index, count: 3 } } });
+    window.refused = 0; addEventListener('invalid', () => window.refused++, true); });
+  const box = page.getByLabel('文件页码');
+  for (const [typed, shown, words] of [['99', '3', 'page 3'], ['0', '1', 'page 1']]) {
+    await box.fill(typed); await box.press('Enter');
+    await page.locator('.file-popup pre', { hasText: words }).waitFor();
+    assert.deepEqual([await box.inputValue(), await page.evaluate(() => window.refused)], [shown, 0], typed);
+  }
 });
 
 test('drawn: the popup keeps the focus when what held it goes: a page button while it loads, a text replaced, a frame whose page arrives', browserTest, async t => {

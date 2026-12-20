@@ -190,11 +190,24 @@ export function OwnerDecisionLine({ projectId, decision }: { projectId: string; 
 export const QUIET_SECONDS = 120;
 const seconds = (from: number, now: number) => Math.max(0, Math.floor((now - from) / 1000));
 
+// When each session's last wait for the owner ended, Infinity while it lasts. Kept outside the line: the owner's answer moves the line to the end of
+// the conversation, which mounts it anew.
+const waitEnded = new Map<string, number>();
+// Silence counts from the last sign of work or the end of the last wait, whichever is later.
+function quietSince(sessionId: string, waiting: boolean, lastActivityAt: number) {
+  if (waiting) waitEnded.set(sessionId, Infinity);
+  else if (waitEnded.get(sessionId) === Infinity) waitEnded.set(sessionId, Date.now());
+  return Math.max(lastActivityAt, waitEnded.get(sessionId) ?? 0);
+}
+
 // The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it. startedAt: when the round
-// began (else when the line was first drawn); lastActivityAt: its last sign of work, and after QUIET_SECONDS of none the line says so, gently.
-export function WorkingLine({ agent, label, startedAt, lastActivityAt }: { agent: AgentProvider; label: ReactNode; startedAt?: number; lastActivityAt?: number }) {
+// began (else when the line was first drawn); lastActivityAt: its last sign of work, and after QUIET_SECONDS of none the line says so, gently,
+// but never while `waiting`: the lead or one of its roles waits for the owner.
+export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt }: {
+  agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number;
+}) {
   const [drawn] = useState(() => Date.now()), now = useNow(Date.now), started = startedAt ?? drawn;
-  const quiet = lastActivityAt === undefined ? 0 : seconds(lastActivityAt, now);
+  const quiet = lastActivityAt === undefined ? 0 : seconds(quietSince(sessionId, waiting, lastActivityAt), now);
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}
     <span>{label}…</span><small>{t('（{seconds} 秒 · Esc 中断）', { seconds: seconds(started, now) })}</small>

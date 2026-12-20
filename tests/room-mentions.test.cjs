@@ -447,6 +447,8 @@ test('a bubble takes the receipts main pushed later by its message id: waiting b
   assert.equal(withReceipts(messages, new Map()), messages, 'with nothing pushed the list is the same');
   const note = (seat, status, more) => ({ name: seat, seat, status, ...more }), bubble = (...deliveries) => [{ ...base, messageId: 'm', deliveries }];
   const after = (held, came, answer) => withReceipts(bubble(...held), new Map([['m', came]]), answer)[0].deliveries.map(({ seat, status }) => `${seat} ${status}`);
+  for (const answer of [false, true]) assert.deepEqual(after([note('a', 'unknown'), note('b', 'unknown')], [note('a', 'queued'), note('b', 'delivered')], answer),
+    ['a unknown', 'b delivered'], 'an older queue notice cannot undo unknown, whether pushed or returned by the send');
   assert.deepEqual(after([note('a', 'started'), note('b', 'failed'), note('c', 'waiting')], [note('b', 'waiting'), note('a', 'queued', { blockedBy: '前端' }), note('c', 'failed')]),
     ['a started', 'b failed', 'c failed'], 'what may still go either way takes the place of no word said outright, in any order of the members');
   assert.deepEqual([after([note('a', 'failed'), note('b', 'unknown')], [note('a', 'unknown'), note('b', 'waiting')]), after([note('a', 'waiting')], [note('b', 'failed')])],

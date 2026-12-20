@@ -18,26 +18,33 @@
 .explorer-title-name { font-weight: var(--fw-strong); }
 .explorer-folder { flex-shrink: 0; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }
 /* Three tabs and the file actions share a row. Where they do not fit (a narrow bar with counts) the actions wrap under the tabs, yet take no height there (their negative
-   margin): hidden, the bar clips them, so they leave no blank line and take no click from the tree; shown, they lie over the tree's top right corner.
+   margin): hidden, they leave no blank line and take no click from the tree; shown, they lie over the right end of the tree's first row, centred on it. The bar ends
+   where the tree starts, 8px under the tabs; the actions' own 2px upper margin centres them there (the tree's 4px padding, less the 2px a 32px action stands over a 28px row),
+   and the tabs have the same one, so both are level where they share a row.
    Agent / 文件 / Git: 32px controls in the regular UI size, the open one on the hover grey; the counts are plain meta-grey numbers. */
-.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: var(--space-2); overflow: clip; overflow-clip-margin: 4px; }
-.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; }
+.explorer-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 var(--space-1); min-width: 0; margin: 6px var(--space-2) 0; }
+.explorer-tabs { display: flex; flex-wrap: wrap; gap: var(--space-1); min-width: 0; margin: 2px 0 var(--space-2); position: relative; z-index: 2; }
 .explorer-tabs button { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-1); height: var(--h-control); padding: 0 var(--space-3); border: 0;
   border-radius: var(--radius-control); background: transparent; color: var(--text-2); font-size: var(--fs-ui); font-weight: var(--fw-regular); }
 .explorer-tabs button:is(:hover, [aria-pressed="true"]) { color: var(--text-1); background: var(--bg-hover); }
 .explorer-tab-count { font: var(--fw-regular) var(--fs-meta)/var(--lh-meta) var(--font-ui); font-variant-numeric: tabular-nums; color: var(--text-3); }
 /* The actions share the tabs' row, so they need no row of their own: quiet until the pointer is over the header, tabs or actions, or focus is inside them. A touch screen has no hover, so they stay shown. */
-.explorer-tools { position: relative; z-index: 1; display: flex; align-self: flex-start; flex-shrink: 0; gap: 2px; margin: 0 0 calc(-1 * var(--h-control)) auto; border-radius: var(--radius-control);
-  background: var(--bg-sidebar); opacity: 0; transition: opacity var(--motion-fast) var(--ease-out); }
+.explorer-tools { position: relative; z-index: 1; display: flex; align-self: flex-start; flex-shrink: 0; gap: 2px;
+  margin: 2px 0 calc(-1 * var(--h-control) - 2px) auto; border-radius: var(--radius-control); background: var(--bg-sidebar);
+  opacity: 0; pointer-events: none; transition: opacity var(--motion-fast) var(--ease-out); }
 .explorer-tabs button { transition: transform var(--motion-press) var(--ease-out); }
 .explorer-tabs button:active { transform: scale(.97); }
 .explorer-tools .icon-button { width: 28px; border-radius: var(--radius-control); }
 .explorer-more { position: relative; }
 .explorer-more-menu { width: 224px; }
 .explorer-content:has(.explorer-title:hover, .explorer-bar:hover) .explorer-tools,
-.explorer-tools:focus-within { opacity: 1; }
-.explorer-content:has(.explorer-title:hover) .explorer-bar, .explorer-bar:is(:hover, :has(.explorer-tools:focus-within)) { overflow: visible; }
-@media (hover: none) { .explorer-bar { overflow: visible; } .explorer-tools { margin-bottom: 0; opacity: 1; } }
+.explorer-tools:focus-within { opacity: 1; pointer-events: auto; }
+/* Wrapped, the actions are reached across the 2px above them and, on a slant, the first row's upper corner. This clear bridge keeps the bar hovered on any straight way from a
+   tab to an action's icon. It laps over the bar's end and behind the actions: Chromium rounds the pointer's place for a box but not for a clip, so edges that only meet leave
+   half a pixel between them. It is there only while the pointer is on the bar, so a pointer from the tree meets the row; on a shared row it lies behind the tabs. */
+.explorer-bar:hover .explorer-tools::before { content: ''; position: absolute; z-index: -1; inset: -6px 0 0 -144px;
+  clip-path: polygon(0 0, 100% 0, 100% 50%, 144px calc(100% - 8px), 0 4px); }
+@media (hover: none) { .explorer-tools { margin-bottom: 0; opacity: 1; pointer-events: auto; } }
 /* The Agent tab: the models the current terminal called, under the tabs; the list scrolls inside (the same 16px side padding as the activity pane). */
 .explorer-agent { display: flex; flex: 1; flex-direction: column; min-height: 0; padding: 4px 16px 16px; }
 /* From 150% scale Chromium composites every scroller, and words on a layer without an opaque background of their own lose their sub-pixel edges: so each

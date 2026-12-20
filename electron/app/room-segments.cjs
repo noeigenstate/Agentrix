@@ -25,10 +25,11 @@ function apply(room, { from, to, at, reason, recovering, clearHistory }) {
   const historyStart = active?.historyStart ?? conversation;
   if (active || from) {
     const retired = sameSegment(active, from) ? combine(active, from) : from ?? active;
+    // Selecting an earlier segment can reorder the page. A switch belongs only to its original successor.
     if (active && !sameSegment(active, retired)) {
-      room.segments[room.segments.length - 1] = { ...active, endedAt: retired.startedAt ?? at, reason: 'new-conversation' };
+      room.segments[room.segments.length - 1] = { ...active, endedAt: retired.startedAt ?? at, reason: 'new-conversation', nextId: retired.id };
     } else if (active) room.segments.pop();
-    room.segments.push({ ...retired, conversation, historyStart, endedAt: at, reason });
+    room.segments.push({ ...retired, conversation, historyStart, endedAt: at, reason, nextId: to.id });
   }
   if (clearHistory && !from) {
     const index = room.segments.findLastIndex(segment => sameProvider(segment, to));

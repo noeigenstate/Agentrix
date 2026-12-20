@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal, type IBuffer, type IDisposable, type IEvent } from '@xterm/xterm';
 import { fitTerminal } from './terminal-fit';
-import type { PasteId, Result, TerminalPacket, TerminalReply, TerminalResize, TerminalView } from '../../shared/types';
+import type { PasteId, Result, TerminalPacket, TerminalPaste, TerminalReply, TerminalResize, TerminalView } from '../../shared/types';
 import { createTerminalLinkProvider } from './terminal-links';
 import { styleTerminal } from './terminal-styling';
 import { terminalOptions, terminalTheme } from './terminal-theme';
@@ -165,31 +165,58 @@ async function clipboardText() {
   try { return valueOf(await Promise.race([window.agentrix.readClipboard(), late])); } finally { clearTimeout(limit); }
 }
 
-const notReady = () => new Error(t('终端已变化或尚未就绪，请复制文字后手动粘贴。'));
+// A view receipt with a paste number concerns just that paste: the read, or the warning the view showed.
+function pasteReceipt(id: string, view: TerminalView, pasteId: PasteId, result?: { readError: string } | { empty: boolean }) {
+  const receipt = { ...view, pasteId, ...result };
+  window.agentrix.terminalSnapshotParsed(id, receipt);
+}
+
+// Main answers the reader and pushes to a successor. A warning is acknowledged as soon as it is shown.
+function pasteWarnings(id: string, view: TerminalView, failed: (error: unknown) => void) {
+  const shown = new Set<PasteId>();
+  return (pasteId: PasteId, error: unknown) => {
+    if (shown.has(pasteId)) return;
+    shown.add(pasteId);
+    failed(error);
+    pasteReceipt(id, view, pasteId);
+  };
+}
 
 // Pastes the clipboard in its place among the keys, which main keeps for every view of the session, behind the output main has
 // once the clipboard is read. A view that closes meanwhile still hands its text to main, for another view to write.
-function clipboardPaste({ id, view, remote, paste, inOrder, closed, failed }: {
+function clipboardPaste({ id, view, remote, paste, inOrder, closed, failed, warn }: {
   id: string; view: TerminalView; remote: boolean; paste: (text: string, pasteId: PasteId) => void;
   inOrder: (run: () => void) => void; closed: () => boolean; failed: (error: unknown) => void;
+  warn: ReturnType<typeof pasteWarnings>;
 }) {
   let pastes = 0;
   // Gives the text pasted, '' when there is none, and nothing when the paste was over before it came. A failure is told once.
   const pasteInPlace = async (read: () => Promise<string>) => {
     const pasteId = `${view.viewId}:${++pastes}`;
-    let over = false;
-    const end = (error?: unknown) => { if (!over && error) failed(error); over = true; };
-    // This view will not write it: main lets the keys behind it go at once.
-    const giveUp = (error: unknown) => { if (!over) window.agentrix.writeTerminal(id, '', undefined, view.sessionId, pasteId); end(error); };
-    window.agentrix.holdTerminal(id, view, pasteId).then(written => end(written ? undefined : notReady()), end);
+    let over = false, empty = false;
+    const reader = { ...view, pasteErrors: true };
+    const end = (written: boolean, error?: unknown) => {
+      if (!written && !empty && !closed()) warn(pasteId, error ?? t('终端已变化或尚未就绪，请复制文字后手动粘贴。'));
+      over = true;
+    };
+    window.agentrix.holdTerminal(id, reader, pasteId).then(written => end(written), error => end(false, error));
+    const giveUp = () => { if (!over) window.agentrix.writeTerminal(id, '', undefined, view.sessionId, pasteId); };
     try {
       const text = await read();
+      empty = text === '';
       if (over) return;
-      if (!text) over = true; // Main hears so below and ends it without a word to anyone.
+      if (empty) over = true; // Main hears so below and ends it without a word to anyone.
       if (await window.agentrix.syncTerminal(id, view.sessionId, pasteId, text)) inOrder(() => { if (!over) paste(text, pasteId); });
-      else giveUp(notReady());
+      else giveUp();
       return text;
-    } catch (error) { giveUp(error); }
+    } catch (error) {
+      if (over) return;
+      if (closed()) return giveUp();
+      pasteReceipt(id, view, pasteId, { readError: error instanceof Error ? error.message : String(error) });
+    } finally {
+      // A last view that closed during the read still tells main whether there was anything to paste.
+      if (closed()) pasteReceipt(id, view, pasteId, { empty });
+    }
   };
   return async () => {
     if (closed() || await pasteInPlace(clipboardText) !== '' || !remote || closed()) return;
@@ -221,7 +248,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   const goLive = () => { live = true; clearTimeout(deadline); pane.settled(); };
   const drained = () => { if (!live && !arrived && output.allParsed()) goLive(); };
   const failed = (error: unknown) => { if (!disposed) pane.report(error instanceof Error ? error.message : String(error)); };
-  const output = outputQueue(terminal, drained);
+  const output = outputQueue(terminal, drained), warn = pasteWarnings(id, view, failed);
   const size = paneSize(terminal, async (cols, rows) => {
     try { return await window.agentrix.resizeTerminal(id, cols, rows, sessionId); } catch (error) { failed(error); return false; }
   });
@@ -248,23 +275,23 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   const unsubscribe = window.agentrix.onTerminalData(packet => { if (own(packet)) arrive(() => apply(packet)); });
   const stopSizes = window.agentrix.onTerminalSize?.(packet => { if (own(packet)) arrive(() => takeSize(packet)); });
   // Dictation, and a paste whose view has left, name the session's answering view, which can be this one as soon as main has attached it.
-  // Without text it is such a paste that failed: this view tells the owner in its place.
-  const stopPastes = window.agentrix.onTerminalPaste(packet => {
-    const { text, lineBreak, pasteId } = packet;
-    if (!own(packet) || packet.replyView !== view.viewId) return;
-    if (!text) return failed(notReady());
-    inOrder(() => pasteAs(pasteId, () => {
+  const stopPastes = window.agentrix.onTerminalPaste((packet: TerminalPaste & { error?: string }) => {
+    const { text, lineBreak, pasteId, error } = packet;
+    if (disposed || !own(packet) || packet.replyView !== view.viewId) return;
+    if (error) return warn(pasteId, t(error));
+    if (text) inOrder(() => pasteAs(pasteId, () => {
       if (lineBreak) terminal.input(text.replace(/\r\n?|\n/g, lineBreak), true);
       else terminal.paste(text);
     }));
   });
-  const disconnect = () => {
+  const disconnect = (pageHide?: Event) => {
     if (disposed) return;
     disposed = true; live = false; clearTimeout(deadline); output.close(); unsubscribe(); stopSizes?.(); stopPastes(); input.dispose();
     window.removeEventListener?.('pagehide', disconnect);
-    window.agentrix.detachTerminal?.(id, view);
+    const leaving = { ...view, reading: !pageHide };
+    window.agentrix.detachTerminal?.(id, leaving);
   };
-  const paste = clipboardPaste({ id, view, remote: pane.remote, inOrder, closed: () => disposed, failed,
+  const paste = clipboardPaste({ id, view, remote: pane.remote, inOrder, closed: () => disposed, failed, warn,
     paste: (text, pasteId) => pasteAs(pasteId, () => terminal.paste(text)) });
   // Fits the pane; false when the fit is still to come, which calls settled again.
   const fit = () => {

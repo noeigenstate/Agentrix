@@ -26,6 +26,7 @@ import { AppMenu } from './features/titlebar/AppMenu';
 import { NAV_ICON_SIZE, useNativeTitlebarStyle } from './features/titlebar/native-style';
 import { IconButton } from './shared/IconButton';
 import { showPopup, usePopup } from './features/files/file-popup';
+import { revealInTree } from './features/files/tree-reveal.ts';
 import { ProjectCard } from './features/workspace/ProjectPanel';
 import { keepUnchanged } from './shared/keep-unchanged';
 import { SettingsDialog } from './features/settings/SettingsDialog';
@@ -128,26 +129,21 @@ export function App() {
   const returnToGrid = useCallback(async () => { if (!await allowNavigation()) return; setFocusedId(null); setPreviewFile(null); }, [setFocusedId, allowNavigation]);
   // The Agent tab's group chat and @ ask for the room: the file or change preview closes, after the unsaved-edits question.
   const showRoom = useCallback(async () => { if (!await allowNavigation()) return false; setPreviewFile(null); return true; }, [allowNavigation]);
+  // A folder of the project open in the workbench is shown in its file tree; what is open beside the tree stays.
   const showProjectLocation = useCallback(async (id: string, result: ProjectLocation | undefined) => {
-    if (!result || result.kind === 'external' || !await focusProject(id)) return;
-    if (result.kind === 'file') {
-      setPreviewFile({ projectId: id, path: result.path });
-      return;
-    }
-    const parts = result.path.split('/').filter(Boolean);
-    const directories = ['', ...parts.map((_, index) => parts.slice(0, index + 1).join('/'))];
-    setExpandedByProject(value => ({ ...value, [id]: [...new Set([...(value[id] || []), ...directories])] }));
+    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path) || !await focusProject(id)) return;
+    if (result.kind === 'file') setPreviewFile({ projectId: id, path: result.path });
   }, [focusProject]);
   const openTerminalLink = useCallback(async (id: string, target: string) => {
     await showProjectLocation(id, await perform(api.openLink(id, target)));
   }, [perform, showProjectLocation]);
   // A file or folder named in a terminal or a conversation opens in a popup over what is on screen: only a project's
-  // header or a shortcut opens its page. With that page already open, a folder is shown in its file list instead.
+  // header or a shortcut opens its page. With that page already open, a folder is shown in its file tree instead.
   const openLinkInPopup = useCallback(async (id: string, target: string) => {
     const result = await perform(api.openLink(id, target));
-    if (result?.kind === 'directory' && focusedId === id) await showProjectLocation(id, result);
-    else if (result && result.kind !== 'external') showPopup({ kind: result.kind === 'file' ? 'file' : 'folder', projectId: id, path: result.path });
-  }, [perform, showProjectLocation, focusedId]);
+    if (!result || result.kind === 'external' || result.kind === 'directory' && revealInTree(id, result.path)) return;
+    showPopup({ kind: result.kind === 'file' ? 'file' : 'folder', projectId: id, path: result.path });
+  }, [perform]);
   const popup = usePopup();
   const revealProject = useCallback(async (id: string) => {
     await showProjectLocation(id, await perform(api.revealProject(id)));

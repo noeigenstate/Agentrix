@@ -180,6 +180,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   toggleFullScreen: () => ipcRenderer.send('window:fullscreen'),
   isFullScreen: () => ipcRenderer.invoke('window:is-fullscreen'),
   onFullScreen: callback => listen('window:fullscreen-changed', callback),
+  onFrameEscape: callback => listen('window:frame-escape', callback),
   callFile: (terminalId, callId, kind) => ipcRenderer.invoke('agents:callFile', terminalId, callId, kind)
     .then(result => result.ok ? result.value : { ok: false, code: 'refused' }),
   // One run's record, steps and progress for the member window; null when it is unknown or cannot be read now.

@@ -9,6 +9,8 @@ const { renderToStaticMarkup } = require('react-dom/server');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { elements } = require('./helpers/renderer-fixtures.cjs');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { timeoutScale } = require('../scripts/wait.mjs');
+const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
 // The window's side of "@主人": a paragraph an agent opens with @主人 (or @Owner) is marked in the conversation, by main's own rule
 // (electron/features/agents/owner-mention.mjs), and a message main is still waiting on shows 需要你决定 on the card, its header and its pane,
@@ -262,14 +264,137 @@ test('the pane says 需要你决定 where its waiting states are, and only while
   const given = [];
   const grid = rendererLoader({ '@phosphor-icons/react': icons, './i18n': { t: text => text },
     './native-store.ts': { useNativeEntries: () => new Map([['t1', {}]]), useNativeValue: select => select(new Map([['t1', {}]])), nativeShown: () => true, ensureNativeSession() {} },
-    './NativeSessionView': { NativeSessionView: props => { given.push(props.decision); return null; } }, './NativePathNote': { NativePathNote: () => null },
+    './NativeSessionView': { NativeSessionView: props => { given.push([props.decision, props.roleAwaiting]); return null; } }, './NativePathNote': { NativePathNote: () => null },
     './TerminalPane': { TerminalPane: () => null }, './LeadStart': { LeadStart: () => null },
     './useProjectReorder': { TERMINAL_SPLITS: 'splits', useReorder: () => ({}) },
     './draft-handoff.ts': { useHandoff: () => ({}) }, './NativeToast': { NativeToast: () => null },
     './active-terminal': { useActiveTerminal: () => null, setActiveTerminal() {} }, './VoiceButton': { VoiceButton: () => null } }, relative);
   const { ProjectTerminals } = grid('src/features/terminal/ProjectTerminals.tsx');
   const native = { id: 't1', title: 't1', sessionId: null, status: 'codex', cliActive: true, agent: 'codex', nativeMode: 'codex-native', prompts: [], awaitingDecision: waiting };
-  renderToStaticMarkup(React.createElement(ProjectTerminals, { project: { id: 'p', name: 'P', kind: 'local', path: '/p', terminals: [native] }, activeId: 't1', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true, onError() {}, onOpenLink() {} }));
-  assert.deepEqual(given, [waiting]);
+  const role = patch => ({ ...native, awaitingDecision: null, agentUsage: { calls: [{ items: [{ id: 'r1', state: 'running' }, { id: 'r2', state: 'running', ...patch }] }] } });
+  const draw = terminal => renderToStaticMarkup(React.createElement(ProjectTerminals, {
+    project: { id: 'p', name: 'P', kind: 'local', path: '/p', terminals: [terminal] }, activeId: 't1', fontSize: 14, setActiveId() {}, onExpand() {}, focused: true, onError() {}, onOpenLink() {} }));
+  for (const terminal of [native, role({ awaiting: true }), role({})]) draw(terminal);
+  assert.deepEqual(given, [[waiting, false], [null, true], [null, false]], 'and whether one of its roles waits for the owner');
   t.diagnostic('the waiting state comes only from main’s awaitingDecision, which a history load never sets (tests/owner-mention.test.cjs)');
+});
+
+// ---- the owner's own @ list, in a real browser: the app's hook, list and style sheets in stand-in cards, low and tall ----
+const browserPath = [
+  process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
+  process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
+  '/usr/bin/chromium', '/usr/bin/google-chrome', '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+].find(filename => filename && fs.existsSync(filename));
+const browserTest = { skip: !githubActions(process.env) ? 'Browser tests run only in GitHub Actions.' : !browserPath, timeout: 120000 * timeoutScale };
+const ENTRY = `
+import { createElement as h, useRef, useState } from 'react';
+import { createRoot } from 'react-dom/client';
+import { MentionPalette, MentionTargets } from '/src/features/reading/MentionPalette.tsx';
+import { UserImages } from '/src/features/reading/PendingPromptEntries.tsx';
+import { QuoteChip } from '/src/features/reading/ReadingQuote.tsx';
+import { useMentions } from '/src/features/reading/useMentions.ts';
+const members = Array.from({ length: 7 }, (_, at) => ({ seat: 's' + at, name: 'member-' + at, model: null, agent: 'codex', running: [], lastRunId: null, billing: 'codex' }));
+const files = Array.from({ length: 9 }, (_, at) => ({ path: 'file-' + at, kind: 'file' })), none = [];
+window.agentrix = { room: { members: async id => ({ ok: true, value: id.startsWith('team') ? members : [] }), send() {} }, findFiles: async () => ({ ok: true, value: files }) };
+const picture = 'data:image/svg+xml,' + encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="64" height="40"/>');
+const quoted = { id: 'q', who: 'q', excerpt: 'quoted' };
+function Card({ id, height, width = 450, pictured, quote, sendTo = 0 }) {
+  const [draft, edit] = useState(''), input = useRef(null);
+  const mentions = useMentions({ projectId: id, terminalId: id, draft, input, disabled: false, edit, onError() {}, targets: none, onTargets() {}, holdTargets: () => () => {} });
+  return h('div', { className: 'project-slot', style: { width, height } },
+    h('section', { id, className: 'project-panel' }, h('header', { className: 'panel-header' }), h('div', { className: 'panel-terminal-area' },
+    h('div', { className: 'terminal-split-body', 'data-reading': 'true', style: { height: '100%' } }, h('div', { className: 'reading-view' },
+      h('div', { className: 'reading-scroll-area' }, h('div', { className: 'reading-scroll' })),
+      pictured && h('div', { className: 'reading-attachments' }, h(UserImages, { images: [picture], onRemove() {} })),
+      quote && h(QuoteChip, { quote: quoted, onRemove() {} }),
+      h('div', { className: 'reading-composer' }, h(MentionPalette, { mentions }),
+        sendTo > 0 && h(MentionTargets, { targets: members.slice(0, sendTo), onRemove() {} }),
+        h('textarea', { ref: input, rows: 1, value: draft, onChange: event => edit(event.target.value), onKeyDown: mentions.keys, onSelect: mentions.trackCaret })))))));
+}
+createRoot(document.getElementById('root')).render(window.cards.map(card => h(Card, { key: card.id, ...card })));`;
+
+async function cardsPage(t, cards, viewport = { width: 960, height: 920 }) {
+  const { build } = await import('vite');
+  const { output } = await build({ root: path.join(__dirname, '..'), configFile: false, logLevel: 'silent', publicDir: false,
+    plugins: [{ name: 'cards-entry', resolveId: id => id === 'cards-entry' ? '\0cards-entry.js' : null, load: id => id === '\0cards-entry.js' ? ENTRY : null }],
+    build: { write: false, minify: false, rollupOptions: { input: 'cards-entry', output: { format: 'iife', codeSplitting: false } } } });
+  const browser = await require('playwright-core').chromium.launch({ executablePath: browserPath, headless: true, timeout: 30000 * timeoutScale });
+  t.after(() => browser.close());
+  const page = await browser.newPage({ viewport });
+  await page.setContent('<!doctype html><html lang="zh" data-theme="light" data-motion="off"><body><div id="root" style="display:flex;flex-wrap:wrap;gap:12px"></div></body></html>');
+  for (const sheet of ['shared/styles/themes', 'shared/styles/styles', 'features/workspace/workspace', 'features/reading/reading-flow', 'features/reading/reading', 'features/reading/room-mentions',
+    'features/reading/reading-quote', 'features/reading/pending-prompts', 'features/reading/reading-motion',
+    'shared/styles/workbench', 'shared/styles/typography']) await page.addStyleTag({ path: path.join(__dirname, '../src', `${sheet}.css`) });
+  await page.evaluate(shown => { window.cards = shown; }, cards);
+  await page.addScriptTag({ content: output.find(item => item.type === 'chunk').code });
+  return page;
+}
+
+test('drawn: in a low card the @ list keeps inside the room over the message box and scrolls to the row in hand; in a tall one it looks as before', browserTest, async t => {
+  const page = await cardsPage(t, [['team-low', 270], ['files-low', 270], ['team-tall', 600], ['files-tall', 600]].map(([id, height]) => ({ id, height })));
+  const look = id => page.evaluate(card => {
+    const at = name => document.querySelector(`#${card} ${name}`), box = name => at(name).getBoundingClientRect();
+    const pane = box('.terminal-split-body'), list = box('.reading-commands'), composer = box('.reading-composer'), row = box('[aria-selected="true"]');
+    const seen = y => document.elementFromPoint((row.left + row.right) / 2, y)?.closest('[role="option"]') === at('[aria-selected="true"]');
+    return { row: at('[aria-selected="true"]').textContent, whole: seen(row.top + 1) && seen(row.bottom - 1), inside: list.top >= pane.top, height: list.height,
+      edges: [list.left - composer.left, composer.right - list.right, composer.top - list.bottom] };
+  }, id);
+  for (const [id, draft, name, count, height] of [['team-low', '@', 'member', 7], ['files-low', '@', 'file', 9], ['files-low', 'one\ntwo\n@', 'file', 9],
+    ['team-tall', '@', 'member', 7, 234], ['files-tall', '@', 'file', 9, 266]]) {
+    const where = `${id} ${JSON.stringify(draft)}`;
+    await page.locator(`#${id} textarea`).fill(draft);
+    await page.locator(`#${id} [role="option"]`).nth(count - 1).waitFor();
+    // Down through every row and round to the first, then up round to the last.
+    for (const [key, row] of [[null, 0], ...Array.from({ length: count }, (_, at) => ['ArrowDown', (at + 1) % count]), ['ArrowUp', count - 1], ['ArrowUp', count - 2]]) {
+      if (key) { await page.keyboard.press(key); await page.locator(`#${id} [aria-selected="true"]`, { hasText: `${name}-${row}` }).waitFor(); }
+      const drawn = await look(id);
+      assert.deepEqual({ ...drawn, height: height ? drawn.height : drawn.height < 234 }, { row: `${name}-${row}`, whole: true, inside: true, height: height ?? true, edges: [1, 1, 3] },
+        `${where}, row ${row}`);
+    }
+  }
+});
+
+// Card sizes of a 1024×700 window at 100% and 125%, and of a 1400×900 one at 125% and 100%, as measured in the app.
+test('drawn: however many lines the box holds, a low card keeps two rows of the @ list, every word inside the box and the remove buttons free', browserTest, async t => {
+  const low = { width: 325, height: 204 }, both = { pictured: true, quote: true };
+  const page = await cardsPage(t, [{ id: 'low', ...low }, { id: 'zoomed', width: 357, height: 211 }, { id: 'wide', height: 271 }, { id: 'lowest', width: 255, height: 158 },
+    { id: 'quote', ...low, quote: true }, { id: 'both', ...low, ...both }, { id: 'chips', ...low, sendTo: 5 }, { id: 'tall', height: 600, ...both },
+    { id: 'crowded', width: 255, height: 158, ...both }], { width: 1400, height: 1300 });
+  await page.waitForFunction(() => [...document.images].every(image => image.complete && image.naturalWidth));
+  const look = id => page.evaluate(card => {
+    const all = name => [...document.querySelectorAll(`#${card} ${name}`)], at = node => node.getBoundingClientRect(), box = at(all('.reading-composer')[0]);
+    // Whether a click on the node's middle, at each share of its height, is the node's own.
+    const free = (node, ...shares) => shares.every(share => {
+      const { left, top, width, height } = at(node);
+      return node.contains(document.elementFromPoint(left + width / 2, top + height * share));
+    });
+    return { box: [box.top, box.height], rows: all('[role="option"]').filter(row => free(row, .05, .95)).length, text: at(all('textarea')[0]).height,
+      inside: all(':is(textarea, .reading-mention-targets)').every(node => at(node).top > box.top && at(node).bottom < box.bottom),
+      buttons: all(':is(.reading-quote button, .reading-user-image-remove)').map(node => free(node, .5)) };
+  }, id);
+  // Where one line already leaves one row (the lowest card), more lines leave that row.
+  const cases = [['low', 2], ['zoomed', 2], ['wide', 2], ['lowest', 1], ['quote', 2, 1], ['both', 2, 2], ['chips', 2], ['tall', 8, 2]];
+  for (const [id, rows, buttons = 0] of cases) for (const lines of [1, 3, 5, 7]) {
+    const where = `${id}, ${lines} lines`;
+    await page.locator(`#${id} textarea`).fill(`${'one\n'.repeat(lines - 1)}@`);
+    await page.locator(`#${id} [role="option"]`).nth(8).waitFor();
+    const open = await look(id);
+    assert.ok(open.rows >= rows && open.inside, `${where}: ${JSON.stringify(open)}`);
+    await page.keyboard.press('Escape');
+    await page.locator(`#${id} .reading-commands`).waitFor({ state: 'detached' });
+    const shut = await look(id);
+    assert.deepEqual([shut.box, shut.inside, shut.buttons], [open.box, true, Array(buttons).fill(true)], `${where}, the list closed`);
+    if (id === 'tall') assert.equal(shut.text, Math.min(8 + 24 * lines, 140), 'with room to spare the box grows as before');
+  }
+  // The lowest card cannot hold a picture, a quote and one line at once: the wheel brings each into reach, with the caret in the box.
+  await page.locator('#crowded textarea').fill('one\ntwo\nthree');
+  for (const [way, part] of [[-300, '.reading-user-image-remove'], [300, 'textarea']]) {
+    const card = await page.locator('#crowded').boundingBox();
+    await page.mouse.move(card.x + card.width / 2, card.y + 60);
+    await page.mouse.wheel(0, way);
+    await page.waitForFunction(name => {
+      const node = document.querySelector(`#crowded ${name}`), { left, top, width, height } = node.getBoundingClientRect();
+      return node.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+    }, part, { timeout: 5000 * timeoutScale });
+  }
 });

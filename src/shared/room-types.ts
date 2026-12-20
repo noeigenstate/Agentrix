@@ -149,6 +149,8 @@ export const deliveryTold = ({ status, blockedBy, resentAs }: DeliveryWord): Del
 // meanwhile is the later and better word, so the answer only settles what nothing settled yet.
 export function takesPlace(told: DeliveryTold | null, before: DeliveryTold | null, answer = false) {
   if (before === 'taken') return told === 'taken' && !answer;
+  // Main never queues the same id again after unknown, so even the send's own answer is older.
+  if (before === 'unknown' && told === 'queued') return false;
   if (answer) return told !== null && (before === null || before === 'unknown');
   if (told === 'queued' || told === 'unknown') return before !== 'refused';
   return told !== null || before === null;

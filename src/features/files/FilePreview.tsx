@@ -29,6 +29,10 @@ export function TextContent({ content }: { content: string }) {
   </div>;
 }
 
+// The page a typed number means, from 0: the nearest there is. An empty box, or one that holds no number, means the page shown.
+export const typedPage = (typed: string, shown: number, count: number) =>
+  typed ? Math.max(0, Math.min(count - 1, Math.trunc(Number(typed)) - 1)) : shown;
+
 function fileSize(bytes: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
   const unit = Math.min(units.length - 1, Math.max(0, Math.floor(Math.log2(Math.max(1, bytes)) / 10)));
@@ -189,7 +193,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     if (target === 'next') return setRequest({ key, page: { byteStart: byteEnd } });
     if (target === 'refresh') return setRequest({ key, page: { byteStart } });
     // 末页 is the page that ends at the file's end; a typed number is that page by count, whose edges the reader aligns itself.
-    setRequest({ key, page: target === 'last' ? { byteEnd: current.size } : Math.max(1, Math.min(count, target)) - 1 });
+    setRequest({ key, page: target === 'last' ? { byteEnd: current.size } : Math.min(count, target) - 1 });
   });
   const refresh = () => goTo('refresh');
   const beginEditing = () => { if (text === null) return; if (!editing) setDraft(savedText); setEditing(true); setMode('source'); setSaveMessage(''); requestAnimationFrame(() => editor.current?.focus()); };
@@ -322,10 +326,11 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     {saveMessage && (saveMessage === t('已保存') || saveMessage === t('已自动保存')
       ? <div className="editor-message" role="status">{saveMessage}</div>
       : <div className="editor-message editor-error" role="status">{saveMessage}<button className="text-button" disabled={saving} onClick={refresh}>{t('刷新文件')}</button></div>)}
-    {showingText && textPage && paged && <form className="text-pagination" onSubmit={event => {
+    {showingText && textPage && paged && <form className="text-pagination" noValidate onSubmit={event => {
       event.preventDefault();
-      const value = Number(pageInput);
-      if (Number.isSafeInteger(value)) goTo(value);
+      const page = typedPage(pageInput, textPage.index, textPage.count) + 1;
+      setPageInput(String(page));
+      if (pageInput) goTo(page);
     }}>
       <span>{t('分段读取 · 编辑仅影响当前段')}</span>
       <button type="button" className="preview-option" disabled={!hasPrevious || loading || saving} onClick={() => goTo(1)}>{t('首页')}</button>

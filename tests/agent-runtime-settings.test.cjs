@@ -413,6 +413,12 @@ test('the Codex row keeps its button inside the row however long a path is', asy
   } finally { view.done(); }
 });
 
+// The light theme's input colour is a grey beside its white controls.
+test('the terminal font inputs stand on the same fill as the dropdowns beside them', () => {
+  const input = readCss('src/features/settings/settings.css').rule('.setting-row.terminal-font-row input');
+  assert.equal(input.background, readCss('src/shared/Select.css').rule('.select-trigger').background);
+});
+
 // The Codex phrases the row builds from a table, not from literal t() calls, still need English (the coverage scan cannot see them).
 test('the Codex via phrases have English that reads in the middle of a sentence', () => {
   const root = path.join(__dirname, '..'), additions = fs.readdirSync(root).filter(name => /^locale-additions-[\w-]+\.json$/.test(name));

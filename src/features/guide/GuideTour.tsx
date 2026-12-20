@@ -9,6 +9,8 @@ type Step = {
   id: string; title: string; body: string[];
   // The part of the window this step is about; everything else is dimmed and cannot be used.
   target: () => Element | null;
+  // The list the target has open above it, usable with it.
+  list?: () => HTMLElement | null;
   // Whether the target itself can be used (type in the conversation, click the button) or is only pointed at.
   interactive: boolean;
   // The step moves on by itself once the user has done what it asks.
@@ -16,6 +18,17 @@ type Step = {
 };
 
 const visible = (selector: string) => [...document.querySelectorAll<HTMLElement>(selector)].find(element => element.getClientRects().length) || null;
+
+// The / or @ list, by the message box's own word for the one it has open: another card's draft may have one too.
+function openList() {
+  const id = visible('.project-panel .reading-composer textarea')?.getAttribute('aria-controls');
+  return id ? document.getElementById(id) : null;
+}
+// Where a list begins: as laid out, whatever its entrance animation draws, and inside the pane, which clips a list taller than itself.
+function listTop(list: HTMLElement, pad: number) {
+  const parent = list.offsetParent!, pane = list.closest('.terminal-split-body')!;
+  return Math.max(parent.getBoundingClientRect().top + parent.clientTop + list.offsetTop, pane.getBoundingClientRect().top + pad);
+}
 
 // What the last step says about the app menu: the logo menu on Windows and Linux; on macOS the menu bar, with the page buttons after the traffic lights.
 // The native buttons read 总览 / 工作台, as the page's own nav does.
@@ -50,7 +63,8 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
       id: 'prompt', title: t('下达指令'), interactive: true,
       body: [t('直接写下要做的事，按回车发送；按 {key} 可以用说的。', { key: shortcut('voice') }), t('全部做完后，卡片亮起白色呼吸光，你不必盯着。')],
       // The message box alone, so the bubble stands by it; a pane with no box (the owner's shell) is pointed at without the activity pane beside it.
-      target: () => visible('.project-panel .reading-composer') || visible('.project-panel .panel-terminal-area'), done: () => leadStarted(project) && project?.codexActivity === 'working',
+      target: () => visible('.project-panel .reading-composer') || visible('.project-panel .panel-terminal-area'), list: openList,
+      done: () => leadStarted(project) && project?.codexActivity === 'working',
     },
     {
       id: 'expand', title: t('展开项目'), interactive: true,
@@ -96,7 +110,8 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
       let top = height / 2 - bubbleHeight / 2, left = width / 2 - bubbleWidth / 2, arrow = '';
       if (hole) {
         // Large targets keep the bubble inside their upper right corner; small targets point from below/above.
-        const large = hole.bottom - hole.top > height * .45;
+        const large = hole.bottom - hole.top > height * .45, list = stepRef.current.list?.();
+        if (list) hole.top = Math.min(hole.top, Math.round(listTop(list, pad)) - pad);
         left = Math.min(Math.max(12, large ? hole.right - bubbleWidth - 18 : (hole.left + hole.right) / 2 - bubbleWidth / 2), width - bubbleWidth - 12);
         if (large) top = Math.min(hole.top + 62, height - bubbleHeight - 12);
         else if (hole.bottom + 14 + bubbleHeight <= height) { top = hole.bottom + 14; arrow = 'tour-arrow-up'; }
@@ -122,9 +137,10 @@ export function GuideTour({ projects, focusedId, withAdd, onClose }: { projects:
       rect = box; position();
       if (hadTarget !== !!box) { hadTarget = !!box; setHasTarget(!!box); }
     });
+    const stopList = stepRef.current.list && observeBounds(stepRef.current.list, position);
     const resize = new ResizeObserver(() => { bubbleHeight = node.offsetHeight; position(); });
     resize.observe(node);
-    return () => { stop(); resize.disconnect(); };
+    return () => { stop(); stopList?.(); resize.disconnect(); };
   }, [index]);
   // What the step asks for has happened: move on.
   const done = step.done?.() === true;

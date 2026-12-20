@@ -1,7 +1,8 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
-const { registerWindowLifecycle } = require('../electron/app/window-events.cjs');
+const { registerWindowContents, registerWindowLifecycle, setShortcutRecording } = require('../electron/app/window-events.cjs');
+const { loadPreload } = require('./helpers/load-with-stubs.cjs');
 
 function renderer(t) {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
@@ -63,4 +64,27 @@ test('a cancelled quit preserves the crash limit and reports failure only once',
   crash();
   t.mock.timers.tick(250);
   assert.deepEqual(actions, ['reload', 'reload', 'reload', 'failure']);
+});
+
+test('Escape inside a web page’s frame is told to its own window, with nothing in it, and still reaches the page', () => {
+  const sent = [], contents = Object.assign(new EventEmitter(), { send: (...message) => sent.push(message), setWindowOpenHandler() {},
+    session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
+  let terminal = null;
+  registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => terminal, getActiveFileTree: () => null, getShortcuts: () => ({}) });
+  const top = { parent: null }, inner = { parent: top };
+  const press = (key, focusedFrame, type = 'keyDown') => { contents.focusedFrame = focusedFrame;
+    contents.emit('before-input-event', { preventDefault: () => assert.fail('the key is not held back') }, { type, key, code: key }); };
+  press('Escape', top); press('Escape', null); press('Escape', inner, 'keyUp'); press('Tab', inner);
+  assert.deepEqual(sent, []);
+  press('Escape', inner);
+  assert.deepEqual(sent, [['window:frame-escape']]);
+  terminal = 't'; setShortcutRecording(contents, true); press('Escape', inner);
+  assert.equal(sent.length, 2, 'whatever main still holds for the window behind the page');
+  const listeners = {}; let api, told = 0;
+  loadPreload('electron/preload.cjs', { contextBridge: { exposeInMainWorld: (_name, bridge) => { api = bridge; } },
+    ipcRenderer: { on: (channel, listener) => { listeners[channel] = listener; }, removeListener: channel => { delete listeners[channel]; } } });
+  const off = api.onFrameEscape(() => told++);
+  listeners[sent[0][0]]({});
+  assert.equal(told, 1, 'the window hears the name main sends');
+  off(); assert.deepEqual(listeners, {});
 });

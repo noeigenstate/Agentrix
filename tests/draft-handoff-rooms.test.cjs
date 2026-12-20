@@ -43,16 +43,53 @@ function openWindow(t) {
 const view = ({ text, images, quote, targets, missing, nobody }, unsure) => [text, targets.map(({ name }) => name), quote?.excerpt ?? null, images.length, missing ?? 0, !!nobody, unsure];
 const EMPTY = ['', [], null, 0, 0, false, false];
 
+test('a queued send survives a reload without a draft until main says unknown, even if the room is read before the handoff', async t => {
+  const before = openWindow(t), { drafts } = before, offered = drafts.draftsOf('t1').unsent;
+  const { roomId } = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), text: '请核对', quote, images: [PICTURE], targets: [BACKEND, FRONTEND] }, ['backend', 'frontend']);
+  const say = backend => entryOf(roomId, { backend, frontend: 'delivered' });
+  before.told([say('queued')]);
+  assert.notEqual(drafts.draftsOf('t1').unsent, offered, 'the view must offer the changed copy even without another edit');
+  const copy = before.copy();
+  for (const early of [false, true]) {
+    const next = openWindow(t);
+    if (!early) next.restore(copy);
+    await next.read(say('queued'));
+    assert.deepEqual(next.all(), [EMPTY]);
+    next.told([say('unknown')]);
+    if (early) next.restore(copy); else next.told([say('unknown')]);
+    if (next.drafts.needsTeam(next.drafts.draftsOf('t1'))) next.drafts.nameTargets('t1', TEAM);
+    assert.deepEqual(next.all(), [EMPTY, ['请核对', ['后端'], 'the plan', 1, 0, false, true]]);
+    next.told([say('delivered')]);
+    assert.deepEqual(next.all(), [EMPTY]);
+  }
+});
+
+for (const late of ['push', 'answer']) test(`a queued message that becomes unknown waits once for that member, until delivery is confirmed (late queued ${late})`, t => {
+  const { drafts, told, all } = openWindow(t);
+  const sent = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), text: '请核对', quote, images: [PICTURE], targets: [BACKEND, FRONTEND] }, ['backend', 'frontend']);
+  if (late === 'push') drafts.answerSend(sent, 'backend', 'queued'); else told([entryOf(sent.roomId, { backend: 'queued' })]);
+  drafts.answerSend(sent, 'frontend', 'taken');
+  drafts.keepCards('t1', 'rs2', []);
+  const say = backend => told([entryOf(sent.roomId, { backend, frontend: 'unknown' })]);
+  say('unknown'); say('unknown');
+  assert.deepEqual(all(), [EMPTY, ['请核对', ['后端'], 'the plan', 1, 0, false, true]]);
+  if (late === 'answer') drafts.answerSend(sent, 'backend', 'queued'); else say('queued');
+  assert.deepEqual(all(), [EMPTY, ['请核对', ['后端'], 'the plan', 1, 0, false, true]]);
+  say('delivered'); say('unknown');
+  assert.deepEqual(all(), [EMPTY]);
+});
+
 test('every draft comes back whole and once, through two reloads: its words as written, its quote, whom it goes to, its pictures and what it lacks', t => {
   const seats = Array.from({ length: 7 }, (_, at) => member(`x-${String(at).repeat(24)}`, `x-${String(at).repeat(24)}`));
   const before = openWindow(t), { drafts } = before, add = more => drafts.setAside('t1', [{ ...drafts.blankDraft(), ...more }]);
   drafts.writeBox('t1', { text: '全员', targets: seats, images: [PICTURE] });
   add({ text: '> 手写一行', targets: [BACKEND] }); add({ text: '两边', quote, targets: [LEAD, FRONTEND] }); add({ text: '给总指挥', quote }); add({ text: '', missing: 2, targets: [BACKEND] });
-  add({ text: '不知道给谁', nobody: true });
+  add({ text: '不知道给谁', nobody: true }); add({ targets: [LEAD] }); add({ text: '给总指挥', quote, targets: [LEAD] });
   const shown = before.all(), first = before.copy();
   assert.deepEqual([first.text, first.undelivered, first.rooms.map(({ key, images, ...room }) => room)], ['', [], [{ text: '全员', seats: seats.map(({ seat }) => seat), withLead: false, box: true },
     { text: '> 手写一行', seats: ['backend'], withLead: false }, { text: '两边', quote, seats: ['frontend'], withLead: true }, { text: '给总指挥', quote, seats: [], withLead: true },
-    { text: '', seats: ['backend'], withLead: false, missingImages: 2 }, { text: '不知道给谁', seats: [], withLead: false }]]);
+    { text: '', seats: ['backend'], withLead: false, missingImages: 2 }, { text: '不知道给谁', seats: [], withLead: false },
+    { text: '', seats: [], withLead: true }, { text: '给总指挥', quote, seats: [], withLead: true }]]);
   const next = openWindow(t); next.restore(first); assert.deepEqual(next.all(), shown);
   const last = openWindow(t); last.restore(next.copy()); assert.deepEqual(last.all(), shown);
 });
@@ -103,6 +140,8 @@ test('main’s copy holds a hundred drafts of either kind: the oldest is the one
   const lead = text => ({ text }), role = text => ({ text, targets: [BACKEND] });
   for (const [oldest, newest] of [[role, lead], [lead, role]]) {
     const { drafts, copy } = openWindow(t);
+    const sent = drafts.sendOut('t1', 'rs1', { ...drafts.blankDraft(), ...role('queued') }, ['backend']);
+    drafts.answerSend(sent, 'backend', 'queued');
     drafts.setAside('t1', [...Array.from({ length: 60 }, (_, at) => oldest(`o${at}`)), ...Array.from({ length: 41 }, (_, at) => newest(`n${at}`))].map(more => ({ ...drafts.blankDraft(), ...more })));
     const { undelivered, rooms } = copy(), texts = [...undelivered, ...rooms].map(({ text }) => text);
     assert.deepEqual([texts.length, texts.includes('o0'), texts.includes('o1'), texts.includes('n40')], [100, false, true, true]);

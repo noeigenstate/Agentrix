@@ -97,7 +97,7 @@ function useNewRequests(ids: readonly string[], restoring: boolean) {
 // Everything the conversation and the lines at its end are drawn from; the handlers are steady (useSteady).
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
-  pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; speaker: ReturnType<typeof useLeadSpeaker>;
+  pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; roleAwaiting: boolean; speaker: ReturnType<typeof useLeadSpeaker>;
   // open: a message can go; writable: the draft can be changed, also while a switch takes no message.
   open: boolean; writable: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
   errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
@@ -121,6 +121,7 @@ function conversationOf(view: ConversationView) {
   const round = model.round;
   const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
     : working ? <WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind} startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt}
+      sessionId={sessionId} waiting={model.requests.length > 0 || !!view.decision || view.roleAwaiting}
       label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
@@ -207,11 +208,13 @@ type SessionProps = {
   terminalId: string; projectId: string; entry: NativeEntry; autoFocus: boolean; switchState?: SwitchState | null; handoff: Handoff;
   // The agent's message that waits on the owner's decision (@主人), from main's state of the terminal.
   decision?: OwnerDecision | null;
+  // One of the terminal's roles waits for the owner's confirmation (AgentCall's `awaiting`).
+  roleAwaiting: boolean;
   onError: (message: string) => void; onOpenLink: (target: string) => void;
 };
 
 // The view of a known session (exported for its tests); NativeSessionView below finds the terminal's session and shows this.
-export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, onError, onOpenLink }: SessionProps) {
+export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, roleAwaiting, onError, onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const drafts = useDrafts(terminalId, handoff, () => mentions.readTeam());
@@ -491,9 +494,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const replies = useMemo(() => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []), [entries]);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
-  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, speaker, open, writable, working, waiting,
-    settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, restoring, newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content,
-    onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
+  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, roleAwaiting, speaker,
+    open, writable, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, restoring, newRequests,
+    start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
   const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps
 
@@ -562,8 +565,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   </div>;
 }
 
-export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
+export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, roleAwaiting, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
   const entry = useNativeEntry(terminalId);
   return nativeShown(entry) ? <NativeSession key={entry.model.identity!.runtimeSessionId} terminalId={terminalId} projectId={projectId} entry={entry} autoFocus={autoFocus}
-    switchState={switchState} handoff={handoff} decision={decision} onError={onError} onOpenLink={onOpenLink} /> : null;
+    switchState={switchState} handoff={handoff} decision={decision} roleAwaiting={roleAwaiting} onError={onError} onOpenLink={onOpenLink} /> : null;
 }

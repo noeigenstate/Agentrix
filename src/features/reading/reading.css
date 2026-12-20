@@ -15,6 +15,8 @@
   --reading-edge-right: calc(var(--reading-pad-right) + var(--reading-gutter)); position: absolute; inset: 0; z-index: 2; display: flex; flex-direction: column;
   min-height: 0; --reading-surface: var(--bg-card); background: var(--reading-surface); }
 .focus-mode .reading-view { --reading-surface: var(--bg-app); }
+/* A low card that cannot hold a one-line box and all that waits on it (pictures and a quote at 125%) scrolls as a whole, so their buttons stay in reach. */
+@container project-slot (max-height: 300px) { .reading-view { overflow: hidden auto; } }
 /* Reserve the reading surface from the shell's first frame, before the agent's startup event arrives. */
 .terminal-split-body[data-reading="true"] { background: var(--bg-card); }
 .focus-mode .terminal-split-body[data-reading="true"] { background: var(--bg-app); }
@@ -153,12 +155,18 @@
 }
 @keyframes reading-mark-pulse { 50% { opacity: .3; } }
 /* The message box at the foot. */
-/* The message box at the foot: 48px high, round as a panel, the card colour on a hairline with the panels' soft shadow; the blue send button. */
+/* The message box at the foot: 48px high, round as a panel, the card colour on a hairline with the panels' soft shadow; the blue send button.
+   It is at most what the view leaves under two rows of the @ list (37px: the list's edges and gaps, 17, and the box's foot, 20) and at least one line
+   (50px); what it holds keeps to its height, so in a low card the words scroll inside it. */
 .reading-composer { position: relative; display: flex; align-items: flex-end; gap: var(--space-1); margin: 0 12px 12px; padding: var(--space-2) var(--space-2) var(--space-2) var(--space-4);
-  min-height: var(--h-input);
+  min-height: var(--h-input); max-height: max(50px, 100% - 2 * var(--h-control) - 37px);
   border-radius: var(--radius-panel); background: var(--bg-card); border: 1px solid var(--divider); box-shadow: var(--lift); outline: none; }
-/* The @ list lies over the conversation and whatever stands there: its notes and the result window are 6 (native-panel.css). */
-.reading-commands.dropdown { position: absolute; top: auto; bottom: calc(100% + 4px); left: 0; right: 0; width: auto; z-index: 7; padding: 4px; max-height: 266px; overflow-y: auto; transform-origin: bottom center; }
+/* The @ list lies over the conversation and whatever stands there: its notes and the result window are 6 (native-panel.css). It is placed in the room
+   between the view's top and the message box (its anchor, styles.css), which 100% measures: in a low card it scrolls inside that room. */
+.reading-commands.dropdown { position: absolute; position-anchor: --chat-input; position-area: top center; inset: 4px 1px 3px; align-self: end; justify-self: stretch; width: auto; z-index: 7;
+  padding: 4px; max-height: min(266px, 100% - 7px); overflow-y: auto; transform-origin: bottom center; }
+/* That room is the view's only while the box does not contain the list; a flex item keeps its layer without a position. */
+.reading-composer:has(> .reading-commands) { position: static; z-index: 7; }
 /* Slash commands listed in the page, between the conversation and the message box. */
 .reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
   border: 1px solid var(--border); }
@@ -174,11 +182,16 @@
 .reading-command small { flex: none; padding: 2px 4px; border-radius: var(--radius-pill); background: var(--bg-selected); color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text)); }
 /* Typing in the box: its edge in the one blue (4.1:1 on the card), as the decision page's box. */
 .reading-composer:focus-within { border-color: var(--accent-fill); }
-.reading-composer textarea { flex: 1; min-width: 0; max-height: 140px; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0; min-height: 32px;
-  background: inherit; background-attachment: local;
+.reading-composer textarea { flex: 1; min-width: 0; height: 100%; max-height: 140px; align-content: safe end; field-sizing: content; resize: none; border: 0; outline: 0; padding: 4px 0;
+  min-height: 32px; background: inherit; background-attachment: local;
   color: var(--text-1); font: var(--fw-regular) calc(var(--fs-body) * var(--reading-text))/calc(24px * var(--reading-text)) var(--font-ui); }
 /* One line at any width, so the empty box keeps its height; Chromium gives a textarea placeholder no ellipsis, so the native view swaps in a shorter hint that fits (useFittingHint). */
 .reading-composer textarea::placeholder { color: var(--text-2); white-space: nowrap; overflow: hidden; }
+/* The 2px on their right are for a member's focus ring, which a scroller would cut. */
+.reading-composer > .reading-mention-targets { max-width: calc(50% + 2px); max-height: calc(100% - 4px); margin-right: -2px; padding-right: 2px; overflow-y: auto;
+  background: inherit; background-attachment: local; }
+/* With no room left for the conversation its padding still reaches below its area: what waits on the box lies over that, so its buttons take the click. */
+.reading-attachments, .reading-quote { position: relative; background: var(--reading-surface); }
 .reading-attachments { display: flex; align-items: center; gap: 8px; margin: 0 var(--reading-edge-right) 8px var(--reading-edge-left); font-size: calc(var(--fs-meta) * var(--reading-text));
   color: var(--text-2); }
 .reading-composer .icon-button { flex: none; width: var(--h-control); height: var(--h-control); border-radius: var(--radius-control); }

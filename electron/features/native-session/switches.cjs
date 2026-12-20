@@ -500,15 +500,18 @@ function createSwitches({
         update(entry, { requestId: waiting ? entry.state.requestId : null, phase });
         kick(entry); return { accepted: true };
       }
-      const value = answer.handoff;
-      if (!value || value.changeId !== entry.state.changeId || entry.state.phase !== 'preparing'
-        || entry.handoff && value.draft.version < entry.handoff.draft.version) return { accepted: false };
-      if (entry.handoff?.draft.version === value.draft.version) return { changeId: value.changeId, version: value.draft.version,
-        accepted: JSON.stringify(entry.handoff.draft) === JSON.stringify(value.draft) };
-      if (entry.handoff) Object.assign(entry.handoff, structuredClone(value));
-      else entry.handoff = structuredClone(value);
-      kick(entry);
-      return { changeId: value.changeId, version: value.draft.version, accepted: true };
+      const value = answer.handoff, { changeId, phase } = entry.state;
+      if (!value || value.changeId !== changeId) return { accepted: false };
+      const previous = entry.handoff?.draft, { version } = value.draft;
+      if (phase !== 'preparing' && (phase !== 'switching' || !previous)) return { accepted: false };
+      if (phase === 'preparing' && previous?.version === version) {
+        return { changeId, version, accepted: JSON.stringify(previous) === JSON.stringify(value.draft) };
+      }
+      if (previous && version <= previous.version) return { accepted: false };
+      // The commit already holds this handoff by reference. Only the first copy needs to start it.
+      if (previous) entry.handoff.draft = structuredClone(value.draft);
+      else { entry.handoff = structuredClone(value); kick(entry); }
+      return { changeId, version, accepted: true };
     },
     forget(id) {
       const entry = entries.get(id);

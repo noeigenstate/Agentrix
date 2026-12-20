@@ -179,10 +179,36 @@ function dictation(scheduleState) {
   for (const viewId of ['a', 'b']) handlers['terminal:attach']('p', { sessionId: 's', viewId });
   return { s, sent, written, window, paste: async text => handlers['terminal:paste']('p', text, 's'),
     write: ({ text, pasteId }) => handlers['terminal:write']('p', text, undefined, 's', pasteId),
-    hold: pasteId => handlers['terminal:hold']('p', { sessionId: 's', viewId: 'a' }, pasteId),
+    hold: (pasteId, pasteErrors) => handlers['terminal:hold']('p', { sessionId: 's', viewId: 'a', pasteErrors }, pasteId),
+    parsed: receipt => handlers['terminal:parsed']('p', receipt),
+    attach: viewId => handlers['terminal:attach']('p', { sessionId: 's', viewId }),
     sync: (pasteId, text) => handlers['terminal:sync']('p', 's', pasteId, text),
     leave: () => handlers['terminal:detach']('p', { sessionId: 's', viewId: 'a' }) };
 }
+
+test('only the named view can acknowledge its paste warning, independently of later writes and repeated holds', async () => {
+  const { hold, write, parsed, leave, sent, written } = dictation(), pasteId = 'a:1';
+  const answer = hold(pasteId, true);
+  parsed({ sessionId: 's', viewId: 'b', pasteId, readError: 'busy' });
+  assert.equal(write({ pasteId, text: '' }), true);
+  assert.deepEqual([await answer, sent.length], [false, 0], 'the answer alone tells the reader');
+  parsed({ sessionId: 's', viewId: 'b', pasteId });
+  parsed({ sessionId: 'old', viewId: 'a', pasteId });
+  await hold(pasteId, true); write({ pasteId, text: 'late' }); leave(); leave();
+  assert.deepEqual([written, sent.map(packet => packet.replyView)], [[], ['b']]);
+});
+
+test('a page reset keeps unanswered failures for the next view, without text, until its receipt', async () => {
+  const { s, sent, hold, write, parsed, attach, sync } = dictation(), sessions = new Map([['p', s]]);
+  const failed = hold('a:1', true), empty = hold('a:2', true), done = hold('a:3', true);
+  write({ pasteId: 'a:1', text: '' }); sync('a:2', ''); write({ pasteId: 'a:3', text: 'sent' });
+  assert.deepEqual(await Promise.all([failed, empty, done]), [false, false, true]);
+  const reset = () => detachTerminalViews(sessions, undefined);
+  reset(); attach('c'); attach('c'); reset(); attach('d');
+  parsed({ sessionId: 's', viewId: 'd', pasteId: 'a:1' });
+  reset(); attach('e');
+  assert.deepEqual(sent.map(p => [p.replyView, p.pasteId, p.text]), [['c', 'a:1', ''], ['d', 'a:1', '']]);
+});
 
 test('dictation the window could not be told of fails with that error and is never handed to the next view', async () => {
   const { s, sent, written, window, paste, write, leave } = dictation();

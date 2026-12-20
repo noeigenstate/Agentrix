@@ -5,7 +5,9 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { TEXT_PAGE_BYTES: pageBytes } = require('../electron/project-files.cjs');
+const { typedPage } = rendererLoader({ '@phosphor-icons/react': {}, './platform': {}, './CodeEditor': {}, './editor-commands': {}, './i18n': {} })('src/features/files/FilePreview.tsx');
 
 function popupModule(bridge) {
   const filename = path.resolve('src/features/files/file-popup.ts'), mod = new Module(filename, module);
@@ -68,7 +70,7 @@ function component(file, name, props, bridge) {
     : dependency.endsWith('/platform') ? { commandShortcut: key => '⌘' + key }
     : dependency === './CodeEditor' ? { CodeEditor() {}, findConflicts: () => [] }
     : dependency === './editor-commands' || dependency.endsWith('.css') ? {}
-    : dependency === './FilePreview' ? { TextContent: function TextContent() {} }
+    : dependency === './FilePreview' ? { TextContent: function TextContent() {}, typedPage }
     : dependency === './file-popup' ? popupModule(bridge)
     : dependency.endsWith('/i18n') ? { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]) }
     : original(dependency);
@@ -347,6 +349,29 @@ test('text popup reads selected bounded pages with keyboard jump, first/last and
   button(ui, '首页').props.onClick(); ui.render(); assert.equal(ui.reads[5].args[2], 0);
 });
 
+test('popup: a page number out of range goes to the nearest page and the box says so; an empty box gets the shown page back', async t => {
+  const ui = popup(); t.after(() => ui.restore()); ui.render();
+  const typed = () => find(ui, node => node.type === 'input').props.value;
+  ui.reads[0].resolve(preview('first', 'r1', 'text', 0, 3)); await ui.settle();
+  assert.equal(pageForm(ui).props.noValidate, true, 'the browser shows no message of its own');
+  for (const wrong of [0, -4, '']) { jump(ui, wrong); assert.deepEqual([typed(), ui.reads.length], ['1', 1], `"${wrong}"`); }
+  jump(ui, 99); assert.deepEqual([typed(), ui.reads[1].args[2]], ['3', 2]);
+  ui.reads[1].resolve(preview('last', 'r1', 'text', 2, 3)); await ui.settle();
+  for (const wrong of [99, '']) { jump(ui, wrong); assert.deepEqual([typed(), ui.reads.length], ['3', 2], `"${wrong}"`); }
+  jump(ui, 2.5); assert.deepEqual([typed(), ui.reads[2].args[2]], ['2', 1]);
+});
+
+test('editor: a page number out of range reads the nearest page, and an empty box reads nothing and gets the shown page back', async t => {
+  const reads = [], file = editor(false, { readFile: async (_, __, page) => { reads.push(page); return preview('page', 'r1', 'text', page, 3); } });
+  t.after(() => file.restore()); file.render(); await file.settle();
+  assert.equal(pageForm(file).props.noValidate, true);
+  for (const [wrong, page, read] of [['', '1', 1], [0, '1', 2], [99, '3', 3], ['', '3', 3]]) {
+    jump(file, wrong); await file.settle();
+    assert.deepEqual([find(file, node => node.type === 'input').props.value, reads.length], [page, read], `"${wrong}"`);
+  }
+  assert.deepEqual(reads.slice(1), [0, 2]);
+});
+
 test('Markdown pages keep link behavior and release each preview exactly once on switch and close', async t => {
   const ui = popup(); t.after(() => ui.restore()); ui.render();
   ui.reads[0].resolve(preview('# First', 'r1', 'markdown', 0, 3, 'md0')); await ui.settle();
@@ -446,7 +471,6 @@ test('inline HTML preview isolates the frame and the unsaved editor describes Co
 });
 
 test('Markdown removes remote image sources before putting preview markup into the document', () => {
-  const { rendererLoader } = require('./helpers/hook-harness.cjs');
   const load = rendererLoader({ dompurify: () => ({}), './markdown-emphasis': { markdownEmphasis: {} }, './i18n': { t: text => text } });
   const saved = global.window;
   global.window = {};

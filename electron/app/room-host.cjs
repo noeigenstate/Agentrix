@@ -623,6 +623,9 @@ function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MA
   return { load, save };
 }
 
+// A live owner run follows the lead within its conversation, even before its first dispatch event.
+const ownerSegment = (room, segmentId) => hasSegment(room, segmentId) ? room.segmentId : segmentId;
+
 function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimit = SSH_RUN_LIMIT } = {}) {
   const local = new Map();
   const ssh = new Map(sshRuns.load().map(run => [run.id, run]));
@@ -635,6 +638,19 @@ function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimi
   }
   return {
     ssh, local, forProject, checkCapacity,
+    forRoom(room) {
+      const runs = forProject(room.project.kind);
+      let roster;
+      for (const run of runs.values()) {
+        if (run.terminalId !== room.terminalId || run.restored || run.endedAt != null || run.segmentId === room.segmentId) continue;
+        const segmentId = ownerSegment(room, run.segmentId);
+        if (segmentId === run.segmentId) continue;
+        // Project the live seat without changing the binding that proves where the owner sent the message.
+        roster ??= new Map(runs);
+        roster.set(run.id, { ...run, segmentId });
+      }
+      return roster ?? runs;
+    },
     async admit(kind, run) {
       const isSsh = kind === 'ssh';
       const runs = forProject(kind), ended = checkCapacity(kind, run.id);
@@ -930,7 +946,7 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
       catch (error) { throw isRoomClosed(error) ? Object.assign(error, { roomClosed: true }) : error; }
       const registered = await registeredRuns(room);
       const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
-      const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forProject(room.project.kind), stored?.registered);
+      const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forRoom(room), stored?.registered);
       return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
   }
   const { hasPending, ...api } = createRoomSend({
@@ -1119,7 +1135,7 @@ function createRoomObservations(deps) {
     const origin = direct?.origin ?? known?.origin;
     const priorSegmentId = known?.segmentId ?? first.segmentId;
     // Owner runs have no dispatch card to update. A live handback follows the lead within its chain only.
-    const segmentId = ownerStarted && hasSegment(room, priorSegmentId) ? room.segmentId : priorSegmentId;
+    const segmentId = ownerStarted ? ownerSegment(room, priorSegmentId) : priorSegmentId;
     const row = callRun(room, call, {
       ...direct, segmentId, taskId: known?.taskId,
       ...(origin ? { origin } : {}),

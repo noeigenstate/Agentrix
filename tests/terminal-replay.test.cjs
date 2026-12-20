@@ -16,11 +16,11 @@ const { RemoteConnection } = require('../electron/remote-connection.cjs');
 
 function shell(remote, written, outputs) {
   const noop = () => {}, sessions = new Map(), project = { id: 'pane', path: 'project', kind: remote ? 'ssh' : 'local' };
-  let output, exit, now = 0;
-  const resizes = [], log = [];
+  let output, now = 0;
+  const resizes = [], log = [], exits = [];
   class Pty {
     onData(fn) { output = fn; }
-    onExit(fn) { exit = fn; }
+    onExit(fn) { exits.push(fn); }
     write(data) { written.push(data); }
     resize(...size) { resizes.push(size); }
   }
@@ -36,7 +36,7 @@ function shell(remote, written, outputs) {
   const session = sessions.get(project.id);
   session.gate.now = () => now;
   const print = (data, flush = true) => { output(data); if (flush) session.flush(); };
-  return { sessions, session, print, resizes, log, exit: () => exit({ exitCode: 0 }), advance: time => { now += time; } };
+  return { sessions, session, print, resizes, log, exit: () => exits.forEach(fn => fn({ exitCode: 0 })), advance: time => { now += time; } };
 }
 
 // Keep xterm's real parser, input events and the light theme's colour handler. Only drawing needs a window.
@@ -526,14 +526,61 @@ test('a paste counts from its key on: keys and dictation made while the clipboar
 });
 
 for (const text of ['late', '']) test('closing an SSH view while the clipboard is read ends its paste without sending a picture, text=' + !!text, async t => {
-  const { mount, close, written } = pane(t, true), term = mount(), read = clipboard();
+  const { mount, close, written } = pane(t, true), term = mount(), read = clipboard(), errors = [], answers = pasteAnswers();
   const image = t.mock.method(window.agentrix, 'clipboardImage'), sync = t.mock.method(window.agentrix, 'syncTerminal');
-  await parsed(term); press(term); term.input('k', true); close(term);
-  read(text); await parsed(mount());
+  await parsed(term); press(term); term.input('k', true); close(term); await answers[0];
+  read(text); await answered(); await parsed(mount(undefined, message => errors.push(message)));
+  assert.deepEqual(errors, text ? [notReady] : []);
   assert.deepEqual([image.mock.callCount(), sync.mock.callCount(), written], [0, 0, ['k']]);
 });
 
 const busy = '剪贴板暂时不可用，请重试。', notReady = '终端已变化或尚未就绪，请复制文字后手动粘贴。';
+const tooLong = '粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。';
+
+test('a failed paste answers its own view even without any push, and a repeated warning is silent', async t => {
+  const { mount, close, hold, session } = pane(t), errors = [];
+  const listen = t.mock.method(window.agentrix, 'onTerminalPaste'), request = t.mock.method(window.agentrix, 'holdTerminal');
+  const term = mount(undefined, message => errors.push(message));
+  await parsed(term);
+  const release = hold(), [receive] = listen.mock.calls[0].arguments;
+  session.terminal.write = () => false;
+  press(term); await request.mock.calls[0].result;
+  assert.deepEqual(errors, [notReady]);
+  release();
+  const [id, view, pasteId] = request.mock.calls[0].arguments;
+  receive({ id, sessionId: view.sessionId, replyView: view.viewId, pasteId, text: '', error: notReady });
+  close(term); await parsed(mount(undefined, message => errors.push(message)));
+  assert.deepEqual(errors, [notReady]);
+});
+
+test('a reload passes an unreceived paste warning to the new view once and never repeats a successful paste', async t => {
+  const { mount, close, host, hold, written } = pane(t), errors = [], answers = pasteAnswers(), first = mount(), other = mount();
+  await Promise.all([parsed(first), parsed(other)]);
+  clipboard()('ok'); press(first); await answers[0];
+  const read = clipboard(); press(first); close(first);
+  const release = hold(); read({ ok: false, error: 'busy' }); await answers[1];
+  host.webContents.emit('did-navigate'); close(other); release();
+  const next = mount(undefined, message => errors.push(message)); await parsed(next);
+  close(next); await parsed(mount(undefined, message => errors.push(message)));
+  assert.deepEqual([written, errors], [['ok'], [notReady]]);
+});
+
+test('a warning left without a view is forgotten when the shell exits', async t => {
+  const { mount, close, exit } = pane(t), term = mount(), errors = [], answers = pasteAnswers(), read = clipboard();
+  await parsed(term); press(term); close(term); read('late'); await answers[0]; await answered();
+  exit(); await parsed(mount(undefined, message => errors.push(message)));
+  assert.deepEqual(errors, []);
+});
+
+test('a closed reader lost to a reload can no longer finish its read, so its warning goes to the next page', async t => {
+  const { mount, close, host, written } = pane(t), term = mount(), errors = [], read = clipboard();
+  await parsed(term); press(term); close(term);
+  host.webContents.emit('did-navigate');
+  const next = mount(undefined, message => errors.push(message)); await parsed(next);
+  assert.deepEqual(errors, [notReady]);
+  read('late'); await parsed(next);
+  assert.deepEqual([written, errors], [[], [notReady]]);
+});
 
 test('a clipboard silent for a second gives its paste up: the keys after it go on, and what it says later is not pasted', async t => {
   const pass = timeLimit(t, 1000), { mount, written } = pane(t, true), errors = [], term = mount(undefined, message => errors.push(message));
@@ -627,6 +674,17 @@ for (const [cause, told, end] of [
   assert.deepEqual([errors, f.session.pastes.size], [told ? [notReady] : [], 0]);
 });
 
+test('a warning still on the way when two views leave reaches just the last view, and an acknowledged one stays there', async t => {
+  const { mount, close, exit, hold, written } = pane(t), first = mount(), second = mount(), errors = [], later = [];
+  const last = mount(undefined, message => errors.push(message)), read = clipboard(), answers = pasteAnswers();
+  await Promise.all([parsed(first), parsed(second), parsed(last)]);
+  const release = hold();
+  press(first); exit(); close(first); await answers[0];
+  close(second); release(); read('late');
+  const next = mount(undefined, message => later.push(message)); close(last); await parsed(next);
+  assert.deepEqual([written, errors, later], [[], [notReady], []]);
+});
+
 for (const kind of ['a paste', 'dictation']) test(kind + ' holds the key after it two seconds in all, also when a cursor question comes at the last moment', async t => {
   const { mount, print, session, written, advance } = pane(t), errors = [], term = mount(undefined, message => errors.push(message));
   await parsed(term); session.status = 'shell';
@@ -652,6 +710,30 @@ test('a shell that ends while the clipboard is read takes no paste, and the owne
     read('abc'); await parsed(term); await parsed(term);
     assert.deepEqual([errors.splice(0), write.mock.callCount(), written], [[notReady], 0, []]);
   }
+});
+
+test('a shell that ends just before the pasting view closes in the same turn leaves one warning in the next view', async t => {
+  const { mount, exit, close, written } = pane(t), errors = [], first = mount(), next = mount(undefined, message => errors.push(message));
+  await Promise.all([parsed(first), parsed(next)]);
+  const read = clipboard();
+  press(first); exit(); close(first); read('late');
+  await parsed(next);
+  assert.deepEqual([written, errors], [[], [notReady]]);
+});
+
+for (const closed of [true, false]) test('main learns the pasting view left after answering, already closed=' + closed, async t => {
+  const { mount, exit, close, written } = pane(t), firstErrors = [], nextErrors = [], answers = pasteAnswers(), read = clipboard();
+  const first = mount(undefined, message => firstErrors.push(message)), next = mount(undefined, message => nextErrors.push(message));
+  await Promise.all([parsed(first), parsed(next)]);
+  const detach = window.agentrix.detachTerminal;
+  let leaving;
+  window.agentrix.detachTerminal = (...args) => { leaving = args; };
+  press(first); exit();
+  if (closed) close(first);
+  await answers[0];
+  if (!closed) close(first);
+  detach(...leaving); read('late'); await parsed(next);
+  assert.deepEqual([written, firstErrors, nextErrors], [[], closed ? [] : [notReady], closed ? [notReady] : []]);
 });
 
 test('a shell that ends fails every text on its way, also those behind one still read, and each is told once', async t => {
@@ -688,14 +770,29 @@ test('a paste main cannot take gives its place up at once', async t => {
 async function server(t) {
   const sent = [], link = { attach: () => 1, detach() {}, open: true };
   link.send = ({ op, data }) => { if (op === 'input' && link.open) sent.push(Buffer.from(data, 'base64').toString()); return link.open; };
-  const { mount, session } = pane(t, class extends RemoteConnection {
+  const { mount, close, session } = pane(t, class extends RemoteConnection {
     constructor(project, options) { super(project, { ...options, integrationDir: path.resolve(__dirname, '../integration'), auth: { hasPending: () => false } }, () => link); }
   }), errors = [], answers = pasteAnswers(), term = mount(undefined, message => errors.push(message));
   t.after(() => session.terminal.close());
   await parsed(term);
-  const paste = async (text = 'clip') => { const read = clipboard(); press(term); read(text); await answers.at(-1); return [sent.splice(0), errors.splice(0)]; };
+  const paste = async (text = 'clip') => {
+    const read = clipboard(); press(term); read(text);
+    await answers.at(-1).catch(error => assert.equal(error.message, tooLong));
+    return [sent.splice(0), errors.splice(0)];
+  };
   const print = data => { session.terminal.receive({ type: 'data', data: Buffer.from(data).toString('base64') }); session.flush(); };
-  return { term, print, session, sent, link, paste };
+  return { term, print, session, sent, link, paste, mount, close, errors, answers };
+}
+
+for (const text of ['中'.repeat(349525) + 'xx', 'x'.repeat(1024 * 1024 + 1)]) {
+  test('the next SSH view tells why a paste read during takeover was too long, length=' + text.length, async t => {
+    const { term, mount, close, session, sent, errors, answers } = await server(t), nextErrors = [], read = clipboard();
+    session.terminal.receive({ type: 'ready', info: { root: '/srv' } }); session.status = 'shell';
+    const next = mount(undefined, message => nextErrors.push(message)); await parsed(next);
+    press(term); close(term); read(text);
+    await assert.rejects(answers[0], { message: tooLong }); await parsed(next);
+    assert.deepEqual([sent, errors, nextErrors], [[], [], [tooLong]]);
+  });
 }
 
 test('text for a server fails while its connection is not ready or does not take it, and is told once', async t => {
@@ -717,11 +814,12 @@ test('a text of more bytes than the server writes in one go, its marks included,
     print(mode); await parsed(term);
     const full = bytes(most - marks), over = bytes(most - marks + 1), size = ([texts, errors]) => [texts.map(text => Buffer.byteLength(text)), errors];
     assert.deepEqual(size(await paste(full)), [[most], []]);
-    assert.deepEqual(size(await paste(over)), [[], [notReady]]);
-    await assert.rejects(async () => speak(session, over), /终端已变化/);
+    assert.deepEqual(size(await paste(over)), [[], [tooLong]]);
+    await assert.rejects(async () => speak(session, over), { message: tooLong });
     await speak(session, full); term.input('k', true);
     assert.deepEqual(size([sent.splice(0), []]), [[most, 1], []]);
   }
+  assert.deepEqual(await paste('x'.repeat(most + 1)), [[], [tooLong]]);
 });
 
 test('a text out of time is not handed to the next view', async t => {

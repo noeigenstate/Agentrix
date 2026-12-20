@@ -96,7 +96,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId}
             fontSize={fontSize} focused={focused && selected === terminal.id && !terminal.agentStarting}
             onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
-            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff} decision={terminal.awaitingDecision ?? null} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
+            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff}
+              decision={terminal.awaitingDecision ?? null} roleAwaiting={!!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting))}
+              onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
             : terminal.ownerShell ? <div className="owner-terminal-start">
               <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}><TerminalIcon size={13} />{t('打开终端')}</button>

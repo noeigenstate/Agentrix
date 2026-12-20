@@ -29,7 +29,7 @@ function makeWebp(extraBytes = 4) {
   return `data:image/webp;base64,${data.toString('base64')}`;
 }
 
-function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true, now, report = assert.fail } = {}) {
+function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {}, conductor = true, now, previewImage, report = assert.fail } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-'));
   const userData = path.join(root, 'profile');
   const pendingDirectory = path.join(userData, 'room-pending');
@@ -113,7 +113,7 @@ function sshFixture(t, { handlers = {}, pushControl, presence = {}, access = {},
     memory,
     routing: () => ({ seatsInfo: () => seats }),
     send: (channel, packet) => { if (channel === 'room:entries') pushed.push(...packet.entries); },
-    intervene: interventions.interveneRoom,
+    intervene: interventions.interveneRoom, previewImage,
     stop: interventions.stopAgent,
     readReceipt: async () => null,
     remoteLaunch: (room, payload) => intake.launchRemoteRun(room.terminalId, payload),
@@ -220,6 +220,40 @@ for (const phase of ['queue', 'booking']) test(`a lead switch during SSH ${phase
   }
   const { deliveries: [item] } = await sending;
   assert.deepEqual([writes, item.status], phase === 'queue' ? [[['dispatch-intervene', key]], 'delivered'] : [[['dispatch-launch', item.runId]], 'started']);
+});
+
+test('SSH refreshes a stale empty roster after the first upload and launch finish during the second preview', async t => {
+  const uploading = Promise.withResolvers(), upload = Promise.withResolvers(), previewing = Promise.withResolvers(), preview = Promise.withResolvers();
+  const secondImage = makeWebp(8);
+  const f = sshFixture(t, {
+    previewImage(src) {
+      if (src !== secondImage) return src;
+      previewing.resolve();
+      return preview.promise;
+    },
+    handlers: {
+      'dispatch-launch': ({ runId }) => {
+        sshMember(f, runId, 'docs');
+        f.callsMap.get(runId).sourceAgent = 'codex';
+        return { status: 'started', runId };
+      },
+      'dispatch-intervene': () => ({ status: 'delivered' }),
+    },
+  });
+  t.after(() => f.host.dispose());
+  t.mock.method(f.intake, 'uploadRemoteImages', async () => { uploading.resolve(); await upload.promise; return { status: 'ok', imageIds: [randomUUID()] }; });
+  const send = image => f.host.send(f.project.id, f.terminalId, { text: '看图', targets: [{ seat: 'docs' }], images: [image] });
+  const first = send(makeWebp());
+  await uploading.promise;
+  f.sessions.set(f.terminalId, { ...f.session, agent: 'codex', nativeRuntimeSessionId: 'seg-2', segmentIds: ['seg-1', 'seg-2'] });
+  const second = send(secondImage);
+  await previewing.promise;
+  upload.resolve();
+  const { deliveries: [started] } = await first;
+  preview.resolve(secondImage);
+  const { deliveries: [joined] } = await second;
+  assert.deepEqual([started.status, joined.status, joined.runId], ['started', 'delivered', started.runId]);
+  assert.deepEqual(f.requests.map(request => request.op), ['dispatch-launch', 'dispatch-intervene']);
 });
 
 for (const mode of ['busy', 'connecting', 'unwritable', 'sent', 'launch-busy']) test(`SSH reply proof requires a written request (${mode})`, async t => {

@@ -406,7 +406,7 @@ function createRoleDelivery(deps) {
       // A live end refused while another conversation owns the pane must not be
       // recreated from its receipt on return. A speculative receipt read can restart.
       if (end.live && notice.project.kind !== 'ssh') {
-        try { deps.markRoleNotice?.(id, noticeKeyOf(end)); } catch (error) { deps.report(error); }
+        try { deps.markRoleNotice?.(id, { ...noticeKeyOf(end), refused: true }); } catch (error) { deps.report(error); }
       }
       if (end.event) deps.dispatchRefused?.({ id: end.event.id, code: 'dispatch.conversation_changed' });
     }
@@ -668,7 +668,7 @@ function createRoleDelivery(deps) {
       if (typeof system.key !== 'string' || !system.key) return;
       return send(s, { project, system });
     },
-    async roleEnded(s, project, event, release) {
+    async roleEnded(s, project, event, release, live = true) {
       const id = s?.terminalId, remote = project.kind === 'ssh', pending = remote && id ? pendingFor(id) : ends.get(id);
       if (remote && deps.sessions.get(id) === s) {
         try { saveRemoteScope(deps, s.nativeSpec, remoteThread(s)); } catch (error) { deps.report(error); }
@@ -688,7 +688,7 @@ function createRoleDelivery(deps) {
       }
       const scope = remote && remoteScope(s, project);
       const lead = remote ? deps.sessions.get(id) ?? s : s;
-      return send(lead, { project, event, release, scope, live: true });
+      return send(lead, { project, event, release, scope, live });
     },
     isRoleInput: (s, clientMessageId) => inputs.get(s)?.has(clientMessageId) ?? false,
     roleInputEvent(s, event) {

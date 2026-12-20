@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type MouseEvent as ReactMouseEvent, type ReactNode, type RefObject } from 'react';
 import { ArrowUp, CaretLeft, CaretRight, File, FileText, FilmStrip, Folder, Globe, Image as ImageIcon, SpinnerGap, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FilePreview as Preview } from '../../shared/types';
-import { TextContent } from './FilePreview';
+import { TextContent, typedPage } from './FilePreview';
 import { closePopup, openLinkInPopup, showPopup, type PopupTarget } from './file-popup';
 import { t } from '../../shared/i18n';
 import { HIDDEN_NOTE } from '../../shared/useFittingHint.ts';
@@ -77,16 +77,15 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
     return () => { live = false; release(); };
   }, [target, pageIndex]);
   useEffect(() => { setPageInput(String(pageIndex + 1)); }, [target, pageIndex]);
-  const selectPage = (index: number) => {
-    if (textPage) setSelected({ target, page: Math.max(0, Math.min(textPage.count - 1, index)) });
-  };
+  const selectPage = (page: number) => setSelected({ target, page });
   // Escape here never reaches the conversation behind it (where it would interrupt the agent).
   useEffect(() => {
     const before = document.activeElement as HTMLElement | null;
     card.current?.focus({ preventScroll: true });
     const keys = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup(); } };
     window.addEventListener('keydown', keys, true);
-    return () => { window.removeEventListener('keydown', keys, true); if (before?.isConnected) before.focus({ preventScroll: true }); };
+    const off = window.agentrix.onFrameEscape?.(closePopup);
+    return () => { window.removeEventListener('keydown', keys, true); off?.(); if (before?.isConnected) before.focus({ preventScroll: true }); };
   }, []);
   // Tab stays in the popup: past its last control or before its first lies an unseen stop that hands the focus on to its other end. A key handler
   // would miss the Tab that leaves a page's frame.
@@ -128,7 +127,11 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
       <div className="file-popup-head"><Icon size={15} /><strong title={target.path}>{name}</strong><small>{t('Esc 关闭')}</small>
         <button type="button" className="icon-button" title={t('关闭')} aria-label={t('关闭')} onClick={closePopup}><X size={15} /></button></div>
       <div className="file-popup-body">{body}</div>
-      {textPage && textPage.count > 1 && <form className="text-pagination file-popup-pagination" onSubmit={event => { event.preventDefault(); const value = Number(pageInput); if (Number.isSafeInteger(value)) selectPage(value - 1); }}>
+      {textPage && textPage.count > 1 && <form className="text-pagination file-popup-pagination" noValidate onSubmit={event => {
+        event.preventDefault();
+        const page = typedPage(pageInput, pageIndex, textPage.count);
+        setPageInput(String(page + 1)); selectPage(page);
+      }}>
         <button type="button" className="preview-option" disabled={!pageIndex || loading} onClick={() => selectPage(0)}>{t('首页')}</button>
         <button type="button" className="icon-button" aria-label={t('上一页')} disabled={!pageIndex || loading} onClick={() => selectPage(pageIndex - 1)}><CaretLeft size={15} /></button>
         <label>{t('第')} <input aria-label={t('文件页码')} type="number" min={1} max={textPage.count} value={pageInput} onChange={event => setPageInput(event.target.value)} /> {t('/ {count} 页', { count: textPage.count })}</label>

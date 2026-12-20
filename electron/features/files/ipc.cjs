@@ -127,12 +127,14 @@ function registerFileLinks({ handle, findProject, remoteFor, shell }) {
       }
     }
     const link = await resolveTerminalLink(project, target);
-    return link.kind === 'file' ? { ...link, absolute: path.resolve(project.path, link.path) } : link.kind === 'directory' ? { ...link, absolute: link.path, local: true } : link;
+    if (link.kind === 'external') return link;
+    if (link.kind === 'file') return { ...link, absolute: path.resolve(project.path, link.path) };
+    const root = await fs.promises.realpath(project.path);
+    return { ...link, path: path.relative(root, link.path).split(path.sep).join('/'), absolute: link.path };
   }
   async function openProjectLink(id, target) {
-    const { absolute, local, ...link } = await locateLink(id, target);
+    const { absolute, ...link } = await locateLink(id, target);
     if (link.kind === 'external') { await shell.openExternal(link.url); return { kind: 'external' }; }
-    if (local) { await openPath(absolute); return { kind: 'external' }; }
     return link;
   }
   handle('project:open-link', openProjectLink);
