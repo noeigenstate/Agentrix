@@ -58,7 +58,7 @@ async function withinDeadline(run, timeoutMs, code, signal) {
 // The source remains bound until the prepared destination commits.
 function createSwitches({
   list, choose, observe, prepare, publish, prepareHandoff, reserveLeadHandoff, checkTarget, retire = async () => {},
-  savePendingLeadSwitch = () => {}, stopSource,
+  savePendingLeadSwitch = () => {}, stopSource, restoreSource, disconnectSource,
   retryMs = 1000, maxRetries = 4, handoffTimeoutMs = 15000, prepareHandoffTimeoutMs = 2000, checkTargetTimeoutMs = 15000,
 }) {
   const entries = new Map(), cleaning = new Set();
@@ -86,6 +86,7 @@ function createSwitches({
     return publish(entry.session, structuredClone(entry.state));
   }
   function fail(entry, error) {
+    if (closed || entry.cancelled) return;
     entry.failed = entry.state.changeId;
     clearTimers(entry);
     dropWarm(entry);
@@ -97,7 +98,24 @@ function createSwitches({
     const failure = describeFailure(error);
     if (!entry.state.fromAgent && error?.beforeInput === true) delete failure.cause;
     const retry = entry.state.fromAgent && !entry.routing && failure.cause !== 'switch_source_ended';
-    return update(entry, { phase: 'stable', requestId: retry ? randomUUID() : null, ...failure, outcome: 'failed' });
+    const result = { phase: 'stable', requestId: retry ? randomUUID() : null, ...failure, outcome: 'failed' };
+    // A stop without a confirmed turn end closed the source. Keep input gated until its replacement owns the pane.
+    const { record } = entry.session;
+    const retired = record?.retiring && !record.stopError;
+    // A model save can replace the rollback. Only the last attempt may report the loss of the source.
+    if (entry.rollback || entry.routing && retired) {
+      const stopped = entry.rollback ?? result;
+      entry.rollback = null;
+      disconnectSource(entry.session, error, restoreFailed);
+      return update(entry, { ...stopped, outcome: 'stopped', reason: restoreFailed, requestId: null });
+    }
+    if (retry && retired) {
+      entry.rollback = result;
+      update(entry, { phase: 'rolling-back', requestId: null, reason: restoringSession });
+      kick(entry);
+      return;
+    }
+    return update(entry, result);
   }
   async function handoffExpired(entry, version) {
     if (closed || entry.cancelled || entry.state.phase === 'stable' || entry.state.changeId !== version || entry.handoff?.changeId === version) return;
@@ -106,13 +124,13 @@ function createSwitches({
       kick(entry);
       return;
     }
+    if (!entry.recovery) return fail(entry, Object.assign(new Error('未能接收输入草稿，已保留原输入界面，请重试切换。'),
+      { code: 'draft_handoff_timeout', beforeInput: true }));
     entry.failed = version;
-    dropWarm(entry);
-    const recovering = !!entry.recovery;
-    if (recovering) { await retire(entry.session, restoreFailed, entry.recovery); entry.recovery = null; }
-    const reason = recovering ? restoreFailed : '未能接收输入草稿，已保留原输入界面，请重试切换。';
+    await retire(entry.session, restoreFailed, entry.recovery);
+    entry.recovery = null;
     if (entry.state.changeId === version) update(entry, {
-      phase: 'stable', requestId: !recovering && entry.state.fromAgent ? randomUUID() : null, reason, outcome: recovering ? 'stopped' : 'failed',
+      phase: 'stable', requestId: null, reason: restoreFailed, outcome: 'stopped',
       ...(entry.state.fromAgent && { cause: 'draft_handoff_timeout' }),
     });
   }
@@ -236,6 +254,14 @@ function createSwitches({
     if (entry.cleanup && !entry.warm) {
       await entry.cleanup;
       if (!currentChange()) return;
+    }
+    if (entry.rollback) {
+      const failure = entry.rollback;
+      const resumed = await restoreSource(session, signal);
+      if (!currentChange()) return;
+      entry.rollback = null;
+      entry.session = resumed;
+      return update(entry, failure);
     }
     const activity = activityOf(entry);
     refreshIdentity(entry, activity);
@@ -396,7 +422,7 @@ function createSwitches({
     if (entry.attempt) abort(entry);
     if (entry.handoff && session.record) session.record.handoff = entry.handoff;
     Object.assign(entry, { session, target, legacy, unavailable, choice: null, handoff: null, projectHandoff: null, stopping: null,
-      history: null, warmRestarts: 0, attempt: new AbortController() });
+      history: null, rollback: null, warmRestarts: 0, attempt: new AbortController() });
     const crossProvider = session.spec.agent !== target.agent;
     const staying = sameLocation(location(session), target) && (!unavailable || !session.record);
     const patch = { changeId: ++changeId, current: session.path, target: target.path,
@@ -572,6 +598,8 @@ function createSwitches({
       if (!entry) return;
       update(entry, { phase: 'stable', requestId: null });
       remove(entry);
+      // Wait for cancellation to start the close and report any stop error. Pane removal also waits for the exit.
+      if (entry.session.record?.resuming) return Promise.allSettled([entry.cleanup, entry.task]);
       return entry.cleanup;
     },
     async close() {

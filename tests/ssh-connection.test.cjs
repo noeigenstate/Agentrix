@@ -237,6 +237,8 @@ test('native OpenSSH reuses host config, authenticates once and carries terminal
 
 test('terminals on one host share its SSH connection: one login, their own output, and each closes on its own', { timeout: 30000 }, async t => {
   const fixture = await fixtureFor(t, { password: true });
+  // Make Bash write more than a PTY buffer on the way out. The worker must drain it before SSH can exit.
+  if (process.platform !== 'win32') await fs.appendFile(path.join(fixture.home, '.bashrc'), `trap 'printf "%65536s" .' EXIT\n`);
   const askpassPath = await askpassFor(fixture);
   const prompts = new Set();
   const auth = await new SSHAuthServer(queue => {
@@ -271,6 +273,7 @@ test('terminals on one host share its SSH connection: one login, their own outpu
   // The connection ends with its last terminal, by itself, and the next terminal logs in again.
   await waitFor(() => link.exitCode !== null || link.signalCode !== null, 'the connection to end');
   assert.equal(link.exitCode, 0);
+  assert.deepEqual(fixture.snapshot().active, []);
   const fourth = open('fourth');
   await fourth.ready;
   assert.equal(fixture.workers, 2);

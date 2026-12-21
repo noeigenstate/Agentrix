@@ -70,8 +70,8 @@ test('a drawing larger than a reply shows is refused, and its own styles reach n
 });
 
 // What a diagram may hold the window's thread (ms): 120 on a desk machine, times the runner's scale (the workflow's
-// AGENTRIX_TEST_TIMEOUT_SCALE). The macOS job sets none, yet its three cores run four test files at once and drew the
-// first diagram in 572 ms to the Linux runner's 116, so on macOS it is at least the Linux job's 2. The heartbeat also
+// AGENTRIX_TEST_TIMEOUT_SCALE). The macOS job's three cores run four test files at once and drew the first diagram in
+// 572 ms to the Linux runner's 116, so it sets 3 as Windows does, and a Mac without that scale still takes 2. The heartbeat also
 // counts the runner's own pauses, met by the same page idling as long: that much more is allowed, at most the budget
 // again, so a diagram that holds the thread still fails on a stalled runner. Returns why it is over, or null.
 function overBudget(name, { busy, idle, span }, { platform = process.platform, scale = timeoutScale } = {}) {
@@ -85,7 +85,7 @@ test('a diagram may hold the window\'s thread 120 ms times the runner\'s scale, 
   assert.equal(overBudget('desk', run, { platform: 'win32', scale: 1 }), null);
   assert.equal(overBudget('linux desk', { ...run, busy: 130 }, { platform: 'linux', scale: 1 }),
     'linux desk: longest task 130 ms in 300 ms, the idle page 4 ms; budget 124 ms (120 ms × 1 + idle, linux)');
-  // The macOS job sets no scale: its failed run's 192 ms passes beside a page idling 10 ms, 260 ms does not.
+  // A Mac without the workflow's scale: a run's 192 ms passes beside a page idling 10 ms, 260 ms does not.
   assert.equal(overBudget('mac', { ...run, busy: 192, idle: 10 }, { platform: 'darwin', scale: 1 }), null);
   assert.match(overBudget('mac', { ...run, busy: 260, idle: 10 }, { platform: 'darwin', scale: 1 }), /budget 250 ms \(120 ms × 2 \+ idle, darwin\)$/);
   // Linux and Windows keep their workflow's scale; a stalled runner adds at most the budget again.
@@ -617,8 +617,9 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     const tables = 'erDiagram\n' + Array.from({ length: 16 }, (_, at) => `T${at} { ${fields} }\n`).join(''), six = fences(Array(6).fill(tables)).replaceAll('mermaid', 'mermaid static');
     const big = put => put.filter(([, length]) => length > 100_000).length;
     for (const [path, text, key] of [['first drawn', six, 'a'], ['growing', six + '\n\n后面的文字', 'a'], ['shown again', six, 'b']]) {
-      await other.evaluate(([text, key]) => window.harness.show(text, key), [text, key]);
-      await other.waitForFunction(() => document.querySelectorAll('.reading-code[data-drawn]').length === 6);
+      // A growing reply keeps its drawn frames until the worker's layout replaces them: only its new frames count.
+      await other.evaluate(([text, key]) => { window.__old = new WeakSet(document.querySelectorAll('.reading-code')); window.harness.show(text, key); }, [text, key]);
+      await other.waitForFunction(() => [...document.querySelectorAll('.reading-code[data-drawn]')].filter(frame => !window.__old.has(frame)).length === 6);
       const put = await other.evaluate(() => window.__frames(1)), frames = new Map();
       for (const [frame, length] of put) frames.set(frame, (frames.get(frame) ?? 0) + length);
       assert.equal(big(put), 6, path);

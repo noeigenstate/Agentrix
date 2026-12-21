@@ -146,7 +146,7 @@ test('closing an SSH terminal reaps its shell and keeps the jobs started to outl
   skip: process.platform === 'win32' && 'requires a POSIX pty and Bash',
 }, t => {
   pythonProbe(t, String.raw`
-import os, pty, runpy, select, shlex, shutil, sys, tempfile, time
+import os, runpy, select, shlex, shutil, sys, tempfile, time
 from contextlib import ExitStack
 from pathlib import Path
 Worker = runpy.run_path(sys.argv[1])['Worker']
@@ -167,26 +167,33 @@ def wait_for(events, files):
             if not readable or not os.read(events, 4096):
                 raise AssertionError('not ready: ' + path.name)
 
-def start_bash(terminal, directory):
-    # Inherit the open slave without making it the controlling tty. This isolates the worker's signals
-    # from the kernel's separate hangup of the foreground group when a session leader exits.
-    terminal.master, slave = pty.openpty()
+def start_bash(terminal, folder, jobs, same_group, requests):
+    env = dict(os.environ, HOME=str(folder), HISTFILE=os.devnull, TMOUT='30', TERM='xterm-256color')
+    if not same_group:
+        # Use the worker's controlling PTY and reader. Bash hangs up each tracked job's group, so
+        # with job control disabled even nohup's group would include the disowned job.
+        rc = folder / 'bashrc'
+        rc.write_text('\n'.join(['set -m', 'nohup ' + jobs[0], jobs[1], jobs[2], '']))
+        terminal.coding_root = str(folder)
+        terminal.agent_environment = lambda _: (env, str(rc))
+        terminal.start_terminal(90, 24)
+        return terminal.child
+    # Isolate the worker's own signals: no controlling tty to hang up the foreground group on
+    # session exit, and no other job for Bash to hang up. The shell waits on the probe's pipe.
+    child = os.fork()
+    if child:
+        terminal.child = child
+        return child
     try:
-        child = os.fork()
-        if child:
-            terminal.child = child
-            return child
-        try:
-            os.setsid()
-            for fd in range(3): os.dup2(slave, fd)
-            os.execve(shutil.which('bash'), ['bash', '--noprofile', '--norc', '-i'], dict(os.environ, HOME=directory, HISTFILE=os.devnull, TMOUT='30'))
-        finally: os._exit(127)
-    finally: os.close(slave)
+        os.setsid()
+        script = 'set +m\n' + jobs[0] + f'\nread -r _ <&{requests}'
+        os.execve(shutil.which('bash'), ['bash', '--noprofile', '--norc', '-ic', script], env)
+    finally: os._exit(127)
 
-def check_jobs(directory, script, trap):
-    folder = Path(directory, str(len(trap)))
+def check_jobs(directory, script, trap, same_group=False):
+    folder = Path(directory, 'shared' if same_group else str(len(trap)))
     folder.mkdir()
-    marks = [folder / name for name in ('nohup', 'setsid', 'disown')]
+    marks = [folder / 'disown'] if same_group else [folder / name for name in ('nohup', 'setsid', 'disown')]
     disowned = folder / 'disowned'
     snapshots = {}
     def snapshot(stage):
@@ -202,21 +209,23 @@ def check_jobs(directory, script, trap):
         for fd in (writer, requests): os.set_inheritable(fd, True)
         command = shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' '
         jobs = [command + shlex.quote(str(mark)) + f' {writer} {requests} </dev/null >/dev/null 2>&1 &' for mark in marks]
-        disown = ' disown "$!" && ' + (trap or ':') + ' && : > ' + shlex.quote(str(disowned)) + f' && printf . >&{writer}'
-        commands = ['set +m', 'nohup ' + jobs[0], jobs[1], jobs[2] + disown, '']
+        jobs[-1] += ' disown "$!" && ' + (trap or ':') + ' && : > ' + shlex.quote(str(disowned)) + f' && printf . >&{writer}'
         terminal = Worker(lambda _: None)
         with ExitStack() as shell:
             shell.callback(snapshot, 'after')
             shell.callback(terminal.stop)
             shell.callback(snapshot, 'before')
-            child = start_bash(terminal, directory)
-            os.write(terminal.master, '\n'.join(commands).encode())
+            child = start_bash(terminal, folder, jobs, same_group, requests)
             wait_for(events, marks + [disowned])
             group = os.getpgid(child)
         before, after = snapshots['before'], snapshots['after']
         assert all(job['alive'] for job in before.values()), before
-        assert before['setsid']['sid'] == before['setsid']['pid'], before
-        assert before['disown']['pgid'] == group, (group, before)
+        if same_group:
+            assert before['disown']['pgid'] == group, (group, before)
+        else:
+            assert before['setsid']['sid'] == before['setsid']['pid'], before
+            assert before['disown']['pgid'] == before['disown']['pid'] != group, (group, before)
+            assert before['disown']['sid'] == child, before
         try: os.waitpid(child, os.WNOHANG); raise AssertionError('the shell was not reaped')
         except ChildProcessError: pass
         assert after == before, (before, after)
@@ -228,6 +237,7 @@ with tempfile.TemporaryDirectory(prefix='remote-hangup-') as directory:
     script.write_text(${JSON.stringify(terminalJob)} + '''
 start_job(Path(sys.argv[1]), lambda: os.write(int(sys.argv[2]), b'.'), lambda: os.read(int(sys.argv[3]), 1))
 ''')
+    check_jobs(directory, script, '', same_group=True)
     for trap in ('', "trap '' HUP"): check_jobs(directory, script, trap)
 `, 60_000);
 });

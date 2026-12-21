@@ -742,8 +742,9 @@ function createRouter({
   function closeRuntime(record) {
     return record.runtimeClose ||= Promise.resolve().then(() => record.runtime.close());
   }
-  async function closeRecord(record) {
+  async function closeRecord(record, forReuse = false) {
     record.releasing = true;
+    if (!forReuse) record.disposed = true;
     for (const id of record.notices?.keys() ?? []) settleNotice(record, id, 'unknown');
     modeChanges.observe(record);
     endLeadTurn(record);
@@ -752,6 +753,11 @@ function createRouter({
     record.closing ||= closeRuntime(record).finally(() => {
       releaseLock(record); record.closeSettled = true;
     });
+    // The source may already have closed before it took over a failed resume's reservation.
+    if (record.releaseQuarantine) {
+      record.closing = record.closing.finally(record.releaseQuarantine);
+      record.releaseQuarantine = null;
+    }
     return record.closing;
   }
   // A start that fails leaves no session on the pane: main drops it with the reason, so the pane is the conversation with its message box
@@ -950,9 +956,21 @@ function createRouter({
   }
   // The pane stays isolated if a process it was replacing could still own the conversation.
   function closeBeforeReuse(owner, outgoing) {
-    return outgoing.retirement ??= withinDeadline(() => closeRecord(outgoing), routeTimeout, 'process_stop_timeout').catch(error => {
+    if (outgoing.retirement) return outgoing.retirement;
+    // Keep the reservation across a rejected close and a late exit after the deadline alike.
+    const lock = outgoing.lock;
+    outgoing.lock = null;
+    const closing = closeRecord(outgoing, true);
+    const release = () => { occupied.delete(lock); };
+    return outgoing.retirement = withinDeadline(() => closing, routeTimeout, 'process_stop_timeout').then(release, error => {
       owner.retiring = true;
       owner.stopError = error;
+      if (lock) {
+        // The owner's close may have settled before the outgoing process even started.
+        const releaseAfterClose = () => closing.then(release, release);
+        if (!owner.disposed && sessions.get(owner.spec.terminalId) === owner) owner.releaseQuarantine = releaseAfterClose;
+        else releaseAfterClose();
+      }
       throw error;
     });
   }
@@ -1078,7 +1096,8 @@ function createRouter({
       if (resume && !spec.providerSessionId && spec.kind !== 'ssh') await resolveHistoryResume(run, nativePolicy, checkAlive);
       if (resume && !spec.providerSessionId && nativePolicy.missingResume && launch?.resume) throw new Error(nativePolicy.missingResume);
       resume = resume && !!spec.providerSessionId;
-      switches.forget(id);
+      const cleanup = switches.forget(id);
+      if (previous?.resuming) { await cleanup; checkAlive(); if (previous.stopError) throw previous.stopError; }
       if (!restoring) { restoredPanes.delete(id); savePendingLeadSwitch(id, null); }
       if (previous) { sessions.delete(id); if (!previous.closeSettled) await closeRecord(previous); checkAlive(); }
       if (nativePolicy.refresh) { await nativePolicy.refresh(native); checkAlive(); }
@@ -1212,7 +1231,14 @@ function createRouter({
     } catch (error) { roomError(error); }
   }
   async function startStagedNative(record, transition) {
-    const { runtime, spec, nativePolicy } = record, { signal, crossProvider } = transition;
+    const { runtime, spec, nativePolicy } = record, { signal, crossProvider, restoreId } = transition;
+    if (restoreId) {
+      // Closing the source released its lock. Another pane could have taken that conversation during warmup.
+      const lock = `${spec.agent}:${restoreId}`;
+      if (occupied.has(lock)) throw new Error('该会话正在其他终端运行。');
+      record.lock = lock;
+      occupied.add(lock);
+    }
     // A session that names no conversation (a move to another CLI) starts one: there is no history its preparation could miss.
     const resumes = !!spec.providerSessionId;
     const initialized = await runtime[resumes ? 'resume' : 'start'](spec);
@@ -1223,6 +1249,7 @@ function createRouter({
       if (prepared && Object.hasOwn(prepared, 'providerSessionId')) spec.providerSessionId = prepared.providerSessionId;
       record.preparedResume = true;
     }
+    if (restoreId && spec.providerSessionId !== restoreId) throw new Error('resume_unavailable');
     if (crossProvider) await nativePolicy.checkSwitchReady?.(runtime);
     const failure = nativeStageFailure(record);
     if (failure) throw failure;
@@ -1413,7 +1440,7 @@ function createRouter({
   const switches = createSwitches({
     ...switchOptions,
     list: localSessions, choose: chooseTarget, observe: switchActivity, checkTarget: inspectTarget,
-    prepareHandoff, reserveLeadHandoff, stopSource,
+    prepareHandoff, reserveLeadHandoff, stopSource, restoreSource: reconnectRoute, disconnectSource,
     savePendingLeadSwitch,
     publish: (session, state) => {
       session.record.stream.publish('switch.updated', state);
@@ -1507,13 +1534,22 @@ function createRouter({
     rememberRuntimeEvent(spec, event);
     roomEvent(record, event);
   }
-  async function reconnectRoute(session, target, signal) {
+  function disconnectSource({ record, spec }, error, reason) {
+    if (sessions.get(spec.terminalId) !== record) return;
+    recordDiagnostic('reconnect_failed', record, { error });
+    record.receive = null;
+    if (!record.stopError) record.retiring = false;
+    record.lastState = 'disconnected';
+    record.stream.publish('session.state', { state: 'disconnected', reason });
+  }
+  async function reconnectRoute(session, signal, target) {
     const { record, spec: { terminalId: id } } = session;
     await retireForSwitch(record);
     signal.throwIfAborted();
     const spec = { ...resumedSwitchSpec(session, session, record.stream), ...target };
+    if (!target && !spec.providerSessionId) throw new Error('missing_resume_identity');
     observeSubagents?.(spec, record.nativePolicy);
-    const transition = { signal, routing: true };
+    const transition = { signal, routing: true, restoreId: spec.providerSessionId };
     const prepared = await stageNative({ session, target: { ...target, path: session.path }, spec, transition, previousStream: record.stream });
     const check = () => {
       signal.throwIfAborted();
@@ -1521,6 +1557,7 @@ function createRouter({
     };
     try {
       await prepared.commit(record.handoff, { beforeCommit: check, beginCommit: check });
+      if (!target) leadCandidates.add(prepared.session.record);
       prepared.session.record.ownerStopped = true;
       return prepared.session;
     } catch (error) { await prepared.cancel(); throw error; }
@@ -1549,7 +1586,7 @@ function createRouter({
         return { value };
       }
     }
-    const active = await reconnectRoute(session, target, signal);
+    const active = await reconnectRoute(session, signal, target);
     signal.throwIfAborted();
     confirmRouting(active.record, target);
     return { session: active, value: target };
@@ -1878,7 +1915,11 @@ function createRouter({
     async stop(id, runtimeSessionId) {
       const record = current(id, runtimeSessionId);
       ownerStop(record);
-      switches.forget(id);
+      const cleanup = switches.forget(id);
+      if (record.resuming) {
+        await cleanup;
+        if (sessions.get(id) !== record) return;
+      }
       if (record.announced && starting.has(id)) return stopOpening(record);
       starting.get(id)?.controller.abort();
       if (await cancelReconnect(id)) {
@@ -1999,6 +2040,7 @@ function createRouter({
       if (!ownDispose) starting.get(id)?.release(true);
       const switchCleanup = switches.forget(id);
       const record = sessions.get(id); sessions.delete(id);
+      const resuming = record?.resuming;
       const prior = closing.get(id);
       const recordClose = record ? closeRecord(record) : null;
       if (!ownDispose) conversations.get(id)?.abort.abort();
@@ -2006,6 +2048,8 @@ function createRouter({
       const task = (async () => {
         try {
           await Promise.allSettled([prior, switchCleanup, pendingReconnect?.cancel(), recordClose, conversationClose]);
+          // The switch task can time out. Removing the pane still waits for the actual process exit.
+          if (resuming) await (resuming.closing ?? closeRecord(resuming)).catch(() => {});
           if (!ownDispose) {
             const lingering = sessions.get(id);
             if (lingering && (forgotten.get(id) || 0) === gen) {
@@ -2034,7 +2078,7 @@ function createRouter({
       await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
       modeChanges.close();
       await switches.close();
-      await Promise.allSettled([...sessions.values(), ...conversations.values()].map(closeRecord)
+      await Promise.allSettled([...sessions.values(), ...conversations.values()].map(record => closeRecord(record))
         .concat([...closing.values()], reads.map(entry => entry.task), pendingReconnects.map(entry => entry.task)));
       sessions.clear(); closing.clear(); occupied.clear(); projectLimits.clear(); emptySegments.clear(); forgotten.clear(); failedStarts.clear();
     },

@@ -3009,17 +3009,23 @@ class Worker:
 
     def terminal_loop(self):
         import select
-        master = self.master
+        # Keep a private descriptor so a close during select cannot redirect a read to another channel.
+        with self.lock:
+            if self.master is None: return
+            master = os.dup(self.master)
         try:
-            while not self.stopping:
+            # macOS can wait for the last output to drain before the shell exits. Keep reading through
+            # hangup, but never forward that output to the closed channel.
+            while self.master is not None:
                 self.refresh_reference_leases()
                 readable, _, _ = select.select([master], [], [], 0.5)
-                if self.stopping: break
                 if not readable: continue
                 data = os.read(master, 32768)
                 if not data: break
-                self.emit({"type": "data", "data": base64.b64encode(data).decode("ascii")})
+                if not self.stopping:
+                    self.emit({"type": "data", "data": base64.b64encode(data).decode("ascii")})
         except (OSError, ValueError): pass
+        finally: os.close(master)
         while not self.stopping and not self.reap_terminal(0):
             self.dispatch_halt.wait(0.05)
         status = self.terminal_status
@@ -3111,10 +3117,11 @@ class Worker:
             try:
                 if self.child: self.end_terminal()
             finally:
-                if self.master is not None:
-                    try: os.close(self.master)
-                    except OSError: pass
-                    self.master = None
+                with self.lock:
+                    if self.master is not None:
+                        try: os.close(self.master)
+                        except OSError: pass
+                        self.master = None
         if hasattr(self, "listener"): self.listener.close()
         if self.control_listener is not None: self.control_listener.close()
         for carried in list(self.controls.values()): carried.put(None)

@@ -114,22 +114,28 @@ async function waitInOldPane(card, text) {
   assert.equal((await pane(card.page())).agent, 'claude', 'the Claude conversation still holds the pane');
 }
 
-// A draft in the message box goes with the switch (fresh checks it); a background task the turn leaves running asks the owner.
-async function releaseGates(card, output) {
-  await fs.unlink(path.join(output, 'hold-turn'));
-  await card.getByRole('button', { name: '等它们结束', exact: true }).click();
-  await waitInOldPane(card, /后台任务结束后将切换到 Antigravity/);
-  await fs.unlink(path.join(output, 'hold-background'));
+// Saving a new lead stops a busy conversation at once: the fixture's held turn or background task never ends, nobody is
+// asked about them, and the same pane runs on the chosen Antigravity model.
+async function switchesAtOnce(page, output, id) {
+  await waitFor(async () => (await pane(page)).agent === 'agy', 'the busy Claude conversation stops and Antigravity takes over');
+  const { phases } = await page.evaluate(() => window.leadSwitchTiming);
+  assert.ok(!phases.some(phase => ['awaiting-choice', 'waiting-background'].includes(phase)), 'no background question: ' + phases.join());
+  const state = (await page.evaluate(paneId => window.agentrix.nativeSession.snapshot(paneId), id)).value?.switchState;
+  assert.deepEqual([state?.outcome, state?.fromAgent, state?.toAgent, state?.toModel], ['switched', 'claude', 'agy', 'gemini-4-neon']);
+  const claude = await trace(output, 'claude-trace.jsonl');
+  assert.ok(!claude.some(event => event.backgroundFinished || event.turnFinished === heldTurn), 'the switch did not wait for the held work');
 }
 
 async function watchSwitch(page, id) {
   await page.evaluate(id => {
-    const timing = window.leadSwitchTiming = {};
+    const timing = window.leadSwitchTiming = { phases: [] };
     document.addEventListener('click', event => {
       if (event.target.closest?.('[data-save]')) timing.savedAt = Date.now();
     }, true);
     window.agentrix.nativeSession.onEvent(event => {
-      if (event.terminalId === id && event.type === 'switch.updated' && event.payload.phase === 'preparing') timing.preparingAt ??= event.receivedAtMs;
+      if (event.terminalId !== id || event.type !== 'switch.updated') return;
+      timing.phases.push(event.payload.phase);
+      if (event.payload.phase === 'preparing') timing.preparingAt ??= event.receivedAtMs;
     });
     const watch = new MutationObserver(() => {
       const body = document.querySelector('[data-terminal-id="' + id + '"]');
@@ -144,15 +150,13 @@ async function watchSwitch(page, id) {
 async function measureSwitch(page, output, name) {
   const timing = await page.evaluate(() => window.leadSwitchTiming);
   const agy = await trace(output, 'agy-trace.jsonl'), warm = agy.findLast(event => event.ready).at;
-  const old = (await trace(output, 'claude-trace.jsonl')).findLast(event => event.turnFinished === heldTurn)?.at;
-  const ready = timing.inputAt, begin = name === 'fresh' ? old : timing.savedAt;
+  // The save is the start for a busy conversation too: it stops the turn at once instead of waiting for it.
+  const ready = timing.inputAt, begin = timing.savedAt;
   const metrics = { timeToInputMs: ready - begin, readyAndIdleToInputMs: ready - Math.max(warm, begin), preparingToInputMs: ready - timing.preparingAt };
-  assert.ok(Object.values(metrics).every(value => Number.isFinite(value) && value >= 0), JSON.stringify({ timing, warm, old }));
-  if (name === 'fresh') assert.ok(warm < old, 'prewarm finished before the source turn');
-  await fs.writeFile(path.join(output, 'latency.json'), JSON.stringify({ ...metrics, targetStartupMs: warm - timing.savedAt, timeline: { ...timing, warm, old } }, null, 2));
+  assert.ok(Object.values(metrics).every(value => Number.isFinite(value) && value >= 0), JSON.stringify({ timing, warm }));
+  await fs.writeFile(path.join(output, 'latency.json'), JSON.stringify({ ...metrics, targetStartupMs: warm - timing.savedAt, timeline: { ...timing, warm } }, null, 2));
   const t = { diagnostic: line => console.log(line) };
-  assertLatency(t, name === 'fresh' ? 'old turn end to input' : 'idle routing save to input',
-    metrics.timeToInputMs, Math.max(0, warm - begin) + 300);
+  assertLatency(t, (name === 'fresh' ? 'busy' : 'idle') + ' routing save to input', metrics.timeToInputMs, Math.max(0, warm - begin) + 300);
   assertLatency(t, name + ' ready and idle to input', metrics.readyAndIdleToInputMs, 300);
   assertLatency(t, name + ' commit and draft to input', metrics.preparingToInputMs, 300);
 }
@@ -276,6 +280,8 @@ async function verifyPictureHandoff(page, card, output, projectId, id) {
 }
 
 async function exerciseSwitch(name, { page, card, evidence, profile, projectId, id, roleId }) {
+  // A busy conversation: a held turn that would go on to leave a background task running (gates). The hold marks stay: the
+  // switch waits for neither and asks nothing about them.
   if (['fresh', 'gates', 'signed-out'].includes(name)) {
     await fs.writeFile(path.join(evidence, 'hold-turn'), '');
     if (name === 'gates') await fs.writeFile(path.join(evidence, 'hold-background'), '');
@@ -283,22 +289,14 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
     await waitFor(async () => await sourceState(page, id) === 'running', 'Claude started the held turn');
   }
   if (name === 'fresh') await card.locator('.reading-view textarea').fill(draftText);
-  if (['fresh', 'restored'].includes(name)) await watchSwitch(page, id);
+  if (['fresh', 'gates', 'restored'].includes(name)) await watchSwitch(page, id);
   const beforeSave = name === 'signed-out' ? () => fs.writeFile(path.join(evidence, 'agy-signed-out'), '') : null;
   await stages.run(name + ': save the Antigravity seat in the routing dialog', () => saveTarget(page, projectId, id, beforeSave));
-  if (name === 'fresh') await stages.run(name + ': the destination warms while the owner turn continues', async () => {
-    await waitFor(async () => (await trace(evidence, 'agy-trace.jsonl')).some(event => event.ready), 'Antigravity handshake while Claude still works');
-    const old = await pane(page);
-    assert.equal(await sourceState(page, id), 'running');
-    assert.equal(old.switchState?.phase, 'waiting-turn');
-    assert.equal(await card.getByText(/切换到 Antigravity/).count(), 0, 'a switch waiting for the turn to end shows no note');
-    await fs.unlink(path.join(evidence, 'hold-turn'));
-  });
-  if (name === 'gates') await stages.run(name + ': respect the background task choice', () => releaseGates(card, evidence));
-  if (name === 'signed-out') await stages.run(name + ': show failed login during the old turn, then retry', async () => {
+  if (['fresh', 'gates'].includes(name)) await stages.run(name + ': the save stops the busy conversation and switches at once',
+    () => switchesAtOnce(page, evidence, id));
+  if (name === 'signed-out') await stages.run(name + ': stop the old turn at once, show the failed login, then retry', async () => {
     await waitInOldPane(card, /Antigravity 没有登录/);
-    assert.equal(await sourceState(page, id), 'running');
-    await fs.unlink(path.join(evidence, 'hold-turn'));
+    // The held turn never ends in the fixture: an idle conversation here is the one the save stopped and kept.
     await runningClaude(page, id);
     await verifySignedOut(page, card, evidence, id);
   });
@@ -309,7 +307,7 @@ async function exerciseSwitch(name, { page, card, evidence, profile, projectId, 
     assert.equal(await view.locator('textarea').inputValue(), draftText);
   }
   await page.screenshot({ path: path.join(evidence, 'switched.png') });
-  if (name === 'restored') await stages.run(name + ': read the original conversation in the same pane', () => verifyPreviousHistory(page, card, evidence, id));
+  if (['fresh', 'restored'].includes(name)) await stages.run(name + ': read the original conversation in the same pane', () => verifyPreviousHistory(page, card, evidence, id));
   if (name === 'picture') await stages.run(name + ': carry a pasted picture back to the Claude conversation',
     () => verifyPictureHandoff(page, card, evidence, projectId, id));
 }

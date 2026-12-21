@@ -2236,6 +2236,20 @@ class RemoteWorkerCleanupTest(unittest.TestCase):
                 for sig in signals: expected.extend([mock.call.kill(4321, sig), mock.call.waitpid(4321, 1)])
                 self.assertEqual(calls.mock_calls, expected)
 
+    def test_hangup_drains_the_last_terminal_output_without_sending_it_to_the_closed_channel(self):
+        with self.terminal() as (worker, calls):
+            calls.dup.return_value = 43
+            calls.read.side_effect = [b"closing", b""]
+            def readable(descriptors, *_):
+                worker.stopping = True
+                return descriptors, [], []
+            with mock.patch("select.select", side_effect=readable):
+                worker.terminal_loop()
+            self.assertEqual(calls.read.call_args_list, [mock.call(43, 32768)] * 2)
+            calls.close.assert_called_once_with(43)
+            worker.emit.assert_not_called()
+            calls.waitpid.assert_not_called()
+
     def test_terminal_eof_and_stop_never_signal_a_reaped_pid(self):
         for winner, signals in (("reader", []), ("gone", []), ("stop", [1]), ("stop", [1, 9])):
             with self.subTest(winner=winner, signals=signals), self.terminal() as (worker, calls), concurrent.futures.ThreadPoolExecutor(1) as pool:

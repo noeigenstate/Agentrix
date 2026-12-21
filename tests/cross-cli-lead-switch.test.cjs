@@ -28,7 +28,7 @@ function fakeNative(spec, receive, fixture) {
   async function open(resume) {
     const { agent, model, providerSessionId } = spec;
     stage = fixture.stages.get(agent);
-    const id = resume ? providerSessionId : agent + '-conversation-' + fixture.launches.length;
+    const id = resume ? stage?.returnedId ?? providerSessionId : agent + '-conversation-' + fixture.launches.length;
     fixture.launches.push({ agent, model, effort: spec.effort, fast: spec.fast, resume, suppliedId: providerSessionId, id,
       source: fixture.hosts.get('pane'), context: spec.context });
     state('starting');
@@ -382,6 +382,157 @@ test('startup failure is shown on the still-running source and a new save dispos
   assert.equal(f.handed.at(-1).selected.model, changed.model);
 });
 
+async function busyClaude(t, options) {
+  const f = await fixture(t, sdk, options);
+  await f.router.send('pane', f.original.nativeRuntimeSessionId, { clientMessageId: 'held', text: 'hold this turn' }, 'owner');
+  // The SDK acknowledges the interrupt but the turn's final result never arrives.
+  f.source.interrupt = async () => {};
+  return f;
+}
+
+test('a failed lead switch resumes the closed busy Claude conversation for new input and retry', async t => {
+  const f = await busyClaude(t);
+  f.stages.set('agy', { failure: 'agy_auth_required' });
+  await f.route(agy);
+  const { state, runtimeSessionId, switchState } = f.router.snapshot('pane');
+  assert.deepEqual([f.source.closed, state, switchState.outcome, switchState.cause], [true, 'idle', 'failed', 'agy_auth_required']);
+  assert.partialDeepStrictEqual(f.launches.at(-1), { agent: 'claude', resume: true, suppliedId: f.launches[0].id });
+  assert.notEqual(runtimeSessionId, f.original.nativeRuntimeSessionId);
+  const input = { clientMessageId: 'next', text: 'continue' };
+  assert.equal((await f.router.send('pane', runtimeSessionId, input, 'owner')).status, 'delivered');
+  assert.deepEqual(f.runtimes.at(-1).sent, [input]);
+  await f.router.reconcile();
+  f.stages.delete('agy');
+  assert.equal(f.answer('retry').accepted, true);
+  await f.router.settled();
+  await f.transfer();
+  assert.equal(f.state().outcome, 'switched');
+});
+
+test('a closed source whose resume also fails disconnects and can be reopened manually', async t => {
+  const f = await busyClaude(t);
+  f.preflight = () => { throw error('cli_not_installed'); };
+  f.stages.set('claude', { failure: 'resume_unavailable' });
+  await f.route(agy);
+  assert.deepEqual([f.router.snapshot('pane').state, f.state().outcome, f.state().requestId], ['disconnected', 'stopped', null]);
+  assert.match(f.state().reason, /原会话恢复失败/);
+  f.stages.clear();
+  await f.router.start('pane', { agent: 'claude', resume: true, sessionId: f.launches[0].id });
+  assert.equal(f.router.snapshot('pane').state, 'idle');
+});
+
+async function restoringClaude(t) {
+  const f = await busyClaude(t), started = Promise.withResolvers();
+  f.stages.set('agy', { failure: 'agy_auth_required' });
+  f.stages.set('claude', { started, hold: Promise.withResolvers() });
+  const pending = f.route(agy), opening = await started.promise;
+  f.stages.clear();
+  return { ...f, pending, opening, resume: { agent: sdk.agent, resume: true, sessionId: f.launches[0].id } };
+}
+
+for (const fault of ['rejection', 'wrong conversation']) test('a model save during rollback disconnects on ' + fault, async t => {
+  const f = await restoringClaude(t);
+  f.stages.set('claude', fault === 'rejection' ? { failure: 'resume_unavailable' } : { returnedId: 'different' });
+  await assert.rejects(f.router.applyRouting('pane', { model: 'later' }), /resume_unavailable/);
+  await f.pending;
+  f.opening.state('idle');
+  const { state, switchState, runtimeSessionId } = f.router.snapshot('pane');
+  assert.deepEqual([state, switchState.outcome, switchState.toModel], ['disconnected', 'stopped', 'later']);
+  await assert.rejects(f.router.send('pane', runtimeSessionId, { clientMessageId: 'next', text: 'next' }, 'owner'), /请先重新连接/);
+  f.stages.clear();
+  await f.router.start('pane', f.resume);
+  assert.equal(f.router.snapshot('pane').state, 'idle');
+});
+
+test('a rollback that cannot stop keeps the conversation isolated in every pane until explicitly stopped', async t => {
+  const f = await restoringClaude(t);
+  f.opening.close = () => { throw error('process_stop_timeout'); };
+  await assert.rejects(f.router.applyRouting('pane', { model: 'later' }), { code: 'process_stop_timeout' });
+  await f.pending;
+  await assert.rejects(f.router.start('pane', f.resume), { code: 'process_stop_timeout' });
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  await f.router.stop('pane', f.original.nativeRuntimeSessionId);
+  await f.router.start('other', f.resume);
+});
+
+async function timedOutRollback(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const closing = Promise.withResolvers(), exit = Promise.withResolvers();
+  t.after(() => exit.resolve());
+  const f = await restoringClaude(t);
+  const close = f.opening.close;
+  f.opening.close = () => { closing.resolve(); return exit.promise.then(close); };
+  const changed = f.router.applyRouting('pane', { model: 'later' });
+  await closing.promise;
+  t.mock.timers.tick(5000);
+  await assert.rejects(changed, { code: 'process_stop_timeout' });
+  return { ...f, exit: exit.resolve };
+}
+
+test('a late rollback exit keeps the conversation reserved until the isolated pane is forgotten', async t => {
+  const f = await timedOutRollback(t);
+  f.exit();
+  await f.pending;
+  await assert.rejects(f.router.start('pane', f.resume), { code: 'process_stop_timeout' });
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  await f.router.forget('pane');
+  await f.router.start('other', f.resume);
+});
+
+for (const action of ['forget', 'stop']) test(action + ' after a rollback timeout keeps the conversation reserved until the process exits', async t => {
+  const f = await timedOutRollback(t);
+  await f.pending;
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  const finished = f.router[action]('pane', f.original.nativeRuntimeSessionId).then(() => f.opening.closed);
+  await f.router.settled();
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  f.exit();
+  assert.equal(await finished, true);
+  await f.router.start('other', f.resume);
+});
+
+test('a model save replacing a rollback holds the original conversation before and after commit', async t => {
+  const f = await restoringClaude(t), started = Promise.withResolvers(), hold = Promise.withResolvers();
+  f.stages.set('claude', { started, hold });
+  const latest = f.router.applyRouting('pane', { model: 'latest' });
+  await started.promise;
+  f.stages.clear();
+  try { await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/); }
+  finally { hold.resolve(); await Promise.all([f.pending, latest]); }
+  await f.router.forget('other');
+  await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  assert.deepEqual([f.router.snapshot('pane').state, f.state().outcome], ['idle', 'switched']);
+});
+
+for (const action of ['forget', 'stop']) test(action + ' waits for the cancelled rollback to release its conversation before reopening', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await restoringClaude(t), closing = Promise.withResolvers(), exit = Promise.withResolvers();
+  const close = f.opening.close;
+  f.opening.close = () => { closing.resolve(); return exit.promise.then(close); };
+  const finished = f.router[action]('pane', f.original.nativeRuntimeSessionId).then(() => f.opening.closed);
+  await closing.promise;
+  try {
+    if (action === 'forget') {
+      t.mock.timers.tick(5001);
+      await f.pending;
+    }
+    await assert.rejects(f.router.start('other', f.resume), /正在其他终端运行/);
+  } finally { exit.resolve(); }
+  assert.equal(await finished, true);
+  await f.router.start('pane', f.resume);
+  await f.pending;
+  assert.equal(f.router.snapshot('pane').state, 'idle');
+});
+
+test('a draft timeout after a forced stop also restores the original lead', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const f = await busyClaude(t, { handoffTimeoutMs: 15 });
+  await f.route(agy);
+  t.mock.timers.tick(15);
+  await f.router.settled();
+  assert.deepEqual([f.state().cause, f.router.snapshot('pane').state, f.launches.at(-1).suppliedId], ['draft_handoff_timeout', 'idle', f.launches[0].id]);
+});
+
 test('owner and system inputs cannot enter the busy source while the destination warms', async t => {
   const f = await fixture(t, codex);
   f.source.state('running');
@@ -416,6 +567,10 @@ test('a failed process close cannot commit a ready target', async t => {
   await f.transfer(ownerDraft);
   assert.deepEqual([f.state().cause, f.hosts.get('pane').agent, f.runtimes.at(-1).closed], ['process_stop_timeout', 'codex', true]);
   assert.deepEqual(f.router.snapshot('pane').handoff.draft, ownerDraft);
+  const resume = { agent: codex.agent, resume: true, sessionId: f.launches[0].id };
+  await assert.rejects(f.router.start('other', resume), /正在其他终端运行/);
+  await assert.rejects(f.router.forget('pane'), { code: 'process_stop_timeout' });
+  await f.router.start('other', resume);
 });
 
 for (const recovery of ['auto reconnect', '/new', 'model fallback']) test('a failed close during ' + recovery + ' blocks another model and input', async t => {

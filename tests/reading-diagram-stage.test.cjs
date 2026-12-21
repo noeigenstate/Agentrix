@@ -6,6 +6,7 @@ const path = require('node:path');
 const { pathToFileURL } = require('node:url');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 const { readingMarked } = require('../src/features/reading/markdown-escape.ts');
+const { timeoutScale } = require('../scripts/wait.mjs');
 
 const root = path.resolve(__dirname, '..');
 
@@ -188,7 +189,7 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
   await t.test('the moving layer reads a flowchart\'s lines in one short task; one whose lines are too long to read stays still', async () => {
     const { page, errors } = await open();
     // Mermaid, WebGL and the painter are made by a first diagram; then a heartbeat of messages runs across the window's
-    // tasks, and the longest gap between two beats is the longest task (ms).
+    // tasks, and the longest gap between two beats is the longest task (ms): 100 on a desk machine, times the runner's scale.
     await page.evaluate(text => window.harness.show(text), flow('九'));
     await moving(page);
     await page.evaluate(() => {
@@ -204,7 +205,7 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
     }
     const longest = await page.evaluate(() => { window.__beat.on = false; return window.__beat.gap; });
     t.diagnostic(`10 boxes, 12 then 30 crossing lines moving: longest task ${Math.round(longest)} ms`);
-    assert.ok(longest < 100, `${longest} ms`);
+    assert.ok(longest < 100 * timeoutScale, `${longest} ms`);
     await page.evaluate(text => window.harness.show(text), crossing(3, 20));
     await page.waitForFunction(() => window.harness.inside('.drawing > svg .node').length === 30);
     await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));

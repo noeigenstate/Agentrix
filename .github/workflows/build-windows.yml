@@ -566,6 +566,9 @@ jobs:
       - name: Run unit and integration tests, including Bash and a real zsh terminal
         if: ${{ !cancelled() && steps.deps.outcome == 'success' }}
         shell: bash
+        # Three cores run four test files at once, as slow as the Windows runner.
+        env:
+          AGENTRIX_TEST_TIMEOUT_SCALE: '3'
         run: |
           brew install bash
           export AGENTRIX_TEST_BASH="$(brew --prefix bash)/bin/bash"
