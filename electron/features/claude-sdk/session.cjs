@@ -56,6 +56,7 @@ function createClaudeSession(spec, emit, dependencies) {
   let active, opening, preparing, closing, sdk, executable, version = null, release = false, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
+  let routingGeneration = 0, routing = null;
   let providerFailure = null, shellAbort = null, routeTold = null, keyRefused = false;
   // An SSH project's channel to the server (remote.cjs), whose Claude Code runs every query of this session.
   let remote = null;
@@ -98,19 +99,33 @@ function createClaudeSession(spec, emit, dependencies) {
   });
   const normalize = createNormalizer(publish, clean, captureReply), policy = createPolicy(spec, audit);
   function publishRouting(run, observed) {
-    if (observed === run.routingObserved) return;
+    if (routing || run.routingGeneration !== routingGeneration || observed === run.routingObserved) return;
     run.routingObserved = observed;
     const { model, effort, fast } = observed, settings = { model, effort, fast };
     // Claude Code reports no effort with a reply: the one in effect is then the one the session set (the seat's).
     publish('routing.updated', {
       declared: { model: spec.model || null, effort: spec.effort || null, fast: spec.fast ?? null },
-      effective: { ...settings, effort: effort ?? spec.effort ?? null }, observed: settings, reason: null,
+      effective: { model: model ?? observedModel, effort: effort ?? spec.effort ?? null, fast: fast ?? spec.fast ?? null }, observed: settings, reason: null,
     });
   }
   // The effort a turn really ran with, as Claude Code's hooks tell it: it is what the window then shows.
   function observeEffort(run, level) {
-    if (closed || active !== run) return;
+    if (closed || stopping || active !== run || run.closing || run.interruptedInputs) return;
     publishRouting(run, agentSettings(run.routingObserved, 'claude', { type: 'system', subtype: 'init', effort: level }));
+  }
+  // Stop belongs to the whole query and carries no user_message_uuid. After a switch, only Claude Code's
+  // prompt_id shared with UserPromptSubmit can tie it to this turn, even after the first new reply arrives.
+  function bindStopPrompt(run, hooks) {
+    let prompt;
+    hooks.UserPromptSubmit = [{ hooks: [async input => {
+      if (!input.agent_id && turnId && !routing && !run.interruptedInputs) prompt = { id: input.prompt_id, turnId, generation: routingGeneration };
+      return {};
+    }] }];
+    const [stop] = hooks.Stop[0].hooks;
+    hooks.Stop[0].hooks[0] = async input => {
+      if (run.rerouted && (!input.prompt_id || input.prompt_id !== prompt?.id || turnId !== prompt.turnId || routingGeneration !== prompt.generation)) return {};
+      return stop(input);
+    };
   }
   function receipt(id, status) {
     if (!sent.has(id) || sent.get(id) === status) return;
@@ -172,9 +187,32 @@ function createClaudeSession(spec, emit, dependencies) {
   function markInterrupted(run) {
     run.interruptedInputs ??= new Set(sent.keys());
   }
+  async function interrupt() {
+    const run = active, waiting = state === 'waiting';
+    const busy = run && !run.closing && (run.busy || turnId);
+    if (busy) markInterrupted(run);
+    requests.cancel();
+    const shellsStopped = stopShells(true);
+    if (busy || waiting && run && !run.closing) await run.query.interrupt();
+    await shellsStopped;
+  }
+  // The SDK acknowledges interrupt before it emits the final result. Keep the accounting reader alive until then.
+  async function stopForRouting(run) {
+    const end = run && !run.closing && (run.busy || turnId) ? run.stoppedResult ??= Promise.withResolvers() : null;
+    let stopped = false;
+    await waitWithin(Promise.all([interrupt(), end?.promise]).then(() => { stopped = true; }), spec.rpcTimeoutMs || 8000);
+    if (!stopped) throw new Error('interrupt_timeout');
+  }
   function unknownInput(ids = sent.keys()) {
     tellConsumed();
     for (const id of ids) if (pendingInput(id)) receipt(id, 'unknown');
+  }
+  function observeInit(run, message) {
+    if (routing || message.isReplay || run.routingGeneration !== routingGeneration) return;
+    const fast = message.fast_mode_state === 'on' ? true : message.fast_mode_state === 'off' ? false : null;
+    if (run.rerouted && (spec.model && message.model !== spec.model || fast != null && fast !== (spec.fast === true))) return;
+    run.model = observedModel = message.model || null;
+    publishRouting(run, { model: run.model, effort: run.routingObserved?.effort ?? null, fast });
   }
   function unavailable(message, run) {
     if (message.parent_tool_use_id || message.isSidechain) return;
@@ -239,6 +277,9 @@ function createClaudeSession(spec, emit, dependencies) {
     try {
       for await (const message of run.query) {
         if (closed || run.closing) break;
+        // Only a fresh prompt reopens stream observations on a reused query.
+        if (!routing && !message.isReplay && run.routingGeneration !== routingGeneration
+          && run.turnInputs?.some(input => input.clientMessageId === message.user_message_uuid)) run.routingGeneration = routingGeneration;
         if (message.type === 'system' && !message.parent_tool_use_id) {
           if (message.subtype === 'init') {
             run.slashCommands = Array.isArray(message.slash_commands) ? message.slash_commands : null;
@@ -250,11 +291,7 @@ function createClaudeSession(spec, emit, dependencies) {
           run.initialized = true; run.init = initFacts(message); providerId = message.session_id; stream.provider(providerId);
           apiObservedAt = now();
           onSession(providerId);
-          run.model = message.model || null;
-          observedModel = run.model;
-          const fast = message.fast_mode_state === 'on' ? true : message.fast_mode_state === 'off' ? false : null;
-          // The init names no effort: the one last seen under this seat stays the observation.
-          publishRouting(run, { model: run.model, effort: run.routingObserved?.effort ?? null, fast });
+          observeInit(run, message);
         }
         observeBackground(run, message);
         if (!run.initialized) {
@@ -345,9 +382,15 @@ function createClaudeSession(spec, emit, dependencies) {
         run.interruptedInputs = null; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
         rates.nativeEnd(); turnId = null; stream.turn(null);
+        if (run.rerouted) run.routingGeneration = null;
         if (interrupted) unknownInput(interrupted);
+        run.stoppedResult?.resolve(); run.stoppedResult = null;
+        if (interrupted && routing && message.queued_turn_count > 0) {
+          // A plain SDK interrupt leaves queued commands in the CLI. Retire that queue before new input can reach it.
+          idle = true; cancelQuery(run, 'routing_changed'); break;
+        }
         if (limited) {
-          run.busy = false; run.onStoppedResult?.(); unknownInput();
+          run.busy = false; unknownInput();
           if (run.background.size) { setState('idle'); continue; }
           idle = !stopping; cancelQuery(run, 'provider_limit'); break;
         }
@@ -361,7 +404,6 @@ function createClaudeSession(spec, emit, dependencies) {
         if (!(message.queued_turn_count > 0) && !unread) {
           run.busy = false;
 
-          run.onStoppedResult?.();
           if (spec.owner === 'dispatch' || stopping && !run.background.size) { idle = !stopping; cancelQuery(run, stopping ? 'stop' : 'idle'); break; }
           // The billing choice or the key changed during this turn: the query ends with it, so no automatic turn bills the old
           // credential and the next message opens one on the new. A query with background tasks keeps them (and its credential).
@@ -389,6 +431,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
       }
     } finally {
+      run.stoppedResult?.resolve();
       for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
       publish('context.compacting', { active: false });
       cancelQuery(run, 'ended');
@@ -450,7 +493,7 @@ function createClaudeSession(spec, emit, dependencies) {
     // Code's own sign-in (a Pro or Max plan).
     const key = dependencies.takesKey?.() === false ? null : credentials.read() || null;
     const run = { key, resumeId: providerId, abort: new AbortController(), initialized: false, closing: null,
-      generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(),
+      generation: dependencies.generation?.(), keyVersion: dependencies.credentialVersion?.(), routingGeneration,
       busy: false, background: new Map(), backgroundTools: new Map(), subagents: new Map(), stderr: stderrCollector(), turn: turnState() };
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
@@ -465,7 +508,7 @@ function createClaudeSession(spec, emit, dependencies) {
         onEffort: level => observeEffort(run, level),
         onTurnEnd: () => { run.turnEnded = true; },
         canUseTool: async (name, input, context) => {
-          if (closed || stopping || run.closing) return { behavior: 'deny', message: '会话已停止。' };
+          if (closed || stopping || run.closing || routing || run.interruptedInputs) return { behavior: 'deny', message: '会话已停止。' };
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
           const decision = policy(name, input);
           // A role asks as bypassPermissions would (a root CLI runs in the default mode); the owner's session as Settings say now.
@@ -475,6 +518,7 @@ function createClaudeSession(spec, emit, dependencies) {
           return decision.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: decision.reason };
         },
       });
+      bindStopPrompt(run, options.hooks);
       // A start that fails before its initialize answer is told with the end of the CLI's stderr.
       options.stderr = run.stderr.push;
       run.query = openQuery(sdk, run.queue, options);
@@ -536,8 +580,9 @@ function createClaudeSession(spec, emit, dependencies) {
     if (images.length) throw new Error('命令不能附带图片。');
     if (closed || stopping || !started || ['failed', 'stopped'].includes(state)) throw new Error('会话已停止。');
     const read = command === 'context' || command === 'status' ? async () => {
+      const generation = routingGeneration;
       const context = await (await optionsQuery(true)).query.getContextUsage();
-      if (typeof context?.model === 'string') observedModel = context.model;
+      if (!routing && generation === routingGeneration && typeof context?.model === 'string') observedModel = context.model;
       return context;
     } : null;
     // The question itself may be what creates the query, so what the query tells is read after it: a session with no query is lazy, not disconnected.
@@ -555,6 +600,7 @@ function createClaudeSession(spec, emit, dependencies) {
     if (typeof text !== 'string' || !text.trim() && !images.length) throw new Error('无效的消息。');
     if (closed || stopping || !started || ['failed', 'stopped'].includes(state)) throw new Error('会话已停止。');
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
+    while (routing) await routing;
     if (providerFailure) {
       if (spec.owner !== 'dispatch' && dependencies.providerReady?.()) providerFailure = null;
       else throw providerFailure;
@@ -582,6 +628,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
     if (!active.busy) await followPermissions(active);
+    while (routing) await routing;
     if (closed || stopping || !active) throw new Error('会话已停止。');
     if (sent.size >= 2000) {
       const inFlight = new Set((active.turnInputs || []).map(input => input.clientMessageId));
@@ -631,13 +678,16 @@ function createClaudeSession(spec, emit, dependencies) {
       setState('stopping'); requests.cancel();
       if (run?.busy && run.initialized && !run.closing) {
         // Interrupt can return the final cumulative usage; keep consuming only that result before closing.
-        const result = new Promise(resolve => { run.onStoppedResult = resolve; });
-        markInterrupted(run);
-        try { Promise.resolve(run.query.interrupt?.()).catch(() => {}); } catch { }
-        await waitWithin(result, 750); run.onStoppedResult = null;
+        const result = run.stoppedResult ??= Promise.withResolvers();
+        if (!run.interruptedInputs) {
+          markInterrupted(run);
+          try { Promise.resolve(run.query.interrupt?.()).catch(() => {}); } catch { }
+        }
+        await waitWithin(result.promise, 750);
       }
       // Full retirement owns cleanup; ordinary Stop still preserves live background work.
-      try { await stopBackground(); } catch { }
+      let backgroundError;
+      try { await stopBackground(); } catch (error) { backgroundError = error; }
       closed = true;
       if (run) cancelQuery(run, 'stop');
       tellConsumed();
@@ -645,12 +695,13 @@ function createClaudeSession(spec, emit, dependencies) {
       setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);
       remote?.connection.close();
+      if (backgroundError) throw backgroundError;
     })();
     return closing;
   }
   async function stopBackground() {
     const run = active;
-    if (!run?.background.size) return;
+    if (!run?.background.size || typeof run.query?.stopTask !== 'function') return;
     // A process exit alone does not stop Bash jobs on Windows. Ask the process which owns these task ids
     // to stop them and wait for its receipts before retiring that process. A helper launched by a background Bash is part of that task.
     let timer;
@@ -691,25 +742,48 @@ function createClaudeSession(spec, emit, dependencies) {
       return [...new Map(rows.map(row => [row.value, row])).values()];
     } catch (error) { error.message = clean(error.message); throw error; }
   }
-  async function applyRouting({ model, effort, fast }) {
+  function applyRouting({ model, effort, fast }) {
+    if (closed || stopping) return Promise.reject(new Error('会话已停止。'));
+    const observed = active?.routingObserved, sameFlags = effort === spec.effort && (fast === true) === (spec.fast === true);
+    if (!routing && sameFlags && model === spec.model && model === (observedModel ?? spec.model)
+      && effort === (observed?.effort ?? spec.effort) && (fast === true) === (observed?.fast ?? (spec.fast === true)))
+      return Promise.resolve(optionsSnapshot());
+    const generation = ++routingGeneration;
+    const task = changeRouting({ model, effort, fast }, generation, routing).finally(() => {
+      if (routing === task) routing = null;
+    });
+    routing = task;
+    return task;
+  }
+  async function changeRouting({ model, effort, fast }, generation, previous) {
+    if (previous) await previous.catch(() => {});
     // A query being prepared took its options from the seat before this one: it is set once ready. A ready query takes control
     // requests before its first reply (as followPermissions sets its mode), so the seat reaches it whether or not it has replied.
     if (preparing) await preparing.catch(() => {});
+    if (closed || stopping) throw new Error('会话已停止。');
+    if (active?.busy || turnId || state === 'waiting' || shellAbort) await stopForRouting(active);
+    if (closed || stopping || state === 'stopped' || state === 'failed') throw new Error('会话已停止。');
+    if (generation !== routingGeneration) return optionsSnapshot();
     const run = active;
     if (run && !run.closing) {
       try {
         await run.query.setModel(model || undefined);
+        if (closed || stopping) throw new Error('会话已停止。');
         await run.query.applyFlagSettings({ effortLevel: effort || null, fastMode: fast === true });
       } catch (error) {
+        if (closed || stopping) throw error;
         try { await run.query.setModel(spec.model || undefined); } catch {}
         try { await run.query.applyFlagSettings({ effortLevel: spec.effort || null, fastMode: spec.fast === true }); } catch {}
         throw error;
       }
     }
+    if (closed || stopping) throw new Error('会话已停止。');
+    if (generation !== routingGeneration) return optionsSnapshot();
     Object.assign(spec, { model, effort, fast });
+    observedModel = model || null;
     // The session answers with the new model and effort from now on: the window is told at once, before a reply shows it.
     // What Claude Code then reports (publishRouting) is the observation, and the effort seen under the old seat is no longer one.
-    if (run?.routingObserved?.effort) run.routingObserved = { ...run.routingObserved, effort: null };
+    if (run) { run.model = observedModel; run.routingObserved = null; run.rerouted = true; }
     publish('routing.updated', {
       declared: { model: model || null, effort: effort || null, fast: fast ?? null },
       effective: { model: model || null, effort: effort || null, fast: fast === true }, observed: { model: null, effort: null, fast: null }, reason: null,
@@ -727,7 +801,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (previous.command !== command) throw new Error('消息标识已用于其他命令。');
       return previous.task;
     }
-    if (state !== 'idle' || shellAbort || closed || preparing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
+    if (state !== 'idle' || shellAbort || closed || preparing || routing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
     if (shells.size >= 2000) {
       const oldest = [...shells].find(([, entry]) => entry.settled && !entry.reject);
       if (!oldest) throw new Error('会话消息过多，请启动新会话。');
@@ -835,14 +909,7 @@ function createClaudeSession(spec, emit, dependencies) {
       replay(history, silent);
       return { providerSessionId: providerId };
     },
-    connection,
-    async interrupt() {
-      const run = active;
-      if (run?.busy && !run.closing) markInterrupted(run);
-      await stopShells(true);
-      requests.cancel();
-      if (run?.interruptedInputs && active === run && !run.closing) await run.query.interrupt?.();
-    },
+    connection, interrupt,
   };
 }
 module.exports = { createClaudeSession, inputQueue };

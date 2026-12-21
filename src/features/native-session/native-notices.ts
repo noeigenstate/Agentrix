@@ -1,11 +1,11 @@
 // The lines the conversation gets from events that belong to no item: the context was compacted, a result was too large to keep, the host has a global
 // Codex rules file, and a Claude session runs on the sign-in in place of the saved key. native-model.ts makes them items (kind context-compacted /
-// item-dropped / host-rules / sign-in-route / conversation-missing, id notice:<sequence>); each is drawn as a
-// plain line of text, as a local command's output is, so it is seen without opening anything. They are no reply of the agent: the round's result is read
+// item-dropped / host-rules / sign-in-route / conversation-missing, id notice:<sequence>); each is an entry marked `notice`, which the feed draws as a
+// quiet line of its own with no speaker, so it is seen without opening anything. They are no reply of the agent: the round's result is read
 // without them (`isNotice`). A number no event carried is not written.
 import type { ConversationEntry } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
-import type { NativeItem } from './native-model.ts';
+import type { NativeItem, NativeModel } from './native-model.ts';
 
 const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null);
 // From ten thousand on, in the unit the language counts by (one decimal, ".0" dropped): 18 万 and 2.1 万, or 180k and 21k; the plain number below it.
@@ -51,3 +51,24 @@ export function noticeText(item: NativeItem) {
 }
 
 export const isNotice = (entry: Pick<ConversationEntry, 'id'>) => entry.id.startsWith('notice:');
+
+// Main tells of a CLI's global rules file each time one of its sessions starts; the owner is told once: again only when its path changed or a session
+// of that CLI opened without one since. The window remembers it by CLI (the view stores nothing), and each notice and opening is decided once, so a
+// redraw, a new snapshot or the view drawn again never takes back a line it showed.
+const toldRules = new Map<string, string>(), shownRules = new Map<string, boolean>(), openings = new Set<string>();
+
+// Whether an entry of this session's conversation is shown: every one but a rules notice the owner was told already.
+export function toldOnce(model: NativeModel) {
+  const session = model.identity?.runtimeSessionId ?? '', cli = model.identity?.provider ?? '';
+  if (model.opening === 'none' && !openings.has(session)) { openings.add(session); toldRules.delete(cli); }
+  return (entry: ConversationEntry) => {
+    const item = model.items[entry.id], key = `${session}/${entry.id}`;
+    if (item?.kind !== 'host-rules') return true;
+    if (!shownRules.has(key)) {
+      const path = String(item.content.path ?? '');
+      shownRules.set(key, path !== toldRules.get(cli));
+      toldRules.set(cli, path);
+    }
+    return shownRules.get(key)!;
+  };
+}

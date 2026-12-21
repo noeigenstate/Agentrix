@@ -4,7 +4,7 @@ const connecting = new WeakMap();
 // as it is now: the server keeps it for the cards of roles added or redefined since the session opened.
 function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, guide = null, t = text => text }) {
   if (remote.closed || remote.exited) return null;
-  // Publish the wait before the first await. Connected writes stay ordered, but only the newest save can retry.
+  // Connected writes stay ordered. Only the newest save can send a request or publish its receipt.
   const pending = { attempt: remote.routingPending?.attempt, cancel };
   remote.routingPending?.cancel();
   remote.routingPending = pending;
@@ -18,6 +18,7 @@ function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, g
     if (current()) delete remote.routingPending;
   }
   const applied = () => {
+    if (!current()) return;
     cancel();
     if (!active()) return;
     const previous = remote.appliedRouting?.conductor;
@@ -27,11 +28,11 @@ function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, g
     try { changed(typeof previous === 'boolean' && previous !== lead.conductor); }
     catch (error) { if (active()) failed(error); }
   };
-  const onLateSuccess = () => { if (current()) applied(); };
   const update = async () => {
-    if (!active() || (failures && !current())) return cancel();
+    if (!current()) return;
+    if (!active()) return cancel();
     try {
-      await remote.request('claude-lead', { claudeLead: lead, ...(guide && { guide }) }, { timeout: 15000, onLateSuccess });
+      await remote.request('claude-lead', { claudeLead: lead, ...(guide && { guide }) }, { timeout: 15000, onLateSuccess: applied });
     } catch {
       if (!active() || !current()) return cancel();
       // The worker acknowledges a complete replacement. Until it does, neither the saved nor the old seats are safe to admit.
@@ -40,8 +41,7 @@ function refreshRemoteRouting(remote, lead, routing, { bound, changed, failed, g
       if (++failures === 2) failed(new Error(t('团队设置已保存在本机，暂时无法确认服务器是否已应用，正在重试。')));
       return;
     }
-    if (failures) onLateSuccess();
-    else applied();
+    applied();
   };
   const enqueue = () => {
     pending.attempt = (pending.attempt || Promise.resolve()).catch(() => {}).then(update);

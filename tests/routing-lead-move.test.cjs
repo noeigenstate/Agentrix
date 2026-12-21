@@ -18,13 +18,19 @@ function fixture(t) {
 
 test('this conversation keeps its running lead when the orchestrator seat moves to another CLI', t => {
   const { store, save } = fixture(t);
-  store.seatSession = () => ({ projectId: 'p', sessionId: 'running' });
+  const session = { projectId: 'p', sessionId: 'running', confirmedLead: null };
+  store.seatSession = () => session;
   assert.equal((save('p', { model: 'claude-sonnet-5-5', effort: 'medium' })).ok, true);
   store.launch(store.getProjects()[0], false, 'running', { agent: 'claude', started: true });
-  const lead = () => { const { model, effort } = store.seatsInfo('p', 'terminal').current.orchestrator; return [model, effort]; };
-  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'medium']);
+  const lead = () => store.seatsInfo('p', 'terminal').current.orchestrator;
   assert.equal((save('p', { model: 'claude-sonnet-5-5', effort: 'high' })).ok, true);
-  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'high'], 'the same CLI still shows the seat it switches to');
+  assert.equal(lead().effort, 'medium', 'the launch seat holds until confirmation');
+  const latest = { model: 'claude-sonnet-5-5', effort: 'high', fast: false };
+  session.confirmedLead = { agent: 'claude', ...latest };
   assert.equal((save('p', { model: 'gpt-6.2-sol', effort: 'high' })).ok, true);
-  assert.equal(lead()[0], 'claude-sonnet-5-5', 'not Claude’s default: the model this conversation runs');
+  session.switchState = { fromAgent: 'claude', toAgent: 'codex', phase: 'preparing' };
+  assert.deepEqual(lead(), latest);
+  session.confirmedLead = { agent: 'codex', model: 'gpt-6.2-sol', effort: 'low', fast: 'ultrafast' };
+  assert.deepEqual(lead(), { model: 'gpt-6.2-sol', effort: 'low', fast: 'ultrafast' });
+  assert.equal(store.seatsInfo('ssh', 'terminal').current, null);
 });

@@ -61,9 +61,9 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // agentrix:new-conversation before the card shows the new session. Main says no more of the messages the old one still kept for somebody. Its answer can come
   // once the window knows of the new conversation already (leaveConversation): what the room and the owner said since is the new one's and stays, and the
   // owner's bubbles of the old one go by where each was sent.
-  const renew = async (words: string) => {
+  const renew = async (words: string, take: () => void) => {
     const answered = leaveConversation(terminalId, sessionId), refuse = refusalOf(words);
-    setRenewing(true); clear();
+    setRenewing(true); take();
     const result = await ask(terminalId, nativeBridge()?.newConversation?.(terminalId, sessionId));
     if (!result) return;
     if (result.ok) {
@@ -88,26 +88,30 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   const closePanel = () => { asked.current++; setPanel(null); };
   const refresh = () => { if (panel) void query(panel.command, false); };
 
-  // `action` is what `composerAction` found in `words`.
-  const run = async (action: ComposerAction, words: string) => {
+  // `action` is what `composerAction` found in `words`. Words that were never in the box (the owner's first message, sent before the session ran: fromBox
+  // false) leave the box alone when taken, and a refusal brings them into it; the box's own words are only told why, since they are still there.
+  const run = async (action: ComposerAction, words: string, fromBox = true) => {
     routingRequest.current++;
     setTold(null); onError(null);
+    const take = () => { if (fromBox) clear(); }, refuse = refusalOf(words), decline = (message: string) => (fromBox ? onError(message) : refuse(message));
+    if (action.kind === 'unsupported') return decline(t(action.reason));
     if (action.kind === 'routing') {
-      clear(); setMenu(null); closePanel();
+      setMenu(null); closePanel();
       const request = routingRequest.current;
       const target = { projectId, terminalId };
       const { info, notice } = await readRoutingCommand(target);
       if (request !== routingRequest.current) return;
-      setTold({ text: t(notice) });
-      if (info) openSeats({ ...target, info });
+      // Settings that could not be read open nothing and take nothing: the words stay for another try.
+      if (!info) return decline(t(notice));
+      take(); setTold({ text: t(notice) }); openSeats({ ...target, info });
       return;
     }
-    if (action.kind === 'new') return renew(words);
-    if (action.kind === 'panel') return query(action.command);
+    if (action.kind === 'new') return renew(words, take);
+    if (action.kind === 'panel') return query(action.command, fromBox);
     if (action.kind === 'shell') {
       if (!action.command) return;
-      clear();
-      const refuse = refusalOf(words), id = crypto.randomUUID(), result = await ask(terminalId, nativeBridge()?.shell?.(terminalId, sessionId, id, action.command));
+      take();
+      const id = crypto.randomUUID(), result = await ask(terminalId, nativeBridge()?.shell?.(terminalId, sessionId, id, action.command));
       // A refusal before the command ran gives the words back; one after it ran (its card has an exit code or output) must not, or Enter would run it again.
       if (!result || result.ok) return;
       const card = nativeItem(terminalId, `shell:${id}`)?.content;
@@ -115,8 +119,8 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
       return;
     }
     const { value } = action;
-    if (value && !optionPatch('permissions', value)) return onError(optionUsage());
-    clear();
+    if (value && !optionPatch('permissions', value)) return decline(optionUsage());
+    take();
     return value ? apply(value, words) : choices(words);
   };
   const choose = (value: string) => {

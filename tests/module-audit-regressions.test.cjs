@@ -64,7 +64,7 @@ test('SSH sends connected routing writes in order and an old acknowledgment cann
   bound = false;
   oldRelease.resolve();
   await old;
-  assert.deepEqual(changes, [false, true]);
+  assert.deepEqual(changes, [false]);
   assert.deepEqual(remote.appliedRouting.roles, ['two']);
 });
 

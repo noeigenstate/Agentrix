@@ -159,11 +159,11 @@ async function setConfig(peer, sessionId, configId, value) {
 }
 
 async function configure(peer, session, spec, hooks = {}) {
-  const { applied = () => {}, resumed = false, onFallback } = typeof hooks === 'function' ? { applied: hooks } : hooks;
+  const { applied, resumed = false, onFallback } = typeof hooks === 'function' ? { applied: hooks } : hooks;
   let options = session.configOptions, fallback = null;
   const select = async (id, value) => {
     options = await setConfig(peer, session.sessionId, id, value);
-    applied(options);
+    applied?.(options);
   };
   const applyChoice = async (id, value, kind) => {
     const option = config(options, id);
@@ -180,9 +180,15 @@ async function configure(peer, session, spec, hooks = {}) {
     }
   };
   const model = spec.model && localModel(spec.model);
+  const previousModel = config(options, 'model')?.currentValue;
   if (model && model !== 'default') await applyChoice('model', model, 'model');
   const effort = config(options, 'thought_level');
-  if (effort?.options?.length && spec.effort && spec.effort !== 'default') await applyChoice('thought_level', spec.effort, 'effort');
+  if (effort?.options?.length && spec.effort) {
+    if (spec.effort !== 'default' || choiceAvailable(effort, 'default')) await applyChoice('thought_level', spec.effort, 'effort');
+    // With only concrete levels, selecting the model supplies its default. A change of model already did that.
+    else if ((resumed || applied) && !fallback && previousModel && (!model || model === previousModel))
+      await select('model', previousModel);
+  }
   const mode = config(options, 'mode');
   if (mode && mode.currentValue !== 'default') {
     await select('mode', 'default');

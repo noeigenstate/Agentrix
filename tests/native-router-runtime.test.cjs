@@ -59,7 +59,12 @@ function fixture(config = {}, resolveSpec = (id, agent) => ({ projectId: 'p', te
     credentials: { clear: () => ({ saved: false }) }, create(spec, emit) {
       let state = 'stopped';
       const stream = createEventStream(spec, event => { events.push(event); emit(event); }, () => 100);
-      const runtime = { async start() { if (claude.fail) throw Object.assign(new Error(), { code: claude.fail }); state = 'idle'; stream.publish('session.state', { state, reason: null }); },
+      const runtime = { async start() {
+        if (claude.fail) throw Object.assign(new Error(), { code: claude.fail });
+        state = 'idle';
+        stream.publish('session.state', { state, reason: null });
+        return { providerSessionId: spec.providerSessionId ?? spec.runtimeSessionId };
+      },
         resume() { return this.start(); }, send(input) { return input; }, interrupt() { return 'interrupted'; }, answer(id, answer) { return { id, answer }; },
         snapshot() { return { ...stream.snapshot(), state }; }, async close() { state = 'stopped'; } };
       created.push({ spec, runtime }); return runtime;
@@ -91,19 +96,108 @@ test('a runtime construction error leaves the restored thread free for another t
   assert.ok((await router.start('other', { agent: 'codex', resume: true })).runtimeSessionId);
 });
 
-test('the router retries the same seat after a rejected routing update', async t => {
+for (const failure of ['refused', 'unsupported', 'timeout']) test('the router resumes the same conversation after a routing change is ' + failure, async t => {
+  const { router, created } = fixture({}, id => ({ projectId: 'p', terminalId: id, providerSessionId: 'original' }));
+  t.after(() => router.close());
+  await router.start('t', { agent: 'codex', resume: true });
+  const { runtime } = created[0], routing = { model: 'synthetic', effort: 'medium', fast: true };
+  const started = Promise.withResolvers(), close = runtime.close;
+  runtime.close = async () => { assert.equal(created.length, 1); await close(); };
+  if (failure === 'timeout') {
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    runtime.applyRouting = () => { started.resolve(); return new Promise(() => {}); };
+  } else if (failure === 'refused') runtime.applyRouting = async () => { throw new Error('rpc_failed'); };
+  const change = router.applyRouting('t', routing);
+  if (failure === 'timeout') { await started.promise; t.mock.timers.tick(5000); }
+  assert.deepEqual(await change, routing);
+  assert.partialDeepStrictEqual(created[1].spec, { providerSessionId: 'original', ...routing });
+  assert.equal(await router.applyRouting('t', routing), null);
+  assert.equal(created.length, 2);
+});
+
+test('only the latest saved effort and speed become visible or allow another input', async t => {
   const { router, created } = fixture();
   t.after(() => router.close());
-  await router.start('t', { agent: 'codex' });
-  const { spec, runtime } = created[0], routing = { model: 'synthetic', effort: 'medium', fast: true };
-  let calls = 0;
-  runtime.applyRouting = async value => { if (++calls === 1) throw new Error('rpc_failed'); return value; };
-  await assert.rejects(router.applyRouting('t', routing), { message: 'rpc_failed' });
-  assert.equal(spec.model, undefined);
-  assert.deepEqual(await router.applyRouting('t', routing), routing);
-  assert.equal(spec.model, routing.model);
-  assert.equal(await router.applyRouting('t', routing), null);
-  assert.equal(calls, 2);
+  const { runtimeSessionId } = await router.start('t', { agent: 'codex' });
+  const { runtime, spec } = created[0], first = Promise.withResolvers(), started = Promise.withResolvers();
+  const last = Promise.withResolvers(), applying = Promise.withResolvers();
+  runtime.applyRouting = options => {
+    if (options.effort === 'medium') { started.resolve(); return first.promise; }
+    applying.resolve();
+    return last.promise;
+  };
+  const earlier = router.applyRouting('t', { effort: 'medium' });
+  await started.promise;
+  const prior = router.switchState('t').changeId;
+  const latest = router.applyRouting('t', { effort: 'high', fast: 'ultrafast' });
+  first.resolve();
+  await applying.promise;
+  assert.equal(spec.effort, undefined);
+  assert.ok(router.switchState('t').changeId > prior);
+  assert.partialDeepStrictEqual(router.switchState('t'), { phase: 'switching', toEffort: 'high', toFast: 'ultrafast' });
+  assert.equal((await router.send('t', runtimeSessionId, { clientMessageId: 'hold', text: 'next' }, 'owner')).status, 'rejected');
+  last.resolve();
+  await Promise.all([earlier, latest]);
+  assert.deepEqual([spec.effort, spec.fast, router.switchState('t').outcome], ['high', 'ultrafast', 'switched']);
+});
+
+function holdNextOpen(claude, method = 'start') {
+  const create = claude.create, started = Promise.withResolvers();
+  claude.create = (...args) => {
+    const runtime = create(...args);
+    claude.create = create;
+    runtime[method] = () => { started.resolve(runtime); return new Promise(() => {}); };
+    return runtime;
+  };
+  return started.promise;
+}
+
+test('a third model waits for the cancelled resume to exit while another pane can still reconnect', async t => {
+  const { router, claude, created } = fixture({}, id => ({ projectId: 'p', terminalId: id, providerSessionId: id }));
+  const closing = Promise.withResolvers(), exit = Promise.withResolvers();
+  t.after(() => { exit.resolve(); return router.close(); });
+  const { runtimeSessionId } = await router.start('t', { agent: 'codex', resume: true });
+  const started = holdNextOpen(claude, 'resume');
+  const second = router.applyRouting('t', { model: 'B' });
+  (await started).close = () => { closing.resolve(); return exit.promise; };
+  const third = router.applyRouting('t', { model: 'C' });
+  await closing.promise;
+  await router.start('other', { agent: 'codex', resume: true });
+  await router.applyRouting('other', { model: 'independent' });
+  const models = () => created.filter(row => row.spec.providerSessionId === 't').map(row => row.spec.model);
+  const held = await router.send('t', runtimeSessionId, { clientMessageId: 'hold', text: 'wait' }, 'owner');
+  assert.deepEqual([models(), held.reason], [[undefined, 'B'], 'switch_in_progress']);
+  exit.resolve();
+  await Promise.all([second, third]);
+  assert.deepEqual([models(), router.switchState('t').outcome], [[undefined, 'B', 'C'], 'switched']);
+});
+
+test('returning to the original seat during startup finishes that launch and allows the first input', async t => {
+  const { router, claude, created } = fixture({}, terminalId => ({ projectId: 'p', terminalId, model: 'A' }));
+  t.after(() => router.close());
+  const started = holdNextOpen(claude);
+  const opening = router.start('t', { agent: 'codex' });
+  await started;
+  const away = router.reconcileLead('p', new Set(['t']));
+  await router.applyRouting('t', { model: 'A' });
+  const { runtimeSessionId } = await opening;
+  await away;
+  const input = { clientMessageId: 'first', text: 'ready' };
+  assert.deepEqual([router.snapshot('t').state, created.at(-1).spec.model], ['idle', 'A']);
+  assert.deepEqual(await router.send('t', runtimeSessionId, input, 'owner'), input);
+});
+
+for (const fresh of [false, true]) test('a save cancels an unfinished ' + (fresh ? '/new' : 'start') + ' and takes the latest seat', async t => {
+  const { router, claude, created } = fixture();
+  t.after(() => router.close());
+  const initial = fresh && await router.start('t', { agent: 'codex' });
+  const started = holdNextOpen(claude);
+  const opening = fresh ? router.newConversation('t', initial.runtimeSessionId) : router.start('t', { agent: 'codex' });
+  const close = t.mock.method(await started, 'close');
+  await router.applyRouting('t', { model: 'later', fast: true });
+  const { runtimeSessionId } = await opening;
+  assert.equal(close.mock.callCount(), 1);
+  assert.partialDeepStrictEqual(created.at(-1).spec, { runtimeSessionId, model: 'later', fast: true });
 });
 
 test('a rejected native input keeps its reason when the router records the unsent draft', async t => {

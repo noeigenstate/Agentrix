@@ -35,8 +35,11 @@ function useInstalledAgents(local: boolean) {
   return local ? agents : null;
 }
 
-export function ProjectTerminals({ project, visible: projectVisible = true, focused, fontSize, activeId, setActiveId, onExpand, onAction, onError, onOpenLink, roleNotice }: {
+export function ProjectTerminals({ project, visible: projectVisible = true, paused = false, focused, fontSize, activeId, setActiveId, onExpand, onAction, onError,
+  onOpenLink, roleNotice }: {
   project: Project; visible?: boolean; focused: boolean; fontSize: number; activeId: string | null; setActiveId: (id: string) => void; onExpand: () => void;
+  // Another project is expanded: each native view rests (no redraws, no clock) until the card shows again; its handoff stays bound below.
+  paused?: boolean;
   roleNotice?: RolePermissionsNotice & { dismiss: () => void; onShown?: () => void };
   onAction: <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
   onError: (message: string) => void; onOpenLink: (projectId: string, target: string) => void;
@@ -96,7 +99,8 @@ export function ProjectTerminals({ project, visible: projectVisible = true, focu
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId}
             fontSize={fontSize} focused={focused && selected === terminal.id && !terminal.agentStarting}
             onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
-            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} switchState={terminal.switchState} handoff={handoff}
+            : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} paused={paused}
+              switchState={terminal.switchState} handoff={handoff}
               decision={terminal.awaitingDecision ?? null} roleAwaiting={!!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting))}
               onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.

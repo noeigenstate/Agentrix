@@ -1,6 +1,7 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { randomUUID } = require('node:crypto');
+const { isDeepStrictEqual } = require('node:util');
 const { normalizeSSH } = require('./ssh-config.cjs');
 const { CODEX_PERMISSIONS } = require('./codex-permissions.cjs');
 const { AGY_PERMISSIONS } = require('./agy-permissions.mjs');
@@ -186,6 +187,11 @@ function readWorkspace(filename, warn) {
     return undefined;
   }
   return value;
+}
+
+function completionChanges(project, expected, { acknowledge = false } = {}) {
+  const unread = acknowledge ? 0 : project.unread;
+  if (project.completionArmed !== expected || project.unread !== unread) return { completionArmed: expected, unread };
 }
 
 class WorkspaceStore {
@@ -375,7 +381,7 @@ class WorkspaceStore {
     }
   }
 
-  setRestore(id, patch) {
+  setRestore(id, patch, turn) {
     const found = this.findTerminal(id);
     if (!found) return;
     const { project, record } = found;
@@ -409,13 +415,20 @@ class WorkspaceStore {
     const promoted = record === project && patch.primaryClosed === true && this.promoteSoleSshTerminal(project);
     const newQuotaAgent = next.threadId && hasFocusedQuota(next.agent) && !project.quotaAgents?.includes(next.agent);
     if (newQuotaAgent) (project.quotaAgents ??= []).push(next.agent);
-    if (!promoted && !newQuotaAgent && JSON.stringify(next) === JSON.stringify(record.restore) && wasClosed === project.primaryTerminalClosed) return;
+    // A turn's activity can report the same thread with interrupted and nativeTransport in a different order.
+    if (!promoted && !newQuotaAgent && wasClosed === project.primaryTerminalClosed && isDeepStrictEqual(next, record.restore)) return;
     record.restore = next;
-    this.saveRestore();
+    this.saveRestore(project, turn);
   }
 
-  saveRestore() {
-    try { this.save(); }
+  saveRestore(project, turn) {
+    try {
+      // A failed joint write rolls back only completion. The turn handler still calls expectCompletion,
+      // which then retries it, while the restore marker retains its own retry below.
+      const changes = turn && completionChanges(project, true, turn);
+      if (changes) this.#saveChanges(project, changes);
+      else this.save();
+    }
     catch (error) {
       if (this.restoreRetry) return;
       this.restoreDirty = true;
@@ -484,12 +497,11 @@ class WorkspaceStore {
     this.#saveProjects(ids.map(id => records.get(id)));
   }
 
-  expectCompletion(id, expected = true, { acknowledge = false } = {}) {
+  expectCompletion(id, expected = true, options) {
     const project = this.projects.find(p => p.id === id);
     if (!project) return;
-    const unread = acknowledge ? 0 : project.unread;
-    if (project.completionArmed === expected && project.unread === unread) return;
-    this.#saveChanges(project, { completionArmed: expected, unread });
+    const changes = completionChanges(project, expected, options);
+    if (changes) this.#saveChanges(project, changes);
   }
 
   complete(id, eventId, now = Date.now()) {
@@ -506,8 +518,9 @@ class WorkspaceStore {
   acknowledge(id) {
     // Viewing a project already read writes nothing: each save rewrites the whole workspace, project pictures included.
     const project = this.projects.find(p => p.id === id);
-    if (!project?.unread) return;
+    if (!project?.unread) return false;
     this.#saveChanges(project, { unread: 0 });
+    return true;
   }
 
   remove(id) {

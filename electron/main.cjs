@@ -8,7 +8,7 @@ if (!app.requestSingleInstanceLock()) {
 
 const { createCodexServices, createClaudeAccountService, createCliChecks, createModelProbes } = require('./features/agents/usage-host.cjs');
 const { registerApplicationIpc } = require('./app/application-ipc.cjs');
-const { createRoomHistory } = require('./app/room-history.cjs');
+const { createRoomHistory, isWorkspaceLoaded } = require('./app/room-history.cjs');
 const { createRoomHost } = require('./app/room-host.cjs');
 const { readLeadRoles } = require('./features/agents/lead-runs.cjs');
 const { stderrTail } = require('./features/agents/start-failure.cjs');
@@ -157,7 +157,7 @@ const memberAvailability = createMemberAvailability({
 const memory = createMainMemory({ userData: app.getPath('userData'), report: message => report(t(message)) });
 const rooms = createRoomHistory({ userData: app.getPath('userData'), memory, legacyAgent: legacyRestoreAgent,
   readRoomRecords: (project, filter, cwd) => memory.openProjectMemory(project, 'room-records', filter, cwd),
-  findTerminal: id => store?.findTerminal(id), loaded: () => !!store, getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });
+  findTerminal: id => store?.findTerminal(id), loaded: () => host.workspaceLoaded, getSession: id => sessions.get(id), report, publish: packet => send('room:entries', packet) });
 // Dispatched runs' facts and role sessions come from the project record (journal.jsonl is no longer read).
 const runFacts = createRunFacts({ memory, userData: app.getPath('userData'), projectOf: terminalId => store?.findTerminal(terminalId)?.project || null });
 useWorkerSessions(runFacts.workerSessions);
@@ -275,7 +275,7 @@ const host = {
   handoffFile, withoutEmptyHandoff, integrationDir, platform: process.platform,
   dispatchRefused: reportDispatchRefusal, sameDirectory,
   get store() { return store; }, get quitting() { return quitting; }, get eventServer() { return eventServer; },
-  get workspaceLoaded() { return !!store && !store.readOnly; },
+  get workspaceLoaded() { return isWorkspaceLoaded(store); },
   get controlAddress() { return controlAddress; }, set controlAddress(value) { controlAddress = value; },
   get claudeRuntime() { return claudeRuntime; }, set claudeRuntime(value) { claudeRuntime = value; },
   get shellPathReady() { return shellPathReady; },
@@ -507,9 +507,13 @@ app.whenReady()
       checkRemote: (id, agent) => nativeSessions.remoteCheck(id, agent),
       seatSession: id => {
         const session = sessions.get(id), spec = nativeSpecs.get(id);
-        return session && session.status !== 'exited' && session.cliActive
-          ? { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
-            appliedRouting: session.remoteConnection?.appliedRouting } : null;
+        if (!session || session.status === 'exited' || !session.cliActive) return null;
+        const confirmed = session.agentSettings;
+        const confirmedLead = confirmed && (confirmed.model != null || confirmed.effort != null || confirmed.fast != null)
+          ? { agent: session.agent || null, model: confirmed.model ?? null, effort: confirmed.effort ?? null, fast: confirmed.fast ?? null }
+          : null;
+        return { projectId: session.projectId, sessionId: session.skillSessionId || spec?.sessionId || session.sessionId,
+          appliedRouting: session.remoteConnection?.appliedRouting, confirmedLead, switchState: session.switchState || null };
       },
       getProjects: () => store.projects, getAgents: () => agents.getState(), getUsedSeats: runFacts.readUsedSeats,
       changed: (leadMoves, savedProjectId) => {

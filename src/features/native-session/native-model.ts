@@ -58,6 +58,9 @@ export type NativeModel = {
   // The last notice that routing runs other than asked (null until one): the view tells it once per sequence. A live one of either kind; a replayed
   // one only as main's fallback sentence while it is still the latest routing state with no turn after it (a snapshot taken right after a resume).
   routingNotice: RoutingNotice | null;
+  // How the session opened, as this model saw it from its first state: 'opening' while it starts, then whether main told of the CLI's global rules file
+  // before it was ready ('rules') or not ('none'); null when its first state was not 'starting' (a snapshot's tail), so nothing is said of it.
+  opening: 'opening' | 'rules' | 'none' | null;
   // The session's earlier events main keeps out of the snapshot's tail: whether there are any, the cursor that asks for the page before, and that ask.
   history: NativeHistory;
 };
@@ -69,7 +72,7 @@ const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: fa
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null,
   order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
-  limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, history: NO_HISTORY,
+  limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, opening: null, history: NO_HISTORY,
 });
 
 const SEND_STATES = new Set(['starting', 'idle', 'running', 'waiting']);
@@ -158,6 +161,8 @@ function handle(draft: NativeModel, event: AgentEvent) {
   switch (event.type) {
     case 'session.state': {
       const state = text(payload.state) ?? 'unknown';
+      if (!draft.session && state === 'starting') draft.opening = 'opening';
+      else if (draft.opening === 'opening' && state !== 'starting') draft.opening = 'none';
       draft.session = { state, reason: text(payload.reason) };
       if (OVER_STATES.has(state)) { draft.requests = []; draft.compacting = false; draft.round = null; }
       break;
@@ -208,8 +213,10 @@ function handle(draft: NativeModel, event: AgentEvent) {
       break;
     case 'item.dropped': note(draft, event, 'item-dropped', { bytes: count(payload.bytes) }); break;
     case 'session.notice':
-      if (payload.code === 'host_rules') note(draft, event, 'host-rules', { path: text(payload.path) });
-      else if (payload.code === 'sign_in_route') note(draft, event, 'sign-in-route', { reason: text(payload.reason) });
+      if (payload.code === 'host_rules') {
+        note(draft, event, 'host-rules', { path: text(payload.path) });
+        if (draft.opening === 'opening') draft.opening = 'rules';
+      } else if (payload.code === 'sign_in_route') note(draft, event, 'sign-in-route', { reason: text(payload.reason) });
       else if (payload.code === 'conversation_missing') note(draft, event, 'conversation-missing', {});
       break;
     case 'error': draft.error = { code: text(payload.code), message: text(payload.message) ?? '', willRetry: payload.willRetry === true }; break;

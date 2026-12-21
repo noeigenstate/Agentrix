@@ -333,51 +333,71 @@ class AgySession {
     this.checkOpen();
     if ((!betweenTurns && (this.state !== 'idle' || this.routingChanges.length)) || this.configuring)
       throw errorWithCode('agy_session_busy', '请等待当前操作完成后再切换模型或强度。');
-    const current = this.modelOptions();
-    const models = betweenTurns ? configChoices(this.options, 'model', modelKey) : current.models;
+    const options = this.stagedOptions || this.options;
+    if (this.stagedOptions && !patch.model) patch = { ...patch, model: this.routing.effective.model };
+    const models = betweenTurns ? configChoices(options, 'model', modelKey) : this.modelOptions().models;
     if (patch.model !== undefined && !models.some(option => option.value === patch.model)) throw errorWithCode('agy_invalid_model');
-    if (patch.model === undefined && !current.efforts.some(option => option.value === patch.effort)) throw errorWithCode('agy_invalid_effort');
-    if (patch.model === current.model) patch = { ...patch, model: undefined };
-    if (patch.model === undefined && (patch.effort === undefined || patch.effort === current.effort)) return current;
+    if (patch.model === undefined && patch.effort !== 'default' && !configChoices(options, 'thought_level').some(option => option.value === patch.effort))
+      throw errorWithCode('agy_invalid_effort');
+    if (!this.stagedOptions && this.matchesRouting(patch)) return this.modelOptions();
+    const pending = this.routingChanges.at(-1);
     this.configuring = true;
     try {
-      this.options = await configure(this.connection.rpc, { sessionId: this.sessionId, configOptions: this.options }, patch,
-        options => { this.options = options; });
-      if (patch.effort && effectiveOptions(this.options).effort !== patch.effort) throw errorWithCode('agy_invalid_effort');
+      // The model and level have separate receipts. Keep partial progress private for the next change.
+      const next = await configure(this.connection.rpc, { sessionId: this.sessionId, configOptions: options }, patch,
+        applied => { this.stagedOptions = applied; });
+      const effective = effectiveOptions(next);
+      if (patch.effort && patch.effort !== 'default' && effective.effort !== patch.effort) throw errorWithCode('agy_invalid_effort');
       this.checkOpen();
-    } finally {
-      this.configuring = false;
-      if (!this.closing && !this.disconnected) {
-        const effective = effectiveOptions(this.options);
-        this.routing = { declared: { ...effective, fast: null }, effective };
+      if (pending === this.routingChanges.at(-1)) {
+        this.options = next;
+        this.stagedOptions = null;
+        this.routing = { declared: { ...effective, effort: patch.effort ?? effective.effort, fast: null }, effective };
         this.model(null);
       }
+    } finally {
+      this.configuring = false;
       if (!betweenTurns && this.routingChanges.length) this.turns.pump();
     }
     return this.modelOptions();
   }
 
+  matchesRouting({ model, effort }) {
+    const { declared, effective, observed } = this.routing;
+    if (model && observed?.model && observed.model !== model || effort && effort !== 'default' && observed?.effort && observed.effort !== effort) return false;
+    return (!model || model === effective.model) && (!effort || effort === effective.effort
+      || effort === 'default' && (effective.effort == null || declared.effort === 'default'));
+  }
+
   async applyRouting({ model, effort }) {
-    await this.opening;
+    if (!this.routing) await this.opening;
     this.checkOpen();
-    return new Promise((resolve, reject) => {
-      this.routingChanges.push({ patch: { ...(model && { model }), ...(effort && effort !== 'default' && { effort }) }, resolve, reject });
-      this.turns.pump();
-    });
+    if (!this.routing) throw errorWithCode('agy_session_busy');
+    const patch = { ...(model && { model }), ...(effort && { effort }) };
+    if (!this.configuring && !this.stagedOptions && !this.routingChanges.length && this.matchesRouting(patch)) return this.modelOptions();
+    const change = { patch, ...Promise.withResolvers() };
+    this.routingChanges.push(change);
+    if (this.routingChanges.length === 1) {
+      void this.turns.interrupt().catch(error => this.disconnect(errorCode(error)));
+    }
+    this.turns.pump();
+    return change.promise;
   }
 
   applyPendingRouting() {
-    const pending = this.routingChanges[0];
+    const pending = this.routingChanges.at(-1);
     if (!pending) return false;
-    if (!pending.started && !this.configuring) {
-      pending.started = true;
-      const { patch, resolve, reject } = pending;
-      const applied = Object.keys(patch).length ? this.setModelOptions(patch, true) : Promise.resolve(this.modelOptions());
-      void applied.then(resolve, reject).finally(() => {
-        if (this.routingChanges[0] === pending) this.routingChanges.shift();
-        this.turns.pump();
-      });
-    }
+    if (this.applying || this.configuring) return true;
+    this.applying = true;
+    const settle = (method, value) => {
+      this.applying = false;
+      if (this.routingChanges.at(-1) === pending) {
+        if (method === 'reject') this.turns.rejectQueue();
+        for (const change of this.routingChanges.splice(0)) change[method](value);
+      }
+      this.turns.pump();
+    };
+    void this.setModelOptions(pending.patch, true).then(value => settle('resolve', value), error => settle('reject', error));
     return true;
   }
 
@@ -398,7 +418,8 @@ class AgySession {
     if (this.spec.owner === 'dispatch' && input?.images?.length && !this.imagePrompts) {
       return Promise.resolve({ clientMessageId: input.clientMessageId, status: 'rejected', reason: '这个角色收不了图片：当前 Antigravity 会话没有提供图片输入。' });
     }
-    const available = !this.closing && (!this.configuring || this.routingChanges.length > 0) && ['idle', 'running', 'waiting'].includes(this.state);
+    const available = !this.closing && ((!this.configuring && !this.stagedOptions) || this.routingChanges.length > 0)
+      && ['idle', 'running', 'waiting'].includes(this.state);
     return this.turns.send(input, available);
   }
   interrupt(options) { return this.turns.interrupt(options); }

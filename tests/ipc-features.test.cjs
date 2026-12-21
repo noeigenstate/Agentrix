@@ -20,7 +20,14 @@ test('updates latch precedes editor confirmation and resets on cancellation and 
   const h = handlers(), calls = [];
   let resolveEditor, quitting = false, response = 0, fail = false;
   const controller = require('../electron/features/updates/ipc.cjs').registerUpdatesIpc({ ...h,
-    updateManager: { canInstall: () => true, install: () => { calls.push('install'); if (fail) throw new Error('install failed'); } },
+    updateManager: {
+      assertCanInstall() {},
+      install(beforeQuit) {
+        beforeQuit();
+        calls.push('install');
+        if (fail) throw new Error('install failed');
+      },
+    },
     allowEditorClose: () => new Promise(resolve => { calls.push('editor'); resolveEditor = resolve; }),
     liveTerminalCount: () => 1, getWindow: () => 'window', t: text => text,
     dialog: { showMessageBox: async window => { assert.equal(window, 'window'); calls.push('terminals'); return { response }; } },

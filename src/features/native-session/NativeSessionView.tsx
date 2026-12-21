@@ -9,6 +9,7 @@ import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } fro
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 import { t } from '../../shared/i18n';
+import { motionReduced } from '../../shared/motion.ts';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { actionText } from '../agents/action-text';
@@ -21,6 +22,7 @@ import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMa
   PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
+import type { LeadReceipts } from '../room/RoomLive';
 import { conversationIn, deliveryTold, personOf, type RoomMember } from '../../shared/room-types.ts';
 import type { ConversationEntry, OwnerDecision } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
@@ -31,7 +33,7 @@ import { answerSend, asDraft, blankDraft, bringBack, draftOf, draftsOf, emptyBox
 import { takeFirstMessage } from '../../shared/first-message.ts';
 import { nativeEntries, nativePending, nextQueued, runningStep, sentTexts, shellRound, type NativePending, type SentMessage } from './native-entries.ts';
 import { composerAction, type ListLine } from './native-composer.ts';
-import { isNotice } from './native-notices.ts';
+import { isNotice, toldOnce } from './native-notices.ts';
 import { canSend, isCutOff, isOver, isWorking, type NativeModel, type RoutingNotice } from './native-model.ts';
 import { NativeCutOff } from './NativeCutOff';
 import { MAX_PICTURES, readPictures } from './native-pictures.ts';
@@ -81,6 +83,24 @@ function useSteady<A extends unknown[], R>(run: (...args: A) => R) {
   return useCallback((...args: A) => latest.current(...args), []);
 }
 
+// What the conversation is drawn from, made again when its values change; while its card is hidden behind an expanded project (paused) it stays as it was
+// made once hidden, and the moment the card shows again it is made anew.
+function useHeld<T>(paused: boolean, make: () => T, values: readonly unknown[]): T {
+  const held = useRef<{ paused: boolean; value: T } | null>(null);
+  return useMemo(() => paused && held.current?.paused ? held.current.value : (held.current = { paused, value: make() }).value,
+    [paused, ...values]); // eslint-disable-line react-hooks/exhaustive-deps -- the values are the caller's
+}
+
+// The lead's messages that went to members as well, each with the members' receipts on its bubble, by the id this window sent it under.
+const NO_RECEIPTS: LeadReceipts = new Map();
+function withMembers(model: NativeModel, entries: ConversationEntry[], receipts: LeadReceipts): ConversationEntry[] {
+  if (!receipts.size) return entries;
+  return entries.map(entry => {
+    const id = entry.role === 'user' ? model.items[entry.id]?.content.clientMessageId : undefined, deliveries = typeof id === 'string' ? receipts.get(id) : undefined;
+    return deliveries ? { ...entry, deliveries } : entry;
+  });
+}
+
 // The requests that came while the session was shown, from the last commit's: those it was restored or opened with are only learned.
 type Requests = { known: ReadonlySet<string>; fresh: ReadonlySet<string> };
 function useNewRequests(ids: readonly string[], restoring: boolean) {
@@ -97,10 +117,14 @@ function useNewRequests(ids: readonly string[], restoring: boolean) {
 // Everything the conversation and the lines at its end are drawn from; the handlers are steady (useSteady).
 type ConversationView = {
   terminalId: string; projectId: string; sessionId: string; kind: AgentProvider; transport: string; model: NativeModel; entries: ConversationEntry[];
-  pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; roleAwaiting: boolean; speaker: ReturnType<typeof useLeadSpeaker>;
-  // open: a message can go; writable: the draft can be changed, also while a switch takes no message.
-  open: boolean; writable: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
+  // The entries grouped once, for the window over them and the feed alike.
+  grouped: ReturnType<typeof blocks>; pending: NativePending; change: SwitchState | null; decision: OwnerDecision | null; roleAwaiting: boolean; speaker: ReturnType<typeof useLeadSpeaker>;
+  // open: a message can go; writable: the draft can be changed, also while a switch takes no message; locked: a switch is under way, so the old session's
+  // requests wait unanswered (main settles them as it stops that session).
+  open: boolean; writable: boolean; locked: boolean; working: boolean; waiting: boolean; settled: boolean; result: ReturnType<typeof latestResult>; stopped: boolean; unknown: boolean;
   errorLine: string | null; retrying: boolean; noticeLine: string; checkNotice: boolean; roomInserts: readonly FeedInsert[];
+  // The members' receipts of the lead's messages that went to them as well (withMembers), and whether the card is hidden (its clocks wait).
+  receipts: LeadReceipts; paused: boolean;
   // Still replayed or restored (nothing enters with motion), and the requests that came while the session was shown (each rises in once).
   restoring: boolean; newRequests: ReadonlySet<string>;
   // The first block drawn, whether the room's history above waits, and whether the conversation has earlier blocks or pages of its own.
@@ -121,7 +145,7 @@ function conversationOf(view: ConversationView) {
   const round = model.round;
   const status = view.waiting ? <div className="reading-status is-waiting" role="status">{t('等你确认')}</div>
     : working ? <WorkingLine key={round ? `${sessionId}:${round.id}:${round.startedAt}` : sessionId} agent={kind} startedAt={round?.startedAt} lastActivityAt={round?.lastActivityAt}
-      sessionId={sessionId} waiting={model.requests.length > 0 || !!view.decision || view.roleAwaiting}
+      sessionId={sessionId} waiting={model.requests.length > 0 || !!view.decision || view.roleAwaiting} paused={view.paused}
       label={model.compacting ? t('正在压缩上下文') : roleLabel ?? (step ? t('正在{step}', { step: actionText(step) }) : t('正在思考'))} />
     : view.decision ? <OwnerDecisionLine projectId={projectId} decision={view.decision} /> : null;
   const resultStatus = result && <ResultStatus result={result} taskTitle={undefined} />;
@@ -130,10 +154,11 @@ function conversationOf(view: ConversationView) {
     {result.kind === 'code' && <ResultChecks result={result} />}
     <ResultActions result={result} projectId={projectId} canSend={open} onContinue={view.continueWith} onRetry={() => view.retry(result.request)} onError={view.setError} />
   </>;
-  const last = entries.at(-1), statusInTurn = turnOpen(entries) && pending.prompts.every(prompt => pending.queued.has(prompt.id));
+  // A notice is a line of its own after the turn, so the working line under it is drawn after it too.
+  const last = entries.at(-1), statusInTurn = turnOpen(entries) && !last?.notice && pending.prompts.every(prompt => pending.queued.has(prompt.id));
   // The messages not in the conversation yet go after its last turn, among the room's items there by the time they were sent; the tail stays last.
   const inserts = [...view.roomInserts, ...pending.prompts.map(message => ({ key: `pending:${message.id}`, at: message.at, keep: true, pending: true, text: message.text,
-    node: <PendingPromptEntries prompts={[message]}
+    node: <PendingPromptEntries prompts={[message]} receipts={prompt => view.receipts.get(prompt.id)}
     queued={prompt => pending.queued.has(prompt.id)} undelivered={prompt => pending.lost.has(prompt.id)} onResend={view.resendPrompt} onDiscard={view.discardPrompt}
     queuedNote={queuedNote(view.transport)} lead={speaker.lead} members={speaker.members} onSendNow={view.sendNow}
     sendNow={prompt => oneMessagePerTurn(view.transport) && working && open && prompt.id === nextQueued(pending)} /> }))];
@@ -146,7 +171,7 @@ function conversationOf(view: ConversationView) {
         : <p className="form-error" role="alert">{errorLine}{view.retrying ? ` · ${t('正在重试')}` : ''}</p>)}
       {noticeLine && <p className="reading-status" role="status">{noticeLine}</p>}
       {view.checkNotice && <BillingLink projectId={projectId} />}
-      {model.requests.map(request => <div key={request.id} className="native-request-slot" data-enter={view.newRequests.has(request.id) ? 'card' : undefined}>
+      {model.requests.map(request => <div key={request.id} className="native-request-slot" inert={view.locked} data-enter={view.newRequests.has(request.id) ? 'card' : undefined}>
         <NativeRequestCard request={request} terminalId={terminalId} sessionId={sessionId} who={speaker.name} mark={speaker.mark} /></div>)}
       <SwitchQuestion terminalId={terminalId} sessionId={sessionId} state={change} />
       <ModeQuestion terminalId={terminalId} sessionId={sessionId} state={model.modeChange} />
@@ -161,7 +186,8 @@ function conversationOf(view: ConversationView) {
       {view.morePages && <button type="button" className="text-button reading-earlier" disabled={pages.loading} onClick={view.showEarlier}>{t('显示更早的对话')}</button>}
       {pages.error && <p role="status">{pages.error}</p>}
       {opening && <p className="reading-status is-opening" role="status"><CircleNotch size={14} className="loading-spinner" />{t('正在打开对话…')}</p>}</> } }}>
-    <ConversationFeed entries={entries} agent={kind} projectId={projectId} live={!view.settled} inserts={inserts} onError={view.onError} onOpenLink={view.onOpenLink}>{afterFeed}</ConversationFeed>
+    <ConversationFeed entries={entries} grouped={view.grouped} agent={kind} projectId={projectId} live={!view.settled} inserts={inserts} onError={view.onError}
+      onOpenLink={view.onOpenLink}>{afterFeed}</ConversationFeed>
   </ConversationDecorations.Provider>;
 }
 
@@ -210,11 +236,14 @@ type SessionProps = {
   decision?: OwnerDecision | null;
   // One of the terminal's roles waits for the owner's confirmation (AgentCall's `awaiting`).
   roleAwaiting: boolean;
+  // The project card is off screen while another project is expanded: skip reading-view refreshes and live clocks until visible again.
+  paused?: boolean;
   onError: (message: string) => void; onOpenLink: (target: string) => void;
 };
 
 // The view of a known session (exported for its tests); NativeSessionView below finds the terminal's session and shows this.
-export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, roleAwaiting, onError, onOpenLink }: SessionProps) {
+export function NativeSession({ terminalId, projectId, entry, autoFocus, switchState = null, handoff, decision = null, roleAwaiting, paused = false, onError,
+  onOpenLink }: SessionProps) {
   const { model } = entry, identity = model.identity!, kind = identity.provider, sessionId = identity.runtimeSessionId, change = resolveSwitch(switchState, entry);
   const manifest = adapterOf(kind)!.manifest, agent = manifest.label;
   const drafts = useDrafts(terminalId, handoff, () => mentions.readTeam());
@@ -225,7 +254,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // A file is being dragged over the view (the box takes it as a picture).
   const [dropping, setDropping] = useState(false);
   // What the room's roles say, which the conversation takes between its turns by time (src/features/room).
-  const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]);
+  const [roomInserts, setRoomInserts] = useState<readonly FeedInsert[]>([]), [receipts, setReceipts] = useState(NO_RECEIPTS);
   const input = useRef<HTMLTextAreaElement>(null), scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null);
   const caret = useRef<number | null>(null);
   useLayoutEffect(() => { if (caret.current !== null) { input.current?.setSelectionRange(caret.current, caret.current); caret.current = null; } });
@@ -237,12 +266,14 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const routingNote = useRoutingNote(sessionId, model.routingNotice);
   const locked = handoff.locked, open = canSend(model) && !locked && !actions.renewing, writable = (locked || canSend(model)) && !actions.renewing, over = isOver(model);
   const working = !over && (isWorking(model) || model.compacting), waiting = model.session?.state === 'waiting';
-  const entries = useMemo(() => nativeEntries(model, sent), [model, sent]);
+  // A hidden card keeps the conversation it drew: what comes meanwhile is still heard (the drafts, receipts and notices below), and drawn once it shows.
+  const entries = useHeld(paused, () => withMembers(model, nativeEntries(model, sent).filter(toldOnce(model)), receipts), [model, sent, receipts]);
   const pending = useMemo(() => nativePending(model, sent, hidden), [model, sent, hidden]);
   // A session that failed while its conversation is known goes back into it as one that was cut off does (NativeCutOff).
   const cutOff = isCutOff(model), broken = model.session?.state === 'failed', resumable = cutOff || broken && !!model.conversation;
   const closedHint = resumable ? t('连接已断开，重新连接后可以继续发消息') : t('会话已结束，不能再发消息');
-  const shownHints = open ? hints() : [locked ? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
+  // A switch under way says at the box what it does (stopping the session, then where it goes).
+  const shownHints = open ? hints() : [locked ? switchLine(change) ?? t('正在切换运行方式，稍后继续') : actions.renewing ? t('正在开始新的对话') : closedHint];
   const hint = useFittingHint(input, shownHints) || shownHints.at(-1)!, hintId = `native-hint-${terminalId}`, fullHint = fullHintProps(shownHints, hint, hintId);
 
   // The box's helpers, the reading view's own: ↑↓ through what was sent (the replayed history included), the "/" list of the commands the session runs without
@@ -267,7 +298,8 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // conversation, so it pulls the view down to it.
   const { stuck, unseen, toBottom, ready, holdPosition } = useStickToBottom(scroller, content, entries, sessionId);
   // The conversation opens on its last two screens. Reaching the top while scrolled up draws a page more of what the window holds, then main's earlier
-  // pages (an older main has none: the window shows what it holds), and only then the room's history above.
+  // pages (an older main has none: the window shows what it holds), and only then the room's history above. The feed draws the same groups, so a
+  // change of a long conversation is grouped once.
   const grouped = useMemo(() => blocks(entries, true), [entries]), pages = model.history;
   const tail = useVisibleTail(grouped, sessionId, scroller, stuck, holdPosition, { hasEarlier: pages.hasEarlier && !!nativeBridge()?.historyPage,
     loading: pages.loading, loadEarlier: () => loadEarlierNativeHistory(terminalId) });
@@ -314,17 +346,19 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   // A message for the lead alone that does not come from the box, sent as it is and recorded as any other.
   const tellLead = (draft: Draft) => post(sendOut(terminalId, sessionId, draft), draft.text, draft.images);
-  // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages;
-  // one refused waits among the unsent drafts.
+  // The owner's first message, written in the pane before this session ran (src/shared/first-message.ts), goes once the session takes messages, read as
+  // the box reads its words: a command does what it does from the box, and a message refused waits among the unsent drafts.
   useEffect(() => {
     const first = open ? takeFirstMessage(terminalId) : null;
-    if (first) void tellLead({ ...blankDraft(), text: first.text });
+    if (!first) return;
+    const words = first.text.trim(), action = composerAction(words, kind);
+    if (action) void actions.run(action, words, false); else void tellLead({ ...blankDraft(), text: first.text });
   }, [open]); // eslint-disable-line react-hooks/exhaustive-deps -- taken once, when the box opens
   // The members main's room names in its answer, each by itself; one whose word comes later, or came first, is told by the room (draft-handoff.ts). A role that never got a message
   // the lead got too is named here, since no bubble of its own does.
   const talk = async (sending: Sent, words: string, pictures: string[], roles: readonly MentionTarget[], withLead = false) => {
     const { error: problem, deliveries, missed } = await sendToRoom({ projectId, terminalId, messageId: sending.roomId, text: words, images: pictures, targets: roles, withLead,
-      resendOf: sending.resendOf });
+      lead: withLead ? sending.messageId : undefined, resendOf: sending.resendOf });
     if (problem || missed.length) setError(problem ?? missedWords(missed));
     for (const { seat } of roles) {
       const said = deliveries.find(delivery => delivery.seat === seat);
@@ -485,20 +519,22 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // that tells them (the line in the conversation, a refused send, its unsent draft) says them again.
   const endWords = over ? reasonWords(model.session?.reason) ?? (broken && !result ? why : null) : null, toldAtEnd = (words?: string | null) => !!endWords && reasonWords(words) === endWords;
   const errorLine = !result && why && why !== endWords ? why : null, retrying = !failed && model.error?.willRetry === true;
-  // The notice ends when the provider said it recovers: the view draws itself again then, without another event.
+  // The notice ends when the provider said it recovers: the view draws itself again then, without another event (a hidden card when it shows again).
   const clock = Date.now(), notice = noticeWords(model.limits?.notice, clock);
   const recovers = nextOf(clock, [model.limits?.notice?.resetsAtMs]), [woken, wake] = useState(0);
-  useEffect(() => wakeAt(recovers, () => wake(count => count + 1)), [recovers, woken]);
+  useEffect(() => paused ? undefined : wakeAt(recovers, () => wake(count => count + 1)), [recovers, woken, paused]);
   // The notice's sentence is said once: when the turn's own line, the result card or the agent's reply to the last message already says it, the notice adds only when
   // it recovers and the console button.
   const replies = useMemo(() => entries.slice(entries.map(entry => entry.role).lastIndexOf('user') + 1).flatMap(entry => entry.role === 'assistant' ? [entry.text] : []), [entries]);
   const noticeText = notice && !noticeTold(model.limits?.notice, [why, ...replies]) ? notice.text : null, noticeLine = notice ? [noticeText, notice.resets].filter(Boolean).join(' · ') : '';
   const checkNotice = !!notice && consoleCheck(model.limits?.notice);
-  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, pending, change, decision, roleAwaiting, speaker,
-    open, writable, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, restoring, newRequests,
-    start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt, discardPrompt, sendNow, showEarlier };
-  // Made again only when one of its values changes: every value is listed in the view, in the same order on every render.
-  const conversation = useMemo(() => conversationOf(view), Object.values(view)); // eslint-disable-line react-hooks/exhaustive-deps -- the view's values are the deps
+  const view: ConversationView = { terminalId, projectId, sessionId, kind, transport: identity.transport, model, entries, grouped, pending, change, decision, roleAwaiting, speaker,
+    open, writable, locked, working, waiting, settled, result, stopped, unknown, errorLine, retrying, noticeLine, checkNotice, roomInserts, receipts, paused, restoring,
+    newRequests, start: tail.earlier, earlier, morePages: tail.hasEarlier, ready, content, onError, onOpenLink, setError, quoteMessage, continueWith, retry, resendPrompt,
+    discardPrompt, sendNow, showEarlier };
+  // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
+  // its working line's clock waits, and then not until it shows.
+  const conversation = useHeld(paused, () => conversationOf(view), Object.values(view));
 
   // What a draft says of itself among the unsent ones and in the box alike, until main or the owner settles it: that somebody may have got it already, that
   // nobody can tell whom it was for (in the box an alert, since it is not sent as long as that stands), and how many of its pictures are gone.
@@ -524,11 +560,12 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
           onError={onError} onOpenLink={onOpenLink} /></Suspense>
         {conversation}
         <Suspense fallback={null}><RoomLiveSource projectId={projectId} terminalId={terminalId} onError={onError} onInserts={setRoomInserts}
-          resend={resendable} /></Suspense>
+          onReceipts={setReceipts} resend={resendable} /></Suspense>
       </div>
       {!stuck && <div className="reading-latest">
         {unseen > 0 && <span className="reading-unseen" role="status">{t('{count} 条新消息', { count: unseen })}</span>}
-        <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')} onClick={() => toBottom('smooth')}><ArrowDown size={18} /></button>
+        <button type="button" className="icon-button reading-jump" title={t('跳到最新消息')} aria-label={t('跳到最新消息')}
+          onClick={() => toBottom(motionReduced() ? 'instant' : 'smooth')}><ArrowDown size={18} /></button>
       </div>}
       {actions.panel ? <NativePanel state={actions.panel} onClose={refocus => { actions.closePanel(); if (refocus) input.current?.focus(); }} onRefresh={actions.refresh} />
         : actions.told ? <NativeToast text={actions.told} /> : routingNote && <NativeToast text={routingNote.text} onDismiss={routingNote.dismiss} />}
@@ -565,8 +602,9 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   </div>;
 }
 
-export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, roleAwaiting, onError, onOpenLink }: Omit<SessionProps, 'entry'>) {
+export function NativeSessionView({ terminalId, projectId, autoFocus = false, switchState = null, handoff, decision = null, roleAwaiting, paused = false, onError,
+  onOpenLink }: Omit<SessionProps, 'entry'>) {
   const entry = useNativeEntry(terminalId);
   return nativeShown(entry) ? <NativeSession key={entry.model.identity!.runtimeSessionId} terminalId={terminalId} projectId={projectId} entry={entry} autoFocus={autoFocus}
-    switchState={switchState} handoff={handoff} decision={decision} roleAwaiting={roleAwaiting} onError={onError} onOpenLink={onOpenLink} /> : null;
+    switchState={switchState} handoff={handoff} decision={decision} roleAwaiting={roleAwaiting} paused={paused} onError={onError} onOpenLink={onOpenLink} /> : null;
 }

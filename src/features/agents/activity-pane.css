@@ -174,8 +174,10 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* Not in effect (the conversation runs without the team): the whole row, the model's name too, in the secondary ink at regular weight,
    so it reads as off without fading below the contrast text needs. */
 .activity-routing-row.is-unavailable .activity-routing-model { color: var(--flow-muted); font-weight: 400; }
+/* The model's name takes the room it needs first; the setting has what is left and ends in an ellipsis (its title holds it whole),
+   so a wider system font or a longer setting never cuts the name while the row has room for it. */
 .activity-routing-row {
-  display: grid; grid-template-columns: var(--routing-label-width) minmax(0, 1fr) max-content;
+  display: grid; grid-template-columns: var(--routing-label-width) minmax(0, max-content) minmax(0, 1fr);
   grid-template-rows: minmax(var(--routing-row-height), auto); column-gap: 8px; align-items: center;
   font-size: 13px; line-height: 20px; color: var(--flow-muted);
 }
@@ -191,7 +193,7 @@ h4.api-agent-title { display: flex; align-items: center; gap: 4px; }
 /* Like every other animation, the hammer follows the app's motion setting: Windows' reduced motion stops it only under "system"
    (the global rule in styles.css handles "off"); the default "smooth" keeps it tapping. */
 @media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .activity-routing-hammer { animation: none; } }
-.activity-routing-setting { text-align: end; white-space: nowrap; }
+.activity-routing-setting { overflow: hidden; text-align: end; text-overflow: ellipsis; white-space: nowrap; }
 .activity-routing-fast-icon { display: none; }
 .activity-routing-key strong { color: var(--flow-ink); font-weight: 500; }
 

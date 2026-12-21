@@ -1,10 +1,25 @@
 const { contextBridge, ipcRenderer, webUtils } = require('electron');
 // Pending reads outlive explorer mounts so remounts and FilePopup share the same IPC request.
 const pendingDirectoryReads = new Map();
-const listen = (channel, callback) => {
-  const listener = (_event, data) => callback(data);
-  ipcRenderer.on(channel, listener);
-  return () => ipcRenderer.removeListener(channel, listener);
+// One ipcRenderer listener per channel, added with its first callback and removed with its last. Main sends every terminal's packets on one
+// channel; a callback that names its terminal (only: { id, sessionId }) is handed that terminal's alone, so a packet crosses into the page once,
+// for its own pane, and not once for every pane. Callbacks hear a packet in the order they subscribed.
+const channels = new Map();
+const wants = (only, data) => !only || data?.id === only.id && data.sessionId === only.sessionId;
+const listen = (channel, callback, only) => {
+  if (!channels.has(channel)) {
+    const subscribers = new Set();
+    const listener = (_event, data) => { for (const each of [...subscribers]) if (wants(each.only, data)) each.callback(data); };
+    channels.set(channel, { subscribers, listener });
+    ipcRenderer.on(channel, listener);
+  }
+  const { subscribers, listener } = channels.get(channel), subscriber = { callback, only };
+  subscribers.add(subscriber);
+  return () => {
+    if (!subscribers.delete(subscriber) || subscribers.size) return;
+    channels.delete(channel);
+    ipcRenderer.removeListener(channel, listener);
+  };
 };
 // A terminal call answers with main's plain boolean, and rejects with main's message when the terminal itself failed it.
 const terminalCall = (channel, ...args) => ipcRenderer.invoke(channel, ...args)
@@ -141,7 +156,7 @@ contextBridge.exposeInMainWorld('agentrix', {
   cancelVoiceCorrector: () => ipcRenderer.invoke('voice:cancelCorrector'),
   onVoiceCorrected: callback => listen('voice:corrected', callback),
   pasteTerminal: (id, text, sessionId) => ipcRenderer.invoke('terminal:paste', id, text, sessionId),
-  onTerminalPaste: callback => listen('terminal:paste', callback),
+  onTerminalPaste: (callback, only) => listen('terminal:paste', callback, only),
   readFile: (id, relativePath, page = 0) => ipcRenderer.invoke('project:file', id, relativePath, page),
   saveFile: (id, relativePath, pageIndex, revision, content) => ipcRenderer.invoke('project:save-file', id, relativePath, pageIndex, revision, content),
   confirmEditorClose: filename => ipcRenderer.invoke('editor:confirm-close', filename),
@@ -170,8 +185,8 @@ contextBridge.exposeInMainWorld('agentrix', {
   readClipboard: () => ipcRenderer.invoke('clipboard:read'),
   terminalFocus: (id, focused) => ipcRenderer.send('terminal:focus', id, focused),
   onState: callback => listen('workspace:changed', callback),
-  onTerminalData: callback => listen('terminal:data', callback),
-  onTerminalSize: callback => listen('terminal:size', callback),
+  onTerminalData: (callback, only) => listen('terminal:data', callback, only),
+  onTerminalSize: (callback, only) => listen('terminal:size', callback, only),
   onFocusProject: callback => listen('project:focus', callback),
   onError: callback => listen('app:error', callback),
   acknowledgeRolePermissionsNotice: terminalId => ipcRenderer.send('app:role-permissions-notice-shown', terminalId),

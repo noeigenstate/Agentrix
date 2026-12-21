@@ -146,3 +146,44 @@ test('an idle Orchestrator holds no clock; a prompt or a background command star
   }
   assert.deepEqual(live, [false, true, true]);
 });
+
+test('expanding another project rests a hidden card’s conversation and clock; showing it again resumes them at once', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setInterval'], now: 100_000 });
+  stubGlobals(t, { ResizeObserver: class { observe() {} disconnect() {} } });
+  // The card hands `paused` to its splits, and the splits to each native session view, whose handoff stays bound.
+  const card = cardHarness(t);
+  const splits = paused => elements(card.render('ProjectPanel', { project: project('a'), hidden: paused, paused, focused: false, index: 0 }).result)
+    .find(node => typeof node.props?.setActiveId === 'function').props.paused;
+  assert.deepEqual([splits(true), splits(false)], [true, false]);
+  const NativeSessionView = () => null;
+  const grid = hookHarness('src/features/terminal/ProjectTerminals.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './LeadStart': { LeadStart: noop }, './TerminalPane': { TerminalPane: noop },
+    './NativeSessionView': { NativeSessionView }, './NativePathNote': { NativePathNote: noop }, './i18n': { t: fill }, './draft-handoff.ts': { useHandoff: () => ({}) },
+    './native-store.ts': { useNativeValue: select => select(new Map()), nativeShown: () => true, ensureNativeSession() {} },
+    './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) },
+  });
+  t.after(() => grid.dispose());
+  const view = paused => {
+    const tree = elements(grid.render('ProjectTerminals', { project: project('a', { kind: 'ssh', terminals: [terminal('n', { sessionId: null })] }), paused, focused: false,
+      fontSize: 13, activeId: null, setActiveId: noop, onExpand: noop, onAction: noop, onError: noop, onOpenLink: noop }).result);
+    const body = tree.find(node => typeof node.props.children === 'function').props.children({});
+    return elements(body).find(node => node.type === NativeSessionView).props.paused;
+  };
+  assert.deepEqual([view(true), view(false)], [true, false]);
+  // The working line's seconds hold no timer while paused and catch up in the render that shows the card again.
+  let redraws = 0;
+  const line = hookHarness('src/features/reading/ResultCard.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './i18n': { t: fill }, './role-steps.ts': {}, './file-popup': {}, './Timeline': { stepTime: noop },
+    './result-round': {}, './PathText': {}, './markdown-escape': {}, './pending-prompts.ts': {}, './owner-mention.ts': {},
+  }, {}, () => redraws++);
+  t.after(() => line.dispose());
+  const seconds = paused => elements(line.render('WorkingLine', { agent: 'claude', sessionId: 's', label: 'go', waiting: false, startedAt: 100_000, paused }).result)
+    .find(node => node.type === 'small').props.children;
+  assert.equal(seconds(false), '（0 秒 · Esc 中断）');
+  t.mock.timers.tick(2_000);
+  seconds(true);
+  const before = redraws;
+  t.mock.timers.tick(60_000);
+  assert.equal(redraws, before, 'paused: a minute passes with no tick');
+  assert.equal(seconds(false), '（62 秒 · Esc 中断）', 'shown again: the seconds are current in the same render');
+});

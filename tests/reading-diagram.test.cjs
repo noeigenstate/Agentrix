@@ -69,6 +69,50 @@ test('a drawing larger than a reply shows is refused, and its own styles reach n
   assert.equal(cleanStyle('position: fixed; z-index: 9999; fill: #f9f !important; max-width: 900px; stroke-width: 2px'), 'fill: #f9f !important; stroke-width: 2px');
 });
 
+// What a diagram may hold the window's thread (ms): 120 on a desk machine, times the runner's scale (the workflow's
+// AGENTRIX_TEST_TIMEOUT_SCALE). The macOS job sets none, yet its three cores run four test files at once and drew the
+// first diagram in 572 ms to the Linux runner's 116, so on macOS it is at least the Linux job's 2. The heartbeat also
+// counts the runner's own pauses, met by the same page idling as long: that much more is allowed, at most the budget
+// again, so a diagram that holds the thread still fails on a stalled runner. Returns why it is over, or null.
+function overBudget(name, { busy, idle, span }, { platform = process.platform, scale = timeoutScale } = {}) {
+  const stretch = Math.max(scale, platform === 'darwin' ? 2 : 1), limit = 120 * stretch + Math.min(idle, 120 * stretch);
+  return busy < limit ? null : `${name}: longest task ${Math.round(busy)} ms in ${Math.round(span)} ms, the idle page ${Math.round(idle)} ms;`
+    + ` budget ${Math.round(limit)} ms (120 ms × ${stretch} + idle, ${platform})`;
+}
+
+test('a diagram may hold the window\'s thread 120 ms times the runner\'s scale, at least 2 on macOS, and as long more as the idle page pauses', () => {
+  const run = { busy: 100, idle: 4, span: 300 };
+  assert.equal(overBudget('desk', run, { platform: 'win32', scale: 1 }), null);
+  assert.equal(overBudget('linux desk', { ...run, busy: 130 }, { platform: 'linux', scale: 1 }),
+    'linux desk: longest task 130 ms in 300 ms, the idle page 4 ms; budget 124 ms (120 ms × 1 + idle, linux)');
+  // The macOS job sets no scale: its failed run's 192 ms passes beside a page idling 10 ms, 260 ms does not.
+  assert.equal(overBudget('mac', { ...run, busy: 192, idle: 10 }, { platform: 'darwin', scale: 1 }), null);
+  assert.match(overBudget('mac', { ...run, busy: 260, idle: 10 }, { platform: 'darwin', scale: 1 }), /budget 250 ms \(120 ms × 2 \+ idle, darwin\)$/);
+  // Linux and Windows keep their workflow's scale; a stalled runner adds at most the budget again.
+  assert.match(overBudget('linux', { ...run, busy: 241, idle: 0 }, { platform: 'linux', scale: 2 }), /budget 240 ms/);
+  assert.equal(overBudget('windows', { ...run, busy: 359, idle: 0 }, { platform: 'win32', scale: 3 }), null);
+  assert.match(overBudget('stalled', { busy: 500, idle: 900, span: 600 }, { platform: 'darwin', scale: 1 }), /budget 480 ms/);
+});
+
+// A heartbeat of messages runs across a page's tasks while `work` runs, and the longest gap between two beats is the
+// longest task (ms); `span` is how long it beat.
+async function longestTask(page, work) {
+  await page.evaluate(() => {
+    const beat = window.__beat = { gap: 0, since: performance.now(), last: performance.now(), on: true }, channel = new MessageChannel();
+    channel.port1.onmessage = () => { const now = performance.now(); beat.gap = Math.max(beat.gap, now - beat.last); beat.last = now; if (beat.on) channel.port2.postMessage(0); };
+    channel.port2.postMessage(0);
+  });
+  await work();
+  return page.evaluate(() => { window.__beat.on = false; return { busy: window.__beat.gap, span: performance.now() - window.__beat.since }; });
+}
+
+// The same heartbeat as long on the page with its reply taken away: the runner's own pauses, other test files sharing its
+// cores, which stop the window with or without a diagram.
+async function idleTask(page, span) {
+  await page.evaluate(() => window.harness.show(''));
+  return (await longestTask(page, () => page.evaluate(span => new Promise(resolve => setTimeout(resolve, span)), span))).busy;
+}
+
 const browserPath = [
   process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
   process.env.ProgramFiles && path.join(process.env.ProgramFiles, 'Google/Chrome/Application/chrome.exe'),
@@ -235,39 +279,35 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
   });
 
   await t.test('no diagram holds the window\'s thread for long: heavy ones are refused, the rest drawn one at a time, six a reply', async () => {
-    // The longest single task on the window's thread (ms), from laying a reply out until each of its first six diagrams is
-    // drawn or refused and two frames have passed (a moving flowchart measures its drawing in the first): a heartbeat of
-    // messages runs across the tasks, and the longest gap between two beats is the longest task.
-    const longest = async (sources, refused) => {
-      await page.evaluate(() => {
-        const beat = window.__beat = { gap: 0, last: performance.now(), on: true }, channel = new MessageChannel();
-        channel.port1.onmessage = () => { const now = performance.now(); beat.gap = Math.max(beat.gap, now - beat.last); beat.last = now; if (beat.on) channel.port2.postMessage(0); };
-        channel.port2.postMessage(0);
-      });
+    // A reply is laid out until each of its first six diagrams is drawn or refused and two frames have passed (a moving
+    // flowchart measures its drawing in the first).
+    const shown = (sources, refused) => async () => {
       await page.evaluate(text => window.harness.show(text), fences(sources));
       await page.waitForFunction(([drawn, refused]) => window.harness.inside('.drawing > svg').length === drawn
         && [...document.querySelectorAll('.reading-code')].slice(0, 6).filter(frame => frame.querySelector('.reading-diagram-note')).length === refused,
       [Math.min(sources.length, 6) - refused, refused]);
       await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
-      return page.evaluate(() => { window.__beat.on = false; return window.__beat.gap; });
     };
-    await longest([flow.slice(11, -3)], 0);
+    await shown([flow.slice(11, -3)], 0)();
     const everyday = [sequence, pie, ...Array.from({ length: 5 }, (_, index) => `flowchart LR\n  A${index}[开始] --> B{检查}\n  B -->|通过| C[完成]\n`)];
     const cases = [['1 KB dense flowchart with line hops', [hops], 1], ['3.9 KB swimlane layout (the 5 KB one is over the bare page\'s quick layout)', [swimlanes(11)], 1],
       ['four 70×70 flowcharts', ['c', 'd', 'e', 'f'].map(prefix => dense(70, prefix)), 4], ['seven everyday diagrams', everyday, 0],
       ['the heaviest flowchart within the limits', [within('flowchart TB')], 0], ['a 70-box flowchart with 65 crossing lines', [within('flowchart TB', 7)], 0],
       ['a swimlane diagram', [within('swimlane LR', 2)], 1],
       ['the longest sequence within the limits', ['sequenceDiagram\n' + Array.from({ length: 118 }, (_, index) => `  P${index % 9}->>P${(index * 4 + 1) % 9}: 消息 ${index}\n`).join('')], 0]];
+    const over = [];
     for (const [name, sources, refused] of cases) {
-      const ms = await longest(sources, refused);
-      t.diagnostic(`${name}: longest task ${Math.round(ms)} ms`);
-      // The runner's two slow cores take a known multiple of a desk machine's time (the workflow's scale).
-      assert.ok(ms < 120 * timeoutScale, `${name}: ${ms} ms`);
+      const measured = await longestTask(page, shown(sources, refused));
+      measured.idle = await idleTask(page, measured.span);
+      t.diagnostic(`${name}: longest task ${Math.round(measured.busy)} ms, the idle page ${Math.round(measured.idle)} ms`);
+      over.push(overBudget(name, measured));
     }
     // Kept drawings go back at once; the seventh diagram of a reply stays code.
     await page.evaluate(text => window.harness.show(text), fences(everyday));
     assert.deepEqual(await page.evaluate(() => [...document.querySelectorAll('.reading-code')].map(frame => !!frame.querySelector('.reading-diagram'))),
       [true, true, true, true, true, true, false]);
+    // The thread's time is judged once every case was drawn or refused as it should be.
+    assert.deepEqual(over.filter(Boolean), []);
   });
 
   await t.test('the diagrams past the sixth of a reply stay their source with a line saying so, in the same commit as the words', async () => {
@@ -512,21 +552,21 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
       for (let turn = 0; turn < 3; turn++) { window.__ends.splice(0).forEach(end => end()); await window.__frames(); }
       return { begun: window.__drawn.length, shown: [...document.querySelectorAll('.reading-code pre')].filter(pre => getComputedStyle(pre).display !== 'none').length };
     });
-    const longest = await other.evaluate(async () => {
-      const channel = new MessageChannel(); let gap = 0, last = performance.now(), on = true;
-      channel.port1.onmessage = () => { const now = performance.now(); gap = Math.max(gap, now - last); last = now; if (on) channel.port2.postMessage(0); };
-      channel.port2.postMessage(0); window.__cleaned = 0; window.__load();
+    const measured = await longestTask(other, () => other.evaluate(async () => {
+      window.__cleaned = 0; window.__load();
       while (window.harness.inside('.drawing > svg').length < 2 && window.__cleaned < 3) await window.__frames();
-      await window.__frames(); on = false;
-      return gap;
-    });
-    t.diagnostic(`drawings begun while one is stuck: ${held.begun}; once it ends: ${await other.evaluate(() => window.__cleaned)} cleaned, longest task ${Math.round(longest)} ms`);
+      await window.__frames();
+    }));
+    t.diagnostic(`drawings begun while one is stuck: ${held.begun}; once it ends: ${await other.evaluate(() => window.__cleaned)} cleaned, longest task ${Math.round(measured.busy)} ms`);
     assert.deepEqual(held, { begun: 1, shown: 3 });
     assert.deepEqual(await other.evaluate(() => [window.__drawn.length, window.__cleaned, [...document.querySelectorAll('.reading-code')].map(frame => !!frame.querySelector('.reading-diagram'))]),
       [3, 2, [false, true, true]]);
     // The late one, read in the end, is not drawn any more.
     assert.deepEqual(await other.evaluate(() => window.__rendered), heavy.slice(1));
-    assert.ok(longest < 120, `${longest} ms`);
+    // The thread's time is judged once the drawings are as they should be, then the reply is taken away for the idle page.
+    measured.idle = await idleTask(other, measured.span);
+    t.diagnostic(`the idle page's longest task: ${Math.round(measured.idle)} ms`);
+    assert.equal(overBudget('the two drawn after the stuck one', measured), null);
     await other.close();
   });
 

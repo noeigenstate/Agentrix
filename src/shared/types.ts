@@ -86,6 +86,8 @@ export type ProjectTerminal = {
   // A terminal the owner opened with 新建终端并分屏 (saved with its record, so it outlives a restart): it always shows
   // its terminal, a CLI started in it included, and Agentrix never turns it into a conversation of its own.
   ownerShell?: boolean;
+  // Its restore record keeps a conversation (electron/app/public-state.cjs): a start, a retry included, continues that one.
+  savedConversation?: boolean;
   switchState?: SwitchState | null;
   mainTurn?: MainAgentTurn | null;
   agentStarting?: boolean;
@@ -259,6 +261,9 @@ export type ConversationEntry = {
   model?: string;
   // Main found a paragraph that opens with the owner's @ (@主人 / @Owner) in this reply: the window marks that paragraph.
   mentionsOwner?: true;
+  // A line Agentrix tells about the session (a compaction, a dropped result, a global rules file, a change of sign-in): no one's words, so the feed
+  // draws it as a quiet line of its own between the turns, with no speaker, mark or model.
+  notice?: true;
 };
 type GitDiffLine = { type: ' ' | '+' | '-' | '\\'; text: string };
 export type GitHunk = { header: string; oldStart: number; oldLines: number; newStart: number; newLines: number; lines: GitDiffLine[]; patch: string };
@@ -564,7 +569,8 @@ type Bridge = {
   // Ends once the shell has taken the text; fails when it did not: the text is empty or more than a remote shell takes at once, its views
   // or its session went away first, its connection is not ready or refuses it, the write failed, or two seconds went by.
   pasteTerminal(id: string, text: string, sessionId: string): Promise<Result<void>>;
-  onTerminalPaste(callback: (packet: TerminalPaste) => void): () => void;
+  // only: hand the callback one terminal's session alone (as onTerminalData).
+  onTerminalPaste(callback: (packet: TerminalPaste) => void, only?: { id: string; sessionId: string | null }): () => void;
   readFile(id: string, relativePath: string, page?: FilePageRequest): Promise<Result<FilePreview>>;
   saveFile(id: string, relativePath: string, pageIndex: number, revision: string, content: string): Promise<Result<FilePreview>>;
   confirmEditorClose(filename: string): Promise<Result<'save' | 'discard' | 'cancel'>>;
@@ -633,10 +639,11 @@ type Bridge = {
   readClipboard(): Promise<Result<string>>;
   terminalFocus(id: string, focused: boolean): void;
   onState(callback: (state: Workspace) => void): () => void;
-  onTerminalData(callback: (packet: TerminalPacket) => void): () => void;
+  // only: hand the callback the packets of that terminal's session alone; without it, every terminal's.
+  onTerminalData(callback: (packet: TerminalPacket) => void, only?: { id: string; sessionId: string | null }): () => void;
   // Every size main takes for a terminal, the one it has already too, for all views of its session, the one that asked included; and
-  // the size as it is, marked again, for the views that stay when another leaves.
-  onTerminalSize(callback: (packet: TerminalResize) => void): () => void;
+  // the size as it is, marked again, for the views that stay when another leaves. only: as onTerminalData.
+  onTerminalSize(callback: (packet: TerminalResize) => void, only?: { id: string; sessionId: string | null }): () => void;
   onFocusProject(callback: (id: string) => void): () => void;
   onError(callback: (message: string) => void): () => void;
   acknowledgeRolePermissionsNotice(terminalId: string): void;

@@ -74,13 +74,39 @@ export function CompletedAgo({ at, live, title }: { at: number; live: boolean; t
   return <span className="panel-meta" title={title}>{t('{time}完成', { time: relativeTime(at, now) })}</span>;
 }
 
+type Box = Pick<DOMRect, 'left' | 'right' | 'top' | 'bottom'>;
+// Where the 更多 menu opens in the room it may show in: under its button, or over it where it does not fit under and more room is above; its right edge
+// on the button's, or its left edge where the room ends first on the left; never nearer than 8px to an edge, and as high as that room at most (it then scrolls).
+export function menuPlacement(button: Box, menu: { width: number; height: number }, room: Box, gap = 4, edge = 8) {
+  const below = room.bottom - edge - gap - button.bottom, above = button.top - gap - edge - room.top;
+  const up = menu.height > below && above > below, maxHeight = up ? above : below;
+  const end = button.right - menu.width, start = end < room.left + edge ? button.left : end;
+  const left = Math.max(room.left + edge, Math.min(start, room.right - edge - menu.width));
+  return { left, top: up ? button.top - gap - Math.min(menu.height, maxHeight) : button.bottom + gap, maxHeight, up, fromLeft: left > end };
+}
+
+// The room is the window less what the grid's scroller clips (the title bar above it). Measured once as the menu opens; its own box, not the
+// opening animation's scaled one.
+export function placeMenu(node: HTMLDivElement | null) {
+  const anchor = node?.parentElement;
+  if (!node || !anchor) return;
+  const button = anchor.getBoundingClientRect(), clip = node.closest('.grid-area')?.getBoundingClientRect();
+  const room = { left: Math.max(clip?.left ?? 0, 0), top: Math.max(clip?.top ?? 0, 0),
+    right: Math.min(clip?.right ?? Infinity, window.innerWidth), bottom: Math.min(clip?.bottom ?? Infinity, window.innerHeight) };
+  const height = node.offsetHeight, place = menuPlacement(button, { width: node.offsetWidth, height }, room);
+  Object.assign(node.style, { left: `${place.left - button.left}px`, top: `${place.top - button.top}px`, right: 'auto', maxHeight: `${place.maxHeight}px`,
+    overflowY: height > place.maxHeight ? 'auto' : '', transformOrigin: `${place.fromLeft ? 'left' : 'right'} ${place.up ? 'bottom' : 'top'}` });
+}
+
 function isRoundComplete(project: Project) {
   return project.cliActive && project.codexActivity === 'complete' && !project.unread && !project.error && !project.awaitingDecision;
 }
 
-export function ProjectPanel({ project, index, hidden, focused, navTarget, navPosition, fontSize, activityOpen, installations, onFocus, onAction, onError,
-  onOpenLink, onRevealProject, dragging, dropTarget, roleNotice }: {
+export function ProjectPanel({ project, index, hidden, paused = false, focused, navTarget, navPosition, fontSize, activityOpen, installations, onFocus, onAction,
+  onError, onOpenLink, onRevealProject, dragging, dropTarget, roleNotice }: {
   project: Project; index: number; hidden: boolean; focused: boolean; fontSize: number;
+  // Another project is expanded: the card's conversation views stop redrawing and counting until it shows again.
+  paused?: boolean;
   // Not read here: the words and key labels drawn inside follow these settings, so a card that skips its render must not skip a change of them.
   language?: Settings['language']; shortcuts?: Settings['shortcuts'];
   roleNotice?: RolePermissionsNotice & { dismiss: () => void; onShown?: () => void };
@@ -192,7 +218,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={t('重新启动')} onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{t('重启')}</span></button>}
       {showHeaderActions && <div className="panel-menu-anchor" ref={menu}>
         <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
-        {menuOpen && <div className="dropdown panel-menu" role="menu">
+        {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
           {/* While it records, the microphone over the card shows it; choosing this again inserts what was said. */}
           {currentTerminal && <button role="menuitem" onClick={() => action(() => void toggleDictation(currentTerminal.id, currentTerminal.sessionId, onError, project.name))}><Microphone size={16} />{recording ? t('结束录音并插入') : t('语音输入')}<span className="menu-shortcut" aria-hidden="true">{shortcut('voice')}</span></button>}
@@ -207,7 +233,7 @@ export function ProjectPanel({ project, index, hidden, focused, navTarget, navPo
       </div>}
     </header>
     {imageOpen && <ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />}
-    <ProjectTerminals project={project} visible={!hidden} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
+    <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} />
     {showActivity && <ActivityPane terminal={currentTerminal} terminals={project.terminals} projectId={project.id}

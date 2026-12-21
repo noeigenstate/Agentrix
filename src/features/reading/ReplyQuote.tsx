@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type MouseEvent } from 'react';
 import { Image as ImageIcon } from '@phosphor-icons/react';
 import { omitted as omittedPicture, unavailable as unavailablePicture } from '../../../electron/picture-values.json';
 import { t } from '../../shared/i18n';
+import { motionReduced } from '../../shared/motion.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { showPopup } from '../files/file-popup';
 import { placePictures, quoteExcerpt } from './message-quote';
@@ -18,11 +19,12 @@ const REASONS = new Map([[omittedPicture, '图片较大，未在此显示'], [un
 // The messages a quote has something to show of: words or pictures.
 export const quotedAsks = (asks: readonly RoundAsk[]) => asks.filter(ask => !!ask.text.trim() || !!ask.images?.length);
 
-// The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it.
+// The message a quote answers, in the feed it sits in: scrolled into view and lit for a moment, so the eye finds it. With motion reduced it is there at
+// once, still lit: the light is a background that does not move.
 function jumpTo(from: Element, id: string) {
   const target = from.closest('.conversation-feed')?.querySelector<HTMLElement>(`[data-reading-entry="${CSS.escape(id)}"]`);
   if (!target) return;
-  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  target.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'instant' : 'smooth' });
   target.classList.add('is-flash');
   setTimeout(() => target.classList.remove('is-flash'), FLASH_MS);
 }

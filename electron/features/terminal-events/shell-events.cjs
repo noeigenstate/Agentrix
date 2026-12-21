@@ -222,7 +222,7 @@ function createNativeRoundMemory(deps, writeRound) {
     }
     if (type === 'routing.updated') {
       // Codex's thread settings and reroutes carry the server's model in effective.
-      state.model = payload.observed?.model || (event.transport === 'codex-app-server' ? payload.effective?.model : null) || null;
+      state.model = payload.effective?.model || payload.observed?.model || null;
       return;
     }
     if (type === 'session.state' && ['stopped', 'disconnected', 'failed'].includes(payload.state) && state.turn) {
@@ -336,6 +336,20 @@ function bindNativeQueue(deps, project, s) {
   s.completionWork = new deps.CompletionWork({ changed: refreshCompletion });
 }
 
+// The crash marker can share this turn's save. Only the live pane handling the event consumes the continuation.
+function turnCompletion(id, event, autoContinue, session) {
+  const { origin, clientMessageId } = event.payload;
+  if (origin === 'user') return { acknowledge: true };
+  if (origin !== 'automatic' || typeof clientMessageId !== 'string') return;
+  const key = continueKey(id, event.runtimeSessionId, clientMessageId);
+  if (!autoContinue.has(key)) return;
+  if (session) {
+    autoContinue.delete(key);
+    session.continuationTurn = event.turnId;
+  }
+  return { acknowledge: false };
+}
+
 // The restore input has an identity before it is sent. Once accepted, only its own turn can tell us how it ended.
 function trackRestore(deps, terminalId, s, event, autoContinue) {
   const { type, payload, runtimeSessionId, providerSessionId, turnId } = event;
@@ -351,11 +365,7 @@ function trackRestore(deps, terminalId, s, event, autoContinue) {
     && autoContinue.delete(continueKey(terminalId, runtimeSessionId, payload.clientMessageId))) {
     record('auto_continue_failed', 'auto_continue_send', payload.status);
   }
-  if (type === 'turn.started' && payload.origin === 'automatic' && typeof payload.clientMessageId === 'string'
-    && autoContinue.delete(continueKey(terminalId, runtimeSessionId, payload.clientMessageId))) {
-    s.continuationTurn = turnId;
-    return true;
-  }
+  if (type === 'turn.started') return turnCompletion(terminalId, event, autoContinue, s);
   if (type === 'turn.completed' && turnId && turnId === s.continuationTurn) {
     s.continuationTurn = null;
     if (['failed', 'unknown'].includes(payload.status)) record('auto_continue_failed', 'auto_continue_turn', payload.terminalReason || payload.status);
@@ -407,17 +417,22 @@ function structuredEvent(deps, id, event, autoContinue) {
   }
   if (event.type === 'routing.updated') {
     const { observed, effective } = event.payload;
-    if (typeof observed?.model === 'string') s.nativeObservedModel = observed.model;
-    s.agentSettings = Object.fromEntries(['model', 'effort', 'fast', 'ultracode'].map(key => [key, observed?.[key] ?? effective?.[key] ?? s.agentSettings?.[key] ?? null]));
+    const confirmed = s.nativeEffective ??= {};
+    const settings = {};
+    for (const key of ['model', 'effort', 'fast', 'ultracode']) {
+      if (effective?.[key] != null) confirmed[key] = effective[key];
+      settings[key] = confirmed[key] ?? observed?.[key] ?? s.agentSettings?.[key] ?? null;
+    }
+    s.agentSettings = settings;
+    const model = settings.model;
+    if (typeof model === 'string') s.nativeObservedModel = model;
   }
-  const continued = trackRestore(deps, id, s, event, autoContinue);
+  const completion = trackRestore(deps, id, s, event, autoContinue);
   if (trackNativeInput(deps, s, event)) deps.replayCompletion?.(project, s);
   if (event.type === 'turn.started') {
-    // A restore continuation may earn a new alert, but only an owner turn acknowledges the previous one.
-    const ownerTurn = event.payload.origin === 'user';
-    if (ownerTurn || continued) {
+    if (completion) {
       s.completionWork.begin(event.receivedAtMs);
-      deps.store.expectCompletion(project.id, true, { acknowledge: ownerTurn });
+      deps.store.expectCompletion(project.id, true, completion);
     }
     s.activityInputAt = event.receivedAtMs;
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
@@ -456,12 +471,24 @@ function recordTranscriptCompleteness(writeRound, project, cwd, round) {
 function createShellEvents(deps) {
   const writeRound = deps.recordMemoryRound, autoContinue = new Set();
   const nativeMemory = createNativeRoundMemory(deps, writeRound);
+  let starting;
   const recordMemoryRound = writeRound && Object.assign((project, cwd, round) => Promise.resolve()
     .then(() => recordTranscriptCompleteness(writeRound, project, cwd, round)).catch(() => deps.report?.('memory_write_failed')),
   { recoversInputs: writeRound.recoversInputs });
   return {
     ...(recordMemoryRound && { recordMemoryRound }),
-    ...nativeMemory,
+    // The router observes the validated event, saves its crash marker, then publishes it, all synchronously.
+    observeNativeMemory(spec, event) {
+      starting = event.type === 'turn.started' && !event.replay ? event : null;
+      nativeMemory.observeNativeMemory(spec, event);
+    },
+    takeTurnStart(id) {
+      const event = starting;
+      starting = null;
+      if (event?.terminalId !== id || !deps.nativeSpecs.get(id)) return;
+      const s = deps.sessions.get(id);
+      if (s?.nativeStructured && s.nativeRuntimeSessionId === event.runtimeSessionId) return turnCompletion(id, event, autoContinue);
+    },
     rememberNativeInput(spec, message, source) {
       nativeMemory.rememberNativeInput(spec, message, source);
       if (spec.owner !== 'gui' || typeof message?.text !== 'string' || !message.text && !message.images?.length) return;

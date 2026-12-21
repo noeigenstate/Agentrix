@@ -1,10 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hammer, Lightning } from '@phosphor-icons/react';
-import type { SeatId, SeatsInfo } from '../../shared/types';
+import type { Seat, SeatId, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { fastWord } from '../../shared/fast-mode.ts';
+import { fastValue, fastWord } from '../../shared/fast-mode.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
-import { displayedSeat } from './routing-seats';
+import { displayedSeat, seatSettingText } from './routing-seats';
 
 export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats, leadWorking }: {
   projectId?: string; terminalId: string; sessionId: string | null; workingSeats?: ReadonlySet<SeatId>; leadWorking?: boolean;
@@ -62,9 +62,16 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const workingRoles = info.conductor ? roles.filter(role => workingSeats?.has(role.id) || leadWorking && role.id === info.lead) : [];
   const working = t('正在工作');
   const title = t('模型路由'), badge = pending ? t('路由文件待确认') : '';
+  // The lead row shows what the conversation runs; a saved model, effort or fast setting it does not run yet follows as its target.
+  const words = (seat: Seat) => seatSettingText(seat, modelLabel(info.catalog, seat.model), t);
+  const leadNow = info.current?.[info.lead], leadSaved = info.effective[info.lead];
+  const leadTarget = leadNow && leadSaved && (modelLabel(info.catalog, leadNow.model) !== modelLabel(info.catalog, leadSaved.model)
+    || leadNow.effort !== leadSaved.effort || fastValue(leadNow.fast) !== fastValue(leadSaved.fast)) ? words(leadSaved) : '';
+  const leadTip = leadTarget && t('已设为 {target}，当前对话仍在用 {current}', { target: leadTarget, current: words(leadNow!) });
+  const description = [workingRoles.length > 0 && [working, ...workingRoles.map(titleOf)].join(' · '), leadTip].filter(Boolean).join('\n');
   // Read-only summary: the team settings open from the Team and models entry at the bottom left.
   return <section className="activity-card activity-routing-key" aria-label={badge ? `${title} · ${badge}` : title}
-    aria-description={workingRoles.length ? [working, ...workingRoles.map(titleOf)].join(' · ') : undefined}>
+    aria-description={description || undefined}>
     <span className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}</span>
     <span ref={rowsRef} className="activity-routing-rows">{roles.map(role => {
       const seat = displayedSeat(info, role.id);
@@ -82,6 +89,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
           {effort}{fast && <><span className="activity-routing-fast"> · {fast}</span>
             <Lightning className="activity-routing-fast-icon" size={14} aria-hidden="true" /></>}
           {ultracode && ' · Ultracode'}
+          {role.id === info.lead && leadTarget && <span className="activity-routing-target" data-routing-target title={leadTip}> → {leadTarget}</span>}
         </span>
       </span>;
     })}</span>

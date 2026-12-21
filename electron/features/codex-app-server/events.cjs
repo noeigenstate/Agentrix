@@ -7,9 +7,17 @@ const { typedCommand } = require('../../shared/agentrix-shims.cjs');
 /** @typedef {import('../../../src/shared/agent-events').AgentEvent} AgentEvent */
 const KINDS = { userMessage: 'user-message', agentMessage: 'agent-message', reasoning: 'reasoning-summary', commandExecution: 'command',
   fileChange: 'file-change', mcpToolCall: 'tool', dynamicToolCall: 'tool', plan: 'plan', webSearch: 'web', imageGeneration: 'agent-message' };
-const bounded = value => typeof value === 'string' ? value.slice(0, 256 * 1024) : null;
+const TEXT_LIMIT = 256 * 1024;
+function bounded(value) {
+  if (typeof value !== 'string') return null;
+  if (value.length <= TEXT_LIMIT) return value;
+  // A slice can keep the entire provider output alive. Copy the prefix, including any lone surrogate at the cut.
+  return Buffer.from(value.slice(0, TEXT_LIMIT), 'utf16le').toString('utf16le');
+}
+const appendDelta = (before, delta) => before?.length === TEXT_LIMIT ? before : bounded((before || '') + delta);
 const inlineImage = value => typeof value === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
 const UNFINISHED = ['running', 'in-progress', 'pending'];
+const COMPLETED_BYTES = 4 * 1024 * 1024;
 // An owner's ! command shows as typed, without the line that takes the planner's shims out (ownerShellCommand).
 const shownCommand = item => (item.commandActions?.length === 1 && typedCommand(item.commandActions[0]?.command)) || typedCommand(item.command) || item.command;
 // The command line a role ran, as the check observer judges it: Codex runs each line through a shell (powershell -Command '…',
@@ -97,8 +105,32 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
   const rates = new TokenRates('codex');
   let sequence = 0, dropped = false, compacting = false, turnClientId = null, turnClientItemId = null;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
+  const completedSizes = new Map();
+  let completedBytes = 0;
   const binding = { connectionEpoch: randomUUID(), providerSessionId: null, turnId: null };
   let cumulative = spec.providerSessionId ? null : { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 }, baseline = cumulative;
+  function retainItem(event) {
+    const { itemId, type, payload } = event;
+    itemEvents.set(itemId, event);
+    if (type === 'item.upsert') {
+      items.set(itemId, payload);
+      completedBytes -= completedSizes.get(itemId) || 0;
+      if (UNFINISHED.includes(payload.status)) completedSizes.delete(itemId);
+      else {
+        const bytes = Buffer.byteLength(JSON.stringify(event));
+        completedSizes.set(itemId, bytes);
+        completedBytes += bytes;
+      }
+    }
+    // Only finished items can leave. Keep their provider IDs to reject late duplicates.
+    while (completedSizes.size && (items.size > 400 || completedBytes > COMPLETED_BYTES)) {
+      const [id, bytes] = completedSizes.entries().next().value;
+      completedBytes -= bytes;
+      completedSizes.delete(id);
+      items.delete(id);
+      itemEvents.delete(id);
+    }
+  }
   function publish(type, payload, extra = {}) {
     if (type === 'routing.updated') rates.setModel(payload.observed?.model || payload.effective?.model || rates.model, now());
     if (type === 'turn.started') {
@@ -110,18 +142,16 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     if (type === 'item.dropped') dropped = true;
     if (type === 'item.upsert' && extra.replay) {
       // What this process saw live is newer than its own copy in the history read meanwhile.
-      if (itemEvents.get(extra.itemId)?.replay === false) return null;
+      if (completed.has(extra.itemId) || itemEvents.get(extra.itemId)?.replay === false) return null;
       payload = settleReplayed(payload);
     }
     const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, ...binding, provider: 'codex', transport: 'codex-app-server',
       projectId: spec.projectId, terminalId: spec.terminalId, runtimeSessionId: spec.runtimeSessionId, runId: spec.runId ?? null,
       itemId: null, receivedAtMs: now(), occurredAtMs: null, replay: false, type, payload, ...extra };
-    events.push(event);
-    if (type === 'item.upsert' || type === 'item.delta') itemEvents.set(event.itemId, event);
-    // Host-generated items (local commands and notices) need the same snapshot
-    // retention as provider items; publication alone is not a durable upsert.
-    if (type === 'item.upsert' && event.itemId) items.set(event.itemId, payload);
-    while (items.size > 400) { const id = items.keys().next().value; items.delete(id); completed.delete(id); itemEvents.delete(id); }
+    // Count item updates in the event window without keeping old deltas or evicted outputs alive.
+    const isItem = type === 'item.upsert' || type === 'item.delta';
+    events.push(isItem ? null : event);
+    if (isItem && event.itemId) retainItem(event);
     if (events.length > 400) events.shift();
     emit(event); return event;
   }
@@ -176,7 +206,6 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
           payload.content.clientMessageId = turnClientId;
         }
       }
-      items.set(item.id, payload);
       if (live) completed.add(item.id);
       if (live && spec.owner === 'dispatch' && item.status === 'declined') payload.providerStatus = 'declined';
       if (publish('item.upsert', payload, { itemId: item.id, turnId: params.turnId ?? binding.turnId }) && live) settle(item.id, 'live');
@@ -191,9 +220,9 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       if (channel === 'reasoning-summary' && Number.isSafeInteger(params.summaryIndex)) {
         if (params.summaryIndex < 0 || params.summaryIndex > 64) return;
         const summaries = [...(current.content.summaries || [])];
-        summaries[params.summaryIndex] = bounded((summaries[params.summaryIndex] || '') + params.delta);
+        summaries[params.summaryIndex] = appendDelta(summaries[params.summaryIndex], params.delta);
         current.content.summaries = summaries; current.content.text = bounded(summaries.join('\n'));
-      } else current.content[field] = bounded((current.content[field] || '') + params.delta);
+      } else current.content[field] = appendDelta(current.content[field], params.delta);
       items.set(params.itemId, current);
       publish('item.delta', { channel, text: bounded(params.delta), ...(Number.isSafeInteger(params.summaryIndex) ? { index: params.summaryIndex } : {}) }, { itemId: params.itemId });
     } else if (method === 'turn/diff/updated') publish('turn.diff', { diff: bounded(params.diff) });
@@ -228,15 +257,18 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
         // The drained frame has no trustworthy nested item identity. Missing tool results
         // stay unknown even if the turn failed elsewhere; actual interruption retains its meaning.
         const final = { ...payload, status: dropped && status !== 'interrupted' ? 'unknown' : 'interrupted' };
-        items.set(itemId, final); completed.add(itemId); publish('item.upsert', final, { itemId });
+        completed.add(itemId); publish('item.upsert', final, { itemId });
       }
     },
-    beginTurn() { dropped = false; compacting = false; baseline = cumulative; for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i].type)) events.splice(i, 1); },
+    beginTurn() {
+      dropped = false; compacting = false; baseline = cumulative;
+      for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i]?.type)) events.splice(i, 1);
+    },
     // The process that ran the sub-agents is gone, and they with it.
     forgetChildren() { children.clear(); },
     activity: () => ({ known: true, count: children.size + [...items.values()].filter(item => ['command', 'tool'].includes(item.kind) && UNFINISHED.includes(item.status)).length }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
-      events: [...events.filter(x => x.type !== 'item.upsert' && x.type !== 'item.delta'), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload }))]
+      events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload }))]
         .sort((a, b) => a.sequence - b.sequence).map(x => ({ ...x, replay: true })),
       items: [...items].map(([itemId, payload]) => ({ itemId, ...payload })) }),
   };

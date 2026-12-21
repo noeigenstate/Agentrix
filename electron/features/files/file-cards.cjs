@@ -39,8 +39,20 @@ async function outsideDocument(previews, project, file, limit) {
   if (project.kind === 'ssh') {
     if (!path.posix.isAbsolute(file)) throw new Error('只能预览 Markdown 文件。');
     const connection = previews.remote(project); await connection.ready;
-    const found = await connection.request('document', { path: file, length: limit });
-    return { text: utf8(Buffer.from(found.data, 'base64')), size: found.size };
+    const chunks = [];
+    let first, offset = 0;
+    do {
+      // The worker returns at most one chunk of the remaining bytes. A character can span two chunks.
+      const found = await connection.request('document', { path: file, offset, length: limit - offset });
+      if (!Number.isSafeInteger(found?.size) || found.size < 0 || typeof found.data !== 'string') throw new Error('远程文件信息无效。');
+      first ??= found;
+      const bytes = Buffer.from(found.data, 'base64');
+      if (first.size !== found.size || first.revision !== found.revision || bytes.length > Math.min(REMOTE_CHUNK, limit - offset)
+        || (!bytes.length && offset < found.size)) throw new Error('远程文件已变化，请重试。');
+      chunks.push(bytes);
+      offset += bytes.length;
+    } while (offset < Math.min(first.size, limit));
+    return { text: utf8(Buffer.concat(chunks)), size: first.size };
   }
   if (!path.isAbsolute(file)) throw new Error('只能预览 Markdown 文件。');
   localPath(file);

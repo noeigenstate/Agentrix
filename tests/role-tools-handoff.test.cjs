@@ -273,7 +273,10 @@ else {
   test('overlapping processes retain both launches and a delayed running observation cannot revive an ended role', { timeout }, async t => {
     const fx = setup(t), pane = fx.pane();
     const [first, second] = await Promise.all([fx.peer(pane), fx.peer(pane)]);
-    const [a, b] = await Promise.all([first.call('start_role', assignment('First')), second.call('start_role', assignment('Second'))]);
+    const [a, b] = await Promise.all([
+      first.call('start_role', { ...assignment('First'), allow: ['src/first.js'] }),
+      second.call('start_role', { ...assignment('Second'), allow: ['src/second.js'] }),
+    ]);
     assert.deepEqual(await toolIds(second), [a.id, b.id].sort());
     const waiting = once(first.child, 'message'), stale = first.call('wait_roles', { ids: [a.id], seconds: 60 });
     assert.deepEqual((await waiting)[0], { waiting: true });
@@ -284,7 +287,9 @@ else {
     await stale;
     const third = await fx.peer(pane);
     assert.deepEqual(await toolIds(third), [a.id, b.id].sort());
-    assert.equal((await third.call('role_result', { id: a.id })).answer, 'Complete');
+    const result = await third.call('role_result', { id: a.id });
+    assert.equal(result.state, 'ended', 'a delayed running observation must not revive the ended role');
+    assert.equal(result.answer, 'Complete');
   });
 
   test('startup removes read results over 30 minutes old and retains unread and running roles', { timeout }, async t => {

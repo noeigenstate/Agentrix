@@ -13,7 +13,7 @@ const { createNormalizer } = require('../electron/features/claude-sdk/normalize.
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const key = 'sk-ant-api03-fake-test-value-never-real';
 
-function fixture(t, { configure, read = () => key, ...dependencies } = {}) {
+function fixture(t, { configure, read = () => key, cleanup = session => session.close(), ...dependencies } = {}) {
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-hot-'));
   t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
   const fake = fakeSdk(), events = [], query = fake.sdk.query;
@@ -25,7 +25,7 @@ function fixture(t, { configure, read = () => key, ...dependencies } = {}) {
     if (event.type === 'session.state' && event.payload.state === 'idle') waiter?.resolve();
   }, { loadSdk: async () => fake.sdk, resolveExecutable: async () => process.execPath,
     credentials: { read }, usage: { record: () => ({ snapshot: {}, deltaUsdMicros: 0 }) }, ...dependencies });
-  t.after(() => session.close());
+  t.after(() => cleanup(session));
   return { fake, events, session, idle() { waiter = Promise.withResolvers(); return waiter.promise; } };
 }
 
@@ -85,6 +85,43 @@ test('a local command finds Bash once per PATH and reads its exit receipt withou
   }
   assert.equal(probes, process.platform === 'win32' ? 1 : 0);
   assert.equal(syncReads, 0);
+});
+
+test('a send during consecutive SDK changes waits for the latest flags', async t => {
+  const started = Promise.withResolvers(), release = Promise.withResolvers(), flags = [];
+  const f = fixture(t, { configure: () => ({ setModel() {}, async applyFlagSettings(value) {
+    flags.push(value);
+    started.resolve();
+    await release.promise;
+  } }) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'one' });
+  await idle;
+  const before = f.events.length, first = f.session.applyRouting({ model: 'next', effort: 'low', fast: false });
+  await started.promise;
+  const sent = f.session.send({ clientMessageId: 'second', text: 'two' });
+  const latest = f.session.applyRouting({ model: 'next', effort: 'high', fast: true });
+  release.resolve();
+  const ended = f.idle();
+  await Promise.all([first, latest, sent, ended]);
+  assert.deepEqual(flags.at(-1), { effortLevel: 'high', fastMode: true });
+  assert.deepEqual(f.events.slice(before).filter(event => ['routing.updated', 'turn.started'].includes(event.type)).map(event => event.type),
+    ['routing.updated', 'turn.started']);
+});
+
+test('a background stop failure reaches the SDK closer after retiring the query', async t => {
+  const f = fixture(t, { configure: () => ({ stopTask() { throw new Error('stop refused'); } }),
+    cleanup: session => assert.rejects(session.close(), /stop refused/) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'test' });
+  await idle;
+  const registered = f.idle();
+  f.fake.emit({ type: 'system', subtype: 'task_started', task_id: 'job', run_id: 'run' });
+  await registered;
+  await assert.rejects(f.session.close(), /stop refused/);
+  assert.equal(f.fake.closes.length, 1);
 });
 
 test('a seat applied while the query is prepared, or before its first reply, reaches that query', async t => {

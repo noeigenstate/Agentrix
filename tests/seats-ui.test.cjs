@@ -168,7 +168,7 @@ function mount(t, file, name, props, stubs) {
 const inlineComponents = new Set([
   'RoutingTabs', 'MenuHeader',
   'DialogHeader', 'DialogToolbar', 'RoutingStatus', 'DialogStrip', 'ConversationChoices', 'TeamChart', 'RetiredTag', 'ModelPalette', 'DialogMenu',
-  'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
+  'PaneSwitches', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
   'ProviderMark', 'PathText',
 ]);
 const childrenOf = node => inlineComponents.has(node.type?.name) ? node.type(node.props) : node.props.children;
@@ -258,7 +258,7 @@ test('the dialog saves the chosen scope and the edited map; the keyboard 更换 
   await settle();
   assert.deepEqual(h.calls, [['project', 'p1', { roles: { architect: { model: 'gpt-6.2-sol', effort: 'xhigh' } } }, 'at-open']], 'only the changed seat');
   tree = h.render();
-  assert.match(textOf(byAttr(tree, 'data-routing-status')), /^✓Saved\. Takes effect immediately\.$/);
+  assert.match(textOf(byAttr(tree, 'data-routing-status')), /^✓Saved$/);
 });
 
 test('the scope select sends the project id, and 恢复默认 saves an empty map that clears the scope', async t => {
@@ -402,6 +402,81 @@ test('the template scope says new projects use it by default', t => {
   assert.doesNotMatch(textOf(byAttr(project, 'data-routing-status')), message);
   byAttr(project, 'data-scope', 'template').props.onClick();
   assert.match(textOf(byAttr(h.render(), 'data-routing-status')), message);
+});
+
+test('the status names the scope its unsaved changes are in, and each scope’s button marks its own draft', t => {
+  const h = dialogHarness(t, seatsInfo(), { language: 'zh' });
+  const status = () => textOf(byAttr(h.render(), 'data-routing-status')), marks = () => findAll(h.render(), node => node.props['data-scope-unsaved']);
+  assert.deepEqual([status(), marks().length], ['✓已保存', 0]);
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'haiku').props.onClick();
+  assert.deepEqual([status(), marks().map(node => node.props['data-scope-unsaved'])], ['●本项目 · 1 处改动未保存', ['project']]);
+  byAttr(h.render(), 'data-scope', 'template').props.onClick();
+  assert.equal(status(), '✓已保存· 新项目默认沿用此模板', 'the template has nothing unsaved; the project keeps its mark');
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'opus').props.onClick();
+  assert.deepEqual([status(), marks().length], ['●我的默认模板 · 1 处改动未保存', 2]);
+});
+
+// The workspace state main pushes: one project's panes, each with the switch main reports for its session.
+const paneState = (...terminals) => ({ projects: [{ id: 'p1', terminals }, { id: 'p2', terminals: [
+  { id: 'other', nativeRuntimeSessionId: 'x', switchState: { changeId: 1, phase: 'stable', outcome: 'failed', requestId: 'rx' } }] }] });
+const failedPane = { id: 't1', nativeRuntimeSessionId: 's1', switchState: { changeId: 3, phase: 'stable', outcome: 'failed', requestId: 'r1', reason: 'x' } };
+const movingPane = { id: 't2', nativeRuntimeSessionId: 's2', switchState: { changeId: 2, phase: 'waiting-turn', requestId: null } };
+const settledPane = { id: 't3', nativeRuntimeSessionId: 's3', switchState: { changeId: 1, phase: 'stable', outcome: 'switched', requestId: null } };
+
+function switchHarness(t, reply = { ok: true, value: { accepted: true } }) {
+  const answers = [];
+  let push;
+  const api = { getState: async () => ({ ok: true, value: paneState(failedPane, movingPane, settledPane) }), onState: listener => { push = listener; return () => {}; },
+    nativeSession: { answer: async (...args) => { answers.push(args); return reply; } } };
+  const h = dialogHarness(t, seatsInfo(), { language: 'zh', api });
+  return Object.assign(h, { answers, push: state => push(state) });
+}
+
+test('a save says only that it is saved; the strip tells this project’s sessions still switching and the failed ones, and 重试切换 asks main again', async t => {
+  const h = switchHarness(t);
+  h.render(); await settle();
+  const strip = () => [textOf(byAttr(h.render(), 'data-switching')), textOf(byAttr(h.render(), 'data-switch-failed'))];
+  assert.deepEqual(strip(), ['1 个会话正在停止并切换到新配置', '1 个会话没切换成功，仍在用原配置重试切换'], 'another project and a finished switch are left out');
+  byAttr(openMenu(h, 'qa'), 'data-assign', 'haiku').props.onClick();
+  byAttr(h.render(), 'aria-label', '关闭').props.onClick();
+  byAttr(h.render(), 'data-discard').props.onClick();
+  assert.deepEqual([h.calls, h.answers], [[], []], 'an edit given up neither saves nor touches a session');
+  byAttr(h.render(), 'data-retry-switch').props.onClick();
+  await settle();
+  assert.deepEqual(h.answers, [['t1', 's1', 'r1', { switch: { changeId: 3, requestId: 'r1', action: 'retry' } }]]);
+  h.push(paneState({ ...failedPane, switchState: { changeId: 4, phase: 'switching', requestId: null } }, movingPane));
+  assert.deepEqual(strip(), ['2 个会话正在停止并切换到新配置', '']);
+});
+
+test('a retry main refuses or no longer takes is said in words, and a failed switch without a request id offers none', async t => {
+  const refused = switchHarness(t, { ok: false, error: 'gone' });
+  refused.render(); await settle();
+  byAttr(refused.render(), 'data-retry-switch').props.onClick();
+  await settle();
+  assert.match(textOf(refused.render()), /没能重试切换：gone/);
+  const stale = switchHarness(t, { ok: true, value: { accepted: false } });
+  stale.render(); await settle();
+  byAttr(stale.render(), 'data-retry-switch').props.onClick();
+  await settle();
+  assert.match(textOf(stale.render()), /会话或路由已变化/);
+  stale.push(paneState({ ...failedPane, switchState: { ...failedPane.switchState, requestId: null } }));
+  assert.equal(byAttr(stale.render(), 'data-retry-switch'), undefined);
+});
+
+test('the routing key puts a saved lead setting the conversation does not run yet after what it runs, for an effort, fast or Antigravity change', async t => {
+  const shown = async (current, effective) => {
+    globalThis.window = { agentrix: { routingSeats: async () => seatsInfo({ current: { ...DEFAULTS, orchestrator: current },
+      effective: { ...DEFAULTS, orchestrator: effective } }), onRouting: () => () => {} } };
+    const key = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { projectId: 'p1', terminalId: 't1', sessionId: 's1' }, {});
+    key.render(); await settle();
+    const tree = key.render(), target = byAttr(tree, 'data-routing-target');
+    return target && [textOf(target), target.props.title, tree.props['aria-description']];
+  };
+  assert.equal(await shown({ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'high' }), undefined);
+  assert.deepEqual(await shown({ model: 'opus', effort: 'high' }, { model: 'opus', effort: 'xhigh' }),
+    [' → Opus · xhigh', 'Set to Opus · xhigh; this conversation still runs Opus · high', 'Set to Opus · xhigh; this conversation still runs Opus · high']);
+  assert.equal((await shown({ model: 'gpt-6.2-sol', effort: 'high' }, { model: 'gpt-6.2-sol', effort: 'high', fast: true }))[0], ' → GPT-6.2-Sol · high · Fast');
+  assert.equal((await shown({ model: 'agy:gemini-4-neon', effort: 'high' }, { model: 'agy:gemini-4-neon', effort: 'low' }))[0], ' → gemini-4-neon · low');
 });
 
 test('closing with an unsaved draft asks once, inline, before discarding', t => {
@@ -1352,14 +1427,14 @@ test('保存 says it is saving in the click’s own render, and a pick made mean
   h.deliver(applied);
   h.sent[0].resolve({ ok: true, digest: 'saved' });
   await settle();
-  assert.equal(h.status(), '●1 处改动未保存');
+  assert.equal(h.status(), '●本项目 · 1 处改动未保存');
   assert.deepEqual([h.seat('architect'), h.seat('designer')].map(name => name.slice(0, 5)), ['Haiku', 'Haiku']);
   byAttr(h.render(), 'data-save').props.onClick();
   assert.deepEqual([h.sent[0].base, h.sent[1].base], ['at-open', 'saved'], 'the next save is based on the file the first one wrote');
   assert.deepEqual(Object.keys(h.sent[1].config.roles).sort(), ['architect', 'designer']);
   h.sent[1].resolve({ ok: false, code: 'file-changed', message: 'changed' });
   await settle();
-  assert.equal(h.status(), '●1 处改动未保存', 'a refused save gives the draft back');
+  assert.equal(h.status(), '●本项目 · 1 处改动未保存', 'a refused save gives the draft back');
   assert.match(textOf(h.render()), /没有保存：/);
 });
 
@@ -1444,7 +1519,7 @@ test('waiting for a slow save still accepts a late success and clears the warnin
   byAttr(h.render(), 'data-keep').props.onClick();
   h.deliver(seatsInfo({ project: h.sent[0].config.roles, routing: source({ digest: 'done' }) }));
   h.sent[0].resolve({ ok: true, digest: 'done' }); await settle();
-  assert.deepEqual([h.closed, h.status(), h.seat('architect').slice(0, 5)], [[], '✓已保存，立即生效', 'Haiku']);
+  assert.deepEqual([h.closed, h.status(), h.seat('architect').slice(0, 5)], [[], '✓已保存', 'Haiku']);
 });
 
 for (const [name, close] of Object.entries(closings)) test(`${name} while a save runs closes the dialog once it is saved; a save that fails keeps it, with the draft and the reason`, async t => {
@@ -1456,7 +1531,7 @@ for (const [name, close] of Object.entries(closings)) test(`${name} while a save
   for (const [answer, reason] of [[{ ok: false, message: 'disk full' }, /没有保存：disk full/], [{ ok: false, code: 'file-changed', message: '' }, /没有保存：文件已在磁盘上更改/]]) {
     const h = started();
     h.sent[0].resolve(answer); await settle();
-    assert.deepEqual([h.closed, h.status()], [[], '●1 处改动未保存']);
+    assert.deepEqual([h.closed, h.status()], [[], '●本项目 · 1 处改动未保存']);
     assert.match(textOf(h.render()), reason);
     assert.match(h.seat('architect'), /^Haiku/);
     assert.equal(!!byAttr(h.render(), 'data-reload-routing'), answer.code === 'file-changed');
@@ -1479,7 +1554,7 @@ test('closing while a save runs asks only about what that save does not carry, a
   same.pick('designer', 'haiku');
   same.deliver(seatsInfo({ project: same.sent[0].config.roles, routing: source({ digest: 'written' }) }));
   same.sent[0].resolve({ ok: true, digest: 'written' }); await settle();
-  assert.deepEqual([same.closed, same.status()], [[], '●1 处改动未保存']);
+  assert.deepEqual([same.closed, same.status()], [[], '●本项目 · 1 处改动未保存']);
 });
 
 test('a save that fails after the dialog is gone is told by the app', async t => {
@@ -1871,7 +1946,7 @@ test('the conversation box uses accepted settings across drafts and never asks f
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
   const notice = byAttr(h.render(), 'data-routing-status');
-  assert.equal(textOf(notice), '✓已保存，立即生效');
+  assert.equal(textOf(notice), '✓已保存');
 });
 
 test('a project has a 团队记忆 tab that counts once its panel has read, shows the panel in place of the chart and the model tray; the template alone has none', t => {
@@ -2119,7 +2194,7 @@ test('a changed review digest temporarily disables every action and sends only t
   assert.deepEqual(calls, [['p1', 'apply', 'new']]);
   assert.equal(byAttr(h.render(), 'data-routing-review'), undefined);
   const notice = byAttr(h.render(), 'data-routing-status');
-  assert.equal(textOf(notice), '✓Saved. Takes effect immediately.');
+  assert.equal(textOf(notice), '✓Saved');
   byAttr(h.render(), 'data-now').props.onClick();
   assert.match(textOf(byAttr(h.render(), 'data-current-seat', 'architect')), /Sonnet · medium/);
 });

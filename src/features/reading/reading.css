@@ -177,12 +177,15 @@
 /* Slash commands listed in the page, between the conversation and the message box. */
 .reading-commands.is-inline { flex: none; margin: 0 12px 8px; padding: 4px; max-height: min(266px, 40%); overflow-y: auto; border-radius: var(--radius-panel); background: var(--bg-menu) local;
   border: 1px solid var(--border); }
-.reading-command { display: flex; align-items: center; gap: 8px; height: var(--h-control); padding: 0 8px; border-radius: var(--radius-control); color: var(--text-1);
-  font-size: calc(var(--fs-meta) * var(--reading-text));
+.reading-command { position: relative; display: flex; align-items: center; gap: 8px; height: var(--h-control); padding: 0 8px; border-radius: var(--radius-control);
+  color: var(--text-1); font-size: calc(var(--fs-meta) * var(--reading-text));
   cursor: pointer; }
 .reading-command[aria-disabled="true"] { opacity: 0.58; cursor: default; }
+/* The pointer's row takes a fill only. The row Enter picks also carries a selected row's short bar on its inner edge, laid over the padding so the words
+   keep their place: with the pointer on one row and the keys on another, the two read apart (in the workbench both fills are one grey, themes.css). */
 .reading-command:hover { background: var(--bg-hover); }
 .reading-command[aria-selected="true"] { background: var(--bg-selected); }
+.reading-command[aria-selected="true"]::after { content: ''; position: absolute; left: 0; top: 25%; bottom: 25%; width: 2px; border-radius: 1px; background: var(--select-bar); }
 .reading-command code { flex: none; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text)) var(--font-mono); color: var(--text-1); }
 .reading-command > span { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-2); }

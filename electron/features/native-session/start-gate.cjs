@@ -1,5 +1,7 @@
 const path = require('node:path');
 const LIMIT = 2;
+// A catalog probe can start before the session router is created. Both index the same local Codex homes.
+const sharedQueues = { codex: new Map() };
 
 function profileKey(spec) {
   const home = { codex: spec.env?.CODEX_HOME, claude: spec.env?.CLAUDE_CONFIG_DIR, agy: spec.geminiDir }[spec.agent];
@@ -16,23 +18,24 @@ function profileKey(spec) {
 // Concurrent cold processes compete while indexing the same profile. Separate homes, including agy's
 // per-project profiles, can make progress independently. SSH processes run on another machine.
 function createStartGate() {
-  const queues = new Map();
+  const localQueues = new Map();
   return function enter(spec, signal) {
-    if (spec.kind === 'ssh' || spec.owner === 'dispatch' || signal.aborted) return null;
+    if (spec.kind === 'ssh' || spec.owner === 'dispatch' || signal?.aborted) return null;
+    const queues = sharedQueues[spec.agent] ?? localQueues;
     const key = profileKey(spec);
     const queue = queues.get(key) || [];
     const slot = Promise.withResolvers();
     function release() {
       const index = queue.indexOf(slot);
       if (index < 0) return;
-      signal.removeEventListener('abort', release);
+      signal?.removeEventListener('abort', release);
       queue.splice(index, 1);
       slot.resolve();
       if (index < LIMIT) queue[LIMIT - 1]?.resolve();
       if (!queue.length) queues.delete(key);
     }
     queues.set(key, queue);
-    signal.addEventListener('abort', release, { once: true });
+    signal?.addEventListener('abort', release, { once: true });
     const wait = queue.length >= LIMIT ? slot.promise : null;
     queue.push(slot);
     return { wait, release };

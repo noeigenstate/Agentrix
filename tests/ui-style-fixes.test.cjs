@@ -33,8 +33,11 @@ const explorer = (agent, git) => `<aside class="focus-sidebar" style="height:400
   <div class="explorer-tools">${'<button class="icon-button"></button>'.repeat(3)}</div></div>
   <div class="file-tree"><button class="tree-row">.git</button><button class="tree-row">src</button></div></div></aside>`;
 const count = value => `<span class="explorer-tab-count">${value}</span>`;
+const centres = (page, name) => page.locator(name).evaluateAll(nodes => nodes.map(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; }));
+const reaches = (page, [x, y], name) => page.evaluate(([x, y, name]) => !!document.elementFromPoint(x, y).closest(name), [x, y, name]);
 
-test('drawn: the file tree stands 8px under the tabs; the actions stand level with the tabs or, where they do not fit, the first row, and hidden take no click', browserTest, async t => {
+// The explorer drawn with the tree's own pointer handler, and what its tests read off it.
+async function explorerPage(t) {
   const page = await drawnPage(t, '<main></main>', ['features/files/files.css']);
   // The markup is static, so the tree's own pointer handler is put on it by hand.
   const { keepTools } = rendererLoader({ '@phosphor-icons/react': {}, './file-icons': {}, './ExplorerFileActions': {}, './GitPanel': {} }, /^\.{1,2}\//)('src/features/files/ProjectExplorer.tsx');
@@ -47,39 +50,64 @@ test('drawn: the file tree stands 8px under the tabs; the actions stand level wi
     return { level: middle(box('.explorer-tools button')) - middle(tools.top >= tabs.bottom ? row : tabs),
       gap: box('.file-tree').top - tabs.bottom, wrapped: tools.top >= tabs.bottom, right: tools.right === box('.explorer-bar').right, hit: hit.closest('.explorer-tools') ? 'tools' : 'tree' };
   });
-  for (const width of [1400, 1080]) for (const [agent, git, wraps] of [['', '', false], ['', count(12), true], [count(5), count(4), true], [count('999+'), count('999+'), true]]) {
+  // Draws the bar at a window width and measures the width its tabs and actions need side by side; with `spare`, the sidebar is set from
+  // that measure to leave them exactly so many px more (or, below 0, less), whatever the platform's font.
+  const show = async (width, agent, git, spare) => {
     await page.setViewportSize({ width, height: 800 });
     await page.locator('main').evaluate((main, html) => { main.innerHTML = html; }, explorer(agent, git));
+    const fit = await page.evaluate(spare => {
+      const box = node => node.getBoundingClientRect(), bar = document.querySelector('.explorer-bar'), sidebar = document.querySelector('.focus-sidebar');
+      const tabs = [...bar.querySelectorAll('.explorer-tabs button')], gap = node => parseFloat(getComputedStyle(node).columnGap);
+      const need = tabs.reduce((sum, tab) => sum + box(tab).width, gap(tabs[0].parentNode) * (tabs.length - 1)) + gap(bar) + box(document.querySelector('.explorer-tools')).width;
+      if (spare) sidebar.style.width = `${need + spare + box(sidebar).width - box(bar).width}px`;
+      return { need, room: box(bar).width };
+    }, spare);
     await page.mouse.move(700, 700); await gone();
-    const idle = await look(), wrapped = width === 1080 || wraps;
-    assert.deepEqual([idle.gap, idle.level, idle.right, idle.hit], [8, 0, true, 'tree'], `${width}px ${git}`);
-    if (wraps) assert.equal(idle.wrapped, true, `${width}px ${git}`);
+    return { ...fit, name: `${width}px ${agent}${git}${spare ? ` ${spare}px spare` : ''}: the tabs and the actions need ${fit.need}px of ${fit.room}px` };
+  };
+  return { page, gone, look, show };
+}
+
+// The fit and no-fit cases are built from the measured controls: the counts alone wrap or not by the platform's font.
+const sides = [[1400, '', '', 1], [1400, '', '', -1]];
+
+test('drawn: the file tree stands 8px under the tabs; the actions stand level with the tabs or, where they do not fit, the first row, and hidden take no click', browserTest, async t => {
+  const { page, gone, look, show } = await explorerPage(t);
+  const counts = [['', ''], ['', count(12)], [count(5), count(4)], [count('999+'), count('999+')]];
+  for (const [width, agent, git, spare] of [...[1400, 1080].flatMap(width => counts.map(tabs => [width, ...tabs])), ...sides]) {
+    const { need, room, name } = await show(width, agent, git, spare), idle = await look();
+    assert.deepEqual([idle.gap, idle.level, idle.right, idle.hit, idle.wrapped], [8, 0, true, 'tree', need > room], name);
     await page.locator('.explorer-tabs button').first().hover();
     const used = await look();
-    assert.deepEqual([used.gap, used.hit], [8, idle.wrapped && wrapped ? 'tools' : 'tree'], `${width}px ${git}: shown, they lie over the tree and move nothing`);
-    assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1');
+    assert.deepEqual([used.gap, used.hit], [8, idle.wrapped ? 'tools' : 'tree'], `${name}: shown, they lie over the tree and move nothing`);
+    assert.equal(await page.locator('.explorer-tools').evaluate(node => getComputedStyle(node).opacity), '1', name);
     await page.locator('.explorer-tools button').last().hover();
-    assert.equal((await look()).hit, used.hit, `${width}px ${git}: the pointer reaches them`);
-    // A slow pointer, 1px at a time: straight down on each action, and on the longest slant over the first row, from the first tab to the first action.
-    const centres = name => page.locator(name).evaluateAll(nodes => nodes.map(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; }));
-    const tabs = await centres('.explorer-tabs button'), tools = await centres('.explorer-tools button');
+    assert.equal((await look()).hit, used.hit, `${name}: the pointer reaches them`);
+    if (!idle.wrapped) continue;
+    const [row] = await centres(page, '.tree-row');
+    for (const tab of await centres(page, '.explorer-tabs button')) {
+      await page.mouse.move(...tab); await page.mouse.move(...row);
+      assert.deepEqual([await reaches(page, row, '.tree-row'), (await look()).hit], [true, 'tools'], `${name}: just off a tab, the first row's middle is the row’s and the actions are still there`);
+      await gone(); assert.equal((await look()).hit, 'tree', `${name}: after the stay the whole row is the row’s, the pointer still on it`);
+    }
+  }
+});
+
+test('drawn: a slow pointer keeps the file actions on its way to them, level with the tabs or over the first row, and the keyboard brings them out too', browserTest, async t => {
+  const { page, gone, look, show } = await explorerPage(t);
+  for (const [width, agent, git, spare] of sides) {
+    const { name } = await show(width, agent, git, spare);
+    assert.equal((await look()).wrapped, spare < 0, name);
+    const tabs = await centres(page, '.explorer-tabs button'), tools = await centres(page, '.explorer-tools button');
+    // 1px at a time: straight down on each action, and on the longest slant over the first row, from the first tab to the first action.
     for (const [[fromX, fromY], [x, y]] of [...tools.map(to => [[to[0], tabs[0][1]], to]), [tabs[0], tools[0]]]) {
       await page.mouse.move(700, 700); await gone(); await page.mouse.move(fromX, fromY);
       await page.mouse.move(x, y, { steps: Math.ceil(Math.max(Math.hypot(x - fromX, y - fromY), 1)) });
-      assert.ok(await page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.explorer-tools button'), [x, y]), `${width}px ${git}: ${fromX},${fromY} to ${x},${y}`);
+      assert.ok(await reaches(page, [x, y], '.explorer-tools button'), `${name}: ${fromX},${fromY} to ${x},${y}`);
     }
-    if (idle.wrapped) {
-      const row = await page.locator('.tree-row').first().evaluate(node => { const at = node.getBoundingClientRect(); return [at.left + at.width / 2, at.top + at.height / 2]; });
-      const rowHit = () => page.evaluate(([x, y]) => !!document.elementFromPoint(x, y).closest('.tree-row'), row);
-      for (const tab of tabs) {
-        await page.mouse.move(...tab); await page.mouse.move(...row);
-        assert.deepEqual([await rowHit(), (await look()).hit], [true, 'tools'], `${width}px ${git}: just off a tab, the first row's middle is the row’s and the actions are still there`);
-        await gone(); assert.equal((await look()).hit, 'tree', `${width}px ${git}: after the stay the whole row is the row’s, the pointer still on it`);
-      }
-    }
+    await page.mouse.move(700, 700); await gone(); await page.locator('.explorer-tools button').last().focus();
+    assert.ok(await reaches(page, tools.at(-1), '.explorer-tools button'), `${name}: the keyboard brings them out too`);
   }
-  await page.mouse.move(700, 700); await gone(); await page.locator('.explorer-tools button').last().focus();
-  assert.equal((await look()).hit, 'tools', 'the keyboard brings them out too');
 });
 
 test('the sidebar’s bar ends where the file tree starts, and nothing unseen lies over the tree’s first row', () => {
@@ -199,11 +227,13 @@ const pane = `<div class="project-panel has-activity" style="position:relative;h
   <svg class="activity-routing-hammer" width="14" height="14"></svg></strong>
   <span class="activity-routing-setting">high<span class="activity-routing-fast"> · 快速</span></span></span></span></section></aside></div>`;
 
-test('drawn: the activity pane shows a working role’s model whole from its narrowest, its columns stay in line and its rows one distance apart', browserTest, async t => {
+test('drawn: the activity pane shows a working role’s model whole from its narrowest, in a wider font too, its columns stay in line and its rows one distance apart', browserTest, async t => {
   const page = await drawnPage(t, pane, ['features/workspace/workspace.css', 'features/agents/activity-pane.css']);
-  for (const width of [1100, 800, 760]) {
-    const drawn = await page.evaluate(size => {
+  // macOS draws the routing row's letters about 1px wider than Windows; the spacing stands in for that font on every platform.
+  for (const spacing of ['normal', '1px']) for (const width of [1100, 800, 760]) {
+    const drawn = await page.evaluate(([size, spacing]) => {
       const panel = document.querySelector('.project-panel'); panel.style.width = `${size}px`;
+      document.querySelector('.activity-routing-row').style.letterSpacing = spacing;
       const box = node => node.getBoundingClientRect(), all = name => [...document.querySelectorAll(name)];
       const left = [...all('.api-row dd'), document.querySelector('.activity-tokens small'),
         document.querySelector('.activity-meter'), document.querySelector('.activity-routing-model')].map(node => Math.round(box(node).left));
@@ -212,9 +242,9 @@ test('drawn: the activity pane shows a working role’s model whole from its nar
       return { pane: Math.round(box(document.querySelector('.activity-pane')).width), cut:
         all('dt, .activity-metric-label, .activity-routing-role, .activity-routing-model-name')
           .filter(node => node.scrollWidth > node.clientWidth).map(node => node.textContent),
-        columns: new Set(left).size, tops };
-    }, width);
-    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: 1, tops: [[24, 22], [24, 22, 22]] }, `a ${drawn.pane}px pane`);
+        columns: new Set(left).size, tops, end: Math.round(box(document.querySelector('.activity-routing-setting')).right - box(document.querySelector('.activity-routing-row')).right) };
+    }, [width, spacing]);
+    assert.deepEqual({ ...drawn, pane: 0 }, { pane: 0, cut: [], columns: 1, tops: [[24, 22], [24, 22, 22]], end: 0 }, `a ${drawn.pane}px pane, letter spacing ${spacing}`);
   }
   assert.equal(await page.locator('.activity-pane').evaluate(node => node.getBoundingClientRect().width), 260, 'the last was the narrowest');
 });

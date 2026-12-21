@@ -416,10 +416,10 @@ const same = (a: unknown, b: unknown): boolean => {
   return keys.length === Object.keys(b).length && keys.every(key => same((a as Record<string, unknown>)[key], (b as Record<string, unknown>)[key]));
 };
 
-// What a view reads and calls. `locked`: a switch is under way, so main takes no message (the draft can still be written); `offer` states the drafts as
-// they are now (call it when they change); `incoming` is main's copy and `take` takes it off the terminal's entry.
+// What a view reads and calls. `locked`: a switch is under way (any phase but stable: the old session is being stopped, asked about or replaced), so
+// nothing goes to the old session, no message and no answer to its requests (the draft can still be written); `offer` states the drafts as they are now
+// (call it when they change); `incoming` is main's copy and `take` takes it off the terminal's entry.
 export type Handoff = { locked: boolean; offer(draft: DraftOffer): void; incoming: HandoffDraft | null; take(): HandoffDraft | null };
-const UNDER_WAY: ReadonlySet<string> = new Set(['preparing', 'switching', 'rolling-back']);
 const acceptedBy = (value: unknown, changeId: number, version: number) => {
   const receipt = value as Partial<NativeHandoffReceipt> | null;
   return receipt?.accepted === true && receipt.changeId === changeId && receipt.version === version;
@@ -459,5 +459,5 @@ export function useHandoff(terminalId: string, sessionId: string | null, switchS
     void bridge.answer(terminalId, runtimeId, `handoff-${changeId}`, { handoff: { changeId, draft: { version, ...carriable(draft) } } })
       .then(result => settled(result.ok && acceptedBy(result.value, changeId, version)), () => settled(false));
   }, [terminalId, changeId, runtimeId, state, woken]);
-  return { locked: !!state && UNDER_WAY.has(state.phase), offer, incoming: entry?.handoff?.draft ?? null, take: () => takeHandoff(terminalId) };
+  return { locked: !!state && state.phase !== 'stable', offer, incoming: entry?.handoff?.draft ?? null, take: () => takeHandoff(terminalId) };
 }

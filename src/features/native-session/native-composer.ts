@@ -7,7 +7,8 @@ import { CODEX_PERMISSIONS, isCodexPermissions, type CodexPermissions } from '..
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
 
-export type ComposerAction = { kind: 'new' } | { kind: 'shell'; command: string } | { kind: 'option'; option: 'permissions'; value: string } | { kind: 'routing' } | { kind: 'panel'; command: PanelCommand };
+export type ComposerAction = { kind: 'new' } | { kind: 'shell'; command: string } | { kind: 'option'; option: 'permissions'; value: string } | { kind: 'routing' }
+  | { kind: 'unsupported'; reason: string } | { kind: 'panel'; command: PanelCommand };
 // One line the "/" list draws (the list's own `AgentCommand` without a view); `current` marks the value that is set now in a choice menu.
 export type ListLine = Pick<AgentCommand, 'name' | 'description' | 'source'> & { current?: boolean };
 export type Choice = ListLine & { source: 'builtin'; current: boolean };
@@ -28,7 +29,9 @@ export function composerAction(words: string, agent: AgentProvider = 'claude'): 
   // The information commands open a window (Codex has two, Claude four); they are no message and take no turn.
   const panel = commands?.panels.exec(words);
   if (panel) return { kind: 'panel', command: panel[1] as PanelCommand };
-  if (isRoutingCommand(words) && (!/^\/fast(?:\s|$)/.test(words) || manifest && support(manifest, 'fast').ok)) return { kind: 'routing' };
+  // Model routing owns /model, /effort and /fast: they open its settings. /fast on a CLI without a fast tier says so (its adapter's reason) and is no message.
+  const fast = manifest && /^\/fast(?:\s|$)/.test(words) ? support(manifest, 'fast') : null;
+  if (isRoutingCommand(words)) return !fast || fast.ok ? { kind: 'routing' } : { kind: 'unsupported', reason: fast.reason };
   const option = OPTION.exec(words);
   // /permissions is Codex's: a Claude session runs without asking, and the words stay a message there.
   if (!option || !manifest || !support(manifest, 'permissionChoice').ok) return null;

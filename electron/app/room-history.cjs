@@ -112,6 +112,11 @@ function activeFor(room, live, saved, legacyAgent) {
   return last ?? null;
 }
 
+// A failed workspace read leaves an empty store that cannot prove any pane was closed.
+function isWorkspaceLoaded(store) {
+  return !!store && !store.readOnly;
+}
+
 function createRoomHistory({ userData, memory, findTerminal, getSession, legacyAgent = 'claude', report, readRoomRecords = () => ({ available: true }),
   publish = () => {}, loaded = () => true }) {
   const journal = createRoomSegments(userData, report), cursors = new Map();
@@ -120,7 +125,6 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
     if (forgetting.delete(terminalId)) journal.forgetTerminal(terminalId, findTerminal(terminalId));
   }
   function historyScope(projectId, terminalId) {
-    // Before the workspace is read at startup no pane is known yet: that is not a closed pane, and nothing of it may be dropped.
     if (!loaded()) throw Object.assign(new Error('工作区尚未加载。'), { notReady: true });
     const found = findTerminal(terminalId);
     if (found?.project?.id !== projectId) throw Object.assign(new Error('项目或窗格已关闭。'), { roomClosed: true });
@@ -193,6 +197,7 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
   return {
     history, pendingDirectory: require('node:path').join(userData, 'room-pending'),
     recoverClosed(projects) {
+      if (!loaded()) return Promise.resolve();
       // Reopening a primary can clear the workspace mark before the first pending-mail scan.
       for (const project of projects) if (project.primaryTerminalClosed) closedAtStartup.add(project.id);
       return journal.recoverClosed(projects);
@@ -233,4 +238,4 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
   };
 }
 
-module.exports = { createRoomHistory };
+module.exports = { createRoomHistory, isWorkspaceLoaded };

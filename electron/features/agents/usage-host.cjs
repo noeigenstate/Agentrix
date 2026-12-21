@@ -185,7 +185,17 @@ function createModelProbes(host) {
   return Object.fromEntries(adapters().map(({ manifest: { id, install }, modelProbe }) => [id, async () => {
     const installed = () => agents.getState()[id]?.installed === true;
     if (!modelProbe || install.commands && !installed() || await liveModels(id)) return null;
-    return modelProbe(host, probeDirectory, installed);
+    const gate = seatModelRuntimes[id]?.probeGate;
+    if (!gate) return modelProbe(host, probeDirectory, installed);
+    const slot = gate.enter({ agent: id, cwd: probeDirectory, env: (host.process ?? process).env });
+    try {
+      if (slot.wait) {
+        await slot.wait;
+        // A pane may now be able to answer, without another process or a new probe deadline.
+        if (gate.closed || await liveModels(id)) return null;
+      }
+      return gate.closed ? null : await modelProbe(host, probeDirectory, installed);
+    } finally { slot.release(); }
   }]));
 }
 

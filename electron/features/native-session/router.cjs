@@ -45,6 +45,11 @@ const remoteNative = spec => spec.kind === 'ssh' && supportsNative(spec.agent, s
 const wirePath = path => path === 'native' ? 'subscription' : path;
 const turnBoundary = event => event.type === 'turn.started' || event.type === 'turn.completed';
 const acceptedInput = status => ['queued', 'delivered', 'consumed'].includes(status);
+const routeOptions = ({ model = null, effort = null, fast } = {}) => ({ model, effort, fast: fast ?? false });
+const sameRoute = (left, right) => (left.model ?? null) === (right.model ?? null) && (left.effort ?? null) === (right.effort ?? null)
+  && (left.fast ?? false) === (right.fast ?? false);
+const asSession = record => ({ identity: record, record, path: record.nativePolicy.path,
+  spec: { ...record.spec, providerSessionId: record.providerSessionId ?? record.spec.providerSessionId ?? null } });
 // Resolves when the record's running turn or its session ends, and after `ms` in any case: a provider that never confirms a
 // stop must not hold whoever waits for it. `settle` ends the wait early and takes it off the record.
 function turnEnd(record, ms = 30000) {
@@ -241,7 +246,7 @@ function createRouter({
   const nativeAdapterOf = bindNativeAdapters(providers);
   // The existing key and billing endpoints belong to the API provider.
   const { native: api } = nativeAdapterOf(defaultNativeAgent);
-  const sessions = new Map(), busy = new Set(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
+  const sessions = new Map(), busy = new Map(), occupied = new Set(), closing = new Map(), reconnecting = new Map();
   // The pane's own start() in flight, settled once busy is released; a send that arrives meanwhile waits for it.
   const starting = new Map(), forgotten = new Map(), resolvingSpec = new Set();
   const enterStart = createStartGate(), failedStarts = new Map();
@@ -252,7 +257,13 @@ function createRouter({
     else if (startupBlocked(id)) failedStarts.delete(id);
   }
   // The record a pane's /new starts and has not taken yet: closing the pane or the router closes it too.
-  const conversations = new Map();
+  const conversations = new Map(), routes = new Map();
+  const revision = id => routes.get(id)?.version ?? 0;
+  function pendingRoute(id) {
+    const version = busy.get(id) ?? reconnecting.get(id)?.version;
+    return version !== undefined && version !== revision(id) ? routes.get(id) : null;
+  }
+  const routeTimeout = switchOptions.routingTimeoutMs ?? 5000;
   const leadCandidates = new WeakSet(), restoredPanes = new Map(), emptySegments = new Map();
   const roomSegmentIdOf = record => record?.roomSegmentId ?? record?.spec.runtimeSessionId;
   const providerId = record => record?.providerSessionId ?? record?.spec.providerSessionId ?? null;
@@ -308,6 +319,9 @@ function createRouter({
   function requireStarted(record) {
     if (reconnecting.has(record.spec.terminalId)) throw new Error('SSH 连接已断开，正在尝试自动重连，请等待重连后再试。');
     if (busy.has(record.spec.terminalId)) throw new Error('会话正在启动，请稍后重试。');
+  }
+  function requireStable(record) {
+    if (!settledPhase(record.spec.terminalId) || record.retiring) throw new Error('会话正在切换，请稍后重试。');
   }
   function unsent(record, message, reason) {
     recordInputStatus(record, message.clientMessageId, 'rejected');
@@ -482,12 +496,13 @@ function createRouter({
     next.lock = lock;
     if (lock) occupied.add(lock);
     entry.attempt = next;
+    let connected = false;
     try {
       let startup = await untilAborted(next.runtime[providerSessionId ? 'resume' : 'start'](nextSpec), signal);
       if (startup !== ABORTED && isSsh && providerSessionId && nativePolicy.prepareResume) {
         startup = await untilAborted(prepareRemoteResume(id, next, startup), signal);
       }
-      if (closed || signal.aborted || sessions.get(id) !== record) { await closeRecord(next).catch(() => {}); return null; }
+      if (closed || signal.aborted || sessions.get(id) !== record) return null;
       next.reconnectedAt = now();
       sessions.set(id, next);
       opened(next, startup, !!providerSessionId);
@@ -496,14 +511,46 @@ function createRouter({
       const selected = wirePath(nativePolicy.path);
       next.stream.publish('path.changed', { previous: selected, selected, reason: null });
       pathChanged(agent, nativePolicy.path, null);
+      if (switches.rebindFailure(record, asSession(next))) {
+        leadCandidates.add(next);
+        next.stream.publish('switch.updated', switches.state(id));
+      }
       changed(id);
+      connected = true;
       return next;
     } catch (error) {
       const failDiag = diagnosticLog ? readRuntimeDiagnostics(next.runtime, error) : null;
       recordDiagnostic('reconnect_failed', next, { error, diagnostics: failDiag });
-      await closeRecord(next).catch(() => {});
       throw error;
-    } finally { entry.attempt = null; }
+    } finally {
+      entry.attempt = null;
+      if (!connected) await closeBeforeReuse(record, next);
+    }
+  }
+  async function finishReconnect(id, record, next, entry, isSsh, signal) {
+    // A saved change cancels the unbound channel. If takeover fails, only then resume the original conversation.
+    const live = () => !closed && !signal.aborted && sessions.get(id) === (next ?? record);
+    while (live() && revision(id) !== entry.version && routes.has(id)) {
+      if (!next) record.retiring = true;
+      const { target } = routes.get(id);
+      if (target) {
+        await applyRouting(id, target);
+        next = sessions.get(id);
+        break;
+      }
+      await reconcileLead(record.spec.projectId, new Set([id]));
+      if (next || !live() || record.stopError || switches.state(id)?.outcome !== 'failed') return;
+      entry.version = revision(id);
+      entry.opening = new AbortController();
+      entry.refreshRouting = null;
+      reconnecting.set(id, entry);
+      try { next = await attemptReconnect(id, record, entry, isSsh, AbortSignal.any([signal, entry.opening.signal])); }
+      finally { if (reconnecting.get(id) === entry) reconnecting.delete(id); }
+    }
+    // A failed write died with its channel. Recheck even without a save during this reconnect.
+    const refresh = entry.refreshRouting ?? record.checkRouting;
+    if (next && live() && refresh) await refresh(id);
+    if (next && live() && settledPhase(id)) return settleLeadSwitch?.(id);
   }
   function reconnectIdle(id, record, disconnectEvent) {
     const { spec, nativePolicy } = record, isSsh = remoteNative(spec);
@@ -518,23 +565,22 @@ function createRouter({
       record.stream.publish('session.state', { state: 'disconnected', reason: 'SSH 连接已断开，正在尝试自动重连…' });
     }
     const abort = new AbortController();
-    let cancelling = null;
     const entry = {
-      providerSessionId,
-      cancel() {
+      providerSessionId, version: revision(id), opening: new AbortController(),
+      async cancel() {
         abort.abort();
-        return cancelling ||= Promise.resolve()
-          .then(() => entry.attempt && closeRecord(entry.attempt).catch(() => {}))
-          .then(() => entry.task.catch(() => {}));
+        await entry.task;
+        if (record.stopError) throw record.stopError;
       },
     };
     const task = (async () => {
       let lastError = null, tried = 0;
       try {
-        await closeRecord(record).catch(() => {});
+        await closeBeforeReuse(record, record);
+        const signal = AbortSignal.any([abort.signal, entry.opening.signal]);
         for (let attempt = 0; attempt < delays.length; attempt++) {
-          if (!await waitReconnectDelay(delays[attempt], abort.signal)) return;
-          if (closed || abort.signal.aborted || sessions.get(id) !== record) return;
+          if (!await waitReconnectDelay(delays[attempt], signal)) return;
+          if (closed || signal.aborted || sessions.get(id) !== record) return;
           if (isSsh && attempt > 0) {
             record.stream.publish('session.state', { state: 'disconnected', reason: `SSH 连接已断开，正在自动重连（第 ${attempt + 1}/${delays.length} 次）…` });
           }
@@ -542,12 +588,13 @@ function createRouter({
           // An empty SSH pane may start fresh once. A failed start that already named a thread gets one exact resume.
           const resumeFresh = !providerSessionId && !!entry.providerSessionId;
           try {
-            const next = await attemptReconnect(id, record, entry, isSsh, abort.signal);
-            if (next || abort.signal.aborted || closed) return next;
+            const next = await attemptReconnect(id, record, entry, isSsh, signal);
+            if (next || signal.aborted || closed) return next;
           } catch (error) {
+            if (record.stopError) throw error;
             lastError = error;
             if (!error?.code) recordDiagnostic('reconnect_failed', record, { error });
-            if (abort.signal.aborted || closed || sessions.get(id) !== record) return;
+            if (signal.aborted || closed || sessions.get(id) !== record) return;
             if (isSsh && providerSessionId && nativePolicy.invalidateResume?.(error)) invalidateSession(id, providerSessionId, spec.agent);
             if (resumeFresh || isFatalReconnectError(error, nativePolicy)) break;
           }
@@ -557,19 +604,17 @@ function createRouter({
         const reason = reconnectFailureReason(lastError, spec, nativePolicy, isSsh, tried || delays.length, disconnectEvent.payload.reason);
         record.stream.provider(entry.providerSessionId);
         record.stream.publish('session.state', { state: 'disconnected', reason });
+      } catch (error) {
+        if (!record.stopError) throw error;
+        record.reconnecting = false;
+        if (!closed && !abort.signal.aborted && sessions.get(id) === record) {
+          recordDiagnostic('reconnect_failed', record, { error });
+          record.stream.publish('session.state', { state: 'disconnected', reason: error.code || error.message });
+        }
       } finally {
         if (reconnecting.get(id) === entry) reconnecting.delete(id);
       }
-    })().then(async next => {
-      // The replacement's startup events may have queued notices. Release them only after send accepts input again.
-      const current = () => next && !closed && !abort.signal.aborted && sessions.get(id) === next;
-      // A failed write died with its channel. Recheck even without a save during this reconnect.
-      const refresh = entry.refreshRouting ?? record.checkRouting;
-      if (current() && refresh) {
-        try { await refresh(id); } catch (error) { roomError(error); }
-      }
-      if (current()) return settleLeadSwitch?.(id);
-    });
+    })().then(next => finishReconnect(id, record, next, entry, isSsh, abort.signal)).catch(roomError);
     entry.task = task;
     reconnecting.set(id, entry);
   }
@@ -586,12 +631,32 @@ function createRouter({
     }
     return false;
   }
+  function afterSwitchStop(record, event) {
+    if (event.replay) return event;
+    if (event.type === 'turn.completed' && event.turnId && record.liveTurnId && (event.turnId !== record.liveTurnId || !record.turnActive)) return;
+    if (record.switchStop) {
+      if (event.type === 'request.opened' || event.type === 'turn.started') return;
+      if (event.type === 'turn.completed') return { ...event, payload: { ...event.payload, status: 'interrupted' } };
+    }
+    if (event.type === 'routing.updated') {
+      // An acknowledgement from a superseded settings write is not an observation of the new seat.
+      if (record.routingTarget) return;
+      const confirmed = record.confirmedRoute, { effective, observed } = event.payload;
+      if (confirmed && Object.keys(confirmed).some(key => {
+        const value = effective?.[key] ?? observed?.[key];
+        return value != null && value !== confirmed[key];
+      })) return;
+    }
+    return event;
+  }
   function forward(record, event, memoryOnly = false) {
     const { spec, nativePolicy } = record, { agent, terminalId: id } = spec;
     const active = sessions.get(id) === record;
-    if (!active && !record.releasing) return;
+    if (!active && !record.releasing || record.retiring) return;
     if (memoryOnly) { rememberRuntimeEvent(spec, event); return; }
     if (!ownEvent(record, event)) return;
+    event = afterSwitchStop(record, event);
+    if (!event) return;
     if (event.type === 'turn.started') {
       if (record.automaticInputs?.delete(event.payload.clientMessageId)) {
         event = { ...event, payload: { ...event.payload, origin: 'automatic' } };
@@ -620,7 +685,10 @@ function createRouter({
     if (nativePolicy.canContinueInterrupted && !event.replay && turnBoundary(event)) {
       saveInterrupted(id, !record.ownerStopped && (event.type === 'turn.started' || ['interrupted', 'unknown'].includes(event.payload.status)));
     }
-    if (event.type === 'turn.started') { record.turnActive = true; record.lastTurnStatus = null; }
+    if (event.type === 'turn.started') {
+      if (!event.replay) record.liveTurnId = event.turnId;
+      record.turnActive = true; record.lastTurnStatus = null; record.confirmedRoute = null;
+    }
     if (event.type === 'turn.completed') {
       record.turnActive = false; record.lastTurnStatus = event.payload.status; settleTurnEnds(record);
       if (!event.replay && event.payload.status === 'completed') record.reconnectedAt = null;
@@ -728,7 +796,7 @@ function createRouter({
     resolvingSpec.add(id);
     try { resolved = resolveSpec(id, agent, resume, false, nativePolicy.launchOptions ? launch : null); }
     finally { resolvingSpec.delete(id); }
-    const spec = { ...resolved, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
+    const spec = { ...resolved, terminalId: id, agent, runtimeSessionId: randomUUID(), ...(resume ? initialReplayPatch(resolved, nativePolicy) : {}) };
     if (resume && !spec.providerSessionId && launch?.providerSessionId) spec.providerSessionId = launch.providerSessionId;
     if (sessionId && spec.providerSessionId !== sessionId) {
       // Change the host binding only after the pane and thread are free, before the runtime can publish any event.
@@ -771,7 +839,7 @@ function createRouter({
   }
   // A start's hold on the pane: closing the pane releases it at once, and a start that ends late releases only its own.
   function holdPane(id, agent, automatic, join, sessionId) {
-    const run = { ...Promise.withResolvers(), agent, automatic, sessionId, join: join || !!sessionId,
+    const run = { ...Promise.withResolvers(), agent, automatic, sessionId, join: join || !!sessionId, version: revision(id),
       attempt: automatic && failedStarts.has(id) ? 1 : 0, controller: new AbortController() };
     run.release = (cancel = false) => {
       if (starting.get(id) !== run) return;
@@ -779,7 +847,7 @@ function createRouter({
       run.slot?.release();
       busy.delete(id); starting.delete(id); run.resolve();
     };
-    busy.add(id);
+    busy.set(id, run.version);
     starting.set(id, run);
     return run;
   }
@@ -836,7 +904,7 @@ function createRouter({
   }
   // A send waits for the whole start. Only the successful attempt's buffered events reach the pane.
   async function openRuntime(record, resume, run) {
-    const { spec, nativePolicy, stream } = record, { signal } = run.controller;
+    const { spec, nativePolicy, stream } = record, signal = AbortSignal.any([run.controller.signal, run.opening.signal]);
     // Buffer a window-first resume too, so a scheduled restore joining mid-attempt can retry it quietly.
     const shared = (run.automatic || run.join) && spec.kind !== 'ssh' && spec.owner !== 'dispatch';
     const replays = resume && !!spec.providerSessionId && !!nativePolicy.replayHistory;
@@ -855,7 +923,7 @@ function createRouter({
         run.syncProxy?.();
         if (!record.receive) attachRuntime(record);
         const opening = record.runtime[resume ? 'resume' : 'start'](spec);
-        let startup = record.staged ? await untilAborted(opening, signal) : await opening;
+        let startup = await untilAborted(opening, signal);
         if (replays && !signal.aborted && !record.releasing) startup = await untilAborted(replaySavedHistory(spec.terminalId, record, startup), signal);
         return startup;
       } catch (error) {
@@ -880,6 +948,43 @@ function createRouter({
     record.ownerStopped = true;
     if (record.nativePolicy.canContinueInterrupted) saveInterrupted(record.spec.terminalId, false);
   }
+  // The pane stays isolated if a process it was replacing could still own the conversation.
+  function closeBeforeReuse(owner, outgoing) {
+    return outgoing.retirement ??= withinDeadline(() => closeRecord(outgoing), routeTimeout, 'process_stop_timeout').catch(error => {
+      owner.retiring = true;
+      owner.stopError = error;
+      throw error;
+    });
+  }
+  async function retireForSwitch(record) {
+    record.retiring = true;
+    if (record.stopError) throw record.stopError;
+    // A fallback starts only after the source exits. Until commit, every later save still sees that same source.
+    await closeBeforeReuse(record, record.resuming ?? record);
+  }
+  // Cut off approvals and automatic continuation before interrupt can synchronously publish a late turn end.
+  async function stopSource(record) {
+    ownerStop(record);
+    record.switchStop = true;
+    if (record.retiring) return retireForSwitch(record);
+    if (record.interrupting) return record.interrupting;
+    const { runtime, stream } = record, { state, requests } = runtime.snapshot();
+    const pending = stream.snapshot().events.filter(event => event.type === 'request.opened');
+    for (const { payload: { requestId } } of pending) {
+      (record.cancelledRequests ??= new Set()).add(requestId);
+      stream.publish('request.resolved', { requestId, resolution: 'cancelled', reason: null });
+    }
+    if (!record.turnActive && state === 'idle' && !requests?.length && !pending.length && !record.ownerSends && ![...record.inputs.values()].includes('queued')) return;
+    record.interrupting = (async () => {
+      try {
+        const interrupted = runtime.interrupt({ keepQueue: false });
+        await withinDeadline(() => interrupted, routeTimeout, 'stop_unconfirmed');
+        if (runtime.snapshot().state === 'idle' && !record.turnActive) return;
+      } catch { /* An unconfirmed interrupt requires a full shutdown. */ }
+      return retireForSwitch(record);
+    })();
+    try { await record.interrupting; } finally { record.interrupting = null; }
+  }
   function stopOpening(record) {
     const id = record.spec.terminalId;
     starting.get(id).controller.abort();
@@ -892,6 +997,7 @@ function createRouter({
     const { agent, sessionId, launch, join } = options;
     const automatic = isStartupRestore?.(id) ?? options.restoring === true;
     const pending = starting.get(id), active = sessions.get(id);
+    if (active?.stopError) throw active.stopError;
     if (pending && !launch && pending.agent === agent) {
       if (sessionId && sessionId !== (pending.sessionId ?? pending.spec?.providerSessionId)) throw new Error('会话正在启动。');
       if (join || sessionId || automatic || pending.automatic) return joinStart(id, pending, automatic);
@@ -914,6 +1020,36 @@ function createRouter({
     if (busy.has(id)) throw new Error('会话正在启动。');
     return startPane(id, options, automatic);
   }
+  async function redirectOpening(id, run, record) {
+    const { target } = routes.get(id);
+    if (!record.announced && !record.lastState) record.stream.publish('session.state', { state: 'starting', reason: null });
+    record.retiring = true;
+    run.release();
+    if (target || !leadTarget(asSession(record))) await applyRouting(id, target ?? record.spec);
+    else await reconcileLead(record.spec.projectId, new Set([id]));
+    const current = sessions.get(id);
+    if (!current) throw new Error('session_closed');
+    settleStart(current.spec, null);
+    return { runtimeSessionId: current.spec.runtimeSessionId };
+  }
+  function registerStart(run, lock, keptSegment) {
+    const { spec } = run;
+    run.changeConversation?.();
+    if (run.version !== revision(spec.terminalId) && routes.get(spec.terminalId)?.target) {
+      Object.assign(spec, routes.get(spec.terminalId).target);
+      run.version = revision(spec.terminalId);
+      run.rerouted = true;
+    }
+    run.opening = new AbortController();
+    const record = makeRecord(spec);
+    record.lock = lock;
+    // No turn has begun: a file an earlier session or app run left is no turn of this one.
+    if (spec.owner === 'gui' && spec.bootstrapFile) writeLeadTurn(spec.bootstrapFile, record);
+    if (keptSegment) { record.roomSegmentId = keptSegment.segmentId; record.roomStartedAt = keptSegment.startedAt; }
+    if (lock) occupied.add(lock);
+    sessions.set(spec.terminalId, record);
+    return record;
+  }
   async function startPane(id, { agent, resume = false, launch = null, sessionId, restoring = false, join = false }, automatic) {
     if (automatic && failedStarts.get(id) === 'lookup') resume = true;
     const requestedResume = resume === true;
@@ -923,7 +1059,7 @@ function createRouter({
     const checkAlive = () => { if (!isAlive()) throw new Error('session_closed'); };
     run.takeSlot = () => {
       checkAlive();
-      return enterStart(run.spec, run.controller.signal);
+      return enterStart(run.spec, run.opening ? AbortSignal.any([run.controller.signal, run.opening.signal]) : run.controller.signal);
     };
     try {
       if (reconnecting.has(id)) await cancelReconnect(id);
@@ -960,20 +1096,15 @@ function createRouter({
       let priorRoom = null;
       if (!requestedResume && !previous && rooms?.context) { try { priorRoom = rooms.context(spec.projectId, id); } catch {} }
       const keptSegment = retainedSegment(id, agent, previous, requestedResume, sessionId, spec.providerSessionId);
-      run.changeConversation?.();
-      const record = makeRecord(spec); record.lock = lock;
-      // No turn has begun: a file an earlier session or app run left is no turn of this one.
-      if (spec.owner === 'gui' && spec.bootstrapFile) writeLeadTurn(spec.bootstrapFile, record);
-      if (keptSegment) { record.roomSegmentId = keptSegment.segmentId; record.roomStartedAt = keptSegment.startedAt; }
-      if (lock) occupied.add(lock);
-      sessions.set(id, record);
+      const record = registerStart(run, lock, keptSegment);
       const superseded = () => !isAlive() || sessions.get(id) !== record || record.releasing;
       let startup;
-      try { startup = await openRuntime(record, resume, run); }
+      try { if (revision(id) === run.version) startup = await openRuntime(record, resume, run); }
       catch (error) {
-        if (!superseded()) return await failStart(id, record, error, resume);
+        if (!superseded() && revision(id) === run.version) return await failStart(id, record, error, resume);
       }
       if (superseded()) { await closeRecord(record).catch(() => {}); throw new Error('session_closed'); }
+      if (revision(id) !== run.version) return await redirectOpening(id, run, record);
       opened(record, startup, resume);
       record.announced = false;
       failedStarts.delete(id);
@@ -982,6 +1113,11 @@ function createRouter({
       // The pane's record is made from the start's events, which a replaying resume held until now: an SSH channel becomes the
       // pane's here (native-session/host.cjs launchRemote).
       bindHost(record, !resume);
+      if (run.rerouted) {
+        ownerStop(record);
+        routingApplied?.(spec);
+      }
+      if (revision(id) !== run.version) return await redirectOpening(id, run, record);
       const reason = startup?.reason || decision.wire;
       record.stream.publish('path.changed', { previous: null, selected: wirePath(decision.path), reason });
       pathChanged(agent, decision.path, reason); settleStart(spec, null); changed(requestedResume && remoteNative(spec) ? id : undefined);
@@ -996,10 +1132,10 @@ function createRouter({
   function localSessions() {
     return [...sessions.values()].filter(record => {
       const state = switches.state(record.spec.terminalId);
-      return state?.fromAgent && state.phase !== 'stable' || switches.recovering(record.spec.terminalId)
+      return record.retiring || state?.fromAgent && state.phase !== 'stable' || switches.recovering(record.spec.terminalId)
         || !ended.has(record.runtime.snapshot().state);
     })
-      .map(record => ({ identity: record, record, path: record.nativePolicy.path, spec: { ...record.spec, providerSessionId: providerId(record) } }));
+      .map(asSession);
   }
   function carryHistory(source, target, inputs) {
     for (const event of source?.snapshot().events || []) {
@@ -1051,15 +1187,6 @@ function createRouter({
     } catch (error) {
       throw transition.crossProvider ? switchStartupError(error, spec) : error;
     }
-  }
-  async function retireSource(old) {
-    if (!old) return null;
-    try { await closeRecord(old); return null; }
-    catch { return '旧会话未能完全退出，已保留新会话。'; }
-  }
-  async function retireAfterSwitch(old, { crossProvider, recovering }, reason = null) {
-    const retirement = retireSource(old);
-    return crossProvider && !recovering ? { retirement } : { reason: (await retirement) || reason };
   }
   function captureRoom(session, transition) {
     if (!rooms || session.spec.owner !== 'gui' || !transition.crossProvider && !transition.newConversation) return null;
@@ -1120,9 +1247,18 @@ function createRouter({
     if (state === 'disconnected' || state === 'stopped') return new Error('switch_target_exited');
     return new Error(state === 'failed' && typeof reason === 'string' ? reason : 'resume_not_idle');
   }
+  function retainRoomSegment(record, old, commit, restoring) {
+    if (!commit.crossProvider && !commit.newConversation && old?.spec.agent === record.spec.agent) {
+      record.roomSegmentId = roomSegmentIdOf(old);
+      record.roomStartedAt = old.roomStartedAt;
+    } else if (commit.recovering && restoring) {
+      record.roomSegmentId = roomSegmentIdOf(restoring.record) ?? restoring.spec.runtimeSessionId;
+      record.roomStartedAt = restoring.record?.roomStartedAt ?? record.roomStartedAt;
+    }
+  }
   async function stageNative({ session, target, spec, restoring, transition, previousStream }) {
     const { crossProvider, signal } = transition, id = spec.terminalId;
-    const finishPreparation = restoring ? null : prepareConversation(spec, transition);
+    const finishPreparation = restoring || transition.routing ? null : prepareConversation(spec, transition);
     if (crossProvider && !restoring) addSwitchContext(spec);
     let record, closing, startFailure;
     // App-server owns the deadlines of its individual startup requests. Its rejection, unlike an early disconnect
@@ -1130,27 +1266,30 @@ function createRouter({
     const checksReady = crossProvider && !!adapterOf(spec.agent).nativePolicy.checkSwitchReady;
     const lost = crossProvider && !checksReady ? Promise.withResolvers() : null;
     const confirmed = () => checksReady && !restoring && (spec.providerSessionId || record?.providerSessionId);
-    const cancel = () => closing ||= Promise.resolve().then(() => record && closeRecord(record)).finally(() => finishPreparation?.(false));
+    const cancel = () => closing ||= Promise.resolve().then(() => record && (transition.routing ? closeBeforeReuse(session.record, record) : closeRecord(record)))
+      .finally(() => finishPreparation?.(false));
     const start = async () => {
-      if (!crossProvider && refreshHandoff) await refreshHandoff(spec);
+      if (!crossProvider && !transition.routing && refreshHandoff) await refreshHandoff(spec);
       signal?.throwIfAborted();
       if (crossProvider) spec.switchStaged = true;
       record = makeRecord(spec, true, state => {
         if (state === 'disconnected') lost?.reject(new Error('switch_target_exited'));
         transition.onStageLost?.();
       });
+      if (transition.routing) session.record.resuming = record;
       try { await startStagedNative(record, transition); }
       catch (error) { startFailure = error; throw error; }
     };
     try {
       const timeout = switchOptions.nativeReadyTimeoutMs ?? 35000 * Math.max(1, Number(process.env.AGENTRIX_TEST_TIMEOUT_SCALE) || 1);
-      if (!crossProvider) await start();
+      if (!crossProvider && !transition.routing) await start();
       else if (checksReady && switchOptions.nativeReadyTimeoutMs == null) {
         await untilAborted(start(), signal);
         signal.throwIfAborted();
       } else await withinDeadline(() => lost ? Promise.race([start(), lost.promise]) : start(), timeout, 'native_ready_timeout', signal);
     } catch (error) {
-      await cancel().catch(() => {});
+      if (transition.routing) await cancel();
+      else await cancel().catch(() => {});
       if (confirmed()) error.confirmed = true;
       // Closing interrupts the outstanding request. An outer deadline alone cannot say whether it was written.
       if (error.code === 'native_ready_timeout' && (!checksReady || startFailure)) error.uncertain = !!startFailure?.uncertain;
@@ -1167,21 +1306,18 @@ function createRouter({
         catch { throw Object.assign(new Error('无法保存交接文件，已保留原会话。'), { code: 'handoff_file_unavailable', beforeInput: true }); }
       }
       if (commit.discardBackground) await old?.runtime.stopBackground?.();
+      if (crossProvider && old) await retireForSwitch(old);
       if (!ready()) throw failure();
-      commit.beginCommit();
+      signal?.throwIfAborted();
       const captured = captureRoom(session, commit);
       await activateNative(spec, handoff, commit);
       signal?.throwIfAborted();
+      commit.beginCommit();
       saveSession(id, { agent: spec.agent, providerSessionId: spec.providerSessionId, cwd: spec.cwd, ...(crossProvider && { interrupted: false }) });
       record.savedId = spec.providerSessionId;
-      if (!commit.crossProvider && !commit.newConversation && old && old.spec.agent === spec.agent) {
-        record.roomSegmentId = roomSegmentIdOf(old);
-        record.roomStartedAt = old.roomStartedAt;
-      } else if (commit.recovering && restoring) {
-        record.roomSegmentId = roomSegmentIdOf(restoring.record) ?? restoring.spec.runtimeSessionId;
-        record.roomStartedAt = restoring.record?.roomStartedAt ?? record.roomStartedAt;
-      }
+      retainRoomSegment(record, old, commit, restoring);
       sessions.set(id, record);
+      if (transition.routing) delete old.resuming;
       commitRoom(captured, spec, commit, record);
       finishPreparation?.(true);
       if (spec.providerSessionId) { record.lock = `${spec.agent}:${spec.providerSessionId}`; occupied.add(record.lock); }
@@ -1195,7 +1331,7 @@ function createRouter({
       delete spec.switchStaged;
       record.stream.publish('path.changed', { previous: wirePath(session.path), selected: wirePath(target.path), reason: null });
       pathChanged(spec.agent, target.path, null); changed();
-      return retireAfterSwitch(old, commit);
+      if (old && !old.retiring) await closeRecord(old);
     } };
   }
   function leadTarget(session) {
@@ -1236,11 +1372,12 @@ function createRouter({
     const id = record.spec.terminalId;
     // Forgetting a pane also clears its switch state. Never flush held messages to a retiring lead.
     return Promise.resolve().then(() => {
-      if (!closed && switches.state(id)?.changeId === state.changeId && sessions.get(id) === record) return settleLeadSwitch?.(id, state);
+      if (!closed && !record.retiring && !record.releasing && switches.state(id)?.changeId === state.changeId && sessions.get(id) === record) return settleLeadSwitch?.(id, state);
     });
   }
   function acceptLeadInput(record, ownerMessage) {
     const { terminalId: id, runtimeSessionId } = record.spec;
+    if (record.switchStop || record.releasing || sessions.get(id) !== record) return;
     const waiting = switches.awaitingLeadInput(id, runtimeSessionId);
     record.leadInputs?.clear();
     switches.input(id, runtimeSessionId);
@@ -1276,7 +1413,7 @@ function createRouter({
   const switches = createSwitches({
     ...switchOptions,
     list: localSessions, choose: chooseTarget, observe: switchActivity, checkTarget: inspectTarget,
-    prepareHandoff, reserveLeadHandoff,
+    prepareHandoff, reserveLeadHandoff, stopSource,
     savePendingLeadSwitch,
     publish: (session, state) => {
       session.record.stream.publish('switch.updated', state);
@@ -1312,26 +1449,38 @@ function createRouter({
     publish: (record, type, payload) => record.stream.publish(type, payload),
   });
   let reconcileQueued = null, retryRequested = false;
-  const reroutedProjects = new Set();
   // One pass per burst of requests. The promise is the settle point: it resolves once the pass has run and every change it
   // started has settled, so a caller awaits it instead of counting event-loop turns.
   function reconcile(retryFailed = false) {
     retryRequested ||= retryFailed;
     return reconcileQueued ||= Promise.resolve().then(() => {
       reconcileQueued = null;
-      const retry = retryRequested, projects = new Set(reroutedProjects);
-      retryRequested = false; reroutedProjects.clear();
-      switches.reconcile((session, target) => session.spec.agent === target.agent ? retry : projects.has(session.spec.projectId));
+      const retry = retryRequested;
+      retryRequested = false;
+      switches.reconcile((session, target) => session.spec.agent === target.agent && retry);
       return switches.settled();
     });
+  }
+  function saveRoute(id, target) {
+    const version = revision(id) + 1;
+    routes.set(id, { version, target });
+    const run = starting.get(id);
+    if (run) run.opening?.abort();
+    const conversation = conversations.get(id);
+    if (conversation && !conversation.committed) conversation.abort.abort();
+    reconnecting.get(id)?.opening?.abort();
   }
   function reconcileLead(projectId, terminals = new Set()) {
     for (const id of terminals) {
       const record = sessions.get(id);
-      if (record?.spec.projectId === projectId) leadCandidates.add(record);
+      if ((starting.get(id)?.spec ?? record?.spec)?.projectId !== projectId) continue;
+      saveRoute(id, null);
+      if (busy.has(id) || reconnecting.has(id)) continue;
+      leadCandidates.add(record);
     }
-    reroutedProjects.add(projectId);
-    return reconcile();
+    // A send can follow a save in the same call stack. Close the gate before returning to the caller.
+    switches.reconcile((session, target) => session.spec.agent !== target.agent && session.spec.projectId === projectId);
+    return switches.settled();
   }
   function markRestoredLead(id) {
     const pending = restoredPanes.get(id);
@@ -1346,6 +1495,91 @@ function createRouter({
     return reconcile();
   }
   const settledPhase = id => ['stable', undefined].includes(switches.state(id)?.phase);
+  function confirmRouting(record, target) {
+    const { spec } = record;
+    record.confirmedRoute = target;
+    Object.assign(spec, target);
+    if (spec.launchModelOptions) spec.launchModelOptions = { model: target.model, effort: target.effort };
+    routingApplied?.(spec);
+    if (record.nativePolicy.rememberModelOptions && providerId(record)) saveModelOptions(spec.terminalId, { model: target.model, effort: target.effort });
+    const payload = { declared: target, effective: target, observed: { model: null, effort: null, fast: null }, reason: null };
+    const event = record.stream.publish('routing.updated', payload);
+    rememberRuntimeEvent(spec, event);
+    roomEvent(record, event);
+  }
+  async function reconnectRoute(session, target, signal) {
+    const { record, spec: { terminalId: id } } = session;
+    await retireForSwitch(record);
+    signal.throwIfAborted();
+    const spec = { ...resumedSwitchSpec(session, session, record.stream), ...target };
+    observeSubagents?.(spec, record.nativePolicy);
+    const transition = { signal, routing: true };
+    const prepared = await stageNative({ session, target: { ...target, path: session.path }, spec, transition, previousStream: record.stream });
+    const check = () => {
+      signal.throwIfAborted();
+      if (closed || sessions.get(id) !== record) throw new Error('session_changed');
+    };
+    try {
+      await prepared.commit(record.handoff, { beforeCommit: check, beginCommit: check });
+      prepared.session.record.ownerStopped = true;
+      return prepared.session;
+    } catch (error) { await prepared.cancel(); throw error; }
+  }
+  async function changeRoute(session, target, signal) {
+    const { record } = session;
+    await stopSource(record);
+    // The old write may already have reached the provider. Serialize writes, but never commit an obsolete reply.
+    if (record.updating) await record.updating.catch(() => {});
+    signal.throwIfAborted();
+    let value;
+    if (!record.retiring && record.runtime.applyRouting) {
+      try {
+        record.updating = withinDeadline(() => { signal.throwIfAborted(); return record.runtime.applyRouting(target); }, routeTimeout, 'routing_timeout');
+        value = await record.updating;
+        signal.throwIfAborted();
+        if (value === false || value?.ok === false) throw new Error('routing_failed');
+      } catch (error) {
+        if (error.code === 'routing_timeout') record.retiring = true;
+        signal.throwIfAborted();
+        if (/_invalid_(model|effort|fast)$/.test(error.code)) throw error;
+        record.retiring = true;
+      } finally { record.updating = null; }
+      if (!record.retiring) {
+        confirmRouting(record, target);
+        return { value };
+      }
+    }
+    const active = await reconnectRoute(session, target, signal);
+    signal.throwIfAborted();
+    confirmRouting(active.record, target);
+    return { session: active, value: target };
+  }
+  async function applyRouting(id, seat) {
+    const record = sessions.get(id), run = starting.get(id);
+    const target = routeOptions(seat);
+    if (closed || (!record && !run) || (run?.spec ?? record?.spec)?.owner === 'dispatch') return null;
+    const state = switches.state(id);
+    // A pending cross-CLI move has a null target. It must not compare equal to the original launch.
+    const queued = pendingRoute(id);
+    const pending = queued ? queued.target : record?.routingTarget ?? run?.spec ?? record?.spec;
+    const changingLead = state?.fromAgent && state.fromAgent !== state.toAgent && state.phase !== 'stable';
+    if (pending && sameRoute(pending, target) && !record?.retiring && !changingLead && state?.outcome !== 'failed') return record?.routing ?? null;
+    if (busy.has(id) || reconnecting.has(id)) { saveRoute(id, target); return null; }
+    if (!record || !record.retiring && (record.releasing || ended.has(record.runtime.snapshot().state))) return null;
+    leadCandidates.delete(record);
+    saveRoute(id, target);
+    record.routingTarget = target;
+    const session = asSession(record);
+    const update = switches.route(session, target, signal => changeRoute(session, target, signal));
+    record.routing = update;
+    try { return await update; }
+    finally {
+      if (record.routing === update) {
+        delete record.routing;
+        delete record.routingTarget;
+      }
+    }
+  }
   // Agentrix's own word to a session to go on with the work it was at: shown and remembered as no message of the owner's.
   async function carryOn(record) {
     const message = { clientMessageId: randomUUID(), text: '继续', images: [] };
@@ -1401,6 +1635,8 @@ function createRouter({
   const unsubscribeAvailability = api.onAvailabilityChange?.(() => reconcile());
   const policyChanged = () => { for (const record of sessions.values()) record.runtime.policyChanged?.(); };
   return { start, startupBlocked, setStartupBlocked,
+    pendingStarts: () => [...starting.values()].map(run => run.spec).filter(spec => spec?.owner === 'gui'),
+    routingPending: id => !!pendingRoute(id),
     history(id, { agent, list = false } = {}) { return lookupHistory(id, agent, list); },
     async openPrevious(id, changeId) {
       const unavailable = () => new Error('这次切换的原对话已无法打开。');
@@ -1415,11 +1651,13 @@ function createRouter({
       })().finally(() => { past.opening = null; });
       return past.opening;
     },
-    async continueInterrupted(id, runtimeSessionId, beforeSend) {
+    async continueInterrupted(id, runtimeSessionId, beforeSend, allowContinue) {
       const record = current(id, runtimeSessionId), revision = record.turnRevision;
-      if (!record.nativePolicy.canContinueInterrupted || record.continued || record.ownerInput || record.ownerStopped || !record.runtime.canContinueInterrupted) return;
+      const eligible = () => settledPhase(id) && !record.retiring && !record.releasing && !record.continued && !record.ownerInput && !record.ownerStopped
+        && (record.spec.kind !== 'ssh' || allowContinue?.() === true);
+      if (!record.nativePolicy.canContinueInterrupted || !record.runtime.canContinueInterrupted || !eligible()) return;
       const unfinished = await record.runtime.canContinueInterrupted();
-      if (current(id, runtimeSessionId) !== record || record.turnRevision !== revision || record.continued || record.ownerInput || record.ownerStopped || !unfinished) return;
+      if (current(id, runtimeSessionId) !== record || record.turnRevision !== revision || !unfinished || !eligible()) return;
       record.continued = true;
       beforeSend();
       return carryOn(record);
@@ -1435,29 +1673,7 @@ function createRouter({
       if (permissions && result.permissions !== undefined) record.spec.permissions = result.permissions;
       return result;
     },
-    async applyRouting(id, seat) {
-      const record = sessions.get(id);
-      if (!record?.runtime.applyRouting) return null;
-      const { model = null, effort = null, fast = false } = seat;
-      const target = record.routingTarget = { model, effort, fast };
-      const update = Promise.resolve(record.routing).catch(() => {}).then(async () => {
-        if (record.routing !== update || sessions.get(id) !== record || record.releasing) return null;
-        if (record.spec.model === model && record.spec.effort === effort && (record.spec.fast ?? false) === fast) return null;
-        if (ended.has(record.runtime.snapshot().state)) return null;
-        const result = await record.runtime.applyRouting(target);
-        Object.assign(record.spec, target);
-        if (sessions.get(id) === record && !record.releasing) routingApplied?.(record.spec);
-        return result;
-      });
-      record.routing = update;
-      try { return await update; }
-      finally {
-        if (record.routing === update) {
-          delete record.routing;
-          delete record.routingTarget;
-        }
-      }
-    },
+    applyRouting,
     // The owner switched this session's mode. A running turn is stopped, so the mode holds from now and not from the turn's end,
     // and a runtime that takes its projection when it opens reopens with the new one. With work in the background (a command,
     // a background task, a sub-agent) the owner is asked first: stop it and switch now, or switch once it has ended (mode-change.cjs).
@@ -1472,44 +1688,55 @@ function createRouter({
     },
     async shell(id, runtimeSessionId, clientMessageId, command) {
       const record = current(id, runtimeSessionId);
+      requireStable(record);
       if (!record.runtime.shell) throw new Error('此会话不支持运行命令。');
       if (record.nativePolicy.trackShellInput) {
         requireStarted(record);
-        if (switches.state(id)?.phase && switches.state(id).phase !== 'stable') throw new Error('会话正在切换，请稍后重试。');
-        record.ownerInput = true; record.ownerStopped = false;
+        record.ownerInput = true; record.ownerStopped = false; record.switchStop = false;
       }
       const result = await record.runtime.shell(clientMessageId, command);
       current(id, runtimeSessionId);
       if (record.nativePolicy.trackShellInput) acceptLeadInput(record);
       return result;
     },
-    async newConversation(id, runtimeSessionId) {
+    newConversation: async function newConversation(id, runtimeSessionId, reroute) {
       const previous = current(id, runtimeSessionId);
       const phase = switches.state(id)?.phase;
-      if (busy.has(id) || reconnecting.has(id) || phase && phase !== 'stable'
-        || previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0) {
+      if (busy.has(id) || reconnecting.has(id) || !reroute && (previous.retiring || phase && phase !== 'stable'
+        || previous.runtime.snapshot().state !== 'idle' || previous.runtime.activity?.().count > 0)) {
         throw new Error('请等待当前任务结束后再开始新对话。');
       }
-      busy.add(id);
-      let next, finishPreparation;
+      let next, finishPreparation, retry = false;
+      const version = revision(id);
+      busy.set(id, version);
       // Closing the pane or the router closes the old record and the new one it starts (conversations): neither is taken after.
-      const live = () => { if (closed || previous.releasing || next?.releasing || sessions.get(id) !== previous) throw new Error('session_closed'); };
+      const live = () => {
+        if (closed || (reroute ? reroute.signal.aborted : previous.releasing) || next?.releasing || sessions.get(id) !== previous) throw new Error('session_closed');
+      };
       try {
+        if (reroute) { await retireForSwitch(previous); live(); }
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
           handoffFile: undefined, takeover: undefined };
         const { newConversationIdentity, path } = previous.nativePolicy;
         finishPreparation = prepareConversation(spec, { newConversation: true });
         if (refreshHandoff) { await refreshHandoff(spec); live(); }
+        if (version !== revision(id)) throw new Error('session_changed');
+        const route = routes.get(id);
+        if (reroute) Object.assign(spec, reroute.target);
         next = makeRecord(spec, true);
+        next.abort = new AbortController();
         conversations.set(id, next);
-        const started = await next.runtime.start();
+        const started = await untilAborted(next.runtime.start(), next.abort.signal);
+        if (started === ABORTED || route !== routes.get(id)) throw new Error('session_changed');
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
         current(id, runtimeSessionId); live();
         const transition = { newConversation: true };
         const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
+        next.committed = true;
         await activateNative(spec, null, { newConversation: true });
         live();
-        sessions.set(id, next); switches.forget(id);
+        sessions.set(id, next);
+        if (!reroute) switches.forget(id);
         onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
         commitRoom(captured, spec, transition, next);
         if (!remoteNative(spec) || newConversationIdentity) {
@@ -1524,19 +1751,26 @@ function createRouter({
         next.buffered = [];
         const selected = wirePath(path);
         next.stream.publish('path.changed', { previous: selected, selected, reason: null });
-        releaseLock(previous);
-        // The new binding is committed. A cleanup error must not tell the renderer
-        // that its still-active old binding survived the transition.
-        await closeRecord(previous).catch(() => {});
-        return { runtimeSessionId: spec.runtimeSessionId };
+        if (!reroute) await closeBeforeReuse(next, previous);
       } catch (error) {
-        if (next && sessions.get(id) !== next) await closeRecord(next).catch(() => {});
-        throw error;
+        if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next);
+        if (closed || previous.stopError || sessions.get(id) !== previous || version === revision(id) || !routes.has(id)) throw error;
+        retry = true;
       }
       finally {
         if (conversations.get(id) === next) conversations.delete(id);
         finishPreparation?.(!!next && sessions.get(id) === next); busy.delete(id);
       }
+      if (version !== revision(id) && routes.has(id)) {
+        const { target } = routes.get(id);
+        if (!target) await reconcileLead(previous.spec.projectId, new Set([id]));
+        else if (retry) await switches.route(asSession(previous), target, async signal => {
+          await newConversation(id, runtimeSessionId, { target, signal });
+          return { session: asSession(sessions.get(id)) };
+        });
+        else await applyRouting(id, target);
+      }
+      return { runtimeSessionId: sessions.get(id)?.spec.runtimeSessionId };
     },
     // The plan usage the pane's live session reads from its own CLI process, or null (claude-sdk session.cjs planUsage).
     async planUsage(id) { return await sessions.get(id)?.runtime.planUsage?.() ?? null; },
@@ -1550,6 +1784,7 @@ function createRouter({
     async send(id, runtimeSessionId, message, source = 'unknown') {
       // A view can see the session, and send, before its start() returns (over SSH, at once). The send waits for that start and
       // reads the record again, so a start that failed or was replaced refuses it as a changed session.
+      const before = revision(id);
       if (starting.has(id)) await starting.get(id).promise;
       const record = current(id, runtimeSessionId), { nativePolicy } = record;
       if (record.spec.owner !== 'dispatch' && routingText(message.text)) throw routingOwned();
@@ -1574,9 +1809,8 @@ function createRouter({
       const submission = !observation && !automatic;
       if (submission) record.ownerInput = true;
       if (record.inputs.has(message.clientMessageId)) return { status: record.inputs.get(message.clientMessageId) };
-      const waitingLead = switchState?.fromAgent && ['waiting-turn', 'awaiting-choice', 'waiting-background'].includes(phase);
       const ownerMessage = source === 'owner' && !observation;
-      if (phase && phase !== 'stable' && !(ownerMessage && waitingLead)) {
+      if (phase && phase !== 'stable' || record.retiring || before !== revision(id)) {
         if (observation) throw new Error('会话正在切换，请稍后重试。');
         if (automatic) return { status: 'rejected', reason: 'switch_in_progress' };
         return unsent(record, message, 'switch_in_progress');
@@ -1589,6 +1823,7 @@ function createRouter({
           return unsent(record, message, selected.reason || 'api_unavailable');
         }
       }
+      if (!observation) record.switchStop = false;
       if (automatic) { (record.automaticInputs ||= new Set()).add(message.clientMessageId); rememberInternal(record, message); }
       else if (submission) record.ownerStopped = false;
       // Only these submissions can end a new lead's wait on a late receipt.
@@ -1636,7 +1871,9 @@ function createRouter({
         }
         return switches.answer(id, runtimeSessionId, answer);
       }
-      return current(id, runtimeSessionId).runtime.answer(requestId, answer);
+      const record = current(id, runtimeSessionId);
+      if (!settledPhase(id) || record.retiring || record.cancelledRequests?.has(requestId)) return { accepted: false };
+      return record.runtime.answer(requestId, answer);
     },
     async stop(id, runtimeSessionId) {
       const record = current(id, runtimeSessionId);
@@ -1747,6 +1984,7 @@ function createRouter({
       const gen = ownDispose ? (forgotten.get(id) || 0) : (forgotten.get(id) || 0) + 1;
       if (!ownDispose) {
         forgotten.set(id, gen);
+        routes.delete(id);
         failedStarts.delete(id);
         emptySegments.delete(id);
       }
@@ -1763,6 +2001,7 @@ function createRouter({
       const record = sessions.get(id); sessions.delete(id);
       const prior = closing.get(id);
       const recordClose = record ? closeRecord(record) : null;
+      if (!ownDispose) conversations.get(id)?.abort.abort();
       const conversationClose = !ownDispose && conversations.has(id) ? closeRecord(conversations.get(id)) : null;
       const task = (async () => {
         try {
@@ -1790,6 +2029,7 @@ function createRouter({
       closed = true; unsubscribeAvailability?.();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       for (const run of [...starting.values()]) run.release(true);
+      for (const record of conversations.values()) record.abort.abort();
       const pendingReconnects = [...reconnecting.values()];
       await Promise.allSettled(pendingReconnects.map(entry => entry.cancel()));
       modeChanges.close();

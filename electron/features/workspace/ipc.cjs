@@ -44,7 +44,7 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
     try { disposeProjectTerminals(findProject(id)); closeProjectPreviews(id); removeProject(id); forgetBranch(id); return true; }
     finally { broadcast(); }
   });
-  handle('workspace:acknowledge', id => { findProject(id); acknowledgeProject(id); broadcast(); });
+  handle('workspace:acknowledge', id => { findProject(id); if (acknowledgeProject(id)) broadcast(); });
   handle('workspace:reorder', ids => { reorderProjects(ids); broadcast(); });
   handle('workspace:set-project-image', (id, image, mode) => {
     // Uploads arrive as original SVG bytes. The store independently accepts only the canonical result.

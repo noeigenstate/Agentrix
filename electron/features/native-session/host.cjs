@@ -7,7 +7,8 @@ const { registerIpc } = require('./ipc.cjs');
 const { remoteGuide, modelRow } = require('../routing/store.cjs');
 const { adapters } = require('../cli-adapters/registry.cjs');
 const { expireQuotaWindows } = require('./usage.cjs');
-const { createDiagnosticLog, normalizeCode } = require('./diagnostics.cjs');
+const { createDiagnosticLog, normalizeCode, timeoutDetail } = require('./diagnostics.cjs');
+const { createStartGate } = require('./start-gate.cjs');
 const { isLeadRun, isLeadRunRead, supersededLeadFailure, leadBatch, readLeadRoles, readLeadTurn,
   retireRoleConversation, roleAnswerRead, roleEndText, sealLeadBatch } = require('../agents/lead-runs.cjs');
 const { createRoleBatches, runProjectCheck, HOLD_MS } = require('./role-batches.cjs');
@@ -830,6 +831,9 @@ async function openControl(deps, state) {
   ({ address: state.controlAddress } = await control.listen());
 }
 
+// Retried starts skip the final failure diagnostics. Keep only the classified timeout until the router
+// records that retry, tied to the pane that held the attempt through backoff.
+const retryTimeouts = new WeakMap();
 function trackedCodex(deps, codexFactory) {
   return { create(spec, emit) {
     const runtime = codexFactory.create(spec, emit), start = runtime.start, resume = runtime.resume, close = runtime.close, bindRemote = runtime.bindHost;
@@ -847,7 +851,13 @@ function trackedCodex(deps, codexFactory) {
       }
     };
     const attach = async (open, value) => {
-      const result = await open(value);
+      let result;
+      try { result = await open(value); }
+      catch (error) {
+        const pane = deps.sessions.get(spec.terminalId);
+        if (pane && pane.nativeRuntimeSessionId === spec.runtimeSessionId && error?.code === 'rpc_timeout') retryTimeouts.set(pane, timeoutDetail(error));
+        throw error;
+      }
       bindAccount();
       return result;
     };
@@ -1279,9 +1289,22 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
   let sdkLoader;
   const diagnosticLog = deps.diagnosticLog || (directory ? createDiagnosticLog({
     file: path.join(path.dirname(directory), 'logs', 'native-session.log'),
+    retryDetail({ terminalId, runtimeSessionId }) {
+      const pane = deps.sessions.get(terminalId);
+      if (!pane || pane.nativeRuntimeSessionId !== runtimeSessionId) return;
+      const detail = retryTimeouts.get(pane);
+      retryTimeouts.delete(pane);
+      return detail;
+    },
     ...(deps.stderrTail && { redact: deps.stderrTail }),
   }) : null);
-  return { directory, diagnosticLog, claude: deps.claudeRuntime, codex, ...providers, resolveSpec: deps.nativeSpec,
+  return { directory, diagnosticLog, claude: deps.claudeRuntime, codex, ...providers,
+    resolveSpec(id, agent, resume, validateOnly, launch) {
+      const spec = deps.nativeSpec(id, agent, resume, validateOnly, launch);
+      // A fresh launch owns the pane before the proxy, history lookup or start queue can make it wait.
+      if (!validateOnly && spec && deps.startupErrors?.delete(id)) deps.broadcast?.();
+      return spec;
+    },
     conversationChanged(id, { thread }) {
       const spec = deps.nativeSpecs.get(id);
       if (!spec || !thread || thread === spec.providerSessionId) return;
@@ -1339,6 +1362,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const cleanBootstrap = transition.newConversation ? deps.prepareConversationBootstrap?.(spec, launch, lead || null) : null;
       if (transition.crossProvider) deps.prepareSwitchEnvironment(spec);
       Object.assign(spec, { skillSessionId, ...runOptions,
+        ...(nativePolicy.rememberModelOptions && { launchModelOptions: { model: runOptions.model, effort: runOptions.effort } }),
         seatsMap: launch?.agentSeats,
         memorySeat: launch?.conductor ? launch.roles?.find(role => role.kind === 'lead')?.id : null,
         env: { ...spec.env, AGENTRIX_SEATS: project.kind === 'ssh' ? JSON.stringify(launch?.agentSeats ?? null) : deps.writeSeatMap(launch?.agentSeats) } });
@@ -1382,7 +1406,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         cwd: bound?.cwd || saved?.cwd || project.path, env: env ?? bound?.env, geminiDir: bound?.geminiDir,
         sessionId: deps.randomUUID(), sessionKey: deps.randomUUID(), providerSessionId: null }, { signal }).catch(error => {
         diagnosticLog?.record({ event: 'history_failed', agent, kind: project.kind, terminalId: id,
-          code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message),
+          code: normalizeCode(error.code ?? error.message), reason: normalizeCode(error.category ?? error.message), stderr: timeoutDetail(error),
           exitCode: error.ended?.exitCode ?? error.exitCode ?? null, signal: error.ended?.signal ?? error.signal ?? null });
         const message = project.kind === 'ssh' && nativePolicy.remoteHistoryError?.(error);
         const detail = message || nativePolicy.startupMessage?.(error, { kind: project.kind });
@@ -1449,7 +1473,10 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     // A local start keeps the original launch object in the pane. Only mirror options the bound runtime has taken.
     routingApplied({ terminalId, runtimeSessionId, model, effort, fast }) {
       const s = deps.sessions.get(terminalId);
-      if (s?.nativeSpec && s.nativeRuntimeSessionId === runtimeSessionId) Object.assign(s.nativeSpec, { model, effort, fast });
+      if (s?.nativeSpec && s.nativeRuntimeSessionId === runtimeSessionId) {
+        Object.assign(s.nativeSpec, { model, effort, fast });
+        if (s.nativeSpec.launchModelOptions) s.nativeSpec.launchModelOptions = { model, effort };
+      }
     },
     settleStart: (spec, reason) => settleNativeStart(deps, spec, reason),
     emit: event => deps.send('native:event', event), changed: (id, event) => {
@@ -1474,19 +1501,30 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         }
       };
       const previous = deps.sessions.get(id);
-      deps.structuredEvent(id, event);
+      const switching = event.type === 'switch.updated';
+      if (!switching) deps.structuredEvent(id, event);
       const current = deps.sessions.get(id);
+      // A scheduled restore can report its failure between spec resolution and this runtime taking the pane.
+      if (!event.replay && event.type === 'session.state' && event.payload.state === 'starting'
+        && current?.nativeRuntimeSessionId === event.runtimeSessionId) deps.startupErrors?.delete(id);
       // Reconnect reuses the same launch and outbox, so bindRoleDelivery sees no change to bind again.
       if (current !== previous && current?.nativeSpec && current.nativeSpec === previous?.nativeSpec) current.roleDeliveryId ??= previous.roleDeliveryId;
-      // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
-      if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId && event.providerSessionId) {
-        try { saveRemoteScope(deps, current.nativeSpec, event.providerSessionId); } catch (error) { deps.report(error); }
-        identify(current, event.providerSessionId);
-        deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
+      try {
+        // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
+        if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId) {
+          if (switching && event.payload.fromAgent && event.payload.phase !== 'stable') ownerDecisionsOf(deps.sessions)?.clear(id, { leadOnly: true });
+          if (event.providerSessionId) {
+            try { saveRemoteScope(deps, current.nativeSpec, event.providerSessionId); } catch (error) { deps.report(error); }
+            identify(current, event.providerSessionId);
+            deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
+          }
+        }
+        observeDecision();
+      } catch (error) { deps.report(error); }
+      finally {
+        // The switch handler broadcasts immediately. Include the replacement binding in that same snapshot.
+        if (switching) deps.structuredEvent(id, event);
       }
-      observeDecision();
-      // The renderer needs the replacement binding now. Ordinary workspace updates are batched.
-      if (event.type === 'switch.updated' && event.payload.fromAgent && ['switched', 'restored'].includes(event.payload.outcome)) deps.broadcast();
       if (event.type === 'session.state' && event.payload.state === 'disconnected') (deps.broadcast || deps.scheduleState)?.();
     },
     saveSession(id, saved) {
@@ -1501,11 +1539,17 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
       const saved = deps.store.findTerminal(id)?.record.restore;
       if (threadId && saved?.threadId === threadId && (saved.agent || deps.legacyRestoreAgent) === agent) deps.store.setRestore(id, { threadId: null, interrupted: false });
     },
-    saveInterrupted: (id, interrupted) => { if (!deps.quitting) deps.store.setRestore(id, { interrupted }); } };
+    saveInterrupted(id, interrupted) {
+      if (!deps.quitting) deps.store.setRestore(id, { interrupted }, interrupted && deps.takeTurnStart?.(id));
+    } };
 }
 
 function createNativeHost(deps) {
   const { trackSystemInput, ...roles } = createRoleDelivery(deps);
+  // Main shares this provider's live catalog sources with the one-shot probe before the router loads.
+  if (deps.seatModelRuntimes?.codex) {
+    deps.seatModelRuntimes.codex.probeGate = { enter: createStartGate(), get closed() { return deps.quitting; } };
+  }
   return {
     initializeNativeSessions: createNativeStartup(deps),
     createClaudeProvider: createClaudeProvider.bind(null, deps),
@@ -1524,8 +1568,11 @@ function createNativeHost(deps) {
 // a start that worked clears an earlier reason. A host that belongs to another session is left alone.
 function settleNativeStart(deps, spec, reason) {
   const id = spec.terminalId, s = deps.sessions.get(id);
+  // The launch id survives the router's copy of the spec, including a failure before the first runtime event.
+  if (spec.sessionId && deps.nativeSpecs && deps.nativeSpecs.get(id)?.sessionId !== spec.sessionId) return;
+  if (s && (!s.nativeStructured || s.nativeRuntimeSessionId !== spec.runtimeSessionId)) return;
   if (reason === null) { deps.startupErrors?.delete(id); return; }
-  if (!s || s.nativeStructured && s.nativeRuntimeSessionId === spec.runtimeSessionId) deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
+  deps.disposeTerminal(id, { preserveNative: true, preserveCalls: true });
   if (deps.store.findTerminal(id)) deps.startupErrors?.set(id, reason);
   deps.broadcast();
 }

@@ -56,12 +56,11 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
   }
   async function installUpdate() {
     if (installingUpdate) return false;
-    if (!updateManager.canInstall()) throw new Error('更新尚未下载完成。');
+    updateManager.assertCanInstall();
     installingUpdate = true;
     try {
       if (!await allowEditorClose() || !await confirmRestart()) { installingUpdate = false; return false; }
-      setQuitting(true);
-      updateManager.install();
+      updateManager.install(() => setQuitting(true));
       return true;
     } catch (error) { setQuitting(false); installingUpdate = false; throw error; }
   }

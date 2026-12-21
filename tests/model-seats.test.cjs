@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { cleanSeat, cleanStoredSeats, catalog, defaultsFor, effective, leadOptions } = require('../electron/features/routing/model-seats.cjs');
+const { cleanSeat, cleanStoredSeats, catalog, defaultsFor, effective, leadOptions, leadConfiguration } = require('../electron/features/routing/model-seats.cjs');
 const fixture = require('./fixtures/team-seats.json');
 const ids = fixture.seats;
 const both = { claude: true, codex: true };
@@ -100,6 +100,15 @@ test('the other-family lead uses its family default and an uninstalled family ha
   assert.deepEqual(leadOptions(map, 'codex', both, models), map.orchestrator);
   assert.deepEqual(leadOptions(map, 'claude', both, models), seat('opus'));
   assert.equal(leadOptions(map, 'claude', { codex: true }, models), null);
+});
+
+test('a saved SSH catalog choice survives the first read but a server refusal rules it out', () => {
+  for (const [agent, model] of [['agy', 'gemini-3.8-flash'], ['codex', 'gpt-6.2-sol']]) {
+    const map = { orchestrator: seat(model) }, installed = { claude: true, [agent]: false };
+    const resolve = (remote, refusals) => leadConfiguration(map, 'orchestrator', installed, [], remote, refusals);
+    assert.deepEqual(resolve(true).leads[agent], map.orchestrator);
+    assert.deepEqual([resolve(false).leadAgent, resolve(true, { [agent]: 'Unavailable' }).leadAgent], [null, null]);
+  }
 });
 
 test('routing IPC forwards saves and review actions with the exact contract arguments', async () => {

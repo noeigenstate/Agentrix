@@ -228,7 +228,7 @@ function TransferProgress({ progress }: { progress: NonNullable<FileProgress> })
       {name && <span className="remote-files-progress-name" title={name}>{name}</span>}<span>{counts}</span>
       <button type="button" className="text-button" onClick={() => void window.agentrix.cancelFileOperation?.()}>{t('取消')}</button></div>
     <div className="remote-files-progress-track" role="progressbar" aria-label={t('传输进度')} aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent ?? undefined}>
-      <span className={percent == null ? 'is-indeterminate' : undefined} style={percent == null ? undefined : { width: `${percent}%` }} /></div>
+      <span className={percent == null ? 'is-indeterminate' : undefined} style={percent == null ? undefined : { transform: `scaleX(${percent / 100})` }} /></div>
   </div>;
 }
 

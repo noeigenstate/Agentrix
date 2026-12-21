@@ -16,12 +16,12 @@ function seatAgent(deps, projectId) {
 }
 
 // The CLI the view runs: the one the pane's saved conversation is on, else the orchestrator seat's. `refusal` says why there is none.
-function target(deps, id) {
+function target(deps, id, allowContinue) {
   const { project, record } = deps.store.findTerminal(id), saved = record.restore, t = deps.t;
   if (!deps.nativeSessions) return { refusal: stays(deps, t('原生会话暂不可用，请重启 Agentrix。')) };
   const kept = saved?.threadId ? saved.agent || deps.legacyRestoreAgent : null;
   const agent = able(deps, kept) ? kept : seatAgent(deps, project.id);
-  if (able(deps, agent)) return { agent, interrupted: agent === kept && saved.interrupted === true };
+  if (able(deps, agent)) return { agent, allowContinue: agent === kept && saved.interrupted === true ? allowContinue : undefined };
   const names = deps.adapters().filter(({ manifest }) => able(deps, manifest.id)).map(({ manifest }) => manifest.label).join(t('、'));
   const name = deps.adapterOf(agent)?.manifest.label;
   return { refusal: name
@@ -65,7 +65,7 @@ function createSshView(deps) {
   function look(id) {
     const queued = waiting.get(id), { s } = queued;
     if (!live(id, s) || deps.quitting) return void waiting.delete(id);
-    if (s.ready && !s.inputDirty && !s.pastes?.size) {
+    if (s.ready && !s.inputDirty && !s.pastes?.size && !s.gate?.pendingTyping) {
       waiting.delete(id);
       for (const text of queued.texts) s.terminal.notice(text);
       return;
@@ -91,15 +91,16 @@ function createSshView(deps) {
 
   // The pane's terminal gives way to the native session, which continues the conversation the pane saved and else starts a new
   // one (the router looks up no other for an SSH pane). The login stays up across the change, so the server asks for no second password.
-  async function open(id, s, { agent, interrupted }, automatic = false) {
+  async function open(id, s, { agent, allowContinue }, automatic = false) {
     const release = s.terminal.holdLink?.();
     let failure = null;
     opening.add(id);
     try {
       deps.restorePlans.delete(id);
       const opened = await deps.nativeSessions.start(id, { agent, resume: true });
-      if (interrupted && deps.adapterOf(agent).nativePolicy?.canContinueInterrupted) {
-        await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, () => deps.store.setRestore(id, { interrupted: false })).catch(deps.report);
+      if (opened && allowContinue?.() && deps.adapterOf(agent).nativePolicy?.canContinueInterrupted) {
+        const clear = () => deps.store.setRestore(id, { interrupted: false });
+        await deps.nativeSessions.continueInterrupted(id, opened.runtimeSessionId, clear, allowContinue).catch(deps.report);
       }
       // A conversation resumed on another CLI than the orchestrator seat's moves to it at idle with a handoff, as a local one does.
       const { project } = deps.store.findTerminal(id), seat = deps.routing?.seatsInfo?.(project.id)?.leadAgent;
@@ -110,7 +111,7 @@ function createSshView(deps) {
     try { if (failure && !(automatic && failure.code === 'ssh_auth_cancelled')) back(id, s, failure); } finally { release?.(); }
   }
 
-  async function enter(id, s, own) {
+  async function enter(id, s, own, allowContinue) {
     try { await s.terminal.ready; }
     catch (error) {
       // The shell reports its exit before rejecting ready. Only its own pane should wait for the owner.
@@ -130,9 +131,9 @@ function createSshView(deps) {
     const why = await unreachable(deps, s.terminal);
     if (!live(id, s) || deps.nativeSessions?.startupBlocked?.(id)) return;
     if (why) return say(id, s, stays(deps, why));
-    // A paste counts from its key, even while the view is still reading the text.
-    if (s.ownerTyped || s.pastes?.size) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
-    const choice = target(deps, id);
+    // A paste being read and keys waiting for a cursor reply still belong to this terminal.
+    if (s.ownerTyped || s.pastes?.size || s.gate?.pendingTyping) return say(id, s, stays(deps, t('你已经在用这个终端，没有自动切换。')));
+    const choice = target(deps, id, allowContinue);
     if (choice.refusal) return say(id, s, choice.refusal);
     await open(id, s, choice, true);
   }
@@ -157,7 +158,7 @@ function createSshView(deps) {
 
   return {
     // A pane's new terminal: on to the view when the server reaches the outside network and the owner has typed nothing there.
-    enterSshView: (id, s, own = false) => { void enter(id, s, own).catch(deps.report); },
+    enterSshView: (id, s, own = false, allowContinue) => { void enter(id, s, own, allowContinue).catch(deps.report); },
     openSshView,
     // The window asks for the pane's terminal. Only a pane that waited for the owner takes that as `agentrix` typed: a start of the
     // window's own that reaches a terminal the startup restore just opened leaves it to the network look and to what the owner typed.

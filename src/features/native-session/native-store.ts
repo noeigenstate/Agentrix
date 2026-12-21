@@ -29,14 +29,22 @@ let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<s
 const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
-// Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there.
-const mainSessions = new Map<string, string | null>();
+// Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there. With it, the session
+// whose failed start the window already knew when main last spoke (failedStart), else null.
+const mainSessions = new Map<string, string | null>(), mainAfterFailure = new Map<string, string | null>();
+
+// A start that failed for good: still starting by the events the window has, with an error main will not try again (the failed state it sent
+// after may never have arrived). A start that only had a passing error, or none, is not one.
+const failedStart = (model: NativeModel) => model.session?.state === 'starting' && model.error?.willRetry === false;
 
 // A session that is over and that main no longer holds (a restart that could not reopen it) is shown no more, as one the owner closed: the
-// conversation without a session comes back until a new session starts there. One not over yet (still starting, main has not named it) stays.
+// conversation without a session comes back until a new session starts there, with the way to start one again. One not over yet (still starting,
+// main has not named it) stays; a start that failed for good goes only on main's word given after its error, since a word given before it may be
+// one from before main named the session, and an empty snapshot is never main's word.
 function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
-  const id = entry.model.identity?.runtimeSessionId;
-  return id && id !== entry.dismissed && mainSessions.get(terminalId) === null && isOver(entry.model) ? { ...entry, dismissed: id } : entry;
+  const { model } = entry, id = model.identity?.runtimeSessionId;
+  const ended = isOver(model) || failedStart(model) && mainAfterFailure.get(terminalId) === id;
+  return id && id !== entry.dismissed && mainSessions.get(terminalId) === null && ended ? { ...entry, dismissed: id } : entry;
 }
 
 function publish(terminalId: string, entry: NativeEntry) {
@@ -154,8 +162,11 @@ export const useUsageRevision = (projectId?: string) => useSyncExternalStore(sub
 // word on the session it holds there (null for none), which the entry follows; left out, the entry is left as it is.
 export function ensureNativeSession(terminalId: string, held?: string | null) {
   listen();
-  if (held !== undefined) mainSessions.set(terminalId, held);
   const known = entries.get(terminalId);
+  if (held !== undefined) {
+    mainSessions.set(terminalId, held);
+    mainAfterFailure.set(terminalId, known && failedStart(known.model) ? known.model.identity?.runtimeSessionId ?? null : null);
+  }
   if (!known) void load(terminalId);
   else if (followMain(terminalId, known) !== known) publish(terminalId, known);
 }
@@ -246,7 +257,7 @@ function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
     takeBatch(id); clearTimeout(resyncing.get(id));
-    for (const held of [resyncing, waiting, mainSessions, historyAsks]) held.delete(id);
+    for (const held of [resyncing, waiting, mainSessions, mainAfterFailure, historyAsks]) held.delete(id);
     loading.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
@@ -264,5 +275,5 @@ export function disposeNativeStore() {
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear(); listeners.clear();
-  mainSessions.clear();
+  mainSessions.clear(); mainAfterFailure.clear();
 }

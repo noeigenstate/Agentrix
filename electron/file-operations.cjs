@@ -23,9 +23,16 @@ function cleanName(name) {
   if (typeof name !== 'string' || !name || name.length > 255 || /[\x00-\x1f<>:"/\\|?*]/.test(name) || /[. ]$/.test(name) || /^(con|prn|aux|nul|com[1-9]|lpt[1-9])(?:\.|$)/i.test(name)) throw new Error('文件名不能包含路径分隔符或系统保留字符。');
   return name;
 }
-function selections(paths) {
+function selections(paths, allowRoot = true) {
   if (!Array.isArray(paths) || !paths.length || paths.length > TRANSFER_LIMITS.maxSelections) throw new Error('请选择要操作的文件。');
-  const values = [...new Set(paths.map(value => cleanRelative(value, true)))];
+  return topLevelPaths(Array.from(paths, value => cleanRelative(value, allowRoot)));
+}
+function remoteSelections(paths, allowRoot = false) {
+  // A backslash can be part of a Linux filename. Never turn it into a separator before checking the selection.
+  return topLevelPaths(transferPaths(paths, value => remotePath(value, allowRoot)));
+}
+function topLevelPaths(paths) {
+  const values = [...new Set(paths)];
   return values.filter(value => !values.some(parent => parent !== value && (!parent || value.startsWith(parent.replace(/\/$/, '') + '/'))));
 }
 function remotePath(value, allowRoot = false) {
@@ -103,8 +110,9 @@ async function scanRemote(job, source, depth = 0) {
   if (meta.link || (meta.realPath !== undefined && meta.realPath !== (source || '.'))) throw new Error(UNSUPPORTED);
   const name = cleanName(path.posix.basename(source || job.remote().info.root));
   if (meta.file === true) {
+    if (meta.revision !== undefined && (typeof meta.revision !== 'string' || !meta.revision)) throw new Error('远程文件信息无效。');
     countFile(job.progress, meta.size);
-    return { source, name, kind: 'file', size: meta.size };
+    return { source, name, kind: 'file', size: meta.size, revision: meta.revision, modifiedAt: meta.modifiedAt };
   }
   if (meta.directory !== true) throw new Error(UNSUPPORTED);
   const children = [];
@@ -189,7 +197,8 @@ class FileOperations {
   }
   cancel() { this.busy?.controller.abort(); }
   async create(project, directory, name, kind) {
-    cleanRelative(directory, true); cleanName(name);
+    const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
+    validate(directory, true); cleanName(name);
     if (!['file', 'directory'].includes(kind)) throw new Error('无效的文件类型。');
     if (project.kind === 'ssh') return this.remote(project.id).request('create', { path: directory, name, kind });
     const parent = await directoryPath(project, directory);
@@ -199,7 +208,8 @@ class FileOperations {
     return { path: path.posix.join(directory, name), kind };
   }
   async rename(project, relative, name) {
-    cleanRelative(relative); cleanName(name);
+    const validate = project.kind === 'ssh' ? remotePath : cleanRelative;
+    validate(relative); cleanName(name);
     if (project.kind === 'ssh') return this.remote(project.id).request('rename', { path: relative, name });
     const source = await entryPath(project, relative);
     const target = path.join(path.dirname(source), name);
@@ -210,7 +220,7 @@ class FileOperations {
     return { path: path.posix.join(path.posix.dirname(relative), name) };
   }
   async remove(project, paths) {
-    const chosen = selections(paths); chosen.forEach(value => cleanRelative(value));
+    const chosen = project.kind === 'ssh' ? remoteSelections(paths) : selections(paths, false);
     if (!await this.confirmDelete(project, chosen)) return { deleted: [] };
     return this.run(project.id, '正在删除文件…', null, async ({ update, check, request }) => {
       const deleted = [];
@@ -224,7 +234,7 @@ class FileOperations {
     });
   }
   async copy(project, paths) {
-    const chosen = selections(project.kind === 'ssh' ? transferPaths(paths, value => remotePath(value, true)) : paths);
+    const chosen = project.kind === 'ssh' ? remoteSelections(paths, true) : selections(paths);
     return this.run(project.id, '正在复制文件…', 'copy', async job => {
       const revision = this.clipboardWrites.reserve();
       const files = [];
@@ -300,7 +310,7 @@ class FileOperations {
     return this.run(projectId, `正在上传：${path.basename(paths[0])}`, 'upload', job => uploadEntries(job, directory, paths, mode));
   }
   async downloadEntries(projectId, relativePaths, targetDir, options = { conflict: 'ask' }) {
-    const paths = selections(transferPaths(relativePaths, remotePath));
+    const paths = remoteSelections(relativePaths);
     const selected = localPath(targetDir);
     const mode = conflictMode(options);
     return this.run(projectId, `正在下载：${path.posix.basename(paths[0])}`, 'download', async job => {
@@ -405,10 +415,17 @@ async function downloadItem(job, item, filename, overwrite) {
   return !!existing;
 }
 
-async function installDownload(job, temp, filename, overwrite) {
+async function installDownload(job, item, temp, filename, overwrite) {
   const parent = path.dirname(filename);
-  for (let attempt = 0; ; attempt++) {
+  const verify = async () => {
+    const meta = await job.request('stat', { path: item.source, revision: item.revision });
+    if (meta?.file !== true || meta.revision !== item.revision || meta.size !== item.size || meta.modifiedAt !== item.modifiedAt
+      || meta.link || (meta.realPath !== undefined && meta.realPath !== item.source)) throw new Error('远程文件已变化，请重试。');
     await checkDirectory(parent);
+    job.check();
+  };
+  for (let attempt = 0; ; attempt++) {
+    await verify();
     const existing = overwrite && await localKind(filename);
     if (existing) checkOverwrite(existing, 'file', false);
     job.check();
@@ -418,8 +435,7 @@ async function installDownload(job, temp, filename, overwrite) {
       return !!existing;
     } catch (error) {
       if (!overwrite && ['EPERM', 'EOPNOTSUPP', 'ENOTSUP', 'EXDEV', 'ENOSYS'].includes(error.code)) {
-        await checkDirectory(parent);
-        job.check();
+        await verify();
         await fs.copyFile(temp, filename, fs.constants.COPYFILE_EXCL);
         return false;
       }
@@ -429,14 +445,15 @@ async function installDownload(job, temp, filename, overwrite) {
   }
 }
 
-async function downloadFile(job, { source, name, size }, filename, overwrite) {
+async function downloadFile(job, item, filename, overwrite) {
+  const { source, name, size, revision } = item;
   const temp = path.join(path.dirname(filename), `.agentrix-download-${randomUUID()}.tmp`);
   let handle = await fs.open(temp, 'wx', 0o600);
   try {
     job.update(`正在下载：${name}`, name);
     for (let offset = 0; offset < size;) {
       const length = Math.min(CHUNK_BYTES, size - offset);
-      const encoded = await job.request('read', { path: source, offset, length });
+      const encoded = await job.request('read', { path: source, offset, length, revision });
       if (typeof encoded !== 'string') throw new Error('远程文件信息无效。');
       const bytes = Buffer.from(encoded, 'base64');
       if (!bytes.length || bytes.length > length) throw new Error('远程文件已变化，请重试。');
@@ -448,7 +465,7 @@ async function downloadFile(job, { source, name, size }, filename, overwrite) {
     await handle.sync();
     await handle.close();
     handle = null;
-    const replaced = await installDownload(job, temp, filename, overwrite);
+    const replaced = await installDownload(job, item, temp, filename, overwrite);
     job.progress.doneFiles++;
     job.update(`正在下载：${name}`, name);
     return replaced;

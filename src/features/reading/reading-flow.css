@@ -156,6 +156,15 @@
 .reading-tools > :is(.file-cards, .reading-generating) { margin-left: 0; }
 .reading-tools.is-open > :is(.file-cards, .reading-generating) { margin: 0 12px 12px; }
 
+/* A notice Agentrix tells about the session (a compaction, a dropped result, a global rules file, a change of sign-in) is no one's words: no avatar,
+   name or model; its small sign in the avatars' column and its words a soft line on the content edge, in the theme's secondary ink on its soft fill
+   (7:1 in the dark theme, 5.8:1 in the light), wrapped whole so a long path stays readable. */
+.reading-system-row { display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: center; min-width: 0; }
+.reading-system-mark { display: grid; place-items: center; color: var(--text-3); }
+.reading-system-note { justify-self: start; min-width: 0; margin: 0 0 0 max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-panel); background: var(--soft); color: var(--text-2);
+  font: var(--fw-regular) calc(var(--fs-ui) * var(--reading-text))/var(--lh-ui) var(--font-ui); white-space: pre-wrap; overflow-wrap: anywhere; }
+
 /* An answer to the agent's own question: labelled as such, its "question → answer" lines under the label. */
 .reading-user-label { font-size: calc(var(--fs-meta) * var(--reading-text)); font-weight: var(--fw-regular); color: var(--flow-muted); }
 /* The user's picture fills the whole node. */

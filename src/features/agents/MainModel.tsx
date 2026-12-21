@@ -1,6 +1,6 @@
 import { useEffect, useState, type ReactNode } from 'react';
 import { CheckCircle, Circle, WarningCircle } from '@phosphor-icons/react';
-import type { ProjectTerminal, SeatsInfo } from '../../shared/types';
+import type { FastMode, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { modelLabel, modelName } from '../../shared/model-name';
 import { useNow, wakeAt } from '../../shared/useNow';
@@ -60,22 +60,58 @@ function sameModel(chosen: string, actual: string) {
   return a === b || modelName(chosen).toLowerCase() === modelName(actual).toLowerCase() || /^[a-z]+$/.test(a) && b.split(/[-\s]/).includes(a);
 }
 
+// fast-mode.ts's one form of a fast setting and its word, written here because the Agent tab's boundary does not list that file.
+const fastForm = (fast: FastMode | null | undefined) => fast === 'ultrafast' ? fast : fast === true;
+const fastSaid = (fast: FastMode | null | undefined) => t(fast === 'ultrafast' ? '极速' : fast === true ? '快速' : '普通');
+type Values = { model: string | null; effort: string | null; fast: FastMode | null };
+type Shown = { effort: boolean; fast: boolean };
+
+// The model is always named; an effort or fast setting only where it changes.
+function settingWords(values: Values, shown: Shown, label: (model: string) => string, agent?: string) {
+  return [agent, values.model && label(values.model), shown.effort && values.effort, shown.fast && fastSaid(values.fast)].filter(Boolean).join(' · ');
+}
+
 // What the lead still has to change to, said the same by both of the Agent tab's views of it; null when it runs what was chosen. The conversation's
 // own events tell a switch before main's next terminal state does, but its end counts only with the terminal's: until then the old name is on show.
+// What runs is the session's own report (its settings, and the model its replies came from); every managed CLI is read the same way.
 export function useLeadSwitch(terminal: ProjectTerminal | undefined, seats: SeatsInfo | null) {
   const entry = useNativeEntry(terminal?.id ?? '');
-  if (!terminal?.cliActive) return null;
-  const agent = terminal.agent ?? 'codex', actual = terminal.agentUsage?.model, { seat, moved } = routedLead(seats, agent);
-  const label = (model: string) => modelLabel(seats?.catalog ?? [], model);
-  if (moved) {
-    const own = terminal.switchState, told = entry ? resolveSwitch(own, entry) : own, change = told?.phase === 'stable' ? own : told;
-    if (!change || change.phase === 'stable' || change.phase === 'rolling-back' || change.fromAgent !== agent || change.toAgent !== moved.agent) return null;
-    const target = [agentLabel(moved.agent), moved.seat && label(moved.seat.model)].filter(Boolean).join(' · ');
-    return change.phase === 'preparing' || change.phase === 'switching' ? t('正在切换到 {model}', { model: target })
-      : t('总指挥已改为 {target}，空闲后切换', { target });
+  // Until its routing is read the lead has no seat to be on its way to.
+  if (!terminal?.cliActive || !seats) return null;
+  const agent = terminal.agent ?? 'codex', { seat, moved } = routedLead(seats, agent), settings = terminal.agentSettings;
+  const label = (model: string) => modelLabel(seats.catalog ?? [], model);
+  const models = [settings?.model, terminal.agentUsage?.model].filter((model): model is string => !!model);
+  const now: Values = { model: terminal.agentUsage?.model || settings?.model || null, effort: settings?.effort ?? null, fast: settings?.fast ?? null };
+  const own = terminal.switchState, told = entry ? resolveSwitch(own, entry) : own, change = told?.phase === 'stable' ? own : told;
+  const to = change?.toAgent ?? agent, saved = moved ? moved.seat : seat;
+  // A change from another CLI, or to one the saved seat no longer names, is not this lead's.
+  const mine = change && (!change.fromAgent || change.fromAgent === agent) && to === (moved?.agent ?? agent) ? change : null;
+  // A switch in flight names its own target; once over, what was saved is the target again.
+  const live = mine?.phase !== 'stable' ? mine : null;
+  const target: Values = { model: live?.toModel || saved?.model || null, effort: live?.toEffort || saved?.effort || null,
+    fast: live?.toFast ?? saved?.fast ?? null };
+  const differs = {
+    model: !!target.model && models.length > 0 && !models.some(model => sameModel(target.model!, model)),
+    effort: !!target.effort && !!now.effort && target.effort !== now.effort,
+    fast: target.fast != null && now.fast != null && fastForm(target.fast) !== fastForm(now.fast),
+  };
+  const other = to !== agent ? agentLabel(to) : undefined;
+  const words = (shown: Shown) => settingWords(target, shown, label, other);
+  if (live?.phase === 'rolling-back') return null;
+  if (live) {
+    // A setting main's switch names is a change unless the session is known to run it already.
+    const shown = { effort: differs.effort || live.toEffort != null && !now.effort, fast: differs.fast || live.toFast != null && now.fast == null };
+    const key = live.phase === 'preparing' || live.phase === 'switching' ? '正在切换到 {model}'
+      : live.phase === 'awaiting-choice' ? '等你确认后切换到 {model}' : '正在停止并切换到 {model}';
+    return t(key, { model: words(shown) });
   }
-  if (!seat || !actual || terminal.nativeMode === 'agy-acp' || sameModel(seat.model, actual)) return null;
-  return t('正在切换到 {model}', { model: label(seat.model) });
+  if (!moved && !differs.model && !differs.effort && !differs.fast) return null;
+  if (mine?.outcome === 'failed') {
+    const current = settingWords(now, differs, label, other && agentLabel(agent));
+    return t('没能切换到 {target}，仍在用 {current}', { target: words(differs), current });
+  }
+  // A lead moved to another CLI by hand has no switch to tell; the same CLI's own differs from what was saved until its switch lands.
+  return moved ? null : t('正在切换到 {model}', { model: words(differs) });
 }
 
 export function MainModelGroup({ terminal }: { terminal: ProjectTerminal | undefined }) {

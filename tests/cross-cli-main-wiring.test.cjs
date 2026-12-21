@@ -14,6 +14,7 @@ const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 const { fakeProcess, recordSession } = require('./helpers/agy-runtime.cjs');
 const { createProjectHandoff } = require('../electron/app/project-handoff.cjs');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
+const { ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
 const { createRoomHost } = require('../electron/app/room-host.cjs');
 const { createTerminalLifecycle } = require('../electron/app/terminal-lifecycle.cjs');
 const { createSwitchHost } = require('../electron/features/terminal/switch-host.cjs');
@@ -65,7 +66,7 @@ function fakeProvider(fixture) {
     const api = createEventStream(spec, receive), sent = [];
     const state = state => api.publish('session.state', { state, reason: null });
     const provider = spec.providerSessionId || randomUUID();
-    const record = { spec, provider, sent, state, closed: false };
+    const record = { spec, provider, sent, state, api, closed: false };
     function reply(text) {
       receive.captureReply?.(record.turn, 'answer', { text, final: true });
       api.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'Rendered preview' } }, { itemId: 'answer' });
@@ -454,17 +455,58 @@ if (process.argv[2] === 'lead-role-peer') {
     await assert.rejects(async () => f.host.rooms.history('project', 'other'));
   });
 
-  test('saving a cross-CLI seat waits for the current turn and commits in the same pane', limits, async t => {
+  test('saving a cross-CLI seat interrupts the current turn and commits in the same pane', limits, async t => {
     const f = await fixture(t);
-    f.source.state('running');
+    f.source.begin();
     f.save(AGY); await f.settle();
-    assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
-    assert.equal(f.active().agent, 'codex');
-    f.source.state('idle'); await f.settle();
+    assert.deepEqual([f.source.interrupts, f.source.closed, f.completionCalls], [1, true, 0]);
     assert.equal(f.active().agent, 'agy');
     assert.equal(f.active().terminalId, 'pane');
     assert.equal(f.host.store.findTerminal().record.restore.threadId, f.runtimes.at(-1).provider);
     assert.equal(f.runtimes.at(-1).sent.length, 0);
+  });
+
+  test('a lead change clears only its own question and stale observations cannot replace the new settings', limits, async t => {
+    const f = await fixture(t), decisions = ownerDecisionsOf(f.host.sessions);
+    for (const role of ['role', 'lead']) decisions.observe(f.project, 'pane', { key: role, excerpt: role, speaker: { role } });
+    f.source.begin();
+    f.save(CODEX, true, { reviewer: { enabled: true } });
+    assert.equal(f.source.interrupts, undefined);
+    f.save({ model: CODEX.model, effort: 'medium' });
+    await f.settle();
+    assert.deepEqual([f.source.interrupts, decisions.get('pane').id], [1, 'role']);
+    const event = f.events.findLast(event => event.type === 'routing.updated');
+    f.host.structuredEvent('pane', { ...event, payload: { ...event.payload, observed: { model: 'stale', effort: 'low' } } });
+    const late = { effective: {}, observed: { model: 'stale', effort: 'low' } };
+    f.source.api.publish('routing.updated', late);
+    assert.equal(f.events.findLast(row => row.type === 'routing.updated'), event);
+    f.host.structuredEvent('pane', { ...event, payload: late });
+    assert.partialDeepStrictEqual(f.active().agentSettings, { model: CODEX.model, effort: 'medium' });
+  });
+
+  test('a late interrupted end from before a model switch cannot rearm crash recovery after the next reply', limits, async t => {
+    const f = await fixture(t);
+    f.source.begin();
+    const old = f.source.turn;
+    f.save({ model: 'gpt-5.4', effort: 'medium' });
+    await f.settle();
+    await f.owner('next');
+    f.source.api.turn(old);
+    f.source.api.publish('turn.completed', { status: 'interrupted' });
+    assert.equal(f.host.store.findTerminal('pane').record.restore.interrupted, false);
+    assert.equal(f.events.findLast(row => row.type === 'turn.completed').turnId, f.source.turn);
+  });
+
+  test('a save while the pane is stopped supersedes its historical model on exact resume', () => {
+    const project = { id: 'p', kind: 'ssh', path: '/project' }, sessions = new Map();
+    const restore = { agent: 'agy', threadId: 'thread', nativeModelOptions: { model: 'historical', effort: 'low' } };
+    const store = { projects: [project], settings: {}, findTerminal: () => ({ record: { restore } }), setRestore: (_, patch) => Object.assign(restore, patch) };
+    const deps = { store, sessions, nativeSpecs: new Map(), randomUUID, adapterOf, findProject: () => project,
+      routing: { seatsInfo: () => ({ leadAgent: 'agy' }), leadOptions: () => AGY } };
+    const { nativeSpec } = createHostInputs(deps);
+    assert.equal(nativeSpec('p', 'agy', true).model, 'historical');
+    createSessionPresentation(deps).refreshRoutingNotes(new Set(), 'p');
+    assert.partialDeepStrictEqual(nativeSpec('p', 'agy', true), { ...AGY, providerSessionId: 'thread' });
   });
 
   const receivedGuide = note => fs.readFileSync(note.split(', read ').at(-1).split(' when you need them.')[0], 'utf8');
@@ -486,36 +528,29 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(second.roomNote, undefined);
   });
 
-  for (const refuse of [false, true]) test('Codex gets the first worker guide before the settings reply' +
-    (refuse ? ' and the next input corrects a rollback' : ''), limits, async t => {
+  test('Codex gets the first worker guide only after the settings reply', limits, async t => {
     const server = codexServer(), seat = { model: 'gpt-5.4', effort: 'medium' };
     const f = await fixture(t, { runtime: () => server.codex, initialRoles: {} });
     await f.owner('first');
     server.finish();
     const claim = t.mock.method(f.host.roomHost, 'claimNote');
-    const failures = [];
-    if (refuse) f.host.report = error => failures.push(error);
     f.save(seat, true, { reviewer: { enabled: true } });
-    const confirm = await server.waiting.promise, sending = f.owner('next');
-    assert.equal(claim.mock.callCount(), 1);
-    confirm(refuse);
-    await sending;
+    const confirm = await server.waiting.promise;
+    assert.equal((await f.owner('held')).status, 'rejected');
+    assert.equal(claim.mock.callCount(), 0);
+    confirm();
+    await f.settle();
+    await f.owner('next');
     const { model, effort, input } = server.turns[1];
-    assert.deepEqual({ model, effort }, refuse ? CODEX : seat);
+    assert.deepEqual({ model, effort }, seat);
     assert.match(receivedGuide(input.at(-1).text), /^\| orchestrator \|.*Codex.*\| gpt-5\.4 · medium \| this session \|/m);
     server.finish();
-    if (refuse) {
-      assert.equal(failures.length, 1);
-      await f.owner('correct');
-      assert.match(receivedGuide(server.turns.at(-1).input.at(-1).text), /gpt-6\.2-sol · high \| this session \|/);
-      server.finish();
-    }
     await f.owner('again');
     assert.deepEqual(server.turns.at(-1).input.map(part => part.text), ['again']);
     server.finish();
   });
 
-  test('a duplicate Codex input before its first receipt keeps the original decision to send no note', limits, async t => {
+  test('duplicate Codex input during a switch stays unsent across a team save', limits, async t => {
     const server = codexServer(), seat = { model: 'gpt-5.4', effort: 'medium' };
     const f = await fixture(t, { runtime: () => server.codex, initialRoles: {} });
     await f.owner('first');
@@ -527,11 +562,11 @@ if (process.argv[2] === 'lead-role-peer') {
     f.save(seat, true, { reviewer: { enabled: true } });
     const duplicate = submit();
     confirm();
-    await Promise.all([original, duplicate]);
-    server.finish();
+    assert.deepEqual((await Promise.all([original, duplicate])).map(result => result.status), ['rejected', 'rejected']);
+    await f.settle();
     for (const text of ['next', 'again']) { await f.owner(text); server.finish(); }
-    assert.deepEqual(server.turns.map(turn => turn.input[0].text.split('\n')[0]), ['first', 'held', 'next', 'again']);
-    assert.deepEqual(server.turns.map(turn => turn.input.some(part => /reviewer = /.test(part.text))), [false, false, true, false]);
+    assert.deepEqual(server.turns.map(turn => turn.input[0].text.split('\n')[0]), ['first', 'next', 'again']);
+    assert.deepEqual(server.turns.map(turn => turn.input.some(part => /reviewer = /.test(part.text))), [false, true, false]);
   });
 
   const nextEvent = (f, type, match = () => true) => new Promise(resolve => {
@@ -567,11 +602,13 @@ if (process.argv[2] === 'lead-role-peer') {
     f.save(CLAUDE, true, { reviewer: { enabled: true } });
     assert.equal((await f.owner('OK')).status, 'queued');
     const seat = { model: 'claude-haiku-5-5', effort: 'low' }, sent = nextEvent(f, 'turn.completed');
-    f.save(seat, true, developer);
-    await applied.promise;
+    f.save(CLAUDE, true, developer);
     read.resolve();
     await sent;
     checkGuide(fake.inputs[1].message.content, CLAUDE, 'reviewer');
+    f.save(seat, true, developer);
+    await applied.promise;
+    await f.settle();
     await ownerEvent(f, 'next');
     checkGuide(fake.inputs[2].message.content, seat);
     await ownerEvent(f, 'again');
@@ -579,6 +616,24 @@ if (process.argv[2] === 'lead-role-peer') {
   });
 
   const flash = { model: 'gemini-3.8-flash', effort: 'low' }, neon = { model: 'gemini-4-neon', effort: 'high' };
+  test('returning to the launch model while /new cancels delivers the first message on the last saved seat', limits, async t => {
+    const f = await fixture(t, { agent: 'agy', initialSeat: flash });
+    const closing = Promise.withResolvers(), exit = Promise.withResolvers();
+    f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
+    const fresh = f.router.newConversation('pane', f.runtimeSessionId);
+    const opening = await f.stage.started.promise;
+    opening.close = () => { closing.resolve(); return exit.promise; };
+    f.stage = null;
+    f.save(neon);
+    await closing.promise;
+    f.save(flash);
+    exit.resolve();
+    await fresh;
+    await f.owner('first');
+    const receiving = f.runtimes.filter(runtime => runtime.sent.length);
+    assert.deepEqual(receiving.map(runtime => [runtime.spec.model, runtime.spec.effort, runtime.sent[0].text]), [[flash.model, flash.effort, 'first']]);
+  });
+
   async function agySession(t, reply, conductor = true) {
     const applying = Promise.withResolvers();
     const f = await fixture(t, { agent: 'agy', initialSeat: flash, initialRoles: {}, conductor, runtime(root) {
@@ -625,12 +680,11 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.deepEqual(prompts().slice(1).map(text => (mode ? /in native mode/ : /reviewer = /).test(text)), [true, true, false]);
   });
 
-  for (const stop of [false, true]) test('Antigravity queues owner input during a save ' +
+  for (const stop of [false, true]) test('Antigravity queues owner input during a member-only save ' +
     (stop ? 'and returns it on stop even at capacity' : 'ahead of later system input'), limits, async t => {
-    const { f, applying, inputs, prompts } = await agySession(t);
+    const { f, inputs, prompts } = await agySession(t);
     const { payload } = await ownerEvent(f, 'ALLOW', 'request.opened');
-    f.save(neon, true, developer);
-    await applying;
+    f.save(flash, true, developer);
     const message = { clientMessageId: randomUUID(), text: 'OK', images: ['data:image/png;base64,AQID'] };
     const send = (input, source) => f.router.send('pane', f.runtimeSessionId, input, source);
     const owner = send(message, 'owner'), duplicate = send(message, 'owner');
@@ -653,28 +707,24 @@ if (process.argv[2] === 'lead-role-peer') {
       assert.equal(prompts()[2], 'system');
       assert.equal(inputs()[1][1].data, 'AQID');
     }
-    checkGuide(prompts()[1], neon);
+    checkGuide(prompts()[1], flash);
   });
 
-  for (const move of [false, true]) test('Antigravity keeps the submitted note and the next input gets a later change' +
+  for (const move of [false, true]) test('Antigravity cancels an approval and returns queued input on a model change' +
     (move ? ' across a lead switch and disconnect' : ''), limits, async t => {
     const { f, prompts } = await agySession(t);
     const { payload, providerSessionId } = await ownerEvent(f, 'ALLOW', 'request.opened');
     f.save(flash, true, { reviewer: { enabled: true } });
     const queued = await f.owner('OK');
     assert.equal(queued.status, 'queued');
-    f.save(neon, true, developer);
+    if (move) await recordSession(path.join(f.root, 'profile'), providerSessionId);
+    const refused = nextEvent(f, 'input.receipt', row => row.clientMessageId === queued.clientMessageId && row.status === 'rejected');
+    f.save(move ? CODEX : neon, true, developer);
+    assert.deepEqual(f.router.answer('pane', f.runtimeSessionId, payload.requestId, { decision: 'allow' }), { accepted: false });
+    await refused;
+    await f.settle();
+    assert.equal(prompts().length, 1);
     if (move) {
-      await recordSession(path.join(f.root, 'profile'), providerSessionId);
-      f.save(CODEX, true, developer); await f.settle();
-      assert.equal(f.router.switchState('pane').phase, 'waiting-turn');
-    }
-    const sent = nextEvent(f, 'input.receipt', row => row.clientMessageId === queued.clientMessageId && row.status === 'consumed');
-    await f.router.answer('pane', f.runtimeSessionId, payload.requestId, { decision: 'allow' });
-    await sent;
-    checkGuide(prompts()[1], flash, 'reviewer');
-    if (move) {
-      await f.settle();
       assert.equal(f.router.switchState('pane').outcome, 'switched');
       f.runtimes.at(-1).state('disconnected'); await f.settle();
       assert.equal(f.router.switchState('pane').outcome, 'restored');
@@ -683,7 +733,7 @@ if (process.argv[2] === 'lead-role-peer') {
       assert.match(prompts().at(-1), /^continue\n\n[\s\S]*developer = /);
     } else {
       await ownerEvent(f, 'next');
-      checkGuide(prompts()[2], neon);
+      checkGuide(prompts()[1], neon);
     }
     await ownerEvent(f, 'again');
     assert.equal(prompts().at(-1), 'again');
@@ -761,10 +811,9 @@ if (process.argv[2] === 'lead-role-peer') {
     f.targetFailure = null;
     f.source.state('running');
     f.save(AGY, true, { backend: { enabled: true } });
+    assert.equal((await send('during')).status, 'rejected');
     await f.settle();
-    await send('during');
     assert.equal(f.source.sent.at(-1).roomNote, undefined);
-    await f.settle();
     const next = f.runtimes.at(-1), channel = f.active().remoteConnection;
     const context = kind === 'ssh' ? channel.readingNote : next.spec.context;
     assert.match(context, /backend = /);
@@ -843,15 +892,15 @@ if (process.argv[2] === 'lead-role-peer') {
   test('a newer routing save replaces a warm session and the file belongs to the latest target', limits, async t => {
     const f = await fixture(t), latest = { model: 'gemini-3-flash', effort: 'high' };
     f.source.state('running');
-    await f.switchToAgy();
-    const first = f.runtimes.at(-1);
+    f.stage = { agent: 'agy', started: Promise.withResolvers(), ready: Promise.withResolvers() };
+    f.save(AGY);
+    const first = await f.stage.started.promise;
     f.save(latest);
-    await f.settle();
     assert.equal(f.active().agent, 'codex');
+    f.stage.ready.resolve();
+    await f.settle();
     assert.equal(first.closed, true);
     assert.equal(f.runtimes.at(-1).spec.model, latest.model);
-    f.source.state('idle');
-    await f.settle();
     assert.equal(f.active().nativeSpec.model, latest.model);
     assert.deepEqual(f.source.sent, []);
     assert.match(f.getHandoff(), /gemini-3-flash/);
@@ -862,7 +911,9 @@ if (process.argv[2] === 'lead-role-peer') {
   test('the handoff pairs only this pane and session and includes the owner turn finished during warmup', limits, async t => {
     const f = await fixture(t);
     f.source.state('running');
-    await f.switchToAgy();
+    const ready = Promise.withResolvers();
+    f.source.interrupt = () => ready.promise.then(() => f.source.state('idle'));
+    f.save(AGY);
     const write = (id, body, pane, session, kind = 'owner_ask') => ({ id, kind, speaker_kind: kind === 'owner_ask' ? 'owner' : 'orchestrator',
       speaker_agent: 'codex', provider_session_id: session, body, turn_id: 'late-owner-turn', metadata: { terminalId: pane },
       occurred_at: Date.now(), provenance: 'native_event' });
@@ -872,7 +923,7 @@ if (process.argv[2] === 'lead-role-peer') {
       write('other-pane', 'Private instruction in another pane.', 'elsewhere', f.source.provider),
       write('other-session', 'Private instruction in an earlier conversation.', 'pane', randomUUID()),
     ] });
-    f.source.state('idle');
+    ready.resolve();
     await f.settle();
     const text = f.getHandoff();
     assert.match(text, /Late owner instruction for this pane\.[\s\S]*Late old lead reply for this pane\./);
@@ -1049,20 +1100,17 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(f.completionArms, 0);
   });
 
-  test('a native pane with a saved pending switch continues it after restart when the source becomes idle', limits, async t => {
+  test('a native pane with a saved pending switch interrupts the restored source immediately', limits, async t => {
     const before = await fixture(t);
     before.source.state('running');
     before.save(AGY);
-    await before.settle();
     const restore = structuredClone(before.host.store.findTerminal('pane').record.restore);
     assert.deepEqual(restore.pendingLeadSwitch, { fromAgent: 'codex', toAgent: 'agy' });
     await before.router.close();
     const f = await fixture(t, { initialSeat: AGY, restore });
     await f.settle();
     assert.equal(f.reconciles.length, 0);
-    assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
-    f.source.state('idle');
-    await f.settle();
+    assert.equal(f.source.interrupts, 1);
     assert.equal(f.active().agent, 'agy');
     assert.equal(f.runtimes.at(-1).sent.length, 0);
     assert.equal(f.host.store.findTerminal('pane').record.restore.pendingLeadSwitch, undefined);
@@ -1129,19 +1177,22 @@ if (process.argv[2] === 'lead-role-peer') {
   test('opening the original conversation waits for native process exit, reuses one pane and persists the exact thread', limits, async t => {
     const f = await fixture(t), exited = Promise.withResolvers(), switched = Promise.withResolvers();
     const close = f.source.close;
-    f.source.close = async () => { await exited.promise; close(); };
+    const closing = Promise.withResolvers();
+    f.source.close = async () => { closing.resolve(); await exited.promise; close(); };
     f.onNativeEvent = event => {
       if (event.type === 'switch.updated' && event.payload.outcome === 'switched') switched.resolve(event.payload);
     };
     f.beforeActivateNative = async spec => { spec.cwd = path.join(f.project.path, 'destination'); };
     f.save(AGY);
     try {
+      await closing.promise;
+      assert.equal(f.source.closed, false);
+      assert.equal(f.router.switchState('pane').phase, 'switching');
+      assert.equal(f.project.terminals?.length ?? 0, 0, 'no pane is created while the old process is closing');
+      exited.resolve();
       const { changeId } = await switched.promise;
       const open = () => f.router.openPrevious('pane', changeId);
       const results = Promise.allSettled([open(), open()]);
-      assert.equal(f.source.closed, false);
-      assert.equal(f.project.terminals?.length ?? 0, 0, 'no pane is created while the old process is closing');
-      exited.resolve();
       const [first, second] = await results;
       assert.equal(first.status, 'fulfilled', first.reason?.message);
       assert.deepEqual(second, first);
@@ -1230,15 +1281,12 @@ if (process.argv[2] === 'lead-role-peer') {
     assert.equal(fs.existsSync(file), false);
   });
 
-  test('turning conductor mode off keeps a pending cross-CLI switch and stops the turn it waited for', limits, async t => {
+  test('turning conductor mode off during a cross-CLI switch does not stop the same turn twice', limits, async t => {
     const f = await fixture(t);
     f.source.begin();
-    f.save(AGY); await f.settle();
-    assert.equal(f.router.switchState('pane')?.phase, 'waiting-turn');
-    assert.equal(f.source.interrupts, undefined, 'a lead switch waits for the turn');
+    f.save(AGY);
+    assert.equal(f.source.interrupts, 1);
     f.save(AGY, false); await f.settle();
-    // The seat is the lead in native mode too, so the move goes on; the mode switch does not wait for the turn, and the
-    // lead that is leaving is not told a mode its successor opens in.
     assert.equal(f.source.interrupts, 1);
     assert.equal(f.active().agent, 'agy');
     assert.equal(f.router.switchState('pane')?.phase, 'stable');

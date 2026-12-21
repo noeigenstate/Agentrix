@@ -21,6 +21,8 @@ export type SwitchState = {
   fromAgent?: AgentProvider;
   toAgent?: AgentProvider;
   toModel?: string | null;
+  toEffort?: string | null;
+  toFast?: FastMode | null;
   previousSession?: { agent: AgentProvider; providerSessionId: string | null } | null;
 };
 export type NativePendingInput = { clientMessageId: string; text: string; images?: string[] };

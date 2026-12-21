@@ -9,6 +9,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const { conversationView } = require('./helpers/conversation-view.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { sourceNodes } = require('./helpers/source-structure.cjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
@@ -617,6 +618,39 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   for (const words of ['我', '：', '中途补充', '{count} 张图片', 'Agentrix 通知', '跳到原消息', '图片未保留', '开始 {time}', '开始 · 进行中']) {
     assert.ok(words in en, `${words} has an English translation`);
   }
+});
+
+test('a quote goes back to its message at once when motion is off, or reduced by the system under “system”, and lights it a moment either way', t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let reduce = false;
+  const root = { dataset: {} }, scrolled = [], lit = [];
+  stubGlobals(t, { CSS: { escape: text => text }, document: { documentElement: root }, matchMedia: () => ({ matches: reduce }) });
+  const message = { scrollIntoView: ({ behavior }) => scrolled.push(behavior), classList: { add: name => lit.push(name), remove: name => lit.push(`-${name}`) } };
+  const feed = { querySelector: selector => selector === '[data-reading-entry="u"]' ? message : null };
+  const hooks = { useState: initial => [initial, () => {}], useRef: initial => ({ current: initial }), useLayoutEffect() {} };
+  const { ReplyQuote } = loadUI('features/reading/ReplyQuote.tsx', { ...noTeam, react: hooks });
+  const words = { closest: selector => selector === '[data-ask]' ? { dataset: { ask: 'u' } } : null };
+  const click = () => ReplyQuote({ asks: [{ id: 'u', text: 'which colour?', at: 0 }], projectId: 'p' }).props.onClick({ target: words, currentTarget: { closest: () => feed } });
+  for (const [motion, system] of [['smooth', true], ['off', false], ['system', true], ['system', false]]) { root.dataset.motion = motion; reduce = system; click(); t.mock.timers.tick(1200); }
+  assert.deepEqual(scrolled, ['smooth', 'instant', 'instant', 'smooth'], 'the app’s setting decides, and the system only under “system”');
+  assert.deepEqual(lit, Array(4).fill(['is-flash', '-is-flash']).flat(), 'the still background marks the message for the same moment');
+});
+
+test('the feed draws from the groups a view hands it and groups nothing again; without them it groups the entries itself', t => {
+  stubGlobals(t, { document: { documentElement: { dataset: {}, lang: '' }, compatMode: 'CSS1Compat', getElementById: () => null } });
+  const visibleTail = require('../src/features/reading/useVisibleTail.ts');
+  let grouping = 0;
+  const counted = { ...visibleTail, blocks: (...args) => { grouping++; return visibleTail.blocks(...args); } };
+  const { ConversationFeed, ConversationDecorations } = rendererLoader({ ...noTeam, './useVisibleTail': counted, './Markdown': { Markdown: ({ text }) => text },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/reading/ConversationFeed.tsx');
+  const entries = [{ id: 'u1', role: 'user', text: 'make it blue', at: 1 }, { id: 'a1', role: 'assistant', text: 'Done: it is blue.', at: 2 }];
+  const reader = { start: 0, status: null, running: false, beforeResult: null, afterResult: null };
+  const draw = grouped => renderToStaticMarkup(React.createElement(ConversationDecorations.Provider, { value: reader },
+    React.createElement(ConversationFeed, { entries, grouped, agent: 'codex', projectId: 'p', live: false, onError() {} })));
+  const own = draw(undefined);
+  assert.deepEqual([/make it blue[\s\S]*it is blue/.test(own), grouping], [true, 1]);
+  const groups = visibleTail.blocks(entries, true);
+  assert.deepEqual([draw(groups), grouping], [own, 1], 'the same conversation, grouped once by the view that handed it over');
 });
 
 test('the owner’s bubble drops the [Image #N] words of a picture shown under it and keeps those of one that is not', () => {

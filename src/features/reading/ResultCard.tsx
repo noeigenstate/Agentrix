@@ -202,11 +202,12 @@ function quietSince(sessionId: string, waiting: boolean, lastActivityAt: number)
 
 // The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it. startedAt: when the round
 // began (else when the line was first drawn); lastActivityAt: its last sign of work, and after QUIET_SECONDS of none the line says so, gently,
-// but never while `waiting`: the lead or one of its roles waits for the owner.
-export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt }: {
-  agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number;
+// but never while `waiting`: the lead or one of its roles waits for the owner. `paused`: its card is out of sight, so the seconds stop, and
+// they catch up at once when it shows again.
+export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt, paused = false }: {
+  agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number; paused?: boolean;
 }) {
-  const [drawn] = useState(() => Date.now()), now = useNow(Date.now), started = startedAt ?? drawn;
+  const [drawn] = useState(() => Date.now()), now = useNow(Date.now, !paused), started = startedAt ?? drawn;
   const quiet = lastActivityAt === undefined ? 0 : seconds(quietSince(sessionId, waiting, lastActivityAt), now);
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}

@@ -79,7 +79,7 @@ type NodeProps = {
   onListingChanged: () => void;
 };
 
-function TreeNode(props: NodeProps) {
+export function TreeNode(props: NodeProps) {
   const { projectId, entry, depth, expanded, revision, enabled, selectedFile, hideNoise, onToggle, onSelect, selected, choose, contextMenu, reveal } = props;
   const isDirectory = entry.kind === 'directory';
   const root = depth < 0;
@@ -100,46 +100,59 @@ function TreeNode(props: NodeProps) {
     && !listing.entries.some(child => child.path === reveal.path);
   useEffect(() => { if (revealed && !reveal.found) { row.current?.scrollIntoView({ block: 'center' }); props.onRevealed(); } }, [revealed, reveal?.found]);
   useEffect(() => { if (seeking && !loading && listing!.nextOffset !== null && pages < REVEAL_PAGES) setPages(value => value + 1); }, [seeking, loading, listing, pages]);
+  const wanted = useRef(pages), askedPages = useRef(pages), requestMore = useRef<(() => void) | null>(null);
+  wanted.current = pages;
 
+  // A refresh (the poll, the refresh button, a reveal) or a folder opened again reads the pages shown from the start; loading more reads on from the
+  // last page's end and adds to what is listed.
   useEffect(() => {
     if (!open || !enabled) return;
-    let active = true, running = false, queued = false;
+    let active = true, running = false, queued = false, fresh = true;
+    let entries: FileEntry[] = [], offset: number | null = 0, read = 0;
     const refresh = async () => {
       if (!active) return;
       if (running) { queued = true; return; }
+      if (!fresh && (offset === null || read >= wanted.current)) return;
       running = true; setLoading(true);
       const asked = currentRevision.current;
+      const restart = fresh;
+      fresh = false;
       try {
-        const entries: FileEntry[] = [];
-        let offset: number | null = 0;
+        let next = restart ? [] : entries, at = restart ? 0 : offset, count = restart ? 0 : read;
         let result: DirectoryListing | null = null;
-        for (let page = 0; page < pages && offset !== null; page++) {
-          const response = await window.agentrix.listDirectory(projectId, entry.path, offset);
+        while (count < wanted.current && at !== null) {
+          const response = await window.agentrix.listDirectory(projectId, entry.path, at);
           if (!active) return;
           if (!response.ok) throw new Error(response.error);
           result = response.value;
-          entries.push(...result.entries);
-          if (result.nextOffset !== null && result.nextOffset <= offset) throw new Error(t('目录分页未前进，请刷新重试。'));
-          offset = result.nextOffset;
+          next = [...next, ...result.entries]; count++;
+          if (result.nextOffset !== null && result.nextOffset <= at) throw new Error(t('目录分页未前进，请刷新重试。'));
+          at = result.nextOffset;
         }
         if (active && result) {
-          const key = listingKey(entries);
+          entries = next; offset = at; read = count;
+          const key = listingKey(next);
           if (listed.current !== null && listed.current !== key) props.onListingChanged();
-          listed.current = key; setListing({ ...result, entries }); setListedAt(asked); setError('');
+          listed.current = key; setListing({ ...result, entries: next }); setListedAt(asked); setError('');
         }
-      } catch (err) { if (active) setError(String(err instanceof Error ? err.message : err)); }
+      } catch (err) { fresh = true; if (active) setError(String(err instanceof Error ? err.message : err)); }
       finally {
         running = false;
         if (active) { setLoading(false); if (queued) { queued = false; void refresh(); } }
       }
     };
-    requestRefresh.current = () => { void refresh(); };
+    requestRefresh.current = () => { fresh = true; void refresh(); };
+    requestMore.current = () => { void refresh(); };
     void refresh();
-    return () => { active = false; requestRefresh.current = null; };
-  }, [projectId, entry.path, open, enabled, pages]);
+    return () => { active = false; requestRefresh.current = null; requestMore.current = null; };
+  }, [projectId, entry.path, open, enabled]);
+  useEffect(() => { if (askedPages.current !== pages) { askedPages.current = pages; requestMore.current?.(); } }, [pages]);
   // Hiding leaves out caches only: never one that holds a Git change or the open file, so nothing in use disappears.
   const holds = (child: FileEntry, path?: string | null) => path === child.path || !!path?.startsWith(`${child.path}/`);
   const hidden = (child: FileEntry) => hideNoise && isCache(child) && !props.decorations.has(child.path) && !holds(child, selectedFile) && !holds(child, reveal?.path);
+  const shown = listing?.entries.filter(child => !hidden(child)) ?? [];
+  // Empty only once read to its last page with no row to show: nothing in it at all, or only the caches hidden.
+  const empty = listing && !shown.length && listing.nextOffset === null && (listing.entries.length ? t('缓存和临时文件已隐藏') : t('空文件夹'));
   const unseen = seeking && !loading && listing && (listing.nextOffset === null ? t('这个文件夹里没有 {name}。', { name: reveal.path.split('/').at(-1)! })
     : pages >= REVEAL_PAGES ? t('前 {count} 页里没有 {name}，可继续加载更多。', { count: REVEAL_PAGES, name: reveal.path.split('/').at(-1)! }) : '');
   useEffect(() => { if (lastRevision.current !== revision) { lastRevision.current = revision; requestRefresh.current?.(); } }, [revision]);
@@ -160,9 +173,12 @@ function TreeNode(props: NodeProps) {
     </button>}
     {open && <div role="group" className="tree-children">
       {error ? <div className="tree-error" role="status" style={{ marginLeft: indent(depth + 1) + 18 }}>{error}</div> : <>
-        {listing?.entries.filter(child => !hidden(child)).map(child => <TreeNode key={child.path} {...props} entry={child} depth={depth + 1} />)}
-        {listing && !listing.entries.length && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{t('空文件夹')}</div>}
-        {!listing && !loading && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{t('正在读取目录…')}</div>}
+        {shown.map(child => <TreeNode key={child.path} {...props} entry={child} depth={depth + 1} />)}
+        {empty && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{empty}</div>}
+        {/* The project's first read is one quiet 28px row (a folder's own row turns instead); a read again keeps the tree as it is. */}
+        {!listing && (root
+          ? <div className="tree-placeholder tree-loading" role="status" style={{ paddingLeft: indent(0) + 18 }}><SpinnerGap size={12} className="loading-spinner" />{t('正在读取目录…')}</div>
+          : !loading && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{t('正在读取目录…')}</div>)}
         {unseen && <div className="tree-placeholder" role="status" style={{ paddingLeft: indent(depth + 1) + 36 }}>{unseen}</div>}
         {listing?.nextOffset != null && <button className="tree-load-more" disabled={loading} onClick={() => setPages(p => p + 1)} style={{ marginLeft: indent(depth + 1) + 18 }}>{t('加载更多（{shown} / {total}）', { shown: listing.entries.length, total: listing.total })}</button>}
       </>}

@@ -8,9 +8,10 @@ import { nativeBridge, type ModeChange, type NativeAnswer, type SwitchState } fr
 import { backgroundWords, modeBackgroundWords, switchLine, switchTargetWord } from './native-words';
 import './native-session.css';
 
+// Read out as it moves on (stopping, then switching), for every screen reader.
 export function SwitchLine({ state }: { state: SwitchState | null }) {
   const line = switchLine(state);
-  return line ? <small className="native-switch" role="status" title={line}>{line}</small> : null;
+  return line ? <small className="native-switch" role="status" aria-live="polite" title={line}>{line}</small> : null;
 }
 
 // Whether main is asking the owner now: awaiting-choice with its request id, and while it waits for background tasks (which keeps the request id) the

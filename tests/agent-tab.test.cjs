@@ -549,7 +549,7 @@ test('the Orchestrator’s card says the switch it is on its way to, under the m
   seats = chosen('codex');
   view.nodes(); await settled();
   view.state.terminals = [{ ...lead, switchState: { changeId: 1, phase: 'waiting-turn', fromAgent: 'claude', toAgent: 'codex' } }];
-  assert.equal(line(), '总指挥已改为 Codex · GPT-6.2-Sol，空闲后切换');
+  assert.equal(line(), '正在停止并切换到 Codex · GPT-6.2-Sol');
   seats = team();
 });
 

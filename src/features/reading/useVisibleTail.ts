@@ -15,8 +15,14 @@ export const VISIBLE_TAIL_PAGE = 40;
 // the opening window once the owner is at the end with more than this many drawn.
 export const INITIAL_VISIBLE = 16, PAGE_VISIBLE = 12, COMPACT_VISIBLE = 120;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
-// Node.ELEMENT_NODE and Node.DOCUMENT_POSITION_PRECEDING, read without a DOM.
-const ELEMENT = 1, PRECEDING = 2;
+// Node.ELEMENT_NODE and Node.DOCUMENT_POSITION_DISCONNECTED, PRECEDING, FOLLOWING and CONTAINED_BY, read without a DOM.
+const ELEMENT = 1, DISCONNECTED = 1, PRECEDING = 2, FOLLOWING = 4, CONTAINED_BY = 16;
+
+// Changes wholly behind the anchor cannot move it: each in a node after it and outside it, or nodes added or taken right behind it or behind a node
+// after it, as a reply streaming in below the view. A node no longer in the page tells nothing, and neither does a delivery without records.
+const follows = (anchor: Element, node: Node | null) => !!node && (anchor.compareDocumentPosition(node) & (DISCONNECTED | FOLLOWING | CONTAINED_BY)) === FOLLOWING;
+const behind = (anchor: Element | undefined, records: readonly MutationRecord[]) => !!anchor && records.length > 0
+  && records.every(({ type, target, previousSibling: prior }) => follows(anchor, target) || type === 'childList' && !!prior && (prior.contains(anchor) || follows(anchor, prior)));
 
 // What the main conversation leaves out: a message main sent the agent on its own (a wake-up or self-check, `internal`) and Agentrix's notice to it.
 // Neither is the owner's words; the agent's answer stays. A split keeps them.
@@ -80,7 +86,7 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
   remote?: { hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
   const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE });
   const previous = useRef<{ conversation: string; first: string | undefined }>({ conversation, first: undefined });
-  const prepend = useRef<{ adjust: () => void; cancel: () => void } | null>(null);
+  const prepend = useRef<{ commit: () => void; cancel: () => void } | null>(null);
   const count = page.conversation === conversation ? page.count : INITIAL_VISIBLE;
   const first = !stuck && previous.current.conversation === conversation ? previous.current.first : undefined;
   const tail = visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first, shownBlock);
@@ -90,7 +96,7 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
   }, [conversation]);
   useLayoutEffect(() => {
     if (stuck) prepend.current?.cancel();
-    else prepend.current?.adjust();
+    else prepend.current?.commit();
     previous.current = { conversation, first: tail.visible[0] ? blockId(tail.visible[0]) : undefined };
   });
   // Back at the end with a long window drawn, it shrinks to the opening one; what leaves is a page away above.
@@ -136,11 +142,14 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
         element.querySelectorAll('[data-reading-entry]').forEach(watchAbove);
       }
     };
-    // Child-only Markdown commits need compensation before the next animation frame. A content ResizeObserver
-    // alone runs after that frame's callbacks, and misses changes above/below the anchor that cancel in total height.
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(records => { observeAdded(records); layoutChanged(); });
+    // Commits, Markdown ones in a child too, are compensated before the next frame: a content ResizeObserver misses changes that cancel in total height.
+    // The view is watched whole (the room's history may be its first child); a commit takes its own changes, and those behind the anchor measure nothing.
+    const changed = (records: readonly MutationRecord[] = []) => {
+      if (!behind(anchor, records)) { observeAdded(records); adjust(); if (records.length) settle(); }
+    };
+    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(changed);
     const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
-    const pending = { adjust, cancel: () => {
+    const pending = { commit: () => changed(mutations?.takeRecords?.()), cancel: () => {
       clearTimeout(idle); clearTimeout(deadline);
       resize?.disconnect(); mutations?.disconnect();
       for (const event of events) node.removeEventListener?.(event, pending.cancel);
@@ -149,7 +158,7 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     prepend.current = pending;
     if (anchor) {
       observeSizes();
-      if (node.firstElementChild) mutations?.observe(node.firstElementChild, { childList: true, subtree: true, characterData: true, attributes: true });
+      mutations?.observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
       resize?.observe(node);
     }
     for (const event of events) node.addEventListener?.(event, pending.cancel, { passive: true });

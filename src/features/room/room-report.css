@@ -13,6 +13,9 @@
 .room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; padding: 0; border: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .room-report-lead .reading-markdown strong { font-weight: inherit; }
 .room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
+/* Two points stand 4px apart and a new heading 8px under what is before it; a table or a code block keeps its 12px (below). */
+.room-report-unit + .room-report-unit { margin-top: var(--space-1); }
+.room-report-unit + .room-report-unit.is-heading { margin-top: var(--space-2); }
 
 /* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. A table and a code block keep the
    conversation's own gap (reading.css). */
@@ -26,6 +29,8 @@
 .room-report-unit:has(> .reading-markdown > :is(table, .reading-code):last-child) + .room-report-unit { margin-top: var(--space-3); }
 .room-report-unit :is(ul, ol) { padding-left: 0; }
 .room-report-unit ul { list-style: none; }
+/* The conversation draws its list dots itself (reading.css), not by list-style: the report shows none. */
+.room-report-unit ul > li::before { display: none; }
 .room-report-unit ol { list-style-position: inside; }
 .room-report-unit li { margin: 0; }
 .room-report-unit li + li { margin-top: var(--space-1); }

@@ -101,44 +101,135 @@ with tempfile.TemporaryDirectory(prefix='remote-role-e2e-') as home, patch.dict(
   assert.equal(result.status, 0, result.stderr || result.error?.message);
 });
 
+const terminalJob = String.raw`
+import os, sys
+from pathlib import Path
+
+def start_job(mark, notify, probe):
+    if mark.name == 'setsid':
+        # Bash can make a job a group leader, which cannot call setsid. Its child can.
+        if os.fork(): os._exit(0)
+        os.setsid()
+    pending = mark.with_suffix('.tmp')
+    pending.write_text(str(os.getpid()))
+    pending.rename(mark)
+    notify()
+    if probe():
+        mark.with_suffix('.ack').touch()
+        notify()
+`;
+
+test('the SSH session fixture detaches before reporting readiness without a setsid executable', t => {
+  pythonProbe(t, String.raw`
+${terminalJob}
+import tempfile
+from unittest.mock import patch
+with tempfile.TemporaryDirectory() as directory, patch.object(os, 'fork', create=True, return_value=0) as fork, patch.object(os, 'setsid', create=True) as setsid:
+    mark = Path(directory, 'setsid')
+    def check_start():
+        fork.assert_called_once_with()
+        assert not mark.exists(), 'ready before setsid'
+    setsid.side_effect = check_start
+    events = []
+    ack = mark.with_suffix('.ack')
+    start_job(mark, lambda: events.append((mark.exists(), ack.exists())), lambda: True)
+    setsid.assert_called_once_with()
+    assert int(mark.read_text()) == os.getpid()
+    assert events == [(True, False), (True, True)]
+    closed = Path(directory, 'disown')
+    start_job(closed, lambda: None, lambda: b'')
+    assert not closed.with_suffix('.ack').exists()
+`);
+});
+
 test('closing an SSH terminal reaps its shell and keeps the jobs started to outlive it', {
   skip: process.platform === 'win32' && 'requires a POSIX pty and Bash',
 }, t => {
   pythonProbe(t, String.raw`
-import os, pty, runpy, shutil, signal, sys, tempfile, time
-worker = runpy.run_path(sys.argv[1])['Worker']
-class Terminal: reap_terminal, end_terminal = worker.reap_terminal, worker.end_terminal
-def alive(pid):
-    try: os.kill(pid, 0); return True
-    except ProcessLookupError: return False
-def wait_for(ready):
+import os, pty, runpy, select, shlex, shutil, sys, tempfile, time
+from contextlib import ExitStack
+from pathlib import Path
+Worker = runpy.run_path(sys.argv[1])['Worker']
+
+def state(mark):
+    info = dict(alive=False, pid=None, pgid=None, sid=None)
+    if mark.exists():
+        pid = info['pid'] = int(mark.read_text())
+        try: info.update(alive=True, pgid=os.getpgid(pid), sid=os.getsid(pid))
+        except ProcessLookupError: pass
+    return info
+
+def wait_for(events, files):
     deadline = time.monotonic() + 10
-    while (not ready() and time.monotonic() < deadline): time.sleep(0.05)
-    return ready()
-with tempfile.TemporaryDirectory(prefix='remote-hangup-') as directory:
-    for trap in ('', "trap '' HUP"):
-        marks = [os.path.join(directory, '%s-%d' % (name, len(trap))) for name in ('nohup', 'setsid', 'disown')]
-        rc = os.path.join(directory, 'rc')
-        # Each job answers SIGUSR1 by writing <mark>.ack; it keeps the default SIGHUP action it inherited.
-        job = "sh -c 'm=%s; ack() { : > $m.ack; }; trap ack USR1; echo $$ > $m; while :; do sleep 1; done' >/dev/null 2>&1"
-        with open(rc, 'w') as target:
-            target.write('\n'.join([trap, 'nohup ' + job % marks[0] + ' &', 'setsid ' + job % marks[1] + ' &', job % marks[2] + ' & disown', '']))
-        child, master = pty.fork()
-        if child == 0: os.execv(shutil.which('bash'), ['bash', '--noprofile', '--rcfile', rc, '-i'])
-        wait_for(lambda: all(os.path.exists(mark) and os.path.getsize(mark) for mark in marks))
-        jobs = [int(open(mark).read()) for mark in marks]
-        terminal = Terminal(); terminal.child = child
-        terminal.end_terminal()
-        os.close(master)
+    for path in files:
+        while not path.exists():
+            readable, _, _ = select.select([events], [], [], max(0, deadline - time.monotonic()))
+            if not readable or not os.read(events, 4096):
+                raise AssertionError('not ready: ' + path.name)
+
+def start_bash(terminal, directory):
+    # Inherit the open slave without making it the controlling tty. This isolates the worker's signals
+    # from the kernel's separate hangup of the foreground group when a session leader exits.
+    terminal.master, slave = pty.openpty()
+    try:
+        child = os.fork()
+        if child:
+            terminal.child = child
+            return child
+        try:
+            os.setsid()
+            for fd in range(3): os.dup2(slave, fd)
+            os.execve(shutil.which('bash'), ['bash', '--noprofile', '--norc', '-i'], dict(os.environ, HOME=directory, HISTFILE=os.devnull, TMOUT='30'))
+        finally: os._exit(127)
+    finally: os.close(slave)
+
+def check_jobs(directory, script, trap):
+    folder = Path(directory, str(len(trap)))
+    folder.mkdir()
+    marks = [folder / name for name in ('nohup', 'setsid', 'disown')]
+    disowned = folder / 'disowned'
+    snapshots = {}
+    def snapshot(stage):
+        snapshots[stage] = {mark.name: state(mark) for mark in marks}
+        print(trap, stage, snapshots[stage], file=sys.stderr)
+
+    with ExitStack() as pipes:
+        # Each job reads one byte after shutdown, or EOF on any failure, including loss of the probe.
+        events, writer = os.pipe()
+        for fd in (events, writer): pipes.callback(os.close, fd)
+        requests, sender = os.pipe()
+        for fd in (requests, sender): pipes.callback(os.close, fd)
+        for fd in (writer, requests): os.set_inheritable(fd, True)
+        command = shlex.quote(sys.executable) + ' ' + shlex.quote(str(script)) + ' '
+        jobs = [command + shlex.quote(str(mark)) + f' {writer} {requests} </dev/null >/dev/null 2>&1 &' for mark in marks]
+        disown = ' disown "$!" && ' + (trap or ':') + ' && : > ' + shlex.quote(str(disowned)) + f' && printf . >&{writer}'
+        commands = ['set +m', 'nohup ' + jobs[0], jobs[1], jobs[2] + disown, '']
+        terminal = Worker(lambda _: None)
+        with ExitStack() as shell:
+            shell.callback(snapshot, 'after')
+            shell.callback(terminal.stop)
+            shell.callback(snapshot, 'before')
+            child = start_bash(terminal, directory)
+            os.write(terminal.master, '\n'.join(commands).encode())
+            wait_for(events, marks + [disowned])
+            group = os.getpgid(child)
+        before, after = snapshots['before'], snapshots['after']
+        assert all(job['alive'] for job in before.values()), before
+        assert before['setsid']['sid'] == before['setsid']['pid'], before
+        assert before['disown']['pgid'] == group, (group, before)
         try: os.waitpid(child, os.WNOHANG); raise AssertionError('the shell was not reaped')
         except ChildProcessError: pass
-        # Any hangup was raised before the shell was reaped. SIGHUP is the lowest pending signal, so a job it would
-        # kill never runs the later USR1 trap: an acknowledgment proves the job outlived the hangup.
-        for pid in jobs: os.kill(pid, signal.SIGUSR1)
-        assert wait_for(lambda: all(os.path.exists(mark + '.ack') for mark in marks)), (trap, jobs)
-        assert all(map(alive, jobs)), (trap, jobs)
-        for pid in jobs: os.kill(pid, signal.SIGKILL)
-`);
+        assert after == before, (before, after)
+        os.write(sender, b'.' * len(marks))
+        wait_for(events, (mark.with_suffix('.ack') for mark in marks))
+
+with tempfile.TemporaryDirectory(prefix='remote-hangup-') as directory:
+    script = Path(directory, 'job.py')
+    script.write_text(${JSON.stringify(terminalJob)} + '''
+start_job(Path(sys.argv[1]), lambda: os.write(int(sys.argv[2]), b'.'), lambda: os.read(int(sys.argv[3]), 1))
+''')
+    for trap in ('', "trap '' HUP"): check_jobs(directory, script, trap)
+`, 60_000);
 });
 
 test('the SSH worker replaces a complete Claude lead seat and retains it after invalid updates', t => {

@@ -254,6 +254,11 @@ test('the panel’s style takes colours, radii and tokens from the app: no liter
   const trackColors = css.declarations.filter(({ property, value }) => /^--(track|seg-\d)$/.test(property) && /#[0-9a-f]{3,8}/i.test(value));
   assert.deepEqual(trackColors, [], 'the track and the parts are mixed from existing tokens');
   assertRule(css, '.native-panel', { 'border-radius': '16px', width: 'min(520px, calc(100% - 32px))', 'max-height': 'calc(100% - 132px)' });
+  // A low area: the gap above shrinks to the 12px below, and the panel scrolls whole under its head (drawn: the test at the end of this file).
+  const low = '@container (max-height: 360px)';
+  assertRule(css, '.native-panel-scrim', { 'container-type': 'size' });
+  assert.deepEqual([css.rule('.native-panel', low), css.rule('.native-panel-head', low), css.rule('.native-panel-body', low)],
+    [{ 'max-height': 'max(calc(100% - 132px), min(calc(100% - 24px), 228px))', 'overflow-y': 'auto' }, { position: 'sticky', top: '0', 'z-index': '1' }, { flex: 'none', overflow: 'visible' }]);
   for (const selector of ['.native-panel-cmd', '.native-panel-chip', '.native-toast', '.native-panel-meter']) assertRule(css, selector, { 'border-radius': '999px' });
   for (const selector of ['.native-panel-alert', '.native-panel-suggest button']) assertRule(css, selector, { 'border-radius': '8px' });
   assertRule(css, '.native-panel-rows', { 'grid-template-columns': '96px 1fr' });
@@ -649,6 +654,29 @@ test('the view follows main: a session that ended and main no longer holds goes,
   });
 });
 
+test('a start that failed for good, its failed state never heard, ends on main’s word after its error; an empty snapshot or an earlier word never ends a start', async () => {
+  const ev = stream(), next = stream({ runtimeSessionId: 'rs2' });
+  let emit = null, answer = { ok: true, value: { runtimeSessionId: 'rs1', lastSequence: 1, events: [ev('session.state', { state: 'starting' })] } };
+  const bridge = { onEvent: listener => { emit = listener; return () => {}; }, snapshot: async () => answer };
+  const shown = store => store.nativeShown(entriesOf(store).get('t1'));
+  await withBridge(bridge, async store => {
+    store.ensureNativeSession('t1', null); await settle();
+    emit(ev('error', { code: 'rpc_timeout', message: 'slow', willRetry: true })); store.ensureNativeSession('t1', null);
+    answer = { ok: true, value: null }; store.refreshNativeSession('t1'); await settle();
+    assert.deepEqual([shown(store), entriesOf(store).get('t1').model.session.state], [true, 'starting'], 'an error main tries again and an empty snapshot end nothing');
+    store.ensureNativeSession('t1', null);
+    emit(ev('error', { code: 'history_unavailable', message: '暂时无法读取历史消息，可以继续对话。', willRetry: false }));
+    assert.equal(shown(store), true, 'main’s word from before the error may be from before it named the session');
+    store.ensureNativeSession('t1', 'rs1');
+    assert.equal(shown(store), true, 'main still holds it: the start goes on');
+    store.ensureNativeSession('t1', null);
+    assert.equal(shown(store), false, 'main let it go after the error: the start ends and the way to start again comes back');
+    answer = { ok: true, value: { runtimeSessionId: 'rs2', lastSequence: 1, events: [next('session.state', { state: 'starting' })] } };
+    store.refreshNativeSession('t1'); await settle(); store.ensureNativeSession('t1', null);
+    assert.equal(shown(store), true, 'a new start there shows');
+  });
+});
+
 test('a replayed event never counts as news for the usage panel; a live one does, and a plain message does not', async () => {
   const ev = stream(), bridge = { onEvent: listener => { bridge.emit = listener; return () => {}; }, snapshot: async () => ({ ok: true, value: null }) };
   await withBridge(bridge, async store => {
@@ -966,7 +994,8 @@ test('Antigravity has its own reading identity, approval and usage, without a Cl
   assert.doesNotMatch(html, /native-model|native-context|select-trigger|上下文/, 'no model, effort or context bar of its own: those are in the Agent panel');
   assert.doesNotMatch(html, /输入 35|输出 8/, 'the finished round’s header is its end time alone');
   const { composerAction } = load('features/native-session/native-composer.ts');
-  for (const command of ['/usage', '/status', '/cost', '/context', '/permissions', '/fast']) assert.equal(composerAction(command, 'agy'), null);
+  for (const command of ['/usage', '/status', '/cost', '/context', '/permissions']) assert.equal(composerAction(command, 'agy'), null);
+  assert.deepEqual(composerAction('/fast on', 'agy'), { kind: 'unsupported', reason: '此 CLI 不支持快速模式。' }, 'its adapter has no fast tier: told, never sent');
   assert.equal(readPanel('agy', statusLocal()), null);
   assert.equal(readPanel('agy', contextLocal), null);
   const approval = render(ev => [
@@ -1007,6 +1036,8 @@ function sessionView(events, bridge, base = {}) {
   const build = list => ({ model: model.applyEvents(model.emptyModel(), list).model, dismissed: null, handoff: null });
   const parts = { turnOpen: load('features/reading/result-round.ts').turnOpen,
     AgentMark() {}, PendingPromptEntries() {}, QuoteChip() {}, quoteExcerpt: load('features/reading/message-quote.ts').quoteExcerpt, withQuote: load('features/reading/message-quote.ts').withQuote, ResultActions() {}, ResultChecks() {}, ResultLead() {}, ResultStatus() {}, TimelineStep() {}, UserImages() {}, WorkingLine() {}, pastedPicture: load('features/reading/image-input.ts').pastedPicture, latestResult: load('features/reading/result-round.ts').latestResult, useStickToBottom: () => ({ stuck: true, unseen: 0, toBottom: () => toBottom.push(true), ready: true }) };
+  // The follow state: at the end unless the test scrolled up; each jump to the end is recorded with how it moves (true: as the view's default).
+  parts.useStickToBottom = () => ({ stuck: !base.scrolledUp, unseen: 0, toBottom: (behavior = true) => toBottom.push(behavior), ready: true });
   // The message box's helpers are the reading view's real ones, run on the same hooks as the view (the harness is made just below).
   const readingFile = file => harness.load(`src/features/reading/${file}`);
   Object.defineProperties(parts, {
@@ -1080,6 +1111,26 @@ test('a limit notice goes when the provider said the limit recovers, woken once 
     t.mock.timers.tick(3_600_000); plain.tree();
     assert.equal(armed.includes(3_600_000) || armed.some(delay => delay > 60_000), false, 'and nothing waits for a time nobody gave');
   } finally { globalThis.setTimeout = timeout; plain.done(); view.done(); }
+});
+
+// A card hidden behind an expanded project (paused) draws nothing again and keeps no clock; what comes is drawn the moment it shows.
+test('a hidden card keeps the conversation it drew, its working line’s clock and its wake-up wait, and shown again it draws what came at once', t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: NOW });
+  const timeout = globalThis.setTimeout, armed = [];
+  globalThis.setTimeout = (run, delay, ...rest) => { armed.push(delay); return timeout(run, delay, ...rest); };
+  const running = ev => [ev('session.state', { state: 'running', reason: null }), ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'hi' } }, { itemId: 'u1' }),
+    ev('limits.updated', { scopeId: 's', notice: { code: 'rate_limited', message: '已达到使用上限。', resetsAtMs: NOW + 30_000 } })];
+  const card = { paused: false }, view = sessionView(running, {}, { waits: card });
+  const line = () => [view.decorations().status, ...elements(view.tree())].find(node => node?.type === view.parts.WorkingLine);
+  try {
+    view.tree(); card.paused = true; armed.length = 0;
+    const hidden = view.decorations();
+    assert.equal(line().props.paused, true, 'the working line’s clock waits');
+    view.show([...running(view.ev), view.ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'hello' } }, { itemId: 'a1' })]);
+    assert.deepEqual([view.decorations() === hidden, view.feed().entries.length, armed.includes(30_000)], [true, 1, false], 'nothing is made again, nothing is woken');
+    card.paused = false;
+    assert.deepEqual([view.feed().entries.map(entry => entry.text), line().props.paused, armed.includes(30_000)], [['hi', 'hello'], false, true], 'shown again, at once');
+  } finally { globalThis.setTimeout = timeout; view.done(); }
 });
 
 // The room's history (src/features/room): drawn once, first in the scroll and before the conversation, loaded apart.
@@ -1771,13 +1822,13 @@ test('@总指挥 in the native box: alone it goes the lead’s way and never to 
       'only the lead: its own way with its mark before the words, as the box showed it; the mark gone from the box');
     await pick('总'); await pick('后');
     assert.deepEqual(marks(), ['lead', 'backend']);
-    const bubbles = view.parts.roomSent('t1').length;
+    const drawn = () => view.parts.roomSent('t1').filter(message => !message.lead).length, bubbles = drawn();
     view.type('both of you'); view.press(); await settle(); view.tree();
     assert.deepEqual(talks.map(([,, { messageId, ...input }]) => input), [{ text: 'both of you', images: undefined, targets: [{ seat: 'backend' }], withLead: true }],
       'the room gets the role once, never the lead, and records it as the lead’s message too');
     assert.deepEqual([sends.map(args => args[3]), marks(), view.box().props.value], [['@总指挥 to you', '@总指挥 @后端 both of you'], undefined, ''],
       'the lead’s words carry both marks: its message is the one message of the send; the room’s carry none');
-    assert.equal(view.parts.roomSent('t1').length, bubbles, 'no second bubble of the owner’s');
+    assert.equal(drawn(), bubbles, 'no second bubble of the owner’s: the message is kept for the lead’s bubble alone');
 
     answer = { ok: false, error: '房间暂时不可用' }; took = { ok: false, error: '会话不可用' };
     await pick('总'); await pick('后'); view.type('lost'); view.press(); await settle(); view.tree();
@@ -2027,6 +2078,18 @@ test('a new request pulls the view to it even when the owner had scrolled up; an
     view.show([...idle(view.ev), view.ev('request.opened', { requestId: 'r1', kind: 'command', title: 'Run it' })]); view.tree();
     assert.equal(view.toBottom.length, 1, 'a request waiting for the owner is brought into view');
   } finally { view.done(); }
+});
+
+test('跳到最新消息 goes there at once with motion off and smoothly with it on; the feed draws the groups the window counts, grouped once', () => {
+  const view = sessionView(ev => [...idle(ev), ev('item.delta', { channel: 'text', text: 'one' }, { itemId: 'a1' })], {}, { scrolledUp: true });
+  const root = document.documentElement.dataset, before = root.motion;
+  try {
+    const jump = () => view.find(node => node.type === 'button' && node.props['aria-label'] === '跳到最新消息').props.onClick();
+    for (const motion of ['smooth', 'off']) { root.motion = motion; jump(); }
+    assert.deepEqual(view.toBottom, ['smooth', 'instant']);
+    const { entries, grouped } = view.feed();
+    assert.deepEqual([grouped, view.feed().grouped === grouped], [view.parts.blocks(entries, true), true], 'the window’s own groups, kept while the conversation stays');
+  } finally { view.done(); if (before === undefined) delete root.motion; else root.motion = before; }
 });
 
 test('a "!" command’s folder reads as its last two parts on one line with the whole path as the tooltip of its card’s line', async () => {
@@ -2381,15 +2444,25 @@ test('a failed read says so, a window without the bridge shows no card, and limi
 // ---- the run-mode switch (r12) -------------------------------------------------------------------------------------------------------
 const switchState = (patch = {}) => ({ changeId: 3, current: 'api', target: 'native', phase: 'waiting-turn', background: { count: null, known: false }, requestId: null, reason: null, ...patch });
 
-test('switch words: the header says where a change goes and when, a failure says the session stayed, and an unknown background count is never a number', () => {
+test('switch words: the line says the session is being stopped and where the change goes, a failure says the session stayed, and an unknown background count is never a number', () => {
   const words = load('features/native-session/native-words.ts'), line = patch => words.switchLine(switchState(patch));
-  assert.equal(line(), '本轮结束后切到 原生模式');
-  assert.equal(line({ target: 'native' }), '本轮结束后切到 原生模式'); assert.equal(line({ target: 'api' }), '本轮结束后切到 API');
+  assert.equal(line(), '正在停止当前会话，随后切换到 原生模式');
+  assert.equal(line({ current: 'native', target: 'native' }), '正在停止当前会话，随后切换到 原生模式'); assert.equal(line({ target: 'api' }), '正在停止当前会话，随后切换到 API');
   assert.equal(line({ reason: '输入框里有未发送的文字' }), '输入框里有未发送的文字', 'a reason from main is the line');
   assert.equal(line({ phase: 'waiting-background' }), '等后台任务结束后再切到 原生模式');
-  assert.deepEqual(['preparing', 'switching'].map(phase => line({ phase })), ['正在切到 原生模式', '正在切到 原生模式']);
+  assert.deepEqual(['preparing', 'switching'].map(phase => line({ phase })), ['正在切换到 原生模式', '正在切换到 原生模式']);
+  assert.equal(line({ phase: 'preparing', reason: '新运行方式连接失败，正在恢复原会话。' }), '新运行方式连接失败，正在恢复原会话。', 'a restore under way says so, not where the failed change went');
   assert.deepEqual(['stable', 'awaiting-choice', 'rolling-back'].map(phase => line({ phase })), [null, null, null], 'nothing under way, the question has its card and a failure its note');
   assert.equal(words.switchLine(null), null);
+  // Both a move to another CLI and a change on the same one are told all through, with the model, thinking level and fast tier main names.
+  const cross = { current: 'native', target: 'native', fromAgent: 'claude', toAgent: 'codex', toModel: 'gpt-6.2-sol' };
+  assert.deepEqual(['waiting-turn', 'preparing', 'switching'].map(phase => line({ ...cross, phase, toEffort: 'high', toFast: true })),
+    ['正在停止当前会话，随后切换到 Codex · gpt-6.2-sol · high · 快速', '正在切换到 Codex · gpt-6.2-sol · high · 快速', '正在切换到 Codex · gpt-6.2-sol · high · 快速']);
+  const same = { current: 'native', target: 'native', fromAgent: 'claude', toAgent: 'claude' };
+  assert.equal(line({ ...same, toModel: 'opus', toEffort: 'default', toFast: false }), '正在停止当前会话，随后切换到 opus · 默认 · 普通');
+  assert.equal(line({ ...same, phase: 'switching', toFast: 'ultrafast' }), '正在切换到 极速', 'only what changes is named');
+  const live = renderToStaticMarkup(React.createElement(load('features/native-session/SwitchNotice.tsx').SwitchLine, { state: switchState({ phase: 'preparing' }) }));
+  assert.match(live, /role="status" aria-live="polite"/, 'each step of the switch is read out');
   const failure = patch => words.switchNote(switchState({ phase: 'rolling-back', ...patch }));
   assert.equal(failure(), '没有切换成功，仍使用 API'); assert.equal(failure({ reason: 'native_cli_required' }), '没有切换成功，仍使用 API · 未找到原生 Claude Code，无法通过 API 运行');
   const settled = patch => words.switchNote(switchState({ phase: 'stable', ...patch }));
@@ -2605,6 +2678,21 @@ test('the native view offers its draft to a switch: the words, the pictures and 
   } finally { view.done(); }
 });
 
+test('while the old session is stopped for a switch, the box says where it goes and keeps the draft; no message and no answer to its requests reaches it', async () => {
+  const sends = [], view = sessionView(ev => [...idle(ev), ev('request.opened', { requestId: 'r1', kind: 'command', blocking: true, title: 'Run ls', preview: 'ls', actions: [], providerData: {} })],
+    { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } });
+  const slot = () => view.find(node => node.props?.className === 'native-request-slot');
+  try {
+    assert.equal(slot().props.inert, false, 'the owner answers a request as usual');
+    view.switching(switchState({ current: 'native', target: 'native', toModel: 'opus', toEffort: 'high' })); view.handoff.locked = true;
+    assert.deepEqual([view.box().props.placeholder, slot().props.inert], ['正在停止当前会话，随后切换到 opus · high', true]);
+    view.type('one more thing'); view.press(); await settle();
+    assert.deepEqual([sends, view.box().props.value, view.box().props.disabled], [[], 'one more thing', false], 'the draft waits whole for the new session');
+    view.switching(switchState({ phase: 'stable', outcome: 'switched' })); view.handoff.locked = false; view.press(); await settle();
+    assert.deepEqual(sends.map(args => args[3]), ['one more thing'], 'the owner’s own Enter sends it once the switch is done');
+  } finally { view.done(); }
+});
+
 test('a card nobody offers a draft for (the raw terminal) hands main an empty draft, so its switch is never left preparing; a picture main would refuse stays out of the draft, which says one is missing, instead of stopping it', async () => {
   const answers = [], hook = handoffHook({ answer: async (...args) => { answers.push(args); return { ok: true, value: { changeId: 3, version: 0, accepted: true } }; } }, { state: switchState({ phase: 'preparing' }), identity: { runtimeSessionId: 'rs7' } });
   try {
@@ -2788,7 +2876,7 @@ test('the box is written in all through a switch and only sending waits, also wh
   const card = switchCard(t), old = card.open('rs1');
   await card.draw(old); old.type('old');
   await card.move(old, 'preparing'); await card.move(old, 'switching');
-  assert.deepEqual([old.box().props.disabled, old.box().props.placeholder], [false, '正在切换运行方式，稍后继续']);
+  assert.deepEqual([old.box().props.disabled, old.box().props.placeholder], [false, '正在切换到 Codex'], 'the box says where the switch goes');
   await card.write(old, 'old extra'); await card.picture(old, 'A');
   old.press(); await card.draw(old);
   assert.equal(old.find(node => /reading-send/.test(node.props?.className ?? '')).props.disabled, true);
@@ -3231,6 +3319,21 @@ test('a member main gave up on a day later is on no draft: the room offers the m
   const next = await alone.cross(first, 'rs2'); later.above(`s:room:${id}`);
   later.push(id, { backend: 'failed' });
   assert.deepEqual([later.html(next).match(/重新发送/g)?.length, alone.unsent(next)], [1, []]);
+});
+
+// The lead's message that went to an offline member as well is the one bubble of the send: the member's receipt and 撤回 are on it, by the id of the room's message.
+test('the lead’s bubble of a message to an offline member as well carries the member’s receipt and 撤回, waiting for the lead and in the conversation alike', async t => {
+  const card = switchCard(t), view = card.open('rs1'), room = liveRoom(t), withdrawn = []; room.run(view);
+  window.agentrix.room.withdraw = async (...args) => { withdrawn.push(args); return { ok: true, value: undefined }; };
+  card.role = async () => roomAnswer({ backend: 'waiting' });
+  await card.write(view, 'old'); await card.mark(view, 'lead'); await card.post(view); room.run(view);
+  const [id] = card.ids, { prompts: [bubble], receipts } = view.prompts(), said = receipts(bubble);
+  assert.deepEqual(said.map(({ name, status }) => [name, status]), [['后端', 'waiting']], 'on the bubble still waiting for the lead');
+  said.withLead.onWithdraw(said[0]); await card.draw(view); room.run(view);
+  assert.deepEqual(withdrawn, [['p1', 't1', id, { seat: 'backend' }]], 'main takes back the room’s message for that member alone');
+  view.show([...idle(view.ev), view.ev('item.upsert', { kind: 'user-message', status: 'completed', content: { text: 'old', clientMessageId: bubble.id } }, { itemId: 'u1' })]);
+  const echoed = view.feed().entries.find(entry => entry.role === 'user');
+  assert.deepEqual([echoed.deliveries.map(({ status }) => status), typeof echoed.deliveries.withLead.onWithdraw], [['withdrawn'], 'function'], 'in the conversation, main’s newest word');
 });
 
 test('a role’s last word finds its send whenever it comes, before main’s answer too; one main cannot tell of stands as unknown, and its bubble says so with no 重新发送', async t => {
@@ -3816,7 +3919,7 @@ test('the draft goes to main once per version when a switch prepares, whatever m
   try {
     let handoff = hook.render(); handoff.offer({ text: 'one', images: [], undelivered: [] });
     hook.render(); await settle();
-    assert.deepEqual([answers, handoff.locked], [[], false], 'nothing leaves while the switch only waits');
+    assert.deepEqual([answers, handoff.locked], [[], true], 'no draft leaves while the old session is stopped, and nothing goes to that session');
     hook.set({ state: switchState({ phase: 'preparing' }) }); hook.render(); await settle();
     assert.deepEqual(answers, [['t1', 't1', 'handoff-3', { handoff: { changeId: 3, draft: { version: 1, text: 'one', images: [], undelivered: [] } } }]]);
     hook.render(); await settle(); assert.equal(answers.length, 1, 'the same version is not sent twice');
@@ -3826,8 +3929,8 @@ test('the draft goes to main once per version when a switch prepares, whatever m
     hook.render(); await settle(); hook.render();
     assert.equal(answers.length, 2); assert.deepEqual(answers[1][3].handoff.draft, { version: 2, ...two });
     const locked = patch => { hook.set({ state: patch && switchState(patch) }); return hook.render().locked; };
-    for (const phase of ['preparing', 'switching', 'rolling-back']) assert.equal(locked({ phase }), true, phase);
-    for (const patch of [{ phase: 'stable' }, { phase: 'waiting-background' }, null]) assert.equal(locked(patch), false);
+    for (const phase of ['waiting-turn', 'awaiting-choice', 'waiting-background', 'preparing', 'switching', 'rolling-back']) assert.equal(locked({ phase }), true, phase);
+    for (const patch of [{ phase: 'stable' }, { phase: 'stable', outcome: 'failed' }, null]) assert.equal(locked(patch), false);
   } finally { hook.done(); }
 });
 
@@ -4286,10 +4389,39 @@ test('native routing commands request the seats dialog without sending text or c
       }
       assert.deepEqual(requests, Array(3).fill({ projectId: 'p1', terminalId: 't1', info }));
       window.agentrix.routingSeats = async () => null;
-      await typeIn(view, '/model'); keyIn(view, 'Enter'); await settle();
-      assert.deepEqual(view.toasts(), ['无法读取模型路由状态']);
+      await typeIn(view, '/model opus'); keyIn(view, 'Enter'); await settle();
+      assert.deepEqual([view.box().props.value, alertOf(view), view.toasts()], ['/model opus', '无法读取模型路由状态', []], 'a failed read takes nothing from the box');
       assert.equal(requests.length, 3);
       assert.deepEqual(runtime, []);
+    } finally { view.done(); }
+  }
+});
+
+test('/fast where the CLI has no fast tier says so and stays in the box; it never goes out as a message', async () => {
+  const sends = [], requests = [], view = sessionView(idle, { send: async (...args) => { sends.push(args); return { ok: true, value: {} }; } }, { provider: 'agy', transport: 'agy-acp' });
+  window.agentrix.routingSeats = async () => ({ roles: [] });
+  window.addEventListener('agentrix:open-seats', event => requests.push(event.detail));
+  try {
+    await typeIn(view, '/fast on'); keyIn(view, 'Enter'); await settle();
+    assert.deepEqual([sends, requests, view.box().props.value, alertOf(view)], [[], [], '/fast on', '此 CLI 不支持快速模式。']);
+    await typeIn(view, '/model'); keyIn(view, 'Enter'); await settle();
+    assert.deepEqual([sends, requests.length, view.box().props.value], [[], 1, ''], '/model opens the settings on this CLI as on any');
+  } finally { view.done(); }
+});
+
+test('the owner’s first message is read as the box reads its words: /model opens the settings and sends nothing, and a failed read brings the words into the box', async () => {
+  const first = require('../src/shared/first-message.ts');
+  for (const info of [{ roles: [] }, null]) {
+    first.holdFirstMessage('t1', ' /model opus ');
+    const sends = [], requests = [], send = async (...args) => { sends.push(args); return { ok: true, value: {} }; };
+    const view = sessionView(ev => [ev('session.state', { state: 'stopping', reason: null })], { send });
+    window.agentrix.routingSeats = async () => info;
+    window.addEventListener('agentrix:open-seats', event => requests.push(event.detail));
+    try {
+      view.tree(); await settle();
+      view.show(idle(view.ev)); view.tree(); await settle(); view.tree();
+      assert.deepEqual([sends, requests.length, first.heldFirstMessage('t1')], [[], info ? 1 : 0, null], 'taken once, and never sent as a message');
+      assert.deepEqual([view.box().props.value, alertOf(view) ?? null], info ? ['', null] : ['/model opus', '无法读取模型路由状态']);
     } finally { view.done(); }
   }
 });
@@ -4620,4 +4752,28 @@ test('drawn: each card’s role notice keeps above its own message box however t
   }));
   for (const { box, ...card } of cards) assert.deepEqual(card, { above: 12, clear: true, cut: false, inside: true, lines: true }, `message box ${box}px`);
   assert.ok(cards[1].box > cards[0].box, 'the second card’s box is the taller one');
+});
+
+test('drawn: in a low card the status panel keeps its head and close button in view, its words scroll inside it and the message box stays clear', browserTest, async t => {
+  const rows = '<section class="native-panel-group"><dl class="native-panel-rows"><dt>模型</dt><dd>gpt</dd></dl></section>'.repeat(10);
+  const card = (id, top, height) => `<section id="${id}" style="position:absolute;left:0;top:${top}px;width:600px;height:${height}px"><div class="reading-view">
+    <div class="reading-scroll-area"><div class="reading-scroll"></div><div class="native-panel-scrim"><dialog open class="native-panel">
+      <header class="native-panel-head"><strong class="native-panel-title">Codex 状态</strong><span class="native-panel-spacer"></span><button class="icon-button" aria-label="关闭">x</button></header>
+      <div class="native-panel-body">${rows}</div><footer class="native-panel-foot"><span>12:00 读取</span></footer></dialog></div></div>
+    <div class="reading-composer"><textarea></textarea></div></div></section>`;
+  const sheets = ['features/reading/reading.css', 'features/native-session/native-session.css', 'features/native-session/native-panel.css'];
+  const page = await drawnPage(t, card('low', 0, 230) + card('tall', 240, 640), sheets);
+  const drawn = id => page.evaluate(async card => {
+    const at = selector => document.querySelector(`#${card} ${selector}`), box = selector => at(selector).getBoundingClientRect();
+    const panel = box('.native-panel'), area = box('.reading-scroll-area'), close = box('[aria-label="关闭"]');
+    // The low card's panel scrolls whole; a tall card's its body.
+    const scroller = at('.native-panel').scrollHeight > at('.native-panel').clientHeight ? at('.native-panel') : at('.native-panel-body');
+    const seen = () => box('.native-panel-head').top >= panel.top && close.bottom <= panel.bottom;
+    const start = seen(), body = Math.min(panel.bottom, box('.native-panel-body').bottom) - Math.max(box('.native-panel-head').bottom, box('.native-panel-body').top);
+    scroller.scrollTop = 80; await new Promise(requestAnimationFrame);
+    return { top: Math.round(panel.top - area.top), words: body >= 60, head: start && seen(), scrolls: scroller.scrollTop > 0, clear: panel.bottom <= box('.reading-composer').top };
+  }, id);
+  const low = await drawn('low'), tall = await drawn('tall');
+  assert.deepEqual({ ...low, top: low.top <= 24 }, { top: true, words: true, head: true, scrolls: true, clear: true }, `the low card's panel: ${JSON.stringify(low)}`);
+  assert.deepEqual({ ...tall, top: tall.top >= 120 }, { top: true, words: true, head: true, scrolls: true, clear: true }, `a tall card keeps the gap above: ${JSON.stringify(tall)}`);
 });

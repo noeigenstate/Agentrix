@@ -17,6 +17,8 @@ function terminalUsage(s, dispatchedOnly) {
 
 // The saved list includes stopped panes and the primary pane even when it is hidden.
 const projectTerminalIds = project => [project.id, ...(project.terminals || []).map(item => item.id)];
+// A pane's saved record: the project's own for its first pane (as electron/state.cjs findTerminal).
+const recordOf = (project, id) => id === project.id ? project : project.terminals?.find(item => item.id === id);
 
 function createPublicState(host) {
   function findProject(id) {
@@ -40,6 +42,8 @@ function createPublicState(host) {
           shell: s?.shellKind || (p.kind === 'ssh' ? 'bash' : localShell().kind), sessionId: s?.nativeStructured ? null : s?.sessionId || null,
           status: s?.status || 'stopped', cliActive: s?.cliActive || false, agent: s?.cliActive ? s.agent || 'codex' : null,
             ...(p.terminals?.find(item => item.id === id)?.ownerShell === true ? { ownerShell: true } : {}),
+            // Its restore keeps a conversation: a start continues that one even where another split runs the same CLI.
+            savedConversation: Boolean(recordOf(p, id)?.restore?.threadId),
             agentStarting: !!s?.agentStarting && !s.cliActive && s.status !== 'exited' && !s.error,
             nativeMode: s?.nativeMode || null, nativeRuntimeSessionId: s?.nativeRuntimeSessionId || null, nativePathReason: s?.nativePathReason || null, switchState: s?.switchState || null,
             // The model, effort and fast mode its records show, above the reading view's message box.
@@ -49,7 +53,7 @@ function createPublicState(host) {
             codexActivity: s?.completionWork?.reading ? 'working' : s?.codexActivity || 'unknown',
             needsInput: s?.needsInput?.message || null, awaitingDecision: decisions?.get(id) ?? null, shellReady: !!s?.ready && !s?.inputDirty, codexAvailable: s?.codexAvailable ?? null,
             mainTurn: s?.cliActive ? s.completionWork?.mainTurn(s.activitySnapshot) || null : null,
-            lastCompletedAt: s?.lastCompletedAt || null, error: s?.error || startupErrors.get(id) || null,
+            lastCompletedAt: s?.lastCompletedAt || null, error: s?.error || (s?.nativeStructured ? null : startupErrors.get(id) || null),
             // The step a working agent is on, for the card's one-line status; the full list is sent separately.
             action: s?.cliActive && s.codexActivity === 'working' ? briefAction(s.actions.current()) : null,
             // What the round was asked to do, in a few words, for the activity overview.

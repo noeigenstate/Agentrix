@@ -54,7 +54,8 @@ async function bundle() {
   } finally { fs.rmSync(cacheDir, { recursive: true, force: true }); }
 }
 
-// Shaped like the report the owner saw broken: bold lead-ins, nested bullets four deep, an @主人 question with two options, a closing line.
+// Shaped like the report the owner saw broken: bold lead-ins, nested bullets four deep, an @主人 question with two options, a heading over a code
+// block, a closing line.
 const report = `查清了：切换总指挥的界面测试超时，是测试用的假 Antigravity 没跟上程序的一处精简。
 
 - **原因**：这一版里 Antigravity 已经在用选定的模型时，程序不再重复设置一遍；假程序只在"设置"那一步报"已就绪"，于是测试一直等不到。
@@ -68,7 +69,15 @@ const report = `查清了：切换总指挥的界面测试超时，是测试用�
 1. 允许：只动测试文件，不动产品代码。
 2. 不允许：这项测试先跳过，下一版再修。
 
+### 重跑
+
+\`\`\`sh
+npm test
+\`\`\`
+
 检查和四组测试全部通过。`;
+// The gap between two pieces, by what they are: two points 4px, a new heading 8px, a code block 12px as in a reply.
+const pieceGaps = { 'item>item': 4, 'item>text': 4, 'text>item': 4, 'item>heading': 8, 'heading>code': 12, 'code>text': 12 };
 const tables = `最后那项失败查清了，检查正在重跑。
 
 | 项目 | 状态 | 说明 |
@@ -104,13 +113,18 @@ function measure() {
     for (let node = item.parentElement; node && node !== block; node = node.parentElement) if (/^(UL|OL)$/.test(node.tagName)) indent += parseFloat(getComputedStyle(node).paddingLeft);
     return { room: width(block) - indent, indent };
   };
+  // A bullet is the list's marker or the dot the conversation draws in ::before (reading.css).
+  const bullet = item => item.parentElement.tagName === 'UL' ? [getComputedStyle(item).listStyleType, getComputedStyle(item, '::before').display] : ['none', 'none'];
   const items = [...body.querySelectorAll('li')].filter(shown).map(item => ({ text: item.textContent.slice(0, 8), width: width(item), ...room(item),
-    marker: item.parentElement.tagName === 'UL' ? getComputedStyle(item).listStyleType : 'none' }));
+    marker: bullet(item) }));
+  const units = [...body.querySelectorAll('.room-report-points > .room-report-unit')].filter(shown), kind = unit => /\bis-(\w+)/.exec(unit.className)[1];
+  const gaps = units.slice(1).map((unit, at) => ({ pair: `${kind(units[at])}>${kind(unit)}`,
+    gap: Math.round(unit.getBoundingClientRect().top - units[at].getBoundingClientRect().bottom) }));
   const label = document.querySelector('.room-report-decide-label').getBoundingClientRect(), words = document.querySelector('.room-report-decide-text').getBoundingClientRect();
   const cells = [...document.querySelectorAll('.reading-markdown td')].map(cell => ({ text: cell.textContent.trim(), lines: lines(cell) }));
   const scroller = document.querySelector('.reading-scroll');
   const lead = document.querySelector('.room-report-lead');
-  return { body: width(body), pieces: [...body.querySelectorAll('.room-report-points > .room-report-unit')].filter(shown).map(width), items, cells,
+  return { body: width(body), pieces: units.map(width), gaps, items, cells,
     lead: { width: width(lead), lines: lines(lead) },
     decide: { labelBottom: label.bottom, wordsTop: words.top },
     tables: [...document.querySelectorAll('.reading-markdown table')].map(table => ({ scroll: table.scrollWidth, shown: table.clientWidth })),
@@ -148,8 +162,9 @@ test('a role report keeps its width at every list depth and a table breaks no st
     assert.ok(laid.lead.width >= laid.body - 2, `${width}px: the opening takes the report's whole width (${laid.lead.width} of ${laid.body})`);
     for (const item of laid.items) {
       assert.ok(item.width >= item.room - 2, `${width}px: "${item.text}" keeps the width its depth leaves (${item.width} < ${item.room})`);
-      assert.deepEqual([item.indent, item.marker], [0, 'none'], `${width}px: "${item.text}" has no bullet and no indent`);
+      assert.deepEqual([item.indent, ...item.marker], [0, 'none', 'none'], `${width}px: "${item.text}" has no bullet, drawn or listed, and no indent`);
     }
+    assert.deepEqual(laid.gaps, laid.gaps.map(({ pair }) => ({ pair, gap: pieceGaps[pair] })), `${width}px: the pieces stand apart by the scale`);
     assert.ok(laid.decide.wordsTop < laid.decide.labelBottom, `${width}px: the decision's words start on its label's line`);
     for (const cell of laid.cells.filter(cell => /^[A-Za-z]+$/.test(cell.text))) assert.equal(cell.lines, 1, `${width}px: "${cell.text}" is not broken`);
     if (width === 430) assert.ok(laid.cells.find(cell => cell.text.startsWith('这一版里')).lines > 1, 'a long cell still wraps');

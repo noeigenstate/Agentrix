@@ -134,6 +134,7 @@ class InputGate {
     this.queries = new CsiQueries(); this.ackSeq = null;
   }
   get open() { return this.waits.size; }
+  get pendingTyping() { return this.held.some(item => item.onWritten); }
   get keyWait() { return this.shellOwnsInput() ? Math.min(this.wait, this.stale + 1) : this.wait; }
   disconnect() {
     this.waits.clear(); this.prompt = null;
@@ -162,8 +163,8 @@ class InputGate {
     this.arm(now);
   }
   parsed(seq) { this.advance(this.now(), seq); }
-  // What goes to the shell: keys, or the window's answers.
-  input(data, packet, snapshot) {
+  // Keys return the immediate write result, or undefined while held. Only a held write needs a later receipt.
+  input(data, packet, snapshot, onWritten) {
     const now = this.now();
     this.advance(now);
     // Ctrl+F3 and pasted text can look exactly like replies. Only a validated reply has a packet.
@@ -175,9 +176,9 @@ class InputGate {
       if (forwarded || !data) this.write(forwarded);
       return;
     }
-    if (!this.held.length && !this.open) { this.write(data); return; }
+    if (!this.held.length && !this.open) return this.write(data) !== false;
     // Sequence numbers increase in output order. No packet after this point can delay these keys.
-    this.held.push({ data, through: this.ackSeq });
+    this.held.push({ data, through: this.ackSeq, onWritten });
     if (this.prompt) {
       this.prompt.limit = Math.min(this.prompt.limit, now + (this.open ? this.keyWait : this.wait));
       this.arm(now);
@@ -194,8 +195,8 @@ class InputGate {
     return place;
   }
   // The text has come. false: the shell did not take it. One that still waits for the cursor can end so later.
-  fill(place, data) {
-    Object.assign(place, { data, through: this.ackSeq });
+  fill(place, data, onWritten) {
+    Object.assign(place, { data, through: this.ackSeq, onWritten });
     this.advance();
     return !place.lost;
   }
@@ -263,6 +264,10 @@ class InputGate {
       try { taken = this.write(item.data) !== false; }
       catch (error) { if (item.over) told = true; else fault ??= error; }
       if (item.over) this.end(item, taken);
+      if (taken) {
+        try { item.onWritten?.(); }
+        catch (error) { fault ??= error; }
+      }
     }
     this.arm(now);
     if (!fault || told) return;

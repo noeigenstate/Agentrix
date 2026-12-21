@@ -1,5 +1,5 @@
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from 'react';
-import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour } from '@phosphor-icons/react';
+import { SquaresFour, FolderSimplePlus, MagnifyingGlass, X, Minus, Square, ListChecks, CheckCircle, Info, Circle, CirclesFour, WarningCircle } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, ProjectLocation, Result, RolePermissionsNotice, Settings, SSHAuthPrompt, TitlebarView, Workspace } from './shared/types';
 import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
 import { ProjectExplorer } from './features/files/ProjectExplorer';
@@ -92,6 +92,8 @@ export function App() {
     guideShown.current = true; if (workspace.settings.guideVersion) setGuide('news'); else startTour();
   }, [workspace?.guide, workspace?.settings.guideVersion]);
   const [error, setError] = useState<string | null>(null);
+  // Why the first read of the workspace failed: the start screen says so until a workspace arrives, not for a passing message's 10 seconds.
+  const [startupError, setStartupError] = useState<string | null>(null);
   const [addOpen, setAddOpen] = useState(false);
   const [sshAuth, setSSHAuth] = useState<SSHAuthPrompt[]>([]);
   const [expandedByProject, setExpandedByProject] = useState<Record<string, string[]>>({});
@@ -190,7 +192,8 @@ export function App() {
     perform(api.getSSHAuth()).then(requests => { if (requests) setSSHAuth(requests); });
     perform(api.getAgents()).then(state => { if (state) setAgents(state); });
     perform(api.getUpdateState()).then(state => { if (state) setUpdates(state); });
-    perform(api.getState()).then(state => { if (live && !pushed && state) setWorkspace(state); })
+    api.getState().then(result => { if (!live) return; if (!result.ok) setStartupError(result.error); else if (!pushed && result.value) setWorkspace(result.value); },
+      (err: unknown) => { if (live) setStartupError(String(err)); })
       // A launch by `agentrix <folder>` shows its project once the workspace is here.
       .then(() => perform(api.takeLaunchProject())).then(id => { if (live && id) void focusProjectRef.current(id); });
     return () => {
@@ -212,7 +215,9 @@ export function App() {
     orphanedFocus.current = focusedId;
     void returnToGrid();
   }, [workspace, focusedId, returnToGrid]);
-  const currentProject = useCallback(() => focusedId || lastProject.current || document.activeElement?.closest<HTMLElement>('[data-project-id]')?.dataset.projectId, [focusedId]);
+  // In the overview the card last used or holding the focus counts only while it is on screen: one the search hides or one removed is no target.
+  const currentProject = useCallback(() => focusedId || [lastProject.current, document.activeElement?.closest<HTMLElement>('[data-project-id]')?.dataset.projectId]
+    .find(id => !!id && navigation.current.includes(id)), [focusedId]);
   // What a shortcut does; the app menu's commands of the same name run it too.
   const runAction = useCallback((action: ShortcutAction) => {
     if (action === 'search' && !focusedId) { setSearchOpen(true); requestAnimationFrame(() => queryInput.current?.focus()); }
@@ -297,7 +302,9 @@ export function App() {
     return api.onTitlebarNavigate(target => handleTitlebarNavigate(document, target, show));
   }, [nativeTitlebar, openWorkbench, returnToGrid]);
   if (!api) return <div className="startup-message"><SquaresFour size={38} /><h1>{t('Agentrix 是桌面应用')}</h1><p>{t('请在项目目录运行 npm start，或双击打包后的应用。')}</p></div>;
-  if (!workspace) return <div className="startup-message"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
+  if (!workspace) return startupError
+    ? <div className="startup-message is-failed" role="alert"><WarningCircle size={34} /><h1>{t('工作区没能打开')}</h1><p>{startupError}</p></div>
+    : <div className="startup-message" role="status"><SquaresFour size={34} /><p>{error || t('正在打开工作区…')}</p></div>;
   const { projects, settings } = workspace;
   // Set before the children render, so every t() in this render uses the chosen language.
   applyLanguage(settings.language);
@@ -367,6 +374,8 @@ export function App() {
                 const hidden = focusedId ? focusedId !== project.id : !visibleIds.has(project.id);
                 return <div key={project.id} className={`project-slot ${reorder.drag?.id === project.id ? 'drag-placeholder' : ''}`} data-project-slot={project.id} style={{ display: hidden ? 'none' : undefined }}><ProjectCard project={project} index={index}
                   hidden={hidden} focused={focusedId === project.id && !previewFile} installations={agents}
+                  // Another project is expanded: this card's conversation and clocks rest until it shows again (a card a search hides keeps them).
+                  paused={Boolean(focusedId && focusedId !== project.id)}
                   roleNotice={cardNotice?.projectId === project.id ? cardNotice : undefined}
                   navTarget={projectSwitch?.id === project.id ? projectSwitch.sequence : undefined}
                   navPosition={projectSwitch?.id === project.id && switchPosition > 0 ? t('{position} / {total}', { position: switchPosition, total: navigation.current.length }) : undefined}

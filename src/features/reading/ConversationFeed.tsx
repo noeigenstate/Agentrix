@@ -1,5 +1,5 @@
 import { createContext, Fragment, memo, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode, type RefObject } from 'react';
-import { CaretDown, CaretUp, Robot } from '@phosphor-icons/react';
+import { CaretDown, CaretUp, Info, Robot } from '@phosphor-icons/react';
 import type { AgentActionBrief, ConversationEntry, GeneratedPicture } from '../../shared/types';
 import type { AgentProvider } from '../../shared/agent-events';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
@@ -277,7 +277,7 @@ function StepsBlock({ block, main, live, showTime, projectId, runs, result, ente
 }
 
 // Each agent turn's model: the first its own records name, else the nearest one named before it, else the one the caller knows (a split's call).
-function turnModels(turns: ReturnType<typeof conversationTurns>, known: string | null) {
+function turnModels(turns: Turns, known: string | null) {
   const models = new Map<string, string | null>();
   for (const turn of turns) if (turn.kind === 'agent') {
     known = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : [block.entry]).find(entry => entry.model)?.model ?? known;
@@ -286,8 +286,38 @@ function turnModels(turns: ReturnType<typeof conversationTurns>, known: string |
   return models;
 }
 
-type Turn = ReturnType<typeof conversationTurns>[number];
+// A notice (an entry Agentrix tells about the session) is no one's words: it is a turn of its own between the others, and the agent's turn it fell in
+// goes on after it as a turn of its own, named by its first block.
+type NoticeTurn = { kind: 'notice'; entry: ConversationEntry };
+type Turn = ReturnType<typeof conversationTurns>[number] | NoticeTurn;
 type AgentTurn = Extract<Turn, { kind: 'agent' }>;
+const noticeBlock = (block: Block): block is Extract<Block, { kind: 'message' }> => block.kind === 'message' && block.entry.notice === true;
+function apartNotices(turns: ReturnType<typeof conversationTurns>): Turn[] {
+  return turns.flatMap(turn => {
+    if (turn.kind !== 'agent' || !turn.blocks.some(noticeBlock)) return [turn];
+    const parts: Turn[] = [];
+    let part: AgentTurn | null = null;
+    for (const block of turn.blocks) {
+      if (noticeBlock(block)) { parts.push({ kind: 'notice', entry: block.entry }); part = null; }
+      else if (part) part.blocks.push(block);
+      else {
+        // Only the first part is the turn its message opened; one after a notice begins with its own block.
+        const own = { kind: 'agent' as const, id: parts.length ? blockKey(block) : turn.id, at: parts.length ? atOf(block) ?? turn.at : turn.at, blocks: [block] };
+        part = parts.some(made => made.kind === 'agent') ? own : { ...turn, ...own };
+        parts.push(part);
+      }
+    }
+    return parts;
+  });
+}
+
+// A notice's line: no speaker, mark, model or menu, its small sign in the avatars' column and its words quiet in both themes (reading-flow.css).
+const NoticeLine = memo(function NoticeLine({ entry, enter }: { entry: ConversationEntry; enter: 'user' | 'reply' | undefined }) {
+  return <div className="reading-system-row" data-reading-entry={entry.id} data-enter={enter}>
+    <span className="reading-system-mark" aria-hidden="true"><Info size={14} /></span>
+    <p className="reading-system-note" role="note">{entry.text}</p>
+  </div>;
+});
 const Reply = memo(AssistantReply);
 
 // Your message, or a planner's or Agentrix's on your side of the rail.
@@ -387,7 +417,7 @@ export type FeedInsert = {
   text?: string;
 };
 const UNTIMED_INSERTS = 12;
-type Turns = ReturnType<typeof conversationTurns>;
+type Turns = readonly Turn[];
 // The runs a turn's start_role calls started, by the ids they returned.
 const startedRuns = (turn: AgentTurn) => new Set(roleRuns(turn.blocks.flatMap(block => block.kind === 'tools'
   ? block.entries.flatMap(entry => entry.tool && roleOf(entry.tool)?.call === 'start_role' ? [entry.tool] : []) : [])).keys());
@@ -411,7 +441,7 @@ function toldOf(turns: Turns, insert: FeedInsert) {
 // running: the lead still works on the round that began at roundStart (null: none began). below: how many items under the last turn the working line
 // goes after (0: it stays in the turn). arrival: which inserts entered, handed to the step each draws with no box of its own (InsertEnter).
 function placeInserts(turns: Turns, inserts: readonly FeedInsert[], earlier: boolean, running: boolean, roundStart: number | null, arrival: ArrivalState) {
-  const times = turns.map(turn => turn.kind === 'user' ? turn.entry.at : turn.kind === 'agent' ? turn.at : null), first = times.find(at => at != null);
+  const times = turns.map(turn => turn.kind === 'agent' ? turn.at : turn.entry.at), first = times.find(at => at != null);
   const started = new Map(turns.flatMap((turn, index) => turn.kind === 'agent' ? [[index, startedRuns(turn)] as const] : []));
   const current = turns.reduce((found, turn, index) => turn.kind === 'agent' && (roundStart == null || openedAt(turn) >= roundStart) ? index : found, -1);
   const thisRound = (insert: FeedInsert) => insert.dispatchedAt != null && (roundStart != null && insert.dispatchedAt >= roundStart
@@ -461,7 +491,7 @@ const blockKey = (block: Block) => block.kind === 'tools' ? block.id : block.ent
 function useArrival(live: boolean, restoring: boolean, turns: Turns, inserts: readonly FeedInsert[]) {
   const committed = useRef(emptyArrival());
   const shown = useMemo(() => turns.map((turn): ArrivalTurn => turn.kind === 'user' ? { id: turn.entry.id, kind: 'user', text: turn.entry.text }
-    : { id: turn.id, kind: 'agent', blocks: turn.blocks.map(blockKey) }), [turns]);
+    : turn.kind === 'notice' ? { id: turn.entry.id, kind: 'agent' } : { id: turn.id, kind: 'agent', blocks: turn.blocks.map(blockKey) }), [turns]);
   const next = useMemo(() => advance(committed.current, { live, restoring, turns: shown, inserts }), [live, restoring, shown, inserts]);
   useLayoutEffect(() => { committed.current = next; }, [next]);
   return next;
@@ -474,14 +504,16 @@ export const latestModel = (entries: readonly ConversationEntry[]) => [...entrie
 // model: the model the caller knows the agent runs, for turns no record names one in.
 // The interactive reader (its decorations) makes the feed the main conversation; a feed without it is a split and keeps every step.
 // inserts: what the room's roles said, placed between the turns by time (placeInserts).
-export function ConversationFeed({ entries, agent: kind, projectId, live, role, model, inserts, onError, onOpenLink, children }: {
-  entries: ConversationEntry[]; agent: AgentProvider; projectId: string; live: boolean; role?: string | null; model?: string | null; inserts?: readonly FeedInsert[];
-  onError: (message: string) => void; onOpenLink?: (target: string) => void; children?: ReactNode;
+// grouped: the entries as blocks(entries, main) groups them, from a view that groups them for itself (the native session's window over them), so a
+// change of a long conversation is grouped once; left out, the feed groups them.
+export function ConversationFeed({ entries, grouped: given, agent: kind, projectId, live, role, model, inserts, onError, onOpenLink, children }: {
+  entries: ConversationEntry[]; grouped?: readonly Block[]; agent: AgentProvider; projectId: string; live: boolean; role?: string | null; model?: string | null;
+  inserts?: readonly FeedInsert[]; onError: (message: string) => void; onOpenLink?: (target: string) => void; children?: ReactNode;
 }) {
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
-  const main = decorations !== null, grouped = useMemo(() => blocks(entries, main), [entries, main]);
-  const turns = useMemo(() => conversationTurns(grouped, decorations?.start ?? 0, main), [grouped, decorations?.start, main]);
+  const main = decorations !== null, grouped = useMemo(() => given ?? blocks(entries, main), [given, entries, main]);
+  const turns = useMemo(() => apartNotices(conversationTurns(grouped, decorations?.start ?? 0, main)), [grouped, decorations?.start, main]);
   const result = useMemo(() => decorations ? null : latestResult(entries, { idle: !live, interrupted: false }), [entries, live, decorations]);
   const copies = useMemo(() => generatedCopies(entries), [entries]);
   // The turns take these under one identity, so a new error handler or a new picture copy redraws no finished turn; a link reads the copies when clicked.
@@ -528,6 +560,7 @@ export function ConversationFeed({ entries, agent: kind, projectId, live, role, 
       {placed.interleave(turns.map((turn, index) => {
         if (turn.kind === 'user') return <UserTurnStep key={turn.entry.id} entry={turn.entry} lead={lead} members={members} latest={index === latestUser}
           enter={turnEnter(arrival, turn.entry.id)} onError={report} />;
+        if (turn.kind === 'notice') return <NoticeLine key={turn.entry.id} entry={turn.entry} enter={turnEnter(arrival, turn.entry.id)} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
         return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}
           latest={latest} round={latest ? decorations : null} anchor={latest ? decorations ? decorations.anchor : result?.anchor : undefined}

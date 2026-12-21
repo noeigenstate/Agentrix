@@ -58,6 +58,28 @@ function normalizeCode(value) {
   return diagnosticCodes.has(value) ? value : 'unknown';
 }
 
+const startupMethods = new Map([
+  ['initialize', ['initialize']],
+  ['capability_probe', ['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt']],
+  ['host_setup', ['config/read', 'skills/list', 'thread/start']],
+  ['thread_start', ['thread/start']],
+  ['thread_resume', ['thread/resume']],
+  ['history', ['thread/list', 'thread/read', 'thread/turns/list', 'thread/items/list']],
+  ['models', ['model/list']],
+]);
+
+// On a timeout Codex attaches the method only after a write. 'uncertain' describes a possible thread change,
+// so it stays false even for a written initialize or capability probe.
+function timeoutDetail(error) {
+  if (error?.code !== 'rpc_timeout') return null;
+  const methods = startupMethods.get(error.stage);
+  const sent = methods?.includes(error.method);
+  const method = sent ? error.method : methods?.length === 1 ? methods[0] : 'unknown';
+  const written = !!sent || error.uncertain === true;
+  const waitedMs = Number.isSafeInteger(error.waitedMs) && error.waitedMs >= 0 ? error.waitedMs : 'unknown';
+  return `${methods ? error.stage : 'unknown'}: rpc_timeout, method=${method}, waitedMs=${waitedMs}, written=${written}`;
+}
+
 async function readRuntimeDiagnostics(runtime, error) {
   const ended = error?.ended;
   let info = null;
@@ -79,11 +101,11 @@ async function readRuntimeDiagnostics(runtime, error) {
   return {
     exitCode: ended?.exitCode ?? error?.exitCode ?? info?.exitCode ?? child?.exitCode ?? null,
     signal: ended?.signal ?? error?.signal ?? info?.signal ?? child?.signalCode ?? null,
-    stderr: lines.find(value => typeof value === 'string' && value.trim()) || null,
+    stderr: timeoutDetail(error) || lines.find(value => typeof value === 'string' && value.trim()) || null,
   };
 }
 
-function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT_MAX_BYTES, now = () => new Date().toISOString() } = {}) {
+function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT_MAX_BYTES, now = () => new Date().toISOString(), retryDetail } = {}) {
   const cap = Number.isSafeInteger(maxBytes) && maxBytes >= 256 ? maxBytes : DEFAULT_MAX_BYTES;
   const scrub = (value, limit, hosts) => {
     if (typeof value !== 'string' || !value.trim()) return null;
@@ -102,6 +124,8 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
   function record(entry) {
     if (!file || !entry || typeof entry !== 'object') return;
     const hosts = Array.isArray(entry.hosts) ? entry.hosts : [];
+    const timeout = entry.code === 'rpc_timeout' && ['startup_failed', 'startup_retry', 'reconnect_failed', 'history_failed'].includes(entry.event);
+    const retried = timeout && entry.event === 'startup_retry' ? retryDetail?.(entry) : null;
     const payload = {
       at: now(),
       event: entry.event || 'unknown',
@@ -112,9 +136,9 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
       providerSessionId: entry.providerSessionId || null,
       code: normalizeCode(entry.code),
       exitCode: Number.isInteger(entry.exitCode) ? entry.exitCode : null,
-      signal: typeof entry.signal === 'string' && entry.signal ? entry.signal : null,
-      reason: scrub(entry.reason, REASON_LIMIT, hosts),
-      stderr: scrub(entry.stderr, STDERR_LIMIT, hosts),
+      signal: typeof entry.signal === 'string' && entry.signal && (!timeout || Object.hasOwn(os.constants.signals, entry.signal)) ? entry.signal : null,
+      reason: timeout ? null : scrub(entry.reason, REASON_LIMIT, hosts),
+      stderr: scrub(retried ?? entry.stderr, STDERR_LIMIT, hosts),
     };
     const line = JSON.stringify(payload) + '\n';
     try {
@@ -127,4 +151,4 @@ function createDiagnosticLog({ file, redact = fallbackRedact, maxBytes = DEFAULT
   return { file, record };
 }
 
-module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact, normalizeCode };
+module.exports = { createDiagnosticLog, readRuntimeDiagnostics, fallbackRedact, normalizeCode, timeoutDetail };

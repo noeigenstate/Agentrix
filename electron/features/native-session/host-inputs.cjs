@@ -218,7 +218,10 @@ function createHostInputs(deps) {
     const runOptions = { model: lead?.model ?? null, effort: lead?.effort ?? null, fast: lead ? lead.fast ?? false : null, ultracode: lead?.ultracode === true,
       ...nativePolicy.permissions?.(store.settings) };
     const launchModelOptions = modelOptions ? { model: runOptions.model, effort: runOptions.effort } : null;
-    if (modelOptions && savedThread && providerSessionId === savedThread) Object.assign(runOptions, saved.nativeModelOptions);
+    if (launchModelOptions && savedThread && providerSessionId === savedThread && saved.nativeModelOptions) {
+      const { model, effort } = saved.nativeModelOptions;
+      Object.assign(runOptions, { model, effort });
+    }
     const sessionId = randomUUID(), sessionKey = randomUUID(), controlCapability = randomUUID();
     // A launch is frozen for the session as the spec is made: a spec that fails to be made ends it again.
     try {

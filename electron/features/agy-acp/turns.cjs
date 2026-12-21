@@ -212,7 +212,7 @@ class TurnQueue {
   }
 
   reportModel(turn, actual) {
-    if (!actual || this.active !== turn || turn.settling || turn.reportedModel === actual) return;
+    if (!actual || this.active !== turn || turn.cancelling || turn.settling || turn.reportedModel === actual) return;
     turn.reportedModel = actual;
     this.onModel(actual);
   }
@@ -301,7 +301,8 @@ class TurnQueue {
   }
 
   complete(turn, result) {
-    this.settle(turn, turnOutcome(result), 'consumed', result);
+    const outcome = turn.cancelling ? turnOutcome({ stopReason: 'cancelled' }) : turnOutcome(result);
+    this.settle(turn, outcome, 'consumed', result);
   }
 
   async run(turn) {
@@ -319,11 +320,12 @@ class TurnQueue {
       turn.result = await this.rpc.request('session/prompt', { sessionId: this.sessionId, prompt: entry.content }, deadline, {
         timeoutFromWrite: true, onWritten: () => {
           turn.written = true;
+          delete entry.message;
           this.onActivity?.({ turnStartedAt: this.now(), commandRunning: false });
           this.receipt(entry, 'delivered');
         },
       });
-      const actual = await this.safeReadModel(offset);
+      const actual = turn.cancelling ? null : await this.safeReadModel(offset);
       if (this.active !== turn) return;
       this.reportModel(turn, actual);
       this.complete(turn, turn.result);
@@ -331,6 +333,7 @@ class TurnQueue {
       if (this.active !== turn) return;
       const code = errorCode(error);
       if (error.uncertain) this.onDisconnect(code);
+      else if (turn.cancelling) this.settle(turn, turnOutcome({ stopReason: 'cancelled' }), turn.written ? 'unknown' : 'rejected');
       else this.settle(turn, { status: 'failed', terminalReason: code, error: code }, 'rejected');
     } finally {
       if (!this.active && !this.stopped) this.pump();
@@ -354,7 +357,6 @@ class TurnQueue {
     if (this.active !== turn) return;
     this.setState('running');
     if (this.active !== turn) return;
-    delete entry.message;
     this.events.publish('item.upsert', { kind: 'user-message', status: 'completed', content: message }, { itemId: `${turnId}:input` });
     void this.run(turn);
   }
@@ -382,14 +384,22 @@ class TurnQueue {
     return accepted;
   }
 
+  rejectQueue() {
+    for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected');
+  }
+
   // A plain stop also rejects every queued input, so the owner gets it back unsent; keepQueue stops only the current turn.
   async interrupt(options = {}) {
     const turn = this.active, keepQueue = options?.keepQueue === true;
     if (this.stopped) return;
-    if (!keepQueue) for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected');
+    if (!keepQueue) this.rejectQueue();
     if (!this.awaitingApproval()) return;
     turn.cancelling = true;
-    if (turn.submitted) {
+    if (turn.result) {
+      // The peer already ended its turn. A transcript read may still be pending.
+      this.complete(turn, turn.result);
+      this.pump();
+    } else if (turn.submitted) {
       // A backpressured prompt may still be waiting to write. Cancel follows it on the wire.
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); }
       finally { this.requests.clear(); }
@@ -413,7 +423,7 @@ class TurnQueue {
     if (status === 'interrupted' && turn?.written && !turn.cancelling && !turn.result) {
       try { this.rpc.notify('session/cancel', { sessionId: this.sessionId }); } catch {}
     }
-    for (const entry of this.queue.splice(0)) this.receipt(entry, 'rejected');
+    this.rejectQueue();
     if (turn?.result) this.complete(turn, turn.result);
     else this.settle(turn, { status, terminalReason, error: status === 'unknown' ? terminalReason : null }, turn?.written ? 'unknown' : 'rejected');
   }

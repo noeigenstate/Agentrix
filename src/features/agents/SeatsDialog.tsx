@@ -6,9 +6,11 @@ import {
 import { aliasTarget, modelLabel } from '../../shared/routing-command.ts';
 import { useReorder, type ReorderTarget } from '../workspace/useProjectReorder';
 import { nativeBridge } from '../native-session/native-bridge.ts';
-import type { AgentProvider } from '../../shared/agent-events';
+import type { AgentProvider, SwitchState } from '../../shared/agent-events';
 import { agentShortLabel } from '../../shared/agent-label.ts';
-import type { FastMode, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole } from '../../shared/types';
+import type {
+  FastMode, ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace,
+} from '../../shared/types';
 import { fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
@@ -254,6 +256,46 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
     remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
+// A pane of the project whose session main is moving to the saved settings, or whose last move failed and left the old ones running.
+type PaneSwitch = { terminalId: string; sessionId: string | null; state: SwitchState };
+const paneSwitch = ({ id, nativeRuntimeSessionId, switchState: state }: ProjectTerminal): PaneSwitch[] =>
+  state && (state.phase !== 'stable' || state.outcome === 'failed') ? [{ terminalId: id, sessionId: nativeRuntimeSessionId ?? null, state }] : [];
+
+// What the running sessions did with a save, as main's workspace state tells it: a written file says only that the settings are saved. Nothing
+// here starts a switch; 重试切换 asks main again for the failed ones it takes a retry for (main gives those a request id).
+function usePaneSwitches(projectId: string | undefined, setNotice: (notice: Notice | null) => void) {
+  const [panes, setPanes] = useState<PaneSwitch[]>([]), [retrying, setRetrying] = useState(false);
+  useEffect(() => {
+    const api = window.agentrix;
+    if (!projectId || !api?.getState) return;
+    let alive = true, pushed = false;
+    const take = (workspace: Workspace) => {
+      const next = workspace.projects.find(project => project.id === projectId)?.terminals.flatMap(paneSwitch) ?? [];
+      if (alive) setPanes(previous => JSON.stringify(previous) === JSON.stringify(next) ? previous : next);
+    };
+    const off = api.onState?.(workspace => { pushed = true; take(workspace); });
+    void api.getState().then(result => { if (!pushed && result.ok) take(result.value); }, () => {});
+    return () => { alive = false; off?.(); };
+  }, [projectId]);
+  const moving = panes.filter(pane => pane.state.phase !== 'stable'), failed = panes.filter(pane => pane.state.phase === 'stable');
+  const retryable = failed.filter(pane => pane.sessionId && pane.state.requestId);
+  const retry = async () => {
+    const bridge = nativeBridge();
+    if (!bridge || retrying) return;
+    setRetrying(true); setNotice(null);
+    const answers = await Promise.all(retryable.map(({ terminalId, sessionId, state: { changeId, requestId } }) =>
+      bridge.answer(terminalId, sessionId!, requestId!, { switch: { changeId, requestId: requestId!, action: 'retry' } })
+        .catch(error => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }))));
+    setRetrying(false);
+    const refused = answers.find(answer => !answer.ok);
+    if (refused && !refused.ok) setNotice({ kind: 'error', text: t('没能重试切换：{message}', { message: refused.error }) });
+    else if (answers.some(answer => answer.ok && !(answer.value as { accepted?: boolean } | null)?.accepted)) {
+      setNotice({ kind: 'error', text: t('会话或路由已变化，请查看当前模型路由。') });
+    }
+  };
+  return { moving: moving.length, failed: failed.length, retryable: retryable.length > 0, retrying, retry };
+}
+
 type ScopeDraft = { config: RoutingConfig; base: Snapshot; editing?: boolean };
 type Drafts = Partial<Record<Scope, ScopeDraft>>;
 type Sending = { scope: Scope; config: RoutingConfig; result: ReturnType<typeof saveSeats> } | null;
@@ -381,7 +423,7 @@ function useDraft(source: ReturnType<typeof useCatalog>, props: SeatsDialogProps
   };
   return {
     baseline, working, roles, config, enabled, team, dirty, count, refusal, teamError, scope, saving: !!sending, createFile, mayOverwrite, stale, reload,
-    hasDrafts: unsaved.project + unsaved.template > 0,
+    unsaved, hasDrafts: unsaved.project + unsaved.template > 0,
     canReset: Object.keys(clean.roles).length > 0 || !!clean.conductor || !!clean.order,
     discardShown: discarding, setDiscarding, setDraft, setConfig, changeScope: setScope, reset, save, stay, leave, slow,
   };
@@ -695,7 +737,7 @@ function useRoutingReview(source: ReturnType<typeof useCatalog>, draft: ReturnTy
 }
 
 function useDialogState(props: SeatsDialogProps) {
-  const catalog = useCatalog(props), draft = useDraft(catalog, props);
+  const catalog = useCatalog(props), draft = useDraft(catalog, props), switches = usePaneSwitches(props.projectId, catalog.setNotice);
   const source = { ...catalog, ...routingNames(catalog, draft) };
   const panels = usePanels(draft), popup = useMenu(source, panels);
   const roles = useRoleActions(source, draft, panels), review = useRoutingReview(source, draft, props.projectId);
@@ -730,7 +772,7 @@ function useDialogState(props: SeatsDialogProps) {
       else if (!event.shiftKey && document.activeElement === last) { event.preventDefault(); first?.focus(); }
     }
   };
-  return { props, source, draft, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, memoryCount, setMemoryCount };
+  return { props, source, draft, switches, panels, popup, edits, drag, reorder, tab, switchTab, keys, roles, review, memoryCount, setMemoryCount };
 }
 type DialogState = ReturnType<typeof useDialogState>;
 type DialogPart = { state: DialogState };
@@ -1005,22 +1047,38 @@ function ModelPalette({ state }: DialogPart) {
   </aside>;
 }
 
+const SCOPE_WORDS: Record<Scope, string> = { project: '本项目', template: '我的默认模板' };
+
+// Says what is saved and where the unsaved changes are; what the running sessions did with a save is the strip's (PaneSwitches).
 function RoutingStatus({ state }: DialogPart) {
   const { info } = state.source, { scope, dirty, count, saving, slow } = state.draft;
   const reviewStatus = state.review.visible && (info.routing.state === 'pending' ? '等你确认' : info.routing.state === 'invalid' ? '文件未应用' : null);
   return <span className="seats-effective" data-routing-status role="status">
     {saving ? t(slow ? '保存还没有结果' : '正在保存…') : reviewStatus ? t(reviewStatus) : dirty ? <>
-      <span aria-hidden="true">●</span>{count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
+      <span aria-hidden="true">●</span>{t(SCOPE_WORDS[scope])} · {count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
     </> : <>
-      <span aria-hidden="true">✓</span>{t(scope === 'project' ? '已保存，立即生效' : '已保存')}
+      <span aria-hidden="true">✓</span>{t('已保存')}
       {scope === 'template' && <span>· {t('新项目默认沿用此模板')}</span>}
     </>}
   </span>;
 }
 
+// The running sessions after a save: still stopping and switching, or left on the old settings, with 重试切换 where main takes one.
+function PaneSwitches({ state }: DialogPart) {
+  const { moving, failed, retryable, retrying, retry } = state.switches;
+  return <>
+    {moving > 0 && <div className="seats-banner" role="status" data-switching><ArrowsClockwise size={14} aria-hidden="true" />
+      <span>{t('{count} 个会话正在停止并切换到新配置', { count: moving })}</span></div>}
+    {failed > 0 && <div className="seats-banner is-bad" role="alert" data-switch-failed><Warning size={14} aria-hidden="true" />
+      <span>{t('{count} 个会话没切换成功，仍在用原配置', { count: failed })}</span>
+      {retryable && <button type="button" className="seats-btn" data-retry-switch disabled={retrying} aria-busy={retrying}
+        onClick={() => { void retry(); }}>{t('重试切换')}</button>}</div>}
+  </>;
+}
+
 function DialogHeader({ state }: DialogPart) {
   const { info } = state.source, { close } = state.panels;
-  const { scope, changeScope, saving, dirty, canReset, createFile, mayOverwrite, refusal, teamError, save } = state.draft;
+  const { scope, changeScope, saving, dirty, canReset, createFile, mayOverwrite, refusal, teamError, save, unsaved } = state.draft;
   const { projectId } = state.props;
   const { routing } = info;
   const switchScope = (scope: Scope) => { state.switchTab('team'); changeScope(scope); };
@@ -1028,16 +1086,18 @@ function DialogHeader({ state }: DialogPart) {
   const saveLabel = createFile ? '为本项目创建配置' : scope === 'template' ? '保存模板' : '保存路由';
   const createHint = t('创建 .agentrix/routing.json。');
   const projectScope = t(routing.remote ? '本项目' : '本项目 .agentrix/routing.json');
+  // Each scope keeps its own draft: a scope with changes not saved says so on its own button, the one shown or not.
+  const unsavedNote = (key: Scope) => unsaved[key] > 0 && <span className="seats-scope-note" data-scope-unsaved={key}>{t('未保存')}</span>;
   return <header className="seats-head">
     <h2 id="seats-title">{t('模型路由')}</h2>
     <div className="seats-sources" role="group" aria-label={t('设置范围')}>
       {projectId && <button type="button" className="seats-btn" data-scope="project" aria-pressed={scope === 'project'}
         data-routing-source={scope === 'project' ? routing.layer : undefined}
         title={routing.remote ? undefined : routingLayer(routing)} disabled={busy} onClick={() => switchScope('project')}>
-        {projectScope}{routing.remote && <span className="seats-scope-note">{t('SSH（本机设置）')}</span>}
+        {projectScope}{routing.remote && <span className="seats-scope-note">{t('SSH（本机设置）')}</span>}{unsavedNote('project')}
       </button>}
       <button type="button" className="seats-btn" data-scope="template" aria-pressed={scope === 'template'}
-        disabled={busy} onClick={() => switchScope('template')}>{t('我的默认模板')}</button>
+        disabled={busy} onClick={() => switchScope('template')}>{t('我的默认模板')}{unsavedNote('template')}</button>
     </div>
     <div className="seats-head-actions">
       <RoutingStatus state={state} />
@@ -1125,6 +1185,7 @@ function DialogStrip({ state }: DialogPart) {
       {stale && scope === 'project' && <button type="button" className="seats-btn" data-reload-routing disabled={saving}
         onClick={() => { void reload(); }}>{t('重新载入配置')}</button>}
       {teamError && <div className="seats-banner is-bad" role="alert">{routingError(teamError)}</div>}
+      <PaneSwitches state={state} />
       {moved.length > 0 && <div className="seats-banner" role="status" data-moved><CheckCircle size={14} aria-hidden="true" />
         <span>{t('默认已更新为 {changes}', { changes: movedText })}</span></div>}
       {refusal && <div className="seats-banner is-bad" role="alert"><Prohibit size={14} aria-hidden="true" /><span>{routingError(refusal)}</span></div>}

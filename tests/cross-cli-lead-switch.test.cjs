@@ -11,7 +11,6 @@ const { createSessionPresentation } = require('../electron/app/session-presentat
 const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { validEvent, validHandoff } = require('../electron/features/native-session/validate.cjs');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
-const { timeoutScale } = require('../scripts/wait.mjs');
 
 const sdk = { agent: 'claude', path: 'api', model: 'claude-opus-4-6' };
 const codex = { agent: 'codex', path: 'native', model: 'gpt-6.2-sol' };
@@ -47,6 +46,7 @@ function fakeNative(spec, receive, fixture) {
   Object.assign(record, { start: () => open(false), resume: () => { resumed = true; return open(true); }, prepareResume, state,
     snapshot: () => ({ ...api.snapshot(), requests: record.requests }), activity: () => ({ known: true, count: record.background }),
     readAccount: () => ({ kind: fixture.stages.get(spec.agent)?.account ?? 'subscription' }),
+    interrupt(options) { record.interrupted = options; record.requests = []; state('idle'); },
     send(input) {
       record.sent.push(input);
       api.turn('turn-' + input.clientMessageId);
@@ -242,23 +242,21 @@ test('a lead taking over an SSH pane keeps the conversation scope and its pendin
   assert.deepEqual([f.state().outcome, leadScope, leadScopePending], ['switched', 'original', true]);
 });
 
-test('replying, permissions and queued input each hold the cross-CLI handoff', async t => {
-  const f = await fixture(t, codex);
-  f.source.state('running');
-  await f.route(agy);
-  assert.equal(f.state().phase, 'waiting-turn');
-  assert.equal(f.launches.at(-1).agent, 'agy', 'the destination is already warm during the owner turn');
-  assert.equal(f.source.closed, false);
-  assert.equal(f.events.some(event => event.provider === 'agy'), false, 'staged events stay off the source pane');
-  f.source.requests.push({ id: 'approval' }); f.source.state('idle'); await f.router.settled();
-  assert.equal(f.state().phase, 'waiting-turn');
-  f.source.requests.pop();
-  f.source.api.publish('input.receipt', { clientMessageId: 'waiting', status: 'queued' }); await f.router.settled();
-  assert.equal(f.state().phase, 'waiting-turn');
-  assert.equal(f.handed.length, 0);
-  f.source.api.publish('input.receipt', { clientMessageId: 'waiting', status: 'consumed' }); await f.router.settled();
-  await f.transfer();
-  assert.equal(f.state().outcome, 'switched');
+test('saving interrupts immediately even when replying, permissions and queued input each hold the cross-CLI handoff', async t => {
+  const markers = [], f = await fixture(t, codex, {}, { saveInterrupted: (_, value) => markers.push(value) });
+  const id = f.original.nativeRuntimeSessionId;
+  f.source.state('waiting');
+  f.source.api.publish('request.opened', { requestId: 'approval' });
+  f.source.api.publish('input.receipt', { clientMessageId: 'unsent', status: 'queued' });
+  const switching = f.route(agy);
+  assert.deepEqual(f.source.interrupted, { keepQueue: false });
+  assert.equal(f.router.answer('pane', id, 'approval', { decision: 'allow' }).accepted, false);
+  f.source.api.publish('turn.completed', { status: 'completed' });
+  await switching;
+  assert.equal(f.events.findLast(e => e.type === 'request.resolved').payload.resolution, 'cancelled');
+  assert.deepEqual([markers.at(-1), f.events.findLast(e => e.type === 'turn.completed').payload.status], [false, 'interrupted']);
+  await f.transfer(ownerDraft);
+  assert.deepEqual(f.router.snapshot('pane').handoff.draft.undelivered, ownerDraft.undelivered);
 });
 
 test('a prewarmed process that exits during the old turn is replaced without sending either process a message', async t => {
@@ -273,9 +271,7 @@ test('a prewarmed process that exits during the old turn is replaced without sen
   assert.notEqual(replacement, warm);
   assert.equal(replacement.spec.agent, 'agy');
   assert.equal(warm.closed, true);
-  assert.equal(f.state().phase, 'waiting-turn');
-  f.source.state('idle');
-  await f.router.settled();
+  assert.equal(f.state().phase, 'preparing');
   await f.transfer(ownerDraft);
   assert.equal(f.state().outcome, 'switched');
   assert.deepEqual(f.runtimes.map(run => run.sent), [[], [], []]);
@@ -371,7 +367,7 @@ test('startup failure is shown on the still-running source and a new save dispos
   f.stages.set('agy', { failure: 'agy_auth_required' });
   await f.route(agy);
   assert.equal(f.state().cause, 'agy_auth_required');
-  assert.equal(f.source.snapshot().state, 'running');
+  assert.equal(f.source.snapshot().state, 'idle');
   f.stages.delete('agy');
   await f.route(agy);
   const warm = f.runtimes.at(-1);
@@ -383,41 +379,76 @@ test('startup failure is shown on the still-running source and a new save dispos
   await f.route(null);
   assert.equal(latest.closed, true);
   assert.equal(f.source.closed, false);
-  assert.equal(f.handed.length, 0);
+  assert.equal(f.handed.at(-1).selected.model, changed.model);
 });
 
-test('the owner can submit to a busy source while the destination warms', async t => {
+test('owner and system inputs cannot enter the busy source while the destination warms', async t => {
   const f = await fixture(t, codex);
   f.source.state('running');
-  await f.route(agy);
+  const moving = f.route(agy);
   const input = { clientMessageId: 'another-owner-message', text: 'Keep this next request on the original CLI.' };
   const receipt = await f.router.send('pane', f.original.nativeRuntimeSessionId, input, 'owner');
-  assert.equal(receipt.status, 'delivered');
-  assert.deepEqual(f.source.sent, [input]);
-  assert.equal(f.handed.length, 0);
+  const wake = await f.router.send('pane', f.original.nativeRuntimeSessionId, { ...input, clientMessageId: 'system' }, 'system');
+  assert.deepEqual([receipt.reason, wake.reason, f.source.sent], ['switch_in_progress', 'switch_in_progress', []]);
+  await moving;
 });
 
-test('a ready replacement accepts input while the old native process is still closing', async t => {
-  const f = await fixture(t, codex), release = Promise.withResolvers(), switched = Promise.withResolvers();
+test('a ready replacement waits for the old native process to exit before accepting input', async t => {
+  const f = await fixture(t, codex), release = Promise.withResolvers(), closing = Promise.withResolvers();
   const close = f.source.close;
-  f.source.close = () => release.promise.then(close);
-  f.onEvent = event => {
-    if (event.type === 'switch.updated' && event.payload.outcome === 'switched') switched.resolve(event.runtimeSessionId);
-  };
+  f.source.close = () => { closing.resolve(); return release.promise.then(close); };
   await f.route(agy);
   const switching = f.transfer();
-  let timer;
   try {
-    const id = await Promise.race([switched.promise,
-      new Promise((_, reject) => { timer = setTimeout(() => reject(error('source_close_blocked_switch')), 800 * timeoutScale); })]);
-    assert.equal(f.source.closed, false);
-    assert.equal((await f.router.send('pane', id, { clientMessageId: 'after-switch', text: 'Continue' }, 'owner')).status, 'delivered');
+    await closing.promise;
+    assert.deepEqual([f.state().phase, f.hosts.get('pane').agent], ['switching', 'codex']);
   } finally {
-    clearTimeout(timer);
     release.resolve();
     await switching;
   }
-  assert.equal(f.source.closed, true);
+  assert.deepEqual([f.source.closed, f.state().outcome], [true, 'switched']);
+});
+
+test('a failed process close cannot commit a ready target', async t => {
+  const f = await fixture(t, codex);
+  f.source.close = () => { throw error('process_stop_timeout'); };
+  await f.route(agy);
+  await f.transfer(ownerDraft);
+  assert.deepEqual([f.state().cause, f.hosts.get('pane').agent, f.runtimes.at(-1).closed], ['process_stop_timeout', 'codex', true]);
+  assert.deepEqual(f.router.snapshot('pane').handoff.draft, ownerDraft);
+});
+
+for (const recovery of ['auto reconnect', '/new', 'model fallback']) test('a failed close during ' + recovery + ' blocks another model and input', async t => {
+  const f = await fixture(t, agy), started = Promise.withResolvers(), id = f.original.nativeRuntimeSessionId;
+  f.stages.set(agy.agent, { started, hold: Promise.withResolvers() });
+  const fresh = recovery === '/new', reconnect = recovery === 'auto reconnect';
+  const pending = fresh ? f.router.newConversation('pane', id) : reconnect ? f.source.state('disconnected') : f.router.applyRouting('pane', { model: 'B' });
+  const opening = await started.promise;
+  f.stages.clear();
+  (fresh ? f.source : opening).close = () => { throw error('process_stop_timeout'); };
+  const latest = f.router.applyRouting('pane', { model: 'C' });
+  if (reconnect) {
+    await latest;
+    await f.router.settled();
+  } else {
+    await assert.rejects(fresh ? pending : latest, { code: 'process_stop_timeout' });
+    await (fresh ? latest : pending);
+  }
+  const sent = await f.router.send('pane', id, { clientMessageId: 'held', text: 'wait' }, 'system');
+  assert.deepEqual([f.state().cause, f.launches.length, sent.status], ['process_stop_timeout', 2, 'rejected']);
+  await assert.rejects(f.router.applyRouting('pane', { model: 'D' }), { code: 'process_stop_timeout' });
+});
+
+test('a save during /new cleanup cannot open input on the committed binding if the original process fails to exit', async t => {
+  const f = await fixture(t, codex), closing = Promise.withResolvers(), exit = Promise.withResolvers();
+  f.source.close = () => { closing.resolve(); return exit.promise; };
+  const fresh = f.router.newConversation('pane', f.original.nativeRuntimeSessionId);
+  await closing.promise;
+  await f.router.applyRouting('pane', { model: 'B' });
+  exit.reject(error('process_stop_timeout'));
+  await assert.rejects(fresh, { code: 'process_stop_timeout' });
+  const sent = await f.router.send('pane', f.router.snapshot('pane').runtimeSessionId, { clientMessageId: 'held', text: 'next' }, 'owner');
+  assert.deepEqual([f.launches.length, sent.status], [2, 'rejected']);
 });
 
 test('a record read overlaps the replacement startup while the source stays quiet', async t => {
@@ -469,21 +500,15 @@ for (const fault of ['timeout', 'reject', 'empty', 'unreadable', 'blank']) test(
   completion.resolve(f.handoff);
 });
 
-test('background work that appears while reading the handoff still requires a choice', async t => {
+test('background work appearing during handoff does not defer an explicit lead save', async t => {
   const f = await fixture(t, codex);
   f.handoffOverride = () => {
     f.source.background = 2;
     return f.handoff;
   };
   await f.route(agy);
-  assert.equal(f.state().phase, 'awaiting-choice');
-  assert.equal(f.answer('wait').accepted, true);
-  await f.router.settled();
-  assert.equal(f.state().phase, 'waiting-background');
-  assert.equal(f.source.closed, false);
-  f.source.background = 0;
-  await f.observe();
   await f.transfer();
+  assert.equal(f.state().outcome, 'switched');
 });
 test('a known missing CLI fails before the handoff runs', async t => {
   const f = await fixture(t, codex);
@@ -530,7 +555,7 @@ test('Antigravity startup checks login without an extra history process', async 
   f.stages.set('agy', { failure: 'agy_auth_required' });
   await f.route(agy);
   assert.equal(f.state().cause, 'agy_auth_required');
-  assert.equal(f.handed.length, 0);
+  assert.ok(f.source.interrupted);
   assert.equal(f.source.closed, false);
 });
 test('a failed Antigravity switch can be retried only on the same pane, binding and change', async t => {
@@ -633,7 +658,7 @@ test('changing the seat invalidates a record read already in flight', async t =>
   await f.transfer();
   assert.equal(f.state().toAgent, 'agy');
 });
-test('a turn that starts during prewarm keeps the old lead and only a ready replacement can commit', async t => {
+test('a late busy report during prewarm cannot hold a ready replacement', async t => {
   const f = await fixture(t, codex);
   const started = Promise.withResolvers(), hold = Promise.withResolvers();
   f.stages.set('agy', { started, hold });
@@ -644,9 +669,7 @@ test('a turn that starts during prewarm keeps the old lead and only a ready repl
   await warming;
   assert.equal(staged.closed, false);
   assert.equal(f.source.closed, false);
-  assert.equal(f.state().phase, 'waiting-turn');
-  f.source.state('idle');
-  await f.observe();
+  assert.equal(f.state().phase, 'preparing');
   await f.transfer();
   assert.equal(f.state().outcome, 'switched');
   assert.equal(f.source.closed, true);
@@ -826,7 +849,7 @@ test('the host exposes a seat on another CLI as the lead to move to, in either m
     'an SSH lead moves to the seat as a local one does');
 });
 
-test('cross-CLI switch notices show only input gates, failure and the history line in Chinese', t => {
+test('cross-CLI switch notices show the switch in progress, failure and the history line in Chinese', t => {
   const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
   stubGlobals(t, { document: { documentElement: {} } });
   const load = rendererLoader({}, /\/i18n$/);
@@ -834,10 +857,7 @@ test('cross-CLI switch notices show only input gates, failure and the history li
   const { switchLine, switchNote } = load('src/features/native-session/native-words.ts');
   const state = { current: 'native', target: 'native', fromAgent: 'agy', toAgent: 'codex', toModel: codex.model,
     previousSession: { agent: 'agy', providerSessionId: 'source-id' } };
-  assert.equal(switchLine({ ...state, phase: 'waiting-turn' }), null);
-  assert.match(switchLine({ ...state, phase: 'waiting-turn', reason: '输入框里有未发送的文字' }), /未发送的文字/);
-  assert.equal(switchLine({ ...state, phase: 'preparing' }), null);
-  assert.equal(switchLine({ ...state, phase: 'switching' }), null);
+  for (const phase of ['waiting-turn', 'preparing', 'switching']) assert.ok(switchLine({ ...state, phase }), phase);
   assert.equal(switchNote({ ...state, phase: 'stable', outcome: 'switched' }), '已切换到 Codex · gpt-6.2-sol，之前的对话可从历史恢复。');
   assert.match(switchNote({ ...state, phase: 'stable', outcome: 'failed', reason: '请先登录 Codex。' }), /保留.*原会话。.*请先登录/);
   for (const [cause, expected] of [
@@ -896,7 +916,8 @@ test('the switch event accepts older payloads and bounds cross-CLI switch detail
   const valid = { ...state, fromAgent: 'codex', toAgent: 'agy', toModel: agy.model, previousSession: { agent: 'codex', providerSessionId: 'source' } };
   assert.equal(validEvent(stream.publish('switch.updated', { ...state, phase: 'preparing' })), true);
   assert.equal(validEvent(stream.publish('switch.updated', valid)), true);
-  for (const patch of [{ fromAgent: 'shell' }, { toModel: 'x'.repeat(201) }, { phase: 'handing-off' },
+  assert.equal(validEvent(stream.publish('switch.updated', { ...valid, toEffort: 'x'.repeat(200), toFast: 'ultrafast' })), true);
+  for (const patch of [{ fromAgent: 'shell' }, { toModel: 'x'.repeat(201) }, { phase: 'handing-off' }, { toEffort: 'x'.repeat(201) }, { toFast: 'yes' },
     { previousSession: { agent: 'codex', providerSessionId: '../path' } }]) {
     assert.equal(validEvent(stream.publish('switch.updated', { ...valid, ...patch })), false);
   }

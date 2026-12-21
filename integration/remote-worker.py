@@ -25,7 +25,9 @@ from contextlib import contextmanager
 PAGE_BYTES = 256 * 1024
 LOCKED_BYTES = 4 * 1024 * 1024
 FILE_CHANGED = "文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。"
+DOWNLOAD_CHANGED = "远程文件已变化，请重试。"
 MAX_READ = 256 * 1024
+DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_MESSAGE = 2 * 1024 * 1024
 # The initial request carries more source than commands or replies do.
 MAX_OPEN_MESSAGE = 2688 * 1024
@@ -905,6 +907,7 @@ class Worker:
         self.reference_lease_next = 0
         self.master = None
         self.child = None
+        self.terminal_status = None
         self.stopping = False
         self.sequence = 0
         self.sequence_lock = threading.Lock()
@@ -1119,7 +1122,7 @@ class Worker:
             name = result.stdout.decode("utf-8", "replace").strip()
             if result.returncode == 0 and name != "HEAD": branch = name[:120]
         except (OSError, subprocess.TimeoutExpired): pass
-        return {"root": self.root, "branch": branch, "platform": sys.platform}
+        return {"root": self.root, "branch": branch, "platform": sys.platform, "saveMetadata": True}
 
     def resolve(self, relative=""):
         if not isinstance(relative, str) or len(relative) > 4096 or "\0" in relative or "\\" in relative or os.path.isabs(relative) or ".." in relative.split("/"): raise ValueError("无效的远程文件路径。")
@@ -1127,10 +1130,17 @@ class Worker:
         if os.path.commonpath([self.root, filename]) != self.root: raise ValueError("该链接指向远程项目目录之外。")
         return filename
 
-    def metadata(self, relative):
+    def download_revision(self, info, expected=None):
+        revision = self.file_revision(info)
+        if expected is not None and expected != revision: raise ValueError(DOWNLOAD_CHANGED)
+        return revision
+
+    def metadata(self, relative, revision=None):
         filename = self.resolve(relative)
         info = os.stat(filename)
-        return {"path": relative, "name": os.path.basename(filename), "size": info.st_size, "modifiedAt": int(info.st_mtime * 1000), "realPath": os.path.relpath(filename, self.root).replace(os.sep, "/"), "directory": stat.S_ISDIR(info.st_mode), "file": stat.S_ISREG(info.st_mode), "link": os.path.islink(os.path.join(self.root, relative))}
+        return {"path": relative, "name": os.path.basename(filename), "size": info.st_size, "modifiedAt": int(info.st_mtime * 1000),
+                "revision": self.download_revision(info, revision), "realPath": os.path.relpath(filename, self.root).replace(os.sep, "/"),
+                "directory": stat.S_ISDIR(info.st_mode), "file": stat.S_ISREG(info.st_mode), "link": os.path.islink(os.path.join(self.root, relative))}
 
     def git_version(self, login_path=None):
         """Git's version as (major, minor, patch); None when it cannot be told."""
@@ -1581,24 +1591,29 @@ class Worker:
         entries.sort(key=lambda entry: (entry["kind"] != "directory", entry["name"].casefold()))
         return {"path": relative, "entries": entries[offset:offset + 200], "total": len(entries), "nextOffset": offset + 200 if offset + 200 < len(entries) else None}
 
-    def read(self, relative, offset, length):
+    def read(self, relative, offset, length, revision=None):
         if type(offset) is not int or offset < 0 or type(length) is not int or not 0 <= length <= MAX_READ: raise ValueError("无效的文件读取范围。")
-        filename = self.resolve(relative)
-        with open(filename, "rb") as source:
-            if not stat.S_ISREG(os.fstat(source.fileno()).st_mode): raise ValueError("只能预览普通文件。")
+        with open_regular(self.resolve(relative)) as source:
+            # Check the descriptor, not a path that may now name a different file.
+            if revision is not None: self.download_revision(os.fstat(source.fileno()), revision)
             source.seek(offset)
-            return base64.b64encode(source.read(length)).decode("ascii")
+            data = source.read(length)
+            if revision is not None: self.download_revision(os.fstat(source.fileno()), revision)
+            return base64.b64encode(data).decode("ascii")
 
-    def document(self, filename, length):
+    def document(self, filename, length, offset=0):
         """A Markdown file an agent wrote anywhere on this computer (its memory, a note in a temporary folder), for the
-        reading view's card and popup on the other computer: only Markdown, only a regular file, at most 2 MB of it."""
+        reading view's card and popup: one chunk of the requested bytes, within the first 2 MiB of a regular file."""
         if not isinstance(filename, str) or not filename.startswith("/") or "\0" in filename or not filename.lower().endswith((".md", ".markdown", ".mdx")): raise ValueError("只能预览 Markdown 文件。")
-        if type(length) is not int or length < 0: raise ValueError("无效的文件读取范围。")
+        if type(offset) is not int or not 0 <= offset <= DOCUMENT_BYTES or type(length) is not int or length < 0: raise ValueError("无效的文件读取范围。")
         with open(filename, "rb") as source:
             info = os.fstat(source.fileno())
             if not stat.S_ISREG(info.st_mode): raise ValueError("只能预览 Markdown 文件。")
-            data = source.read(min(length, 2 * 1024 * 1024))
-        return {"size": info.st_size, "modifiedAt": int(info.st_mtime * 1000), "data": base64.b64encode(data).decode("ascii")}
+            revision = self.file_revision(info)
+            source.seek(offset)
+            data = source.read(min(length, MAX_READ, DOCUMENT_BYTES - offset))
+            self.download_revision(os.fstat(source.fileno()), revision)
+        return {"size": info.st_size, "modifiedAt": int(info.st_mtime * 1000), "revision": revision, "data": base64.b64encode(data).decode("ascii")}
 
     def generated_source(self, filename):
         """A picture the app-server saved: under this worker's Codex home (codex_home, the CODEX_HOME the app-server
@@ -1798,7 +1813,7 @@ class Worker:
         return {"kind": self.text_kind(extension), "revision": match.group(1), "crlf": match.group(4) == "1",
                 "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
 
-    def save_file(self, relative, page_index, revision, data):
+    def save_file(self, relative, page_index, revision, data, metadata_only=False):
         self.check_page_number(page_index)
         content_bytes = base64.b64decode(data, validate=True)
         if len(content_bytes) > 1024 * 1024: raise ValueError("本次编辑内容超过 1 MB，请分段保存。")
@@ -1852,8 +1867,11 @@ class Worker:
         if (after.st_ino, after.st_size, after.st_mtime_ns) != (written.st_ino, written.st_size, written.st_mtime_ns): return self.preview(relative, {"byteStart": byte_start})
         current = self.file_revision(after)
         written_end = byte_start + len(encoded)
+        # Legacy callers expect an echo. Allow at most six JSON bytes per input byte and leave a page for metadata.
+        metadata_only = metadata_only or 6 * len(content_bytes) + PAGE_BYTES > MAX_MESSAGE
         return {"path": relative, "name": os.path.basename(filename), "size": after.st_size, "modifiedAt": int(after.st_mtime * 1000),
-                "revision": self.range_revision(current, byte_start, written_end, crlf), "kind": preview["kind"], "content": content,
+                "revision": self.range_revision(current, byte_start, written_end, crlf), "kind": preview["kind"],
+                **({"crlf": crlf} if metadata_only else {"content": content}),
                 "page": self.text_page(after.st_size, bom, encoding, byte_start, written_end)}
 
     def handoff_path(self):
@@ -2991,17 +3009,21 @@ class Worker:
 
     def terminal_loop(self):
         import select
+        master = self.master
         try:
             while not self.stopping:
                 self.refresh_reference_leases()
-                readable, _, _ = select.select([self.master], [], [], 0.5)
+                readable, _, _ = select.select([master], [], [], 0.5)
+                if self.stopping: break
                 if not readable: continue
-                data = os.read(self.master, 32768)
+                data = os.read(master, 32768)
                 if not data: break
                 self.emit({"type": "data", "data": base64.b64encode(data).decode("ascii")})
         except (OSError, ValueError): pass
-        if not self.stopping:
-            _, status = os.waitpid(self.child, 0)
+        while not self.stopping and not self.reap_terminal(0):
+            self.dispatch_halt.wait(0.05)
+        status = self.terminal_status
+        if not self.stopping and status is not None:
             code = os.WEXITSTATUS(status) if os.WIFEXITED(status) else 128 + os.WTERMSIG(status)
             self.emit({"type": "exit", "code": code})
         self.release_guide_leases()
@@ -3021,58 +3043,78 @@ class Worker:
                 written = os.write(self.master, data)
                 data = data[written:]
 
-    def reap_terminal(self, seconds):
-        """Reaps the terminal's shell once it has ended, waiting up to `seconds`: True once it is collected or gone."""
+    def reap_terminal(self, seconds, signal_on_timeout=None):
+        """EOF and shutdown share the PID. Only signal a live child while still holding the lock from waitpid."""
         deadline = time.monotonic() + seconds
         while True:
-            try:
-                if os.waitpid(self.child, os.WNOHANG)[0] != 0: return True
-            except ChildProcessError: return True
-            except OSError: return False
-            if time.monotonic() >= deadline: return False
-            time.sleep(0.05)
+            with self.lock:
+                if not self.child: return True
+                try: pid, status = os.waitpid(self.child, getattr(os, "WNOHANG", 1))
+                except ChildProcessError:
+                    self.child = None
+                    return True
+                except OSError: return False
+                if pid:
+                    self.child, self.terminal_status = None, status
+                    return True
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    if signal_on_timeout is not None:
+                        try: os.kill(self.child, signal_on_timeout)
+                        except OSError: pass
+                    return False
+            time.sleep(min(remaining, 0.05))
 
     def end_terminal(self):
-        """Hangs up the terminal's shell as a closed terminal is and reaps it; a shell still there after TERMINAL_HANGUP_SECONDS
-        is killed alone. Only the shell: what the user started with nohup, setsid or disown to outlive the terminal goes on, as
-        it does over a plain SSH terminal. terminal_loop does not wait for the shell once the channel is stopping."""
-        try: os.killpg(self.child, signal.SIGHUP)
-        except OSError: pass
-        if self.reap_terminal(TERMINAL_HANGUP_SECONDS): return
-        # Not reaped yet, so the pid still names the shell (or its zombie) and nothing else.
-        try: os.kill(self.child, signal.SIGKILL)
-        except OSError: pass
-        self.reap_terminal(3)
+        """Let the shell decide which jobs to hang up. A disowned job can still share its process group."""
+        if self.reap_terminal(0, signal.SIGHUP): return
+        if self.reap_terminal(TERMINAL_HANGUP_SECONDS, signal.SIGKILL): return
+        if self.reap_terminal(3): return
+        # A shell stuck in the kernel can exit later. Keep its PID until the sole waiter has started.
+        with self.lock:
+            if not self.child: return
+            child = self.child
+            def collect():
+                try: os.waitpid(child, 0)
+                except ChildProcessError: pass
+            threading.Thread(target=collect, daemon=True).start()
+            self.child = None
 
     def stop(self):
         with self.lock:
             if self.stopping: return
             self.stopping = True
-        self.dispatch_halt.set()
-        # The channel went away: the trees are hung up first, so the roles they run record why they ended.
-        with self.lock:
-            leaders = [child.pid for processes in self.native_processes.values() for child in processes.values() if child.poll() is None]
-            launchers = [child for child in self.dispatch_launchers.values() if child.poll() is None]
-            launched = list(self.launched_runs.items())
-            self.launched_runs.clear()
-        launched_pids = self.live_launched_pids(launched)
-        leaders = list(dict.fromkeys(pid for pid in leaders + [child.pid for child in launchers] + launched_pids if type(pid) is int and pid > 0))
-        hang_up(leaders, CHANNEL_HANGUP_SECONDS)
-        for agent, processes in self.native_processes.items():
-            for process_id in list(processes): self.codex_close(process_id, agent)
-        for child in launchers:
-            if os.name == "posix": end_tree(child.pid)
-            else:
-                try: child.kill()
-                except OSError: pass
-            try: child.wait(timeout=3)
-            except (OSError, subprocess.TimeoutExpired): pass
-        for pid in launched_pids: end_tree(pid)
-        for identity in list(self.uploads): self.cancel_upload(identity)
-        if self.master is not None:
-            try: os.close(self.master)
-            except OSError: pass
-        if self.child: self.end_terminal()
+        try:
+            self.dispatch_halt.set()
+            # The channel went away: the trees are hung up first, so the roles they run record why they ended.
+            with self.lock:
+                leaders = [child.pid for processes in self.native_processes.values() for child in processes.values() if child.poll() is None]
+                launchers = [child for child in self.dispatch_launchers.values() if child.poll() is None]
+                launched = list(self.launched_runs.items())
+                self.launched_runs.clear()
+            launched_pids = self.live_launched_pids(launched)
+            leaders = list(dict.fromkeys(pid for pid in leaders + [child.pid for child in launchers] + launched_pids if type(pid) is int and pid > 0))
+            hang_up(leaders, CHANNEL_HANGUP_SECONDS)
+            for agent, processes in self.native_processes.items():
+                for process_id in list(processes): self.codex_close(process_id, agent)
+            for child in launchers:
+                if os.name == "posix": end_tree(child.pid)
+                else:
+                    try: child.kill()
+                    except OSError: pass
+                try: child.wait(timeout=3)
+                except (OSError, subprocess.TimeoutExpired): pass
+            for pid in launched_pids: end_tree(pid)
+            for identity in list(self.uploads): self.cancel_upload(identity)
+        finally:
+            # Closing the master first can hang up the shell's whole group before the shell handles SIGHUP.
+            try:
+                if self.child: self.end_terminal()
+            finally:
+                if self.master is not None:
+                    try: os.close(self.master)
+                    except OSError: pass
+                    self.master = None
         if hasattr(self, "listener"): self.listener.close()
         if self.control_listener is not None: self.control_listener.close()
         for carried in list(self.controls.values()): carried.put(None)
@@ -3180,13 +3222,20 @@ class Channel:
             elif op == "directory": value = worker.directory(message.get("path", ""), message.get("offset", 0))
             elif op == "exists": value = worker.exists(message.get("path", ""), message.get("names"))
             elif op == "git": value = worker.git(message.get("action"), message.get("value"))
-            elif op == "stat": value = worker.metadata(message["path"])
-            elif op == "read": value = worker.read(message["path"], message["offset"], message["length"])
-            elif op == "document": value = worker.document(message.get("path"), message.get("length", 8192))
+            elif op in ("stat", "read"):
+                revision = message.get("revision")
+                try:
+                    if op == "stat": value = worker.metadata(message["path"], revision)
+                    else: value = worker.read(message["path"], message["offset"], message["length"], revision)
+                except (FileNotFoundError, NotADirectoryError, IsADirectoryError, NotRegularFile):
+                    if revision is not None: raise ValueError(DOWNLOAD_CHANGED)
+                    raise
+            elif op == "document": value = worker.document(message.get("path"), message.get("length", 8192), message.get("offset", 0))
             elif op == "generated-image": value = worker.generated_image(message.get("path"), message.get("offset"), message.get("length"))
             elif op == "generated-copy": value = worker.generated_copy(message.get("path"), message.get("write") is True)
             elif op == "preview": value = worker.preview(message["path"], message.get("page", 0))
-            elif op == "save-file": value = worker.save_file(message["path"], message.get("page", 0), message.get("revision"), message["data"])
+            elif op == "save-file":
+                value = worker.save_file(message["path"], message.get("page", 0), message.get("revision"), message["data"], metadata_only=message.get("metadataOnly") is True)
             elif op == "write-handoff": value = worker.write_handoff(message.get("text"))
             elif op == "create": value = worker.create(message.get("path", ""), message["name"], message["kind"], message.get("unique", False))
             elif op == "rename": value = worker.rename(message["path"], message["name"])

@@ -17,6 +17,11 @@ function validTerminalInput(data) {
 const NOT_READY = '终端已变化或尚未就绪，请复制文字后手动粘贴。';
 const pasteFailed = () => new Error(NOT_READY);
 
+// The SSH channel can take keys before the first prompt, but never before its ready packet.
+function acceptsInput({ status, terminal }) {
+  return status !== 'exited' && (!terminal?.send || terminal.connected && !terminal.closed && !terminal.exited);
+}
+
 class PasteTooLong extends Error {
   constructor() { super('粘贴的文字太长，SSH 一次最多能发送 1 MB，请分段手动粘贴。'); }
 }
@@ -85,7 +90,7 @@ function registerPaste({ handle, getSession, send, connected }) {
   // Dictation. The request ends when its text reaches the shell, or fails once no view or session is left to write it or its time is up.
   handle('terminal:paste', (id, text, sessionId) => {
     const s = getSession(id);
-    if (!s || s.sessionId !== sessionId || ['starting', 'exited'].includes(s.status)) throw pasteFailed();
+    if (!s || s.sessionId !== sessionId || s.status === 'starting' || !acceptsInput(s)) throw pasteFailed();
     checkText(s, text);
     if (!text || !s.replyView) throw pasteFailed();
     const { paste, promise } = add(id, s, ++lastPaste, s.replyView, text);
@@ -106,7 +111,7 @@ function registerPaste({ handle, getSession, send, connected }) {
       s.pasteWarnings.set(pasteId, { replyView, reading, error: error instanceof PasteTooLong ? error.message : NOT_READY });
       s.tellWarnings();
     };
-    if (s.status === 'exited') { warn(); return false; }
+    if (!acceptsInput(s)) { warn(); return false; }
     const { paste, promise } = add(id, s, pasteId, view.viewId);
     paste.warn = error => warn(error, s.replyView || paste.text !== undefined ? undefined : paste.reading);
     return promise.then(() => true, error => {
@@ -300,30 +305,31 @@ function registerTerminalViews({ handle, listen, findProject, getSession, connec
 
 // What reaches the shell: keys, the texts main keeps a place for, and the window's answers.
 function registerTerminalInput({ listen, getSession, nativeHost, scheduleState, sendReply }) {
-  // last: no key typed meanwhile waits behind data, so the shell's line ends as data does.
-  function noteTyping(s, data, last = true) {
+  // Observe successful writes in shell order, including keys held behind a paste or a cursor query.
+  function noteTyping(s, data, scheduled = false) {
     const wasReady = s.ready && !s.inputDirty;
     // Keys typed at a prompt, or before the shell reported at all, wait in its line until a line end, Ctrl+C or Ctrl+U: a prompt
     // reported meanwhile finds that line still open (shell-events.cjs). Keys typed while a command runs are the command's.
-    if (last) {
-      if (/[\r\n\x03\x15]$/.test(data)) s.lineOpen = false;
-      else if (s.ready || s.status === 'starting') s.lineOpen = true;
-    }
+    if (/[\r\n\x03\x15]$/.test(data)) s.lineOpen = false;
+    else if (s.ready || s.status === 'starting') s.lineOpen = true;
     s.inputDirty = s.ownerTyped = true; if (data.includes('\r') || data.includes('\n')) s.ready = false;
-    if (wasReady) scheduleState();
+    if (wasReady && !scheduled) scheduleState();
   }
   // The one write of a text takes it, so no other view can write it again; an empty one gives it up. false: its place has ended, or
   // the shell did not take it.
   function writePaste(s, data, pasteId) {
     const paste = livePaste(s, pasteId);
     if (!paste || paste.taken) return false;
+    if (!acceptsInput(s)) { paste.fail(); return false; }
     if (!data) { paste.fail(); return true; }
     // The server counts UTF-8 bytes after xterm has folded line endings and added any paste markers (writeShell).
     if (s.terminal?.send && Buffer.byteLength(data) > MAX_TEXT) { paste.fail(new PasteTooLong()); return false; }
     paste.taken = true;
-    try { if (!isTerminalResponse(data)) noteTyping(s, data, s.gate.held.at(-1) === paste.place); }
+    // A failure to schedule the prompt update must still fail the paste before any bytes reach the shell.
+    const typing = !isTerminalResponse(data), scheduled = typing && s.ready && !s.inputDirty && !s.gate.open && s.gate.held[0] === paste.place;
+    try { if (scheduled) scheduleState(); }
     catch (error) { paste.fail(); throw error; }
-    return s.gate.fill(paste.place, data);
+    return s.gate.fill(paste.place, data, typing ? () => noteTyping(s, data, scheduled) : undefined);
   }
   // What the owner types in a shell reaches it as typed; whatever runs there is the owner's, never a tracked round. false: refused.
   listen('terminal:write', (id, data, reply, sessionId, pasteId) => {
@@ -341,13 +347,12 @@ function registerTerminalInput({ listen, getSession, nativeHost, scheduleState, 
     }
     if (!s || (sessionId !== undefined && sessionId !== s.sessionId)) return false;
     if (pasteId !== undefined) return writePaste(s, data, pasteId);
-    if (s.status === 'exited') return false;
-    if (reply) sendReply(s, reply, data);
-    else {
-      if (!protocol) noteTyping(s, data);
-      s.gate.input(data);
-    }
-    return true;
+    if (!acceptsInput(s)) return false;
+    if (reply) { sendReply(s, reply, data); return true; }
+    const onWritten = protocol ? undefined : () => noteTyping(s, data);
+    const written = s.gate.input(data, undefined, undefined, onWritten);
+    if (written) onWritten?.();
+    return written !== false;
   });
 }
 

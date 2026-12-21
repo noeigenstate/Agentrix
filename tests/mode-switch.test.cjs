@@ -8,6 +8,7 @@ const { modeNote, launchNote, routingChangeNote } = require('../electron/feature
 const { createRoleTools } = require('../integration/role-tools.cjs');
 const { startupNote } = require('../electron/features/agents/handoff.cjs');
 const { createNativeHost, launchRemote } = require('../electron/features/native-session/host.cjs');
+const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
 const { createRoleNotices } = require('../electron/features/terminal-events/role-notices.cjs');
 const { bindRoleConversation, leadRunRegistry } = require('../electron/features/agents/lead-runs.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
@@ -288,9 +289,11 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
       specs.set(id, spec);
       return spec;
     } };
+  const { leadSwitchTarget, prepareSwitchEnvironment } = createHostInputs(deps);
+  deps.prepareSwitchEnvironment = prepareSwitchEnvironment;
   const nativeHost = createNativeHost(deps);
   const router = createRouter({ ...nativeHost.nativeRouterOptions(root, provider, provider, { agy: provider }), claude: provider,
-    reconnectOptions: { delays: [0] }, settings: { get: () => ({}) }, ...routerOptions });
+    chooseSwitchTarget: leadSwitchTarget, reconnectOptions: { delays: [0] }, settings: { get: () => ({}) }, ...routerOptions });
   const delivery = trackModeDelivery(router, nativeHost);
   deps.nativeSessions = delivery.sessions;
   presentation = createSessionPresentation({
@@ -317,7 +320,7 @@ async function modeSwitchFixture(t, { agent, kind = 'local', initialConductor = 
 }
 
 function connectSsh(f, RemoteConnection) {
-  const deps = { ...f.deps, RemoteConnection, startupNote, prepareAskpass: () => '', createRemoteCodexProcess() {} };
+  const deps = { ...f.deps, RemoteConnection, startupNote, prepareAskpass: () => '', createRemoteCodexProcess() {}, createRemoteAgyProcess() {} };
   f.state.connect = spec => launchRemote(deps, spec, {});
 }
 
@@ -329,26 +332,27 @@ async function sshHandback(t, routerOptions) {
   return { ...f, s, id, end: () => h.roleEnded(s, f.project, { type: 'dispatch-end', id, reason: 'exit', exitCode: 0 }) };
 }
 
+async function transferDraft(router) {
+  const { changeId } = router.switchState('pane');
+  const handoff = { changeId, draft: { version: 0, text: '', images: [], undelivered: [] } };
+  router.answer('pane', router.snapshot('pane').runtimeSessionId, 'draft', { handoff });
+  await router.settled();
+}
+
 test('a reversible SSH lead switch holds a known thread’s end until rollback wakes that thread once', async t => {
   let target;
   const f = await sshHandback(t, { chooseSwitchTarget: () => target, prepareConversation() {},
     prepareHandoff: () => ({ handoffFile: __filename }), sendSwitchHandoff() {} });
-  const transfer = async () => {
-    const { changeId } = f.router.switchState('pane');
-    const handoff = { changeId, draft: { version: 0, text: '', images: [], undelivered: [] } };
-    f.router.answer('pane', f.router.snapshot('pane').runtimeSessionId, 'draft', { handoff });
-    await f.router.settled();
-  };
   target = { agent: 'agy', path: 'native', model: 'gemini-3.1-pro' };
   await f.router.reconcileLead(f.project.id, new Set(['pane']));
   await f.end();
-  await transfer();
+  await transferDraft(f.router);
   // A rebind flush can happen before the first owner input even when the router defers its own flush.
   await f.end();
   assert.equal(f.deps.pendingRoleEnds('pane')?.size, 1);
   f.runtime().disconnect();
   await f.router.settled();
-  await transfer();
+  await transferDraft(f.router);
   assert.deepEqual([f.router.providerSessionId('pane'), f.state.runtimes.map(rt => rt.sent.map(msg => msg.clientMessageId))],
     [f.s.reportedThreadId, [[], [], [f.id]]]);
 });
@@ -363,7 +367,6 @@ test('/new rejects an earlier SSH handback even when the provider returns the sa
   await f.router.newConversation('pane', f.s.nativeRuntimeSessionId);
   await f.sendOwner('new');
   assert.deepEqual([f.router.providerSessionId('pane'), await refused.promise, f.runtime().sent.map(msg => msg.text)], [f.s.reportedThreadId, f.id, ['new']]);
-  const { createHostInputs } = require('../electron/features/native-session/host-inputs.cjs');
   const store = { settings: {}, findTerminal: () => ({ record: { restore: { agent: 'codex', threadId: f.s.reportedThreadId } } }) };
   const restarted = createHostInputs({ ...f.deps, store, routing: null, sessions: new Map(), nativeSpecs: new Map() }).nativeSpec('pane', 'codex', true);
   assert.ok(restarted.leadScope && restarted.leadScope === f.sessions.get('pane').nativeSpec.leadScope);
@@ -438,27 +441,32 @@ test('SSH reconnect opens with the saved team and the original launch seats with
   }
 });
 
-test('SSH reconnect describes the original lead with the latest workers while its replacement has not taken over', async t => {
-  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true });
+test('SSH reconnect opens only the new lead with the latest workers when the owner saves another CLI', async t => {
+  const f = await modeSwitchFixture(t, { kind: 'ssh', agent: 'codex', initialConductor: true,
+    routerOptions: { prepareHandoff: () => ({ handoffFile: __filename }), sendSwitchHandoff() {} } });
   const source = { model: 'gpt-6.2-sol', effort: 'medium', fast: 'ultrafast' };
   await f.save(true, { orchestrator: source });
   await f.sendOwner('first');
   const guides = [], writes = [];
   connectSsh(f, class {
-    constructor(_, { guide }) { guides.push(guide.text); }
+    constructor(_, { guide, nativeAgent }) {
+      guides.push(guide.text);
+      this.ready = Promise.resolve({ cwd: f.project.path, nativeAgent });
+    }
     connected = true;
-    ready = Promise.resolve({ cwd: f.project.path });
     async request(op, { guide }) { writes.push([op, guide.text, !!this.routingPending]); }
   });
   const orchestrator = { model: 'gemini-3.1-pro', effort: 'high' };
   f.runtime().disconnect();
   await f.save(true, { orchestrator, reviewer: { enabled: true, model: 'sonnet', effort: 'high' } });
   await f.router.settled();
-  assert.match(guides[0].split('\n').find(line => line.includes('| this session |')), /Codex.*\| gpt-6\.2-sol · medium · ultrafast \|/);
+  await transferDraft(f.router);
+  assert.deepEqual([f.router.switchState('pane').outcome, guides.length], ['switched', 1]);
+  assert.match(guides[0], /^\| orchestrator \|.*Antigravity.*\| gemini-3\.1-pro · high \| this session \|/m);
   assert.match(guides[0], /^\| reviewer \|.*\| sonnet · high \|/m);
   assert.deepEqual(writes, []);
   await f.save(true, { orchestrator, developer: { enabled: true } });
-  assert.deepEqual(writes.map(([op, text, pending]) => [op, text.includes('gpt-6.2-sol · medium · ultrafast | this session'), pending]), [['claude-lead', true, true]]);
+  assert.deepEqual(writes.map(([op, text, pending]) => [op, text.includes('gemini-3.1-pro · high | this session'), pending]), [['claude-lead', true, true]]);
 });
 
 for (const change of ['seat', 'mode', 'guide', 'lead', 'unchanged']) test(`SSH reconnect reconciles saves made between open and ready (${change})`, async t => {
@@ -468,13 +476,18 @@ for (const change of ['seat', 'mode', 'guide', 'lead', 'unchanged']) test(`SSH r
   await f.save(true, reviewer(sonnet));
   const opened = Promise.withResolvers(), ready = Promise.withResolvers(), writes = [];
   class Channel {
-    constructor(_, { claudeLead }) { this.ready = ready.promise; opened.resolve(claudeLead); }
+    constructor(_, { claudeLead, guide }) {
+      this.guide = guide;
+      this.ready = ready.promise;
+      opened.resolve({ channel: this, claudeLead });
+    }
     connected = true;
     async request(op, { claudeLead, guide }) { this.guide = guide; writes.push([op, claudeLead, guide?.key, !!this.routingPending]); }
   }
   connectSsh(f, Channel);
   f.runtime().disconnect();
-  assert.equal((await opened.promise).seatsMap.reviewer.model, sonnet);
+  const { channel, claudeLead } = await opened.promise;
+  assert.equal(claudeLead.seatsMap.reviewer.model, sonnet);
   const orchestrator = { model: 'gpt-6.2-sol', effort: 'medium', fast: 'ultrafast' };
   if (change === 'lead') await f.save(true, { ...reviewer(sonnet), orchestrator });
   else {
@@ -486,11 +499,13 @@ for (const change of ['seat', 'mode', 'guide', 'lead', 'unchanged']) test(`SSH r
   await f.router.settled();
   const remote = f.sessions.get('pane').remoteConnection;
   if (change === 'lead') {
+    assert.notEqual(remote, channel, 'a model change replaces the opening channel with one carrying the new guide');
     assert.equal(f.runtime().spec.model, orchestrator.model);
     assert.match(remote.guide.text, /^\| orchestrator \|.*Codex.*\| gpt-6\.2-sol · medium · ultrafast \| this session \|/m);
   }
   const latest = { seatsMap: f.routing.dispatchSeats('p'), conductor: change !== 'mode' };
-  assert.deepEqual(writes, change === 'unchanged' ? [] : [['claude-lead', latest, f.routing.remoteGuide('p', 'codex', f.sessions.get('pane').nativeSpec)?.key, true]]);
+  const guideKey = f.routing.remoteGuide('p', 'codex', f.sessions.get('pane').nativeSpec)?.key;
+  assert.deepEqual(writes, change === 'unchanged' || change === 'lead' ? [] : [['claude-lead', latest, guideKey, true]]);
   assert.deepEqual([remote.appliedRouting.effective.reviewer.model, remote.appliedRouting.conductor, !!remote.routingPending],
     [change === 'seat' ? opus : sonnet, change !== 'mode', false]);
 });

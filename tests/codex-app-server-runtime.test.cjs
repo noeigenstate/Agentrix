@@ -952,10 +952,53 @@ test('Codex thread/start downgrades silent default fallback and retries once on 
   assert.deepEqual(unrelated.starts, ['fast']);
 });
 
-test('Codex treats explicit serviceTier: null as fast_unsupported while leaving omitted serviceTier untouched', async t => {
+test('busy routing cancels approval and waits for the old turn before starting a new one on the latest seat', { timeout: 5000 }, async t => {
+  const cwd = os.tmpdir(), events = [], wire = [], interrupted = Promise.withResolvers(), threadId = 'switch';
+  const initial = { model: 'initial', effort: 'high', fast: false };
+  const child = memoryServer(({ id, method, params }, send) => {
+    if (!method) return;
+    if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.173.0' } });
+    if (method === 'thread/start') return send({ id, result: { thread: { id: threadId }, cwd, model: initial.model, reasoningEffort: initial.effort,
+      serviceTier: 'default', sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' } });
+    if (!params?.threadId) return send({ id, error: { code: -32602 } });
+    wire.push({ method, params });
+    if (method === 'turn/start') return send({ id, result: { turn: { id: params.clientUserMessageId } } });
+    send({ id, result: {} });
+    if (method === 'turn/interrupt') interrupted.resolve(send);
+  });
+  const factory = createCodexRuntime({ resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+  const session = factory.create({ owner: 'gui', cwd, ...initial, env: {} }, event => events.push(event));
+  t.after(() => session.close());
+  await session.start();
+  await session.send({ clientMessageId: 'one', text: 'first' });
+  const approval = { id: 'ask', method: 'item/commandExecution/requestApproval', params: { threadId, turnId: 'one', command: 'test' } };
+  child.stdout.write(JSON.stringify(approval) + '\n');
+  const { requestId } = events.findLast(event => event.type === 'request.opened').payload;
+  await session.applyRouting(initial);
+  assert.equal(session.snapshot().state, 'waiting');
+  const first = session.applyRouting({ ...initial, effort: 'low' });
+  const notify = await interrupted.promise;
+  assert.throws(() => session.answer(requestId, { decision: 'allow' }), /request_expired/);
+  const sent = session.send({ clientMessageId: 'two', text: 'second' });
+  const target = { model: 'latest', effort: 'medium', fast: true };
+  const latest = session.applyRouting(target);
+  assert.deepEqual(wire.map(row => row.method), ['turn/start', 'turn/interrupt']);
+  notify({ method: 'turn/completed', params: { threadId, turn: { id: 'one', status: 'completed' } } });
+  await Promise.all([first, latest, sent]);
+  assert.deepEqual(wire.map(row => row.method), ['turn/start', 'turn/interrupt', 'thread/settings/update', 'turn/start']);
+  assert.partialDeepStrictEqual(wire.at(-1).params, { model: 'latest', effort: 'medium', serviceTier: 'fast' });
+  assert.equal(events.find(event => event.type === 'turn.completed').payload.status, 'interrupted');
+  const threadSettings = { model: 'initial', effort: 'high', serviceTier: 'default' };
+  notify({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+  notify({ method: 'thread/settings/updated', params: { threadId, turnId: 'one', threadSettings: { ...target, serviceTier: 'default' } } });
+  assert.deepEqual(events.findLast(event => event.type === 'routing.updated').payload.effective, target);
+  notify({ method: 'turn/completed', params: { threadId, turn: { id: 'two', status: 'completed' } } });
+});
+
+function tierSessions(t) {
   const cwd = os.tmpdir();
   let serial = 0;
-  const openSession = async ({ startTier, settingsTier, fast = true }) => {
+  return async ({ startTier, settingsTiers = [], fast = true }) => {
     const turns = [], events = [], threadId = `null-tier-${++serial}`;
     const child = memoryServer(({ id, method, params }, send) => {
       if (method === 'initialize') send({ id, result: { userAgent: 'codex/0.173.0' } });
@@ -967,9 +1010,10 @@ test('Codex treats explicit serviceTier: null as fast_unsupported while leaving 
         if (startTier !== 'omit') result.serviceTier = startTier;
         send({ id, result });
       } else if (method === 'thread/settings/update') {
-        const threadSettings = { model: params.model, effort: params.effort };
-        if (settingsTier !== 'omit') threadSettings.serviceTier = settingsTier;
-        send({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+        for (const serviceTier of settingsTiers) {
+          const threadSettings = { model: params.model, effort: params.effort, serviceTier };
+          send({ method: 'thread/settings/updated', params: { threadId, threadSettings } });
+        }
         send({ id, result: {} });
       } else if (method === 'turn/start') {
         turns.push(params.serviceTier);
@@ -985,7 +1029,22 @@ test('Codex treats explicit serviceTier: null as fast_unsupported while leaving 
     await session.start();
     return { session, turns, events };
   };
+}
 
+for (const [settingsTiers, expectedRouting, nextTier] of [
+  [['default', 'fast'], [true, null], 'fast'],
+  [['default'], [false, 'fast_unsupported'], 'default'],
+]) test(`Codex reports ${settingsTiers.join(' then ')} before the settings reply and uses ${nextTier} on the next turn`, async t => {
+  const { session, events, turns } = await tierSessions(t)({ startTier: 'default', settingsTiers, fast: false });
+  await session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
+  const { effective, reason } = events.findLast(event => event.type === 'routing.updated').payload;
+  assert.deepEqual([effective.fast, reason], expectedRouting);
+  await session.send({ clientMessageId: 'after-update', text: 'hello' });
+  assert.deepEqual(turns, [nextTier]);
+});
+
+test('Codex treats explicit serviceTier: null as fast_unsupported while leaving omitted serviceTier untouched', async t => {
+  const openSession = tierSessions(t);
   // Explicit serviceTier: null on thread/start downgrades fast and switches subsequent turns to default.
   const startedNull = await openSession({ startTier: null });
   const startRouting = startedNull.events.findLast(event => event.type === 'routing.updated').payload;
@@ -994,7 +1053,7 @@ test('Codex treats explicit serviceTier: null as fast_unsupported while leaving 
   assert.deepEqual(startedNull.turns, ['default']);
 
   // Explicit serviceTier: null on thread/settings/updated also downgrades fast.
-  const updatedNull = await openSession({ startTier: 'default', settingsTier: null, fast: false });
+  const updatedNull = await openSession({ startTier: 'default', settingsTiers: [null], fast: false });
   await updatedNull.session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });
   const updateRouting = updatedNull.events.findLast(event => event.type === 'routing.updated').payload;
   assert.deepEqual([updateRouting.declared.fast, updateRouting.effective.fast, updateRouting.reason], [true, false, 'fast_unsupported']);
@@ -1002,7 +1061,7 @@ test('Codex treats explicit serviceTier: null as fast_unsupported while leaving 
   assert.deepEqual(updatedNull.turns, ['default']);
 
   // Omitted serviceTier key (older protocol) never false-triggers downgrade on start or settings update.
-  const omitted = await openSession({ startTier: 'omit', settingsTier: 'omit' });
+  const omitted = await openSession({ startTier: 'omit', settingsTiers: [undefined] });
   const startOmit = omitted.events.findLast(event => event.type === 'routing.updated').payload;
   assert.deepEqual([startOmit.declared.fast, startOmit.effective.fast, startOmit.reason], [true, null, null]);
   await omitted.session.applyRouting({ model: 'gpt-6.2-sol', effort: 'high', fast: true });

@@ -96,6 +96,21 @@ test('Codex resume sends the current seat even with saved beta thread settings',
   }
 });
 
+test('Codex /status and routing report the new seat when the settings RPC answers without an echo', async t => {
+  const { session, events, wire } = fixture(t);
+  await session.start();
+  const seat = { model: 'model-b', effort: 'medium', fast: false };
+  await session.applyRouting(seat);
+  await session.applyRouting(seat);
+  assert.equal(wire.filter(row => row.method === 'thread/settings/update').length, 1);
+  assert.deepEqual(events.findLast(event => event.type === 'routing.updated').payload.effective, seat);
+  assert.partialDeepStrictEqual((await session.send({ clientMessageId: 'status', text: '/status' })).local.session, seat);
+  await session.send({ clientMessageId: 'busy', text: 'one' });
+  await session.applyRouting({ ...seat, fast: true });
+  assert.deepEqual(wire.slice(-2).map(row => row.method), ['turn/interrupt', 'thread/settings/update']);
+  assert.equal((await session.send({ clientMessageId: 'again', text: '/status' })).local.session.fast, true);
+});
+
 test('built-ins execute protocol controls, review root turns complete once, and unsupported names never become prompts', async t => {
   for (const remote of [false, true]) {
     const f = fixture(t, { remote }); await f.session.start();

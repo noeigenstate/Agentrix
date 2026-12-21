@@ -67,6 +67,19 @@ function registerFilesIpc(deps) {
   return { setProgress };
 }
 
+async function saveRemoteFile(remote, path, page, revision, content) {
+  const bytes = Buffer.from(content, 'utf8');
+  const request = { path, page, revision, data: bytes.toString('base64') };
+  if (remote.ready) await remote.ready;
+  if (remote.info?.saveMetadata) request.metadataOnly = true;
+  const result = await remote.request('save-file', request);
+  // A replacement immediately after the write returns a fresh preview, not the range we sent.
+  if (typeof result.crlf !== 'boolean') return result;
+  const { crlf, ...preview } = result;
+  const text = bytes.toString('utf8');
+  return { ...preview, content: crlf ? text.replace(/\r?\n/g, '\r\n') : text };
+}
+
 function registerFilePreviews({ handle, findProject, remoteFor, previewResources }) {
   const fileSaves = new Set();
   async function readFile(id, relativePath, page = 0) {
@@ -92,7 +105,7 @@ function registerFilePreviews({ handle, findProject, remoteFor, previewResources
     fileSaves.add(key);
     try {
       const preview = project.kind === 'ssh'
-        ? await remoteFor(id).request('save-file', { path: relativePath, page: pageIndex, revision, data: Buffer.from(content, 'utf8').toString('base64') })
+        ? await saveRemoteFile(remoteFor(id), relativePath, pageIndex, revision, content)
         : await saveProjectFile(project, relativePath, pageIndex, revision, content);
       if (['html', 'markdown'].includes(preview.kind)) return { ...preview, ...previewResources.open(project, relativePath, preview.kind) };
       return preview;

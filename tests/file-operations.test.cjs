@@ -5,6 +5,9 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const os = require('node:os');
 const { FileOperations, cleanName, selections, TRANSFER_LIMITS } = require('../electron/file-operations.cjs');
+const { downloadRemoteFile, DOWNLOAD_CHUNK_BYTES } = require('../electron/features/files/remote-files.cjs');
+const { registerFilesIpc } = require('../electron/features/files/ipc.cjs');
+const { documentText } = require('../electron/features/files/file-cards.cjs');
 
 async function fixture(t) {
   const prefix = path.join(await fs.realpath(os.tmpdir()), 'agentrix-file-ops-');
@@ -183,6 +186,57 @@ test('SSH copy removes the full staging batch on failure, cancellation, superses
 });
 
 const ssh = { id: 'remote', kind: 'ssh' };
+
+test('single and batch downloads pin each read and recheck even empty files before replacing the target', async t => {
+  const { project, service } = await fixture(t), filePath = path.join(project.path, 'note');
+  await fs.writeFile(filePath, 'keep');
+  const dialog = { showSaveDialog: async () => ({ filePath }) };
+  const single = () => downloadRemoteFile({ project: ssh, relativePath: 'note', remote: service.remote(), dialog });
+  const batch = () => service.downloadEntries(ssh.id, ['note'], project.path, { conflict: 'overwrite' });
+  for (const download of [single, batch]) for (const size of [0, DOWNLOAD_CHUNK_BYTES + 1]) {
+    let stats = 0;
+    service.remote = () => ({ request: async (op, args) => {
+      if (op === 'stat') return { file: true, size, revision: stats++ ? 'next' : 'first' };
+      assert.equal(args.revision, 'first');
+      return Buffer.alloc(args.length).toString('base64');
+    } });
+    await assert.rejects(download(), /已变化，请重试/);
+    assert.deepEqual([await fs.readdir(project.path), await fs.readFile(filePath, 'utf8')], [['note'], 'keep']);
+  }
+});
+
+test('SSH saves restore the submitted UTF-8 and line endings only for a confirmed written range', async () => {
+  const handles = new Map();
+  const remote = { info: { saveMetadata: true }, request: async (op, args) => {
+    assert.deepEqual([op, args.metadataOnly], ['save-file', true]);
+    if (args.revision === 'replaced') return { content: 'external' };
+    return { kind: 'text', revision: 'next', crlf: args.revision === 'first' };
+  } };
+  registerFilesIpc({ handle: (name, fn) => handles.set(name, fn), listen() {}, findProject: () => ssh, remoteFor: () => remote });
+  const save = (revision, text) => handles.get('project:save-file')(ssh.id, 'note.txt', 0, revision, text);
+  const draft = '😀'.repeat(180000), result = await save('first', draft + '\n\r\n');
+  assert.deepEqual(result, { kind: 'text', revision: 'next', content: draft + '\r\n\r\n' });
+  assert.equal((await save(result.revision, 'a\n')).content, 'a\n');
+  assert.deepEqual(await save('replaced', 'edit'), { content: 'external' });
+});
+
+test('remote outside Markdown joins byte chunks across UTF-8 boundaries and caps the popup at two MiB', async () => {
+  const limit = 2 * 1024 * 1024, chunk = 256 * 1024;
+  const text = 'a'.repeat(chunk - 1) + '😀' + 'b'.repeat(limit - chunk - 3);
+  const data = Buffer.from(text + 'more');
+  let size = limit, changed = false;
+  const previews = { remote: () => ({ request: async (op, { path, offset, length }) => {
+    assert.deepEqual([op, path], ['document', '/notes.md']);
+    const bytes = data.subarray(offset, Math.min(offset + length, offset + chunk, size));
+    return { size, revision: changed && offset ? 'new' : 'initial', data: bytes.toString('base64') };
+  } }) };
+  const read = () => documentText(previews, ssh, '/notes.md');
+  assert.deepEqual(await read(), { content: text, truncated: false });
+  size = data.length;
+  assert.deepEqual(await read(), { content: text, truncated: true });
+  changed = true;
+  await assert.rejects(read(), /已变化，请重试/);
+});
 
 function uploadWorker(service, existing = {}, respond = () => {}) {
   const calls = [];

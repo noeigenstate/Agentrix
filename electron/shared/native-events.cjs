@@ -3,6 +3,8 @@ const { randomUUID } = require('node:crypto');
 const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updated', 'path.changed', 'switch.updated', 'mode.updated', 'request.opened']);
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
 const NOTICE_TYPES = new Set(['context.compacted', 'item.dropped', 'session.notice']);
+const TEXT_LIMIT = 262144;
+const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
 const isHistoryEvent = event => event.type === 'item.upsert' || NOTICE_TYPES.has(event.type);
 const isUnsentUser = event => event.type === 'item.upsert' && event.payload?.kind === 'user-message' && event.payload.content?.unsent === true;
 
@@ -17,9 +19,39 @@ function isVisibleHistoryEvent(event) {
 }
 
 function capPayloadImages(type, payload) {
-  if (type !== 'item.upsert' || !payload.content?.images || Buffer.byteLength(JSON.stringify(payload)) <= 1024 * 1024) return payload;
+  if (type !== 'item.upsert' || !payload.content?.images || jsonBytes(payload) <= 1024 * 1024) return payload;
   const { images, ...content } = payload.content;
   return { ...payload, content: { ...content, images: [], imagesOmitted: true } };
+}
+
+// Two lone surrogates cost six JSON bytes each. Joined, they cost four UTF-8 bytes.
+function pairSaving(left, right) {
+  return left.length && /^[\udc00-\udfff]/.test(right) && /[\ud800-\udbff]$/.test(left) ? 8 : 0;
+}
+
+function snapshotEntry(event, previous) {
+  if (event.type !== 'item.upsert' && event.type !== 'item.delta') return { event, bytes: jsonBytes(event) };
+  const prior = previous?.event.payload;
+  let payload = event.payload, contentBytes;
+  const content = { ...prior?.content, ...(event.type === 'item.upsert' && payload.content) };
+  if (event.type === 'item.delta') {
+    const { channel, text } = payload, field = channel === 'output' ? 'output' : 'text';
+    const before = content[field], joined = (before || '') + text;
+    content[field] = joined.slice(-TEXT_LIMIT);
+    if (typeof before === 'string' && typeof text === 'string') {
+      const removed = joined.slice(0, -TEXT_LIMIT);
+      // The quotes cancel. A pair can form at the append or split at the cut.
+      contentBytes = previous.contentBytes + jsonBytes(text) - jsonBytes(removed)
+        - pairSaving(before, text) + pairSaving(removed, content[field]);
+    }
+    payload = { kind: prior?.kind || (channel === 'reasoning-summary' ? 'reasoning-summary' : 'agent-message'), status: 'in-progress' };
+  }
+  contentBytes ??= jsonBytes(content);
+  // Remeasure the envelope (sequence, timestamps, turn, etc.) with an empty object in place of the content.
+  const snapshot = { ...event, type: 'item.upsert', payload: { ...payload, content: {} } };
+  const bytes = jsonBytes(snapshot) - 2 + contentBytes;
+  snapshot.payload.content = content;
+  return { event: snapshot, bytes, contentBytes };
 }
 
 function collectTailSnapshot(ordered, tailVisible, tailRaw) {
@@ -64,11 +96,16 @@ function collectTailSnapshot(ordered, tailVisible, tailRaw) {
 function createEventStream(spec, emit, now = Date.now) {
   const { agent: provider, transport } = spec;
   let sequence = 0, providerSessionId = spec.providerSessionId || null, turnId = null, state = 'starting';
-  const events = new Map(), epoch = randomUUID();
-  const sizes = new Map(); let bytes = 0;
+  const entries = new Map(), epoch = randomUUID();
+  const storedEvents = () => Array.from(entries.values(), entry => entry.event);
+  let bytes = 0;
+  function remove(key) {
+    bytes -= entries.get(key)?.bytes || 0;
+    entries.delete(key);
+  }
   function publish(type, payload, { itemId = null, replay = false, occurredAtMs = null, silent = false } = {}) {
     const notice = type === 'session.notice' && `notice:${payload.code}:${payload.reason ?? payload.path ?? ''}`;
-    if (notice && events.has(notice)) return events.get(notice);
+    if (notice && entries.has(notice)) return entries.get(notice).event;
     payload = capPayloadImages(type, payload);
     const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, connectionEpoch: epoch,
       provider, transport,
@@ -76,26 +113,18 @@ function createEventStream(spec, emit, now = Date.now) {
       providerSessionId, runId: spec.runId || null, turnId, itemId, receivedAtMs: now(), occurredAtMs, replay, type, payload };
     if (type === 'session.state') state = payload.state;
     if (type === 'turn.started' && !replay) {
-      for (const field of ['plan.updated', 'turn.diff']) { events.delete(field); bytes -= sizes.get(field) || 0; sizes.delete(field); }
+      for (const field of ['plan.updated', 'turn.diff']) remove(field);
     }
     const key = NOTICE_TYPES.has(type) ? notice || `notice:${sequence}`
       : type.startsWith('item.') ? `item:${itemId}` : type.startsWith('request.') ? `request:${payload.requestId}` : type === 'input.receipt' ? `input:${payload.clientMessageId}` : type;
-    if (type === 'item.delta') {
-      const previous = events.get(key);
-      const field = payload.channel === 'output' ? 'output' : 'text';
-      const content = { ...(previous?.payload.content || {}), [field]: ((previous?.payload.content?.[field] || '') + payload.text).slice(-262144) };
-      events.set(key, { ...event, type: 'item.upsert', payload: { kind: previous?.payload.kind || (payload.channel === 'reasoning-summary' ? 'reasoning-summary' : 'agent-message'), status: 'in-progress', content } });
-    } else if (type === 'item.upsert') {
-      const previous = events.get(key);
-      const content = { ...previous?.payload.content, ...payload.content };
-      events.set(key, { ...event, payload: { ...payload, content } });
-    } else events.set(key, event);
-    bytes -= sizes.get(key) || 0;
-    const size = Buffer.byteLength(JSON.stringify(events.get(key))); sizes.set(key, size); bytes += size;
-    while (events.size > 1000 || bytes > 4 * 1024 * 1024) {
-      const removable = [...events.keys()].find(key => key.startsWith('item:') || key.startsWith('notice:')) || [...events.keys()].find(key => events.get(key).type !== 'request.opened');
+    const previous = entries.get(key), entry = snapshotEntry(event, previous);
+    entries.set(key, entry);
+    bytes += entry.bytes - (previous?.bytes || 0);
+    while (entries.size > 1000 || bytes > 4 * 1024 * 1024) {
+      const keys = [...entries.keys()];
+      const removable = keys.find(key => key.startsWith('item:') || key.startsWith('notice:')) || keys.find(key => entries.get(key).event.type !== 'request.opened');
       if (!removable) break;
-      bytes -= sizes.get(removable) || 0; sizes.delete(removable); events.delete(removable);
+      remove(removable);
     }
     if (!silent) emit(event);
     return event;
@@ -108,7 +137,7 @@ function createEventStream(spec, emit, now = Date.now) {
       receivedAtMs: now(), occurredAtMs, replay: true, type, payload: capPayloadImages(type, payload) };
   }
   function snapshot(options) {
-    const ordered = [...events.values()].sort((a, b) => a.sequence - b.sequence);
+    const ordered = storedEvents().sort((a, b) => a.sequence - b.sequence);
     if (options == null) {
       return { runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence, state,
         events: ordered.map(event => ({ ...event, replay: true })) };
@@ -124,7 +153,7 @@ function createEventStream(spec, emit, now = Date.now) {
     const visibleLimit = limit === undefined ? 20 : limit;
     if (!Number.isSafeInteger(visibleLimit) || visibleLimit < 1 || visibleLimit > 100) throw new Error('无效的原生会话请求。');
     const rawLimit = visibleLimit * 4;
-    const earlier = [...events.values()]
+    const earlier = storedEvents()
       .filter(event => isHistoryEvent(event) && !isUnsentUser(event) && event.sequence < beforeSeq)
       .sort((a, b) => a.sequence - b.sequence);
     let startIndex = earlier.length, visible = 0, raw = 0;

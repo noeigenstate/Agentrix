@@ -2,6 +2,7 @@
 // owner is main's own rule (electron/features/agents/owner-mention.mjs: a line start outside code and quotes), so the window marks exactly what
 // main recognised; a marked paragraph runs from that line to the next blank line.
 import { detectOwnerMention } from '../../electron/features/agents/owner-mention.mjs';
+import { motionReduced } from './motion.ts';
 import type { OwnerDecision, Project } from './types';
 
 // token: the @ word the paragraph opens with (null for the text around it); text: the rest, as Markdown.
@@ -60,11 +61,12 @@ export function decisionAnchors(decision: OwnerDecision): string[] {
 const FLASH_MS = 1200, TRIES = 30, STEP_MS = 50;
 // The owner's click on 需要你决定: the message scrolled into view in its project and lit for a moment, as a quote's jump does. An expanding project
 // draws its pane a moment later, so the message is looked for a few times; one not on the page (an earlier page not loaded) leaves the pane as it is.
+// With motion reduced the message is placed at once instead of glided to.
 export function revealDecision(projectId: string, decision: OwnerDecision, tries = TRIES) {
   const panel = document.querySelector(attribute('data-project-id', projectId));
   const target = panel && decisionAnchors(decision).map(selector => panel.querySelector<HTMLElement>(selector)).find(Boolean);
   if (!target) { if (tries > 0) setTimeout(() => revealDecision(projectId, decision, tries - 1), STEP_MS); return; }
-  target.scrollIntoView({ block: 'center', behavior: 'smooth' });
+  target.scrollIntoView({ block: 'center', behavior: motionReduced() ? 'instant' : 'smooth' });
   target.classList.add('is-flash');
   setTimeout(() => target.classList.remove('is-flash'), FLASH_MS);
 }

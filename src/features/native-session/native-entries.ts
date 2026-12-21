@@ -105,7 +105,7 @@ function entryOf(item: NativeItem, held: boolean, own: SentMessage | undefined, 
     const asks = item.content.mentionsOwner === true ? { mentionsOwner: true as const } : {};
     return text || generated && pictures ? { id: item.id, at, role: 'assistant', text, ...spoke, ...asks, ...(generated ? { generated, ...(pictures ? { images: pictures } : {}) } : {}) } : null;
   }
-  if (line) return { id: item.id, at, role: 'assistant', text: line };
+  if (line) return { id: item.id, at, role: 'assistant', text: line, notice: true };
   const tool = stepOf(item, settled);
   return tool ? { id: item.id, at, role: 'tool', tool, ...spoke } : null;
 }

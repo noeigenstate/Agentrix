@@ -20,7 +20,8 @@ import { useNow } from '../../shared/useNow';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { AssistantReply, Message, type FeedInsert } from '../reading/ConversationFeed';
 import { AgentMark, canWithdraw, DeliveryNotes, deliveryNote, InsertEnter, Markdown, quoteExcerpt, ReplyQuote, RoomTo, roomSent,
-  splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type SentActions } from '../reading/feed-parts';
+  splitQuote, TimelineStep, useInsertEnter, UserMessage, watchRoomSent, withdrawFromRoom, withQuote, withRoomSent, type DeliveryNote, type MessageEntry,
+  type SentActions } from '../reading/feed-parts';
 import { roomKey, withoutSent, type LiveBlock, type LiveItem, type RunItem, type RunState, type SayItem, type SeatDelivery,
   type WakeItem } from './room-live';
 import { nameOf } from './RoomTalk';
@@ -286,14 +287,32 @@ export function useRoomInserts(projectId: string, terminalId: string, onError: (
   [items, elsewhere, sent, above, actions, resend, projectId, terminalId]);
 }
 
-// The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items to show. What
-// main says of the owner's messages is nothing to show: the send records and the bubbles hear it as it comes (useRoomLive.ts).
-export function RoomLiveSource({ projectId, terminalId, onError, onInserts, resend }: Props & { resend?: Resend; onInserts: (inserts: readonly FeedInsert[]) => void }) {
-  const inserts = useRoomInserts(projectId, terminalId, onError, resend), handed = useRef(false);
+// The receipts of the members of the lead's messages that went to them as well, by the lead's message (RoomSent.lead), with the owner's 撤回: the lead's
+// bubble draws them, waiting for it or in the conversation.
+export type LeadReceipts = ReadonlyMap<string, NonNullable<MessageEntry['deliveries']>>;
+function useLeadReceipts(projectId: string, terminalId: string, onError: (message: string) => void): LeadReceipts {
+  const sent = useSyncExternalStore(watchRoomSent, () => roomSent(terminalId), () => roomSent(terminalId)), withdraw = useWithdraw(projectId, terminalId, onError);
+  return useMemo(() => new Map(sent.flatMap(({ lead, messageId, deliveries }) => lead && deliveries.length ? [[lead, Object.assign([...deliveries],
+    { withLead: { onWithdraw: canWithdraw() ? (delivery: DeliveryNote) => withdraw(messageId, delivery) : undefined } })] as const] : [])), [sent, withdraw]);
+}
+
+// What a view takes from the room as it changes; nothing until there is something, so a view the room has nothing for is not drawn again for it.
+function useHanded<T>(value: T, some: boolean, hand: ((value: T) => void) | undefined) {
+  const handed = useRef(false);
   useEffect(() => {
-    if (!inserts.length && !handed.current) return;
+    if (!hand || !some && !handed.current) return;
     handed.current = true;
-    onInserts(inserts);
-  }, [inserts, onInserts]);
+    hand(value);
+  }, [value, hand]);
+}
+
+// The views load the room apart (as they load its history), so a new session never waits for it: this draws nothing and hands them the items to show and
+// the receipts the lead's bubbles draw. What main says of the owner's messages is nothing else to show: the send records and the bubbles hear it as it comes
+// (useRoomLive.ts).
+export function RoomLiveSource({ projectId, terminalId, onError, onInserts, onReceipts, resend }: Props & { resend?: Resend;
+  onInserts: (inserts: readonly FeedInsert[]) => void; onReceipts?: (receipts: LeadReceipts) => void }) {
+  const inserts = useRoomInserts(projectId, terminalId, onError, resend), receipts = useLeadReceipts(projectId, terminalId, onError);
+  useHanded(inserts, inserts.length > 0, onInserts);
+  useHanded(receipts, receipts.size > 0, onReceipts);
   return null;
 }

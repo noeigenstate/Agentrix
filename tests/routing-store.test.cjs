@@ -56,8 +56,8 @@ test('SSH Codex routing uses the project catalog and keeps the requested speed t
   const remote = projects[2], model = 'gpt-6.2-sol';
   store.observeModels('codex', [{ model, serviceTiers: ['fast'] }]);
   store.readRemoteModels = async (id, agent) => {
-    assert.equal(id, remote.id); assert.equal(agent, 'codex');
-    return [{ model, serviceTiers: [{ id: 'ultrafast' }, { id: 'priority' }] }];
+    assert.equal(id, remote.id);
+    return { agy: [{ model: 'gemini-3.8-flash' }], codex: [{ model, serviceTiers: [{ id: 'ultrafast' }, { id: 'priority' }] }] }[agent];
   };
   const before = changes.length, info = await store.refreshSeats(remote.id);
   assert.ok(changes.length > before, 'the remote result wakes dialogs that already read the local refresh');
@@ -92,20 +92,41 @@ test('SSH Codex routing uses the project catalog and keeps the requested speed t
   assert.equal(store.dispatchSeats(remote.id).developer.fast, 'ultrafast');
 });
 
+test('SSH Antigravity uses only the server inventory and a refusal overrides a cached model until recovery', async t => {
+  const { store, projects: [, , remote] } = fixture(t);
+  const choice = seat('gemini-3.8-flash'), why = '远端没有找到 agy。';
+  store.observeModels('agy', [{ model: 'gemini-local' }]);
+  const models = { agy: () => [choice], codex: () => [seat('gpt-6.2-sol')] };
+  store.readRemoteModels = async (_id, agent) => models[agent]();
+  const info = await store.refreshSeats(remote.id);
+  assert.deepEqual(info.catalog.filter(row => row.family === 'agy' && row.available).map(row => row.model), [choice.model]);
+  assert.equal(store.seatsInfo('p1').installed.agy, false);
+  assert.equal(store.setRouting('project', remote.id, routing({ orchestrator: choice }), null).ok, true);
+  assert.equal(store.leadAgent(remote.id), 'agy');
+  models.agy = () => { throw new Error(why); };
+  const blocked = await store.refreshSeats(remote.id);
+  assert.deepEqual([blocked.leadAgent, blocked.installed.agy, blocked.remoteRefusals.agy], [null, false, why]);
+  assert.equal(store.leadOptions(remote.id, 'agy', { remote: true }), null);
+  models.agy = () => [choice];
+  assert.equal((await store.refreshSeats(remote.id)).leadAgent, 'agy');
+});
+
 test('an SSH project’s Claude seats follow its server’s check: a server without claude greys them with the server’s reason', async t => {
   const { store, projects } = fixture(t), remote = projects[2];
+  assert.equal(store.setRouting('project', remote.id, routing({ orchestrator: seat('sonnet') }), null).ok, true);
   let answer = new Error('远端没有找到 claude。');
   store.checkRemote = async (id, agent) => {
     assert.equal(id, remote.id);
     if (agent === 'claude' && answer) throw answer;
   };
   let info = await store.refreshSeats(remote.id);
-  assert.equal(info.installed.claude, false);
+  assert.deepEqual([info.installed.claude, info.leadAgent], [false, null]);
   assert.deepEqual(info.remoteRefusals, { claude: '远端没有找到 claude。' });
   assert.deepEqual(store.seatsInfo('p1').remoteRefusals, {}, 'a local project keeps this computer’s installation');
+  store.getAgents = () => ({});
   answer = null;
   info = await store.refreshSeats(remote.id);
-  assert.equal(info.installed.claude, true);
+  assert.deepEqual([info.installed.claude, info.leadAgent], [true, 'claude']);
   assert.deepEqual(info.remoteRefusals, {});
 });
 
@@ -580,7 +601,8 @@ test('pending routing retains accepted settings and freezes launched roles throu
 
 test('worker and lead seats go live in the running conversation', t => {
   const { store, projects } = fixture(t), [project] = projects, id = project.id;
-  store.seatSession = () => ({ projectId: id, sessionId: 'running' });
+  const session = { projectId: id, sessionId: 'running', confirmedLead: null };
+  store.seatSession = () => session;
   assert.deepEqual(store.setRouting('template', null, { conductor: true, roles: {} }, null), { ok: true });
   const first = store.launch(project, false, 'running', { agent: 'claude', started: true });
   const before = store.seatsInfo(id, 'terminal');
@@ -588,8 +610,9 @@ test('worker and lead seats go live in the running conversation', t => {
     'x-mobile': { from: 'frontend', name: 'Mobile', duty: 'Build the app' } } };
   assert.equal(store.setRouting('project', id, live, before.routing.digest).ok, true);
   const saved = store.seatsInfo(id, 'terminal');
-  assert.notDeepEqual(saved.current.orchestrator, before.current.orchestrator);
-  assert.deepEqual([saved.current.orchestrator.model, saved.current.orchestrator.effort], ['sonnet', 'medium']);
+  assert.deepEqual(saved.current.orchestrator, before.current.orchestrator);
+  session.confirmedLead = { agent: 'claude', ...live.roles.orchestrator, fast: false };
+  assert.deepEqual(store.seatsInfo(id, 'terminal').current.orchestrator, { ...live.roles.orchestrator, fast: false });
   assert.deepEqual(saved.current.designer, saved.effective.designer);
   assert.equal(saved.currentRoles.find(role => role.id === 'x-mobile')?.name, 'Mobile');
   assert.deepEqual(store.launch(project, false, 'running', { agent: 'claude', started: true }).guide, first.guide);
@@ -620,9 +643,23 @@ test('the running lead takes the saved seat in its own family with a supported e
   assert.notEqual(lead()[0], 'gpt-6.2-sol', 'a Claude conversation keeps a Claude lead');
   assert.equal(save({ model: 'claude-sonnet-5-5', effort: 'high' }).ok, true);
   efforts = ['low'];
-  assert.deepEqual(lead(), ['claude-sonnet-5-5', 'low']);
+  assert.deepEqual(store.leadOptions(id, 'claude'), { model: 'claude-sonnet-5-5', effort: 'low' });
   store.launch(project, false, sessionId = 'two', { agent: 'claude', started: true });
   assert.deepEqual(lead(), ['claude-sonnet-5-5', 'low']);
+});
+
+test('an SSH receipt confirms the team and mode independently of the conversation model', t => {
+  const { store, projects: [, , remote] } = fixture(t);
+  const launch = store.launch(remote, true, 'running', { agent: 'claude', started: true });
+  const appliedRouting = { conductor: false, roles: launch.roles, effective: { orchestrator: seat('sonnet'), designer: seat('haiku') } };
+  const session = { projectId: remote.id, sessionId: 'running', appliedRouting, confirmedLead: null };
+  store.seatSession = () => session;
+  assert.equal(store.setRouting('project', remote.id, { conductor: true, roles: { orchestrator: seat('sonnet') } }, null).ok, true);
+  const info = store.seatsInfo(null, 'terminal');
+  assert.deepEqual(info.current, { ...appliedRouting.effective, orchestrator: launch.seatsMap.orchestrator });
+  assert.deepEqual([info.conductor, info.currentRoles], [false, launch.roles]);
+  session.confirmedLead = { agent: 'claude', model: 'opus', effort: 'medium', fast: true };
+  assert.deepEqual(store.seatsInfo(remote.id, 'terminal').current.orchestrator, { model: 'opus', effort: 'medium', fast: true });
 });
 
 test('the routing save IPC confirms the saved seats while the remote session update is still pending', async t => {

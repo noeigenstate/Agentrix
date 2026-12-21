@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { shouldStickToBottom, countNewEntries, scrollToLatest } = require('../src/features/reading/useStickToBottom.ts');
+const { shouldStickToBottom, countNewEntries, scrollToLatest, seeEntries } = require('../src/features/reading/useStickToBottom.ts');
 
 const metrics = (scrollTop, scrollHeight = 1000, clientHeight = 200) => ({ scrollTop, scrollHeight, clientHeight });
 
@@ -83,6 +83,21 @@ test('only an explicitly requested jump animates; the next automatic jump is ins
   const writes = [], node = { scrollHeight: 1400, scrollTo: options => writes.push(options) };
   scrollToLatest(node, 'smooth'); scrollToLatest(node);
   assert.deepEqual(writes.map(write => write.behavior), ['smooth', 'instant']);
+});
+
+test('only the last entry’s words changing keeps the seen ids without a lookup; a page, an entry added or gone and one replaced are read whole', () => {
+  // A set that counts the ids looked up in it.
+  class Counted extends Set { has(id) { this.lookups = (this.lookups ?? 0) + 1; return super.has(id); } }
+  const list = Array.from({ length: 1000 }, (_, index) => ({ id: `e${index}`, text: 'words' }));
+  const seen = new Counted(list.map(entry => entry.id)), streamed = [...list.slice(0, -1), { id: 'e999', text: 'more words' }];
+  assert.equal(seeEntries(seen, streamed, list), seen);
+  assert.equal(seen.lookups, undefined, 'the same ids in the same places: nothing is looked up');
+  const page = [{ id: 'old' }, ...streamed], added = [...streamed, { id: 'new' }], gone = streamed.slice(1);
+  const swapped = streamed.map((entry, index) => index === 500 ? { id: 'x' } : entry);
+  for (const [next, label] of [[page, 'an earlier page'], [added, 'a new entry'], [gone, 'an entry gone'], [swapped, 'one replaced in the middle']]) {
+    const ids = seeEntries(new Counted(seen), next, streamed);
+    assert.deepEqual([ids.size, next.every(entry => ids.has(entry.id))], [next.length, true], label);
+  }
 });
 
 test('a protected prepend preserves the released follow state', () => {

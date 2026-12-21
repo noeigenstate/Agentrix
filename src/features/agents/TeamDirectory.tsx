@@ -157,8 +157,9 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
   const indicator = status === 'awaiting' ? { kind: 'awaiting' as const } : status === 'working' && since ? { kind: 'elapsed' as const, at: now - since }
     : status !== 'working' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
   const rate = rateValue(usage?.rate);
+  // What it runs now, then what it is on its way to: the tooltip keeps the two apart as the card's face does.
   const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
-    .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t('点击回到项目群聊')].filter(Boolean).join('\n');
+    .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, switching, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
     label={[t('总指挥'), t(STATUS_WORDS[status]), preview, switching].filter(Boolean).join('，')} onOpen={onOpen}

@@ -249,6 +249,61 @@ test('SDK input and shell receipt caches evict finished entries and continue to 
   assert.equal(f.fake.inputs.length, 2002);
 });
 
+test('a busy SDK change expires approvals immediately and waits for the interrupted result before applying the last seat', { timeout: 5000 }, async t => {
+  const calls = [], interrupted = Promise.withResolvers();
+  const f = sessionFixture(t, { auto: false, configure: () => ({
+    interrupt: () => interrupted.resolve(), setModel: model => calls.push(model), applyFlagSettings: flags => calls.push(flags),
+  }) });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'old', text: 'first' });
+  await f.ready;
+  const { canUseTool, hooks } = f.fake.calls[0].options;
+  const question = canUseTool('AskUserQuestion', { questions: [{ question: 'Choose?', options: [{ label: 'one' }] }] });
+  const { requestId } = f.events.findLast(event => event.type === 'request.opened').payload;
+  const first = f.session.applyRouting({ model: 'middle', effort: 'low', fast: false });
+  await interrupted.promise;
+  assert.equal((await question).behavior, 'deny');
+  assert.throws(() => f.session.answer(requestId, { decision: 'allow' }), /失效/);
+  const seat = { model: 'next', effort: 'medium', fast: true };
+  const latest = f.session.applyRouting(seat);
+  assert.deepEqual(calls, []);
+  f.fake.emit({ type: 'result', uuid: 'first-end', user_message_uuid: 'old', terminal_reason: 'completed' });
+  await first;
+  assert.deepEqual(await latest, seat);
+  assert.deepEqual(calls, ['next', { effortLevel: 'medium', fastMode: true }]);
+  assert.equal(f.events.findLast(event => event.type === 'turn.completed').payload.status, 'interrupted');
+  const idle = f.idle();
+  f.fake.emit({ type: 'system', subtype: 'init', session_id: f.fake.sessionId, apiKeySource: 'ANTHROPIC_API_KEY', model: 'initial' });
+  f.fake.emit({ type: 'system', subtype: 'background_tasks_changed', tasks: [] });
+  await idle;
+  await hooks.Stop[0].hooks[0]({ effort: { level: 'low' } });
+  assert.deepEqual(f.events.findLast(event => event.type === 'routing.updated').payload.effective, seat);
+  assert.deepEqual(await f.session.runOptions({}), seat);
+});
+
+test('a late Stop from an interrupted prompt cannot change effort after the next reply begins', { timeout: 5000 }, async t => {
+  const f = sessionFixture(t, { auto: false, configure: () => ({ setModel() {}, applyFlagSettings() {} }) });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'old', text: 'first' });
+  await f.ready;
+  const { canUseTool, hooks } = f.fake.calls[0].options;
+  const question = canUseTool('AskUserQuestion', { questions: [{ question: 'Choose?', options: [{ label: 'one' }] }] });
+  await Promise.all(['low', 'medium'].map(effort => f.session.applyRouting({ model: 'initial', effort, fast: false })));
+  assert.equal((await question).behavior, 'deny');
+  await f.session.send({ clientMessageId: 'new', text: 'second' });
+  assert.equal(f.fake.calls.length, 1);
+  await hooks.UserPromptSubmit[0].hooks[0]({ hook_event_name: 'UserPromptSubmit', prompt_id: 'current', prompt: 'second' });
+  f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: 'new',
+    message: { id: randomUUID(), model: 'initial', content: [{ type: 'text', text: 'reply' }] } });
+  await until(() => f.events.some(event => event.type === 'input.receipt' && event.payload.clientMessageId === 'new' && event.payload.status === 'consumed'));
+  const routing = () => f.events.findLast(event => event.type === 'routing.updated').payload;
+  await hooks.Stop[0].hooks[0]({ hook_event_name: 'Stop', effort: { level: 'high' } });
+  await hooks.Stop[0].hooks[0]({ hook_event_name: 'Stop', prompt_id: 'previous', effort: { level: 'high' } });
+  assert.deepEqual([routing().observed.effort, routing().effective.effort], [null, 'medium']);
+  await hooks.Stop[0].hooks[0]({ hook_event_name: 'Stop', prompt_id: 'current', effort: { level: 'low' } });
+  assert.deepEqual([routing().observed.effort, routing().effective.effort], ['low', 'low']);
+});
+
 test('failed SDK routing flags leave the declared seat retryable', async t => {
   const models = [], next = { model: 'next', effort: 'medium', fast: true };
   let updates = 0;

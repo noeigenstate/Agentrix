@@ -682,7 +682,8 @@ test('经过 gives up its earliest steps first and never the last one, for as ma
   assert.equal(shrink(':last-child'), 0, 'the step in progress keeps its whole width');
   assertRule(css, '.member-window-route > span', { flex: '0 1 auto', 'min-width': '0', 'text-overflow': 'ellipsis' });
   const earlier = [3, 4, 5, 6].map(place => shrink(`:nth-last-child(${place})`));
-  assert.ok(earlier.every((value, index) => value >= 1e4 * (earlier[index - 1] ?? 1)), `the earlier the step, the sooner it goes: ${earlier}`);
+  // 1e8 apart: at 1e4 the next step's share of a ~100px shrink rounds to 1/64px in Chromium's layout unit and puts its "…" on too.
+  assert.ok(earlier.every((value, index) => value >= 1e8 * (earlier[index - 1] ?? 1)), `the earlier the step, the sooner it goes: ${earlier}`);
 });
 
 // ---- the real layout, drawn by headless Chromium -----------------------------------------------------------------------------------------
@@ -727,19 +728,24 @@ test('drawn: at any width 经过 stays one line with the step in progress whole,
   const steps = ['跑检查（第 2 次）', '改文件（第 3 次）', '跑检查（第 3 次）', '改文件（第 4 次）', '跑检查（第 4 次）'];
   const route = `<p class="member-window-route">经过 … › ${steps.map((word, index) => `<span>${index ? ' › ' : ''}${word}</span>`).join('')}<span> › <b>改文件（第 5 次）</b></span></p>`;
   const page = await drawnPage(t, route, ['features/agents/member-window.css']);
+  // Exact widths, not the whole pixels of scrollWidth/clientWidth: a step cut by 1/64px already shows "…", and whole pixels hide it unless they round apart.
   const drawn = await page.evaluate(() => {
-    const line = document.querySelector('p'), spans = [...line.children], out = [];
+    const line = document.querySelector('p'), spans = [...line.children], widths = () => spans.map(span => span.getBoundingClientRect().width), out = [];
+    line.style.width = 'max-content';
+    const natural = widths(), least = spans.map(span => parseFloat(getComputedStyle(span).minWidth));
     for (let width = 900; width >= 240; width -= 7) {
       line.style.width = `${width}px`;
-      out.push({ width, height: line.clientHeight, whole: spans.map(span => span.scrollWidth <= span.clientWidth), gone: spans.map(span => span.clientWidth === 0), seen: spans.at(-1).getBoundingClientRect().right <= line.getBoundingClientRect().right + 1 });
+      out.push({ width, height: line.clientHeight, widths: widths(), seen: spans.at(-1).getBoundingClientRect().right <= line.getBoundingClientRect().right + 1 });
     }
-    return out;
+    return { natural, least, out };
   });
-  for (const { width, height, whole, gone, seen } of drawn) {
-    assert.deepEqual([height, whole.at(-1), seen, gone[0]], [16, true, true, false], `${width}px: one line, the last step whole, the first keeps its …`);
-    const first = whole.indexOf(true);
-    assert.ok(whole.slice(first).every(Boolean), `${width}px: no later step is cut while an earlier one is whole (${whole})`);
-    assert.ok(gone.slice(1, Math.max(1, first - 1)).every(Boolean), `${width}px: only one step is partly cut (${gone})`);
+  const { natural, least } = drawn, cutOf = widths => widths.map((width, index) => width < natural[index] - 1 / 128);
+  for (const { width, height, widths, seen } of drawn.out) {
+    const cut = cutOf(widths), down = widths.map((size, index) => size <= least[index] + 1 / 128), shown = `widths ${widths} of ${natural}`;
+    assert.deepEqual([height, cut.at(-1), seen, widths[0] >= least[0]], [16, false, true, true], `${width}px: one line, the last step whole, the first keeps its … (${shown})`);
+    const first = cut.indexOf(false);
+    assert.ok(cut.slice(first).every(value => !value), `${width}px: no later step is cut while an earlier one is whole (${shown})`);
+    assert.ok(down.slice(0, Math.max(0, first - 1)).every(Boolean), `${width}px: only one step is partly cut, those before it down to their least (${shown})`);
   }
-  assert.ok(drawn[0].whole.every(Boolean) && !drawn.at(-1).whole[3], 'the widths cover everything shown and most steps left out');
+  assert.ok(cutOf(drawn.out[0].widths).every(value => !value) && cutOf(drawn.out.at(-1).widths)[3], 'the widths cover everything shown and most steps left out');
 });

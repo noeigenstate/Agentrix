@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createPublicState } = require('../electron/app/public-state.cjs');
 const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { registerIpc } = require('../electron/features/native-session/ipc.cjs');
 const { createTerminalLifecycle, createStartupRestores, restoreTerminals } = require('../electron/app/terminal-lifecycle.cjs');
@@ -71,6 +73,28 @@ function scheduledPane(t, failures, options = {}, ahead = 0) {
   } });
   return Object.assign(f, { errors: deps.startupErrors, saved: project.restore, startupRestores });
 }
+
+test('a new launch withdraws its pane error before history and ignores late settlements even after failure', () => {
+  const project = { id: 't', restore: { threadId: 'saved' } }, startupErrors = new Map([['t', 'timeout']]), sessions = new Map();
+  const old = { terminalId: 't', sessionId: 'old' }, current = { terminalId: 't', sessionId: 'current', runtimeSessionId: 'run' };
+  const nativeSpecs = new Map([['t', current]]);
+  const deps = { store: { projects: [project], settings: {}, findTerminal: () => ({ project }) }, startupErrors, nativeSpecs, sessions, nativeSpec: () => current,
+    disposeTerminal(id) { sessions.delete(id); nativeSpecs.delete(id); }, broadcast() {}, dispatchedOnly() {}, getBranch() {},
+    app: { getVersion: () => 'test' }, t: text => text, localShell: () => ({ kind: 'shell' }) };
+  const { resolveSpec, settleStart } = createNativeHost(deps).nativeRouterOptions();
+  const { publicState } = createPublicState(deps), view = () => publicState().projects[0];
+  resolveSpec('t', 'codex', false, true);
+  assert.equal(view().error, 'timeout');
+  resolveSpec('t', 'codex', true);
+  settleStart(old, 'late');
+  assert.deepEqual([startupErrors.has('t'), nativeSpecs.get('t')?.sessionId], [false, current.sessionId]);
+  sessions.set('t', { nativeStructured: true, nativeRuntimeSessionId: current.runtimeSessionId });
+  startupErrors.set('t', 'stale');
+  assert.deepEqual([view().error, view().terminals[0].error], [null, null]);
+  settleStart(current, 'current');
+  settleStart(old, null); settleStart(old, 'late');
+  assert.deepEqual([view().error, sessions.size, project.restore.threadId], ['current', 0, 'saved']);
+});
 
 test('a written thread start or resume with an uncertain outcome is never repeated automatically', async t => {
   for (const method of ['thread/start', 'thread/resume']) for (const code of ['rpc_timeout', 'write_failed']) {

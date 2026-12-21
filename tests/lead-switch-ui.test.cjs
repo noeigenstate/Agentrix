@@ -67,7 +67,7 @@ test('the lead’s switch is told from the conversation’s own events, in the w
     const { useLeadSwitch } = mainModel(run, () => events && { model });
     return run.mount(() => useLeadSwitch({ ...terminal, switchState: own }, moved))({});
   };
-  const waiting = '总指挥已改为 Codex · GPT-6.2-Sol，空闲后切换', going = '正在切换到 Codex · GPT-6.2-Sol';
+  const waiting = '正在停止并切换到 Codex · GPT-6.2-Sol', going = '正在切换到 Codex · GPT-6.2-Sol';
   assert.equal(told(state('waiting-turn')), waiting, 'before the terminal’s state comes');
   assert.equal(told(null, state('waiting-turn')), waiting);
   for (const phase of ['preparing', 'switching']) assert.equal(told(state(phase), state('waiting-turn')), going);
@@ -104,12 +104,13 @@ test('a late answer asked for before conductor mode changed never puts the old m
   assert.equal(teamMode('p1'), true);
 });
 
-test('the draft stays in the box with its quote and @ marks when a switch starts another conversation, and typing goes on where it was', async t => {
+// The conversation's view on real hooks, the reading view's parts and its other neighbours stood in; `modelOf` is a session that is idle.
+function nativeView(t, run) {
   bridge(t, {});
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'document'), page = { activeElement: null };
   Object.defineProperty(globalThis, 'document', { configurable: true, value: page });
   t.after(() => { if (saved) Object.defineProperty(globalThis, 'document', saved); else delete globalThis.document; });
-  const run = runtime(), QuoteChip = () => null, marks = [];
+  const QuoteChip = () => null, marks = [];
   const { applyEvents, emptyModel } = rendererLoader({}, REAL)('src/features/native-session/native-model.ts');
   const real = rendererLoader({}, REAL)('src/features/reading/message-quote.ts'), feed = { ConversationDecorations: { Provider: () => null }, ConversationFeed: none, RoleStepLabel: none,
     latestModel: none, useLeadSpeaker: () => ({ name: '总指挥', detail: null, mark: null, lead: '总指挥', members: [] }) };
@@ -125,10 +126,16 @@ test('the draft stays in the box with its quote and @ marks when a switch starts
     './useComposerActions.ts': { useComposerActions: () => ({ forget() {}, close() {} }) }, './NativeCutOff': { NativeCutOff: none }, './NativeRequestCard': { NativeRequestCard: none },
     './NativePanel': { NativePanel: none }, './NativeToast': { NativeToast: none },
     './SwitchNotice': { asksChoice: () => false, asksMode: () => false, SwitchLine: none, SwitchQuestion: none, ModeQuestion: none } }, REAL)('src/features/native-session/NativeSessionView.tsx');
+  const modelOf = runtimeSessionId => applyEvents(emptyModel(), [{ sequence: 1, connectionEpoch: 'e', provider: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId: 't1',
+    runtimeSessionId, type: 'session.state', payload: { state: 'idle', reason: null } }]).model;
+  return { NativeSession, QuoteChip, feed, marks, page, modelOf };
+}
+
+test('the draft stays in the box with its quote and @ marks when a switch starts another conversation, and typing goes on where it was', async t => {
+  const run = runtime(), { NativeSession, QuoteChip, feed, marks, page, modelOf } = nativeView(t, run);
   const view = runtimeSessionId => {
     const moved = [], box = { focus() { moved.push('focus'); page.activeElement = box; }, setSelectionRange: (...at) => moved.push(at) };
-    const draw = run.mount(NativeSession, box), { model } = applyEvents(emptyModel(), [{ sequence: 1, connectionEpoch: 'e', provider: 'claude', transport: 'claude-sdk', projectId: 'p1', terminalId: 't1',
-      runtimeSessionId, type: 'session.state', payload: { state: 'idle', reason: null } }]);
+    const draw = run.mount(NativeSession, box), model = modelOf(runtimeSessionId);
     const show = handoff => {
       const all = elements(draw({ terminalId: 't1', projectId: 'p1', entry: { model }, autoFocus: false, switchState: null,
         handoff: { locked: false, incoming: null, offer() {}, take: () => handoff.incoming, ...handoff } }));
@@ -149,4 +156,22 @@ test('the draft stays in the box with its quote and @ marks when a switch starts
   next.leave(); await settle();
   const later = view('later');
   assert.deepEqual([read(later.show({})), later.moved], [whole, []]);
+});
+
+test('a switch of the lead is said at the conversation’s box from the stop of the old session on, and the draft is written but not sent until it is done', t => {
+  const run = runtime(), { NativeSession, modelOf } = nativeView(t, run), draw = run.mount(NativeSession, { focus() {}, setSelectionRange() {} }), model = modelOf('old');
+  const cross = { changeId: 2, current: 'native', target: 'native', fromAgent: 'claude', toAgent: 'codex', toModel: 'gpt-6.2-sol',
+    background: { count: null, known: false }, requestId: null, reason: null };
+  const show = (switchState, locked) => {
+    const all = elements(draw({ terminalId: 't1', projectId: 'p1', entry: { model }, autoFocus: false, switchState, handoff: { locked, incoming: null, offer() {}, take: () => null } }));
+    return { box: all.find(node => node.type === 'textarea').props, send: all.find(node => node.props?.className === 'icon-button reading-send').props };
+  };
+  try {
+    show({ ...cross, phase: 'waiting-turn' }, true).box.onChange({ target: { value: 'next step' } });
+    for (const [phase, said] of [['waiting-turn', '正在停止当前会话，随后切换到 Codex · gpt-6.2-sol'], ['preparing', '正在切换到 Codex · gpt-6.2-sol'], ['switching', '正在切换到 Codex · gpt-6.2-sol']]) {
+      const { box, send } = show({ ...cross, phase }, true);
+      assert.deepEqual([box.placeholder, box.value, box.disabled, send.disabled], [said, 'next step', false, true], phase);
+    }
+    assert.equal(show({ ...cross, phase: 'stable', outcome: 'switched' }, false).send.disabled, false, 'sent by the owner once the switch is done');
+  } finally { draw.leave(); }
 });

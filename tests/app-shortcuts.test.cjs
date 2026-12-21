@@ -136,24 +136,32 @@ test('a folder link shows the folder in the open project\'s file tree and leaves
   assert.deepEqual(popups, [{ kind: 'folder', projectId: 'p', path: 'src' }]); assert.deepEqual(focused, []);
 });
 
-// Main's edit keys (Ctrl+Shift+C copies, Ctrl+Shift+V pastes as plain text, Ctrl+Shift+Z redoes) give way to the settings page while it records.
-test('while a shortcut is recorded every key reaches the page; the end of the recording or a reload brings the edit keys back', () => {
-  const { EventEmitter } = require('node:events');
-  const { registerWindowContents, setShortcutRecording } = require('../electron/app/window-events.cjs');
-  const done = [], contents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
-  for (const action of ['copy', 'pasteAndMatchStyle', 'redo']) contents[action] = () => done.push(action);
-  registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => null, getActiveFileTree: () => null, getShortcuts: () => ({}) });
-  const press = key => { const event = { prevented: false, preventDefault() { this.prevented = true; } };
-    contents.emit('before-input-event', event, { type: 'keyDown', key, control: true, meta: false, shift: true, alt: false, code: `Key${key.toUpperCase()}` }); return event.prevented; };
-  assert.deepEqual(['c', 'v', 'z'].map(press), [true, true, true]);
-  setShortcutRecording(contents, true);
-  assert.deepEqual(['c', 'v', 'a', 'x', 'z', 'y'].map(press), [false, false, false, false, false, false], 'the page records them');
-  setShortcutRecording(contents, false);
-  assert.equal(press('c'), true);
-  setShortcutRecording(contents, true); contents.emit('did-navigate');
-  assert.equal(press('v'), true, 'a reloaded page is not recording');
-  assert.deepEqual(done, ['copy', 'pasteAndMatchStyle', 'redo', 'copy', 'pasteAndMatchStyle']);
-});
+for (const platform of ['win32', 'linux', 'darwin']) {
+  test(`while a shortcut is recorded every key reaches the page; the end of the recording or a reload brings the edit keys back (${platform})`, t => {
+    const { EventEmitter } = require('node:events');
+    const { registerWindowContents, setShortcutRecording } = require('../electron/app/window-events.cjs');
+    const original = Object.getOwnPropertyDescriptor(process, 'platform');
+    t.after(() => Object.defineProperty(process, 'platform', original));
+    Object.defineProperty(process, 'platform', { value: platform });
+    const meta = platform === 'darwin';
+    const done = [], contents = Object.assign(new EventEmitter(), { setWindowOpenHandler() {}, session: { setPermissionRequestHandler() {}, setPermissionCheckHandler() {} } });
+    for (const action of ['copy', 'pasteAndMatchStyle', 'redo']) contents[action] = () => done.push(action);
+    registerWindowContents({ window: { webContents: contents }, getActiveTerminal: () => null, getActiveFileTree: () => null, getShortcuts: () => ({}) });
+    const press = key => {
+      const event = { prevented: false, preventDefault() { this.prevented = true; } };
+      contents.emit('before-input-event', event, { type: 'keyDown', key, control: !meta, meta, shift: true, alt: false, code: `Key${key.toUpperCase()}` });
+      return event.prevented;
+    };
+    assert.deepEqual(['c', 'v', 'z'].map(press), [true, true, true]);
+    setShortcutRecording(contents, true);
+    assert.deepEqual(['c', 'v', 'a', 'x', 'z', 'y'].map(press), [false, false, false, false, false, false], 'the page records them');
+    setShortcutRecording(contents, false);
+    assert.equal(press('c'), true, 'ending recording restores copy');
+    setShortcutRecording(contents, true); contents.emit('did-navigate');
+    assert.equal(press('v'), true, 'a reloaded page is not recording');
+    assert.deepEqual(done, ['copy', 'pasteAndMatchStyle', 'redo', 'copy', 'pasteAndMatchStyle']);
+  });
+}
 
 test('the file editor keeps Ctrl+S and Ctrl+F when a shortcut takes them; elsewhere the shortcut runs', () => {
   const load = rendererLoader({}, /\/shortcuts$/), { handleAppShortcut } = load('src/app-commands.ts');

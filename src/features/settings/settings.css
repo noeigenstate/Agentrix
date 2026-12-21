@@ -80,7 +80,8 @@ dialog { color: var(--text-1); }
 .summary-status.is-error { font-weight: 600; }
 .summary-settings > .setting-row { align-items: flex-start; }
 .summary-settings > .setting-row .select-trigger { flex: none; width: 250px; max-width: 46%; }
-.setting-row.terminal-font-row input { width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-control); }
+/* Its box keeps its width beside a long hint, as a dropdown does (flex: none), so the controls' edges line up down the page. */
+.setting-row.terminal-font-row input { flex: none; width: 200px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-control); }
 .setting-row.terminal-font-row input::placeholder { color: var(--text-2); opacity: 1; }
 .user-avatar-actions { display: flex; align-items: center; gap: 8px; flex: none; }
 .user-avatar-preview { width: 34px; height: 34px; flex: none; }
@@ -129,6 +130,14 @@ dialog { color: var(--text-1); }
   .settings-brand, .settings-sidebar-footer { display: none; }
   .settings-nav { flex-direction: row; flex-wrap: wrap; }
   .settings-nav button { width: auto; }
+}
+/* A short window (from 150% on a 1080p screen the dialog loses its 760px): the head keeps its title and hint in 68px, the rows stand 12px off their
+   dividers, and the terminal fonts, the one group of text boxes among dropdowns, stand 20px apart from the rows above. */
+@media (max-height: 800px) {
+  .settings-main-head { height: 68px; }
+  .settings-main-head h3 { font-size: 20px; line-height: 28px; }
+  .setting-row { padding: 12px 0; }
+  .setting-row:not(.terminal-font-row) + .terminal-font-row { margin-top: 20px; }
 }
 
 /* The usage guide: a centred card with the app mark, the page's text, a hairline and two wide buttons; and the tour that points at the window. */

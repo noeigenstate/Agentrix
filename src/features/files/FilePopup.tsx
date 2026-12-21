@@ -13,7 +13,7 @@ const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), iframe:
 type Shown = { kind: 'preview'; preview: Preview } | { kind: 'picture'; url: string } | { kind: 'folder'; listing: DirectoryListing } | { kind: 'document'; content: string } | { kind: 'error'; message: string };
 
 // The browser drops the focus on the window behind when what held it goes: a control removed or disabled, or a frame clicked before its page
-// arrived. The card takes it at once, and gives it back to a page button that works again.
+// arrived. The card takes it at once, and gives it back to a page button that works again. Returns the check, for a frame whose page arrives.
 function useHeldFocus(card: RefObject<HTMLDivElement | null>, target: PopupTarget, shown: Shown | null) {
   const paused = useRef<HTMLElement | null>(null);
   const hold = () => {
@@ -24,8 +24,9 @@ function useHeldFocus(card: RefObject<HTMLDivElement | null>, target: PopupTarge
   };
   // Not on every render: on its way into a frame the focus is on nothing for a moment, and must not be called back.
   useLayoutEffect(hold, [target, shown]);
-  // A frame that loses the focus tells only the window.
+  // A frame that loses the focus tells only the window, and on macOS not even that.
   useEffect(() => { window.addEventListener('focus', hold); return () => window.removeEventListener('focus', hold); }, []);
+  return hold;
 }
 
 // A page, document, picture, video or folder shown over the current view, read only: Escape, the close button or a
@@ -43,7 +44,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   const textPage = previous?.kind === 'text' || previous?.kind === 'markdown' ? previous.page : null;
   const loading = !shown;
   const card = useRef<HTMLDivElement>(null);
-  useHeldFocus(card, target, shown);
+  const holdFocus = useHeldFocus(card, target, shown);
   const fileName = target.path.split(/[\\/]/).filter(Boolean).at(-1) || target.path;
   const name = target.kind === 'folder' && !target.path ? t('项目根目录') : fileName;
   useEffect(() => {
@@ -112,9 +113,10 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
   else if (shown.kind === 'document') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={shown.content} baseUrl="about:blank" onOpenLink={openLink} /></Suspense></div>;
   else if (shown.kind === 'picture') body = <Picture url={shown.url} name={fileName} />;
   else if (preview?.kind === 'image') body = <Picture url={preview.url} name={fileName} />;
-  // Tab passes over the frame until its page has arrived: the arrival moves the frame to another process, which takes the focus from it.
+  // Tab passes over the frame until its page has arrived: the arrival moves the frame to another process, which takes the focus from it before
+  // the frame tells of its load. So the load checks the focus too, as the window is not told on every platform.
   else if (preview?.kind === 'html') body = <iframe className="html-preview-frame" title={t('HTML 页面预览')} src={preview.url} sandbox="allow-scripts"
-    referrerPolicy="no-referrer" tabIndex={arrived === preview.url ? undefined : -1} onLoad={() => setArrived(preview.url)} />;
+    referrerPolicy="no-referrer" tabIndex={arrived === preview.url ? undefined : -1} onLoad={() => { setArrived(preview.url); holdFocus(); }} />;
   else if (preview?.kind === 'markdown') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={preview.content} baseUrl={preview.url} onOpenLink={openLink} /></Suspense></div>;
   else if (preview?.kind === 'video') body = <div className="file-popup-video"><video src={preview.url} controls autoPlay preload="metadata" playsInline aria-label={t('视频预览')} /></div>;
   else if (preview?.kind === 'text') body = <TextContent key={pageIndex} content={preview.content} />;

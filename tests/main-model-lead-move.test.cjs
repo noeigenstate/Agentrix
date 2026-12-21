@@ -33,15 +33,54 @@ test('a lead seat moved to another CLI is named as it is, not as a switch to thi
   const localSeats = { conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: false } };
   const pending = { fromAgent: 'claude', toAgent: 'codex', phase: 'waiting-turn' };
   const local = render(localSeats, 'zh', pending);
-  assert.match(local, /总指挥已改为 Codex · GPT-6\.2-Sol，空闲后切换/);
-  assert.doesNotMatch(local, /正在切换到/);
-  // An SSH lead moves the same way: at idle, with a handoff.
+  assert.match(local, /正在停止并切换到 Codex · GPT-6\.2-Sol/, 'the turn is stopped now, not waited out');
+  assert.doesNotMatch(local, /空闲后切换|正在切换到/);
+  // An SSH lead moves the same way, with a handoff.
   const sshSeats = { conductor: true, leadAgent: 'codex', leads, catalog, routing: { remote: true } };
-  assert.match(render(sshSeats, 'zh', pending), /总指挥已改为 Codex · GPT-6\.2-Sol，空闲后切换/);
-  assert.doesNotMatch(render(sshSeats), /总指挥已改为|新开会话时生效|正在切换到/);
-  assert.match(render(localSeats, 'en', pending),
-    /Orchestrator changed to Codex · GPT-6\.2-Sol; switches when this session is idle/);
-  assert.doesNotMatch(render(localSeats), /空闲后切换|正在切换到/, 'a manually chosen CLI has no scheduled switch');
+  assert.match(render(sshSeats, 'zh', pending), /正在停止并切换到 Codex · GPT-6\.2-Sol/);
+  assert.doesNotMatch(render(sshSeats), /切换到|新开会话时生效/);
+  assert.match(render(localSeats, 'en', pending), /Stopping and switching to Codex · GPT-6\.2-Sol/);
+  assert.doesNotMatch(render(localSeats), /切换到/, 'a manually chosen CLI has no scheduled switch');
   assert.match(render({ conductor: true, leadAgent: 'claude', leads, catalog }), /正在切换到 Opus/, 'the same CLI still shows its own switch');
-  assert.doesNotMatch(render({ conductor: false, leadAgent: 'codex', leads, catalog }), /总指挥已改为|正在切换到/, 'native mode names no seat');
+  assert.doesNotMatch(render({ conductor: false, leadAgent: 'codex', leads, catalog }), /切换到/, 'native mode names no seat');
+});
+
+// The switch line straight from the hook: the running values are the session's own report, the target its switch or its saved seat.
+function lead(seat, patch = {}, agent = 'claude') {
+  const { useLeadSwitch } = mainModel('zh');
+  const running = { id: 't', sessionId: 'pty', agent, cliActive: true, prompts: [], agentUsage: { model: 'claude-opus-5-5' },
+    agentSettings: { model: 'opus', effort: 'high', fast: false, ultracode: null }, ...patch };
+  return useLeadSwitch(running, { conductor: true, leadAgent: agent, leads: { [agent]: seat }, catalog });
+}
+
+test('the lead’s line names an effort or fast change alone, or together with a new model, and says nothing when it runs what was saved', () => {
+  assert.equal(lead({ model: 'opus', effort: 'high' }), null);
+  assert.equal(lead({ model: 'opus', effort: 'xhigh' }), '正在切换到 Opus · xhigh', 'effort alone');
+  assert.equal(lead({ model: 'opus', effort: 'high', fast: true }), '正在切换到 Opus · 快速', 'fast alone');
+  assert.equal(lead({ model: 'opus', effort: 'high', fast: false }, { agentSettings: { model: 'opus', effort: 'high', fast: 'ultrafast' } }),
+    '正在切换到 Opus · 普通', 'turning fast off is named too');
+  assert.equal(lead({ model: 'sonnet', effort: 'xhigh', fast: true }), '正在切换到 Sonnet · xhigh · 快速', 'all three at once');
+});
+
+test('a switch in flight says it is stopping, switching or waiting for the owner, with the target main names; a failed one keeps the running value apart', () => {
+  const seat = { model: 'opus', effort: 'xhigh' }, change = phase => ({ switchState: { changeId: 4, phase, toModel: 'opus', toEffort: 'xhigh' } });
+  assert.equal(lead(seat, change('waiting-turn')), '正在停止并切换到 Opus · xhigh');
+  assert.equal(lead(seat, change('switching')), '正在切换到 Opus · xhigh');
+  assert.equal(lead(seat, change('awaiting-choice')), '等你确认后切换到 Opus · xhigh');
+  assert.equal(lead(seat, change('rolling-back')), null);
+  const failed = { switchState: { changeId: 4, phase: 'stable', outcome: 'failed', toModel: 'opus', toEffort: 'xhigh' } };
+  assert.equal(lead(seat, failed), '没能切换到 Opus · xhigh，仍在用 Opus 5.5 · high', 'never “switching” after it failed');
+  assert.equal(lead({ model: 'opus', effort: 'high' }, failed), null, 'a seat set back to what runs has nothing to tell');
+  const told = lead({ model: 'opus', effort: 'high' }, { agentSettings: null, switchState: { changeId: 5, phase: 'preparing', toModel: 'opus', toEffort: 'max' } });
+  assert.equal(told, '正在切换到 Opus · max', 'a setting main names is shown while what runs is unknown');
+});
+
+test('an Antigravity lead is read like any other: its reported settings, not its raw reply model, decide whether it switches', () => {
+  const agy = (seat, patch) => lead(seat, { agentUsage: { model: 'gemini-3-pro-high' },
+    agentSettings: { model: 'gemini-3-pro', effort: 'high', fast: null, ultracode: null }, nativeMode: 'agy-acp', ...patch }, 'agy');
+  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }), null);
+  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'low' }), '正在切换到 gemini-3-pro · low');
+  assert.equal(agy({ model: 'agy:gemini-3-flash', effort: 'high' }), '正在切换到 gemini-3-flash');
+  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }, { switchState: { changeId: 1, phase: 'waiting-turn', toModel: 'agy:gemini-3-flash' } }),
+    '正在停止并切换到 gemini-3-flash');
 });

@@ -2,6 +2,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { blocks, blockId, conversationTurns, visibleTail, prependScrollTop, VISIBLE_TAIL_PAGE } = require('../src/features/reading/useVisibleTail.ts');
 const en = require('../electron/locales/en.json');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
 const message = id => ({ id: String(id), role: 'assistant', text: 'message', at: 0 });
 const messages = count => Array.from({ length: count }, (_, index) => message(index));
 
@@ -115,6 +116,62 @@ test('an agent turn knows when the message that opened it was sent, a hidden wak
   const grouped = blocks(entries, true), windowed = conversationTurns(grouped, grouped.findIndex(block => blockId(block) === 'a1'), undefined, true);
   assert.deepEqual(windowed.filter(turn => turn.kind === 'agent').map(turn => [turn.id, turn.openedAt]), [['t1', 1000], ['a2', 4000]],
     'an opener above the window still dates the turn shown below it');
+});
+
+// A reader scrolled back who has asked for an earlier page. The page keeps a mutation's records until a commit takes them or they are delivered.
+function scrolledBack(t) {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const saved = Object.fromEntries(['MutationObserver', 'ResizeObserver'].map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  const watchers = [], resizes = [];
+  globalThis.MutationObserver = class {
+    constructor(callback) { Object.assign(this, { callback, queue: [], on: false }); watchers.push(this); }
+    observe() { this.on = true; } disconnect() { this.on = false; } takeRecords() { return this.queue.splice(0); }
+  };
+  globalThis.ResizeObserver = class { constructor(callback) { resizes.push(callback); } observe() {} disconnect() {} };
+  let position = 300, measured = 0, scrolled = 0;
+  // compareDocumentPosition from the anchor: 10 for a node that holds it, else 2 before it and 4 after it.
+  const anchor = { place: 10, isConnected: true, compareDocumentPosition: other => other.holds ? 10 : other.place < 10 ? 2 : 4,
+    getBoundingClientRect: () => { measured++; return { top: position - node.scrollTop, bottom: position - node.scrollTop + 30 }; } };
+  const node = { scrollTop: 150, scrollHeight: 1000, firstElementChild: {}, getBoundingClientRect: () => ({ top: 0 }), querySelectorAll: () => [anchor],
+    scrollTo({ top }) { scrolled++; this.scrollTop = top; }, addEventListener() {}, removeEventListener() {} };
+  const h = hookHarness('src/features/reading/useVisibleTail.ts');
+  t.after(() => {
+    h.dispose();
+    for (const [key, descriptor] of Object.entries(saved)) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+  });
+  const render = () => h.render('useVisibleTail', blocks(messages(100)), 'session', { current: node }, false, () => {}).result;
+  const feed = { holds: true }, turn = { holds: true, contains: other => other === anchor };
+  const change = (target, extra) => ({ type: 'characterData', target, addedNodes: [], ...extra });
+  render().showEarlier();
+  const prepended = change(feed, { type: 'childList', previousSibling: null });
+  const watching = () => watchers.some(watcher => watcher.on), mutate = (...records) => watchers.forEach(watcher => watcher.on && watcher.queue.push(...records));
+  const grow = (amount, total = amount) => { position += amount; node.scrollHeight += total; };
+  mutate(prepended); grow(600); render();
+  return {
+    render, mutate, grow, watching, y: () => position - node.scrollTop, counts: () => ({ measured, scrolled }),
+    deliver: () => watchers.forEach(watcher => { const records = watcher.queue.splice(0); if (watcher.on && records.length) watcher.callback(records); }),
+    resize: () => resizes.forEach(callback => callback()),
+    // Text streaming in below the view, a new turn after the anchor's, and Markdown above it.
+    below: change({ place: 20 }), newTurn: change(feed, { type: 'childList', previousSibling: turn }), above: change({ place: 5 }),
+  };
+}
+
+test('a reply streaming in below the anchor neither measures nor moves the view; a change above it is measured once per commit, before paint', t => {
+  const h = scrolledBack(t);
+  assert.equal(h.y(), 150, 'the page that landed above is compensated');
+  const start = h.counts();
+  for (let chunk = 0; chunk < 3; chunk++) { h.mutate(h.below, h.newTurn); h.render(); h.mutate(h.below); h.deliver(); }
+  assert.deepEqual(h.counts(), start, 'commits and child-only deliveries behind the anchor read no layout and scroll nothing');
+  h.grow(-460, 0); h.mutate(h.above, h.below); h.render(); h.deliver();
+  assert.deepEqual([h.y(), h.counts().measured], [150, start.measured + 1], 'Markdown above moves the anchor back in the commit, and its delivery measures it no more');
+  h.grow(240); h.resize();
+  assert.equal(h.y(), 150, 'a picture loading above is still compensated in the resize delivery');
+});
+
+test('a reply streaming in below does not hold the anchor past the quiet time after the page settles', t => {
+  const h = scrolledBack(t);
+  for (let tick = 0; tick < 4; tick++) { t.mock.timers.tick(100); h.mutate(h.below); h.deliver(); }
+  assert.equal(h.watching(), false, 'released 300 ms after the page settled, though the reply went on');
 });
 
 test('the main window counts the messages it shows: steps between them come along uncounted', () => {

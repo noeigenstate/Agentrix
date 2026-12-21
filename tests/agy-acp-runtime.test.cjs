@@ -167,6 +167,42 @@ test('configuration and a queued routing change keep the ACP runtime busy withou
   assert.equal(events.all.some(event => event.type === 'turn.started'), false);
 });
 
+test('agy never publishes or uses a model whose effort failed and can restore the model default', { timeout: 10000 }, async t => {
+  const { runtime, events } = await fake(t, { ...flash, owner: 'gui' });
+  await runtime.start();
+  const rpc = runtime.connection.rpc, request = rpc.request.bind(rpc), before = events.all.length;
+  rpc.request = async (method, params, ...rest) => {
+    if (params.value === 'xhigh') throw new Error('effort refused');
+    return request(method, params, ...rest);
+  };
+  const model = 'gemini-4-neon';
+  await assert.rejects(runtime.applyRouting({ model, effort: 'xhigh' }), /effort refused/);
+  assert.equal(events.all.slice(before).some(event => event.type === 'routing.updated'), false);
+  assert.partialDeepStrictEqual(runtime.modelOptions(), flash);
+  assert.equal((await runtime.send(input('draft'))).status, 'rejected');
+  await runtime.applyRouting({ model, effort: 'low' });
+  assert.partialDeepStrictEqual(await runtime.applyRouting({ model, effort: 'default' }), { model, effort: 'high' });
+});
+
+test('agy cancels before switching effort and ignores the old turn’s late output and model', { timeout: 10000 }, async t => {
+  const { runtime, events, written, say, until, writeModel } = await startScriptedRole(t, { spec: { owner: 'gui' }, levels: ['low', 'default'] });
+  const prompt = until('session/prompt'), cancelled = until('session/cancel'), configured = until('session/set_config_option');
+  await runtime.send(input('first'));
+  const { id } = await prompt;
+  await writeModel(flash.model + '-low');
+  const before = events.all.length;
+  const changed = runtime.applyRouting({ model: flash.model, effort: 'default' });
+  await cancelled;
+  assert.equal(written.at(-1).method, 'session/cancel');
+  say({ id, result: { stopReason: 'end_turn', usage: { outputTokens: 1 } } });
+  const update = await configured;
+  assert.deepEqual([update.params.configId, update.params.value], ['thought_level', 'default']);
+  say({ id: update.id, result: { configOptions: runtime.options.map(row => row.id === 'thought_level' ? { ...row, currentValue: 'default' } : row) } });
+  await changed;
+  assert.equal(events.all.findLast(event => event.type === 'turn.completed').payload.status, 'interrupted');
+  assert.deepEqual(events.all.slice(before).filter(event => event.type === 'routing.updated').map(event => event.payload.effective.effort), ['default']);
+});
+
 test('answers exact string IDs using structured tool intents', { timeout: 10000 }, async t => {
   const intents = [];
   const { runtime, events, wire } = await fake(t, { ...flash, ...roleTools.config(roleServer), owner: 'dispatch', allow: ['result.txt'], decidePermission: intent => {
@@ -715,7 +751,7 @@ test('agy replay prioritizes ACP timestamps, aligns transcript tail, buffers dro
   assert.deepEqual(fallback.published.map(event => event.occurredAtMs), [9997, 9998, 9999]);
 });
 
-async function startScriptedRole(t, { now = Date.now, spec = {}, stopChild = async () => {} } = {}) {
+async function startScriptedRole(t, { now = Date.now, spec = {}, stopChild = async () => {}, levels = [flash.effort] } = {}) {
   const agy = scriptedAgy(), dataDir = await temporary(t), profile = path.join(dataDir, 'profile');
   const { runtime, events } = session(dataDir, { ...flash, geminiDir: profile, ...spec },
     { resolveExecutable: () => 'agy', spawnProcess: () => agy.child, stopChild, now });
@@ -724,7 +760,7 @@ async function startScriptedRole(t, { now = Date.now, spec = {}, stopChild = asy
   const starting = runtime.start();
   const options = [
     { id: 'model', currentValue: flash.model, options: [{ value: flash.model, name: 'Gemini 3.8 Flash' }] },
-    { id: 'thought_level', currentValue: flash.effort, options: [{ value: flash.effort, name: flash.effort }] },
+    { id: 'thought_level', currentValue: flash.effort, options: levels.map(value => ({ value, name: value })) },
     { id: 'mode', currentValue: 'default', options: [{ value: 'default' }] },
   ];
   agy.say({ id: (await opened).id, result: { sessionId: SESSION, configOptions: options } });

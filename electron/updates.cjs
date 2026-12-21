@@ -5,6 +5,15 @@ const { createRequire } = require('node:module');
 const semver = createRequire(require.resolve('electron-updater/package.json'))('semver');
 
 const BETA_AGREEMENT_VERSION = '2026-11-03';
+const MISSING_INSTALLER = '更新安装包缺失或无法读取，请点击“检查更新”重新下载。';
+
+function readableInstaller(file) {
+  try {
+    if (typeof file !== 'string' || !fs.lstatSync(file).isFile()) return false;
+    fs.closeSync(fs.openSync(file, 'r'));
+    return true;
+  } catch { return false; }
+}
 
 function assertUpdateChannel(channel) {
   if (!['stable', 'beta'].includes(channel)) throw new Error('未知的更新通道。');
@@ -45,7 +54,9 @@ class UpdateManager {
       if (this.current(this.active) && this.state.status === 'downloading') this.update({ percent: Number.isFinite(info.percent) ? Math.max(0, Math.min(100, Math.round(info.percent))) : 0 });
     });
     updater.on('update-downloaded', info => {
-      if (this.current(this.active) && info.version === this.active.version && this.allows(info.version)) this.update({ status: 'ready', version: info.version, percent: 100, error: null });
+      if (!this.current(this.active) || this.state.status !== 'downloading' || info.version !== this.active.version || !this.allows(info.version)) return;
+      this.downloadedFile = info.downloadedFile;
+      this.update({ status: 'ready', version: info.version, percent: 100, error: null });
     });
     // Check/download rejections belong to their operation; only installation errors have no promise. Keep this listener through shutdown.
     updater.on('error', () => {
@@ -128,9 +139,22 @@ class UpdateManager {
     }
   }
 
-  canInstall() { return !!this.updater && !this.disposed && this.state.status === 'ready' && this.allows(this.state.version); }
-  install() {
-    if (!this.canInstall()) throw new Error('更新尚未下载完成。');
+  canInstall() {
+    if (!this.updater || this.disposed || this.state.status !== 'ready' || !this.allows(this.state.version)) return false;
+    // Check the path quitAndInstall will actually launch, including after the confirmation dialog.
+    const hasPath = 'installerPath' in this.updater;
+    if (!hasPath && this.downloadedFile === undefined && this.state.distribution !== 'installed') return true;
+    const file = hasPath ? this.updater.installerPath : this.downloadedFile;
+    if (readableInstaller(file)) return true;
+    this.update({ status: 'error', version: null, percent: 0, error: MISSING_INSTALLER });
+    return false;
+  }
+  assertCanInstall() {
+    if (!this.canInstall()) throw new Error(this.state.error === MISSING_INSTALLER ? MISSING_INSTALLER : '更新尚未下载完成。');
+  }
+  install(beforeQuit) {
+    this.assertCanInstall();
+    beforeQuit?.();
     this.installing = true;
     this.updater.quitAndInstall(true, true);
   }

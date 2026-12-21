@@ -8,6 +8,7 @@
 // an assistant picture `generated { path, prompt, copied, copyNote, deferred }` and `images`. Quota windows are `{ usedPercent, windowDurationMins, resetsAtMs }` with `resetsAtMs` in milliseconds.
 import { t } from '../../shared/i18n';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
+import { fastWord } from '../../shared/fast-mode.ts';
 import type { ClaudeFound, Result } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
 import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, SwitchState } from './native-bridge.ts';
@@ -153,26 +154,25 @@ export const routeWord = (route: string | null | undefined) => (route === 'api' 
 export const isCrossCliSwitch = (state: SwitchState | null | undefined): state is SwitchState & { fromAgent: NativeAgent; toAgent: NativeAgent } =>
   !!state?.fromAgent && !!state.toAgent && state.fromAgent !== state.toAgent;
 const agentWord = (agent: NativeAgent) => adapterOf(agent)?.manifest.label ?? agent;
+// Where a change goes: the CLI it moves to, else the run path when that changes, then the model, thinking level and fast tier main names for it;
+// a change that names none of them goes to its run path.
 export function switchTargetWord(state: SwitchState) {
-  return isCrossCliSwitch(state) ? [agentWord(state.toAgent), state.toModel].filter(Boolean).join(' · ') : routeWord(state.target);
-}
-
-function crossCliLine(state: SwitchState) {
-  const target = switchTargetWord(state);
-  if (state.reason === '输入框里有未发送的文字') return t('输入框里有未发送的文字，发送或清空后再切换到 {target}。', { target });
-  return state.phase === 'waiting-background' ? t('后台任务结束后将切换到 {target}。', { target }) : null;
+  const where = isCrossCliSwitch(state) ? agentWord(state.toAgent) : state.target !== state.current ? routeWord(state.target) : null;
+  const effort = state.toEffort === 'default' ? t('默认') : state.toEffort, fast = state.toFast != null && fastWord(state.toFast, t, t('普通'));
+  return [where, state.toModel, effort, fast].filter(Boolean).join(' · ') || routeWord(state.target);
 }
 
 // ── The run-mode switch ──
-// The header's line while a change is on its way to this session; null when the header has nothing to add (nothing under way, the owner's
-// question, which has its card, and a failure, which the path note tells). A reason main gives (an unsent draft in the CLI's own input) is the line.
+// The line while a change is on its way to this session, a move to another CLI and a change of model, thinking level or fast tier alike: the session
+// being stopped, then the switch to where it goes. null when nothing is under way, while the owner's question has its card, and for a failure, which
+// the path note tells. A reason main gives (the old session being restored, an API path gone) is the line.
 export function switchLine(state: SwitchState | null | undefined) {
-  if (isCrossCliSwitch(state)) return crossCliLine(state);
-  const path = routeWord(state?.target);
-  switch (state?.phase) {
-    case 'waiting-turn': return reasonWords(state.reason) ?? t('本轮结束后切到 {path}', { path });
-    case 'waiting-background': return t('等后台任务结束后再切到 {path}', { path });
-    case 'preparing': case 'switching': return t('正在切到 {path}', { path });
+  if (!state) return null;
+  const target = switchTargetWord(state), reason = reasonWords(state.reason);
+  switch (state.phase) {
+    case 'waiting-turn': return reason ?? t('正在停止当前会话，随后切换到 {target}', { target });
+    case 'waiting-background': return t('等后台任务结束后再切到 {path}', { path: target });
+    case 'preparing': case 'switching': return reason ?? t('正在切换到 {model}', { model: target });
     default: return null;
   }
 }

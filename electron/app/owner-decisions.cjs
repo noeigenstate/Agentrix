@@ -25,7 +25,7 @@ function recordSeen(seen, terminalId, key) {
 }
 
 function createOwnerDecisions(initialHost = null) {
-  const pending = new Map(), seen = new Map();
+  const pending = new Map(), members = new Map(), seen = new Map();
   let notifyHost = null, broadcastHost = null;
   function bindHost(host) {
     if (!host) return;
@@ -51,17 +51,21 @@ function createOwnerDecisions(initialHost = null) {
     if (!recordSeen(seen, terminalId, key)) return false;
     const decision = { id: key, at: Number.isFinite(at) ? at : Date.now(), excerpt: body, ...(speaker && { speaker }) };
     pending.set(terminalId, decision);
+    if (speaker?.role === 'role') members.set(terminalId, decision);
     publish();
     if (project && notifyHost) notifyOwnerWaiting(notifyHost);
     return true;
   }
 
-  function clear(terminalId, { at, forget = false } = {}) {
+  function clear(terminalId, { at, forget = false, leadOnly = false } = {}) {
     if (typeof terminalId !== 'string' || !terminalId) return false;
     const current = pending.get(terminalId);
+    const member = members.get(terminalId);
+    if (!leadOnly && member && (at == null || at >= member.at)) members.delete(terminalId);
     let cleared = false;
-    if (current && (at == null || at >= current.at)) {
-      pending.delete(terminalId);
+    if (current && (at == null || at >= current.at) && (!leadOnly || current !== member)) {
+      if (leadOnly && member) pending.set(terminalId, member);
+      else pending.delete(terminalId);
       cleared = true;
       publish();
     }

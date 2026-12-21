@@ -80,7 +80,7 @@ test('the shared owner-mention rule imported by the renderer is native ESM (.mjs
   mod.filename = file; mod.paths = Module._nodeModulePaths(path.dirname(file));
   mod.require = name => { asked.push(path.resolve(path.dirname(file), name)); return name.endsWith('.mjs') ? esm : {}; };
   mod._compile(ts.transpileModule(fs.readFileSync(file, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 } }).outputText, file);
-  assert.deepEqual(asked, [ruleFile], 'the window loads the rule from the .mjs file alone');
+  assert.deepEqual(asked, [ruleFile, path.resolve(path.dirname(file), 'motion.ts')], 'the window loads the rule from the .mjs file, beside only its own motion setting');
   assert.deepEqual(mod.exports.ownerAskParts('@主人 请确认').map(part => [part.token, part.text]), [['@主人', '请确认']], 'and runs it');
 });
 
@@ -191,6 +191,9 @@ test('a click on 需要你决定 scrolls that message of that project into view 
   assert.deepEqual(lit, [['add', 'is-flash'], ['remove', 'is-flash']]);
   revealDecision('elsewhere', { id: 'role:handback:run1', at: 1, excerpt: '' }, 0);
   assert.equal(scrolled.length, 1, 'another project’s message is never touched');
+  globalThis.document = { ...globalThis.document, documentElement: { dataset: { motion: 'off' }, lang: '' } };
+  revealDecision('p', { id: 'role:handback:run1', at: 1, excerpt: '' });
+  assert.deepEqual(scrolled.at(-1), { block: 'center', behavior: 'instant' }, 'with motion reduced the message is placed at once');
 });
 
 function loadPanel(overrides = {}) {

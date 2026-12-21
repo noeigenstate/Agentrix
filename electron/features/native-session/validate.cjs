@@ -36,7 +36,9 @@ function validEvent(event) {
     && (value.outcome === undefined || ['switched', 'failed', 'restored', 'stopped'].includes(value.outcome))
     && (value.cause === undefined || text(value.cause, 200))
     && optionalAgent(value.fromAgent) && optionalAgent(value.toAgent) && validPreviousSession(value.previousSession)
-    && (value.toModel == null || text(value.toModel, 200));
+    && (value.toModel == null || text(value.toModel, 200))
+    && (value.toEffort == null || text(value.toEffort, 200))
+    && (value.toFast == null || typeof value.toFast === 'boolean' || value.toFast === 'ultrafast');
   if (event.type === 'mode.updated') return exact(value, ['changeId', 'requestId', 'phase', 'background', 'reason']) && count(value.changeId)
     && (value.requestId === null || id(value.requestId)) && ['stable', 'awaiting-choice', 'waiting-background'].includes(value.phase)
     && object(value.background) && typeof value.background.known === 'boolean' && nullableCount(value.background.count)

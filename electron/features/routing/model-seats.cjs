@@ -42,7 +42,7 @@ function cleanStoredSeats(raw, seatIds) {
   }));
 }
 
-function catalog(installed, knownModels = []) {
+function catalog(installed, knownModels = [], refusals = {}) {
   const rows = adapters().flatMap(({ manifest }) => catalogDefaults(manifest, knownModels));
   for (const row of knownModels) {
     const normalized = modelRow(row, row.source || 'live');
@@ -56,7 +56,7 @@ function catalog(installed, knownModels = []) {
   }
   return rows.map(row => {
     const available = !!installed[row.family];
-    return { ...row, efforts: [...row.efforts], available, ...(!available && { reason: `${adapterOf(row.family).manifest.label} is not installed.` }) };
+    return { ...row, efforts: [...row.efforts], available, ...(!available && { reason: refusals[row.family] ?? `${adapterOf(row.family).manifest.label} is not installed.` }) };
   });
 }
 
@@ -157,14 +157,17 @@ function modelIdentity(models) {
   };
 }
 
+const hasRemoteCatalog = ({ models }) => models.sshRoutingCatalog || models.remoteCatalog;
+
 function resolveSeat(choice, fallback, installed, models, isLead = false, remote = false) {
-  const remoteChoice = remote && choice && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog;
+  const remoteChoice = remote && choice && hasRemoteCatalog(adapterOfModel(choice.model).manifest);
   const selected = choice && (remoteChoice || installed[agentOfModel(choice.model)]) ? choice : fallback;
   if (!selected) return null;
   const seat = { ...selected, model: canonicalModelId(selected.model) };
   const row = models.find(row => row.model === seat.model);
   if (row && !row.efforts.includes(seat.effort)) seat.effort = row.defaultEffort || row.efforts[0];
-  if (!remoteChoice && seat.fast !== undefined) seat.fast = modelSeatFast(seat.fast, adapterOfModel(seat.model).manifest, row);
+  const { manifest } = adapterOfModel(seat.model);
+  if (seat.fast !== undefined && !(remoteChoice && manifest.models.sshRoutingCatalog)) seat.fast = modelSeatFast(seat.fast, manifest, row);
   if (seat.ultracode !== true || !allowsUltracode(seat.model, isLead)) delete seat.ultracode;
   return seat;
 }
@@ -173,14 +176,14 @@ function leadOptions(map, agent, installed, models = [], lead = 'orchestrator', 
   const adapter = adapterOf(agent);
   if (!adapter || !canLead(adapter.manifest)) return null;
   const configured = Object.hasOwn(map, lead) && agentOfModel(map[lead].model) === agent;
-  if (!installed[agent] && !(remote && configured && adapter.manifest.models.sshRoutingCatalog)) return null;
+  if (!installed[agent] && !(remote && configured && hasRemoteCatalog(adapter.manifest))) return null;
   const fallback = providerDefault(adapter.manifest, models);
   return resolveSeat(configured ? map[lead] : null, fallback, installed, models, true, remote);
 }
 
-function leadConfiguration(map, lead, installed, models, remote = false) {
+function leadConfiguration(map, lead, installed, models, remote = false, refusals = {}) {
   const ids = adapters().filter(({ manifest }) => canLead(manifest)).map(({ manifest }) => manifest.id);
-  const leads = Object.fromEntries(ids.map(id => [id, leadOptions(map, id, installed, models, lead, remote)]));
+  const leads = Object.fromEntries(ids.map(id => [id, refusals[id] ? null : leadOptions(map, id, installed, models, lead, remote)]));
   const preferred = Object.hasOwn(map, lead) ? agentOfModel(map[lead].model) : null;
   // Never silently substitute another CLI when routing explicitly configured a lead whose CLI is unavailable.
   return { leads, leadAgent: preferred ? (leads[preferred] ? preferred : null) : ids.find(id => leads[id]) ?? null };
@@ -202,5 +205,5 @@ function seatIssues(map, models, remote = false) {
   return issues;
 }
 
-module.exports = { cleanSeat, cleanStoredSeats, modelIdentity, catalog, defaultsFor, effective,
+module.exports = { cleanSeat, cleanStoredSeats, modelIdentity, catalog, defaultsFor, effective, hasRemoteCatalog,
   leadOptions, leadConfiguration, resolveSeat, agentAlias, concreteAlias, seatIssues, rankOf };

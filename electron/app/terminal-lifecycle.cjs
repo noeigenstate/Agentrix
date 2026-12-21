@@ -126,15 +126,23 @@ function restoreTerminal(deps, id) {
   // (the seat was changed while the pane was not running) is resumed where it was and then moved to the seat with a
   // handoff, like any seat change: the settings never name a lead other than the one that runs.
   const reconcileLead = () => {
-    if (found?.project.kind === 'ssh') return;
     if (saved?.pendingLeadSwitch) return void deps.nativeSessions?.reconcileRestored?.(id, saved.pendingLeadSwitch, saved.threadId)?.catch(deps.report);
     const seat = saved?.nativeTransport && deps.routing?.seatsInfo?.(found?.project.id)?.leadAgent;
     if (seat && seat !== agent) void deps.nativeSessions?.reconcileLead?.(found.project.id, new Set([id]))?.catch(deps.report);
   };
+  // Only the terminal opened by startup may carry on the interrupted conversation. The network check and the provider's
+  // turn check can both outlast a change of settings or conversation.
+  if (found?.project.kind === 'ssh') {
+    // A cancelled sign-in waits for the owner, without a second prompt from the scheduled restore.
+    if (deps.nativeSessions?.startupBlocked?.(id)) return void deps.restorePlans.delete(id);
+    const threadId = saved?.threadId;
+    const allowContinue = threadId && saved.interrupted === true && deps.store.settings?.restoreSessions === true
+      ? () => deps.store.settings.restoreSessions === true && deps.store.findTerminal(id)?.record.restore?.threadId === threadId : undefined;
+    return void deps.startTerminal(id, { allowContinue });
+  }
   // A saved conversation (an older terminal one included) reopens as a native session; anything else was a plain shell.
-  // An SSH pane opens as its terminal, which reopens the conversation once the server is seen to reach the outside network.
-  if (found?.project.kind !== 'ssh' && (saved?.codex || saved?.nativeTransport)) {
-    if (found) terminalStartPath(deps, found.project, id);
+  if (saved?.codex || saved?.nativeTransport) {
+    terminalStartPath(deps, found.project, id);
     deps.restorePlans.delete(id);
     if (!deps.nativeSessions) throw new Error(nativePolicy?.restoreWithoutNative || deps.t('原生会话暂不可用，请重启 Agentrix。'));
     const interrupted = saved.interrupted === true;
@@ -150,9 +158,6 @@ function restoreTerminal(deps, id) {
       return opened;
     });
   }
-  // The owner cancelled the sign-in, or the server refused this window's own start: opening the terminal would ask again
-  // and clear the reason shown, so the pane waits for the owner.
-  if (found?.project.kind === 'ssh' && deps.nativeSessions?.startupBlocked?.(id)) return void deps.restorePlans.delete(id);
   deps.startTerminal(id);
   reconcileLead();
 }
@@ -176,7 +181,7 @@ function assertTerminalAvailable(deps) {
   if (deps.quitting) throw new Error(translateOf(deps)('没有启动成功。'));
 }
 
-function startTerminal(deps, shellCache, id) {
+function startTerminal(deps, shellCache, id, { allowContinue } = {}) {
   assertTerminalAvailable(deps);
   const process = deps.process || globalThis.process;
   const project = deps.findProject(id);
@@ -213,7 +218,7 @@ function startTerminal(deps, shellCache, id) {
   deps.sessions.set(id, s);
   bindTerminalEvents(deps, s, project, spawned.env);
   // An SSH pane goes on to the Agentrix view, which leaves the owner's own terminal a terminal (electron/features/ssh/view.cjs).
-  if (project.kind === 'ssh') deps.enterSshView?.(id, s, deps.store.findTerminal(id)?.record.ownerShell === true);
+  if (project.kind === 'ssh') deps.enterSshView?.(id, s, deps.store.findTerminal(id)?.record.ownerShell === true, allowContinue);
 }
 
 // The most bytes the server's side writes in one go (Worker.input in integration/remote-worker.py). It drops more without a word, and

@@ -5,7 +5,7 @@ import type { AgentsState, ProjectTerminal, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { openSeats } from '../../shared/routing-command.ts';
-import { holdFirstMessage, takeFirstMessage } from '../../shared/first-message.ts';
+import { draftOf, holdFirstMessage, keepDraft, takeFirstMessage } from '../../shared/first-message.ts';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { TimelineStep, UserMessage } from '../reading/feed-parts';
@@ -34,6 +34,8 @@ const labelOf = (agent: AgentProvider) => adapterOf(agent)!.manifest.label;
 const failed = (): Notice => ({ text: t('没有启动成功。'), retry: true });
 // Main's reason in words; a code nobody put in words (rpc_timeout) is never shown as it is.
 const failedWords = (reason: string) => reasonWords(reason) ?? t('没有启动成功。');
+// Words given back to the box go before those the owner wrote there since: neither is lost or written over.
+const giveBack = (words: string) => (current: string) => current ? `${words}\n\n${current}` : words;
 
 // The orchestrator seat's own CLI, also with conductor mode off. One that is not installed is said, never swapped for another.
 function useSeat(projectId: string) {
@@ -118,7 +120,9 @@ async function startIn(id: string, agent: AgentProvider, remote: boolean, termin
     return opened.ok ? null : { text: failedWords(opened.error), retry: true };
   }
   // The latest conversation is continued only where no other split of the project already runs this CLI: never one conversation twice.
-  const fresh = terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
+  // A pane whose restore saved its own conversation continues that one: main resumes its number, not the newest in the history.
+  const saved = terminals.find(item => item.id === id)?.savedConversation === true;
+  const fresh = !saved && terminals.some(item => item.id !== id && item.agent === agent && (item.cliActive || !!item.agentStarting || !!item.nativeRuntimeSessionId));
   const bridge = nativeBridge();
   if (!bridge) return failed();
   const started = await startNative(bridge, id, agent, fresh).catch(refusal);
@@ -171,15 +175,19 @@ export function LeadStart({
   const told = error && error !== answered ? error : null;
   // The box's own start: on its way while it has no notice. A small card's box keeps it as the card hands it the split that start added.
   const [attempt, setAttempt] = useState<{ notice: Notice | null } | null>(null);
-  const [text, setText] = useState('');
+  const [text, setText] = useState(() => draftOf(terminalId));
   const [asked, setAsked] = useState<{ text: string; at: number } | null>(null);
   const starting = !!attempt && !attempt.notice;
-  // Words a start left waiting for a conversation that never took them (its CLI went away) come back to the box; never those of this box's
-  // own start on its way, which wait under the split it added for the conversation that opens there.
+  // The words not sent are the pane's: a box drawn anew for it starts from them, and a box handed another pane takes them along, after the
+  // words that pane kept. Words a start left waiting for a conversation that never took them (its CLI went away) come back to the box; never
+  // those of this box's own start on its way, which wait under the split it added for the conversation that opens there.
+  const pane = useRef(terminalId);
   useEffect(() => {
-    const back = starting ? null : takeFirstMessage(terminalId);
-    if (back) setText(current => current || back.text);
+    const moved = pane.current !== terminalId, kept = moved ? draftOf(terminalId) : '', back = starting ? null : takeFirstMessage(terminalId);
+    if (moved) { keepDraft(pane.current, ''); pane.current = terminalId; }
+    for (const words of [kept, back?.text]) if (words) setText(giveBack(words));
   }, [terminalId]); // eslint-disable-line react-hooks/exhaustive-deps -- asked once for each pane the box stands for
+  useEffect(() => keepDraft(terminalId, text), [terminalId, text]);
   const scroller = useRef<HTMLDivElement>(null), box = useRef<HTMLTextAreaElement>(null);
   const shown = hints(), hint = useFittingHint(box, shown) || shown.at(-1)!, hintId = `lead-hint-${terminalId}`, fullHint = fullHintProps(shown, hint, hintId);
   const agent = seat === 'unreadable' ? null : seat;
@@ -187,9 +195,9 @@ export function LeadStart({
   const begin = (current: AgentProvider, words: string | null) => {
     setAttempt({ notice: null });
     void startLead(terminalId, projectId, current, remote, split, onAction, words).then(({ notice, id }) => {
-      // A failed start gives the words back, also ones sent while a start of the pane's own was on its way.
+      // A failed start gives the words back, also ones sent while a start of the pane's own was on its way, before any written meanwhile.
       const back = notice ? takeFirstMessage(id) ?? (words === null ? null : { text: words }) : null;
-      if (back) { setText(current => current || back.text); setAsked(null); }
+      if (back) { setText(giveBack(back.text)); setAsked(null); }
       setAttempt({ notice });
     });
   };

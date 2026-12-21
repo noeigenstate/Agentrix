@@ -25,9 +25,15 @@ export function countNewEntries(previous: ReadonlySet<string>, entries: readonly
   return arrived;
 }
 
+// The same entries in the same places, each the same record or one of the same id: only their words changed.
+const sameIds = (before: readonly { id: string }[], after: readonly { id: string }[]) =>
+  before.length === after.length && after.every((entry, index) => entry === before[index] || entry.id === before[index].id);
+
 // The ids of the entries shown now, kept in place from those before: a streamed piece adds nothing and a new message or an earlier page adds only
-// its own, so a long conversation is not copied on every change. A list that lost an entry, or had one in the middle replaced, is read whole.
-export function seeEntries(seen: Set<string>, entries: readonly { id: string }[]): Set<string> {
+// its own, so a long conversation is not copied on every change. shown: the list those ids were read from; when only the words of its entries
+// changed (the last one streaming), the ids are the same and none is looked up. A list that lost an entry, or had one in the middle replaced, is read whole.
+export function seeEntries(seen: Set<string>, entries: readonly { id: string }[], shown?: readonly { id: string }[]): Set<string> {
+  if (shown && seen.size === entries.length && sameIds(shown, entries)) return seen;
   for (let index = entries.length - 1; index >= 0 && !seen.has(entries[index].id); index--) seen.add(entries[index].id);
   for (let index = 0; index < entries.length && !seen.has(entries[index].id); index++) seen.add(entries[index].id);
   // The same count can still hide a swap ([a, b, c] to [a, x, c]): the members are looked up, without a copy, before the set is kept.
@@ -43,7 +49,8 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   const [state, setState] = useState<FollowState>({ stuck: true, unseen: 0 });
   const [readyFor, setReadyFor] = useState<unknown>(null);
   const owner = useRef(conversation);
-  const current = useRef(state), seen = useRef(new Set<string>());
+  // The ids already seen, and the list they were read from (seeEntries).
+  const current = useRef(state), seen = useRef(new Set<string>()), shown = useRef<readonly { id: string }[]>([]);
   const motion = useRef({ frame: 0, smooth: false, userUntil: 0, dragging: false, touchY: null as number | null, previous: null as ScrollMetrics | null });
   const update = useCallback((next: FollowState) => {
     if (next.stuck === current.current.stuck && next.unseen === current.current.unseen) return;
@@ -75,7 +82,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     const node = container.current, body = content.current;
     if (!node || !body) return;
     const scroll = motion.current;
-    owner.current = conversation; seen.current = new Set(); setReadyFor(null);
+    owner.current = conversation; seen.current = new Set(); shown.current = []; setReadyFor(null);
     update({ stuck: true, unseen: 0 });
     scroll.previous = metrics(node);
     pin();
@@ -158,7 +165,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   // before it is revealed, so a change to the list never forces a layout of its own.
   useLayoutEffect(() => {
     const first = !seen.current.size, arrived = countNewEntries(seen.current, entries);
-    seen.current = seeEntries(seen.current, entries);
+    seen.current = seeEntries(seen.current, entries, shown.current); shown.current = entries;
     if (!current.current.stuck && arrived) update({ stuck: false, unseen: current.current.unseen + arrived });
     if (first) pin();
     if (entries.length) setReadyFor(() => conversation);

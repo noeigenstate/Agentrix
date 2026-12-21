@@ -1,6 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createSessionPresentation } = require('../electron/app/session-presentation.cjs');
+const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
 
 const NATIVE_AGENTS = ['claude', 'codex', 'agy'];
 const DEFAULT_MODEL = { claude: 'claude-default', codex: 'codex-default', agy: 'agy-default' };
@@ -34,6 +35,23 @@ function presentation(routing, session, project) {
 const nativeSession = agent => ({ projectId: 'project', terminalId: `terminal-${agent}`, sessionId: agent, agent, nativeStructured: true, status: 'running' });
 const remoteProject = { id: 'project', kind: 'ssh', path: '/srv/work' }, localProject = { id: 'project', path: '/work' };
 const ownSeat = { model: 'own-model', effort: 'high', fast: true };
+
+test('only the latest SSH save can start a queued write or publish a receipt', async () => {
+  const started = Promise.withResolvers(), first = Promise.withResolvers(), writes = [], notices = [];
+  const remote = { connected: true, appliedRouting: { conductor: true },
+    request(_op, { claudeLead }) { writes.push(claudeLead.model); started.resolve(); return first.promise; } };
+  const save = (model, conductor) => refreshRemoteRouting(remote, { model, conductor }, { roles: [model] }, {
+    bound: () => true, failed: assert.fail, changed: modeChanged => notices.push([remote.appliedRouting.roles[0], modeChanged]),
+  });
+  const pending = save('first', false);
+  await started.promise;
+  const queued = save('middle', false), latest = save('latest', true);
+  first.resolve();
+  await pending;
+  assert.deepEqual(remote.appliedRouting, { conductor: true });
+  await Promise.all([queued, latest]);
+  assert.deepEqual([writes, notices, remote.routingPending], [['first', 'latest'], [['latest', false]], undefined]);
+});
 
 for (const project of [localProject, remoteProject]) {
   const where = project.kind === 'ssh' ? 'SSH' : 'local';

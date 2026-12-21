@@ -378,6 +378,24 @@ test('a message the lead got as well adds no bubble of its own: main records it 
   assert.deepEqual(result, { error: null, deliveries: [{ name: '后端', seat: 'backend', status: 'delivered' }, missed], missed: [missed] }, 'the member it never reached, to be named');
 });
 
+test('a message the lead got as well is kept for the lead’s bubble that names it: no bubble of its own, main’s later word and 撤回 reach it, and each member is named', async () => {
+  const calls = [], waiting = seat => ({ target: { seat }, runId: null, status: 'waiting', reason: '离线' });
+  withMain({ send: taken([waiting('review'), waiting('test')]), withdraw: async (...args) => { calls.push(args); return { ok: true, value: undefined }; } });
+  const { DeliveryNotes, withRoomSent } = bubbleParts();
+  await sendToRoom({ projectId: 'p1', terminalId: 'room-both', messageId: 'm-both', text: '都看下', targets: [TEAM[3], TEAM[4]], withLead: true, lead: 'lead-1' });
+  window.dispatchEvent(new CustomEvent('agentrix:room-told', { detail: { terminalId: 'room-both', messages: [{ messageId: 'm-both',
+    deliveries: [{ target: { seat: 'test' }, runId: null, status: 'delivered' }] }] } }));
+  await withdrawFromRoom({ projectId: 'p1', terminalId: 'room-both', messageId: 'm-both', seat: 'review' });
+  const [kept] = roomSent('room-both');
+  assert.deepEqual([kept.lead, kept.deliveries.map(note => note.status), withRoomSent([], roomSent('room-both')).length, calls.length], ['lead-1', ['withdrawn', 'delivered'], 0, 1]);
+  const withdrawn = [], notes = DeliveryNotes({ deliveries: Object.assign([{ name: '审查', seat: 'review', status: 'waiting' }],
+    { withLead: { onWithdraw: delivery => withdrawn.push(delivery.seat) } }) });
+  assert.equal(renderToStaticMarkup(React.createElement(React.Fragment, null, notes)),
+    '<small role="status">等审查上线</small><div class="reading-receipt-actions"><button type="button" class="text-button">撤回给审查的留言</button></div>', 'one member, named: the lead has it too');
+  notes.props.children[1].props.children[0].props.onClick();
+  assert.deepEqual(withdrawn, ['review']);
+});
+
 test('the bubble says whom it went to and each receipt in the pending bubbles’ words, a member that never got it in the warning line', () => {
   const { RoomSentEntries, withRoomSent, missedWords, UserMessage } = bubbleParts();
   const html = messages => renderToStaticMarkup(React.createElement(React.Fragment, null, RoomSentEntries({ messages })));

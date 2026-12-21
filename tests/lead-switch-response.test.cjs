@@ -14,6 +14,7 @@ async function pane(t, busy = true) {
       start() { starts.push(seats.conductor); if (index === 2) replacement.resolve(); },
       resume() { events.push(spec.providerSessionId); restored.push([spec.model, spec.effort, spec.fast]); this.start(); },
       snapshot: () => ({ state: !index && busy ? 'running' : 'idle' }),
+      interrupt() { busy = false; },
       applyRouting({ model }) { models.push(model); },
       close() { closed.push(index); if (index === 1) return retired.promise; },
     };

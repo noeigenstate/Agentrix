@@ -191,6 +191,29 @@ test('Escape told from inside a page’s frame closes the popup, which listens o
   assert.equal(listening.size, 0);
 });
 
+// macOS drops the focus of a clicked frame whose page arrives without telling the window: here the window is never told either.
+test('a frame’s page that arrives after the focus fell to the window behind gives it to the popup, and leaves a focus inside the frame', async t => {
+  const document = { body: {}, activeElement: null }, frame = {}, noop = () => null;
+  stubGlobals(t, { document, window: { addEventListener() {}, removeEventListener() {}, agentrix: {
+    readFile: async () => ({ ok: true, value: { kind: 'html', url: 'project-preview://p/a.html' } }), closePreview: async () => {},
+  } } });
+  let changed; const read = new Promise(resolve => { changed = resolve; });
+  const h = hookHarness('src/features/files/FilePopup.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './FilePreview': {}, './file-popup': {}, './i18n': { t: text => text },
+  }, {}, () => changed());
+  const props = { target: { kind: 'file', projectId: 'p', path: 'a.html' }, onError() {} };
+  h.render('FilePopup', props); await read;
+  const card = h.render('FilePopup', props).result.props.children[1], iframe = card.props.children[1].props.children;
+  let taken = 0;
+  card.props.ref.current = { focus: () => taken++, querySelector: () => null };
+  for (const [at, held, moves] of [[frame, 'the frame', 0], [document.body, 'the window behind', 1]]) {
+    document.activeElement = at; taken = 0;
+    iframe.props.onLoad();
+    assert.equal(taken, moves, `${iframe.type} ${iframe.props.src} arrived with the focus on ${held}`);
+  }
+  h.dispose();
+});
+
 // ---- the file popup in a real browser: marked aria-modal, so the window behind it never takes the focus while it is open ----
 const browserPath = [
   process.env['ProgramFiles(x86)'] && path.join(process.env['ProgramFiles(x86)'], 'Microsoft/Edge/Application/msedge.exe'),
@@ -248,7 +271,9 @@ test('drawn: Tab and Shift+Tab go round the popup’s own controls, a page’s f
   await show('a.txt', textFile, '.file-popup pre');
   await walk('Tab', ['关闭', '文件文本内容', '文件页码', '跳转', '下一页', '末页', '关闭', '文件文本内容']);
   await walk('Shift+Tab', ['关闭', '末页', '下一页']);
-  await show('b.html', { kind: 'html', url: 'data:text/html,<button>inside</button>' }, '.file-popup iframe:not([tabindex])');
+  // The page comes from a site of its own, as a preview's does: a data: address framed in a blank page crashes Chromium on Linux.
+  await page.route('http://preview.test/', route => route.fulfill({ contentType: 'text/html', body: '<button>inside</button>' }));
+  await show('b.html', { kind: 'html', url: 'http://preview.test/' }, '.file-popup iframe:not([tabindex])');
   await walk('Tab', ['关闭', 'IFRAME']);
   await page.frameLocator('.file-popup iframe').locator('button:focus').waitFor();
   await page.keyboard.press('Tab');

@@ -25,7 +25,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
   const said = switched ? (told && warning ? `${t('已切换到 {target}。', { target: switchTargetWord(state) })} ${warning}` : null) : told;
   if (!state || !said) return null;
   const note = { text: said, dismiss: () => dismissSwitchNote(terminalId, state) };
-  const requestId = isCrossCliSwitch(state) && state.phase === 'stable' && state.outcome === 'failed' ? state.requestId : null;
+  const requestId = state.phase === 'stable' && state.outcome === 'failed' ? state.requestId : null;
   const binding = sessionId ?? entry?.model.identity?.runtimeSessionId ?? null;
   const retry = async () => {
     const bridge = nativeBridge();

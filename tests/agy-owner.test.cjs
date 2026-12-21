@@ -173,27 +173,30 @@ test('agy full answers automatically and ask waits for the owner through allow, 
 
 test('agy applies the changed lead model and effort before a queued turn starts', { timeout: 10000 }, async t => {
   const { spec, events, factory, log } = await fixture(t);
-  const router = createRouter({ agy: factory, claude: {}, settings: { get: () => ({}) }, resolveSpec: () => ({ ...spec, permissions: 'ask' }),
-    emit: events.emit });
-  const id = spec.terminalId;
+  const runtime = factory.create({ ...spec, permissions: 'ask' }, events.emit);
   try {
-    const { runtimeSessionId } = await router.start(id, { agent: agy });
+    await runtime.start();
     const opened = approval(events);
-    await router.send(id, runtimeSessionId, { clientMessageId: randomUUID(), text: 'ALLOW' });
+    await send(runtime, 'ALLOW');
     const { requestId } = (await opened).payload;
-    const changed = router.applyRouting(id, { model: neon, effort: 'xhigh' });
+    await runtime.applyRouting({ model: flash, effort: 'low' });
+    assert.equal(runtime.snapshot().state, 'waiting');
+    const draft = await send(runtime, 'keep this'), stopped = done(events);
+    const first = runtime.applyRouting({ model: 'gemini-4-carbon', effort: 'high' });
+    assert.throws(() => runtime.answer(requestId, { decision: 'allow' }), { code: 'request_expired' });
+    assert.ok(events.all.some(event => event.payload.content?.clientMessageId === draft.clientMessageId && event.payload.content.unsent));
     const nextId = randomUUID(), second = events.wait(event => event.type === 'turn.started' && event.payload.clientMessageId === nextId);
-    assert.equal((await router.send(id, runtimeSessionId, { clientMessageId: nextId, text: 'OK' })).status, 'queued');
-    const configured = (await log()).filter(row => row.method === 'session/set_config_option').map(row => row.params.value);
-    assert.ok(!configured.includes(neon) && !configured.includes('xhigh'), 'nothing changes while the turn runs');
-    await router.answer(id, runtimeSessionId, requestId, { decision: 'allow' });
-    assert.partialDeepStrictEqual(await changed, { model: neon, effort: 'xhigh' });
+    assert.equal((await runtime.send({ clientMessageId: nextId, text: 'OK' })).status, 'queued');
+    const changed = runtime.applyRouting({ model: neon, effort: 'xhigh' });
+    assert.equal((await stopped).payload.status, 'interrupted');
+    const [, latest] = await Promise.all([first, changed]);
+    assert.partialDeepStrictEqual(latest, { model: neon, effort: 'xhigh' });
     const { turnId } = await second;
     const finished = event => event.type === 'turn.completed' && event.turnId === turnId;
     assert.partialDeepStrictEqual((events.all.find(finished) ?? await events.wait(finished)).payload, { status: 'completed', terminalReason: 'end_turn' });
-    const methods = (await log()).filter(row => row.method === 'session/set_config_option' || row.method === 'session/prompt');
-    assert.deepEqual(methods.slice(-4).map(row => row.params.value ?? row.params.prompt[0].text), ['ALLOW', neon, 'xhigh', 'OK']);
-  } finally { await router.close(); }
+    const methods = (await log()).filter(row => ['session/cancel', 'session/set_config_option', 'session/prompt'].includes(row.method));
+    assert.deepEqual(methods.slice(-5).map(row => row.params.value ?? row.params.prompt?.[0].text ?? row.method), ['ALLOW', 'session/cancel', neon, 'xhigh', 'OK']);
+  } finally { await runtime.close(); }
 });
 
 test('an owner stop empties the agy queue and gives each message back, while keepQueue runs the next one', { timeout: 15000 }, async t => {

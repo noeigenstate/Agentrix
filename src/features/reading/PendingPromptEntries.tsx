@@ -46,7 +46,7 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
 // imagesOmitted: the message had pictures the session's record could not keep; the words are all there is, and it says so.
 // A CLI's "[Image #N]" words go where their picture shows under them, and stay where it cannot, so the owner still sees there was one.
 // to: the team members a message to the room went to, by name (@后端); deliveries: main's receipt for each, as the room's record keeps it.
-export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[]; deliveries?: readonly DeliveryNote[] };
+export type MessageEntry = ConversationEntry & { imagesOmitted?: boolean; to?: readonly string[]; deliveries?: Receipts };
 // Whom the owner's message went to, as the box showed it: "@后端 @前端" at the start of its words, each name lightly marked.
 export const RoomTo = ({ names }: { names: readonly string[] }) => names.length ? <span className="reading-room-to">
   {names.map((name, index) => <Fragment key={index}>{index > 0 && ' '}<span className="reading-room-mark">@{name}</span></Fragment>)}</span> : null;
@@ -83,22 +83,23 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 // more or drop it. sendNow: the waiting message the owner may send at once by stopping the reply in hand (an agent that
 // cannot read a message mid-turn); the stop is only ever the owner's click.
 // lead: the lead's name, so a message the owner marked for it shows its mark as the box did. onOpenTerminal: the terminal
-// popup, where the owner checks a message whose pictures may or may not have arrived.
+// popup, where the owner checks a message whose pictures may or may not have arrived. receipts: those of the members a message went to as well.
 // A view draws each one as an insert of the conversation (key pending:<id>, keep: true): placed by the time it was sent among the room's items, so one sent
 // while the lead worked stays above what came after it, and never left with the earlier pages, since it may still need the owner.
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
-  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members }: {
+  resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members, receipts = () => undefined }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
   members?: readonly string[];
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
-  onOpenTerminal?: () => void;
+  onOpenTerminal?: () => void; receipts?: (prompt: PendingPrompt) => Receipts | undefined;
 }) {
   return prompts.map(prompt => {
-    const lost = undelivered(prompt), waiting = queued(prompt);
+    const lost = undelivered(prompt), waiting = queued(prompt), said = receipts(prompt);
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
       <UserMessage text={prompt.text} images={prompt.images} lead={lead} members={members} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
+      {said && <DeliveryNotes deliveries={said} />}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
       {lost && <div className="reading-undelivered" role="alert"><small>{prompt.undelivered
         ? t(prompt.imageCount ? '未送达：请重新附加图片后发送。' : '未送达：助手没有收到这条消息') : prompt.imageCount
@@ -134,13 +135,16 @@ export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(deliv
 // What the owner can do about a receipt where the message is still in hand: take back a message waiting for an offline member, or send again to the
 // members it never reached. Only a view that can do it passes it.
 export type ReceiptActions = { onWithdraw?: (delivery: DeliveryNote) => void; onResend?: (failed: readonly DeliveryNote[]) => void };
+// The receipts of a message's members. Those of a message the lead got as well are drawn on the lead's bubble, which the feed draws with no actions of its
+// own: they carry the owner's 撤回 (withLead), and each names its member, since the bubble is the lead's too.
+export type Receipts = readonly DeliveryNote[] & { withLead?: Pick<ReceiptActions, 'onWithdraw'> };
 
 // Main's receipt for each member a message went to, in the pending bubbles' own words and colours: delivered, queued (and behind whom), started,
 // resumed, waiting for an offline member to come online and withdrawn in the quiet status line, and in the warning colour with main's reason when one
 // never arrived; each named when it went to more than one. A waiting message has 撤回 beside it, one that never arrived 重新发送, when the view passes
 // them. A sent bubble and a recorded message share it.
-export function DeliveryNotes({ deliveries, onWithdraw, onResend }: { deliveries: readonly DeliveryNote[] } & ReceiptActions) {
-  const named = deliveries.length > 1, failed = deliveries.filter(delivery => delivery.status === 'failed');
+export function DeliveryNotes({ deliveries, onWithdraw = deliveries.withLead?.onWithdraw, onResend }: { deliveries: Receipts } & ReceiptActions) {
+  const named = deliveries.length > 1 || !!deliveries.withLead, failed = deliveries.filter(delivery => delivery.status === 'failed');
   const quiet = deliveries.filter(delivery => delivery.status !== 'failed'), waiting = onWithdraw ? deliveries.filter(delivery => delivery.status === 'waiting') : [];
   return <>
     {quiet.length > 0 && <small role="status">{quiet.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
@@ -172,9 +176,9 @@ export function RoomSentEntries({ messages, actions }: { messages: readonly Room
 
 // Your messages to members go into the conversation by time, among the room's own items. The bubble sent from here is drawn while this window holds it:
 // it has the receipts and the pictures, so the room leaves its own copy of the message out (room-live's withoutSent). One the history above the
-// switch line draws (`above`, by message id) is the history's to draw.
+// switch line draws (`above`, by message id) is the history's to draw, and one the lead got as well is the lead's bubble (RoomSent.lead).
 export function withRoomSent(inserts: readonly FeedInsert[], messages: readonly RoomSent[], above: ReadonlySet<string> = new Set(),
   actions?: SentActions): readonly FeedInsert[] {
-  return [...inserts, ...messages.filter(message => !above.has(message.messageId))
+  return [...inserts, ...messages.filter(message => !message.lead && !above.has(message.messageId))
     .map(message => ({ key: message.messageId, at: message.at, node: <RoomSentEntries messages={[message]} actions={actions} /> }))];
 }

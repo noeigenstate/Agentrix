@@ -52,9 +52,10 @@ const MAX_SSH_GUIDE_BYTES = MAX_BYTES;
 // only to native sessions (native-session host, session-presentation), and a local native lead's router records its turn;
 // an SSH lead has no record. A terminal lead takes none of these notes.
 const ownerWords = remote => !remote;
-const sshCatalogAgents = adapters().filter(({ manifest }) => manifest.models.sshRoutingCatalog).map(({ manifest }) => manifest.id);
+const sshCatalogAgents = adapters().filter(({ manifest }) => modelSeats.hasRemoteCatalog(manifest)).map(({ manifest }) => manifest.id);
 // CLIs whose models an SSH project offers when the server's own CLI passes its check (Claude Code: this computer's list of models).
 const sshCheckedAgents = adapters().filter(({ manifest }) => manifest.models.sshCheck).map(({ manifest }) => manifest.id);
+const remoteFailure = error => ({ ok: false, reason: String(error?.message || error).slice(0, 300) });
 
 const canonical = file => {
   const resolved = path.resolve(file);
@@ -64,6 +65,15 @@ const canonical = file => {
 function dispatchChoice(choice, catalog, remote) {
   if (choice.fast !== 'ultrafast' || remote && adapterOfModel(choice.model).manifest.models.sshRoutingCatalog) return choice;
   return { ...choice, fast: resolveSeatFast(choice.fast, catalog?.find(row => row.model === choice.model)) };
+}
+
+// A saved seat or an SSH team receipt cannot confirm a model change. Keep launch details only for that same model.
+function currentLead(confirmed, launch) {
+  if (!confirmed) return launch;
+  const model = confirmed.model ?? launch?.model;
+  if (!validModel(model) || confirmed.agent && agentOfModel(model) !== confirmed.agent) return launch;
+  const prior = launch?.model === model ? launch : {};
+  return { ...prior, model, effort: confirmed.effort ?? prior.effort ?? '', ...(confirmed.fast != null && { fast: confirmed.fast }) };
 }
 
 // Only these fields of a native session belong in the guide or its cache key. Its CLI may have no catalog yet.
@@ -381,7 +391,7 @@ class RoutingStore {
 
   leadOptions(projectId, agent, { remote = false } = {}) {
     const info = this.seatsInfo(projectId);
-    if (!info || !remote) return info?.leads[agent] ?? null;
+    if (!info || !remote || info.remoteRefusals[agent]) return info?.leads[agent] ?? null;
     // The SSH shell resolves the CLI on its own host.
     return modelSeats.leadOptions(info.effective, agent, { ...info.installed, [agent]: true }, info.catalog, info.lead, info.routing.remote);
   }
@@ -413,11 +423,26 @@ class RoutingStore {
     return trackModelRuntime(runtime, { local, runtimes, observe: rows => this.observeModels(family, rows) });
   }
 
+  serverChecks(project) {
+    if (!this.remoteChecks.has(project)) this.remoteChecks.set(project, new Map());
+    return this.remoteChecks.get(project);
+  }
+
   remoteCatalog(project) {
     if (project?.kind !== 'ssh') return null;
     if (!this.remoteCatalogs.has(project)) {
       const key = digest(JSON.stringify([project.id, project.ssh, project.path]));
-      const probes = Object.fromEntries(sshCatalogAgents.map(id => [id, () => this.readRemoteModels(project.id, id)]));
+      const checks = this.serverChecks(project);
+      const probes = Object.fromEntries(sshCatalogAgents.map(id => [id, async () => {
+        try {
+          const rows = await this.readRemoteModels?.(project.id, id);
+          checks.delete(id);
+          return rows;
+        } catch (error) {
+          checks.set(id, remoteFailure(error));
+          throw error;
+        }
+      }]));
       const catalog = new ModelCatalog({ dataDir: path.join(this.dataDir, 'routing', 'ssh', key), probes, now: this.now, report: this.report,
         changed: () => { if (this.getProjects().includes(project)) this.publish(); } });
       this.remoteCatalogs.set(project, catalog);
@@ -451,10 +476,9 @@ class RoutingStore {
   // Asks an SSH project's server whether each checked CLI can run there; a changed answer is published.
   async checkServer(project) {
     if (project?.kind !== 'ssh' || !this.checkRemote) return;
-    const checks = this.remoteChecks.get(project) ?? new Map();
-    this.remoteChecks.set(project, checks);
+    const checks = this.serverChecks(project);
     const answers = await Promise.all(sshCheckedAgents.map(async agent => [agent, await this.checkRemote(project.id, agent)
-      .then(() => ({ ok: true }), error => ({ ok: false, reason: String(error?.message || error).slice(0, 300) }))]));
+      .then(() => ({ ok: true }), remoteFailure)]));
     const changed = answers.some(([agent, answer]) => JSON.stringify(checks.get(agent)) !== JSON.stringify(answer));
     for (const [agent, answer] of answers) checks.set(agent, answer);
     if (changed && this.getProjects().includes(project)) this.publish();
@@ -464,31 +488,33 @@ class RoutingStore {
     const entry = this.entry;
     if (!entry?.seats?.length) return null;
     const agents = this.getAgents(), installed = Object.fromEntries(agentIds().map(id => [id, !!agents[id]?.installed]));
-    const remote = this.remoteCatalog(project);
+    const remote = this.remoteCatalog(project), remoteRefusals = {};
     let rows = [...this.modelCatalog.rows(), ...this.getModels()], defaults;
     const localCatalog = modelSeats.catalog(installed, rows);
     const catalogAt = this.modelCatalog.timestamps(), catalogErrors = this.modelCatalog.errors();
     if (remote) {
-      const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps();
+      const observed = remote.rows(), errors = remote.errors(), timestamps = remote.timestamps(), checks = this.serverChecks(project);
       // Keep inherited seats until the first remote inventory supplies defaults of its own.
-      if (sshCatalogAgents.every(agent => timestamps[agent] === null)) {
+      if (sshCatalogAgents.every(agent => timestamps[agent] === null && !errors[agent]) && !checks.size) {
         defaults = modelSeats.defaultsFor(installed, localCatalog, roleIds(entry));
       }
       rows = rows.filter(row => !sshCatalogAgents.includes(agentOfModel(row?.resolvedModel || row?.model || row?.value || ''))).concat(observed);
       for (const agent of sshCatalogAgents) {
-        installed[agent] = observed.some(row => row.family === agent && row.listed);
+        installed[agent] = !errors[agent] && observed.some(row => row.family === agent && row.listed);
+        if (!installed[agent] && (errors[agent] || timestamps[agent] !== null)) {
+          remoteRefusals[agent] = checks.get(agent)?.reason || `远端 ${adapterOf(agent).manifest.label} 未返回可用模型。`;
+        }
         catalogAt[agent] = timestamps[agent];
         if (errors[agent]) catalogErrors[agent] = errors[agent]; else delete catalogErrors[agent];
       }
+      // A checked CLI is the server's to judge: available once its check passed, not judged before the first answer.
+      for (const agent of sshCheckedAgents) {
+        const check = checks.get(agent);
+        installed[agent] = check ? check.ok : true;
+        if (check && !check.ok) remoteRefusals[agent] = check.reason;
+      }
     }
-    // A checked CLI is the server's to judge: available once its check passed, not judged before the first answer.
-    const remoteRefusals = {};
-    if (project?.kind === 'ssh') for (const agent of sshCheckedAgents) {
-      const check = this.remoteChecks.get(project)?.get(agent);
-      installed[agent] = check ? check.ok : true;
-      if (check && !check.ok) remoteRefusals[agent] = check.reason;
-    }
-    const catalog = remote ? modelSeats.catalog(installed, rows) : localCatalog;
+    const catalog = remote ? modelSeats.catalog(installed, rows, remoteRefusals) : localCatalog;
     defaults ??= modelSeats.defaultsFor(installed, catalog, roleIds(entry));
     const stored = isRecord(this.options.routing) ? { ...this.options.routing } : {};
     for (const field of ['local', 'trust']) {
@@ -559,17 +585,16 @@ class RoutingStore {
     const { config, source } = this.routingSelection(context, project, review);
     const activeConfig = config ?? template;
     const team = resolveTeam(entry, activeConfig, defaults), effective = team.effective;
-    const snapshot = binding && (!projectId || binding.projectId === projectId) ? this.sessionSnapshot(binding.projectId, binding.sessionId) : null;
+    const session = project && binding?.projectId === project.id ? binding : null;
+    const snapshot = session && this.sessionSnapshot(session.projectId, session.sessionId);
     const roles = team.team.map(item => item.row);
-    const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog, project?.kind === 'ssh');
-    const runningLead = snapshot?.seatsMap?.[lead];
-    const agent = runningLead && agentOfModel(runningLead.model), remote = project?.kind === 'ssh';
-    // A seat that moved to another CLI leaves this conversation on the model it runs, not on its CLI's default.
-    const restartLead = agent && agent === leadConfig.leadAgent && leadConfig.leads[agent];
-    const applied = snapshot && binding.appliedRouting;
-    const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: restartLead || runningLead } : null;
+    const remote = project?.kind === 'ssh';
+    const leadConfig = modelSeats.leadConfiguration(effective, lead, installed, catalog, remote, context.remoteRefusals);
+    const runningLead = currentLead(session?.confirmedLead, snapshot?.seatsMap?.[lead]);
+    const applied = remote ? session?.appliedRouting : null;
+    const current = runningLead ? { ...(applied?.effective ?? effective), [lead]: runningLead } : null;
     return { seats: team.seats, roles, shippedOrder: team.shippedOrder, lead, authors: team.authors, fresh: team.fresh,
-      ...leadConfig, defaults, template, config, routing: source, conductor: !!activeConfig.conductor,
+      ...leadConfig, defaults, template, config, routing: source, conductor: applied?.conductor ?? !!activeConfig.conductor,
       effective, current, currentRoles: current ? applied?.roles ?? roles : null,
       catalog, installed, issues: modelSeats.seatIssues(effective, catalog, remote),
       catalogAt: context.catalogAt, catalogErrors: context.catalogErrors, remoteRefusals: context.remoteRefusals };

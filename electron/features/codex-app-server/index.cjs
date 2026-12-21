@@ -377,7 +377,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyCursor = null;
-      let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null, settingsUpdateSeq = 0;
+      let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null;
+      let routing = null, routingGeneration = 0, updatingRoute = null, startingTurn = null, stoppingTurn = null;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
       let permissionProbe = null, probing = null, timedOutProbes = 0;
       // Whether this thread started with a writable sandbox Codex applied: on local Windows only such a thread has a Windows sandbox to run "ask" in.
@@ -393,6 +394,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         // The transport can report the loss before the pending input settles.
         if (value === 'disconnected' && (closed || state === value)) return;
         state = value;
+        if (value === 'disconnected') stoppingTurn?.reject(new Error('disconnected'));
         if (['stopping', 'stopped', 'failed', 'disconnected'].includes(value)) events.publish('context.compacting', { active: false });
         events.publish('session.state', { state, reason });
       };
@@ -428,6 +430,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         // The acknowledgement still counts as delivery if the process exited in the same read.
         if (closed || state === 'disconnected' || finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
+        startingTurn?.resolve();
         const entry = receipts.get(clientMessageId);
         if (entry) entry.turnId = turn.id;
         events.publish('turn.started', { origin, clientMessageId }); setState('running');
@@ -442,17 +445,26 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         });
       }
       async function sendTurn(params) {
-        const requested = tierOfFast(spec.fast);
-        const { result, serviceTier } = await requestWithServiceTier(value => rpc.request('turn/start', value), {
-          ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
-          // A policy here would replace the profile. Only the old read-only sandbox needs network access restored per turn.
-          ...(legacyReadOnly && { sandboxPolicy: { type: 'readOnly', networkAccess: true } }),
-        });
-        if (serviceTier !== requested && tierOfFast(spec.fast) === requested) {
-          threadResponse = { ...threadResponse, serviceTier };
-          publishRouting({ model: threadResponse.model ?? null, effort: threadResponse.reasoningEffort ?? null, fast: fastFromTier(serviceTier) });
+        const requested = tierOfFast(spec.fast), generation = routingGeneration;
+        const starting = startingTurn = Promise.withResolvers();
+        try {
+          const { result, serviceTier } = await requestWithServiceTier(value => {
+            if (generation !== routingGeneration) throw new Error('routing_changed');
+            return rpc.request('turn/start', value);
+          }, {
+            ...params, model: spec.model ?? null, effort: spec.effort ?? null, serviceTier: requested,
+            // A policy here would replace the profile. Only the old read-only sandbox needs network access restored per turn.
+            ...(legacyReadOnly && { sandboxPolicy: { type: 'readOnly', networkAccess: true } }),
+          });
+          if (generation === routingGeneration && serviceTier !== requested && tierOfFast(spec.fast) === requested) {
+            threadResponse = { ...threadResponse, serviceTier };
+            publishRouting({ model: threadResponse.model ?? null, effort: threadResponse.reasoningEffort ?? null, fast: fastFromTier(serviceTier) });
+          }
+          started(result.turn);
+        } finally {
+          starting.resolve();
+          if (startingTurn === starting) startingTurn = null;
         }
-        return result;
       }
       // Steered items can omit clientId. Match within the named turn, in send order for identical inputs, and keep
       // the item binding across started/completed and duplicate notices. A later send must not claim an earlier echo.
@@ -485,6 +497,31 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         events.notification(method, { ...params, item: { ...item, content, clientId: entry.id } });
         if (method === 'item/completed') inputReceipt(entry.id, 'consumed', entry.turnId);
       }
+      function settingsUpdated({ threadId, turnId, threadSettings: settings }) {
+        if (threadId !== events.binding.providerSessionId || turnId && (finished.has(turnId) || turnId !== events.binding.turnId)) return;
+        if (settings.sandboxPolicy || settings.approvalPolicy || Object.hasOwn(settings, 'approvalsReviewer')) {
+          permissionEvidence = [settings.sandboxPolicy, settings.approvalPolicy, settings.approvalsReviewer];
+          threadResponse = { ...threadResponse, ...(settings.sandboxPolicy && { sandbox: settings.sandboxPolicy }),
+            ...(settings.approvalPolicy && { approvalPolicy: settings.approvalPolicy }), ...(settings.approvalsReviewer && { approvalsReviewer: settings.approvalsReviewer }) };
+        }
+        settingsSeen?.(settings, threadId);
+        if (routing && !updatingRoute) return;
+        const target = updatingRoute ?? spec;
+        const { model, effort, serviceTier } = settings;
+        const fast = serviceTier === null && target.fast ? false : fastFromTier(serviceTier);
+        // A settings notice need not carry a turn id. After a switch, only the new seat can supply evidence.
+        if (routingGeneration && (target.model != null && model !== target.model || target.effort != null && effort !== target.effort)) return;
+        if (routingGeneration && fast != null && target.fast != null && fast !== target.fast
+          && (!(updatingRoute || turnId) || !fastDowngraded({ fast }, target))) return;
+        if (updatingRoute) {
+          // A repeated default can be a real downgrade. Keep the last matching notice until the reply.
+          target.report = { model, effort, serviceTier, fast };
+          return;
+        }
+        if (model == null && effort == null && serviceTier === undefined) return;
+        threadResponse = { ...threadResponse, model, reasoningEffort: effort, serviceTier };
+        publishRouting({ model: model ?? null, effort: effort ?? null, fast });
+      }
       function notification(method, params) {
         if (closed) return;
         if (method === 'codex/event/item_completed' && params.msg?.item?.kind === 'image_gen.generation') {
@@ -498,21 +535,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
         if (['thread/closed', 'thread/unsubscribed'].includes(method) && params.threadId === permissionProbe?.target.thread.id) permissionProbe = null;
         if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
-        if (method === 'thread/settings/updated' && params.threadSettings) {
-          if (params.threadId !== events.binding.providerSessionId) return;
-          const settings = params.threadSettings;
-          ++settingsUpdateSeq;
-          if (settings.sandboxPolicy || settings.approvalPolicy || Object.hasOwn(settings, 'approvalsReviewer')) {
-            permissionEvidence = [settings.sandboxPolicy, settings.approvalPolicy, settings.approvalsReviewer];
-          }
-          threadResponse = { ...threadResponse, model: settings.model, reasoningEffort: settings.effort, serviceTier: settings.serviceTier,
-            ...(settings.sandboxPolicy ? { sandbox: settings.sandboxPolicy } : {}), ...(settings.approvalPolicy ? { approvalPolicy: settings.approvalPolicy } : {}),
-            ...(settings.approvalsReviewer ? { approvalsReviewer: settings.approvalsReviewer } : {}) };
-          settingsSeen?.(settings, params.threadId);
-          const fast = settings.serviceTier === null && (requestedFast ?? spec.fast) ? false : fastFromTier(settings.serviceTier);
-          publishRouting({ model: settings.model ?? null, effort: settings.effort ?? null, fast });
-          return;
-        }
+        if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
           || ['thread/tokenUsage/updated', 'turn/plan/updated', 'turn/diff/updated'].includes(method))) executionSeen = true;
         if (method === 'skills/changed') { ++skillsGeneration; skills = null; skillsRead = null; }
@@ -521,7 +544,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           const turn = params.turn, id = turnId(turn);
           if (typeof id !== 'string' || finished.has(id) || id !== events.binding.turnId) return;
           finished.add(id); active = false; requests.cancelAll();
-          const outcome = turnCompletion(turn, currentUsage);
+          const interrupted = stoppingTurn?.id === id;
+          if (interrupted) stoppingTurn.resolve();
+          const outcome = turnCompletion(interrupted ? { ...turn, status: 'interrupted', error: null } : turn, currentUsage);
           const scope = spec.scopeId || spec.runtimeSessionId, previous = scopes.get(scope);
           const limited = outcome.status === 'failed' && ['usageLimitExceeded', 'rateLimitExceeded'].includes(outcome.terminalReason);
           if (limited || previous?.notice && outcome.status === 'completed' && !outcome.error && !manualCommand) {
@@ -558,7 +583,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         }
       }
       async function resetLimit(entry, failedTurnId) {
-        if (!canReset || closed) return;
+        if (!canReset || closed || routing) return;
         if (entry) resetRetry = { entry, turnId: failedTurnId };
         if (resetting) return;
         const reused = lastReset?.turnId === failedTurnId && lastReset.result.confirmed;
@@ -584,8 +609,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             resetCredit: { status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, confirmed: !!result.confirmed } } }, { itemId: randomUUID() });
           if (!retry) return;
           entry.retried = true; clientMessageId = entry.id; origin = 'user';
-          const response = await sendTurn({ threadId: events.binding.providerSessionId, clientUserMessageId: entry.id, input: entry.input });
-          started(response.turn); inputReceipt(entry.id, 'delivered');
+          await sendTurn({ threadId: events.binding.providerSessionId, clientUserMessageId: entry.id, input: entry.input });
+          inputReceipt(entry.id, 'delivered');
         }).catch(error => {
           if (!entry?.retried) return;
           inputReceipt(entry.id, error.uncertain ? 'unknown' : 'rejected');
@@ -619,7 +644,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           detached: process.platform !== 'win32', stdio: ['pipe', 'pipe', 'pipe'] });
         rpc = createRpc(child, { timeout: spec.rpcTimeoutMs || 8000, onMessage: observeMessage, onNotification: notification,
           onDropped: bytes => events.publish('item.dropped', { reason: 'too_large', bytes }),
-          onRequest: message => requests.open(message), onDisconnect: reason => {
+          onRequest: message => routing || finished.has(message.params?.turnId) ? rpc.reject(message.id) : requests.open(message), onDisconnect: reason => {
             if (closed || isReconnecting()) return;
             permissionProbe = null; permissionEvidence = null; timedOutProbes = 0;
             requests?.cancelAll(); releaseTurnInputs(turnEntries); setState('disconnected', reason);
@@ -975,9 +1000,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           receipts.delete(oldest[0]);
         }
         const promise = sending.catch(() => {}).then(async () => {
-          await changingOptions;
+          await (routing || changingOptions);
           // Whoever switched the mode, no turn starts on a thread opened for the other one.
           if (!active) await applyMode();
+          while (routing) await routing;
           if (!rpc || closed || !['idle', 'running', 'waiting'].includes(state)) throw new Error('session_unavailable');
           const clientId = input.clientMessageId;
           if (unsupported.has(name)) throw new Error(translate('原生模式暂不支持这个命令'));
@@ -996,30 +1022,30 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               const skill = skills?.get(command[1]);
               if (skill) userInput.push({ type: 'skill', name: command[1], path: skill.path });
             }
-            const steering = active;
+            while (routing) await routing;
+            const steering = active, generation = routingGeneration;
             const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
             if (steering) entry.turnId = events.binding.turnId;
             entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
             if (canReset) entry.input = userInput;
             clientMessageId = clientId; origin = 'user';
             const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
-            const startTurn = () => sendTurn(base);
             let result, newTurn = !steering;
-            try { result = steering ? await rpc.request('turn/steer', { ...base, expectedTurnId: events.binding.turnId }) : await startTurn(); }
+            try { result = steering ? await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId }) : await sendTurn(base); }
             catch (error) {
-              if (!steering || error.uncertain || error.code !== -32602) throw error;
+              if (!steering || error.uncertain || error.code !== -32602 || generation !== routingGeneration) throw error;
               const read = await rpc.request('thread/read', { threadId: events.binding.providerSessionId, includeTurns: false });
               const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-              const previous = page?.data?.find(turn => turn.id === events.binding.turnId);
+              if (generation !== routingGeneration) throw error;
+              const previous = page?.data?.find(turn => turn.id === entry.turnId);
               if (read?.thread?.id !== events.binding.providerSessionId || read.thread.status?.type !== 'idle' || !['completed', 'failed', 'interrupted'].includes(previous?.status)) throw error;
               // Only an explicit rejected steer plus an idle thread proves the input did not execute.
               notification('turn/completed', { turn: previous });
               turnEntries.add(entry);
               if (canReset) entry.input = userInput;
-              newTurn = true; result = await startTurn();
+              newTurn = true; await sendTurn(base);
             }
-            if (newTurn) started(result.turn);
-            else if (result?.turnId !== events.binding.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
+            if (!newTurn && result?.turnId !== entry.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
             // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
             const status = !newTurn && input.internal === true ? 'consumed' : 'delivered';
             inputReceipt(clientId, status);
@@ -1045,55 +1071,71 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       }
       // The owner's session also reports the permissions it runs with now; the router keeps them for its next conversation.
       const permissionsField = () => ownPermissions() ? { permissions: spec.permissions } : {};
+      async function stopForRouting() {
+        if (!active && startingTurn) await startingTurn.promise;
+        if (!active) { requests?.cancelAll(); return; }
+        if (stoppingTurn) return stoppingTurn.task;
+        const stop = stoppingTurn = { id: events.binding.turnId, ...Promise.withResolvers() };
+        const timer = timers.setTimeout(() => stop.reject(new Error('interrupt_timeout')), spec.rpcTimeoutMs || 8000);
+        // An interrupt reply only acknowledges the request. The next input must wait for this turn's completion.
+        stop.task = Promise.all([interrupt(), stop.promise]).finally(() => {
+          timers.clearTimeout(timer);
+          stoppingTurn = null;
+        });
+        return stop.task;
+      }
+      async function updateRoute({ model, effort, fast }, generation) {
+        assertOpen();
+        if (generation !== routingGeneration) return optionsSnapshot();
+        const threadId = events.binding.providerSessionId;
+        if (!rpc || !threadId || state === 'disconnected' || active) throw new Error('session_unavailable');
+        const params = { threadId, ...(model != null && { model }), ...(effort != null && { effort }),
+          ...(fast !== undefined && { serviceTier: tierOfFast(fast) }) };
+        const target = { model, effort, fast };
+        let serviceTier = params.serviceTier;
+        try {
+          if (Object.keys(params).length > 1) {
+            const update = value => {
+              // An in-process peer can answer inside write(). A queued write must ignore notices until it actually goes out.
+              let written = false;
+              updatingRoute = target; target.report = null;
+              const pending = rpc.request('thread/settings/update', value, undefined, {
+                onWritten() { written = true; updatingRoute = target; },
+              });
+              if (!written) updatingRoute = null;
+              return pending;
+            };
+            ({ serviceTier } = await requestWithServiceTier(update, params));
+          }
+        } catch (error) {
+          // Older servers accept the seat only on turn/start.
+          if (error.uncertain || ![-32601, -32602].includes(error.code)) throw error;
+        } finally { updatingRoute = null; }
+        assertOpen();
+        if (generation !== routingGeneration) return optionsSnapshot();
+        requestedFast = fast;
+        Object.assign(spec, { model, effort, fast });
+        const applied = target.report ?? { model, effort, serviceTier, fast: fastFromTier(serviceTier) };
+        if (serviceTier !== params.serviceTier && applied.fast == null) Object.assign(applied, { serviceTier, fast: fastFromTier(serviceTier) });
+        threadResponse = { ...threadResponse, model: applied.model, reasoningEffort: applied.effort, serviceTier: applied.serviceTier };
+        publishRouting({ model: applied.model ?? null, effort: applied.effort ?? null, fast: applied.fast });
+        return optionsSnapshot();
+      }
       async function applyRouting({ model, effort, fast }) {
-        if (closed || !rpc || !events.binding.providerSessionId) {
+        assertOpen();
+        if (state === 'stopped' && !rpc) {
           requestedFast = fast;
           Object.assign(spec, { model, effort, fast });
           return optionsSnapshot();
         }
-        const previous = changingOptions;
-        const task = previous.catch(() => {}).then(async () => {
-          const prior = { model: spec.model, effort: spec.effort, fast: spec.fast }, priorFast = requestedFast;
-          requestedFast = fast;
-          Object.assign(spec, { model, effort, fast });
-          if (closed || !rpc || !events.binding.providerSessionId) return optionsSnapshot();
-          const seq = settingsUpdateSeq;
-          if (!active && state === 'idle') {
-            const params = {
-              threadId: events.binding.providerSessionId,
-              ...(spec.model != null ? { model: spec.model } : {}),
-              ...(spec.effort != null ? { effort: spec.effort } : {}),
-              ...(spec.fast !== undefined ? { serviceTier: tierOfFast(spec.fast) } : {}),
-            };
-            if (Object.keys(params).length > 1) {
-              try {
-                const { serviceTier } = await requestWithServiceTier(value => rpc.request('thread/settings/update', value), params);
-                if (!closed && settingsUpdateSeq === seq && serviceTier !== params.serviceTier) {
-                  threadResponse = { ...threadResponse, serviceTier };
-                  publishRouting({ model: model ?? null, effort: effort ?? null, fast: fastFromTier(serviceTier) });
-                  return optionsSnapshot();
-                }
-              }
-              catch (error) {
-                if (![-32601, -32602].includes(error?.code)) {
-                  if (settingsUpdateSeq === seq) {
-                    requestedFast = priorFast;
-                    Object.assign(spec, prior);
-                  }
-                  throw error;
-                }
-              }
-            }
-          }
-          if (!closed && settingsUpdateSeq === seq) {
-            events.publish('routing.updated', {
-              declared: { model: spec.model ?? null, effort: spec.effort ?? null, fast: spec.fast ?? null },
-              effective: { model: threadResponse?.model ?? null, effort: threadResponse?.reasoningEffort ?? null, fast: fastFromTier(threadResponse?.serviceTier) },
-              observed: { model: null, effort: null, fast: null }, reason: null,
-            });
-          }
-          return optionsSnapshot();
-        });
+        if (!routing && threadResponse && model === spec.model && effort === spec.effort && fast === spec.fast && model === threadResponse.model
+          && effort === threadResponse.reasoningEffort && fast === fastFromTier(threadResponse.serviceTier)) return optionsSnapshot();
+        const generation = ++routingGeneration;
+        if (resetRetry) { delete resetRetry.entry.input; resetRetry = null; }
+        const task = Promise.all([changingOptions, threadReady, stopForRouting()])
+          .then(() => updateRoute({ model, effort, fast }, generation))
+          .finally(() => { if (routing === task) routing = null; });
+        routing = task;
         changingOptions = task.then(() => {}, () => {});
         return task;
       }
@@ -1250,17 +1292,21 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       }
       async function interrupt() {
         if (closed || !rpc) return;
+        const turnId = active && events.binding.turnId;
         requests.cancelAll({ resume: true });
-        if (active) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId });
+        if (turnId) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId });
       }
       // Only an explicit close publishes stopped: the pane consumes it as a request to forget automatic restore.
       async function shutdown(failure) {
         if (closed) return;
         closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort();
+        stoppingTurn?.reject(new Error('session_closed'));
         if (!failure) setState('stopping');
         requests?.cancelAll();
         releaseTurnInputs(turnEntries);
-        if (active && rpc) { try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {} }
+        if (active && rpc && !stoppingTurn) {
+          try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {}
+        }
         rpc?.close();
         try { await stopChild(child, { onTreeStopFailure }); }
         finally {

@@ -273,6 +273,8 @@ test('an interrupt keeps a background child whose task id differs from its agent
   const stops = reports.filter(signal => signal.kind === 'stop');
   assert.deepEqual(stops.map(signal => signal.agentId), ['foreground']);
   assert.equal(stops[0].outcome, 'killed');
+  await runtime.session.stopBackground();
+  assert.equal(runtime.session.activity().count, 1, 'a query without stopTask cannot confirm a background stop');
   assert.equal(runtime.fake.closes.length, 0);
 });
 

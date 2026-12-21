@@ -26,6 +26,15 @@
 .native-panel-body { flex: 1; min-height: 0; overflow-y: auto; padding: 0 18px 6px; background: var(--bg-menu); }
 .native-panel-foot { display: flex; align-items: center; gap: 8px; padding: 10px 12px 12px 18px; border-top: 1px solid var(--divider); color: var(--text-3); font-size: 12px; }
 .native-panel-foot kbd { padding: 2px 5px; border-bottom-width: 2px; color: var(--text-2); font-weight: 400; }
+/* A low area (a short card, or the window zoomed to 150%): the 120px above the panel would leave its words no room. The gap shrinks to the 12px below
+   as the area does (228px is the panel's height at the query's edge, 360 − 132), and the panel scrolls whole under its head: the title and its buttons
+   stay, the words and the footer move. The scrim is the area's own size, so it can be the container the height is read from. */
+.native-panel-scrim { container-type: size; }
+@container (max-height: 360px) {
+  .native-panel { max-height: max(calc(100% - 132px), min(calc(100% - 24px), 228px)); overflow-y: auto; }
+  .native-panel-head { position: sticky; top: 0; z-index: 1; }
+  .native-panel-body { flex: none; overflow: visible; }
+}
 
 /* The one number the command is about, with its bar. */
 .native-panel-hero { display: flex; align-items: flex-end; gap: 14px; padding: 4px 0 14px; }

@@ -15,6 +15,8 @@ const location = session => ({ agent: session.spec.agent, path: session.path });
 const sameLocation = (left, right) => left.agent === right.agent && left.path === right.path;
 const sameTarget = (left, right) => sameLocation(left, right) && (left.model ?? null) === (right.model ?? null)
   && (left.effort ?? null) === (right.effort ?? null) && (left.fast ?? false) === (right.fast ?? false) && left.team === right.team;
+const destination = (source, target) => ({ fromAgent: source.agent, toAgent: target.agent, toModel: target.model ?? null,
+  toEffort: target.effort ?? null, toFast: target.fast ?? false });
 const missingHandoff = () => Object.assign(new Error('无法保存交接文件，已保留原会话。'), { code: 'handoff_file_unavailable', beforeInput: true });
 const sourceBusy = () => Object.assign(new Error('switch_source_busy'), { code: 'switch_source_busy' });
 function readableHandoff(file) {
@@ -56,7 +58,7 @@ async function withinDeadline(run, timeoutMs, code, signal) {
 // The source remains bound until the prepared destination commits.
 function createSwitches({
   list, choose, observe, prepare, publish, prepareHandoff, reserveLeadHandoff, checkTarget, retire = async () => {},
-  savePendingLeadSwitch = () => {},
+  savePendingLeadSwitch = () => {}, stopSource,
   retryMs = 1000, maxRetries = 4, handoffTimeoutMs = 15000, prepareHandoffTimeoutMs = 2000, checkTargetTimeoutMs = 15000,
 }) {
   const entries = new Map(), cleaning = new Set();
@@ -80,7 +82,7 @@ function createSwitches({
     if (background && patch.background?.known === background.known && patch.background.count === background.count) patch = { ...patch, background };
     if (Object.entries(patch).every(([key, value]) => entry.state[key] === value)) return;
     entry.state = { ...entry.state, ...patch, revision: (entry.state.revision ?? 0) + 1 };
-    if (fromAgent && phase !== 'stable' && entry.state.phase === 'stable') savePendingLeadSwitch(entry.session.spec.terminalId, null);
+    if (fromAgent && fromAgent !== entry.state.toAgent && phase !== 'stable' && entry.state.phase === 'stable') savePendingLeadSwitch(entry.session.spec.terminalId, null);
     return publish(entry.session, structuredClone(entry.state));
   }
   function fail(entry, error) {
@@ -94,7 +96,7 @@ function createSwitches({
     }
     const failure = describeFailure(error);
     if (!entry.state.fromAgent && error?.beforeInput === true) delete failure.cause;
-    const retry = entry.state.fromAgent && failure.cause !== 'switch_source_ended';
+    const retry = entry.state.fromAgent && !entry.routing && failure.cause !== 'switch_source_ended';
     return update(entry, { phase: 'stable', requestId: retry ? randomUUID() : null, ...failure, outcome: 'failed' });
   }
   async function handoffExpired(entry, version) {
@@ -118,7 +120,7 @@ function createSwitches({
     void handoffExpired(entry, version).catch(error => { if (entry.state.changeId === version) fail(entry, error); });
   }
   function kick(entry) {
-    if (closed || entry.cancelled) return;
+    if (closed || entry.cancelled || entry.routing) return;
     if (entry.task) { entry.again = true; return; }
     const version = entry.state.changeId;
     entry.task = Promise.resolve().then(() => advance(entry)).catch(error => {
@@ -133,7 +135,12 @@ function createSwitches({
       if (entry.again) { entry.again = false; kick(entry); }
     });
   }
-  function activityOf(entry) { return entry.recovery ? idle : observe(entry.session, entry.target); }
+  function activityOf(entry) {
+    if (entry.recovery) return idle;
+    const activity = observe(entry.session, entry.target);
+    // The router owns interruption and retirement. No old queue or background event can reopen its input gate.
+    return entry.stopping ? { ...idle, providerSessionId: activity.providerSessionId } : activity;
+  }
   function refreshIdentity(entry, activity) {
     const { spec } = entry.session;
     if (!activity.providerSessionId || spec.providerSessionId === activity.providerSessionId) return;
@@ -166,6 +173,7 @@ function createSwitches({
     const current = () => !closed && !entry.cancelled && entry.warm === warm && !signal.aborted;
     // Each fresh conversation has its own runtime and handoff file. Reap superseded starts in parallel.
     warm.task = Promise.resolve().then(async () => {
+      await entry.stopping;
       await withinDeadline(() => checkTarget?.(session, target, signal), checkTargetTimeoutMs, 'switch_target_timeout', signal);
       if (!current()) return;
       warm.checked = true;
@@ -370,7 +378,7 @@ function createSwitches({
     entry.target = { ...location(entry.recovery), model: entry.recovery.spec.model };
     update(entry, { changeId: ++changeId, target: entry.target.path, phase: 'preparing', requestId: null,
       reason: restoringSession, cause: undefined, outcome: undefined,
-      fromAgent: crossed ? source.agent : undefined, toAgent: crossed ? failed.agent : undefined, toModel: crossed ? failed.model ?? null : undefined,
+      ...(crossed && destination(source, failed)),
       previousSession: crossed ? { agent: source.agent, providerSessionId: source.providerSessionId ?? null } : undefined });
     kick(entry);
   }
@@ -386,21 +394,25 @@ function createSwitches({
   }
   function startChange(entry, session, { target, legacy, unavailable }) {
     if (entry.attempt) abort(entry);
-    Object.assign(entry, { session, target, legacy, unavailable, choice: null, handoff: null, projectHandoff: null,
+    if (entry.handoff && session.record) session.record.handoff = entry.handoff;
+    Object.assign(entry, { session, target, legacy, unavailable, choice: null, handoff: null, projectHandoff: null, stopping: null,
       history: null, warmRestarts: 0, attempt: new AbortController() });
     const crossProvider = session.spec.agent !== target.agent;
     const staying = sameLocation(location(session), target) && (!unavailable || !session.record);
     const patch = { changeId: ++changeId, current: session.path, target: target.path,
       phase: staying ? 'stable' : 'waiting-turn',
       background: { known: false, count: null }, requestId: null, reason: unavailable,
-      ...(crossProvider && { fromAgent: session.spec.agent, toAgent: target.agent, toModel: target.model ?? null,
+      ...(crossProvider && { ...destination(session.spec, target),
         previousSession: { agent: session.spec.agent, providerSessionId: session.spec.providerSessionId ?? null } }) };
     if (crossProvider || entry.state?.fromAgent) {
       savePendingLeadSwitch(session.spec.terminalId, crossProvider ? { fromAgent: session.spec.agent, toAgent: target.agent } : null);
     }
     if (entry.state || crossProvider) { entry.state = {}; update(entry, patch); }
     else entry.state = patch;
-    if (crossProvider) startWarmup(entry);
+    if (crossProvider) {
+      entry.stopping = stopSource?.(session.record);
+      startWarmup(entry);
+    }
     if (!staying) kick(entry);
   }
   function reconcile(retryFailed = false) {
@@ -414,6 +426,11 @@ function createSwitches({
       if (entry && entry.session.identity !== session.identity && !entry.task) { remove(entry); entry = null; }
       const decision = decisionFor(session), { target, unavailable } = decision;
       const retry = typeof retryFailed === 'function' ? retryFailed(session, target) : retryFailed;
+      if (entry?.routing) {
+        if (sameLocation(location(session), target) && !unavailable) continue;
+        remove(entry);
+        entry = null;
+      }
       if (entry?.recovery) {
         if (!sameTarget(entry.rejectedTarget, target) || retry) entry.reconcileAfterCommit = retryFailed || (() => false);
         continue;
@@ -444,17 +461,54 @@ function createSwitches({
       && candidate.spec.skillSessionId === session.spec.skillSessionId && candidate.spec.runtimeSessionId === session.spec.runtimeSessionId);
     if (!current) return false;
     const decision = decisionFor(current);
-    if (decision.target.agent !== state.toAgent || (decision.target.model ?? null) !== state.toModel) return false;
+    if (!sameTarget(decision.target, entry.target)) return false;
     startChange(entry, current, decision);
     return true;
   }
   return {
     reconcile,
+    // In-place changes have no draft exchange. They still share the pane's sequence, cancellation and input gate.
+    async route(session, options, apply) {
+      const { terminalId: id } = session.spec, prior = entries.get(id);
+      if (prior) {
+        if (prior.handoff) session.record.handoff = prior.handoff;
+        if (prior.state.fromAgent && prior.state.fromAgent !== prior.state.toAgent) savePendingLeadSwitch(id, null);
+        remove(prior);
+      }
+      const target = { ...location(session), ...options };
+      const entry = { session, target, routing: true, state: {}, attempt: new AbortController() };
+      entries.set(id, entry);
+      update(entry, { changeId: ++changeId, current: session.path, target: session.path, phase: 'switching',
+        ...destination(session.spec, target), background: idle.background, requestId: null, reason: null });
+      const { signal } = entry.attempt;
+      const task = (async () => {
+        try {
+          const result = await apply(signal);
+          if (signal.aborted) return null;
+          if (result.session) entry.session = result.session;
+          await update(entry, { phase: 'stable', outcome: 'switched' });
+          return result.value;
+        } catch (error) {
+          if (signal.aborted) return null;
+          await fail(entry, error);
+          throw error;
+        }
+      })();
+      entry.task = task;
+      cleaning.add(task);
+      try { return await task; } finally { entry.task = null; cleaning.delete(task); }
+    },
     observe(id) {
       const entry = entries.get(id);
       if (entry && entry.state.phase !== 'stable' && !entry.retry) kick(entry);
     },
     state: id => entries.get(id)?.state || null,
+    rebindFailure(previous, session) {
+      const entry = entries.get(session.spec.terminalId);
+      if (entry?.session.record !== previous || entry.state.outcome !== 'failed') return false;
+      entry.session = session;
+      return true;
+    },
     previousHistory(id, version) {
       const entry = entries.get(id);
       return entry?.history?.changeId === version && entry.state.phase === 'stable' && entry.state.outcome === 'switched' ? entry.history : null;
@@ -463,7 +517,7 @@ function createSwitches({
     recovering: id => !!entries.get(id)?.recovery,
     awaitingLeadInput(id, runtimeSessionId) {
       const entry = entries.get(id);
-      return !!entry?.state.fromAgent && entry.state.outcome === 'switched' && !entry.inputStarted && entry.session.spec.runtimeSessionId === runtimeSessionId;
+      return !!entry?.state.fromAgent && !entry.routing && entry.state.outcome === 'switched' && !entry.inputStarted && entry.session.spec.runtimeSessionId === runtimeSessionId;
     },
     waiting: () => [...entries.values()].filter(entry => entry.state.phase !== 'stable').length,
     // An owner choice, an unfinished turn or a scheduled retry does not count as an active operation.

@@ -91,6 +91,9 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .search-input:focus-within { border-color: var(--focus-ring); }
 .search-input input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; font-size: 12px; color: var(--text-1); }
 .search-input input::placeholder { color: var(--text-2); }
+/* Narrow and in use, the box gives its shortcut's key cap's room to the words typed. */
+.search-input { container: search-input / inline-size; }
+@container search-input (width < 260px) { .search-input:focus-within kbd { display: none; } }
 /* A soft tag: a state word in its colour on a 14% tint of that colour (--tag-mix), 22 high and round. The tone is --tone (a grey by default);
    a tone too light as text on its own tint names a darker --tone-text (success takes --success-text). */
 .soft-tag { --tone: var(--text-2); display: inline-flex; flex: none; align-items: center; gap: var(--space-1); height: var(--h-tag); padding: 0 var(--space-2); border-radius: var(--radius-pill);
@@ -106,7 +109,8 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 .dropdown button { display: flex; align-items: center; gap: 9px; width: 100%; height: 32px; padding: 0 12px; border: 0; border-radius: 8px; font-size: 12px; text-align: left; background: transparent; color: var(--text-1); }
 .dropdown button:hover { background: var(--bg-hover); }
 .menu-divider { height: 1px; margin: 4px 0; background: var(--divider); }
-.panel-menu { width: 224px; }
+/* A card's 更多 menu: ProjectPanel.tsx places it in the window's room as it opens (to either side, under or over its button, 8px off every edge). */
+.panel-menu { width: 224px; max-width: calc(100vw - 16px); }
 .dropdown .menu-shortcut { margin-left: auto; font-size: 11px; white-space: nowrap; color: var(--text-3); }
 /* The app menu hangs from the logo and title (AppMenu.tsx); it is drawn on the page body above everything, as wide as its longest row. */
 .app-menu { position: fixed; z-index: 500; width: max-content; min-width: 224px; }
@@ -140,6 +144,9 @@ kbd { padding: 1px 4px; border: 1px solid var(--border); border-radius: 4px; fon
 .workspace-warning { display: flex; align-items: center; gap: 8px; padding: 8px 24px; font-size: 12px; color: var(--text-1); background: var(--bg-card); }
 .startup-message { display: flex; height: 100%; flex-direction: column; justify-content: center; align-items: center; gap: 16px; color: var(--text-2); }
 .startup-message h1 { font-size: 21px; }
+/* The reason the first read of the workspace failed stays until a workspace arrives: whole, wrapped and centred under its title. */
+.startup-message p { max-width: min(560px, calc(100vw - 48px)); text-align: center; line-height: 1.6; white-space: pre-wrap; overflow-wrap: anywhere; }
+.startup-message.is-failed > svg { color: var(--danger); }
 .loading-spinner { animation: spinner-turn .85s linear infinite; flex-shrink: 0; color: var(--text-2); }
 .button.primary .loading-spinner { color: inherit; }
 @keyframes spinner-turn { to { transform: rotate(360deg); } }

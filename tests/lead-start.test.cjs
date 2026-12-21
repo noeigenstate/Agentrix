@@ -22,7 +22,7 @@ function leadStart(calls, {
   hooks = {}, terminalError = null, startGate = null, sshWithheld = null, fit = 0,
 } = {}) {
   // How earlier starts in a pane ended outlives a start screen; each view begins with none unless it plays a remount (`kept`).
-  if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); }
+  if (!kept) for (const id of ['t1', 'new']) { starts.forgetLeadStarts(id); first.takeFirstMessage(id); first.keepDraft(id, ''); }
   const success = value => ({ ok: true, value });
   const bridge = {
     usage: async () => success({ agents: { claude: { next }, codex: { next: { path: 'native', reason: null } }, agy: { next: { path: 'native', reason: null } } } }),
@@ -207,6 +207,33 @@ test('words left waiting by a start whose CLI went away come back to the box', a
   } finally { view.done(); }
 });
 
+test('words not sent outlive the box: a card expanded or collapsed draws it anew with them, a box handed another pane takes them along, and sending leaves none', async () => {
+  const card = leadStart([], { armed: false, split: true });
+  try { await card.run(); card.type('做个登录页'); } finally { card.done(); }
+  first.keepDraft('new', '先看设计稿');
+  const calls = [], pane = leadStart(calls, { armed: false, kept: true, terminals: [{ id: 't1', sessionId: 's1', status: 'shell' }, { id: 'new', sessionId: null, status: 'stopped' }] });
+  try {
+    await pane.run();
+    assert.equal(pane.box().props.value, '做个登录页', 'the box drawn anew for the pane has its words');
+    pane.render({ terminalId: 'new' });
+    assert.deepEqual([pane.box().props.value, first.draftOf('t1')], ['先看设计稿\n\n做个登录页', ''], 'the words follow the box, after the new pane’s own');
+    pane.press(); await pane.started();
+    assert.equal(first.draftOf('new'), '', 'sent words are no draft');
+  } finally { pane.done(); }
+});
+
+test('a first message whose start fails comes back before the words written while it started: neither is lost', async () => {
+  const gate = Promise.withResolvers(), reached = Promise.withResolvers();
+  const view = leadStart([], { armed: false, startError: 'Codex 还没有登录。', routing: routingOf('gpt-6.2-sol'), startGate: () => { reached.resolve(); return gate.promise; } });
+  try {
+    await view.run();
+    view.type('第一条'); view.press(); await reached.promise;
+    view.type('第二条'); gate.resolve();
+    await view.waitFor(text => text.includes('Codex 还没有登录。'));
+    assert.deepEqual([view.box().props.value, first.draftOf('t1')], ['第一条\n\n第二条', '第一条\n\n第二条']);
+  } finally { view.done(); }
+});
+
 test('with no CLI that can lead, the conversation says so in one sentence with the ways to install one and to Team & models; nothing starts and no plain terminal is offered', async () => {
   const calls = [], view = leadStart(calls, { routing: { conductor: true, lead: 'orchestrator', leadAgent: null, effective: { orchestrator: {} } } });
   try {
@@ -348,6 +375,19 @@ test('a pane over a running shell gets its own split, and a second session of th
   for (const [options, expected] of runs) {
     const calls = [], view = leadStart(calls, options);
     try { await view.waitFor(() => calls.some(([kind]) => kind === 'refresh')); assert.deepEqual(calls, expected); } finally { view.done(); }
+  }
+});
+
+test('a pane with a saved conversation continues it on retry, though another split runs the same CLI: never a new conversation in its place', async () => {
+  const terminals = [{ id: 't0', sessionId: 's0', status: 'codex', agent: 'claude', cliActive: true }, { id: 't1', sessionId: null, status: 'stopped', savedConversation: true }];
+  // A restart main left without a session, and a resume refused in the pane.
+  for (const options of [{ error: '对话打不开。' }, { startError: '对话打不开。' }]) {
+    const calls = [], view = leadStart(calls, { terminals, ...options });
+    try {
+      await view.waitFor(text => text.includes('对话打不开。'));
+      view.button('重试').props.onClick(); await view.waitFor(() => calls.filter(([kind]) => kind === 'refresh').length === (options.error ? 1 : 2));
+      assert.deepEqual(calls.filter(([kind]) => kind !== 'refresh'), (options.error ? [1] : [1, 2]).map(() => ['resume', 't1', { agent: 'claude' }]), JSON.stringify(options));
+    } finally { view.done(); }
   }
 });
 

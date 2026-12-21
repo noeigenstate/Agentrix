@@ -2,6 +2,8 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createStartGate } = require('../electron/features/native-session/start-gate.cjs');
+const { createNativeHost } = require('../electron/features/native-session/host.cjs');
+const { createModelProbes } = require('../electron/features/agents/usage-host.cjs');
 const path = require('node:path');
 
 test('an already cancelled start neither takes a slot nor waits behind a full queue', t => {
@@ -26,6 +28,29 @@ test('profile paths are relative to their launch folder and distinct Unicode nam
     start(folder, './profile');
     assert.deepEqual([start(root, path.join(folder, 'profile')), start(root, path.join(other, 'profile')), start(other, 'profile')], [true, false, false]);
   }
+});
+
+test('a catalog probe shares the pane slots through failure and reuses a runtime that opened in line', async t => {
+  const seatModelRuntimes = { codex: new Set() }, home = require('node:os').tmpdir(), env = { CODEX_HOME: home };
+  createNativeHost({ seatModelRuntimes });
+  const started = Promise.withResolvers(), result = Promise.withResolvers();
+  const probes = createModelProbes({ seatModelRuntimes, app: { getPath: () => home }, path, fs: { mkdirSync() {} }, process: { env },
+    adapters: () => [{ manifest: { id: 'codex', install: {} }, modelProbe() { started.resolve(); return result.promise; } }] });
+  const probe = assert.rejects(probes.codex(), /failed/);
+  await started.promise;
+  const enter = createStartGate(), pane = () => enter({ agent: 'codex', env });
+  const first = pane(), second = pane();
+  t.after(first.release); t.after(second.release);
+  assert.deepEqual([first.wait, !!second.wait], [null, true]);
+  result.reject(new Error('failed'));
+  await Promise.all([probe, second.wait]);
+  const waiting = Promise.withResolvers(), gate = seatModelRuntimes.codex.probeGate;
+  t.mock.method(gate, 'enter', spec => { const slot = enter(spec); waiting.resolve(!!slot.wait); return slot; });
+  const queued = probes.codex();
+  assert.equal(await waiting.promise, true);
+  seatModelRuntimes.codex.add({ models: () => [] });
+  first.release();
+  assert.equal(await queued, null);
 });
 
 test('cold starts and their history lookups share two slots per local CLI profile, including a failure and a pane closed in line', async t => {

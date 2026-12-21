@@ -1,5 +1,6 @@
 import ast
 import base64
+import concurrent.futures
 import contextlib
 import errno
 import hashlib
@@ -105,14 +106,22 @@ class RemoteFilesTest(unittest.TestCase):
     def test_agy_usage_stops_the_fake_node_on_timeout(self):
         node = Path(self.temp.name) / "fake-node"
         self.install_agy_usage_helper(node, {"features/agy-acp/usage-reader.cjs": "// fixture module"})
-        child = mock.Mock()
-        child.communicate.side_effect = [subprocess.TimeoutExpired(str(node), 12), subprocess.TimeoutExpired(str(node), 3), (b"", None)]
-        with mock.patch.object(remote.subprocess, "Popen", return_value=child) as launch:
-            self.assertIsNone(self.worker.agy_usage())
-        self.assertEqual(launch.call_args[1]["start_new_session"], os.name == "posix", "its whole tree is ended as one session")
-        child.terminate.assert_called_once_with()
-        child.kill.assert_called_once_with()
-        self.assertEqual(child.communicate.call_args_list, [mock.call(timeout=12), mock.call(timeout=3), mock.call(timeout=3)])
+        for platform in ("posix", "nt"):
+            with self.subTest(platform=platform), mock.patch.object(remote.os, "name", platform), \
+                    mock.patch.object(remote, "end_tree") as end_tree, mock.patch.object(remote.subprocess, "Popen") as launch:
+                child = launch.return_value
+                child.pid = 4321
+                child.communicate.side_effect = [subprocess.TimeoutExpired(str(node), 12), subprocess.TimeoutExpired(str(node), 3), (b"", None)]
+                self.assertIsNone(self.worker.agy_usage())
+                self.assertEqual(launch.call_args[1]["start_new_session"], platform == "posix", "its whole tree is ended as one session")
+                child.terminate.assert_called_once_with()
+                if platform == "posix":
+                    end_tree.assert_called_once_with(child.pid)
+                    child.kill.assert_not_called()
+                else:
+                    end_tree.assert_not_called()
+                    child.kill.assert_called_once_with()
+                self.assertEqual(child.communicate.call_args_list, [mock.call(timeout=12), mock.call(timeout=3), mock.call(timeout=3)])
 
     def test_agy_usage_without_a_dispatch_service_starts_no_process(self):
         self.assertIsNone(self.worker.dispatch_server)
@@ -1315,6 +1324,56 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual(self.worker.preview("clip.mp4", 0)["kind"], "video")
         self.assertEqual(base64.b64decode(self.worker.read("中文.txt", 0, 6)), "中文".encode())
 
+    def file_request(self):
+        replies = []
+        channel = remote.Channel(1, replies.append)
+        self.addCleanup(channel.close)
+        channel.worker.root = self.worker.root
+        def request(op, **fields):
+            channel.dispatch(dict(fields, op=op, id=1))
+            reply = replies.pop()
+            self.assertLess(len(remote.PREFIX + json.dumps(reply, ensure_ascii=True)), remote.MAX_MESSAGE)
+            if not reply["ok"]: raise ValueError(reply["error"])
+            return reply["value"]
+        return request
+
+    def test_download_checks_the_open_file_before_and_after_each_read(self):
+        request, path = self.file_request(), self.root / "data"
+        path.write_bytes(b"first!")
+        info = path.stat()
+        revision = request("stat", path=path.name)["revision"]
+        def read(): return request("read", path=path.name, offset=3, length=3, revision=revision)
+        self.assertEqual(base64.b64decode(read()), b"st!")
+        replacement = self.root / "other"
+        replacement.write_bytes(b"second")
+        replacement.replace(path)
+        with self.assertRaisesRegex(ValueError, "变化，请重试"): read()
+        revision = request("stat", path=path.name)["revision"]
+        with mock.patch.object(remote, "open_regular", return_value=path.open("rb")), mock.patch.object(os, "fstat", side_effect=[path.stat(), info]):
+            with self.assertRaisesRegex(ValueError, "变化，请重试"): read()
+        path.unlink()
+        with self.assertRaisesRegex(ValueError, "变化，请重试"): request("stat", path=path.name, revision=revision)
+
+    def test_save_replies_fit_the_wire_and_lock_the_exact_multibyte_range(self):
+        request, path = self.file_request(), self.root / "edit.md"
+        path.write_bytes(b"line\r\n")
+        page = self.worker.preview(path.name, 0)
+        for draft in ("😀" * 180000 + "\n", "\n" * (1024 * 1024), "end\n"):
+            page = request("save-file", path=path.name, revision=page["revision"], metadataOnly=draft == "end\n", data=base64.b64encode(draft.encode()).decode())
+            expected = draft.replace("\n", "\r\n").encode()
+            self.assertEqual(("content" in page, page["crlf"], page["page"]["byteEnd"]), (False, True, len(expected)))
+            self.assertEqual(path.read_bytes(), expected)
+
+    def test_document_pages_stop_at_two_mib_even_for_a_larger_file(self):
+        request, limit = self.file_request(), 2 * 1024 * 1024
+        note = Path(self.temp.name) / "note.md"
+        note.write_bytes(b"x" * (limit - 1) + b"yz")
+        # Supply the absolute POSIX path used on the wire even on Windows.
+        with mock.patch("builtins.open", lambda name, mode: note.open(mode)):
+            def read(offset): return base64.b64decode(request("document", path="/note.md", length=limit, offset=offset)["data"])
+            self.assertEqual((len(read(0)), read(limit - 1), read(limit)), (remote.MAX_READ, b"y", b""))
+            for bad in (-1, True, 1.5, limit + 1):
+                with self.assertRaisesRegex(ValueError, "读取范围"): read(bad)
 
     @unittest.skipUnless(os.name == "posix", "the remote side runs on Linux and macOS")
     def test_document_reads_a_markdown_file_anywhere_and_nothing_else(self):
@@ -1643,14 +1702,7 @@ class RemoteFilesTest(unittest.TestCase):
         self.assertEqual((outside / "keep.txt").read_text(), "keep")
 
     def test_channel_checks_names_and_replaces_only_a_completed_upload(self):
-        replies = []
-        channel = remote.Channel(1, replies.append)
-        self.addCleanup(channel.close)
-        channel.worker.root = self.worker.root
-        def request(op, **fields):
-            channel.dispatch(dict(fields, op=op, id=1))
-            self.assertTrue(replies[-1]["ok"], replies[-1])
-            return replies[-1]["value"]
+        request = self.file_request()
         folder = self.root / "out"
         (folder / "sub").mkdir(parents=True)
         target = folder / "a"
@@ -1861,13 +1913,10 @@ class RemoteFilesTest(unittest.TestCase):
 
 
     def test_bad_worker_replies_never_break_the_shared_stream(self):
-        note = self.root / "note.md"
-        note.write_bytes(b"x" * remote.MAX_MESSAGE)
         def serve(_read, write, _channels):
             channel = remote.Channel(1, write)
             try:
-                with mock.patch.object(remote, "open", lambda *_: note.open("rb"), create=True):
-                    channel.dispatch({"op": "document", "path": "/note.md", "length": remote.MAX_MESSAGE, "id": 7})
+                channel.worker.emit({"type": "response", "ok": True, "id": 7, "value": "x" * remote.MAX_MESSAGE})
                 channel.worker.emit({"type": "response", "ok": True, "id": 8, "value": float("nan")})
                 write({"channel": 2, "type": "response", "ok": True, "id": 7, "value": "ok"})
             finally: channel.close()
@@ -2164,30 +2213,102 @@ class RemoteWorkerCleanupTest(unittest.TestCase):
         self.assertFalse(Path(self.temp.name, "room-runs", live).exists())
         self.assertTrue(Path(self.temp.name, "room-runs", gone).exists())
 
+    @contextlib.contextmanager
+    def terminal(self):
+        worker = remote.Worker(mock.Mock())
+        worker.child, worker.master = 4321, 42
+        with mock.patch.object(remote, "os") as calls, mock.patch.object(remote, "signal", SIGHUP=1, SIGKILL=9), \
+                mock.patch.object(remote, "TERMINAL_HANGUP_SECONDS", 0), mock.patch("select.select", return_value=([42], [], [])), \
+                mock.patch.object(remote, "end_tree", side_effect=AssertionError("the session is not ended")):
+            calls.name, calls.WNOHANG = "posix", 1
+            calls.read.return_value = b""
+            calls.killpg.side_effect = AssertionError("a disowned job may share the shell's group")
+            yield worker, calls
+
     def test_closing_a_terminal_hangs_up_and_reaps_only_its_shell(self):
-        self.worker.child = 4321
-        for hangs_up in (True, False):
-            calls, killed = [], []
-            def waitpid(pid, _flags):
-                calls.append(("waitpid", pid))
-                return (pid, 0) if hangs_up or killed else (0, 0)
-            with contextlib.ExitStack() as stack:
-                stack.enter_context(mock.patch.object(remote.os, "WNOHANG", 1, create=True))
-                for name, value in dict(SIGHUP=1, SIGKILL=9).items(): stack.enter_context(mock.patch.object(remote.signal, name, value, create=True))
-                stack.enter_context(mock.patch.object(remote.os, "killpg", create=True, side_effect=lambda pid, sig: calls.append(("killpg", pid, sig))))
-                stack.enter_context(mock.patch.object(remote.os, "kill", side_effect=lambda pid, sig: killed.append(pid) or calls.append(("kill", pid, sig))))
-                stack.enter_context(mock.patch.object(remote.os, "waitpid", side_effect=waitpid))
-                stack.enter_context(mock.patch.object(remote, "end_tree", side_effect=AssertionError("the session is not ended")))
-                stack.enter_context(mock.patch.object(remote, "TERMINAL_HANGUP_SECONDS", 0.1))
-                self.worker.end_terminal()
-            # A hang-up to the shell's group alone; a shell that ignores it is killed alone, never the session, then reaped.
-            self.assertEqual(calls[0], ("killpg", 4321, 1), calls)
-            self.assertNotIn(("killpg", 4321, 9), calls)
-            self.assertEqual(calls[-1], ("waitpid", 4321), calls)
-            self.assertEqual(killed, [] if hangs_up else [4321], calls)
-        with mock.patch.object(self.worker, "end_terminal") as end:
-            self.worker.stop()
-        end.assert_called_once_with()
+        running, exited = (0, 0), (4321, 0)
+        for waits, signals in (([ChildProcessError()], []), ([running, exited], [1]), ([running, running, exited], [1, 9])):
+            with self.subTest(signals=signals), self.terminal() as (worker, calls):
+                calls.waitpid.side_effect = waits
+                worker.end_terminal()
+                worker.end_terminal()
+                expected = [mock.call.waitpid(4321, 1)]
+                for sig in signals: expected.extend([mock.call.kill(4321, sig), mock.call.waitpid(4321, 1)])
+                self.assertEqual(calls.mock_calls, expected)
+
+    def test_terminal_eof_and_stop_never_signal_a_reaped_pid(self):
+        for winner, signals in (("reader", []), ("gone", []), ("stop", [1]), ("stop", [1, 9])):
+            with self.subTest(winner=winner, signals=signals), self.terminal() as (worker, calls), concurrent.futures.ThreadPoolExecutor(1) as pool:
+                polling, resume, reaped = threading.Event(), threading.Event(), threading.Event()
+                stale = []
+                # Pause EOF just before it takes the lock (stop wins), or inside waitpid (reader wins).
+                reap = worker.reap_terminal
+                def pause_reader():
+                    polling.set()
+                    self.assertTrue(resume.wait(5))
+                def poll(*args):
+                    if not worker.stopping and winner == "stop": pause_reader()
+                    return reap(*args)
+                def waitpid(pid, flags):
+                    self.assertEqual((pid, flags), (4321, 1))
+                    if reaped.is_set(): raise ChildProcessError()
+                    if not worker.stopping: pause_reader()
+                    if calls.kill.call_count < len(signals): return 0, 0
+                    reaped.set()
+                    if winner == "gone": raise ChildProcessError()
+                    return pid, 0
+                worker.reap_terminal = poll
+                calls.waitpid.side_effect = waitpid
+                calls.kill.side_effect = lambda pid, sig: stale.append((pid, sig)) if reaped.is_set() else None
+                reader = pool.submit(worker.terminal_loop)
+                self.assertTrue(polling.wait(5))
+                if winner != "stop": resume.set()
+                try: worker.stop()
+                finally: resume.set()
+                reader.result(timeout=10)
+                self.assertTrue(reaped.is_set())
+                self.assertEqual((stale, calls.kill.call_args_list), ([], [mock.call(4321, sig) for sig in signals]))
+
+    def test_terminal_timeout_hands_the_pid_to_a_single_background_waiter(self):
+        with self.terminal() as (worker, calls), mock.patch.object(remote, "time") as clock, mock.patch.object(threading, "Thread") as thread:
+            clock.monotonic.side_effect = range(0, 40, 4)
+            calls.waitpid.side_effect = [(0, 0)] * 3 + [(4321, 0)]
+            worker.stop()
+            calls.close.assert_called_once_with(42)
+            thread.return_value.start.assert_called_once_with()
+            thread.call_args[1]["target"]()
+            worker.end_terminal()
+            self.assertEqual(calls.waitpid.call_args_list, [mock.call(4321, 1)] * 3 + [mock.call(4321, 0)])
+            self.assertEqual(calls.kill.call_args_list, [mock.call(4321, 1), mock.call(4321, 9)])
+
+    def test_terminal_keeps_the_pid_when_the_background_waiter_cannot_start(self):
+        with self.terminal() as (worker, calls), mock.patch.object(remote, "time") as clock, mock.patch.object(threading, "Thread") as thread:
+            clock.monotonic.side_effect = range(0, 40, 4)
+            calls.waitpid.return_value = (0, 0)
+            thread.return_value.start.side_effect = RuntimeError("cannot start waiter")
+            with self.assertRaisesRegex(RuntimeError, "cannot start waiter"): worker.stop()
+            self.assertEqual(worker.child, 4321)
+
+    def test_stop_reaps_the_shell_and_closes_the_master_when_codex_close_times_out(self):
+        with self.terminal() as (worker, calls), mock.patch.object(worker, "codex_close", side_effect=subprocess.TimeoutExpired("codex", 3)):
+            worker.codex_processes["session"] = mock.Mock()
+            calls.waitpid.return_value = (4321, 0)
+            with self.assertRaises(subprocess.TimeoutExpired): worker.stop()
+            self.assertEqual(calls.mock_calls, [mock.call.waitpid(4321, 1), mock.call.close(42)])
+
+    def test_stop_closes_the_master_once_even_when_ending_the_shell_fails(self):
+        for fails in (False, True):
+            with self.subTest(fails=fails), self.terminal() as (worker, calls), mock.patch.object(worker, "end_terminal") as end:
+                def finish():
+                    calls.close.assert_not_called()
+                    if fails: raise RuntimeError("hangup failed")
+                end.side_effect = finish
+                if fails:
+                    with self.assertRaisesRegex(RuntimeError, "hangup failed"): worker.stop()
+                else: worker.stop()
+                worker.stop()
+                end.assert_called_once_with()
+                calls.close.assert_called_once_with(42)
 
     def test_a_closing_channel_does_not_hold_up_the_other_terminals(self):
         released, received, closed, lines = threading.Event(), queue.Queue(), [], queue.Queue()

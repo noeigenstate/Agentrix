@@ -106,8 +106,9 @@ async function writeAll(handle, bytes) {
   }
 }
 
-async function replaceFile(source, target) {
+async function replaceFile(source, target, verify) {
   for (let attempt = 0; ; attempt++) {
+    await verify();
     try {
       await fs.promises.rename(source, target);
       return;
@@ -171,6 +172,7 @@ async function inspectRemoteFile(remote, cleanPath) {
     throw new Error('远程文件信息无效。');
   }
   if (!Number.isSafeInteger(meta.size) || meta.size < 0) throw new Error('远程文件信息无效。');
+  if (meta.revision !== undefined && (typeof meta.revision !== 'string' || !meta.revision)) throw new Error('远程文件信息无效。');
   return meta;
 }
 
@@ -191,7 +193,7 @@ async function downloadRemoteFile({ project, relativePath, remote, dialog, getWi
   try {
     while (written < meta.size) {
       const length = Math.min(chunkBytes, meta.size - written);
-      const encoded = await remote.request('read', { path: cleanPath, offset: written, length });
+      const encoded = await remote.request('read', { path: cleanPath, offset: written, length, revision: meta.revision });
       if (typeof encoded !== 'string') throw new Error('远程文件信息无效。');
       const bytes = Buffer.from(encoded, 'base64');
       if (!bytes.length || bytes.length > length) throw new Error('远程文件已变化，请重试。');
@@ -201,7 +203,11 @@ async function downloadRemoteFile({ project, relativePath, remote, dialog, getWi
     await handle.sync();
     await handle.close();
     handle = null;
-    await replaceFile(tempPath, savedTo);
+    await replaceFile(tempPath, savedTo, async () => {
+      const current = await remote.request('stat', { path: cleanPath, revision: meta.revision });
+      if (current?.file !== true || current.revision !== meta.revision || current.size !== meta.size || current.modifiedAt !== meta.modifiedAt
+        || current.realPath !== meta.realPath || current.link !== meta.link) throw new Error('远程文件已变化，请重试。');
+    });
     moved = true;
     return { savedTo, bytes: written };
   } finally {

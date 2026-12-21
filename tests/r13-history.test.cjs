@@ -47,6 +47,7 @@ for (const last of ['task_started', 'task_complete']) test(`N3 continuation veri
   } });
   facade = createNativeSessions({ directory: root, codex: factory, claude: { facts: () => [{ name: 'key', reason: { code: 'claude.no_key' } }] }, resolveSpec: () => ({ cwd: root, providerSessionId: threadId }), emit() {}, terminal() { assert.fail(); } });
   const opened = await facade.start('t', { agent: 'codex', resume: true }); let cleared = 0;
+  assert.equal(facade.snapshot('t').events[0].terminalId, 't');
   await facade.continueInterrupted('t', opened.runtimeSessionId, () => cleared++);
   await facade.continueInterrupted('t', opened.runtimeSessionId, () => cleared++);
   assert.ok(methods.some(row => row.method === 'thread/turns/list'));

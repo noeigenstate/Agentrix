@@ -271,9 +271,11 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
     if (packet.again) { size.know(); if (live) pane.settled(); }
   };
   const own = (packet: { id: string; sessionId: string | null }) => packet.id === id && packet.sessionId === sessionId;
+  // The bridge hands this pane its own session's packets alone; own() still guards a bridge that does not filter.
+  const only = { id, sessionId };
   // Subscribe before attach. Main can flush live packets into both this queue and the end of the snapshot.
-  const unsubscribe = window.agentrix.onTerminalData(packet => { if (own(packet)) arrive(() => apply(packet)); });
-  const stopSizes = window.agentrix.onTerminalSize?.(packet => { if (own(packet)) arrive(() => takeSize(packet)); });
+  const unsubscribe = window.agentrix.onTerminalData(packet => { if (own(packet)) arrive(() => apply(packet)); }, only);
+  const stopSizes = window.agentrix.onTerminalSize?.(packet => { if (own(packet)) arrive(() => takeSize(packet)); }, only);
   // Dictation, and a paste whose view has left, name the session's answering view, which can be this one as soon as main has attached it.
   const stopPastes = window.agentrix.onTerminalPaste((packet: TerminalPaste & { error?: string }) => {
     const { text, lineBreak, pasteId, error } = packet;
@@ -283,7 +285,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
       if (lineBreak) terminal.input(text.replace(/\r\n?|\n/g, lineBreak), true);
       else terminal.paste(text);
     }));
-  });
+  }, only);
   const disconnect = (pageHide?: Event) => {
     if (disposed) return;
     disposed = true; live = false; clearTimeout(deadline); output.close(); unsubscribe(); stopSizes?.(); stopPastes(); input.dispose();

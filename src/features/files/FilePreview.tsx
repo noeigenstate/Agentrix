@@ -340,6 +340,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       <button type="button" className="icon-button" aria-label={t('下一页')} disabled={!hasNext || loading || saving} onClick={() => goTo('next')}><CaretRight size={15} /></button>
       <button type="button" className="preview-option" disabled={!hasNext || loading || saving} onClick={() => goTo('last')}>{t('末页')}</button>
     </form>}
-    <div className="file-preview-footer"><span>{preview ? fileSize(preview.size) : ''}{preview?.kind === 'image' && dimensions.width > 0 ? ` · ${dimensions.width} × ${dimensions.height}` : ''}{showingText && textPage ? ` · ${textPage.encoding.toUpperCase()}` : ''}{markdown ? ' · Markdown' : ''}</span><span>{markdown && mode === 'preview' && dirty ? t('正在预览未保存的修改') : t('查看与编辑文件时，对话里的任务继续运行')}</span></div>
+    <div className="file-preview-footer"><span>{preview ? fileSize(preview.size) : ''}{preview?.kind === 'image' && dimensions.width > 0 ? ` · ${dimensions.width} × ${dimensions.height}` : ''}
+      {showingText && textPage ? ` · ${textPage.encoding.toUpperCase()}` : ''}{markdown ? ' · Markdown' : ''}</span>{markdown && mode === 'preview' && dirty
+      ? <span className="is-dirty">{t('正在预览未保存的修改')}</span> : <span>{t('查看与编辑文件时，对话里的任务继续运行')}</span>}</div>
   </section>;
 }

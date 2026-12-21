@@ -80,6 +80,7 @@
     "tests/state.test.cjs",
     "tests/system-proxy.test.cjs",
     "tests/terminal-cleanup.test.cjs",
+    "tests/terminal-ipc-dispatch.test.cjs",
     "tests/terminal-reveal.test.cjs",
     "tests/test-hygiene.test.cjs",
     "tests/test-output.test.cjs",
@@ -704,7 +705,7 @@
       "reason": "Loads semver from the installed updater package; dependency/lockfile changes force full coverage."
     },
     "electron/features/native-session/host-inputs.cjs": {
-      "digest": "11da87d71db853c3b15dbbde509f66724014716b91043770c793803ac3b6d36a",
+      "digest": "d6f18558c32bad142338698f59e8bae683d7e84ccd42d72420771a60ccb9dd52",
       "targets": [
         "integration/shims/intercept.cjs"
       ],
