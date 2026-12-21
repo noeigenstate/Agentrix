@@ -816,9 +816,10 @@ async function run(output, stages) {
     // the box left empty, and 取回 brings the words back.
     const unsent = view.locator('.reading-outbox li'), userMessages = await view.locator('.reading-user').count();
     await box.click(); await box.fill('hello'); await page.keyboard.press('Enter');
-    await waitFor(async () => await unsent.count() > 0 && await view.locator('.native-error').count() > 0, 'the refused send waits among the unsent messages with its reason');
+    await waitFor(async () => await unsent.locator('.reading-notice-why').count() > 0, 'the refused send waits among the unsent messages with its reason');
     assert.deepEqual(await unsent.locator('.reading-notice-text').allInnerTexts(), ['hello']);
-    assert.notEqual((await view.locator('.native-error').innerText()).trim(), '', 'the reason is told');
+    assert.notEqual((await unsent.locator('.reading-notice-why').innerText()).trim(), '', 'the reason is told');
+    assert.equal(await page.locator('.native-error, .error-toast').count(), 0, 'the reason is told once, only among the unsent messages');
     assert.deepEqual([await box.inputValue(), await view.locator('.reading-user').count()], ['', userMessages], 'the box is left empty and nothing is drawn as sent');
     await page.screenshot({ path: path.join(output, 'native-unsent.png') });
     await unsent.getByRole('button', { name: '取回', exact: true }).click();
