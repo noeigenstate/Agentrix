@@ -87,6 +87,7 @@ test('voice:finish and voice:transcribe run the corrector with the project conte
 // A manager whose GGUF recognizer and llama.cpp server are present; server(role) answers requests for that role.
 function gpuManager(t, serve, options = {}) {
   const voice = new VoiceManager({ directory: os.tmpdir(), hardware: { backend: 'vulkan', gpuName: null }, listDevices: async () => [{ id: 'Vulkan0', name: 'Test GPU' }],
+    llamaAsset: { size: 1, kind: 'vulkan', sha256: 'x' },
     llamaRuntime: { ensure: async (role, files) => { const server = serve(role, files); if (!server) throw new Error('no start'); return server; }, stop: async () => {}, close: async () => {} },
     model: 'qwen3-1.7b', worker: require('node:path').join(__dirname, 'helpers/voice-worker-stub.cjs'), ...options });
   t.after(() => voice.close());

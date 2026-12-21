@@ -291,7 +291,7 @@ test('downloads verify hashes atomically, restrict every redirect and enforce si
   assert.equal(calls.length, 4); assert.deepEqual(await fs.readdir(root), ['payload']);
 });
 
-function trickleGet(chunks, stall) {
+function trickleGet(chunks, stall, intervalMs = 25) {
   return (_url, _options, callback) => {
     const request = new EventEmitter(); request.destroy = error => request.emit('error', error);
     const reply = new Readable({ read() {} }); reply.statusCode = 200; reply.headers = {};
@@ -299,19 +299,19 @@ function trickleGet(chunks, stall) {
     const timer = setInterval(() => {
       if (sent < chunks) { reply.push(Buffer.from('x')); sent++; }
       else { clearInterval(timer); if (!stall) reply.push(null); }
-    }, 10);
+    }, intervalMs);
     reply.once('close', () => clearInterval(timer));
     queueMicrotask(() => callback(reply));
     return request;
   };
 }
 
-test('downloads bound idle time, not total time: a long steady body completes and a stalled body fails', { timeout: 5000 }, async t => {
-  const root = await temporary(t), target = path.join(root, 'payload'), idleMs = 250;
-  const sha256 = createHash('sha256').update('x'.repeat(40)).digest('hex'), options = { hosts: ['allowed.invalid'], sha256 };
-  const steady = tools.createTools({ idleMs, get: trickleGet(40) });
-  assert.deepEqual(await steady.download('https://allowed.invalid/code', target, options), { bytes: 40 });
-  const stalled = tools.createTools({ idleMs, get: trickleGet(3, true) });
+test('downloads bound idle time, not total time: a long steady body completes and a stalled body fails', { timeout: 15000 }, async t => {
+  const root = await temporary(t), target = path.join(root, 'payload'), idleMs = 1000;
+  const sha256 = createHash('sha256').update('x'.repeat(55)).digest('hex'), options = { hosts: ['allowed.invalid'], sha256 };
+  const steady = tools.createTools({ idleMs, get: trickleGet(55, false, 25) });
+  assert.deepEqual(await steady.download('https://allowed.invalid/code', target, options), { bytes: 55 });
+  const stalled = tools.createTools({ idleMs, get: trickleGet(3, true, 25) });
   await assert.rejects(stalled.download('https://allowed.invalid/code', target, options), /下载超时/);
   assert.deepEqual(await fs.readdir(root), ['payload']);
 });
