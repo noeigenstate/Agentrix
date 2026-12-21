@@ -58,7 +58,7 @@ function fixture(config = {}, resolveSpec = (id, agent) => ({ projectId: 'p', te
   const claude = { facts: () => [], usage: { summary: () => ({ month: '2026-11', todayUsdMicros: 0, monthUsdMicros: 0, estimated: true }) },
     credentials: { clear: () => ({ saved: false }) }, create(spec, emit) {
       let state = 'stopped';
-      const stream = createEventStream(spec, event => { events.push(event); emit(event); }, () => 100);
+      const stream = createEventStream(spec, emit, () => 100);
       const runtime = { async start() {
         if (claude.fail) throw Object.assign(new Error(), { code: claude.fail });
         state = 'idle';
@@ -67,10 +67,10 @@ function fixture(config = {}, resolveSpec = (id, agent) => ({ projectId: 'p', te
       },
         resume() { return this.start(); }, send(input) { return input; }, interrupt() { return 'interrupted'; }, answer(id, answer) { return { id, answer }; },
         snapshot() { return { ...stream.snapshot(), state }; }, async close() { state = 'stopped'; } };
-      created.push({ spec, runtime }); return runtime;
+      created.push({ spec, runtime, stream }); return runtime;
     } };
   const router = createRouter({ claude, codex: claude, settings, resolveSpec,
-    prepareTerminal: terminalPreparation(spec => terminals.push([spec])), terminal: async (...args) => terminals.push(args), emit() {} });
+    prepareTerminal: terminalPreparation(spec => terminals.push([spec])), terminal: async (...args) => terminals.push(args), emit: event => events.push(event) });
   return { router, claude, terminals, created, settings, events };
 }
 for (const action of ['stop', 'forget', 'replace']) test(`a failing runtime close releases the thread during ${action}`, async t => {
@@ -198,6 +198,25 @@ for (const fresh of [false, true]) test('a save cancels an unfinished ' + (fresh
   const { runtimeSessionId } = await opening;
   assert.equal(close.mock.callCount(), 1);
   assert.partialDeepStrictEqual(created.at(-1).spec, { runtimeSessionId, model: 'later', fast: true });
+});
+
+for (const timing of ['before', 'after']) test(`an unknown receipt ${timing} the send reply settles delivery but cannot undo consumption`, async t => {
+  const { router, created, events } = fixture();
+  t.after(() => router.close());
+  const { runtimeSessionId } = await router.start('t', { agent: 'claude' });
+  const { runtime, stream } = created[0], input = { clientMessageId: 'message', text: 'continue' };
+  const receipt = status => stream.publish('input.receipt', { clientMessageId: input.clientMessageId, status });
+  const send = () => router.send('t', runtimeSessionId, input, 'owner');
+  runtime.send = () => { receipt('delivered'); return { status: 'delivered' }; };
+  const sending = send();
+  if (timing === 'after') await sending;
+  receipt('unknown');
+  await sending;
+  assert.equal((await send()).status, 'unknown');
+  receipt('consumed');
+  receipt('unknown');
+  assert.equal((await send()).status, 'consumed');
+  assert.deepEqual(events.filter(event => event.type === 'input.receipt').map(event => event.payload.status), ['delivered', 'unknown', 'consumed']);
 });
 
 test('a rejected native input keeps its reason when the router records the unsent draft', async t => {

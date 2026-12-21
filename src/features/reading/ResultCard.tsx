@@ -10,6 +10,7 @@ import './result-card.css';
 import { openLinkInPopup, showPopup } from '../files/file-popup';
 import { stepTime } from './Timeline';
 import { useNow } from '../../shared/useNow.ts';
+import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { resultActions, type LatestResult, type ResultAction } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
@@ -155,16 +156,17 @@ export function groupSummary(entries: readonly ConversationEntry[]) {
   return [...counts].map(([kind, count]) => t(GROUP_PARTS[kind], { count })).join(' · ');
 }
 
-// Where a generated picture will appear: a bar that keeps moving and the seconds so far, so a picture that takes
-// half a minute does not look stuck.
+// Where a generated picture will appear: a bar that keeps moving and the time so far, so a picture that takes
+// half a minute does not look stuck. `paused`: its card is out of sight, so the count waits and catches up when it shows again.
 // When each picture began to be drawn, by its step: the card is drawn again as the conversation grows.
 const drawingSince = new Map<string, number>();
-export function ImageProgress({ step }: { step: string }) {
+export function ImageProgress({ step, paused = false }: { step: string; paused?: boolean }) {
   if (!drawingSince.has(step)) { drawingSince.set(step, Date.now()); if (drawingSince.size > 20) drawingSince.delete(drawingSince.keys().next().value!); }
-  const since = drawingSince.get(step)!, now = useNow(Date.now);
+  const now = useNow(Date.now, !paused), waited = seconds(drawingSince.get(step)!, now);
   return <div className="reading-generating" role="status">
     <span className="reading-generating-bar" aria-hidden="true"><i /></span>
-    <span>{t('正在生成图片… {seconds} 秒', { seconds: Math.max(0, Math.floor((now - since) / 1000)) })}</span><small>{t('通常需要 20–40 秒')}</small>
+    <span>{waited < 60 ? t('正在生成图片… {seconds} 秒', { seconds: waited }) : t('正在生成图片… {time}', { time: elapsedClock(waited * 1000) })}</span>
+    <small>{t('通常需要 20–40 秒')}</small>
   </div>;
 }
 
@@ -201,17 +203,18 @@ function quietSince(sessionId: string, waiting: boolean, lastActivityAt: number)
 }
 
 // The agent at work, as its CLI shows it: a live mark, what it is doing, how long the round has run and how to stop it. startedAt: when the round
-// began (else when the line was first drawn); lastActivityAt: its last sign of work, and after QUIET_SECONDS of none the line says so, gently,
-// but never while `waiting`: the lead or one of its roles waits for the owner. `paused`: its card is out of sight, so the seconds stop, and
-// they catch up at once when it shows again.
+// began (else when the line was first drawn), in seconds for its first minute and then as a clock, as the sidebar's timers (59:41); lastActivityAt:
+// its last sign of work, and after QUIET_SECONDS of none the line says so, gently, but never while `waiting`: the lead or one of its roles waits for
+// the owner. `paused`: its card is out of sight, so the time stops, and it catches up at once when it shows again.
 export function WorkingLine({ agent, sessionId, label, waiting, startedAt, lastActivityAt, paused = false }: {
   agent: AgentProvider; sessionId: string; label: ReactNode; waiting: boolean; startedAt?: number; lastActivityAt?: number; paused?: boolean;
 }) {
-  const [drawn] = useState(() => Date.now()), now = useNow(Date.now, !paused), started = startedAt ?? drawn;
+  const [drawn] = useState(() => Date.now()), now = useNow(Date.now, !paused), ran = seconds(startedAt ?? drawn, now);
   const quiet = lastActivityAt === undefined ? 0 : seconds(quietSince(sessionId, waiting, lastActivityAt), now);
   return <div className={`reading-status is-working is-${agent}`} role="status">
     {agent === 'codex' && <i className="reading-status-mark" aria-hidden="true">•</i>}
-    <span>{label}…</span><small>{t('（{seconds} 秒 · Esc 中断）', { seconds: seconds(started, now) })}</small>
+    <span>{label}…</span>
+    <small>{ran < 60 ? t('（{seconds} 秒 · Esc 中断）', { seconds: ran }) : t('（{time} · Esc 中断）', { time: elapsedClock(ran * 1000) })}</small>
     {quiet >= QUIET_SECONDS && <small className="reading-status-quiet">
       {t('已有 {minutes} 分钟没有新动静，可以再等等，也可以按 Esc 中断。', { minutes: Math.floor(quiet / 60) })}</small>}
   </div>;

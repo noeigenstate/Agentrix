@@ -31,8 +31,10 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
 }) {
   const [menu, setMenu] = useState<Choice[] | null>(null), [told, setTold] = useState<{ text: string } | null>(null), [renewing, setRenewing] = useState(false);
   const [panel, setPanel] = useState<PanelState | null>(null), asked = useRef(0);
-  const routingRequest = useRef(0);
-  useEffect(() => () => { routingRequest.current++; }, [projectId, terminalId, sessionId]);
+  // The newest request whose answer opens something over the box (the seats dialog, the /permissions menu): a change of the box (forget), another
+  // session or this view gone voids those asked before it, so a late answer never opens over words typed since.
+  const opening = useRef(0);
+  useEffect(() => () => { opening.current++; }, [projectId, terminalId, sessionId]);
   // What was set is told for two seconds.
   useEffect(() => {
     if (!told) return;
@@ -40,9 +42,10 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     return () => clearTimeout(timer);
   }, [told]);
   // What a refusal of these words does, made as they go out: a command is for the conversation it was typed in, so in another one it never waits in the box.
+  // A pick from the menu has no words: its refusal is only told, and leaves the box and what was asked since alone.
   const refusalOf = (words: string) => {
     const conversation = conversationIn(terminalId);
-    return (message: string) => { restore(words, conversationIn(terminalId) === conversation, message); onError(message); };
+    return (message: string) => { if (words) restore(words, conversationIn(terminalId) === conversation, message); onError(message); };
   };
 
   const apply = async (value: string, words: string) => {
@@ -52,8 +55,8 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     if (result?.ok) setTold({ text: optionTold('permissions', result.value, value) }); else if (result) refuse(result.error);
   };
   const choices = async (words: string) => {
-    const refuse = refusalOf(words), now = await ask(terminalId, nativeBridge()?.runOptions?.(terminalId, sessionId, {}));
-    if (!now) return;
+    const request = opening.current, refuse = refusalOf(words), now = await ask(terminalId, nativeBridge()?.runOptions?.(terminalId, sessionId, {}));
+    if (!now || request !== opening.current) return;
     if (!now.ok) return refuse(now.error);
     setMenu(permissionChoices(now.value.permissions));
   };
@@ -91,16 +94,16 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
   // `action` is what `composerAction` found in `words`. Words that were never in the box (the owner's first message, sent before the session ran: fromBox
   // false) leave the box alone when taken, and a refusal brings them into it; the box's own words are only told why, since they are still there.
   const run = async (action: ComposerAction, words: string, fromBox = true) => {
-    routingRequest.current++;
+    opening.current++;
     setTold(null); onError(null);
     const take = () => { if (fromBox) clear(); }, refuse = refusalOf(words), decline = (message: string) => (fromBox ? onError(message) : refuse(message));
     if (action.kind === 'unsupported') return decline(t(action.reason));
     if (action.kind === 'routing') {
       setMenu(null); closePanel();
-      const request = routingRequest.current;
+      const request = opening.current;
       const target = { projectId, terminalId };
       const { info, notice } = await readRoutingCommand(target);
-      if (request !== routingRequest.current) return;
+      if (request !== opening.current) return;
       // Settings that could not be read open nothing and take nothing: the words stay for another try.
       if (!info) return decline(t(notice));
       take(); setTold({ text: t(notice) }); openSeats({ ...target, info });
@@ -128,7 +131,7 @@ export function useComposerActions({ projectId, terminalId, sessionId, agent, cl
     setMenu(null);
     void apply(value, '');
   };
-  const forget = () => { routingRequest.current++; setMenu(null); setTold(null); };
+  const forget = () => { opening.current++; setMenu(null); setTold(null); };
 
   return { menu, told: told?.text ?? null, renewing, panel, closePanel, refresh, run, choose, close: () => setMenu(null), forget };
 }

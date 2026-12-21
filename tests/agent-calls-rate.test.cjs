@@ -53,6 +53,7 @@ test('main Opus and a running Opus child keep separate rates, resolved grouping 
   });
   meter.apply(use('worker', 'Agent', { model: 'sonnet', description: 'Exact parser inspection', run_in_background: true }));
   await calls.work;
+  const firstPass = positions.length;
   assert.deepEqual(calls.snapshot()[0].rate, emptyRate(false));
   await fs.appendFile(filename, lines(child.slice(1, 3)));
   t.mock.timers.tick(2500); await calls.work;
@@ -62,7 +63,8 @@ test('main Opus and a running Opus child keep separate rates, resolved grouping 
   assert.deepEqual(group.items, [{ id: 'agent:worker', state: 'running', role: '通用', title: 'Exact parser inspection',
     startedAt: Date.parse(at(0)), endedAt: null, viewable: true, hidden: false, seat: 'developer', seatSource: 'inferred', expected: null }]);
   assert.deepEqual(group.tasks, ['Exact parser inspection']);
-  assert.ok(positions[1] > 0, 'the next child read starts at its retained byte offset');
+  // The tail re-reads a short fingerprint at the head before each pass; the records themselves are read from where it stopped.
+  assert.ok(Math.max(...positions.slice(firstPass)) > 0, 'the next child read starts at its retained byte offset');
   assert.deepEqual(meter.snapshot().rate, mainRate);
   assert.equal(meter.snapshot().model, 'claude-opus-5-5');
   await fs.appendFile(filename, lines(child.slice(3)));

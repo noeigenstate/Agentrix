@@ -151,14 +151,14 @@
 .reading-status.is-waiting { color: var(--warning); }
 .reading-status > small { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
 .reading-status-mark { flex: none; width: 14px; font-style: normal; text-align: center; }
-/* Claude's mark changes shape as its CLI's spinner does (· ✢ ✳ ✶ ✻ ✽ and back): a turning ✻ looks the same every 60°
-   and, small and over Remote Desktop, seems not to move. With motion off it stays ✻. Codex's dot pulses. */
+/* Claude's mark breathes in place with transform and opacity only (composited); with motion off it stays still at ✻. Codex's dot pulses. */
 .reading-status.is-claude .reading-status-mark { color: var(--agent-claude); }
-.reading-status.is-claude .reading-status-mark::before { content: '✻'; animation: reading-mark-claude 1.2s step-end infinite; }
+.reading-status.is-claude .reading-status-mark::before { content: '✻'; display: inline-block;
+  animation: reading-mark-claude 1.2s ease-in-out infinite; }
 .reading-status.is-codex .reading-status-mark { color: var(--agent-codex); animation: reading-mark-pulse 1.2s ease-in-out infinite; }
 @keyframes reading-mark-claude {
-  0% { content: '·'; } 10% { content: '✢'; } 20% { content: '✳'; } 30% { content: '✶'; } 40% { content: '✻'; } 50% { content: '✽'; }
-  60% { content: '✻'; } 70% { content: '✶'; } 80% { content: '✳'; } 90% { content: '✢'; }
+  0%, 100% { opacity: 1; transform: scale(1) rotate(0deg); }
+  50% { opacity: .45; transform: scale(.82) rotate(30deg); }
 }
 @keyframes reading-mark-pulse { 50% { opacity: .3; } }
 /* The message box at the foot. */
@@ -321,7 +321,9 @@
 /* In a card narrower than 480px the sides are 16px + 1em and the reply text, too, starts on the avatars' edge: there is no room for the reply inset. */
 @container (max-width: 480px) {
   .reading-view { --reading-left: calc(16px + var(--reading-em)); --reading-right: calc(16px + var(--reading-em)); --reading-inset: 0px; --turn-pad: 0px; }
-  /* With one edge, the avatars' rail and the tools' icon have no column to stand in. */
+}
+/* With one edge, the avatars' rail and the tools' icon have no column to stand in; query project-slot so .reading-scroll does not hide it early. */
+@container project-slot (max-width: 480px) {
   .reading-step::before { display: none; }
 }
 /* Rounds are told apart by space, not by borders or cards: 32px between one round and the next (its user message), 16px from your message to the agent's turn. */

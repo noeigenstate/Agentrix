@@ -44,34 +44,31 @@ const failure = (error: unknown) => ({ ok: false as const, error: error instance
 // Sessions main counts as not yet on the new path; absent from an older main, then nothing is claimed.
 const waitingOf = (usage: NativeUsage) => (typeof usage.switches?.waiting === 'number' ? usage.switches.waiting : null);
 
-// projectId: the project the owner is working in, whose scope the connection test and the usage numbers are read for.
-// focusOnOpen: the page was opened to deal with the connection (the launcher's incomplete Claude Code): the test button takes the focus, or the key field when no key is saved.
-// claudeBackgroundTasks / onClaudeBackgroundTasks: likewise, the switch that lets Claude Code sessions started afterwards use background tasks.
-// codexPermissions / onCodexPermissions: the window's own setting (not the native session store's), written through the usual settings update.
-// claudePermissions / onClaudePermissions: likewise, for the owner's own Claude Code sessions.
-export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPermissions, onCodexPermissions, agyPermissions, onAgyPermissions,
-  claudePermissions, onClaudePermissions, claudeBackgroundTasks, onClaudeBackgroundTasks }: {
-  projectId?: string; focusOnOpen?: boolean; codexPermissions?: unknown; onCodexPermissions?: (value: CodexPermissions) => void;
-  agyPermissions?: unknown; onAgyPermissions?: (value: AgyPermissions) => void;
-  claudePermissions?: unknown; onClaudePermissions?: (value: ClaudePermissions) => void;
-  claudeBackgroundTasks?: boolean; onClaudeBackgroundTasks?: (value: boolean) => void;
-}) {
+function useRuntimeSettings(projectId?: string) {
   const bridge = nativeBridge(), revision = useUsageRevision();
-  const [settings, setSettings] = useState<NativeSettings | null>(null), [saved, setSaved] = useState<boolean | null>(null);
-  const [key, setKey] = useState(''), [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
+  const [settings, setSettings] = useState<NativeSettings | null>(null);
+  const [keyStatus, setKeyStatus] = useState<{ saved: boolean | null; error?: string }>({ saved: null });
+  const [busy, setBusy] = useState(false), [error, setError] = useState<string | null>(null);
   const [test, setTest] = useState<ConnectionTest | null>(null), [testing, setTesting] = useState(false), [testError, setTestError] = useState<string | null>(null);
   const [waiting, setWaiting] = useState<number | null>(null);
-  const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (focusOnOpen && saved !== null) (saved ? testButton : keyField).current?.focus(); }, [focusOnOpen, saved]);
+  // A save or clear can overtake a read. Only the latest status may enable billing or a connection test.
+  const keyRequest = useRef(0);
+  const refreshKey = async () => {
+    if (!bridge) return;
+    const request = ++keyRequest.current;
+    setKeyStatus({ saved: null });
+    const status = await Promise.resolve().then(() => bridge.keyStatus()).catch(failure);
+    if (request === keyRequest.current) setKeyStatus(status.ok ? { saved: status.value.saved } : { saved: null, error: status.error });
+  };
   useEffect(() => {
     if (!bridge) return;
     let active = true;
-    void Promise.all([bridge.getSettings(), bridge.keyStatus()]).then(([found, status]) => {
+    void refreshKey();
+    void Promise.resolve().then(() => bridge.getSettings()).catch(failure).then(found => {
       if (!active) return;
       if (found.ok) setSettings(found.value); else setError(found.error);
-      if (status.ok) setSaved(status.value.saved);
     });
-    return () => { active = false; };
+    return () => { active = false; keyRequest.current++; };
   }, []);
   // How many sessions are on their way to a changed run mode is main's number, read again when a switch moves; a read that fails shows nothing.
   useEffect(() => {
@@ -80,7 +77,7 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     void Promise.resolve().then(() => bridge.usage(projectId)).then(found => { if (active) setWaiting(found.ok ? waitingOf(found.value) : null); }).catch(() => { if (active) setWaiting(null); });
     return () => { active = false; };
   }, [projectId, revision]);
-  if (!bridge) return <p className="settings-note"><Info size={15} /><span>{t('这个版本没有原生会话。')}</span></p>;
+  if (!bridge) return null;
 
   // One change at a time; a refused one leaves the page as it was and says why.
   const run = async (action: () => Promise<{ ok: true } | { ok: false; error: string }>, done: () => void) => {
@@ -107,12 +104,35 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
   // A new billing choice changes the path as a key does: an earlier test is stale and the usage card reads again.
   const setBilling = (claudeBilling: ClaudeBilling) => void run(() => bridge.setSettings({ claudeBilling }),
     () => setSettings(current => current && { ...current, claudeBilling }));
-  const refreshKey = async () => { const status = await bridge.keyStatus().catch(failure); if (status.ok) setSaved(status.value.saved); else setError(status.error); };
+  const save = (secret: string) => void run(() => bridge.keySave(secret), refreshKey);
+  const clear = () => void run(() => bridge.keyClear(), refreshKey);
+  return { settings, keyStatus, refreshKey, save, clear, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling };
+}
+
+// projectId: the project the owner is working in, whose scope the connection test and the usage numbers are read for.
+// focusOnOpen: the page was opened to deal with the connection (the launcher's incomplete Claude Code): the test button takes the focus, or the key field when no key is saved.
+// claudeBackgroundTasks / onClaudeBackgroundTasks: likewise, the switch that lets Claude Code sessions started afterwards use background tasks.
+// codexPermissions / onCodexPermissions: the window's own setting (not the native session store's), written through the usual settings update.
+// claudePermissions / onClaudePermissions: likewise, for the owner's own Claude Code sessions.
+export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPermissions, onCodexPermissions, agyPermissions, onAgyPermissions,
+  claudePermissions, onClaudePermissions, claudeBackgroundTasks, onClaudeBackgroundTasks }: {
+  projectId?: string; focusOnOpen?: boolean; codexPermissions?: unknown; onCodexPermissions?: (value: CodexPermissions) => void;
+  agyPermissions?: unknown; onAgyPermissions?: (value: AgyPermissions) => void;
+  claudePermissions?: unknown; onClaudePermissions?: (value: ClaudePermissions) => void;
+  claudeBackgroundTasks?: boolean; onClaudeBackgroundTasks?: (value: boolean) => void;
+}) {
+  const runtime = useRuntimeSettings(projectId), saved = runtime?.keyStatus.saved ?? null;
+  const [key, setKey] = useState('');
+  const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null);
+  useEffect(() => { if (focusOnOpen && saved !== null) (saved ? testButton : keyField).current?.focus(); }, [focusOnOpen, saved]);
+  if (!runtime) return <p className="settings-note"><Info size={15} /><span>{t('这个版本没有原生会话。')}</span></p>;
+  const { settings, keyStatus, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling } = runtime;
+  const statusText = keyStatus.error !== undefined ? t('读取失败') : saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存');
   const saveKey = () => {
     const secret = key;
     if (!secret.trim()) return;
     setKey('');
-    void run(() => bridge.keySave(secret), () => void refreshKey());
+    runtime.save(secret);
   };
 
   const permissionOptions = CODEX_PERMISSIONS(), permission = codexPermissionOf(codexPermissions);
@@ -130,15 +150,18 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
     {waiting !== null && waiting > 0 && <p className="settings-note" role="status"><Info size={15} /><span>{t('有 {count} 个会话在等待切换', { count: waiting })}</span></p>}
     <p className="settings-note"><Info size={15} /><span>{t('派发的工作者看不到你的 API 密钥。')}</span></p>
     <p className="settings-note"><Info size={15} /><span>{t('你自己的 API 会话里运行的命令能读到密钥；这些命令产生的花费不计入 API 花费估算。')}</span></p>
-    <div className="setting-row runtime-key-row"><span><Key size={19} /><span><b>{t('Anthropic API key')}</b><small role="status">{saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存')}</small></span></span>
+    <div className="setting-row runtime-key-row"><span><Key size={19} /><span><b>{t('Anthropic API key')}</b><small role="status">{statusText}</small></span></span>
       <span className="runtime-key">
         <input ref={keyField} type="password" autoComplete="off" spellCheck={false} aria-label={t('Anthropic API key')} placeholder={saved ? t('输入新的 key 以替换') : 'sk-ant-…'} value={key} disabled={busy || testing}
           onChange={event => setKey(event.target.value)} onKeyDown={event => { if (event.key === 'Enter' && !event.nativeEvent?.isComposing) saveKey(); }} />
         <button type="button" className="button secondary small" disabled={busy || testing || !key.trim()} onClick={saveKey}>{t('保存')}</button>
-        {saved && <button type="button" className="text-button" disabled={busy || testing} onClick={() => void run(() => bridge.keyClear(), () => void refreshKey())}>{t('清除')}</button>}
+        {saved && <button type="button" className="text-button" disabled={busy || testing} onClick={runtime.clear}>{t('清除')}</button>}
       </span></div>
+    {keyStatus.error !== undefined && <p className="form-error runtime-error"><span role="alert">{keyStatus.error}</span>{' '}
+      <button type="button" className="text-button" disabled={busy || testing} onClick={runtime.refreshKey}>{t('重试')}</button></p>}
     <div className="setting-row runtime-test-row"><span><PlugsConnected size={19} /><span><b>{t('检查连接')}</b><small>{t('只在你点击时运行，不会自动检查')}</small></span></span>
-      <button type="button" ref={testButton} className="button secondary small" disabled={!saved || busy || testing} title={saved ? undefined : t('先保存 API key')} onClick={() => void runTest()}>{t('测试连接')}</button></div>
+      <button type="button" ref={testButton} className="button secondary small" disabled={!saved || busy || testing}
+        title={saved === false ? t('先保存 API key') : undefined} onClick={() => void runTest()}>{t('测试连接')}</button></div>
     {testing && <p className="runtime-testing" role="status"><CircleNotch size={14} className="loading-spinner" aria-hidden="true" />{t('正在测试连接…')}</p>}
     {testError && <p className="form-error runtime-error" role="alert">{t('测试没有完成：{message}', { message: testError })}</p>}
     {test && <div className="runtime-test">

@@ -59,7 +59,7 @@ export function StuckDialog({ projectId, member, stuck, now, onClose }: {
       </dl>
       {error && <p className="form-error" role="alert">{error}</p>}
       <div className="dialog-footer">
-        <button type="button" className="text-button" disabled={!!busy} onClick={wait}>{t('再等等')}</button>
+        <button type="button" className="button secondary" disabled={!!busy} onClick={wait}>{t('再等等')}</button>
         <span className="stuck-actions">
           <button type="button" className="button" disabled={!!busy} onClick={settle(false)}>{busy === 'stop' ? t('处理中…') : t('结束这次任务')}</button>
           {!member.temporary && <button type="button" className="button primary" disabled={!!busy} onClick={settle(true)}>

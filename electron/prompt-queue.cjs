@@ -28,18 +28,22 @@ const MACHINE_TAGS = 'task-notification|agent-message|teammate[_-]message|subage
   + '|scheduled-task|cron-trigger|scheduled-prompt|wake-up';
 const MACHINE = new RegExp(`^\\s*(?:<(?:${MACHINE_TAGS})\\b|#\\s*AGENTS\\.md instructions\\b|\\[Subagent hand-back\\])`, 'i');
 const messageText = content => typeof content === 'string' ? content : Array.isArray(content) ? content.filter(block => typeof block?.text === 'string').map(block => block.text).join('\n') : '';
+// What a message of pictures alone is called: the CLIs write one mark per picture where its words would be.
+// They number pictures across the session, so only the count identifies the message.
+const pictureMarks = count => Array.from({ length: count }, (_, index) => `[Image #${index + 1}]`).join(' ');
+const PICTURE_ONLY = pictureMarks(1);
 // Match the complete prompt, not its bounded display/summary. The CLIs expand pasted tags and image marks.
+// Marks alone compare as the picture-only prompt with that many pictures.
 const promptKey = content => {
-  const text = messageText(content);
-  return clean(text.replace(/<\/?pasted_content\b[^>]*>\n?/g, '').replace(/\[Image #\d+\]\s?/g, '')) || clean(text);
+  const text = messageText(content), marks = text.match(/\[Image #\d+\]/g)?.length;
+  return clean(text.replace(/<\/?pasted_content\b[^>]*>\n?/g, '').replace(/\[Image #\d+\]\s?/g, ''))
+    || (marks ? pictureMarks(marks) : clean(text));
 };
 // The reset enqueue has no provenance; Claude marks only its later user-role receipt as automatic.
 const USAGE_RESET = 'Your claude.ai usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.';
 const ownMessage = text => clean(text) === USAGE_RESET || /^\s*\[Request interrupted by user(?: for tool use)?\]\s*$/.test(text) || text.trimStart().startsWith('This session is being continued from a previous conversation');
 const promptCommand = text => /^\s*<command-name>\s*(\/[^<\s]+)\s*<\/command-name>/.exec(text)?.[1] || /^\s*(\/[\w:-]+)(?=\s|$)/.exec(text)?.[1] || '';
 const omitPath = text => text.endsWith('.') ? ' .' : ' ';
-// What a message of pictures alone is called: the CLIs write this mark where its words would be.
-const PICTURE_ONLY = '[Image #1]';
 
 // Both CLIs use the user role for bookkeeping too. Check provenance before cleaning away its identifying tags.
 function promptText(content, record = {}) {
@@ -64,7 +68,8 @@ function promptText(content, record = {}) {
   if (MACHINE.test(text) || ownMessage(text)) return null;
   if (text.trim()) return text;
   if (!Array.isArray(content)) return null;
-  if (content.some(block => ['image', 'input_image'].includes(block?.type))) return PICTURE_ONLY;
+  const pictures = content.filter(block => ['image', 'input_image'].includes(block?.type)).length;
+  if (pictures) return pictureMarks(pictures);
   return content.some(block => ['file', 'input_file'].includes(block?.type)) ? '[File]' : null;
 }
 
@@ -167,9 +172,12 @@ class PromptQueue {
     if (!this.task || at >= this.task.at) {
       // A bare continuation starts a round but keeps the work named by the preceding request or delivery.
       const requestSummary = summary || this.task?.summary || '', title = summary ? value : this.task?.title || '';
-      this.task = { id, text: title, title, summary: requestSummary, requestSummary, at, endedAt: at <= this.finishedAt ? this.finishedAt : null };
-      if (this.lastReply?.at < at) this.lastReply = null;
-      if (this.task.endedAt !== null) this.completeTask();
+      const endedAt = at <= this.finishedAt ? this.finishedAt : null;
+      this.task = { id, text: title, title, summary: requestSummary, requestSummary, at, endedAt };
+      // Only an unassigned reply within this round's window can belong to it; overwriting a prior task drops its reply.
+      const claim = this.lastReply && !this.lastReply.task && this.lastReply.at >= at && (endedAt === null || this.lastReply.at <= endedAt);
+      this.lastReply = claim ? { ...this.lastReply, task: this.task } : null;
+      if (endedAt !== null) this.completeTask();
     }
     // A message from a round that has already ended (its record was read after the round's end was reported).
     if (at <= this.finishedAt) { if (item) { this.items.splice(this.items.indexOf(item), 1); this.schedule(); } this.changed(); return inputAt; }
@@ -207,13 +215,14 @@ class PromptQueue {
   // A final reply can reach the transcript reader after Stop; its timestamp still belongs to the finished round.
   reply(entry) {
     if (entry.at < (this.lastReply?.at || 0) || this.task && (entry.at < this.task.at || this.task.endedAt !== null && entry.at > this.task.endedAt)) return;
-    this.lastReply = { at: entry.at, text: entry.original ?? entry.text ?? '' };
+    this.lastReply = { at: entry.at, text: entry.original ?? entry.text ?? '', task: this.task };
     if (this.task && this.task.endedAt !== null) { this.completeTask(); this.changed(); }
   }
   completeTask() {
-    const summary = deliverySummary(this.lastReply?.text);
+    const reply = this.lastReply?.task === this.task ? this.lastReply : null;
+    const summary = deliverySummary(reply?.text);
     this.task.summary = summary || this.task.requestSummary;
-    this.task.title = summary ? this.lastReply.text : this.task.text;
+    this.task.title = summary ? reply.text : this.task.text;
   }
   prune() {
     const now = this.now(), expired = this.items.filter(item => item.expires <= now);

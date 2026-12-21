@@ -1,10 +1,12 @@
-/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 by 600 at most, a 64px head, a 248px task column only when there
+/* The member window (MemberWindow.tsx), as the mockup's 方案 draws it: 880 wide at most, a 64px head, a 248px task column only when there
    are several tasks. Colours are theme tokens only; states read by shape as well as colour (a square when stopped, a ring for the end point). */
 .member-window-overlay { position: fixed; inset: 0; z-index: 300; display: grid; place-items: center; padding: 24px;
   background: color-mix(in srgb, var(--bg-app) 64%, transparent); -webkit-app-region: no-drag; }
+/* Its height follows what it shows, from 320px to 600px and never past the dim's 24px edge: the head, then a row of 254px at least (64 + 254 and
+   the border make 320), which gives way in a window too short for it; past 600px the log scrolls. */
 .member-window { --member-shadow: 0 16px 40px rgb(0 0 0 / .22); position: relative; isolation: isolate; display: grid; grid-template-columns: 248px minmax(0, 1fr);
-  grid-template-rows: 64px minmax(0, 1fr); width: min(880px, 100%); height: min(600px, 100%); min-width: 0; min-height: 0; border: 1px solid var(--border); border-radius: 16px;
-  background: var(--bg-card); box-shadow: var(--member-shadow); color: var(--text-1); font-size: 13px; line-height: 20px; }
+  grid-template-rows: 64px minmax(min(254px, 100vh - 114px), 1fr); width: min(880px, 100%); max-height: min(600px, 100%); min-width: 0; min-height: 0;
+  border: 1px solid var(--border); border-radius: 16px; background: var(--bg-card); box-shadow: var(--member-shadow); color: var(--text-1); font-size: 13px; line-height: 20px; }
 .member-window.is-single { grid-template-columns: minmax(0, 1fr); }
 /* The dim around the window is see-through, and from 150% scale words on a see-through layer keep their sub-pixel edges only where Chromium knows a plain
    opaque box under all of them. A round box or a round clip is none. So the window clips nothing: a square sheet of its own colour lies under the words, 5px in

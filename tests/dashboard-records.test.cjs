@@ -59,6 +59,24 @@ test('append queues valid lines and rotates one generation', async t => {
   assert.equal((await records.read('runs', { since: 121 }))[0].marker, 'second rotation');
 });
 
+test('queued appends after a torn line preserve both the prior and new complete records', async t => {
+  const { records } = await lab(t);
+  await records.append('runs', { index: 0 });
+  await fs.appendFile(records.file('runs'), '{"index":');
+  await Promise.all([1, 2].map(index => records.append('runs', { index })));
+  assert.deepEqual((await records.read('runs')).map(row => row.index), [0, 1, 2]);
+});
+
+test('a missing newline counts toward the file limit before rotation', async t => {
+  const { records } = await lab(t, { now: () => 0 });
+  const line = '{"v":1,"at":0}\n', file = records.file('runs');
+  await fs.mkdir(records.directory);
+  await fs.writeFile(file, 'x'.repeat(FILE_LIMIT - line.length));
+  await records.append('runs', {});
+  assert.equal((await fs.stat(file)).size, line.length);
+  assert.equal((await fs.stat(records.file('runs', true))).size, FILE_LIMIT - line.length);
+});
+
 test('unwritable stores never reject and log once', async t => {
   const warnings = [], { records } = await lab(t, { log: message => warnings.push(message) });
   await fs.writeFile(records.directory, 'This file prevents directory creation on every platform.');
@@ -218,6 +236,51 @@ test('quota snapshots throttle each provider and preserve zero', async t => {
   const quota = await records.read('quota');
   assert.equal(quota.length, 3); assert.equal(quota[0].windows[0].percent, 0);
   assert.equal(quota.at(-1).windows[0].percent, 1); assert.ok(!JSON.stringify(quota).includes('accountId'));
+});
+
+test('a failed quota write allows the same sample to be recorded once after recovery', async t => {
+  const { records } = await lab(t, { log() {} }), report = () => records.quota('codex', [{ percent: 10 }]);
+  await fs.writeFile(records.directory, 'blocked');
+  report(); await records.flush();
+  await fs.rm(records.directory);
+  report(); report(); await records.flush(); report();
+  assert.deepEqual((await records.read('quota')).map(row => row.windows[0].percent), [10]);
+});
+
+test('an older quota failure preserves the latest pending sample and its throttle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { records } = await lab(t), report = percent => records.quota('codex', [{ percent }]);
+  const first = Promise.withResolvers();
+  t.mock.method(records, 'append', () => first.promise, { times: 1 });
+  report(10); t.mock.timers.tick(QUOTA_INTERVAL); report(20);
+  first.resolve(false); await first.promise; report(30);
+  assert.deepEqual((await records.read('quota')).map(row => row.windows[0].percent), [20]);
+  t.mock.timers.tick(QUOTA_INTERVAL);
+  assert.deepEqual((await records.read('quota')).map(row => row.windows[0].percent), [20, 30]);
+});
+
+test('a quit after a failed write does not repeat the saved quota sample', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { records } = await lab(t, { log() {} }), report = percent => records.quota('codex', [{ percent }]);
+  report(10); await records.flush();
+  t.mock.timers.tick(QUOTA_INTERVAL);
+  t.mock.method(fs, 'appendFile', async () => { throw new Error('disk full'); }, { times: 1 });
+  report(20); report(10);
+  await records.waitForQuit();
+  assert.deepEqual((await records.read('quota')).map(row => row.windows[0].percent), [10]);
+});
+
+test('a failed write of a value reported again still persists the latest quota sample', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const { records } = await lab(t, { log() {} }), report = percent => records.quota('codex', [{ percent }]);
+  report(10); await records.flush();
+  t.mock.timers.tick(QUOTA_INTERVAL);
+  const held = Promise.withResolvers();
+  t.mock.method(fs, 'appendFile', async () => { await held.promise; throw new Error('disk full'); }, { times: 1 });
+  report(20); report(30); report(20);
+  held.resolve(); await records.flush();
+  t.mock.timers.tick(QUOTA_INTERVAL);
+  assert.deepEqual((await records.read('quota')).map(row => row.windows[0].percent), [10, 20]);
 });
 
 test('agy quota writes safe group identifiers in its own scope', async t => {

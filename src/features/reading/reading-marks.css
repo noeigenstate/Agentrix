@@ -38,7 +38,7 @@
   background: var(--reading-surface, var(--bg-card)); }
 .reading-code.is-diagram:not(.is-source) > .reading-code-bar > button:hover { background: var(--bg-hover); }
 .reading-code > .reading-code-bar > button:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 1px; }
-.reading-code-doc.reading-diagram { overflow: auto; box-sizing: border-box; max-height: 70vh; padding: 20px 16px; contain: layout paint;
+.reading-code-doc.reading-diagram { overflow: auto; box-sizing: border-box; max-height: max(70vh, 760px); padding: 20px 16px; contain: layout paint;
   background: var(--reading-surface, var(--bg-card)) local; }
 .reading-diagram:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: -2px; }
 /* The line over a diagram left as its source. */

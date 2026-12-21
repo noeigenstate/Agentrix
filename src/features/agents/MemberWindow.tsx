@@ -10,7 +10,7 @@ import type { Project, ProjectTerminal, RunStep, RunView, SeatsInfo } from '../.
 import { t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { knownTime } from '../../shared/time.ts';
-import { memberMark, offlineWords, stuckWords, type MemberMark } from '../../shared/member-state.ts';
+import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
@@ -66,8 +66,9 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
   const stamp = row ? JSON.stringify([row.item.state, row.item.endedAt, !!row.item.failure]) : '';
   const read = useRunView(project.id, runId, stamp), view = read.view && !isRemote(read.view) ? read.view : null;
   const talk = useRunTalk(project.id, project.terminals.map(terminal => terminal.id), runId);
-  const state = taskState(row, view), moving = isLiveState(state) || layout.tasks.some(isLiveRow);
-  const clock = useClock(moving), now = moving ? clock : Date.now();
+  // The clock ticks only for time that runs: the shown run starting or running, not stuck, and a listed task neither stuck nor waiting for the owner.
+  const state = taskState(row, view), running = (state === 'starting' || state === 'running') && (!row || timeRuns(row.item));
+  const moving = running || layout.tasks.some(task => timeRuns(task.item)), clock = useClock(moving), now = moving ? clock : Date.now();
   const box = useRef<HTMLDivElement>(null);
   useEffect(() => { box.current?.querySelector<HTMLButtonElement>('[data-close]')?.focus(); }, []);
   useEffect(() => { if (member) markSeen(project.id, member); }, [project.id, member]);

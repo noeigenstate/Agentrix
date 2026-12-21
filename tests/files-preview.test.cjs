@@ -6,6 +6,7 @@ const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { TEXT_PAGE_BYTES: pageBytes } = require('../electron/project-files.cjs');
 const { typedPage } = rendererLoader({ '@phosphor-icons/react': {}, './platform': {}, './CodeEditor': {}, './editor-commands': {}, './i18n': {} })('src/features/files/FilePreview.tsx');
 
@@ -370,6 +371,58 @@ test('editor: a page number out of range reads the nearest page, and an empty bo
     assert.deepEqual([find(file, node => node.type === 'input').props.value, reads.length], [page, read], `"${wrong}"`);
   }
   assert.deepEqual(reads.slice(1), [0, 2]);
+});
+
+test('folder popup follows nextOffset, keeps the first page on failure and appends each path once', async t => {
+  const target = { kind: 'folder', projectId: 'p', path: '' }, calls = [], next = deferred();
+  const files = Array.from({ length: 215 }, (_, i) => ({ kind: 'file', name: `file-${i}.txt`, path: `file-${i}.txt` }));
+  const page = (entries, nextOffset) => ({ ok: true, value: { path: '', entries, total: files.length, nextOffset } });
+  const ui = component('FilePopup.tsx', 'FilePopup', { target }, {
+    async listDirectory(id, path, offset = 0) {
+      calls.push([id, path, offset]);
+      if (!offset) return page(files.slice(0, 200), 200);
+      return calls.length === 2 ? next.promise : page(files.slice(199), null);
+    },
+  });
+  const paths = () => elements(ui.tree).filter(node => node.props?.role === 'listitem').map(node => node.props.title);
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  assert.equal(paths().length, 200);
+  const more = button(ui, '加载更多');
+  more.props.onClick(); more.props.onClick(); ui.render();
+  assert.deepEqual(calls, [['p', '', 0], ['p', '', 200]]);
+  next.resolve({ ok: false, error: 'denied' }); await ui.settle();
+  assert.match(text(ui), /denied/); assert.equal(paths().length, 200);
+  button(ui, '加载更多').props.onClick(); await ui.settle();
+  assert.deepEqual(paths(), files.map(file => file.path)); assert.equal(button(ui, '加载更多'), undefined);
+});
+
+test('folder popup discards a pending continuation after entering another folder', async t => {
+  const target = { kind: 'folder', projectId: 'p', path: '' }, next = deferred();
+  const page = (path, name, nextOffset = null) => ({ ok: true, value: { path, entries: [{ kind: 'file', name, path: path ? path + '/' + name : name }], total: path ? 1 : 2, nextOffset } });
+  const ui = component('FilePopup.tsx', 'FilePopup', { target }, { listDirectory: async (_, path, offset) => offset ? next.promise : page(path, 'first', path ? null : 1) });
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  button(ui, '加载更多').props.onClick(); ui.render(); ui.update({ target: { ...target, path: 'other' } }); await ui.settle();
+  next.resolve(page('', 'late')); await ui.settle();
+  const entries = elements(ui.tree).filter(node => node.props?.role === 'listitem' && node.props.title);
+  assert.deepEqual(entries.map(node => node.props.title), ['other/first']);
+});
+
+test('closing, opening or following another link invalidates old popup destinations and errors', async t => {
+  const pending = [], errors = [], popup = popupModule({});
+  stubGlobals(t, { window: { agentrix: { openLink() { const request = deferred(); pending.push(request); return request.promise; } } } });
+  const open = () => popup.openLinkInPopup('p', 'old.md', error => errors.push(error));
+  const file = path => ({ kind: 'file', projectId: 'p', path });
+  popup.showPopup(file('A.md'));
+  const old = open(); popup.closePopup(); popup.showPopup(file('B.md'));
+  pending[0].resolve({ ok: true, value: file('old.md') }); await old;
+  assert.deepEqual(popup.usePopup(), file('B.md'));
+  const first = open(), second = open(), third = open();
+  pending[1].resolve({ ok: false, error: 'late' }); pending[2].reject(new Error('late')); pending[3].resolve({ ok: false, error: 'current' });
+  await Promise.all([first, second, third]); assert.deepEqual(errors, ['current']);
+  const closed = open(); popup.closePopup(); pending[4].resolve({ ok: true, value: file('old.md') }); await closed;
+  assert.equal(popup.usePopup(), null);
+  const replaced = open(); popup.showPopup(file('C.md')); pending[5].resolve({ ok: false, error: 'obsolete' }); await replaced;
+  assert.deepEqual(errors, ['current']);
 });
 
 test('Markdown pages keep link behavior and release each preview exactly once on switch and close', async t => {

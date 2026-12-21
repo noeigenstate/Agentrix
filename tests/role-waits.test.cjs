@@ -92,6 +92,35 @@ test('unregistered commands remind the role at five minutes and the lead at ten'
   assert.deepEqual(h.notices.map(n => [n.terminal, n.at, n.project]), [['pane', 10 * minute, project]]);
 });
 
+test('rejected role reminders and failed lead wakeups retry on the next poll only until accepted', async t => {
+  let worker = 0, lead = 0;
+  const h = harness(t, {
+    remindRole: () => ({ status: ++worker === 1 ? 'rejected' : 'queued' }),
+    wakeLead() { if (++lead === 1) throw new Error('not queued'); },
+  });
+  h.steps(h.start(), command());
+  await h.advance(10 * minute + 15000);
+  assert.deepEqual([worker, lead], [2, 2]);
+  await h.advance(12 * minute);
+  assert.deepEqual([worker, lead], [2, 2]);
+});
+
+test('pending, expired and journaled reminders are not sent again after a delivery error', async t => {
+  const pending = Promise.withResolvers(), journal = new Set();
+  let worker = 0, lead = 0;
+  const h = harness(t, { journal,
+    remindRole() { worker++; return pending.promise; },
+    wakeLead(_terminal, _project, notice) { lead++; journal.add(notice.key); throw new Error('already delivered'); },
+  });
+  const id = h.start();
+  h.steps(id, command());
+  await h.advance(11 * minute);
+  pending.resolve({ status: 'rejected' });
+  h.steps(id, command({ status: 'ok', endedAt: 11 * minute }));
+  await h.advance(12 * minute);
+  assert.deepEqual([worker, lead], [1, 1]);
+});
+
 test('late registration covers a running check and a finished command cannot wake the lead', async t => {
   const h = harness(t), id = h.start();
   const check = command({ id: 'test', act: 'check', phase: 'check', check: { key: 'tests', passed: null, failed: null } });

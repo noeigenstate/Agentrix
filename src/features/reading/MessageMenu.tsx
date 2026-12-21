@@ -11,8 +11,8 @@ type Place = { x: number; y: number; selected: string; link?: string };
 export type MessageQuoteAction = { disabled: string | null; pick: (who: string, text: string) => void };
 
 // The two actions of a message, 引用 and 复制, in the app's standard dropdown, and 复制路径 when it opened on a reply's file
-// link. 引用 can be unavailable (the composer cannot take a message now); its reason is the title. Escape and a press
-// outside close it, and focus returns to where it was.
+// link. 引用 can be unavailable (the composer cannot take a message now); its reason is the title. The arrows, Home and End
+// move between its items; Escape, Tab and a press outside close it, and focus returns to where it was.
 export function MessageMenu({ place, text, who, quote, onCopy, onClose }: {
   place: Place; text: string; who: string; quote: MessageQuoteAction; onCopy: (text: string, path?: boolean) => void; onClose: () => void;
 }) {
@@ -26,15 +26,16 @@ export function MessageMenu({ place, text, who, quote, onCopy, onClose }: {
     const previous = document.activeElement as HTMLElement | null;
     menu.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
     const away = (event: PointerEvent) => { if (!menu.current?.contains(event.target as Node)) onClose(); };
-    // Capture phase: Escape closes the menu and nothing else (the composer's Escape would stop the agent).
+    // Capture phase: Escape closes the menu and nothing else (the composer's Escape would stop the agent). Tab closes it too, back to where the focus
+    // was, rather than on past the end of the page, where the menu is drawn.
     const keys = (event: globalThis.KeyboardEvent) => {
-      if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
-      if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+      if (event.key === 'Escape' || event.key === 'Tab') { event.preventDefault(); event.stopPropagation(); onClose(); return; }
       const items = [...menu.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []];
-      if (!items.length) return;
-      event.preventDefault(); event.stopPropagation();
       const at = items.indexOf(document.activeElement as HTMLButtonElement);
-      items[(at + (event.key === 'ArrowDown' ? 1 : items.length - 1)) % items.length].focus();
+      const target = ({ ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 } as Record<string, number>)[event.key];
+      if (target === undefined || !items.length) return;
+      event.preventDefault(); event.stopPropagation();
+      items[(target + items.length) % items.length].focus();
     };
     const scrolled = () => onClose();
     document.addEventListener('pointerdown', away); document.addEventListener('keydown', keys, true); document.addEventListener('scroll', scrolled, true);
@@ -64,6 +65,9 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
   const card = useRef<HTMLDivElement>(null);
   const [told, setTold] = useState('');
   useEffect(() => { if (!told) return; const timer = setTimeout(() => setTold(''), 2000); return () => clearTimeout(timer); }, [told]);
+  // The right click a link's path is being found for: the next right click, or the card going away, voids it, so a late answer opens no menu.
+  const asked = useRef(0);
+  useEffect(() => () => { asked.current++; }, []);
   const open = (x: number, y: number, link?: string) => {
     const at = menuPlace(x, y, { width: window.innerWidth, height: window.innerHeight }, link ? 3 : 2);
     setPlace({ ...at, selected: card.current ? selectedWithin(card.current, window.getSelection()) : '', ...(link ? { link } : {}) });
@@ -75,11 +79,11 @@ export function MessageCard({ id, className, text, who, quote, pathOf, onError, 
   // The note sits where the session view shows its own, at the foot of the conversation.
   const noteArea = told ? card.current?.closest?.('.reading-scroll-area') : null;
   const onContextMenu = (event: MouseEvent) => {
-    const link = pathOf && linkPath(event.target);
+    const link = pathOf && linkPath(event.target), ask = ++asked.current;
     if (link) {
       event.preventDefault();
       const { clientX, clientY } = event;
-      void pathOf(link).catch(() => null).then(found => open(clientX, clientY, found ?? undefined));
+      void pathOf(link).catch(() => null).then(found => { if (asked.current === ask) open(clientX, clientY, found ?? undefined); });
       return;
     }
     if (keepsOwnMenu(event.target)) return;

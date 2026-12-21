@@ -386,6 +386,7 @@ test('a page landing above moves the scroll by its height, also when the view’
   try {
     const node = { offsetHeight: 0 }, scroller = { current: null }, area = { scrollTop: 120 };
     const stop = keepPlace(node, scroller);
+    observers[0].run();
     scroller.current = area;
     node.offsetHeight = 485; observers[0].run();
     assert.equal(area.scrollTop, 605, 'the first page');

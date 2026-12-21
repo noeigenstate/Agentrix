@@ -12,12 +12,11 @@ import { fastWord } from '../../shared/fast-mode.ts';
 import type { ClaudeFound, Result } from '../../shared/types';
 import type { ResultFacts } from '../reading/feed-parts';
 import type { ConnectionTest, LimitWindow, ModeChange, NativeAgent, SwitchState } from './native-bridge.ts';
-import type { LimitNotice, NativeItem, Payload, TurnEnd } from './native-model.ts';
+import { textOf, type LimitNotice, type NativeItem, type Payload, type TurnEnd } from './native-model.ts';
 import type { Told } from './draft-handoff.ts';
 
 const str = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 const list = (value: unknown): Payload[] => (Array.isArray(value) ? value.filter(entry => entry && typeof entry === 'object') as Payload[] : []);
-const lines = (value: unknown) => (Array.isArray(value) ? value.map(entry => typeof entry === 'string' ? entry : (str((entry as Payload | null)?.text) ?? '')).filter(Boolean).join('\n') : (str(value) ?? ''));
 // What a tool printed, as words: a text, or the text blocks of a list or of its `content`. Anything else (a picture, a structure) has no words here, and JSON is never made of it.
 const printed = (value: unknown): string => (typeof value === 'string' ? value : Array.isArray(value) ? value.map(printed).filter(Boolean).join('\n')
   : value && typeof value === 'object' ? printed((value as Payload).text ?? (value as Payload).content) : '');
@@ -28,8 +27,9 @@ function inputFields(value: unknown): Payload {
 export const fieldOf = (fields: Payload, ...names: string[]) => names.map(name => fields[name]).find((value): value is string => typeof value === 'string' && value !== '') ?? '';
 
 // ── Items ──
-export const messageText = (item: NativeItem) => item.deltas.text || lines(item.content.text) || lines(item.content.content);
-export const planText = (item: NativeItem) => item.deltas.plan || lines(item.content.text);
+// The streamed pieces until a snapshot gives its own words, which the model then empties them for (native-model.ts upsert).
+export const messageText = (item: NativeItem) => item.deltas.text || textOf(item.content.text) || textOf(item.content.content);
+export const planText = (item: NativeItem) => item.deltas.plan || textOf(item.content.text);
 // The pictures an item carries (the owner's, or one the agent drew), as data the view can show; undefined when it carries none.
 export function picturesOf(item: NativeItem) {
   const found = Array.isArray(item.content.images) ? item.content.images.filter((image): image is string => typeof image === 'string' && image !== '') : [];

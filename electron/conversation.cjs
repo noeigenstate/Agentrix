@@ -146,15 +146,20 @@ class ConversationLog {
     if (!this.list.length) return;
     this.list = []; this.changed({ reset: true });
   }
-  // inOrder: a new entry goes before those stamped after it, and the window gets the whole list again.
+  // inOrder: a new entry goes before those stamped after it (and before same-ms replies for a user prompt), and the window gets the whole list again.
   put(entry, inOrder = false) {
     const index = this.list.findIndex(item => item.id === entry.id);
     if (index >= 0) { this.list[index] = entry; this.changed({ entry }); return; }
     let at = this.list.length;
-    if (inOrder) while (at > 0 && this.list[at - 1].at > entry.at) at--;
+    if (inOrder) {
+      while (at > 0 && (this.list[at - 1].at > entry.at
+        || this.list[at - 1].at === entry.at && entry.role === 'user' && this.list[at - 1].role !== 'user')) at--;
+    }
+    if (at === 0 && this.list.length >= this.limit) return;
     this.list.splice(at, 0, entry);
-    if (this.list.length > this.limit) this.list.shift();
-    this.changed(at < this.list.length - 1 ? { reset: true, entry } : { entry });
+    const shifted = this.list.length > this.limit;
+    if (shifted) this.list.shift();
+    this.changed(at - (shifted ? 1 : 0) < this.list.length - 1 ? { reset: true, entry } : { entry });
   }
   // An entry gone (a queued message taken up): the window gets the whole list again.
   drop(id) {
@@ -203,9 +208,51 @@ function retireResentPrompt(log, entry) {
 }
 
 // Removal and receipt can be written in either order. Keep just the unpaired signal, without retaining pictures.
-function noteDelivery(log, { id, original, at, receivedAt, ignored }, received) {
-  log.deliveries.push({ id, original, at, receivedAt, ignored, received });
+// ahead: the identical cards whose enqueues were written before this one's.
+function noteDelivery(log, { id, original, at, receivedAt, ignored }, received, ahead) {
+  const key = promptKey(original);
+  log.deliveries.push({ id, original, at, receivedAt, ignored, received, ahead: ahead.filter(card => promptKey(card.original) === key).map(card => card.id) });
   if (log.deliveries.length > 1000) log.deliveries.shift();
+}
+
+// Clocks of the enqueue and the later records can differ by less than this.
+const QUEUE_SKEW_MS = 500;
+const nearest = (list, test) => list.reduce((best, item, index) => test(item) && (best < 0 || item.at < list[best].at) ? index : best, -1);
+
+// What a named removal (removal) or a receipt acknowledges: the earliest-sent waiting card, or the other half of an
+// occurrence already taken up. A record sent at or before the event always wins over the skew window, or over any
+// distance for queued provenance, so a later identical send waits for its own removal and receipt.
+// Records can be read out of order, so candidates rank by send time, never by arrival.
+function pairing(log, key, at, { removal = false, fromQueue = false } = {}) {
+  const same = item => promptKey(item.original) === key, other = delivery => delivery.received === removal && same(delivery);
+  const queued = nearest(log.queue, entry => entry.at <= at && same(entry));
+  const exact = log.deliveries.flatMap((delivery, index) => other(delivery) && delivery.at <= at ? [index] : [])
+    .sort((a, b) => log.deliveries[a].at - log.deliveries[b].at);
+  if (exact.length) {
+    // A removal and its receipt are written together. A receipt can follow its removal later, but not past a card sent after it.
+    const recent = exact.find(index => at <= log.deliveries[index].receivedAt + QUEUE_SKEW_MS);
+    const older = recent === undefined && queued >= 0 && !removal ? exact.find(index => log.queue[queued].at <= log.deliveries[index].receivedAt) : undefined;
+    if (recent === undefined && queued >= 0 && older === undefined) return { queued };
+    const delivery = recent ?? older ?? exact[0], half = log.deliveries[delivery];
+    // Enqueues can be written out of send order. A card written before the taken one but sent after this event can own
+    // the later event that took it; this event completes the earlier send, so neither card is left waiting.
+    const between = nearest(log.queue, entry => half.ahead.includes(entry.id) && at < entry.at && entry.at <= half.receivedAt);
+    return between >= 0 ? { queued: between } : { delivery };
+  }
+  if (queued >= 0) return { queued };
+  const reach = item => fromQueue || item.at < at + QUEUE_SKEW_MS;
+  const delivery = nearest(log.deliveries, item => other(item) && reach(item)), later = nearest(log.queue, item => same(item) && reach(item));
+  if (delivery >= 0 && (later < 0 || log.deliveries[delivery].at <= log.queue[later].at)) return { delivery };
+  return later >= 0 ? { queued: later } : null;
+}
+
+// Only a waiting card can be cancelled, the earliest sent first. An unpaired receipt or removal sent before the cancel
+// still rules out the skew window: the cancel may belong to that occurrence, never to a newer send.
+function cancelledCard(log, key, at) {
+  const same = item => promptKey(item.original) === key;
+  const exact = nearest(log.queue, entry => entry.at <= at && same(entry));
+  if (exact >= 0 || log.deliveries.some(delivery => delivery.at <= at && same(delivery))) return exact;
+  return nearest(log.queue, entry => same(entry) && entry.at < at + QUEUE_SKEW_MS);
 }
 
 // Anonymous dequeues do not identify a message: Claude selects by priority and the history tail may omit earlier
@@ -232,18 +279,18 @@ function claudeQueue(log, record, queueOnly) {
     return;
   }
   const cancelled = ['popAll', 'popOne'].includes(record.operation) || ['cleared_on_cancel', 'dropped_by_hook'].includes(record.reason);
-  const key = promptKey(original);
-  if (!cancelled) {
-    const received = log.deliveries.findIndex(entry => entry.received && promptKey(entry.original) === key);
-    if (received >= 0) { log.deliveries.splice(received, 1); return; }
+  const key = promptKey(original), at = Date.parse(record.timestamp) || Date.now();
+  if (cancelled) {
+    const index = cancelledCard(log, key, at);
+    if (index >= 0) dropQueued(log, index, true);
+    return;
   }
-  const at = Date.parse(record.timestamp) || Date.now();
-  const index = log.queue.findIndex(entry => entry.at <= at && promptKey(entry.original) === key);
-  if (index < 0) return;
-  if (cancelled) { dropQueued(log, index, true); return; }
-  const [entry] = log.queue.splice(index, 1);
+  const pair = pairing(log, key, at, { removal: true });
+  if (pair?.delivery !== undefined) log.deliveries.splice(pair.delivery, 1);
+  if (pair?.queued === undefined) return;
+  const [entry] = log.queue.splice(pair.queued, 1);
   const receipt = { ...entry, receivedAt: Math.max(at, entry.at), queued: false };
-  noteDelivery(log, receipt, false);
+  noteDelivery(log, receipt, false, log.queue.slice(0, pair.queued));
   // The named handoff is already a receipt, even when Claude never writes a user message afterward.
   // Keep its identity so that a later user record updates it without taking up another queued send.
   // A prefix receipt acknowledges the send without replaying a user turn outside the display window.
@@ -256,15 +303,12 @@ function receivedPrompt(log, entry, { inOrder = false, fromQueue = false, queueO
   const replay = !!receipt;
   if (!receipt) {
     // A queued receipt may predate enqueue logging. Unrelated old turns still need the timestamp guard.
-    const key = promptKey(entry.original);
-    const matches = queued => (fromQueue || queued.at <= entry.at + 500) && promptKey(queued.original) === key;
-    // Pair the already-promoted handoff first, so a later identical send stays queued.
-    const removed = log.deliveries.findIndex(queued => queued.received === fromRemoval && matches(queued));
-    const index = removed < 0 ? log.queue.findIndex(matches) : -1;
-    const source = removed >= 0 ? log.deliveries.splice(removed, 1)[0] : index >= 0 ? log.queue[index] : entry;
-    receipt = { id: source.id, at: source.at, receivedAt: Math.max(entry.receivedAt ?? entry.at, source.receivedAt ?? source.at), paired: removed >= 0 || index >= 0, ignored: source.ignored };
+    const pair = pairing(log, promptKey(entry.original), entry.at, { removal: fromRemoval, fromQueue });
+    const index = pair?.queued ?? -1;
+    const source = pair?.delivery !== undefined ? log.deliveries.splice(pair.delivery, 1)[0] : index >= 0 ? log.queue[index] : entry;
+    receipt = { id: source.id, at: source.at, receivedAt: Math.max(entry.receivedAt ?? entry.at, source.receivedAt ?? source.at), paired: !!pair, ignored: source.ignored };
     if (index >= 0) {
-      noteDelivery(log, { ...source, receivedAt: receipt.receivedAt, ignored }, !fromRemoval);
+      noteDelivery(log, { ...source, receivedAt: receipt.receivedAt, ignored }, !fromRemoval, log.queue.slice(0, index));
       if (ignored) log.queue.splice(index, 1);
       else dropQueued(log, index, queueOnly);
     }

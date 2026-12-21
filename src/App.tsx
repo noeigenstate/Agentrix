@@ -5,7 +5,7 @@ import { ProjectSwitchHud } from './features/workspace/ProjectSwitchHud';
 import { ProjectExplorer } from './features/files/ProjectExplorer';
 import { AgentTabScope } from './features/agents/AgentCalls';
 import { SeatsHost } from './features/agents/ActivityPane';
-import { AgentSidebar } from './features/agents/AgentSidebar';
+import { AgentSidebar, OverviewMemberWindow } from './features/agents/AgentSidebar';
 import { AddProjectDialog } from './features/workspace/AddProjectDialog';
 import { SSHAuthDialog } from './features/ssh/SSHAuthDialog';
 import { useProjectReorder } from './features/workspace/useProjectReorder';
@@ -390,6 +390,8 @@ export function App() {
     </div>
     {popup && <Suspense fallback={null}><FilePopup target={popup} onError={reportError} /></Suspense>}
     <SeatsHost onError={reportError} />
+    {/* No project expanded: a small card's run line or role name opens its member's window over the overview; the card stays folded. */}
+    {!focus && <OverviewMemberWindow projects={projects} />}
     {error && <div className="notice-toast error-toast" role="alert"><Info size={18} />
       <span>{error}</span>
       <IconButton label={t('关闭提示')} onClick={() => setError(null)}><X size={16} /></IconButton>

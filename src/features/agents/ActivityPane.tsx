@@ -1,6 +1,7 @@
 import type { AgentsState, ProjectTerminal, SeatId } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
+import { timeRuns } from '../../shared/member-state.ts';
 import { leadState } from './lead-state.ts';
 import { RoutingKeyCard } from './RoutingKeyCard';
 import { resolveSeatId } from './routing-seats.ts';
@@ -15,8 +16,9 @@ export function ActivityPane({ terminal, terminals = [terminal], projectId, inst
   const leadWorking = terminal.cliActive && leadState(terminal).working;
   const workingSeats = new Set<SeatId>();
   for (const { agentUsage } of terminals) for (const call of agentUsage?.calls ?? []) for (const item of call.items) {
-    // A temporary replica (developer#2, developer/frontend#2) works for the base seat main recorded for it.
-    if (item.seat && item.endedAt == null && item.state !== 'done' && item.state !== 'reviewing') workingSeats.add(resolveSeatId(item.seat, [], item.baseSeat));
+    // A temporary replica (developer#2, developer/frontend#2) works for the base seat main recorded for it. A stuck run and one waiting for the
+    // owner are not working.
+    if (item.seat && timeRuns(item)) workingSeats.add(resolveSeatId(item.seat, [], item.baseSeat));
   }
   return <aside className="activity-pane" aria-label={t('活动')}>
     {!terminal.cliActive && !terminal.nativeRuntimeSessionId && <section className="activity-card">

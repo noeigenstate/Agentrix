@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs'), os = require('node:os'), path = require('node:path');
 const { EventEmitter } = require('node:events'), { PassThrough } = require('node:stream');
 const { createCodexRuntime } = require('../electron/features/codex-app-server/index.cjs');
+const { createEventStream } = require('../electron/features/native-session/events.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
 const { createNativeHost, launchRemote, sendSwitchHandoff } = require('../electron/features/native-session/host.cjs');
 const { writeJson } = require('../electron/features/native-session/storage.cjs');
@@ -74,6 +75,37 @@ test('closing the router while /new starts its conversation closes the new CLI t
   await router.close();
   assert.equal(second[0].killed, true, 'the CLI /new started is stopped with the router, not left running');
   await assert.rejects(fresh);
+});
+
+for (const failure of ['disconnected', 'ENOSPC', 'bind_failed']) test(`/new keeps the old session and closes the replacement on ${failure}`, async t => {
+  const streams = [], closed = [], finished = [];
+  let saved;
+  const codex = { create(spec, emit) {
+    const stream = createEventStream(spec, emit);
+    streams.push(stream);
+    return {
+      start() { stream.publish('session.state', { state: 'idle', reason: null }); return { providerSessionId: spec.runtimeSessionId }; },
+      bindHost() { if (streams.length === 2 && failure === 'bind_failed') throw new Error(failure); },
+      snapshot: () => stream.snapshot(), send: () => ({ status: 'delivered' }), close: () => closed.push(stream),
+    };
+  } };
+  const router = createRouter({ codex, claude: {}, emit() {}, settings: { get: () => ({}) }, resolveSpec: () => ({ projectId: 'p' }),
+    prepareConversation: () => committed => finished.push(committed),
+    activateNative() { if (failure === 'disconnected') streams[1].publish('session.state', { state: failure, reason: null }); },
+    saveSession(id, { providerSessionId }) {
+      if (streams.length === 2 && failure === 'ENOSPC') throw Object.assign(new Error(failure), { code: failure });
+      saved = providerSessionId;
+    },
+  });
+  t.after(() => router.close());
+  const { runtimeSessionId } = await router.start('t', { agent: 'codex' });
+  const expected = failure === 'ENOSPC' ? { code: failure } : { message: failure === 'disconnected' ? 'switch_target_exited' : failure };
+  await assert.rejects(router.newConversation('t', runtimeSessionId), expected);
+  assert.partialDeepStrictEqual(router.snapshot('t'), { runtimeSessionId, state: 'idle' });
+  assert.equal((await router.send('t', runtimeSessionId, { clientMessageId: 'again', text: 'continue' })).status, 'delivered');
+  assert.deepEqual([saved, finished, closed], [runtimeSessionId, [false], [streams[1]]]);
+  await router.close();
+  assert.deepEqual(closed, [streams[1], streams[0]]);
 });
 
 test('a Codex runtime closed before its bind watches no account, and its close lets the watch go once', async t => {

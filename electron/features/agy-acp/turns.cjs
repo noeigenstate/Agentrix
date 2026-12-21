@@ -236,25 +236,35 @@ class TurnQueue {
   update(update) {
     const turn = this.active;
     if (!turn || turn.settling) return;
+    let tool;
     if (['tool_call', 'tool_call_update'].includes(update?.sessionUpdate) && typeof update.toolCallId === 'string') {
-      const id = update.toolCallId;
+      const id = update.toolCallId, intent = toolIntent(update);
       if (id) turn.work?.update(update);
-      if (update.kind === 'execute' || toolIntent(update).operation === 'command') turn.commands.add(id);
+      if (update.kind === 'execute' || intent.operation === 'command') turn.commands.add(id);
       if (turn.commands.has(id) && ['in_progress', 'completed', 'failed'].includes(update.status)) {
         if (update.status === 'in_progress') turn.runningCommands.add(id);
         else { turn.runningCommands.delete(id); turn.commands.delete(id); }
         this.onActivity?.({ commandRunning: turn.runningCommands.size > 0 });
       }
+      tool = this.callTool(turn, id, intent.tool, update.status);
     }
     turn.items.update(update);
-    this.stopOwnAgent(turn, update);
+    if (tool === OWN_AGENT_TOOL) this.stopOwnAgent(turn, update);
     this.maybeProbeModel(turn, update);
+  }
+
+  // The tool a call of this turn named in its first frame: agy can leave the name out of the frames that follow. An ended call forgets it.
+  callTool(turn, id, named, status) {
+    const tool = turn.tools.get(id) ?? named;
+    if (status === 'completed' || status === 'failed') turn.tools.delete(id);
+    else if (tool) turn.tools.set(id, tool);
+    return tool;
   }
 
   // The second line behind the profile's hook, which agy skips when the hook itself fails. agy reports its sub-agent tool
   // completed once the sub-agent has started (a refused call ends failed), and a cancelled turn takes the sub-agent with it.
   stopOwnAgent(turn, update) {
-    if (update?.status !== 'completed' || toolIntent(update).tool !== OWN_AGENT_TOOL || turn.cancelling || !this.ownAgentsOff?.()) return;
+    if (update.status !== 'completed' || turn.cancelling || !this.ownAgentsOff?.()) return;
     this.events.publish('error', { code: 'own_agents_off', message: OWN_AGENT_STOPPED, retryable: false, willRetry: false, stage: 'turn' });
     if (!this.owner) this.events.publish('worker.notice', { text: 'agy started a sub-agent of its own, which a role may not use. Agentrix stopped the turn.' });
     void this.interrupt({ keepQueue: true });
@@ -346,7 +356,7 @@ class TurnQueue {
     if (!entry) { this.setState('idle'); return; }
     const turnId = randomUUID(), { message } = entry;
     const turn = {
-      entry, items: turnItems(this.events, turnId), startedAt: this.now(), commands: new Set(), runningCommands: new Set(),
+      entry, items: turnItems(this.events, turnId), startedAt: this.now(), commands: new Set(), runningCommands: new Set(), tools: new Map(),
       reportedModel: null, modelProbes: 0, modelProbing: false, lastProbePhase: null, lastProbeAt: 0,
     };
     this.active = turn;

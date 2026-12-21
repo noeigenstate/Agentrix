@@ -121,6 +121,8 @@ test('stop rejects queued input and stale permission answers', async t => {
   await session.close(); assert.equal((await pending).behavior, 'deny');
   assert.throws(() => session.answer(request.payload.requestId, { decision: 'allow' }));
   assert.ok(events.some(event => event.type === 'input.receipt' && event.payload.status === 'unknown'));
+  assert.equal(session.snapshot().state, 'stopped');
+  assert.ok(!events.some(event => event.type === 'error'));
 });
 test('snapshots replay completed items without counting cost twice', async t => {
   const { session, runtime } = setup(t); await session.start(); session.send({ clientMessageId: randomUUID(), text: 'hello' });
@@ -211,8 +213,8 @@ test('a failed SDK load can retry and concurrent callers share the successful lo
   assert.equal(tries, 2);
 });
 
-function sessionFixture(t, { auto = true, configure, ...dependencies } = {}) {
-  const cwd = directory(t), fake = fakeSdk({ auto }), spec = { cwd, owner: 'gui', agent: 'claude', projectId: 'p', terminalId: 't',
+function sessionFixture(t, { auto = true, configure, owner = 'gui', ...dependencies } = {}) {
+  const cwd = directory(t), fake = fakeSdk({ auto }), spec = { cwd, owner, agent: 'claude', projectId: 'p', terminalId: 't',
     runtimeSessionId: 'sdk-test', model: 'initial', effort: 'high', env: {} };
   const query = fake.sdk.query, events = [];
   if (configure) fake.sdk.query = input => Object.assign(query(input), configure());
@@ -227,6 +229,96 @@ function sessionFixture(t, { auto = true, configure, ...dependencies } = {}) {
   t.after(() => session.close());
   return { fake, session, spec, events, ready: ready.promise, idle() { idle = Promise.withResolvers(); return idle.promise; } };
 }
+
+test('a busy owner tightens permissions before queued input and never switches to bypass mid-turn', async t => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 1000);
+  let permissions = 'full';
+  const f = sessionFixture(t, { auto: false, permissions: () => permissions });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'first', text: 'first' });
+  await f.ready;
+  permissions = 'ask';
+  await f.session.send({ clientMessageId: 'second', text: 'second' });
+  permissions = 'full';
+  await f.session.send({ clientMessageId: 'third', text: 'third' });
+  await until(() => f.fake.inputs.length === 3);
+  assert.deepEqual(f.fake.modes, ['default']);
+});
+
+test('unconfirmed permission tightening leaves idle input unsent and the same ID retryable', async t => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 1000);
+  let permissions = 'full';
+  const replies = [async () => { throw new Error('refused'); }, () => undefined, () => ({ mode: 'bypassPermissions' }), mode => ({ mode })];
+  const f = sessionFixture(t, { permissions: () => permissions, configure: () => ({ setPermissionMode: mode => replies.shift()(mode) }) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'first' });
+  await idle;
+  permissions = 'ask';
+  const message = { clientMessageId: 'retry', text: 'keep this' };
+  for (let i = 0; i < 3; ++i) await assert.rejects(f.session.send(message), { beforeInput: true, message: /权限.*未发送/ });
+  assert.ok(!f.events.some(event => event.payload.clientMessageId === 'retry' || event.itemId === 'retry'));
+  const done = f.idle();
+  await f.session.send(message);
+  await done;
+  assert.deepEqual(f.fake.inputs.map(input => input.message.content), ['first', 'keep this']);
+});
+
+test('concurrent sends of the same ID enqueue just one SDK input after permission confirmation', async t => {
+  if (process.getuid) t.mock.method(process, 'getuid', () => 1000);
+  let permissions = 'full';
+  const change = Promise.withResolvers(), message = { clientMessageId: 'same', text: 'once' };
+  const f = sessionFixture(t, { permissions: () => permissions, configure: () => ({ setPermissionMode: () => change.promise }) });
+  await f.session.start();
+  const idle = f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'first' });
+  await idle;
+  permissions = 'ask';
+  const sends = Promise.all([f.session.send(message), f.session.send(message)]);
+  assert.ok(!f.events.some(event => event.payload.clientMessageId === 'same'));
+  // The confirmed input's turn ends with the session idle; a duplicate would have reached the SDK by then.
+  const done = f.idle();
+  change.resolve({ mode: 'default' });
+  await sends;
+  await done;
+  assert.deepEqual(f.fake.inputs.map(input => input.uuid), ['first', 'same']);
+});
+
+for (const busy of [true, false]) test(`unexpected SDK stream end while ${busy ? 'busy' : 'idle'} disconnects without a stop or an extra turn`, async t => {
+  const f = sessionFixture(t, { auto: !busy });
+  await f.session.start();
+  const ready = busy ? f.ready : f.idle();
+  await f.session.send({ clientMessageId: 'first', text: 'first' });
+  await ready;
+  f.fake.end();
+  await until(() => f.fake.closes.length);
+  assert.equal(f.session.snapshot().state, 'disconnected');
+  assert.match(f.events.find(event => event.type === 'error').payload.message, /断开/);
+  const start = f.events.find(event => event.type === 'turn.started');
+  assert.deepEqual(f.events.filter(event => event.type === 'turn.completed').map(event => [event.turnId, event.payload.status]), [[start.turnId, busy ? 'unknown' : 'completed']]);
+  assert.equal(f.events.findLast(event => event.type === 'input.receipt').payload.status, busy ? 'unknown' : 'consumed');
+  await assert.rejects(f.session.send({ clientMessageId: 'other', text: 'other' }), /会话已停止/);
+  await f.session.close();
+  assert.ok(!f.events.some(event => event.type === 'session.state' && event.payload.state === 'stopped'));
+});
+
+for (const cut of [false, true]) test(`a worker stream that ends ${cut ? 'mid-turn disconnects' : 'between turns stops as its normal end'}`, async t => {
+  const f = sessionFixture(t, { auto: false, owner: 'dispatch' });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'first', text: 'first' });
+  await f.ready;
+  if (!cut) {
+    // A queued turn keeps the query open; the CLI then ends its stream, as a worker awaiting resume sees it.
+    f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: 'first', message: { id: randomUUID(), content: [{ type: 'text', text: 'done' }] } });
+    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'first', user_message_uuids: ['first'], subtype: 'success', terminal_reason: 'completed',
+      queued_turn_count: 1, total_cost_usd: 0.1, modelUsage: {} });
+  }
+  f.fake.end();
+  await until(() => f.fake.closes.length);
+  assert.equal(f.session.snapshot().state, cut ? 'disconnected' : 'stopped');
+  assert.equal(f.events.some(event => event.type === 'error'), cut);
+  assert.deepEqual(f.events.filter(event => event.type === 'turn.completed').map(event => event.payload.status), [cut ? 'unknown' : 'completed']);
+});
 
 test('SDK input and shell receipt caches evict finished entries and continue to deduplicate recent IDs', async t => {
   let commands = 0;

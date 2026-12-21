@@ -10,6 +10,9 @@ const CANCELLED = {
   elicitation: { action: 'cancel', content: null, _meta: null }, question: { answers: {} },
 };
 const COMMAND_KINDS = new Set(['command', 'humanCommand', 'writeStdin']);
+// An event names its item only by an ID of the session's form (native-session/validate.cjs), or the router drops the card. Another item
+// ID links the card to no item; Codex is still answered by its own request ID.
+const itemLink = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value) ? value : null;
 
 function createRequests(rpc, events, state, isActive = () => true) {
   const pending = new Map(), fileChanges = new Map();
@@ -64,7 +67,7 @@ function createRequests(rpc, events, state, isActive = () => true) {
         ...(questions ? { questions } : {}), providerData: { approvalId: params.approvalId ?? null, itemId: params.itemId ?? null,
           ...(kind === 'elicitation' ? { mode: params.mode, requestedSchema: params.requestedSchema ?? null, url: params.url ?? null } : {}) } };
       pending.set(requestId, { id: message.id, kind, params, payload });
-      events.publish('request.opened', payload, { itemId: params.itemId ?? null });
+      events.publish('request.opened', payload, { itemId: itemLink(params.itemId) });
       if (payload.blocking && isActive()) state('waiting');
     },
     answer(requestId, answer) {

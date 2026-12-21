@@ -15,6 +15,7 @@ const { ROLE_MCP_TOOLS, roleWaitLimit } = packaged
 const PREFIX = 'agentrix-role-';
 const NAME = /^agentrix-role-[A-Za-z0-9]{6}$/;
 const MARKER = '.agentrix-role';
+const OWNER_STAMP = MARKER + '-owner';
 const RUN_ID = /^[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}$/i;
 const ROLE_RESULT_SERVER = 'agentrix_role';
 const RESULT_FILE = 'result.json';
@@ -32,7 +33,10 @@ const MAX_REMOVALS = 32;
 const RETRY_DELAY = 60000;
 const failed = new Map();
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
+const abs = value => typeof value === 'string' && path.isAbsolute(value);
 const privateFolder = stat => isOwnedDirectory(stat, process.getuid?.(), process.getuid ? 0o022 : 0);
+const privateFile = stat => stat?.isFile() && stat.nlink === 1 && (!process.getuid || stat.uid === process.getuid() && !(stat.mode & 0o077));
+const sameDir = (stored, value) => abs(value) ? fs.realpath(value).then(real => !path.relative(stored, real), () => false) : false;
 
 async function createRoleArtifacts(root = os.tmpdir()) {
   const folder = await fs.mkdtemp(path.join(await fs.realpath(root), PREFIX));
@@ -131,10 +135,38 @@ function validInput(value, schema) {
     && Object.entries(value).every(([key, field]) => Object.hasOwn(schema.properties, key) && validInput(field, schema.properties[key]));
 }
 
-async function checkResultFolder(folder, runId) {
-  if (!RUN_ID.test(runId) || typeof folder !== 'string' || !path.isAbsolute(folder) || !NAME.test(path.basename(folder))
-    || !privateFolder(await fs.lstat(folder)) || path.relative(folder, await fs.realpath(folder))
-    || !RUN_ID.test(await readStamp(folder, MARKER, 36))) throw new Error('Invalid role result directory or run ID');
+async function readRoleOwner(folder, token) {
+  const stat = await fs.lstat(path.join(folder, OWNER_STAMP)).catch(e => (e.code === 'ENOENT' ? null : Promise.reject(e)));
+  if (!stat) return null;
+  let owner;
+  try { owner = JSON.parse(privateFile(stat) ? await readStamp(folder, OWNER_STAMP, 8192, stat) : ''); } catch {}
+  if (!owner || owner.token !== token || !RUN_ID.test(owner.runId) || !abs(owner.project) || !abs(owner.cwd)) throw new Error('Invalid role artifact binding');
+  return owner;
+}
+
+async function checkResultFolder(folder, runId, expected) {
+  const token = RUN_ID.test(runId) && abs(folder) && NAME.test(path.basename(folder))
+    && privateFolder(await fs.lstat(folder)) && !path.relative(folder, await fs.realpath(folder)) && await readStamp(folder, MARKER, 36);
+  if (!RUN_ID.test(token)) throw new Error('Invalid role result directory or run ID');
+  if (expected && token !== expected.token) throw new Error('Invalid role artifact marker');
+  const owner = await readRoleOwner(folder, token);
+  if (!owner) {
+    if (expected) throw new Error('Role artifact directory has no run/project binding');
+    return token;
+  }
+  if (owner.runId !== runId) throw new Error('Role artifact directory belongs to a different run');
+  if (expected && !(await sameDir(owner.project, expected.project) && await sameDir(owner.cwd, expected.cwd))) {
+    throw new Error('Role artifact directory belongs to a different project');
+  }
+  return token;
+}
+
+async function bindRoleArtifacts({ folder, token }, { runId, project, cwd }) {
+  if (!RUN_ID.test(token) || !abs(project) || !abs(cwd)) throw new Error('Invalid role artifact binding');
+  if (await checkResultFolder(folder, runId) !== token) throw new Error('Invalid role artifact marker');
+  const payload = JSON.stringify({ token, runId, project: await fs.realpath(project), cwd: await fs.realpath(cwd) });
+  try { await fs.writeFile(path.join(folder, OWNER_STAMP), payload, { flag: 'wx', mode: 0o600 }); }
+  catch (e) { if (e.code !== 'EEXIST') throw e; await checkResultFolder(folder, runId, { token, project, cwd }); }
 }
 
 function roleResultServer(dispatchPath, runId, folder, ssh = false) {
@@ -510,6 +542,6 @@ async function sweepRoleArtifacts(root, { now = Date.now(), maxFolders = MAX_FOL
   } catch { /* Missing temp root does not block MCP. */ }
 }
 
-module.exports = { createRoleArtifacts, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
+module.exports = { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, trackRoleProcess, sweepRoleArtifacts, RETENTION, ORPHAN_RETENTION,
   ROLE_RESULT_SERVER, roleResultServer, createRoleResultTools, readRoleResultFile, settleRoleResult, roleNeedsDecision, roleChecks, roleResultFields,
   readRoleBinding, writeRoleBinding, readRoleCheckState, validInput, writeRoleRoomBinding, readRoleRoomBinding, readRoleWaits, roleLogSize };

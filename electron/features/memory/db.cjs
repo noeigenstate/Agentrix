@@ -1325,6 +1325,7 @@ function hasQueuedWrites(dir) {
 const allowMissingTimelineRun = Symbol('allowMissingTimelineRun');
 const replayingTimeline = Symbol('replayingTimeline');
 const replayingHandback = Symbol('replayingHandback');
+const replayingProgress = Symbol('replayingProgress');
 
 function rememberWrite(db, id) {
   const inserted = rowStatement(db, 'INSERT INTO memory_writes(id) VALUES (?) ON CONFLICT(id) DO NOTHING RETURNING seq').get(id);
@@ -1407,7 +1408,8 @@ function replayFiles(db, dir, folders, apply, { archive = false, quarantine = fa
           if (known) return { seq: known.seq, applied: false };
           rejectRecoveryFixture(item, folder === orphaned);
           const payload = item.op === 'appendTimeline' ? { ...item.payload, [replayingTimeline]: true, [allowMissingTimelineRun]: settling }
-            : item.op === 'finalizeRun' ? { ...item.payload, [replayingHandback]: true } : item.payload;
+            : item.op === 'finalizeRun' ? { ...item.payload, [replayingHandback]: true }
+            : item.op === 'updateMyTask' ? { ...item.payload, [replayingProgress]: true } : item.payload;
           apply(item.op, payload);
           return { seq: rememberWrite(db, item.id), applied: true };
         });
@@ -1608,7 +1610,7 @@ function repairStaleRecords(db) {
 }
 
 module.exports = {
-  allowMissingTimelineRun, replayingTimeline, replayingHandback,
+  allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
   SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, TRIM_WS,
   isSqliteAvailable, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
   runInTx, spoolWrite, prepareReceipt, publishReceipt, settleReceipt, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,

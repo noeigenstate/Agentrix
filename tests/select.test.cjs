@@ -6,7 +6,8 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const { selectRows } = require('./helpers/select-view.cjs');
-const { elements } = require('./helpers/renderer-fixtures.cjs');
+const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
 
 const filename = path.join(__dirname, '../src/shared/Select.tsx'), mod = new Module(filename, module);
 mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
@@ -66,6 +67,27 @@ test('the selected option carries a check in a fixed column, and the trigger pad
   assert.equal(marks[1].props.children.type, Check);
   assertRule(css, '.select-option-mark', { flex: 'none', width: '16px' }, 'the slot is 16px on every row, so labels stay aligned');
   assertRule(css, '.select-trigger', { padding: '0 12px' });
+});
+
+test('arrow keys move the active descendant while selection waits for confirmation', t => {
+  const noop = () => {};
+  const view = hookHarness('src/shared/Select.tsx', { 'react-dom': { createPortal: child => child }, '@phosphor-icons/react': {} });
+  stubGlobals(t, { document: { body: {}, addEventListener: noop, removeEventListener: noop }, addEventListener: noop, removeEventListener: noop }, view.dispose);
+  const options = ['a', 'b', 'c'].map(value => ({ value, label: value, disabled: value === 'b' }));
+  const props = { label: 'Pick', options, value: 'a', onChange(value) { props.value = value; } };
+  const nodes = () => elements(view.render('Select', props).result);
+  const trigger = () => nodes().find(node => node.props.role === 'combobox').props;
+  const rows = () => nodes().filter(node => node.props.role === 'option').map(node => node.props);
+  const press = key => trigger().onKeyDown({ key, preventDefault: noop });
+  press('Enter');
+  const ids = rows().map(row => row.id);
+  assert.ok(ids.every(Boolean) && new Set(ids).size === options.length);
+  assert.equal(trigger()['aria-activedescendant'], ids[0]);
+  press('ArrowDown');
+  assert.equal(trigger()['aria-activedescendant'], ids[2]);
+  assert.deepEqual(rows().map(row => row['aria-selected']), [true, false, false]);
+  press('Enter');
+  assert.equal(trigger()['aria-activedescendant'], undefined); assert.equal(props.value, 'c');
 });
 
 test('a wide settings trigger never gets a menu wider than itself', () => {

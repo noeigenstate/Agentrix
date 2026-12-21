@@ -1,5 +1,7 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const v8 = require('node:v8');
+const vm = require('node:vm');
 // The React the app is built with: the development one records a call stack for thousands of elements a second.
 process.env.NODE_ENV = 'production';
 const { createElement } = require('react');
@@ -73,7 +75,18 @@ test('the scan finds every path, link and line number its patterns find, at the 
 });
 
 // Time is only ever compared with time on the same machine: ten times the text may take some ten times as long, never a hundred.
-const best = (runs, work) => Math.min(...Array.from({ length: runs }, () => { const from = performance.now(); work(); return performance.now() - from; }));
+// The runs start on a heap just collected, so no collection of what came before falls in them; the first, slowed by the
+// emptied heap, is outrun by the others. On macOS they are timed by the thread's own CPU time, which other processes keeping a
+// busy runner's cores do not stretch; elsewhere that time may be counted in scheduler ticks (15.6 ms on Windows), too
+// coarse for a run of a millisecond, and the wall clock times them.
+v8.setFlagsFromString('--expose-gc');
+const gc = vm.runInNewContext('gc');
+const cpu = () => { const { user, system } = process.threadCpuUsage(); return (user + system) / 1000; };
+const clock = process.platform === 'darwin' ? cpu : () => performance.now();
+const best = (runs, work) => {
+  gc();
+  return Math.min(...Array.from({ length: runs }, () => { const from = clock(); work(); return clock() - from; }));
+};
 test('a 2,900-character label is scanned many times faster than its patterns read it', t => {
   const label = `flowchart LR\nA[${'长标签文字'.repeat(580)}] --> B`;
   assert.deepEqual(findPathCandidates(label), []);

@@ -89,6 +89,46 @@ test('a write a role helper queued after the retry stopped is replayed by the ne
   assert.equal((await operate('lead-role-result', { id: 'queued-run', leadId }, scope))?.state, 'running');
 });
 
+// Fires the idle check that is due one idle interval later.
+const idleCheck = clock => {
+  const due = clock.due;
+  clock.due = null;
+  clock.at += 60_000;
+  due();
+};
+
+test('the idle check revisits a dead worker when neither the database nor the queue could save its end', async t => {
+  const { location, clock, writer, openDb } = await stoppedRetryProject(t, 'agentrix-memory-idle-failure-');
+  const db = openDb(location.dbPath), pending = path.join(location.dir, 'pending-writes');
+  writer(db, { spoolDir: null }).createRun({ run_id: 'gone', title: 'Gone', helper_pid: 999_999, started_at: clock.at });
+  const check = () => idleCheck(clock);
+  fs.writeFileSync(pending, 'Queue unavailable');
+  db.exec('BEGIN IMMEDIATE');
+  try { check(); } finally { db.exec('ROLLBACK'); }
+  assert.equal(db.prepare('SELECT ended_at FROM runs').get().ended_at, null);
+  assert.equal(typeof clock.due, 'function');
+  fs.unlinkSync(pending);
+  check();
+  assert.equal(db.prepare('SELECT end_reason FROM runs').get().end_reason, 'no_living_worker');
+  assert.equal(clock.due, null);
+});
+
+test('the idle check opens the database again once the recovery marker that made its connection unavailable is gone', async t => {
+  const { location, clock, writer, openDb } = await stoppedRetryProject(t, 'agentrix-memory-idle-marker-');
+  const db = openDb(location.dbPath), pending = path.join(location.dir, 'pending-writes'), marker = location.dbPath + '.recovering';
+  writer(db, { spoolDir: null }).createRun({ run_id: 'gone', title: 'Gone', helper_pid: 999_999, started_at: clock.at });
+  fs.writeFileSync(pending, 'Queue unavailable');
+  fs.writeFileSync(marker, '');
+  idleCheck(clock);
+  idleCheck(clock);
+  assert.equal(db.prepare('SELECT ended_at FROM runs').get().ended_at, null, 'no reopen while the marker stays');
+  fs.unlinkSync(marker);
+  fs.unlinkSync(pending);
+  idleCheck(clock);
+  assert.equal(db.prepare('SELECT end_reason FROM runs').get().end_reason, 'no_living_worker');
+  assert.equal(clock.due, null, 'a closed run is not checked again');
+});
+
 test('a run end the idle check could not write is replayed by the one-second retry', async t => {
   let queueEnds = false;
   const { createMemoryWriter } = require('../electron/features/memory/write.cjs');

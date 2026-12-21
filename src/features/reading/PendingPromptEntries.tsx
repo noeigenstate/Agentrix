@@ -30,9 +30,12 @@ export function UserText({ text, rendered = false, before = null }: { text: stri
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
   useLayoutEffect(() => {
     const element = node.current; if (!element || open) return;
-    const observer = new ResizeObserver(() => setLong(element.scrollHeight > element.clientHeight + 1));
-    observer.observe(element);
-    return () => observer.disconnect();
+    const sized = new ResizeObserver(() => setLong(element.scrollHeight > element.clientHeight + 1));
+    // The folded box keeps its height when words come into it after it was laid out (a model's Markdown drawn late), and so gets no size report:
+    // a change inside it asks for one after the next layout, so it is still read only then.
+    const changed = new MutationObserver(() => { sized.unobserve(element); sized.observe(element); });
+    sized.observe(element); changed.observe(element, { childList: true, subtree: true, characterData: true });
+    return () => { sized.disconnect(); changed.disconnect(); };
   }, [text, open]);
   return <>
     {rendered ? <div ref={node} className={`reading-user-rendered${open ? '' : ' is-folded'}`}>{before}<Markdown text={text} /></div>

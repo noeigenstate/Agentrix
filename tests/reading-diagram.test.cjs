@@ -260,7 +260,7 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     assert.deepEqual({ ...seen, inside: seen.inside.length && seen.inside.every(display => display !== 'none') }, { app: 0, outline: 'none', contain: 'layout paint', inside: true });
   });
 
-  await t.test('a drawing larger than a reply shows stays its source with a line saying so; a tall one scrolls in a frame of 70% of the screen', async () => {
+  await t.test('a drawing larger than a reply shows stays its source with a line saying so; a tall one scrolls in a frame capped at max(70vh, 760px)', async () => {
     await page.evaluate(text => window.harness.show(text), fences([packet, tall, sequence]));
     await page.waitForFunction(() => window.harness.inside('svg').length === 2 && document.querySelectorAll('.reading-diagram-note').length === 1);
     assert.match(await page.evaluate(() => document.querySelector('.reading-diagram-note').textContent), /这种图不在这里绘制|This kind of diagram is not drawn here/);
@@ -271,7 +271,7 @@ test('Chromium draws closed Mermaid blocks once, safely, at their own width and 
     const frames = await page.evaluate(() => [...document.querySelectorAll('.reading-code')].map(frame => {
       const picture = frame.querySelector('.reading-diagram');
       return { note: !!frame.querySelector('.reading-diagram-note'), source: getComputedStyle(frame.querySelector('pre')).display !== 'none',
-        fits: !picture || picture.clientHeight <= Math.round(innerHeight * .7), scrolls: !!picture && picture.scrollHeight > picture.clientHeight };
+        fits: !picture || picture.clientHeight <= Math.max(Math.round(innerHeight * .7), 760), scrolls: !!picture && picture.scrollHeight > picture.clientHeight };
     }));
     assert.deepEqual(frames.map(({ note, source, fits }) => ({ note, source, fits })), [{ note: true, source: true, fits: true },
       { note: false, source: false, fits: true }, { note: false, source: false, fits: true }]);

@@ -3,7 +3,7 @@
 // (its first page once the view below is shown and has no earlier pages of its own, the next ones by its button or once the owner scrolls up), and holds the view still while a page lands above it. It draws no
 // tool step, result card or notice, writes to no terminal and expands nothing. The room's items of a segment (a role's run that ended, its words calling
 // the owner) are drawn in it as the live conversation draws them, and main's pushes since a page was read keep its records new (withLive).
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { Question } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { roleName } from '../../shared/role-steps.ts';
@@ -14,13 +14,40 @@ import { historyIds, roomParts, seamWords, withLive, type RoomGroup } from './ro
 import { ROOM_PAGE, useRoomHistory } from './useRoomHistory';
 import { showInHistory } from './room-shown';
 import { RoomLiveItem } from './RoomLive';
+import type { LiveEntry } from './room-live';
 import { usePaneEntries } from './useRoomLive';
 import './room.css';
 
 // A feed of its own decorations: no live status, result anchor, quote or frame of the conversation below reaches the history.
 const READ_ONLY = { start: 0, status: null, running: false, beforeResult: null, afterResult: null };
+const EMPTY_GROUPS: readonly RoomGroup[] = [];
+const EMPTY_IDS: readonly string[] = [];
+const groupIdsCache = new WeakMap<RoomGroup['entries'], readonly string[]>();
 
-export function RoomGroups({ groups, projectId, terminalId, onError, onOpenLink }: {
+type CachedGroupIds = { entries: RoomGroup['entries']; ids: readonly string[] };
+const sameIdShape = (a: RoomGroup['entries'], b: RoomGroup['entries']) => a === b || a.length === b.length && a.every((entry, i) => {
+  const other = b[i];
+  return entry === other || entry.id === other.id && entry.blocks === other.blocks && entry.withLead === other.withLead && entry.speaker === other.speaker;
+});
+
+// Caches historyIds per group entries (and across withLive array re-creations when only another segment changed).
+function cachedHistoryIds(groups: readonly RoomGroup[], bySegment: Map<string, CachedGroupIds>): readonly string[] {
+  if (!groups.length) return EMPTY_IDS;
+  const ids: string[] = [];
+  for (const group of groups) {
+    let cached = groupIdsCache.get(group.entries);
+    if (!cached) {
+      const prev = bySegment.get(group.segment.id);
+      cached = prev && sameIdShape(prev.entries, group.entries) ? prev.ids : historyIds([group]);
+      groupIdsCache.set(group.entries, cached);
+    }
+    bySegment.set(group.segment.id, { entries: group.entries, ids: cached });
+    for (const id of cached) ids.push(id);
+  }
+  return ids;
+}
+
+export const RoomGroups = memo(function RoomGroups({ groups, projectId, terminalId, onError, onOpenLink }: {
   groups: readonly RoomGroup[]; projectId: string; terminalId: string; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
   const team = useTeam(projectId), lead = roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
@@ -36,19 +63,70 @@ export function RoomGroups({ groups, projectId, terminalId, onError, onOpenLink 
       : <ConversationFeed key={part.key} entries={part.entries} agent={part.agent} projectId={projectId} live={false} model={part.model}
         role={part.role === 'lead' ? undefined : roleName(team.names, part.seatId ?? undefined, t) ?? part.seatName ?? t('角色')} onError={onError} onOpenLink={onOpenLink} />)}
   </ConversationDecorations.Provider>;
+});
+
+function entryHeight(entry: ResizeObserverEntry | undefined): number | null {
+  const box = entry?.borderBoxSize;
+  const size = box ? (Array.isArray(box) ? box[0] : (box as unknown as { 0?: ResizeObserverSize; blockSize?: number })[0] ?? box) : null;
+  if (size && typeof (size as ResizeObserverSize).blockSize === 'number') return (size as ResizeObserverSize).blockSize;
+  return typeof entry?.contentRect?.height === 'number' ? entry.contentRect.height : null;
 }
 
+type KeepPlace = (() => void) & { setPaused: (paused: boolean) => void };
+
 // What lands above the view moves the scroll by as much, so the words in view stay put: at the end, reading, or at the top paging up.
-// The scroll is read when the size changes: the view's own ref to it is set only after this child's layout effects have run.
-export function keepPlace(node: HTMLElement, scroller: RefObject<HTMLElement | null>) {
-  let height = node.offsetHeight;
-  const observer = new ResizeObserver(() => {
-    const next = node.offsetHeight, area = scroller.current;
-    if (area && next !== height) area.scrollTop += next - height;
+// Height comes from ResizeObserverEntry (never forcing layout with offsetHeight), and the scrollTop write is deferred to the next
+// animation frame so read and write never alternate with scroll-follow in the same frame. Pausing disconnects the observer and cancels
+// the frame while keeping any pending delta for resume; stopping (unmount) discards it.
+export function keepPlace(node: HTMLElement, scroller: RefObject<HTMLElement | null>, initialPaused = false): KeepPlace {
+  let height: number | null = null, pending = 0, frame: number | null = null, paused = initialPaused, stopped = false;
+  let observer: ResizeObserver | null = null;
+  const cancel = () => {
+    if (frame !== null && typeof cancelAnimationFrame === 'function') cancelAnimationFrame(frame);
+    frame = null;
+  };
+  const flush = () => {
+    frame = null;
+    if (stopped || paused) return;
+    const area = scroller.current, delta = pending;
+    pending = 0;
+    if (area && delta) area.scrollTop += delta;
+  };
+  const schedule = () => {
+    if (stopped || paused || !pending) return;
+    if (typeof requestAnimationFrame !== 'function') { flush(); return; }
+    if (frame === null) frame = requestAnimationFrame(flush);
+  };
+  const onResize = (entries: ResizeObserverEntry[]) => {
+    if (stopped || paused) return;
+    const next = entryHeight(entries?.[0]) ?? node.offsetHeight;
+    if (height === null) { height = next; return; }
+    if (next === height) return;
+    pending += next - height;
     height = next;
-  });
-  observer.observe(node);
-  return () => observer.disconnect();
+    schedule();
+  };
+  const watch = () => {
+    if (observer || stopped || paused) return;
+    observer = new ResizeObserver(onResize);
+    observer.observe(node);
+  };
+  watch();
+  const stop = (() => {
+    stopped = true;
+    observer?.disconnect();
+    observer = null;
+    pending = 0;
+    cancel();
+  }) as KeepPlace;
+  stop.setPaused = (nextPaused: boolean) => {
+    if (stopped || paused === nextPaused) return;
+    paused = nextPaused;
+    if (paused) { observer?.disconnect(); observer = null; cancel(); return; }
+    watch();
+    schedule();
+  };
+  return stop;
 }
 
 // Back at the end with more than this many pages of records drawn, the history draws its newest page only, as the conversation below keeps its
@@ -67,23 +145,36 @@ function newestRecords(groups: readonly RoomGroup[], count: number): readonly Ro
 // held: the conversation below is not shown yet (still starting or restoring) or still has earlier pages of its own to show first, so the history
 // waits above it and asks nothing. autoLoad: the owner has scrolled up from the end; only then does the top coming near ask page after page. At
 // the end (or on an empty view, whose top is always in view) only the first page is asked by itself, and the next ones by the button.
-export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, onError, onOpenLink }: {
+export function RoomHistory({ projectId, terminalId, session, scroller, held = false, autoLoad = false, paused = false, onError, onOpenLink }: {
   projectId: string; terminalId: string; session: string | null; scroller: RefObject<HTMLElement | null>; held?: boolean; autoLoad?: boolean;
-  onError: (message: string) => void; onOpenLink?: (target: string) => void;
+  paused?: boolean; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
-  const room = useRoomHistory(projectId, terminalId, session), { more, loading, done, pages } = room;
-  // The pages as read, with main's newest word on their records since (a receipt, a run's end, an answer).
-  const live = usePaneEntries(projectId, terminalId), groups = useMemo(() => withLive(room.groups, live), [room.groups, live]);
+  const room = useRoomHistory(projectId, terminalId, session, paused), { more, loading, done, pages } = room;
+  // The pages as read, with main's newest word on their records since (a receipt, a run's end, an answer); frozen while paused.
+  const live = usePaneEntries(projectId, terminalId, paused), paneScope = JSON.stringify([projectId, terminalId, session]);
+  const heldGroups = useRef<{ scope: string; room: readonly RoomGroup[]; live: ReadonlyMap<string, LiveEntry>; groups: readonly RoomGroup[] } | null>(null);
+  const groups = useMemo(() => {
+    const prev = heldGroups.current?.scope === paneScope ? heldGroups.current : null;
+    if (paused) return prev?.groups ?? EMPTY_GROUPS;
+    if (prev && prev.room === room.groups && prev.live === live) return prev.groups;
+    const next = withLive(room.groups, live);
+    heldGroups.current = { scope: paneScope, room: room.groups, live, groups: next };
+    return next;
+  }, [paused, paneScope, room.groups, live]);
   const root = useRef<HTMLDivElement>(null), top = useRef<HTMLSpanElement>(null);
+  const reportRef = useRef(onError), openLinkRef = useRef(onOpenLink);
+  reportRef.current = onError; openLinkRef.current = onOpenLink;
+  const handleError = useMemo(() => (message: string) => reportRef.current(message), []);
+  const handleOpenLink = useMemo(() => (onOpenLink ? (target: string) => openLinkRef.current?.(target) : undefined), [!!onOpenLink]);
   // The oldest loaded records left undrawn; a new room (no page yet) draws all it loads.
   const [undrawn, setUndrawn] = useState(0), total = useMemo(() => groups.reduce((sum, group) => sum + group.entries.length, 0), [groups]);
   const hidden = pages ? Math.min(undrawn, total) : 0;
   useLayoutEffect(() => { if (!pages) setUndrawn(0); }, [pages]);
   const drawn = useMemo(() => hidden ? newestRecords(groups, total - hidden) : groups, [groups, total, hidden]);
   const reveal = () => { if (hidden) setUndrawn(Math.max(0, hidden - ROOM_PAGE)); else more(); };
-  useLayoutEffect(() => { if (!autoLoad && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [autoLoad, total, hidden]);
+  useLayoutEffect(() => { if (!paused && !autoLoad && total - hidden > ROOM_COMPACT_PAGES * ROOM_PAGE) setUndrawn(total - ROOM_PAGE); }, [paused, autoLoad, total, hidden]);
   useEffect(() => {
-    if (held || loading || done && !hidden || !autoLoad && pages > 0) return;
+    if (paused || held || loading || done && !hidden || !autoLoad && pages > 0) return;
     if (typeof IntersectionObserver === 'undefined') { reveal(); return; }
     const area = scroller.current, edge = top.current;
     if (!area || !edge) return;
@@ -91,13 +182,31 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) reveal(); }, { root: area, rootMargin: '200px 0px 0px' });
     observer.observe(edge);
     return () => observer.disconnect();
-  }, [held, autoLoad, loading, done, pages, hidden, more, scroller]);
-  useLayoutEffect(() => root.current && typeof ResizeObserver !== 'undefined' ? keepPlace(root.current, scroller) : undefined, [scroller]);
+  }, [paused, held, autoLoad, loading, done, pages, hidden, more, scroller]);
+  const pausedRef = useRef(paused), placer = useRef<KeepPlace | null>(null);
+  pausedRef.current = paused;
+  useLayoutEffect(() => {
+    if (!root.current || typeof ResizeObserver === 'undefined') return;
+    const current = keepPlace(root.current, scroller, pausedRef.current);
+    placer.current = current;
+    return () => { current(); if (placer.current === current) placer.current = null; };
+  }, [paneScope, scroller]);
+  useLayoutEffect(() => { placer.current?.setPaused(paused); }, [paused]);
   // What the history holds (drawn, or loaded a page up), the live items leave to it: one entry is drawn once.
-  useEffect(() => { showInHistory(projectId, terminalId, historyIds(groups)); }, [projectId, terminalId, groups]);
+  const idsBySegment = useRef<{ scope: string; map: Map<string, CachedGroupIds> }>({ scope: paneScope, map: new Map() });
+  if (idsBySegment.current.scope !== paneScope) idsBySegment.current = { scope: paneScope, map: new Map() };
+  const shownIds = useMemo(() => cachedHistoryIds(groups, idsBySegment.current.map), [groups]);
+  const lastShown = useRef<{ projectId: string; terminalId: string; ids: readonly string[] } | null>(null);
+  useEffect(() => {
+    if (paused) return;
+    const prev = lastShown.current;
+    if (prev && prev.projectId === projectId && prev.terminalId === terminalId && prev.ids === shownIds) return;
+    lastShown.current = { projectId, terminalId, ids: shownIds };
+    showInHistory(projectId, terminalId, shownIds);
+  }, [projectId, terminalId, shownIds, paused]);
   return <div ref={root} className={`room-history${groups.length ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
     {!held && (!done || hidden > 0) && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{t('显示更早的对话')}</button>}
-    {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={onError} onOpenLink={onOpenLink} />}
+    {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={handleError} onOpenLink={handleOpenLink} />}
   </div>;
 }

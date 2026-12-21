@@ -263,13 +263,14 @@ test('after a page lands, a commit registers only the entries it adds above the 
   assert.deepEqual(watched.slice(4).map(target => target.name), ['new above'], 'a commit adds only what landed above the anchor');
 });
 
-test('a completed prepend releases both observers after the layout settles', t => {
+test('a completed prepend releases the commit observer after the layout settles and keeps the resize observer for late pictures', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   const h = prependHarness(t);
   h.render().showEarlier(); h.grow(250); h.render();
   assert.equal(h.observers.ResizeObserver.size + h.observers.MutationObserver.size, 2);
   t.mock.timers.runAll();
-  assert.equal(h.observers.ResizeObserver.size + h.observers.MutationObserver.size, 0);
+  assert.equal(h.observers.MutationObserver.size, 0, 'commits are watched only until the page settles');
+  assert.equal(h.observers.ResizeObserver.size, 1, 'a picture or diagram drawn late is still compensated');
   const top = h.node.scrollTop;
   h.grow(250); h.render();
   assert.equal(h.node.scrollTop, top);

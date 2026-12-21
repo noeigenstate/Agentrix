@@ -9,15 +9,18 @@ import { useSyncExternalStore } from 'react';
 export type PopupTarget = { kind: 'file' | 'folder' | 'document'; projectId: string; path: string } | { kind: 'image'; path: string; projectId?: string } | { kind: 'picture'; src: string; path: string };
 
 let current: PopupTarget | null = null;
+let linkRequest = 0;
 const listeners = new Set<() => void>();
-const publish = (target: PopupTarget | null) => { current = target; listeners.forEach(listener => listener()); };
+const publish = (target: PopupTarget | null) => { linkRequest++; current = target; listeners.forEach(listener => listener()); };
 
 export const showPopup = (target: PopupTarget) => publish(target);
 export const closePopup = () => publish(null);
 export const usePopup = () => useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => current);
 
-export const openLinkInPopup = (projectId: string, link: string, onError: (message: string) => void) =>
-  window.agentrix.openLink(projectId, link).then(result => {
-    if (!result.ok) onError(result.error);
-    else if (result.value.kind !== 'external') showPopup({ kind: result.value.kind === 'file' ? 'file' : 'folder', projectId, path: result.value.path });
-  }).catch(error => onError(String(error)));
+export const openLinkInPopup = async (projectId: string, link: string, onError: (message: string) => void) => {
+  const request = ++linkRequest;
+  const result = await window.agentrix.openLink(projectId, link).catch(error => ({ ok: false as const, error: String(error) }));
+  if (request !== linkRequest) return;
+  if (!result.ok) onError(result.error);
+  else if (result.value.kind !== 'external') showPopup({ kind: result.value.kind === 'file' ? 'file' : 'folder', projectId, path: result.value.path });
+};

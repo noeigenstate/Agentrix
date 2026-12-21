@@ -6,7 +6,7 @@ import { useEffect, useState, useSyncExternalStore } from 'react';
 import type { SeatsInfo, TeamRole } from '../../shared/types';
 import { callModelName } from '../../shared/call-model-name';
 import { knownTime } from '../../shared/time.ts';
-import { memberMark, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
+import { memberMark, stuckMinutes, timeRuns, type MemberPresence, type MemberStuck } from '../../shared/member-state.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { callSeatRole } from './routing-seats.ts';
 import type { CallRow } from './subagent-splits.ts';
@@ -83,15 +83,23 @@ export function directoryMembers({ roles, active, finished, unread, t }: {
   return [...members.values()].sort((a, b) => Number(a.temporary) - Number(b.temporary) || tierOf(a) - tierOf(b) || a.order - b.order);
 }
 
-// The one indicator at the right of a card's first line: 等你确认, else how long it has run or when it last finished. An unread reply has no
-// mark of its own here: its time and line are drawn stronger (TeamDirectory.tsx), so the avatar keeps the card's only dot.
-export function memberIndicator(member: Member, now: number): { kind: 'awaiting' | 'elapsed' | 'time' | 'none'; at?: number } {
+// A call whose clock runs (src/shared/member-state.ts); the directory ticks for it alone.
+export { timeRuns };
+
+// The one indicator at the right of a card's first line: 等你确认, how long it has been stuck (in minutes), else how long it has run or when
+// it last finished. An unread reply has no mark of its own here: its time and line are drawn stronger (TeamDirectory.tsx), so the avatar
+// keeps the card's only dot.
+export function memberIndicator(member: Member, now: number): { kind: 'awaiting' | 'stuck' | 'elapsed' | 'time' | 'none'; at?: number } {
   if (member.status === 'awaiting') return { kind: 'awaiting' };
+  if (member.status === 'stuck' && member.stuck) return { kind: 'stuck', at: stuckMinutes(member.stuck.stuck, now) };
   // The time belongs to the call the card's line names: how long it has run, or when it ended.
   const row = leadingRow(member), started = knownTime(row?.item.startedAt), ended = knownTime(row?.item.endedAt) ?? knownTime(member.finished?.item.endedAt);
-  if (row && row.item.endedAt == null && started !== null) return { kind: 'elapsed', at: now - started };
+  if (row && timeRuns(row.item) && started !== null) return { kind: 'elapsed', at: now - started };
   return ended !== null ? { kind: 'time', at: ended } : { kind: 'none' };
 }
+
+// When the stuck minutes a card shows next go up, so the directory at rest draws itself again then instead of every second.
+export const stuckChange = (member: Member, now: number) => member.stuck ? member.stuck.stuck.since + (stuckMinutes(member.stuck.stuck, now) + 1) * 60_000 : null;
 
 // What the owner most needs to know about a call: waiting for the owner, then stuck or failed, then running, then still starting.
 const urgency = (row: CallRow) => row.item.awaiting && row.item.endedAt == null ? 4 : row.item.stuck || row.item.failure ? 3

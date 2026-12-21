@@ -79,7 +79,7 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   border: 1px solid var(--border); border-radius: 999px; background: var(--bg-card); }
 .seats-owner h3 { white-space: nowrap; }
 .seats-owner-divider { flex: none; width: 1px; height: 16px; background: var(--border-hover); }
-.seats-owner p, .seats-team-output { color: var(--text-2); }
+.seats-owner p { color: var(--text-2); }
 .seats-chart-link { position: relative; height: 16px; pointer-events: none; }
 .seats-chart-link::before { content: ''; position: absolute; inset: 0 50%; border-left: 1px solid var(--border-hover); }
 .seats-team-group { display: flex; flex-wrap: wrap; justify-content: center; gap: 12px; min-width: 0; }
@@ -111,30 +111,31 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   min-width: 0; min-height: 0; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); transition: border-color .12s ease; }
 .seats-team-card:hover { border-color: var(--border-hover); }
 /* The lead's square is centred under the owner, so the three levels read as a tree. */
-.seats-team-card.is-lead { --detail-bottom: 104px; margin-inline: auto; }
-.seats-team-card:not(.is-lead) .seats-team-output { color: var(--text-3); }
+.seats-team-card.is-lead { --detail-bottom: 104px; gap: 6px; margin-inline: auto; }
+.seats-team-output { color: var(--text-3); }
 .seats-team-card.is-over { outline: 2px solid var(--focus-ring); }
-/* The words give way before the square does: what cannot fit is cut 4px out, which leaves a focused line its outline. */
-.seats-team-info { display: grid; flex: 1 1 0; align-content: start; gap: 4px; min-width: 0; min-height: 0; overflow: clip; overflow-clip-margin: 4px; }
+/* The words give way before the square does: what cannot fit is cut 4px out, which leaves a focused line its outline. The duty and output stay compact under the name. */
+.seats-team-info { display: flex; flex-direction: column; flex: 1 1 0; gap: 4px; min-width: 0; min-height: 0; overflow: clip; overflow-clip-margin: 4px; }
+.seats-team-info > * { flex: none; }
 .seats-team-output > p, .seats-team-name h3, .seats-role-english, .seats-owner p { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-/* A description wraps inside its square and ends in an ellipsis: three lines on a team card, two on the lead's, which also holds the mode switch. */
-.seats-team-info > p, .seats-team-card.is-lead .seats-team-output > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
-  flex: none; min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; }
-.seats-team-card.is-lead .seats-team-output > p { -webkit-line-clamp: 2; }
-.seats-team-card.is-lead .seats-team-output:has(.seats-state) > p, .seats-team-info:has([data-retire-role]) > p { -webkit-line-clamp: 1; }
+/* The duty wraps inside its square, evenly, and ends in an ellipsis: three lines on a team card; two on the lead's, with tighter gaps so its output stays clear of the switch. */
+.seats-team-info > p { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 3;
+  min-width: 0; overflow: hidden; white-space: normal; overflow-wrap: anywhere; text-wrap: pretty; }
+.seats-team-card.is-lead .seats-team-info { gap: 2px; }
+.seats-team-card.is-lead .seats-team-info > p { -webkit-line-clamp: 2; line-height: 18px; }
+.seats-team-info:has([data-retire-role]) > p { -webkit-line-clamp: 1; }
 .seats-team-output { display: flex; align-items: center; gap: 8px; height: 20px; min-width: 0; }
+.seats-team-card.is-lead .seats-team-output { height: 18px; line-height: 18px; }
 .seats-team-output > p { flex: 1; }
-.seats-team-card.is-lead .seats-team-output { flex-direction: column; align-items: stretch; gap: 4px; height: auto; }
 [data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px var(--detail-bottom, 44px); z-index: 2; pointer-events: none;
   padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-menu); color: var(--text-1);
   white-space: normal; overflow-wrap: anywhere; box-shadow: var(--seats-shadow); }
-.seats-team-card.is-lead .seats-team-output p { color: var(--text-1); }
-.seats-team-card.is-lead .seats-team-output p > span { color: var(--text-2); }
 .seats-state { flex: 0 1 auto; }
 .seats-team-name { display: flex; align-items: center; gap: 8px; min-height: 32px; min-width: 0; color: var(--text-2); }
 /* In a square the name row is two lines: the icon and the name, then the English name and the tags. The name takes the first line up to the role
    menu button (54px less: the 26px icon and the 28px the button reaches into the row), so what follows always starts the second. */
 .seats-team-card .seats-team-name { flex-wrap: wrap; gap: 4px 8px; min-height: 0; margin-bottom: 4px; }
+.seats-team-card.is-lead .seats-team-name { gap: 2px 8px; margin-bottom: 0; }
 .seats-team-card .seats-team-name h3 { flex: 0 0 calc(100% - 54px); margin-inline-end: 28px; }
 .seats-team-name h3, .seats-owner h3 { color: var(--text-1); font-size: 16px; font-weight: 600; }
 .seats-role-icon { display: grid; place-items: center; flex: none; color: var(--text-2); pointer-events: none; }

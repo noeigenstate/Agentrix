@@ -88,12 +88,29 @@ function github(list, jobs = []) {
     assert.equal(env.GH_PROMPT_DISABLED, '1');
     if (args[1] === 'list') {
       assert.equal(args[args.indexOf('--commit') + 1], SHA);
-      return { stdout: JSON.stringify(list) };
+      return { stdout: JSON.stringify(list.slice(0, Number(args[args.indexOf('--limit') + 1]))) };
     }
     assert.equal(args[1], 'view');
     return { stdout: JSON.stringify({ headSha: SHA, jobs }) };
   };
 }
+
+test('CI details count checks past the display limit and flag an incomplete read', async t => {
+  const { db, root } = fixture(t);
+  for (const limit of [1, undefined, 30]) {
+    const count = limit ?? 10;
+    const list = Array.from({ length: count }, (_, i) => run(i + 1, 'success'));
+    list.push(run(count + 1, '', { status: 'in_progress' }), run(count + 2, 'failure'));
+    const result = await syncGitHubCi(db, root, { details: true, limit, execFile: github(list) });
+    assert.deepEqual([result.runs.length, result.total, result.passed, result.running, result.failed], [count, count + 2, count, 1, 1]);
+    assert.ok(!result.incomplete);
+  }
+  const full = Array.from({ length: 101 }, (_, i) => run(i + 1, 'success'));
+  const result = await syncGitHubCi(db, root, { details: true, execFile: github(full) });
+  assert.equal(result.incomplete, true);
+  const complete = await syncGitHubCi(db, root, { details: true, execFile: github(full.slice(0, 100)) });
+  assert.deepEqual([complete.total, complete.passed, !!complete.incomplete], [100, 100, false]);
+});
 
 test('CI reads only the requested commit and records bounded failure evidence for a linked task', async t => {
   const { db, root, writer } = fixture(t);

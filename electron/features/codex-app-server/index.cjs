@@ -379,6 +379,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let accountRead = null, historyCursor = null;
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null;
       let routing = null, routingGeneration = 0, updatingRoute = null, startingTurn = null, stoppingTurn = null;
+      // Plain stops so far: one covers every input sent before it (interrupt).
+      let stops = 0;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
       let permissionProbe = null, probing = null, timedOutProbes = 0;
       // Whether this thread started with a writable sandbox Codex applied: on local Windows only such a thread has a Windows sandbox to run "ask" in.
@@ -992,7 +994,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const owned = spec.owner !== 'dispatch', name = owned ? commandName(input.text) : null;
         if (routingCommand(name)) return Promise.reject(routingOwned());
         if (['status', 'usage'].includes(name)) return observe(input, name);
-        const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId);
+        const fingerprint = inputFingerprint(input.text, input.images), prior = receipts.get(input.clientMessageId), stop = stops;
         if (prior) return prior.fingerprint === fingerprint ? prior.promise : Promise.reject(new Error('message_id_conflict'));
         if (receipts.size >= 2000) {
           const oldest = [...receipts].find(([, entry]) => entry.settled && !entry.input && !turnEntries.has(entry));
@@ -1023,6 +1025,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
               if (skill) userInput.push({ type: 'skill', name: command[1], path: skill.path });
             }
             while (routing) await routing;
+            // A plain stop made since this send covers it: nothing is written, and the owner gets the input back unsent.
+            if (stop !== stops) throw Object.assign(new Error('stopped'), { code: 'stopped' });
             const steering = active, generation = routingGeneration;
             const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
             if (steering) entry.turnId = events.binding.turnId;
@@ -1033,10 +1037,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             let result, newTurn = !steering;
             try { result = steering ? await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId }) : await sendTurn(base); }
             catch (error) {
-              if (!steering || error.uncertain || error.code !== -32602 || generation !== routingGeneration) throw error;
+              // A steer refused after a plain stop is never started again as a turn of its own.
+              if (!steering || error.uncertain || error.code !== -32602 || generation !== routingGeneration || stop !== stops) throw error;
               const read = await rpc.request('thread/read', { threadId: events.binding.providerSessionId, includeTurns: false });
               const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-              if (generation !== routingGeneration) throw error;
+              if (generation !== routingGeneration || stop !== stops) throw error;
               const previous = page?.data?.find(turn => turn.id === entry.turnId);
               if (read?.thread?.id !== events.binding.providerSessionId || read.thread.status?.type !== 'idle' || !['completed', 'failed', 'interrupted'].includes(previous?.status)) throw error;
               // Only an explicit rejected steer plus an idle thread proves the input did not execute.
@@ -1078,7 +1083,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         const stop = stoppingTurn = { id: events.binding.turnId, ...Promise.withResolvers() };
         const timer = timers.setTimeout(() => stop.reject(new Error('interrupt_timeout')), spec.rpcTimeoutMs || 8000);
         // An interrupt reply only acknowledges the request. The next input must wait for this turn's completion.
-        stop.task = Promise.all([interrupt(), stop.promise]).finally(() => {
+        stop.task = Promise.all([stopTurn(), stop.promise]).finally(() => {
           timers.clearTimeout(timer);
           stoppingTurn = null;
         });
@@ -1290,11 +1295,21 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         changingOptions = task.catch(() => {});
         return task;
       }
-      async function interrupt() {
+      async function stopTurn() {
         if (closed || !rpc) return;
         const turnId = active && events.binding.turnId;
         requests.cancelAll({ resume: true });
         if (turnId) await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId });
+      }
+      // A plain stop also covers the inputs sent before it that Codex has not answered: the turn an unanswered turn/start names is stopped
+      // by that ID, and send refuses an input not yet written and a refused steer. keepQueue stops only the current turn.
+      async function interrupt(options) {
+        if (closed || !rpc) return;
+        if (options?.keepQueue !== true) {
+          ++stops;
+          if (!active && startingTurn) await startingTurn.promise;
+        }
+        return stopTurn();
       }
       // Only an explicit close publishes stopped: the pane consumes it as a request to forget automatic restore.
       async function shutdown(failure) {

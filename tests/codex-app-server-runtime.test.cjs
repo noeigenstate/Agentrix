@@ -10,6 +10,7 @@ const { createRpc, MAX_FRAME } = require('../electron/features/codex-app-server/
 const { mergeLimits, tokenUsage } = require('../electron/features/codex-app-server/account.cjs');
 const { createEvents } = require('../electron/features/codex-app-server/events.cjs');
 const { createRouter } = require('../electron/features/native-session/router.cjs');
+const { validEvent } = require('../electron/features/native-session/validate.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { createTurnActivity } = require('../electron/features/terminal-events/turn-activity.cjs');
 const { PromptQueue } = require('../electron/prompt-queue.cjs');
@@ -20,8 +21,8 @@ function memoryServer(reply) {
   child.stdout = new PassThrough(); child.stderr = new PassThrough();
   const send = message => child.stdout.write(JSON.stringify(message) + '\n');
   child.stdin = new Writable({ write(chunk, _encoding, callback) {
-    const { id, method, params } = JSON.parse(chunk.toString());
-    if (id != null) queueMicrotask(() => reply({ id, method, params }, send));
+    const message = JSON.parse(chunk.toString());
+    if (message.id != null) queueMicrotask(() => reply(message, send));
     callback();
   } });
   return child;
@@ -573,6 +574,66 @@ test('explicit rejected steer verifies thread idle before starting a following t
   assert.equal((await f.runtime.send({ clientMessageId: 'second', text: 'following' })).status, 'delivered');
   assert.equal(f.events.filter(x => x.type === 'turn.started').length, 2);
   assert.equal((await f.runtime.history()).nextCursor, 'next-page');
+});
+
+// A resumed Codex whose first turn/start and turn/steer wait for the test's answer; turn/interrupt ends the turn it names.
+async function heldTurns(t) {
+  const calls = [], held = new Map(), answers = [], events = [];
+  const child = memoryServer(({ id, method, params, result }, send) => {
+    if (!method) return answers.push({ id, result });
+    if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.166.0' } });
+    // The startup capability probes name no thread.
+    if (!params.threadId) return send({ id, error: { code: -32602 } });
+    calls.push(method);
+    if (method === 'thread/resume') return send({ id, result: { thread: { id: params.threadId } } });
+    if (/^turn\/(start|steer)$/.test(method) && !held.has(method)) return held.set(method, reply => send({ id, ...reply }));
+    if (method === 'turn/interrupt') send({ method: 'turn/completed', params: { threadId: 'saved', turn: { id: params.turnId, status: 'interrupted' } } });
+    if (method === 'thread/read') return send({ id, result: { thread: { id: 'saved', status: { type: 'idle' } } } });
+    send({ id, result: { data: params.itemsView === 'notLoaded' ? [{ id: 'live', status: 'interrupted' }] : [], turn: { id: 'again' } } });
+  });
+  const factory = createCodexRuntime({ resolveExecutable: () => 'fake-only', spawnProcess: () => child, stopChild: async () => {} });
+  const session = factory.create({ projectId: 'p', terminalId: 't', runtimeSessionId: 'r', cwd: os.tmpdir(), env: { CODEX_HOME: os.tmpdir() } }, e => events.push(e));
+  t.after(() => session.close());
+  await session.resume({ providerSessionId: 'saved' });
+  const started = session.send({ clientMessageId: 'first', text: 'hello' });
+  await until(() => held.has('turn/start'));
+  return { session, events, held, answers, started, say: message => child.stdout.write(JSON.stringify(message) + '\n'),
+    sent: () => calls.filter(method => /^turn\/|^thread\/read$/.test(method)) };
+}
+
+test('a plain stop interrupts the turn an unanswered turn/start names and refuses an input not written yet', async t => {
+  const f = await heldTurns(t);
+  const queued = f.session.send({ clientMessageId: 'second', text: 'more' }), stopped = f.session.interrupt();
+  f.held.get('turn/start')({ result: { turn: { id: 'live' } } });
+  await stopped;
+  assert.deepEqual([(await f.started).status, f.session.snapshot().state, f.sent()], ['delivered', 'idle', ['turn/start', 'turn/interrupt']]);
+  assert.equal((await queued).status, 'rejected');
+});
+
+test('a steer Codex refuses after a plain stop is never started again as a turn of its own', async t => {
+  const f = await heldTurns(t);
+  f.held.get('turn/start')({ result: { turn: { id: 'live' } } });
+  await f.started;
+  const steer = f.session.send({ clientMessageId: 'second', text: 'more' });
+  await until(() => f.held.has('turn/steer'));
+  await f.session.interrupt();
+  f.held.get('turn/steer')({ error: { code: -32602, message: 'no active turn' } });
+  assert.deepEqual([(await steer).status, f.sent()], ['rejected', ['turn/start', 'turn/steer', 'turn/interrupt']]);
+});
+
+test('an approval whose item ID is outside the event form still reaches the pane, and Codex is answered by its own request ID', async t => {
+  const f = await heldTurns(t);
+  f.held.get('turn/start')({ result: { turn: { id: 'live' } } });
+  await f.started;
+  for (const [id, itemId] of [['slash', 'order/read'], ['long', 'x'.repeat(161)], ['plain', 'call_1']]) {
+    f.say({ id, method: 'item/commandExecution/requestApproval', params: { threadId: 'saved', turnId: 'live', itemId, command: 'ls' } });
+  }
+  await until(() => f.session.snapshot().requests.length === 3);
+  const opened = f.events.filter(event => event.type === 'request.opened');
+  assert.deepEqual(opened.map(event => [validEvent(event), event.itemId]), [[true, null], [true, null], [true, 'call_1']]);
+  f.session.answer(opened[0].payload.requestId, { decision: 'allow' });
+  await until(() => f.answers.length);
+  assert.deepEqual(f.answers, [{ id: 'slash', result: { decision: 'accept' } }]);
 });
 
 test('request tickets wait, are consumed once, and closing cancels them without auto allow', async t => {

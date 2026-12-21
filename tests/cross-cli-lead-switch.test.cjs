@@ -922,8 +922,8 @@ for (const [events, reply, late, expected] of [
   [[], 'queued', false, 'queued'],
   [['consumed'], 'unknown', false, 'consumed'], [[], 'unknown', 'consumed', 'consumed'], [['rejected'], 'consumed', false, 'consumed'],
   [['rejected'], 'delivered', false, 'rejected'], [['rejected', 'queued'], 'queued', false, 'rejected'],
-  [[], 'throw', 'consumed', 'consumed'], [['unknown'], 'throw', 'consumed', 'consumed'], [['unknown'], 'delivered', false, 'delivered'],
-  [[], 'throw', 'delivered', 'delivered'], [[], 'unknown', 'delivered', 'delivered'], [[], 'delivered', 'unknown', 'delivered'],
+  [[], 'throw', 'consumed', 'consumed'], [['unknown'], 'throw', 'consumed', 'consumed'], [['unknown'], 'delivered', false, 'unknown'],
+  [[], 'throw', 'delivered', 'delivered'], [[], 'unknown', 'delivered', 'delivered'], [[], 'delivered', 'unknown', 'unknown'],
   [[], 'rejected', 'delivered', 'rejected'], [[], 'rejected', 'consumed', 'consumed'],
 ]) test(`first lead input with events ${events}, reply ${reply} and late receipt ${late}`, async t => {
   const releases = [], replies = [], clientMessageId = 'first';
@@ -944,7 +944,8 @@ for (const [events, reply, late, expected] of [
     emit(late);
     emit(late);
   }
-  const repeat = await send(), accepted = expected !== 'rejected';
+  // A live unknown receipt settles delivery without accepting first input; a later unknown receipt cannot undo an already-accepted delivery.
+  const repeat = await send(), accepted = ['queued', 'delivered', 'consumed'].includes(expected) || !!late && reply === 'delivered';
   assert.deepEqual([repeat.status, sent.mock.callCount()], [expected, 1]);
   assert.deepEqual([f.router.awaitingLeadInput('pane', id), releases, replies, f.router.failed('pane', id)],
     [!accepted, accepted ? ['pane'] : [], accepted ? ['pane'] : [], !accepted]);

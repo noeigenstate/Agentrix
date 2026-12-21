@@ -16,7 +16,7 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/useRunView.ts`
 
 ## Interface
-- `AgentSidebar` (`src/features/agents/AgentSidebar.tsx`) — gives App the rendered Agent tab and its running worker count to pass to the files module; App gives it whether a file preview covers the room and the guarded way to close it.
+- `AgentSidebar` (`src/features/agents/AgentSidebar.tsx`) — gives App the rendered Agent tab and its running worker count to pass to the files module; App gives it whether a file preview covers the room and the guarded way to close it. The file also exports `OverviewMemberWindow`, the member window App shows over the overview, where no sidebar is mounted.
 - `TeamDirectory` (`src/features/agents/TeamDirectory.tsx`) — the conductor-mode directory, which AgentSidebar loads on first use.
 - `directoryMembers` (`src/features/agents/team-directory.ts`) — the members, their state and their order; the file also exports `roomMention`, the @ event.
 - `openMemberWindow` (`src/features/agents/member-window.ts`) — asks for a member's window (`{ projectId, seat, runId?, trigger? }`); the file also exports the phase words (`PHASE_WORDS`) the conversation's live line uses.

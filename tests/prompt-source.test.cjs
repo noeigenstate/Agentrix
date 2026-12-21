@@ -4,6 +4,7 @@ const assert = require('node:assert/strict');
 const path = require('node:path');
 const vm = require('node:vm');
 const { PromptQueue, promptText, promptSummary } = require('../electron/prompt-queue.cjs');
+const { clean, claudeText } = require('../electron/conversation-record.cjs');
 const { ActionLog, claudeRecord, claudePrompt, codexRecord } = require('../electron/agent-actions.cjs');
 const { ConversationLog, claudeConversation, codexConversation } = require('../electron/conversation.cjs');
 const { isLocalAgentCommand } = require('../electron/agent-commands.cjs');
@@ -290,4 +291,33 @@ test('the reading view leaves out only a scheduled self-check turn whose answer 
   assert.deepEqual(log.list.filter(entry => entry.role !== 'tool').map(entry => [entry.role, entry.text]), [
     ['assistant', 'No changes.'], ['assistant', 'CI 失败：测试 build 报错，需要修复。'], ['user', 'Is anything new?'], ['assistant', 'No changes.'],
   ]);
+});
+
+test('clean strips oversized and unclosed injected wrapper blocks before truncating to the display limit', () => {
+  const reminder = `<system-reminder>${'SECRET_INTERNAL_RULE '.repeat(3000)}</system-reminder>`;
+  assert.equal(clean(`${reminder}\n你好，请帮我修复登录按钮`), '你好，请帮我修复登录按钮');
+  assert.equal(clean(`${reminder}\n${'正'.repeat(60500)}`), '正'.repeat(60000));
+  assert.equal(clean(`<system-reminder>${'SECRET '.repeat(100)}`), '');
+  assert.equal(clean('保留正文\n<system-reminder>\n截断的系统提示'), '保留正文');
+  assert.equal(clean('<system-reminder>\n```bash\nnpm test\n```\n</system-reminder>\n正文内容'), '正文内容');
+  assert.equal(clean('<command-name>/effort</command-name>\n            <command-message>effort</command-message>\n            <command-args>high</command-args>'), '');
+  assert.equal(clean('<task-notification id="1"><status>done</status></task-notification>\n保留'), '保留');
+});
+
+test('clean preserves inline wrapper tag literals in prose and Markdown code blocks', () => {
+  const inline = '你可以把规则放进 <system-reminder>这里</system-reminder> 里。';
+  assert.equal(clean(inline), inline);
+  const leading = '<system-reminder>这里</system-reminder> 是系统注入的标签。';
+  assert.equal(clean(leading), leading);
+  const unclosedInline = '不要在回答里输出 <system-reminder> 开头';
+  assert.equal(clean(unclosedInline), unclosedInline);
+  const inlineCode = '`<system-reminder>这里</system-reminder>`';
+  assert.equal(clean(inlineCode), inlineCode);
+  const fenced = '示例：\n```xml\n<system-reminder>\n代码里的示例\n</system-reminder>\n```\n~~~xml\n<system-reminder>\n未闭合示例\n~~~\n后续正文';
+  assert.equal(clean(fenced), fenced);
+  const indented = '示例：\n\n    <system-reminder>缩进代码块</system-reminder>\n\n> <system-reminder>引用</system-reminder>';
+  assert.equal(clean(indented), indented);
+  assert.equal(clean('<system-reminder-extra>不要删</system-reminder-extra>'), '<system-reminder-extra>不要删</system-reminder-extra>');
+  const assistant = { type: 'assistant', message: { content: [{ type: 'text', text: `${inline}\n${fenced}\n<system-reminder>内部提示</system-reminder>` }] } };
+  assert.equal(claudeText(assistant), `${inline}\n${fenced}`);
 });

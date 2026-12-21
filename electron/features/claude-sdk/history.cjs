@@ -15,12 +15,14 @@ async function sessionHistory(sdk, spec, id, remoteEntries) {
     const entries = await remoteEntries(id);
     return entries && sdk.getSessionMessages(id, { dir: spec.cwd, sessionStore: transcriptStore(id, async () => entries.length ? entries : null) });
   }
-  const history = await sdk.getSessionMessages?.(id, { dir: spec.cwd });
-  if (!sdk.getSessionMessages) return history;
+  if (!sdk.getSessionMessages) return;
   const env = spec.env || process.env;
   const userHome = process.platform === 'win32' ? env.USERPROFILE || env.HOME : env.HOME;
   const home = env.CLAUDE_CONFIG_DIR || path.join(userHome || os.homedir(), '.claude');
-  const filename = await findClaudeSession(spec.cwd, id, home, { strict: true });
+  // The SDK can find the same colliding directory. Only a missing file permits its fallback after a failed lookup.
+  let mismatch = false;
+  const filename = await findClaudeSession(spec.cwd, id, home, { strict: true, onMismatch: () => { mismatch = true; } });
+  const history = mismatch ? [] : await sdk.getSessionMessages(id, { dir: spec.cwd });
   if (!filename) return history;
   const canonical = await fs.promises.realpath(spec.cwd).catch(() => spec.cwd);
   const canonicalFile = path.join(home, 'projects', encodeClaudeCwd(canonical), `${id}.jsonl`);

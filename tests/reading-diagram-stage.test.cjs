@@ -94,6 +94,22 @@ function countReads() {
     return read.call(this, at);
   };
 }
+// The longest task (ms) of the window's thread in a Chromium trace, by the CPU time the thread spent on it (tdur) less the
+// garbage collections in it: a busy runner keeping the thread off its core, or a collection falling in the task, makes it
+// no longer. An event too short to carry its thread's time counts by the clock (dur).
+function longestTask({ traceEvents: events }) {
+  const main = new Set(events.filter(event => event.name === 'thread_name' && event.args.name === 'CrRendererMain').map(event => `${event.pid}:${event.tid}`));
+  const named = pattern => events.filter(event => event.ph === 'X' && pattern.test(event.name) && main.has(`${event.pid}:${event.tid}`)).sort((a, b) => a.ts - b.ts);
+  const spent = event => event.tdur ?? event.dur, collections = named(/^(?:MinorGC|MajorGC)$/);
+  return named(/RunTask$/).reduce((longest, task) => {
+    let own = spent(task), after = task.ts;
+    // A collection inside another one is counted with it.
+    for (const gc of collections) {
+      if (gc.pid === task.pid && gc.tid === task.tid && gc.ts >= after && gc.ts < task.ts + task.dur) { own -= spent(gc); after = gc.ts + gc.dur; }
+    }
+    return Math.max(longest, own / 1000);
+  }, 0);
+}
 const flow = name => `\`\`\`mermaid\nflowchart LR\n  A[${name}开始] --> B{检查}\n  B -->|通过| C[完成]\n  B -->|失败| A\n\`\`\``;
 const moving = page => page.waitForFunction(() => window.harness.state().scenes > 0 && window.harness.inside('.reading-diagram-stage:not([hidden])').length);
 const still = page => page.waitForFunction(() => !window.harness.state().running && !window.harness.inside('.reading-diagram-stage:not([hidden])').length
@@ -188,23 +204,19 @@ test('Chromium moves flowcharts on one shared WebGL context and keeps them still
 
   await t.test('the moving layer reads a flowchart\'s lines in one short task; one whose lines are too long to read stays still', async () => {
     const { page, errors } = await open();
-    // Mermaid, WebGL and the painter are made by a first diagram; then a heartbeat of messages runs across the window's
-    // tasks, and the longest gap between two beats is the longest task (ms): 100 on a desk machine, times the runner's scale.
+    // Mermaid, WebGL and the painter are made by a first diagram; then Chromium's trace records the window's tasks, the
+    // longest no more than 100 ms on a desk machine, times the runner's scale.
     await page.evaluate(text => window.harness.show(text), flow('九'));
     await moving(page);
-    await page.evaluate(() => {
-      const beat = window.__beat = { gap: 0, last: performance.now(), on: true }, channel = new MessageChannel();
-      channel.port1.onmessage = () => { const now = performance.now(); beat.gap = Math.max(beat.gap, now - beat.last); beat.last = now; if (beat.on) channel.port2.postMessage(0); };
-      channel.port2.postMessage(0);
-    });
+    await browser.startTracing(page, { categories: ['toplevel', 'devtools.timeline'] });
     // Long lines are read coarser, so 30 crossing lines of about 8000 px still move; 60 between 30 boxes are too long.
     for (const [rows, layouts] of [[4, 2], [10, 3]]) {
       await page.evaluate(text => window.harness.show(text), crossing(1, rows));
       await page.waitForFunction(layouts => window.harness.state().layouts === layouts, layouts);
       await moving(page);
     }
-    const longest = await page.evaluate(() => { window.__beat.on = false; return window.__beat.gap; });
-    t.diagnostic(`10 boxes, 12 then 30 crossing lines moving: longest task ${Math.round(longest)} ms`);
+    const longest = longestTask(JSON.parse(await browser.stopTracing()));
+    t.diagnostic(`10 boxes, 12 then 30 crossing lines moving: longest task ${longest.toFixed(1)} ms of the window's thread`);
     assert.ok(longest < 100 * timeoutScale, `${longest} ms`);
     await page.evaluate(text => window.harness.show(text), crossing(3, 20));
     await page.waitForFunction(() => window.harness.inside('.drawing > svg .node').length === 30);

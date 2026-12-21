@@ -185,5 +185,5 @@ test('expanding another project rests a hidden card’s conversation and clock; 
   const before = redraws;
   t.mock.timers.tick(60_000);
   assert.equal(redraws, before, 'paused: a minute passes with no tick');
-  assert.equal(seconds(false), '（62 秒 · Esc 中断）', 'shown again: the seconds are current in the same render');
+  assert.equal(seconds(false), '（1:02 · Esc 中断）', 'shown again: the seconds are current in the same render');
 });

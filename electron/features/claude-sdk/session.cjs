@@ -153,6 +153,10 @@ function createClaudeSession(spec, emit, dependencies) {
     publish('turn.started', { origin, clientMessageId }); setState('running');
     tellConsumed();
   }
+  function endTurn(outcome) {
+    publish('turn.completed', outcome);
+    rates.nativeEnd(); turnId = null; stream.turn(null);
+  }
   function beginReply(run, message) {
     // Only the CLI's acknowledgement of a waiting owner message can arm completion. Background replies can arrive first.
     const owner = spec.owner !== 'dispatch' && !run.interruptedInputs && untold.findLast(id => pendingInput(id) && !internalIds.has(id));
@@ -272,6 +276,12 @@ function createClaudeSession(spec, emit, dependencies) {
       if (kind === 'stop') run.subagents.delete(signal.agentId);
     }).catch(() => {});
   }
+  function streamFailure(run, next, code, message) {
+    publish('error', { code, message, retryable: false, willRetry: false, stage: 'runtime' });
+    requests.cancel(); unknownInput();
+    if (turnId) endTurn(turnResult({}, { interrupted: !!run.interruptedInputs }));
+    setState(next, code);
+  }
   async function pump(run) {
     let idle = false;
     try {
@@ -377,11 +387,10 @@ function createClaudeSession(spec, emit, dependencies) {
           // Finish starts/stops already acknowledged while discovery waits, before a later turn's reports can enter the chain.
           run.subagentReports = (run.subagentReports || Promise.resolve()).then(() => stopSubagents(run, boundary)).catch(() => {});
         }
-        publish('turn.completed', outcome);
+        endTurn(outcome);
         run.turnInputs = []; run.shellInputs = null; run.modelReplied = false; run.executed = false; run.synthetic = false; run.quotaRejected = false;
         run.interruptedInputs = null; run.turnEnded = false; run.turn.clear(); run.limitCandidate = null; run.limitReason = null; run.limitMessage = null;
         run.compactionStarted = false; run.compactFailure = null;
-        rates.nativeEnd(); turnId = null; stream.turn(null);
         if (run.rerouted) run.routingGeneration = null;
         if (interrupted) unknownInput(interrupted);
         run.stoppedResult?.resolve(); run.stoppedResult = null;
@@ -411,22 +420,26 @@ function createClaudeSession(spec, emit, dependencies) {
           setState('idle');
         }
       }
-      if (!closed && !idle && !run.closing) { unknownInput(); requests.cancel(); setState('stopped'); }
+      if (!closed && !stopping && !run.closing) {
+        // A turn cut off, or an owner query that stays open at idle, lost its connection: its restore marker stays.
+        // A worker's stream that ends between turns is its normal end: the worker settles the completed turn and resumes unread input.
+        if (turnId || spec.owner !== 'dispatch') {
+          closed = true;
+          streamFailure(run, 'disconnected', 'sdk_failed', 'Claude Code 连接已断开。');
+        } else { unknownInput(); requests.cancel(); setState('stopped'); }
+      }
     } catch (error) {
       // close()/idle retirement may reject iteration with AbortError. Its accounting was already settled above.
       if (!run.closing) {
         if (!closed) {
           if (run.interruptedInputs) {
             if (!turnId) begin('automatic', null);
-            const outcome = turnResult({}, { interrupted: true });
-            publish('turn.completed', outcome);
-            turnId = null; stream.turn(null); idle = true;
+            endTurn(turnResult({}, { interrupted: true })); idle = true;
             requests.cancel(); unknownInput();
           } else {
             const failure = startupFailure(error), code = failure.code === 'billing_identity_mismatch' ? failure.code : 'sdk_failed';
             failed(code, failure, run);
-            publish('error', { code, message: code === 'billing_identity_mismatch' ? failure.message : 'Claude API 会话无法继续。', retryable: false, willRetry: false, stage: 'runtime' });
-            requests.cancel(); unknownInput(); setState('failed', code);
+            streamFailure(run, 'failed', code, code === 'billing_identity_mismatch' ? failure.message : 'Claude API 会话无法继续。');
           }
         }
       }
@@ -498,9 +511,8 @@ function createClaudeSession(spec, emit, dependencies) {
     if (key) secrets.add(key);
     run.queue = inputQueue(id => receipt(id, 'delivered'));
     try {
-      run.mode = spec.owner === 'dispatch' ? null : ownerMode(permissionsOf(), root);
       const options = queryOptions(spec, { key, executable, version, release, turn: run.turn, abort: run.abort, spawn: remote && (options => remoteProcess(run, options)),
-        root, providerSessionId: providerId, policy, permissions: permissionsOf(),
+        root, providerSessionId: providerId, policy, permissions: spec.owner === 'dispatch' ? undefined : permissionsOf(),
         onRefusal: refusal => {
           if (!closed && !stopping && active === run && spec.owner === 'dispatch') publish('worker.refused', refusal);
         },
@@ -512,12 +524,13 @@ function createClaudeSession(spec, emit, dependencies) {
           if (name === 'AskUserQuestion' && !(spec.owner === 'dispatch' && spec.readOnly)) return requests.open(name, input, context);
           const decision = policy(name, input);
           // A role asks as bypassPermissions would (a root CLI runs in the default mode); the owner's session as Settings say now.
-          const asks = spec.owner === 'dispatch' ? !root || bypassAsks(context) : ownerAsks(permissionsOf(), context, run.mode !== 'bypassPermissions');
+          const asks = spec.owner === 'dispatch' ? !root || bypassAsks(context) : ownerAsks(permissionsOf(), context, run.mode === 'default');
           if (decision.behavior === 'defer' && !asks) return { behavior: 'allow', updatedInput: input };
           if (decision.behavior === 'defer' || decision.behavior === 'ask') return requests.open(name, input, context);
           return decision.behavior === 'allow' ? { behavior: 'allow', updatedInput: input } : { behavior: 'deny', message: decision.reason };
         },
       });
+      run.mode = options.permissionMode;
       bindStopPrompt(run, options.hooks);
       // A start that fails before its initialize answer is told with the end of the CLI's stderr.
       options.stderr = run.stderr.push;
@@ -626,10 +639,20 @@ function createClaudeSession(spec, emit, dependencies) {
       await renewCredentials(active);
       return send({ clientMessageId, text, images, roomNote, internal }, shellContent);
     }
-    if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
-    if (!active.busy) await followPermissions(active);
+    const run = active, mode = spec.owner !== 'dispatch' && !root ? ownerMode(permissionsOf(), root) : null;
+    if (mode) {
+      // Tighten before even a queued message. Never relax the running turn's mode.
+      if (run.mode !== mode && (!run.busy || mode === 'default')) {
+        run.permissionChange ??= followPermissions(run, mode).finally(() => { run.permissionChange = null; });
+      }
+      if (run.permissionChange) await run.permissionChange;
+    }
     while (routing) await routing;
-    if (closed || stopping || !active) throw new Error('会话已停止。');
+    if (closed || stopping || active !== run || run.closing) throw new Error('会话已停止。');
+    if (sent.has(clientMessageId)) return { status: sent.get(clientMessageId) };
+    if (mode && (run.mode !== 'default' || run.permissionChange) && (mode === 'default' || permissionsOf() === 'ask')) {
+      throw Object.assign(new Error('无法确认 Claude Code 权限已切换到“先询问”，消息未发送。'), { beforeInput: true });
+    }
     if (sent.size >= 2000) {
       const inFlight = new Set((active.turnInputs || []).map(input => input.clientMessageId));
       const oldest = [...sent.keys()].find(id => !inFlight.has(id));
@@ -657,17 +680,15 @@ function createClaudeSession(spec, emit, dependencies) {
     active.queue.push({ type: 'user', uuid: clientMessageId, session_id: providerId || '', parent_tool_use_id: null, message: { role: 'user', content } });
     return { status: 'queued' };
   }
-  // Settings → Claude Code 权限 changed between this session's messages: its CLI moves to the mode the value runs in (claude-sdk/query.cjs
-  // ownerMode) before the next message, so 先询问 asks from that message on. What is asked of the owner follows the setting at once.
-  async function followPermissions(run) {
-    if (spec.owner === 'dispatch' || !run.query?.setPermissionMode) return;
-    const mode = ownerMode(permissionsOf(), root);
-    if (run.mode === mode) return;
-    try { run.mode = (await run.query.setPermissionMode(mode))?.mode ?? mode; }
-    catch { /* The CLI keeps its mode; the next message tries again. */ }
+  // The SDK can return a different mode or none. Only a confirmed default is safe for 先询问.
+  async function followPermissions(run, mode) {
+    try { run.mode = (await run.query.setPermissionMode?.(mode))?.mode; }
+    catch { run.mode = null; }
   }
   function close() {
     if (closing) return closing;
+    // Cleanup after a disconnect must not tell the host to clear the saved conversation.
+    const disconnected = state === 'disconnected';
     stopping = true;
     remoteAbort.abort();
     closing = (async () => {
@@ -675,7 +696,8 @@ function createClaudeSession(spec, emit, dependencies) {
       if (opening) cancelQuery(opening, 'stop');
       if (preparing) await preparing.catch(() => {});
       const run = active;
-      setState('stopping'); requests.cancel();
+      if (!disconnected) setState('stopping');
+      requests.cancel();
       if (run?.busy && run.initialized && !run.closing) {
         // Interrupt can return the final cumulative usage; keep consuming only that result before closing.
         const result = run.stoppedResult ??= Promise.withResolvers();
@@ -692,7 +714,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (run) cancelQuery(run, 'stop');
       tellConsumed();
       for (const [id, status] of sent) if (status !== 'consumed') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
-      setState('stopped');
+      if (!disconnected) setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);
       remote?.connection.close();
       if (backgroundError) throw backgroundError;

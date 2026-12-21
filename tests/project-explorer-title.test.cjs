@@ -20,7 +20,7 @@ test('the title is one "Project: name" line with a folder button, and a local pr
   window.agentrix.revealProject = async id => { revealed.push(id); return { ok: true, value: { kind: 'external' } }; };
   const header = render({}).find(node => node.props.className === 'explorer-title');
   const title = elements(header.props.children).find(node => node.type === 'h2');
-  assert.equal(text(title), '项目： Fixture');
+  assert.equal(text(title), '项目：Fixture', 'the full-width colon is the gap: no space after it');
   const parts = elements(title.props.children);
   assert.deepEqual(parts.map(node => [node.props.className, text(node)]), [['explorer-title-label', '项目：'], ['explorer-title-name', 'Fixture']],
     'the label and the name are two pieces: the label grey and regular, the name strong');

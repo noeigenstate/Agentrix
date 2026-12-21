@@ -15,7 +15,7 @@ const { TokenRates } = require(path.join(runtime, 'features/agents/token-rate.cj
 const { agentSettings } = require(path.join(runtime, 'features/agents/agent-settings.cjs'));
 const { rolloutFiles, sessionMeta, standaloneReceiptDirectory } = require(path.join(runtime, 'session-files.cjs'));
 const { TranscriptTail } = require(path.join(runtime, 'transcript-tail.cjs'));
-const { imageMetadata } = require(path.join(runtime, 'oversized-record.cjs'));
+const { imageMetadata, OversizedLine } = require(path.join(runtime, 'oversized-record.cjs'));
 const { matches, snapshot, changedBetween, boundariesFor, ownsOf, repoFiles, directTestsFor } = require(path.join(runtime, 'boundaries.cjs'));
 const { projectTeam, standaloneTeam, coordinationTeam, recordFindings, roleChanges, openDispatchRoom } = require(path.join(runtime, 'features/team/team.cjs'));
 const { RunInbox, runId, validText, readBoard } = require(path.join(runtime, 'features/team/inbox.cjs'));
@@ -1150,7 +1150,7 @@ class CodexRollout {
     }
   }
   reader(filename) {
-    return new TranscriptTail(filename, { onReset: partial => {
+    return new TranscriptTail(filename, { oversizedLine: OversizedLine, onReset: partial => {
       this.output.meter.reset(partial); this.output.outputTokens = null; this.output.activeMs = null;
     } });
   }

@@ -107,7 +107,7 @@ test('Claude oversized parsing retains only a marker for discarded pixels across
   const bytes = Buffer.from(JSON.stringify(record)), line = new ClaudeImageLine(Buffer.alloc(0));
   for (let offset = 0; offset < bytes.length; offset += 65537) {
     line.add(bytes.subarray(offset, offset + 65537));
-    assert.ok((line.data || []).reduce((size, part) => size + part.length, 0) <= IMAGE_LIMIT);
+    assert.ok(line.size <= bytes.length + 64);
   }
   const parsed = line.record();
   assert.deepEqual(parsed.message.content[0].source.data, RAW_OMITTED);
@@ -218,7 +218,11 @@ test('escaped image-like quotes in oversized user text never become pixel-string
   const record = response([{ type: 'input_text', text: 'Quoted "data:image/png;base64,AAA" and \\"data:image/png;base64,BBB"\n'.repeat(20000) }, { type: 'input_image', image_url: 'data:image/png;base64,' + png().toString('base64') }]);
   const bytes = Buffer.from(JSON.stringify(record) + '\n'), reader = { buffer: Buffer.alloc(0) }, parsed = [];
   for (let at = 0; at < bytes.length; at += 65537) readTranscriptChunk(reader, bytes.subarray(at, at + 65537), value => parsed.push(value));
-  assert.deepEqual(parsed, [record]);
+  const [text, picture] = record.payload.content;
+  assert.equal(parsed.length, 1);
+  assert.deepEqual(parsed[0].payload.content[1], picture);
+  assert.ok(parsed[0].payload.content[0].text.startsWith(text.text.slice(0, 4000)));
+  assert.ok(parsed[0].payload.content[0].text.endsWith('\n（内容过大，其余部分已省略）'));
 });
 
 test('the paste cache removes recorded paths without duplicating thumbnails or exceeding four pictures', () => {
@@ -263,4 +267,50 @@ test('image placeholders have readable labels and cannot open broken image popup
   assert.ok(!html.includes('src="agentrix-image:'));
   for (const child of element.props.children) child.props.children[0].props.onClick();
   assert.equal(opened.length, 1); assert.equal(opened[0].src, small);
+});
+
+test('non-image data fields with escaped quotes or over IMAGE_LIMIT stay intact and only image source.data is omitted', () => {
+  const feedChunks = (record, chunkSize = 65_536) => {
+    const bytes = Buffer.from(JSON.stringify(record) + '\n'), reader = { buffer: Buffer.alloc(0) }, out = [];
+    for (let offset = 0; offset < bytes.length; offset += chunkSize) {
+      readTranscriptChunk(reader, bytes.subarray(offset, offset + chunkSize), value => out.push(value), ClaudeImageLine);
+    }
+    return out;
+  };
+  const escapedSmall = {
+    type: 'user', uuid: 'u-esc-small', timestamp: at,
+    payload: { data: 'hello "world" ' + 'a'.repeat(1_100_000) },
+    message: { content: [{ type: 'text', text: 'important prompt' }] },
+  };
+  const escapedLarge = {
+    type: 'user', uuid: 'u-esc-large', timestamp: at,
+    payload: { data: 'a'.repeat(IMAGE_LIMIT + 100_000) + ' "end"' },
+    message: { content: [{ type: 'text', text: 'keep' }] },
+  };
+  const topData = {
+    type: 'assistant', uuid: 'a-data', timestamp: at,
+    data: 'D'.repeat(IMAGE_LIMIT + 100_000),
+    message: { content: [{ type: 'text', text: 'keep me' }] },
+  };
+  const docSource = {
+    type: 'user', uuid: 'u-doc', timestamp: at,
+    message: { content: [{ type: 'text', text: 'pdf' }, { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'P'.repeat(IMAGE_LIMIT + 100) } }] },
+  };
+  for (const record of [escapedSmall, escapedLarge, topData, docSource]) {
+    const parsed = feedChunks(record);
+    assert.equal(parsed.length, 1, record.uuid);
+    assert.deepEqual(parsed[0], record, record.uuid);
+  }
+  const escapedImage = {
+    type: 'user', uuid: 'u-img-esc', timestamp: at,
+    message: { content: [{ type: 'text', text: 'pic' }, inline('A'.repeat(IMAGE_LIMIT + 10) + '"tail"')] },
+  };
+  const rawImage = Buffer.from(JSON.stringify(escapedImage) + '\n');
+  const slashAt = rawImage.indexOf(Buffer.from('\\"tail'));
+  const splitReader = { buffer: Buffer.alloc(0) }, splitOut = [];
+  readTranscriptChunk(splitReader, rawImage.subarray(0, slashAt + 1), value => splitOut.push(value), ClaudeImageLine);
+  readTranscriptChunk(splitReader, rawImage.subarray(slashAt + 1), value => splitOut.push(value), ClaudeImageLine);
+  assert.equal(splitOut.length, 1);
+  assert.deepEqual(splitOut[0].message.content[1].source.data, RAW_OMITTED);
+  assert.equal(splitOut[0].message.content[0].text, 'pic');
 });

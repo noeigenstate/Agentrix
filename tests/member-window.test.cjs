@@ -411,6 +411,21 @@ test('the log follows new steps at its end; scrolled up, it counts them on a but
   assert.equal(logScrolled({ following: false, unread: 4 }, true), LOG_START, 'back at the end: following again');
 });
 
+test('a run main holds no record of is read once per newer revision pushed: never again on its own, once more for a push that came while reading', async t => {
+  const runs = { a: () => null };
+  const win = await open(t, { items: [task('a', 'frontend')], runs });
+  win.emit({ runId: 'a', revision: 2, current: 'edit' });
+  await win.redraw();
+  win.emit({ runId: 'a', revision: 2, current: 'edit' });
+  await win.redraw();
+  assert.deepEqual(win.reads, [['p', 'a'], ['p', 'a']], 'a null answer reads no more, and the same revision again reads nothing');
+  let pushed = false;
+  runs.a = () => { if (!pushed) { pushed = true; win.emit({ runId: 'a', revision: 4, current: 'edit' }); } return null; };
+  win.emit({ runId: 'a', revision: 3, current: 'edit' });
+  await win.redraw();
+  assert.equal(win.reads.length, 4, 'a newer push while a read is out reads once more after it, then stops');
+});
+
 test('Esc or the close button returns focus to what opened the window, only this project opens it, and @ puts the member in the composer', async t => {
   let focused = 0;
   const card = { focus() { focused++; }, isConnected: true };
@@ -438,6 +453,38 @@ test('Esc or the close button returns focus to what opened the window, only this
   assert.deepEqual(win.events.filter(event => event.type === 'agentrix:room-mention').map(event => event.detail), [{ projectId: 'p', action: 'add', seat: 'frontend' }]);
   assert.equal(win.dialog(), undefined, '@ closes the window; there is no message box in it');
   assert.equal(focused, 1, 'focus goes to the composer, not back to the card');
+});
+
+test('on the overview a small card’s run line opens its member’s window for its own project, and closing it gives focus back to the line', async t => {
+  const ui = renderer(), env = environment(t), reads = [];
+  env.window.agentrix = { routingSeats: () => Promise.resolve(TEAM), onRouting: () => () => {}, onRunSteps: () => () => {},
+    runView: (projectId, id) => { reads.push([projectId, id]); return Promise.resolve(view(id, [step('read', 'learn')])); },
+    room: { onEntries: () => () => {}, entries: () => Promise.resolve({ ok: true, value: [] }) } };
+  env.disposers.push(() => ui.dispose());
+  const source = loader(ui.hooks, { '../reading/feed-parts': feedParts });
+  source('shared/i18n.ts').applyLanguage('zh');
+  const { OverviewMemberWindow } = source('features/agents/AgentSidebar.tsx'), { openMemberWindow } = source('features/agents/member-window.ts');
+  ui.mount(() => React.createElement(OverviewMemberWindow, { projects: [project([task('a', 'frontend')])] }));
+  await ui.settle();
+  const dialog = () => ui.find(node => node.props.role === 'dialog'), shown = async () => { ui.draw(); await ui.settle(); };
+  let focused = 0;
+  const line = { focus() { focused++; }, isConnected: true };
+  openMemberWindow({ projectId: 'other', seat: 'frontend', trigger: line });
+  await shown();
+  assert.equal(dialog(), undefined, 'a project the overview does not list opens nothing');
+  openMemberWindow({ projectId: 'p', seat: 'frontend', runId: 'a', trigger: line });
+  await shown();
+  assert.deepEqual([ui.text(ui.find(node => node.type === 'h2')), reads], ['Task a', [['p', 'a']]]);
+  dialog().props.onKeyDown({ key: 'Escape', preventDefault() {} });
+  await shown();
+  assert.deepEqual([dialog(), focused], [undefined, 1], 'Esc closes it and focus returns to the run line');
+  openMemberWindow({ projectId: 'p', seat: 'frontend', trigger: line });
+  await shown();
+  ui.find(node => node.type === 'button' && node.props['aria-label'] === '在群聊里 @ 前端').props.onClick();
+  await shown();
+  assert.deepEqual(env.events.filter(event => event.type !== 'agentrix:member-window').map(event => [event.type, event.detail]),
+    [['agentrix:room-mention', { projectId: 'p', action: 'add', seat: 'frontend' }]], '@ asks the card’s composer and nothing else');
+  assert.deepEqual([dialog(), focused], [undefined, 1]);
 });
 
 test('a run with no steps says why: on another computer, not kept, or not started', async t => {

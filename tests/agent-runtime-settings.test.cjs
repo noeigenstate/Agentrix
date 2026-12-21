@@ -67,6 +67,27 @@ test('the page shows whether a key is saved and that Claude uses its own sign-in
   } finally { view.done(); }
 });
 
+test('a failed key status explains why and can be retried without claiming that the key is missing', async t => {
+  const bridge = fake({ keyStatus: async () => ({ ok: false, error: 'denied' }) }), view = page(bridge);
+  t.after(() => view.done());
+  bridge.state.settings.claudeBilling = 'api';
+  view.render(); await settle();
+  assert.equal(view.status(), '读取失败'); assert.equal(view.alert(), 'denied');
+  assert.ok(view.select('Claude 计费方式').props.disabled && view.button('测试连接').props.disabled);
+  assert.equal(view.button('去填写 API key'), undefined);
+  bridge.keyStatus = async () => ({ ok: true, value: { saved: true } });
+  view.button('重试').props.onClick();
+  assert.equal(view.status(), '正在读取…'); await settle();
+  assert.equal(view.status(), '已保存'); assert.equal(view.alert(), undefined);
+  assert.ok(!view.select('Claude 计费方式').props.disabled && !view.button('测试连接').props.disabled);
+  bridge.keyStatus = async () => { throw new Error('offline'); };
+  view.button('清除').props.onClick(); await settle();
+  assert.equal(view.alert(), 'offline'); assert.equal(view.button('测试连接').props.disabled, true);
+  bridge.keyStatus = async () => ({ ok: true, value: { saved: false } });
+  view.button('重试').props.onClick(); await settle();
+  assert.equal(view.status(), '未保存'); assert.equal(view.button('重试'), undefined);
+});
+
 test('a key is sent once, its field empties at once, it never shows again, and clearing it is one click', async () => {
   const bridge = fake(), view = page(bridge);
   try {

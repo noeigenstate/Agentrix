@@ -1,6 +1,6 @@
 const { createHash, randomUUID } = require('node:crypto');
 const {
-  FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, allowMissingTimelineRun, replayingTimeline, replayingHandback,
+  FINAL_STATES, FULL_COMMIT_ID, RUN_FACT_TYPES, allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
   bytes, getRow, insertRow, isCorruption, isStorageError, isUnavailable, memoryError,
   normalizeTimelineKind, prefixBytes, projectPath, rememberWrite, resolveCommitId, rowStatement,
   prepareReceipt, publishReceipt, runInTx, settleReceipt, spoolWrite, timelineId, updateRow, validBugTitle,
@@ -215,7 +215,8 @@ function confirmRun(db, context, runId, evidence) {
 
 function updateMyTask(db, context, binding, input) {
   const bound = shape(binding), row = shape(input), run = getRow(db, 'runs', bound.run_id);
-  if (!run || run.task_id !== bound.task_id || (run.seat || null) !== (bound.seat || null) || run.ended_at != null) {
+  const ended = run?.ended_at != null;
+  if (!run || run.task_id !== bound.task_id || (run.seat || null) !== (bound.seat || null) || (ended && !context[replayingProgress])) {
     fail('unbound_task', 'Role can only update its own current running task');
   }
   if (!STARTED.has(row.status)) fail('role_status_forbidden', 'The requested status is outside the role’s permission');
@@ -223,6 +224,7 @@ function updateMyTask(db, context, binding, input) {
   if ([...note].length > 500) fail('invalid_input', 'Progress note exceeds 500 characters');
   if (row.blocked_by) hadRecord(db, 'tasks', row.blocked_by);
   const task = hadRecord(db, 'tasks', run.task_id);
+  if (ended) fail('run_already_finalized', 'Queued progress belongs to a finalized run');
   if (!STARTED.has(task.status)) fail('role_status_forbidden', 'Task is outside the role’s progress states');
   taskEvent(db, task, {
     id: context.id, at: context.at, kind: 'role_progress', status: row.status, ref: row.blocked_by ?? run.id, run,

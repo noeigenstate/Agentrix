@@ -23,29 +23,11 @@ export function selectMenuLeft(triggerLeft: number, menuWidth: number, windowWid
   return Math.max(EDGE, Math.min(triggerLeft, windowWidth - menuWidth - EDGE));
 }
 
-// A listbox in place of the native <select>, whose pop-up the system draws (its width, corners, shadow and blue highlight are not ours).
-// The menu fits its options with the trigger as its minimum width, and flips upward when the window has no room below.
-export function Select({ value, options, onChange, onOpen, label, className = '', disabled = false, icon }: {
-  value: string; options: SelectOption[]; onChange: (value: string) => void; label: string; className?: string; disabled?: boolean; icon?: ReactNode;
-  onOpen?: () => void;
-}) {
-  const [open, setOpen] = useState(false);
-  const [active, setActive] = useState(0);
+function useMenuPlacement(open: boolean, optionCount: number) {
   const [place, setPlace] = useState<{ left: number; minWidth: number; maxWidth: number; top?: number; bottom?: number; maxHeight: number; side: 'up' | 'down' } | null>(null);
-  const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLUListElement>(null), typed = useRef({ text: '', at: 0 });
-  const id = useId();
-  const optionId = (index: number, part: 'label' | 'description') => `${id}-${index}-${part}`;
-  const selected = options.findIndex(option => option.value === value);
+  const trigger = useRef<HTMLButtonElement>(null), menu = useRef<HTMLUListElement>(null);
   // A dialog is in the top layer: the menu must live inside it to be seen.
   const host = trigger.current?.closest('dialog') ?? document.body;
-
-  const close = (refocus: boolean) => { setOpen(false); if (refocus) trigger.current?.focus(); };
-  const openMenu = () => { setActive(Math.max(0, options.findIndex(option => option.value === value && !option.disabled))); setOpen(true); onOpen?.(); };
-  const choose = (index: number) => { const option = options[index]; if (!option || option.disabled) return; if (option.value !== value) onChange(option.value); close(true); };
-  const step = (from: number, delta: number) => {
-    for (let at = from + delta; at >= 0 && at < options.length; at += delta) if (!options[at].disabled) return at;
-    return from;
-  };
 
   useLayoutEffect(() => {
     if (!open || !trigger.current || !menu.current) return;
@@ -61,7 +43,31 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
     list.style.maxHeight = `${maxHeight}px`;
     setPlace({ ...widths, left: selectMenuLeft(box.left, list.getBoundingClientRect().width, innerWidth), maxHeight, side: up ? 'up' : 'down',
       ...(up ? { bottom: innerHeight - box.top + MENU_GAP } : { top: box.bottom + MENU_GAP }) });
-  }, [open, options.length]);
+  }, [open, optionCount]);
+  return { place, trigger, menu, host };
+}
+
+// A listbox in place of the native <select>, whose pop-up the system draws (its width, corners, shadow and blue highlight are not ours).
+// The menu fits its options with the trigger as its minimum width, and flips upward when the window has no room below.
+export function Select({ value, options, onChange, onOpen, label, className = '', disabled = false, icon }: {
+  value: string; options: SelectOption[]; onChange: (value: string) => void; label: string; className?: string; disabled?: boolean; icon?: ReactNode;
+  onOpen?: () => void;
+}) {
+  const [open, setOpen] = useState(false);
+  const [active, setActive] = useState(0);
+  const { place, trigger, menu, host } = useMenuPlacement(open, options.length);
+  const typed = useRef({ text: '', at: 0 });
+  const id = useId();
+  const optionId = (index: number, part: 'option' | 'label' | 'description') => `${id}-${index}-${part}`;
+  const selected = options.findIndex(option => option.value === value);
+
+  const close = (refocus: boolean) => { setOpen(false); if (refocus) trigger.current?.focus(); };
+  const openMenu = () => { setActive(Math.max(0, options.findIndex(option => option.value === value && !option.disabled))); setOpen(true); onOpen?.(); };
+  const choose = (index: number) => { const option = options[index]; if (!option || option.disabled) return; if (option.value !== value) onChange(option.value); close(true); };
+  const step = (from: number, delta: number) => {
+    for (let at = from + delta; at >= 0 && at < options.length; at += delta) if (!options[at].disabled) return at;
+    return from;
+  };
 
   useEffect(() => {
     if (!open) return;
@@ -96,12 +102,16 @@ export function Select({ value, options, onChange, onOpen, label, className = ''
 
   return <>
     <button type="button" ref={trigger} className={`select-trigger ${className}`} role="combobox" aria-label={label} aria-haspopup="listbox" aria-expanded={open} aria-controls={open ? id : undefined}
+      aria-activedescendant={open && options[active] ? optionId(active, 'option') : undefined}
       disabled={disabled} data-value={value} onClick={() => open ? close(false) : openMenu()} onKeyDown={onKeyDown}>
       {icon}<span className="select-value" title={typeof options[selected]?.label === 'string' ? options[selected].label : undefined}>{options[selected]?.label ?? ''}</span><CaretDown size={12} aria-hidden="true" />
     </button>
     {open && createPortal(<ul ref={menu} id={id} role="listbox" aria-label={label} className="select-menu" data-side={place?.side}
       style={{ left: place?.left, width: 'max-content', minWidth: place?.minWidth, maxWidth: place?.maxWidth, top: place?.top, bottom: place?.bottom, maxHeight: place?.maxHeight, visibility: place ? undefined : 'hidden' }}>
-      {options.map((option, index) => <li key={option.value} role="option" aria-selected={index === selected} aria-disabled={option.disabled || undefined} data-described={option.description ? true : undefined} aria-labelledby={option.description ? optionId(index, 'label') : undefined} aria-describedby={option.description ? optionId(index, 'description') : undefined} data-value={option.value} data-active={index === active} title={typeof option.label === 'string' ? [option.label, typeof option.description === 'string' ? option.description : ''].filter(Boolean).join(String.fromCharCode(10)) : undefined}
+      {options.map((option, index) => <li key={option.value} id={optionId(index, 'option')} role="option" aria-selected={index === selected} aria-disabled={option.disabled || undefined}
+        data-described={option.description ? true : undefined} aria-labelledby={option.description ? optionId(index, 'label') : undefined}
+        aria-describedby={option.description ? optionId(index, 'description') : undefined} data-value={option.value} data-active={index === active}
+        title={typeof option.label === 'string' ? [option.label, typeof option.description === 'string' ? option.description : ''].filter(Boolean).join(String.fromCharCode(10)) : undefined}
         onPointerEnter={() => !option.disabled && setActive(index)} onPointerDown={event => event.preventDefault()} onClick={() => choose(index)}>{option.description
           ? <span className="select-option-text"><span className="select-option-label" id={optionId(index, 'label')}>{option.label}</span><span className="select-option-description" id={optionId(index, 'description')}>{option.description}</span></span>
           : <span className="select-option-label">{option.label}</span>}<span className="select-option-mark" aria-hidden="true">{index === selected && <Check size={14} weight="bold" />}</span></li>)}

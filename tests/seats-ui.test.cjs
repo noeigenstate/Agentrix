@@ -381,6 +381,15 @@ test('the chart joins its levels with centred lines, lays the team out as equal 
   assert.deepEqual(css.declarations.filter(({ property }) => property === 'animation'), []);
 });
 
+test('the lead’s card keeps its duty and output compact under its name, with at least two lines for its duty', t => {
+  const lead = byAttr(dialogHarness(t, seatsInfo(), { language: 'zh' }).render(), 'data-seat', 'orchestrator');
+  assert.deepEqual(findAll(lead, node => node.type === 'p' && node.props['data-role-detail']).map(textOf), ['任务调度、依赖管理、状态追踪、冲突协调', '产出：任务图、执行状态']);
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assert.ok(Number(css.rule('.seats-team-card.is-lead .seats-team-info > p')['-webkit-line-clamp']) >= 2);
+  assert.equal(css.rule('.seats-team-info > p')['text-wrap'], 'pretty');
+  assert.equal(css.rule('.seats-team-info > .seats-team-name + *'), undefined);
+});
+
 test('the project and template retain independent unsaved drafts', async t => {
   const h = dialogHarness(t, seatsInfo({ project: { designer: { model: 'haiku', effort: 'low' } } }));
   assert.equal(byAttr(h.render(), 'data-scope', 'project').props['aria-pressed'], true);

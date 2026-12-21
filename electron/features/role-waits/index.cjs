@@ -82,14 +82,22 @@ async function restoreCommands(entry, deps) {
   entry.observed = null;
 }
 
-async function deliver(entry, deps, key, text, { toRole, expired } = {}) {
+async function deliver(entry, deps, id, text, { toRole, expired } = {}) {
   const { terminalId, project, runId } = entry;
-  const notice = { id: key, kind: 'system' };
-  if (deps.hasRoleNotice?.(terminalId, notice)) return;
-  if (!toRole) return deps.wakeLead(terminalId, project, { key, text: `[Agentrix] Role wait ${runId}: ${text}.`, expired: () => !live(entry) || expired?.() === true });
-  const result = await deps.remindRole(terminalId, `dispatch:${runId}`, `[Agentrix] ${text}.`);
-  // The native host journals lead inputs itself. The worker has its own key in the same per-pane journal.
-  if (live(entry) && result?.status !== 'rejected') deps.markRoleNotice?.(terminalId, notice);
+  const key = `role-wait:${runId}:${id}`, notice = { id: key, kind: 'system' };
+  const stale = () => !live(entry) || expired?.() === true;
+  if (stale()) return;
+  if (deps.hasRoleNotice?.(terminalId, notice)) { entry.sent.add(id); return; }
+  entry.sending.add(id);
+  try {
+    const result = toRole
+      ? await deps.remindRole(terminalId, `dispatch:${runId}`, `[Agentrix] ${text}.`)
+      : await deps.wakeLead(terminalId, project, { key, text: `[Agentrix] Role wait ${runId}: ${text}.`, expired: stale });
+    if (result?.status === 'rejected') return;
+    entry.sent.add(id);
+    // The native host journals lead inputs itself. A journal failure cannot undo an accepted input.
+    if (toRole && live(entry)) deps.markRoleNotice?.(terminalId, notice);
+  } finally { entry.sending.delete(id); }
 }
 
 async function readSize(wait, deps) {
@@ -113,12 +121,10 @@ async function waitFacts(entry, wait, deps) {
 
 async function checkTimers(entry, deps, receipt, waits, at) {
   let next = at + POLL;
+  const sendingOrSent = id => entry.sending.has(id) || entry.sent.has(id);
   const due = (id, deadline, text, options) => {
     if (deadline > at) { next = Math.min(next, deadline); return; }
-    if (!live(entry) || entry.sent.has(id)) return;
-    entry.sent.add(id);
-    const key = `role-wait:${entry.runId}:${id}`;
-    void deliver(entry, deps, key, text, options).catch(error => deps.report?.(error));
+    if (!sendingOrSent(id)) void deliver(entry, deps, id, text, options).catch(error => deps.report?.(error));
   };
   // A queued notice can outlive its command or the wait it describes. Check the latest registrations again at delivery.
   const covered = start => {
@@ -133,14 +139,14 @@ async function checkTimers(entry, deps, receipt, waits, at) {
       { expired: () => entry.commands.get(id) !== start || covered(start) });
   }
   const start = receipt.startedAt ?? entry.call.startedAt;
-  if (entry.fresh && timestamp(start) && !entry.sent.has('review')) {
+  if (entry.fresh && timestamp(start) && !sendingOrSent('review')) {
     const left = 10 * MINUTE - workingTime(start, at, waits);
     if (left <= 0) due('review', at, 'the review role has run for 10 minutes excluding registered waits');
     else if (!waits.some(wait => wait.endedAt === null)) next = Math.min(next, at + left);
   }
   for (const wait of waits) {
     const id = 'wait:' + wait.id;
-    if (wait.endedAt !== null || entry.sent.has(id) || !live(entry)) continue;
+    if (wait.endedAt !== null || sendingOrSent(id) || !live(entry)) continue;
     const deadline = Math.floor(wait.startedAt + wait.minutes * 1.5 * MINUTE) + 1;
     if (at >= deadline) due(id, deadline, await waitFacts(entry, wait, deps), { expired: () => entry.waits.get(wait.id)?.endedAt !== null });
     else {
@@ -205,7 +211,7 @@ function createRoleWaits(deps) {
       if (!team?.conductor) return;
       const role = (team.currentRoles ?? team.roles)?.find(row => row.id === (call.baseSeat ?? call.seat));
       entry = { key, runId, terminalId, project, call, cwd: call.cwd || project.path, active: true, fresh: role?.enabled !== false && role?.fresh === true,
-        commands: new Map(), waits: new Map(), closed: new Map(), unsaved: new Set(), sizes: new Map(), sent: new Set(),
+        commands: new Map(), waits: new Map(), closed: new Map(), unsaved: new Set(), sizes: new Map(), sending: new Set(), sent: new Set(),
         observed: deps.readRunView && call.startedAt < openedAt ? new Set() : null };
       watches.set(key, entry);
       schedule(entry, 0);

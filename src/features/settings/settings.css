@@ -23,7 +23,8 @@ dialog { color: var(--text-1); }
 .setting-row > span { display: flex; align-items: center; gap: 12px; }
 .setting-row svg { flex: none; color: var(--text-2); }
 .setting-row b { display: block; font-size: 14px; font-weight: 600; }
-.setting-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); }
+/* A hint wraps evenly (text-wrap: balance) so its last line does not leave a couple of stray characters. */
+.setting-row small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 .setting-group { border-bottom: 1px solid var(--divider); }
 .setting-group > .setting-row { border-bottom: 0; }
 .setting-row select { height: 32px; padding: 0 8px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-1); background: var(--bg-control); }
@@ -155,10 +156,11 @@ dialog { color: var(--text-1); }
 .tour-arrow-up::before { display: block; top: -7px; transform: rotate(45deg); }
 .tour-arrow-down::before { display: block; bottom: -7px; transform: rotate(225deg); }
 
-/* The theme picker: one tile per theme (radius 8, like a row); the chosen tile takes the selected fill and a ring in the primary text colour, the radio itself is hidden. */
+/* The theme picker: one tile per theme (radius 8, like a row); the chosen tile takes the selected fill and a ring in the primary text colour, the radio itself is hidden.
+   The tiles share the row's whole width, so the last one ends on the right edge of the dropdowns below. */
 .theme-setting { display: flex; flex-wrap: wrap; gap: 12px; min-width: 0; margin: 0; padding: 16px 0; border: 0; border-bottom: 1px solid var(--divider); }
 .theme-setting legend { float: left; width: 100%; padding: 0; font-size: 14px; font-weight: 600; }
-.theme-option { display: flex; flex: 1 1 200px; align-items: center; gap: 12px; min-width: 0; max-width: 320px; padding: 8px; border-radius: 8px; background: var(--bg-input); cursor: pointer; }
+.theme-option { display: flex; flex: 1 1 200px; align-items: center; gap: 12px; min-width: 0; padding: 8px; border-radius: 8px; background: var(--bg-input); cursor: pointer; }
 .theme-option:hover { background: var(--bg-hover); }
 .theme-option:has(input:checked) { background: var(--bg-selected); box-shadow: inset 0 0 0 1px var(--text-1); }
 .theme-option:has(input:focus-visible) { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
@@ -169,7 +171,7 @@ dialog { color: var(--text-1); }
 .theme-preview i:last-child { flex: 1; border-left: 8px solid var(--swatch-ink); }
 .theme-option-text { min-width: 0; }
 .theme-option-text b { display: block; font-size: 14px; font-weight: 600; }
-.theme-option-text small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); }
+.theme-option-text small { display: block; margin-top: 4px; font-size: 12px; line-height: 20px; color: var(--text-2); text-wrap: balance; }
 
 /* 更新与关于: one product module (the app's tile, name, version and distribution, then the update block), then two list rows with chevrons. Cards are radius 12 on the input colour with the border. */
 .about-page { display: flex; flex-direction: column; gap: 16px; padding-top: 24px; }
@@ -199,8 +201,7 @@ dialog { color: var(--text-1); }
 .about-channel > .setting-row small { margin-top: 2px; }
 .about-channel > .button { align-self: flex-start; }
 .about-channel-note, .about-channel .form-error, .beta-agreement-dialog .form-error { margin: 0; font-size: 12px; line-height: 20px; }
-.about-channel-note, .about-channel .setting-row small { text-wrap: pretty; }
-.about-channel-note { color: var(--text-2); }
+.about-channel-note { color: var(--text-2); text-wrap: pretty; }
 /* The beta agreement: a card whose text scrolls on its own, so the checkbox and the buttons stay in view in a short window. */
 .beta-agreement-dialog[open] { display: flex; flex-direction: column; }
 .beta-agreement-dialog form { display: flex; flex: 1; flex-direction: column; gap: 16px; min-height: 0; }

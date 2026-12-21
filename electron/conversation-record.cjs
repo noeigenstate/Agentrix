@@ -1,9 +1,82 @@
 const { claudeOwnRecord } = require('./agent-actions.cjs');
 const { messageText, promptText, promptCommand } = require('./prompt-queue.cjs');
 // Keep terminal history and SDK replay on one provenance and wrapper rule.
-const WRAPPERS = /<(system-reminder|environment_context|user_instructions|command-name|command-message|command-args|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|user-prompt-submit-hook)\b[^>]*>[\s\S]*?<\/\1>/g;
+const MAX_TEXT = 60000;
+const WRAPPER_TAG = 'system-reminder|environment_context|user_instructions|command-name|command-message|command-args'
+  + '|local-command-stdout|local-command-stderr|local-command-caveat|task-notification|user-prompt-submit-hook';
+const OPEN_WRAPPER = new RegExp(`<(${WRAPPER_TAG})(?:[ \\t][^>\\r\\n]*)?>`, 'y');
+const FENCE_OPEN = /^ {0,3}(`{3,}|~{3,})(.*)$/;
+const FENCE_CLOSE = /^ {0,3}(`{3,}|~{3,})[ \t]*$/;
 const PASTED = /<\/?pasted_content\b[^>]*>\n?/g;
-const clean = text => String(text || '').slice(0, 60000).replace(WRAPPERS, '').replace(PASTED, '').replace(/\[Image #\d+\]\s?/g, '').trim();
+
+function matchWrapperBlock(source, start, failed) {
+  let cursor = start;
+  const seen = [];
+  while (true) {
+    OPEN_WRAPPER.lastIndex = cursor;
+    const open = OPEN_WRAPPER.exec(source);
+    if (!open) {
+      for (const [tag, closeIndex] of seen) if (closeIndex > (failed.get(tag) ?? -1)) failed.set(tag, closeIndex);
+      return -1;
+    }
+    const tag = open[1], afterOpen = OPEN_WRAPPER.lastIndex;
+    if ((failed.get(tag) ?? -1) >= afterOpen) return -1;
+    const closeTag = `</${tag}>`, closeIndex = source.indexOf(closeTag, afterOpen);
+    if (closeIndex < 0) return source.length;
+    seen.push([tag, closeIndex]);
+    cursor = closeIndex + closeTag.length;
+    while (cursor < source.length && (source[cursor] === ' ' || source[cursor] === '\t')) cursor++;
+    if (cursor === source.length) return cursor;
+    if (source[cursor] === '\n') return cursor + 1;
+    if (source[cursor] === '\r') return source[cursor + 1] === '\n' ? cursor + 2 : cursor + 1;
+  }
+}
+
+// Strip only program-injected wrapper blocks occupying whole lines outside Markdown code blocks;
+// an unclosed injected wrapper at line start drops to the end so truncated injections cannot leak.
+function stripWrappers(source) {
+  if (!source.includes('<')) return source;
+  const out = [], failed = new Map();
+  let pos = 0, fence = null, afterWrapper = false;
+  while (pos < source.length) {
+    const nl = source.indexOf('\n', pos), next = nl < 0 ? source.length : nl + 1;
+    const lineEnd = nl < 0 ? source.length : source[nl - 1] === '\r' ? nl - 1 : nl;
+    const line = source.slice(pos, lineEnd);
+    if (fence) {
+      out.push(source.slice(pos, next));
+      const close = FENCE_CLOSE.exec(line);
+      if (close && close[1][0] === fence.char && close[1].length >= fence.len) fence = null;
+      pos = next;
+      continue;
+    }
+    const openFence = FENCE_OPEN.exec(line);
+    if (openFence && (openFence[1][0] === '~' || !openFence[2].includes('`'))) {
+      fence = { char: openFence[1][0], len: openFence[1].length };
+      afterWrapper = false;
+      out.push(source.slice(pos, next));
+      pos = next;
+      continue;
+    }
+    let tagStart = pos;
+    if (afterWrapper) while (tagStart < lineEnd && (source[tagStart] === ' ' || source[tagStart] === '\t')) tagStart++;
+    else while (tagStart < lineEnd && tagStart - pos < 3 && source[tagStart] === ' ') tagStart++;
+    if (tagStart < lineEnd && source[tagStart] === '<') {
+      const end = matchWrapperBlock(source, tagStart, failed);
+      if (end >= 0) { afterWrapper = true; pos = end; continue; }
+    }
+    afterWrapper = false;
+    out.push(source.slice(pos, next));
+    pos = next;
+  }
+  return out.join('');
+}
+
+const clean = text => stripWrappers(String(text || ''))
+  .replace(PASTED, '')
+  .replace(/\[Image #\d+\]\s?/g, '')
+  .trim()
+  .slice(0, MAX_TEXT)
+  .trim();
 const claudeApiError = record => record?.type === 'assistant' && (record.isApiErrorMessage === true || typeof record.error === 'string');
 const BILLING_REJECTION = '服务端拒绝了这次请求：余额不足。如果你确认有余额，请核对这个 key 所属的组织。';
 function apiErrorText(record) {

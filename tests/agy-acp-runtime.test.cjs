@@ -1213,6 +1213,35 @@ test("a sub-agent of agy's own that starts while they are off ends the turn at o
   assert.ok(role.events.all.some(event => event.type === 'worker.notice' && /sub-agent of its own/.test(event.payload.text)));
 });
 
+test("a sub-agent call named only in its first frame still ends the turn while agy's own agents are off, and a failed one does not", async t => {
+  const dir = await temporary(t), bootstrapFile = path.join(dir, 'lead.json');
+  updateBootstrapMode(bootstrapFile, true);
+  const { runtime, events, update, until } = await startScriptedRole(t, { spec: { owner: 'gui', bootstrapFile } });
+  const prompt = until('session/prompt');
+  await runtime.send(input('work'));
+  await prompt;
+  const cancelled = until('session/cancel');
+  for (const [toolCallId, status] of [['refused', 'failed'], ['agent', 'completed']]) {
+    update({ sessionUpdate: 'tool_call', toolCallId, name: 'invoke_subagent', status: 'in_progress' });
+    update({ sessionUpdate: 'tool_call_update', toolCallId, status });
+  }
+  assert.equal(events.all.filter(event => event.type === 'error' && event.payload.code === 'own_agents_off').length, 1);
+  await cancelled;
+});
+
+test('an approval whose tool call ID is outside the event form opens without that link, and agy is answered by its own request ID', () => {
+  const opened = [], answers = [], options = [{ optionId: 'allow', kind: 'allow_once' }, { optionId: 'deny', kind: 'reject_once' }];
+  const approvals = createRequests({ spec: { owner: 'gui', permissions: 'ask' }, rpc: { respond: (id, value) => answers.push([id, value.outcome.optionId]) },
+    events: { publish: (type, _payload, extra) => { if (type === 'request.opened') opened.push(extra.itemId); } },
+    providerSessionId: () => SESSION, active: () => true, setState() {} });
+  for (const [id, toolCallId] of [['slash', 'order/read'], ['long', 'x'.repeat(161)], ['plain', 'call_1']]) {
+    approvals.open({ id, method: 'session/request_permission', params: { sessionId: SESSION, options,
+      toolCall: { toolCallId, name: 'run_command', rawInput: { CommandLine: 'ls' } } } });
+  }
+  for (const { requestId } of approvals.snapshot()) approvals.answer(requestId, { decision: 'allow' });
+  assert.deepEqual([opened, answers], [[null, null, 'call_1'], [['slash', 'allow'], ['long', 'allow'], ['plain', 'allow']]]);
+});
+
 test('an end_turn is a completed turn only when the model reported its output', () => {
   const { turnOutcome } = require('../electron/features/agy-acp/turns.cjs');
   // Seen from agy 1.5.25: a turn whose model never ran ends with end_turn, a "⚠ failed to construct executor" reply and no usage.

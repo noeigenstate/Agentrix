@@ -43,11 +43,13 @@ function summaryFields(result) {
     failed: result?.failed ?? 0,
     skipped: result?.skipped ?? 0,
     runs: Array.isArray(result?.runs) ? result.runs : [],
+    ...(result?.incomplete && { incomplete: true }),
   };
 }
 
 // A busy project record still carries what GitHub reported; only a failed GitHub read is an error.
 const observed = response => !!response && (response.available !== false || Number.isSafeInteger(response.total));
+const completed = result => !result.incomplete && result.total > 0 && result.running === 0;
 const cwdKey = value => value.replace(/\\/g, '/').replace(/\/+$/, '') || '/';
 
 function watchReply(entry, alreadyWatching) {
@@ -77,23 +79,25 @@ function supersededReply(commit, initial) {
 function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   setTimeout: setTimer = globalThis.setTimeout, clearTimeout: clearTimer = globalThis.clearTimeout }) {
   const watches = new Map();
-  // Watches still waiting for their first CI read: closing their pane or project meanwhile marks them cancelled.
   const starting = new Set();
+  let startOrder = 0;
   let disposed = false;
 
-  const clearEntry = entry => {
-    entry.active = false;
-    if (entry.timer !== null) { clearTimer(entry.timer); entry.timer = null; }
-    if (watches.get(entry.key) === entry) watches.delete(entry.key);
+  // A pending HEAD read learns its commit only when it returns.
+  const cancelPending = (matches, prefix) => {
+    for (const start of starting) {
+      if (start.cancelled || !matches(start)) continue;
+      if (!prefix || start.commit?.startsWith(prefix)) start.cancelled = true;
+      else if (!start.commit) start.cancelledPrefixes.push(prefix);
+    }
   };
 
-  const cancelCwd = (terminalId, cwd, keepCommit) => {
-    const target = cwdKey(cwd);
-    for (const entry of [...watches.values()]) {
-      if (!entry.active || entry.terminalId !== terminalId || entry.commit === keepCommit) continue;
-      if (cwdKey(entry.cwd) !== target) continue;
-      clearEntry(entry);
-    }
+  const clearEntry = (entry, before = Infinity) => {
+    entry.active = false;
+    if (entry.timer !== null) { clearTimer(entry.timer); entry.timer = null; }
+    if (watches.get(entry.repoKey) === entry) watches.delete(entry.repoKey);
+    // A read started before cancellation or completion must not recreate this watch.
+    cancelPending(start => start.repoKey === entry.repoKey && start.order < before, entry.commit);
   };
 
   const terminalCount = terminalId => {
@@ -168,26 +172,30 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     entry.consecutiveErrors = 0;
     entry.lastResult = response;
     if ((response.total ?? 0) > 0) entry.seenRuns = true;
-    if ((response.total ?? 0) > 0 && (response.running ?? 0) === 0) { finish(entry, 'completed'); return; }
-    if (!entry.seenRuns && now() - entry.startedAt >= NO_RUNS_TIMEOUT_MS) { finish(entry, 'no_runs_found'); return; }
+    if (completed(response)) { finish(entry, 'completed'); return; }
+    if (!response.incomplete && !entry.seenRuns && now() - entry.startedAt >= NO_RUNS_TIMEOUT_MS) { finish(entry, 'no_runs_found'); return; }
     if (now() >= entry.deadlineAt) { finish(entry, 'timeout'); return; }
     scheduleNext(entry);
   }
 
   async function watch({ project, terminalId, cwd, commitSha, timeoutSeconds = DEFAULT_TIMEOUT_SECONDS, limit = 10 }) {
     if (disposed) return { available: false, reason: 'ci_watch_disposed' };
-    if (!terminalId || !cwd) return { available: false, reason: 'invalid_ci_watch_request' };
+    if (!terminalId || typeof cwd !== 'string' || !cwd) return { available: false, reason: 'invalid_ci_watch_request' };
+    const repoKey = JSON.stringify([terminalId, cwdKey(cwd)]);
+    const order = ++startOrder;
+    const older = pending => pending.repoKey === repoKey && pending.order < order;
     const normalized = typeof commitSha === 'string' && FULL_SHA.test(commitSha) ? commitSha.toLowerCase() : null;
-    if (normalized) {
-      const existing = watches.get(`${terminalId}:${normalized}`);
-      if (existing?.active) return watchReply(existing, true);
+    const current = watches.get(repoKey);
+    if (normalized && current?.commit === normalized) {
+      cancelPending(older);
+      return watchReply(current, true);
     }
     const cappedLimit = clampLimit(limit), cappedTimeout = clampTimeout(timeoutSeconds);
-    const start = { terminalId, projectId: project?.id, cancelled: false };
+    const start = { terminalId, projectId: project?.id, repoKey, commit: normalized, order, cancelled: false, cancelledPrefixes: [] };
     let initial;
     starting.add(start);
     try { initial = await syncCi({ project, cwd, sha: normalized ?? commitSha, limit: cappedLimit, details: true }); }
-    catch { return unavailable('github_ci_unavailable'); }
+    catch { initial = null; }
     finally { starting.delete(start); }
     if (disposed) return { available: false, reason: 'ci_watch_disposed' };
     if (start.cancelled) return { available: false, reason: 'ci_watch_cancelled' };
@@ -196,17 +204,20 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
     }
     const commit = (initial.commit || normalized || commitSha || '').toLowerCase();
     if (!commit) return { available: false, reason: 'commit_unavailable' };
-    const key = `${terminalId}:${commit}`;
-    const existing = watches.get(key);
+    if (start.cancelledPrefixes.some(prefix => commit.startsWith(prefix))) return unavailable('ci_watch_cancelled');
+    const existing = watches.get(repoKey);
     if (initial.superseded === true) {
-      if (existing?.active) clearEntry(existing);
+      if (existing?.commit === commit) clearEntry(existing, order);
+      else cancelPending(older, commit);
       return supersededReply(commit, initial);
     }
-    if (existing?.active) {
+    // Retire older reads even for the same commit or an already finished result.
+    cancelPending(older);
+    if (existing?.commit === commit) {
       existing.lastResult = initial;
       return watchReply(existing, true);
     }
-    if ((initial.total ?? 0) > 0 && (initial.running ?? 0) === 0) {
+    if (completed(initial)) {
       return {
         available: true,
         commit,
@@ -217,18 +228,18 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
       };
     }
     // Starting a watch for a new commit in the same pane and repo replaces older commits there.
-    cancelCwd(terminalId, cwd, commit);
+    if (existing) clearEntry(existing, order);
     if (terminalCount(terminalId) >= MAX_WATCHES_PER_TERMINAL) {
       return { available: false, reason: 'ci_watch_limit_reached', limit: MAX_WATCHES_PER_TERMINAL, active: list(terminalId) };
     }
     const startedAt = now();
     const entry = {
-      watchId: randomUUID(), key, project, terminalId, cwd, commit, limit: cappedLimit,
+      watchId: randomUUID(), repoKey, project, terminalId, cwd, commit, limit: cappedLimit,
       timeoutSeconds: cappedTimeout, startedAt, deadlineAt: startedAt + cappedTimeout * 1000,
       seenRuns: (initial.total ?? 0) > 0, consecutiveErrors: 0, lastResult: initial,
       active: true, settled: false, inFlight: false, timer: null,
     };
-    watches.set(key, entry);
+    watches.set(repoKey, entry);
     scheduleNext(entry);
     return watchReply(entry, false);
   }
@@ -236,11 +247,12 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   function cancel({ terminalId, watchId, commitSha } = {}) {
     const prefix = typeof commitSha === 'string' && commitSha.trim() ? commitSha.trim().toLowerCase() : null;
     const removed = [];
+    if (!watchId) cancelPending(start => terminalId === undefined || start.terminalId === terminalId, prefix);
     for (const entry of [...watches.values()]) {
       if (!entry.active) continue;
       if (terminalId !== undefined && entry.terminalId !== terminalId) continue;
       if (watchId && entry.watchId !== watchId) continue;
-      if (!watchId && prefix && entry.commit !== prefix && !entry.commit.startsWith(prefix)) continue;
+      if (!watchId && prefix && !entry.commit.startsWith(prefix)) continue;
       clearEntry(entry);
       removed.push({ watchId: entry.watchId, commit: entry.commit });
     }
@@ -248,7 +260,6 @@ function createCiWatch({ syncCi, wakeLead, report = () => {}, now = Date.now,
   }
 
   function cancelTerminal(terminalId) {
-    for (const start of starting) if (start.terminalId === terminalId) start.cancelled = true;
     return cancel({ terminalId }).count;
   }
 

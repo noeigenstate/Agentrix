@@ -537,7 +537,7 @@
   },
   "dynamicLoads": {
     "src/features/reading/markdown-diagram.ts": {
-      "digest": "6d4813349fa0ec73361376f8667819e4676a52817749d11ca90d11805114c001",
+      "digest": "8ce8bf59a8480478b21ae424448aadc02aef9d2561dd49cb6951c6f03550166a",
       "targets": [],
       "reason": "Loads the Mermaid package on the first diagram shown; the shared loader has no file of this repository as its target."
     },
@@ -584,14 +584,14 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "41b95263b8da595c1ee5b699b1b223146759ac841a31dac097271fe70547f0cf"
+      "digest": "b3400d9c98fda6ad8e04f6219ea4e3d7d8457e6d339712ad604e181de5f9a2bb"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "9205768eb30e509604de8fe3199b6ae70403e1f3e5da9ba6616c6fa7cd605c08"
+      "digest": "b84ddef54a968a0d4ccd711177dae135cf9130fe21bed59312850b43da99b7b1"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -649,7 +649,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "41d80130b4083b4ca48582aab5fddf034803a824eaaf425cf681b636fa4a8f79",
+      "digest": "66041af9e1115bdf3f97294feeec923973d2b91409aac12dedc06dda980d0651",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",

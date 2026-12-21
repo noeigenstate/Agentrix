@@ -85,6 +85,41 @@ test('a new conversation forgets the pane at once: a read of the old entries sti
   } finally { delete globalThis.window; }
 });
 
+test('the first read and a push keep the ended run and its report whichever saw it end first', async () => {
+  const React = require('react'), pushed = [], reads = [];
+  globalThis.window = Object.assign(new EventTarget(), { agentrix: { room: { onEntries: listener => { pushed.push(listener); return () => {}; },
+    entries: () => { let done; const read = new Promise(resolve => { done = resolve; }); reads.push({ read, done }); return read; } } } });
+  const hooks = { ...React, useEffect: run => run(), useMemo: make => make(), useSyncExternalStore: (_subscribe, snapshot) => snapshot() };
+  const { useRoomLive } = rendererLoader({ react: hooks }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/room/useRoomLive.ts');
+  try {
+    const ended = [dispatch('run-f', 'frontend', 'done', 1, { endedAt: at(4) }), handback('run-f', 'frontend', 4)];
+    useRoomLive('p', 't');
+    pushed[0]({ projectId: 'p', terminalId: 't', entries: ended });
+    reads[0].done({ ok: true, value: [dispatch('run-f', 'frontend', 'running'), dispatch('run-b', 'backend', 'running', 2)] }); await reads[0].read;
+    const runs = useRoomLive('p', 't').map(item => [item.runId, item.dispatch.state, !!item.handback]);
+    assert.deepEqual(runs, [['run-b', 'running', false], ['run-f', 'done', true]], 'the older read takes no ended run back; what it alone holds joins');
+    useRoomLive('p', 'u');
+    pushed[0]({ projectId: 'p', terminalId: 'u', entries: [dispatch('run-f', 'frontend', 'running')] });
+    reads[1].done({ ok: true, value: ended }); await reads[1].read;
+    const [run] = useRoomLive('p', 'u');
+    assert.deepEqual([run.dispatch.state, run.dispatch.endedAt, !!run.handback, run.current], ['done', at(4), true, false], 'the read saw the run end after the push');
+  } finally { delete globalThis.window; }
+});
+
+test('the first read and a push keep the later times, both receipts and the earlier mark', () => {
+  const owner = (status, seat) => entry('s:room:m1', 2, { kind: 'owner' }, { kind: 'text', text: '看一下' },
+    { deliveries: [{ target: { seat }, runId: null, status }] });
+  const packet = (...entries) => ({ projectId: 'p', terminalId: 't', entries });
+  const done = minute => dispatch('run-f', 'frontend', 'done', 1, { endedAt: at(minute) });
+  const panes = live.mergePacket(new Map(), packet(owner('delivered', 'frontend'), done(3), handback('run-f', 'frontend', 5)));
+  const key = live.paneKey('p', 't'), read = packet({ ...owner('queued', 'backend'), earlier: true }, done(4), handback('run-f', 'frontend', 4));
+  const merged = live.mergePacket(panes, read, new Set(panes.get(key).keys())).get(key);
+  const [run] = live.liveItems(merged.values()).filter(item => item.kind === 'run');
+  assert.deepEqual([run.dispatch.endedAt, run.handback.at, merged.get('m1').earlier], [at(4), at(5), true]);
+  assert.deepEqual(merged.get('m1').deliveries.map(({ target, status }) => `${target.seat} ${status}`).sort(),
+    ['backend queued', 'frontend delivered'], 'the read’s receipts join the pushed message’s');
+});
+
 test('one run is one item: its dispatch, question and handback update it in place, at the time of its newest part', () => {
   const asked = live.liveItems([dispatch('run-f', 'frontend', 'waiting'), question('run-f', 'frontend', 3)]);
   assert.deepEqual(kinds(asked), [['run', 'run:run-f']]);

@@ -26,7 +26,8 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
     const { member } = item, mark = memberMark({ awaiting: member.awaiting, stuck: !!member.stuck, working: member.running.length > 0, presence: member.presence });
     const word = mark === 'offline' && member.presence ? offlineWords(member.presence, t) : t(MARK_WORDS[mark]);
     // The mark is a div, not a span: the list's label rule (`.reading-command > span`, reading.css) grows and clips every span in the row.
-    return <div {...option} className={`reading-command reading-member is-${mark}`}>
+    // data-state: the same words, drawn grey at the row's right end (room-mentions.css); a screen reader hears them once, as the mark's label.
+    return <div {...option} data-state={word} className={`reading-command reading-member is-${mark}`}>
       <div className="reading-member-mark" role="img" aria-label={word} title={word}><AgentMark agent={member.agent} model={member.model} />
         {mark === 'offline' ? <Clock className="reading-member-clock" size={9} weight="bold" /> : <i className="reading-member-dot" />}</div>
       <span>{member.name}</span>

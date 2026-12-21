@@ -10,17 +10,27 @@ class CompletionHistory {
     const limit = this.offset + LIVE_READ_LIMIT;
     const began = performance.now();
     while (!this.done && this.offset < limit && performance.now() - began < budget) {
-      const chunk = Buffer.alloc(Math.min(65536, limit - this.offset));
-      const { bytesRead } = await file.read(chunk, 0, chunk.length, this.offset);
-      if (!bytesRead) return false;
-      this.offset += bytesRead;
-      this.buffer = Buffer.concat([this.buffer, chunk.subarray(0, bytesRead)]);
+      if (this.buffer.indexOf(10) === -1) {
+        const chunk = Buffer.alloc(Math.min(65536, limit - this.offset));
+        const { bytesRead } = await file.read(chunk, 0, chunk.length, this.offset);
+        if (!bytesRead) return false;
+        this.offset += bytesRead;
+        this.buffer = Buffer.concat([this.buffer, chunk.subarray(0, bytesRead)]);
+      }
       let newline;
       while ((newline = this.buffer.indexOf(10)) !== -1) {
-        const line = this.buffer.subarray(0, newline); this.buffer = this.buffer.subarray(newline + 1);
-        if (!this.skipping) { try { onRecord(JSON.parse(line.toString('utf8'))); } catch { this.uncertain = true; } }
+        const line = this.buffer.subarray(0, newline);
+        this.buffer = this.buffer.subarray(newline + 1);
+        const skipping = this.skipping;
         this.skipping = false;
-        if (this.offset - this.buffer.length > this.end) { this.done = true; break; }
+        const reachedEnd = this.offset - this.buffer.length > this.end;
+        if (reachedEnd) this.done = true;
+        if (!skipping) {
+          let record, parsed = false;
+          try { record = JSON.parse(line.toString('utf8')); parsed = true; } catch { this.uncertain = true; }
+          if (parsed) onRecord(record);
+        }
+        if (reachedEnd) break;
       }
       // Tool receipts can follow large outputs or pictures in the same record.
       // Keep them beyond the display reader's cap, with a fixed memory bound.

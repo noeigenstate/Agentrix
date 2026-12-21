@@ -26,7 +26,14 @@ const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed',
 
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null;
 let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
-const listeners = new Set<() => void>(), waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
+const waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
+// Who is told of a change, each only of what it reads: the readers of every entry (useNativeEntries, useNativeValue), of one terminal's (useNativeEntry,
+// its switch's note) and of the usage revisions. One event tells each reader once at most, and a terminal's news leaves the other cards alone.
+type Listener = () => void;
+const readers = new Set<Listener>(), usageReaders = new Set<Listener>(), terminalReaders = new Map<string, Set<Listener>>();
+// Each terminal's subscribe, one function for all its renders (a new one would subscribe its readers anew each time).
+const terminalSubscribes = new Map<string, (listener: Listener) => () => void>();
+const tell = (group: ReadonlySet<Listener> | undefined) => group?.forEach(listener => listener());
 const resyncing = new Map<string, ReturnType<typeof setTimeout>>(), projectRevisions = new Map<string, number>();
 const batches = new Map<string, { events: AgentEvent[]; timer: ReturnType<typeof setTimeout> }>(), historyAsks = new Map<string, Promise<boolean>>();
 // Main's word on each terminal (its ProjectTerminal.nativeRuntimeSessionId): null while it holds no native session there. With it, the session
@@ -49,15 +56,15 @@ function followMain(terminalId: string, entry: NativeEntry): NativeEntry {
 
 function publish(terminalId: string, entry: NativeEntry) {
   entries = new Map(entries).set(terminalId, followMain(terminalId, entry));
-  listeners.forEach(listener => listener());
+  tell(terminalReaders.get(terminalId)); tell(readers);
 }
 
-function bump() { usageRevision += 1; listeners.forEach(listener => listener()); }
+function bump() { usageRevision += 1; tell(usageReaders); }
 // One project's numbers changed in main: only that project's usage card reads again.
 function bumpProject(change: { projectId?: unknown } | null | undefined) {
   if (typeof change?.projectId !== 'string' || projectGone(change.projectId)) return;
   projectRevisions.set(change.projectId, (projectRevisions.get(change.projectId) ?? 0) + 1);
-  listeners.forEach(listener => listener());
+  tell(usageReaders);
 }
 // A change the main process already knows about (a key, a path): the usage card reads again without waiting for its timer.
 export const usageChanged = bump;
@@ -140,9 +147,19 @@ function listen() {
   stopForgetting ??= onWorkspaceGone(forget);
 }
 
-function subscribe(listener: () => void) {
-  listeners.add(listener); listen();
-  return () => { listeners.delete(listener); };
+function join(group: Set<Listener>, listener: Listener) {
+  group.add(listener); listen();
+  return () => { group.delete(listener); };
+}
+const subscribe = (listener: Listener) => join(readers, listener), subscribeUsage = (listener: Listener) => join(usageReaders, listener);
+function subscribeTerminal(terminalId: string) {
+  let found = terminalSubscribes.get(terminalId);
+  if (!found) terminalSubscribes.set(terminalId, found = listener => {
+    const group = terminalReaders.get(terminalId) ?? new Set<Listener>(), leave = join(group, listener);
+    terminalReaders.set(terminalId, group);
+    return () => { leave(); if (!group.size && terminalReaders.get(terminalId) === group) terminalReaders.delete(terminalId); };
+  });
+  return found;
 }
 
 // Every terminal's entry; the map is replaced, never changed, so a component re-renders when it does.
@@ -152,11 +169,14 @@ export const useNativeEntries = () => useSyncExternalStore(subscribe, () => entr
 export function useNativeValue<T>(select: (all: ReadonlyMap<string, NativeEntry>) => T) {
   return useSyncExternalStore(subscribe, () => select(entries), () => select(entries));
 }
-// One terminal's entry: an entry is replaced only when its own session changes.
-export const useNativeEntry = (terminalId: string) => useNativeValue(all => all.get(terminalId));
+// One terminal's entry, told only of its own session's news: an entry is replaced only when its own session changes.
+export function useNativeEntry(terminalId: string) {
+  const read = () => entries.get(terminalId);
+  return useSyncExternalStore(subscribeTerminal(terminalId), read, read);
+}
 // The window-wide revision, plus the project's own when one is named: each only ever grows, so their sum changes exactly when either does.
 const revisionOf = (projectId?: string) => usageRevision + (projectId ? projectRevisions.get(projectId) ?? 0 : 0);
-export const useUsageRevision = (projectId?: string) => useSyncExternalStore(subscribe, () => revisionOf(projectId), () => revisionOf(projectId));
+export const useUsageRevision = (projectId?: string) => useSyncExternalStore(subscribeUsage, () => revisionOf(projectId), () => revisionOf(projectId));
 
 // Asks once for a terminal's session, if the window has not heard of it: a window opened onto sessions that already run. `held` is main's
 // word on the session it holds there (null for none), which the entry follows; left out, the entry is left as it is.
@@ -237,10 +257,11 @@ export function resolveSwitch(terminal: SwitchState | null | undefined, entry: N
 
 // A failed switch's note, closed by the owner for that change only: the next change's failure shows again.
 const noteKey = (terminalId: string, state: SwitchState) => `${terminalId}/${state.changeId}`;
-export const useSwitchNoteShown = (terminalId: string, state: SwitchState | null) => !useSyncExternalStore(subscribe, () => dismissedSwitches, () => dismissedSwitches).has(state ? noteKey(terminalId, state) : '');
+export const useSwitchNoteShown = (terminalId: string, state: SwitchState | null) =>
+  !useSyncExternalStore(subscribeTerminal(terminalId), () => dismissedSwitches, () => dismissedSwitches).has(state ? noteKey(terminalId, state) : '');
 export function dismissSwitchNote(terminalId: string, state: SwitchState) {
   dismissedSwitches = new Set(dismissedSwitches).add(noteKey(terminalId, state));
-  listeners.forEach(listener => listener());
+  tell(terminalReaders.get(terminalId));
 }
 
 // Main's copy of the drafts, taken off the entry: its pictures stay in memory no longer than it takes to read them.
@@ -265,7 +286,8 @@ function forget({ terminalIds, projectIds }: Gone) {
   const switches = new Set([...dismissedSwitches].filter(key => !closed.has(key.slice(0, key.lastIndexOf('/')))));
   if (kept.size === entries.size && switches.size === dismissedSwitches.size) return;
   entries = kept; dismissedSwitches = switches;
-  listeners.forEach(listener => listener());
+  for (const id of closed) { tell(terminalReaders.get(id)); terminalSubscribes.delete(id); }
+  tell(readers); tell(usageReaders);
 }
 
 // Tests: forget everything and stop listening.
@@ -274,6 +296,7 @@ export function disposeNativeStore() {
   for (const timer of resyncing.values()) clearTimeout(timer);
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();
-  entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear(); listeners.clear();
+  entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
+  for (const group of [readers, usageReaders, terminalReaders, terminalSubscribes]) group.clear();
   mainSessions.clear(); mainAfterFailure.clear();
 }

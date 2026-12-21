@@ -500,6 +500,42 @@ test('writable opens replay orphaned writes with durable receipts and quarantine
   assert.equal(db.prepare('SELECT body FROM timeline WHERE id=?').get('pending')?.body, 'Independent pending write');
 });
 
+test('progress queued under a write lock is quarantined if the run hands back before replay', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  {
+    using db = openMemoryDb(filename, { waitForLock: false });
+    using lock = new DatabaseSync(filename);
+    const writer = createMemoryWriter(db), binding = { ...begin(writer, 'Buffered progress'), seat: 'developer/core' };
+    const progress = { status: 'waiting', note: 'Waiting for input' };
+    assert.equal(runInTx(lock, () => writer.updateMyTask(binding, progress)).spooled, true);
+    writer.finalizeRun({ ...binding, reason: 'exit' });
+    assert.throws(() => writer.updateMyTask(binding, progress), { code: 'memory.unbound_task' });
+  }
+  using db = openMemoryDb(filename);
+  assert.deepEqual(fs.readdirSync(path.join(dir, 'pending-writes')), []);
+  assert.equal(fs.readdirSync(path.join(dir, 'quarantined-writes')).length, 1);
+  assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'handed_back');
+});
+
+test('progress replay keeps mismatched bindings pending and waits for a later run', t => {
+  const dir = makeDir(t), filename = path.join(dir, 'memory.db');
+  const queued = createMemoryWriter(null, { spoolDir: dir }), progress = { status: 'waiting', note: 'Waiting' };
+  {
+    using db = openMemoryDb(filename);
+    const writer = createMemoryWriter(db), binding = { ...begin(writer, 'Finished'), seat: 'developer/core' };
+    writer.finalizeRun({ ...binding, reason: 'exit' });
+    queued.updateMyTask({ ...binding, seat: 'reviewer' }, progress);
+    queued.updateMyTask({ ...binding, task_id: 'another' }, progress);
+    const later = { ...binding, run_id: 'later' };
+    queued.updateMyTask(later, progress);
+    queued.createRun(later);
+    queued.confirmRun(later.run_id, {});
+  }
+  using db = openMemoryDb(filename);
+  assert.equal(fs.readdirSync(path.join(dir, 'pending-writes')).length, 2);
+  assert.equal(db.prepare('SELECT status FROM tasks').get().status, 'waiting');
+});
+
 test('a queued handback adds compatible evidence and preserves a conflicting handback in quarantine', t => {
   const dir = makeDir(t), filename = path.join(dir, 'memory.db'), run_id = 'queued-handback';
   const handback = { run_id, reason: 'exit', answer: 'Delivered' };

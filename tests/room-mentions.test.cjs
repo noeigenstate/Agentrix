@@ -9,7 +9,7 @@ const tokens = require('../src/features/reading/mention-tokens.ts');
 const { canWithdraw, leadingMark, leadMarked, memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomSent, sendToRoom, splitTargets, watchRoomSent,
   withdrawFromRoom, withoutMention, withReceipts } = require('../src/features/reading/room-mentions.ts');
 const { wordsOn } = require('../src/shared/room-types.ts');
-const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), { execFileSync } = require('node:child_process');
+const fs = require('node:fs'), os = require('node:os'), path = require('node:path'), v8 = require('node:v8'), vm = require('node:vm'), { execFileSync } = require('node:child_process');
 const { findFiles } = require('../electron/project-files.cjs');
 
 // "@" in a message box names the team before the files: the lead and the roles main lists, each marked the way it speaks in the conversation,
@@ -55,15 +55,17 @@ test('members match by name or seat in main’s order, the lead first; a path’
   assert.deepEqual(withoutMention('请@前 看一下', tokens.mentionToken('请@前 看一下', 3)), { draft: '请看一下', caret: 1 });
 });
 
-// The real hook on the harness's hooks: the box's caret and words are a plain object.
-function mentionBox(room) {
-  withMain(room); searches.length = 0;
+// The real hook on the harness's hooks: the box's caret and words are a plain object. A box of another terminal beside it (no room: the same window)
+// holds a draft of its own; hold stands in for what the view gives of the draft in its box.
+function mentionBox(room, { terminalId = 't1', draft = 'box', hold } = {}) {
+  if (room) withMain(room);
+  searches.length = 0;
   const harness = hookHarness('src/features/reading/useMentions.ts', { './mention-tokens': tokens, './i18n': { t: fill } });
   const node = { value: '', selectionStart: 0, selectionEnd: 0, focused: 0, focus() { node.focused++; }, setSelectionRange(at) { node.selectionStart = node.selectionEnd = at; } };
   const state = { draft: '', targets: [], errors: [], revealed: 0 };
-  const render = () => harness.render('useMentions', { projectId: 'p1', terminalId: 't1', draft: state.draft, input: { current: node }, disabled: false,
+  const render = () => harness.render('useMentions', { projectId: 'p1', terminalId, draft: state.draft, input: { current: node }, disabled: false,
     edit: value => { state.draft = node.value = value; }, onError: message => state.errors.push(message), targets: state.targets, onTargets: list => { state.targets = list; },
-    holdTargets: () => change => { state.targets = [...change(state.targets)]; },
+    holdTargets: hold ?? (() => ({ draft, mark: change => { state.targets = [...change(state.targets)]; }, held: () => true })),
     reveal: () => { state.revealed++; } }).result;
   const type = value => { state.draft = node.value = value; node.selectionStart = node.selectionEnd = value.length; return render(); };
   const key = (name, extra = {}) => { const event = { key: name, shiftKey: false, nativeEvent: { isComposing: false }, preventDefault() { event.prevented = true; }, ...extra };
@@ -236,6 +238,51 @@ test('the box takes the team list’s requests for its own project only: the wor
     box.done();
     await ask({ projectId: 'p1', action: 'add', seat: 'backend' });
     assert.deepEqual(box.state.targets, [], 'a box that is gone listens no more');
+  } finally { box.done(); }
+});
+
+test('a mark cleared before the team came leaves the focus where the owner went, so the next pick goes to that box', async t => {
+  let clock = 0; t.mock.method(performance, 'now', () => ++clock);
+  const late = Promise.withResolvers(), reads = [late.promise];
+  const a = mentionBox({ members: () => reads.shift() ?? Promise.resolve({ ok: true, value: TEAM }), send: async () => ({ ok: true, value: {} }) }, { terminalId: 'tA', draft: 'a' });
+  const b = mentionBox(null, { terminalId: 'tB', draft: 'b' });
+  // The box's focus is heard by the box, as the textarea's is.
+  for (const box of [a, b]) box.node.focus = () => { box.node.focused++; box.render().focused(); };
+  const ask = async detail => { window.dispatchEvent(new CustomEvent(ROOM_MENTION_EVENT, { detail: { projectId: 'p1', ...detail } })); await flush(); a.render(); b.render(); };
+  try {
+    a.render(); b.render(); a.node.focus();
+    await ask({ action: 'add', seat: 'backend' }); await ask({ action: 'clear' }); b.node.focus();
+    const focused = a.node.focused; late.resolve({ ok: true, value: TEAM }); await flush();
+    assert.deepEqual([a.node.focused, a.state.targets], [focused, []], 'voided: no mark, and the focus stays in the other box');
+    await ask({ action: 'add', seat: 'frontend' });
+    assert.deepEqual([a.state.targets, b.state.targets.map(target => target.seat)], [[], ['frontend']]);
+  } finally { a.done(); b.done(); }
+});
+
+test('a mark waiting for a team that never comes holds nothing once its draft is gone or its terminal closes; a draft still held takes the team that comes', async () => {
+  v8.setFlagsFromString('--expose-gc');
+  const gc = vm.runInNewContext('gc'), { workspaceShown } = require('../src/shared/workspace-gone.ts');
+  const show = ids => workspaceShown([{ id: 'p1', terminals: ids.map(id => ({ id })) }]);
+  let read = () => new Promise(() => {}), gone = false, picks = 0;
+  // Each pick is for a draft of its own, its id big enough to weigh (one flat string each: a padded one shares its filler).
+  const marked = [], box = mentionBox({ members: () => read(), send: async () => ({ ok: true, value: {} }) }, { terminalId: 'held', hold: () => ({
+    draft: `${++picks}${Buffer.alloc(60000, 'x')}`, mark: change => marked.push(change([]).map(target => target.seat)), held: () => !gone }) });
+  const ask = async () => { window.dispatchEvent(new CustomEvent(ROOM_MENTION_EVENT, { detail: { projectId: 'p1', action: 'add', seat: 'backend' } })); await flush(); };
+  const weigh = async letGo => {
+    gc(); const before = process.memoryUsage().heapUsed;
+    for (let pick = 0; pick < 300; pick++) await ask();
+    letGo(); gc(); return process.memoryUsage().heapUsed - before;
+  };
+  show(['held']);
+  try {
+    box.render();
+    const sent = await weigh(() => { gone = true; box.render(); });
+    const team = Promise.withResolvers(); read = () => team.promise; gone = false;
+    await ask(); box.render(); team.resolve({ ok: true, value: TEAM }); await flush();
+    assert.deepEqual(marked, [['backend']], 'a draft moved out of the box is still held');
+    read = () => new Promise(() => {});
+    const closed = await weigh(() => { box.done(); show([]); });
+    assert.ok(sent < 8e6 && closed < 8e6, `held ${sent} bytes after the drafts went and ${closed} after the terminal closed`);
   } finally { box.done(); }
 });
 

@@ -2,6 +2,7 @@ import { useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import type { ConversationEntry } from '../../shared/types';
 import { timelineIdentity } from './reading-timeline-identity.ts';
 import { opensRound } from './result-round.ts';
+import { onScrollbar, scrollKey } from './useStickToBottom.ts';
 import { conversationBlocks } from '../../../electron/conversation-blocks.mjs';
 
 type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind: 'tools'; id: string; entries: ConversationEntry[] };
@@ -82,11 +83,96 @@ function countedStart<T>(items: readonly T[], count: number, counts: (item: T) =
 
 export function prependScrollTop(top: number, beforeHeight: number, afterHeight: number) { return top + afterHeight - beforeHeight; }
 
+// What moves the view up or down: any wheel or finger, a key that scrolls (scrollKey) and a press on the scrollbar. A click or a control's own key does not.
+const GESTURES: Record<string, (node: HTMLElement, event: Event) => boolean> = { wheel: () => true, touchmove: () => true,
+  keydown: (_node, event) => !!scrollKey(event as KeyboardEvent), pointerdown: (node, event) => onScrollbar(node, event as PointerEvent) };
+
+// The first entry in view keeps its place while a page lands above it. Until the page has settled, commits, Markdown ones in a child too, are
+// compensated before the next frame (a content ResizeObserver misses changes that cancel in total height); after that only sizes are followed, so a
+// picture or a diagram drawn late above still leaves the words in place. Once the reader moves the view, the place is theirs and the hold ends; but
+// from the moment the page is asked to be drawn (landed) until the commit that draws it, nothing ends the hold: what lands above is added to wherever
+// the reader is then, once (at the top the browser anchors nothing), and only after that does their move end it.
+function holdPlace(node: HTMLElement) {
+  const y = node.getBoundingClientRect?.().top;
+  const anchor = y === undefined ? undefined : Array.from(node.querySelectorAll<HTMLElement>('[data-reading-entry]')).find(element => element.getBoundingClientRect().bottom > y);
+  // place: the anchor's top in the content (its top in view plus the scroll), which no scroll moves; height: the content's, for an anchor that went.
+  let place = anchor && anchor.getBoundingClientRect().top + node.scrollTop, height = node.scrollHeight;
+  // at: where the hold left the view. Found anywhere else, someone moved it (a key that scrolls, a quote's jump, a drag selecting text).
+  let held = true, watching = true, arriving = false, at = node.scrollTop;
+  let idle: ReturnType<typeof setTimeout> | undefined, deadline: ReturnType<typeof setTimeout> | undefined;
+  const adjust = () => {
+    if (!held) return;
+    const now = node.scrollTop;
+    if (!arriving && Math.abs(now - at) > 1) { stop(); return; }
+    // How far what changed above moved the anchor in the content: the view goes as far from where it is now.
+    const moved = anchor?.isConnected && place !== undefined ? anchor.getBoundingClientRect().top + now - place : prependScrollTop(0, height, node.scrollHeight);
+    if (place !== undefined) place += moved;
+    height = node.scrollHeight; at = now + moved;
+    if (moved) node.scrollTo({ top: at, behavior: 'instant' });
+  };
+  // Settled: a commit is read no more, so a reply streaming in below costs nothing; the sizes above are still followed.
+  const settled = () => { clearTimeout(idle); clearTimeout(deadline); watching = false; mutations?.disconnect(); };
+  const settle = () => {
+    if (!deadline || !watching) return;
+    clearTimeout(idle);
+    idle = setTimeout(settled, 300);
+  };
+  const layoutChanged = () => { adjust(); settle(); };
+  const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(layoutChanged);
+  // After the first look, only what a commit adds above the anchor joins (the page's entries as they land): a mutation never registers the whole
+  // conversation again.
+  const watchAbove = (entry: Element) => { if (anchor && anchor.compareDocumentPosition(entry) & PRECEDING) resize?.observe(entry); };
+  const observeAdded = (records: readonly MutationRecord[]) => {
+    for (const record of records) for (const added of record.addedNodes) {
+      if (added.nodeType !== ELEMENT) continue;
+      const element = added as Element;
+      if (element.matches('[data-reading-entry]')) watchAbove(element);
+      element.querySelectorAll('[data-reading-entry]').forEach(watchAbove);
+    }
+  };
+  // The view is watched whole (the room's history may be its first child); a commit takes its own changes, and those behind the anchor measure nothing.
+  const changed = (records: readonly MutationRecord[] = []) => {
+    if (!behind(anchor, records)) { observeAdded(records); adjust(); if (records.length) settle(); }
+  };
+  const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(changed);
+  const gestures = Object.entries(GESTURES).map(([name, moves]) => [name, (event: Event) => { if (!arriving && moves(node, event)) stop(); }] as const);
+  const stop = () => {
+    held = false; arriving = false; settled(); resize?.disconnect();
+    for (const [name, listener] of gestures) node.removeEventListener?.(name, listener);
+  };
+  if (anchor) {
+    if (node.firstElementChild) resize?.observe(node.firstElementChild);
+    // The prefix as well: an image above and a card below can resize by opposite amounts.
+    for (const entry of node.querySelectorAll<HTMLElement>('[data-reading-entry]')) {
+      resize?.observe(entry);
+      if (entry === anchor) break;
+    }
+    // Only the attributes that change a layout: a highlight, a copied mark or an entering motion moves nothing.
+    mutations?.observe(node, { childList: true, subtree: true, characterData: true, attributeFilter: ['class', 'style', 'hidden', 'open'] });
+    resize?.observe(node);
+  }
+  for (const [name, listener] of gestures) node.addEventListener?.(name, listener, { passive: true });
+  return {
+    held: () => held, stop,
+    // drawn: this commit draws the page. It is compensated even when the reader moved meanwhile; from then commits are followed until they have been
+    // quiet for 300 ms, 2 s at most, and a move of the reader's ends the hold.
+    commit: (drawn: boolean) => {
+      const landing = drawn && arriving;
+      if (watching || landing) changed(mutations?.takeRecords?.());
+      if (!landing || !held) return;
+      arriving = false; deadline = setTimeout(settled, 2000); settle();
+    },
+    // The page is asked to be drawn: until the commit that draws it, the hold is kept whatever the reader does.
+    landed: () => { if (held) arriving = true; },
+  };
+}
+
 export function useVisibleTail(grouped: readonly ConversationBlock[], conversation: string, container: RefObject<HTMLElement | null>, stuck: boolean, holdPosition: () => void,
   remote?: { hasEarlier: boolean; loading: boolean; loadEarlier: () => Promise<boolean | void> }) {
   const [page, setPage] = useState({ conversation, count: INITIAL_VISIBLE });
   const previous = useRef<{ conversation: string; first: string | undefined }>({ conversation, first: undefined });
-  const prepend = useRef<{ commit: () => void; cancel: () => void } | null>(null);
+  // commit: the window a commit drew, by its count, so the page's own commit is told from those before it.
+  const prepend = useRef<{ commit: (count: number) => void; cancel: () => void } | null>(null);
   const count = page.conversation === conversation ? page.count : INITIAL_VISIBLE;
   const first = !stuck && previous.current.conversation === conversation ? previous.current.first : undefined;
   const tail = visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first, shownBlock);
@@ -96,7 +182,7 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
   }, [conversation]);
   useLayoutEffect(() => {
     if (stuck) prepend.current?.cancel();
-    else prepend.current?.commit();
+    else prepend.current?.commit(count);
     previous.current = { conversation, first: tail.visible[0] ? blockId(tail.visible[0]) : undefined };
   });
   // Back at the end with a long window drawn, it shrinks to the opening one; what leaves is a page away above.
@@ -105,79 +191,23 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     const node = container.current;
     if (!node || remote?.loading || !tail.earlier && !remote?.hasEarlier) return Promise.resolve();
     prepend.current?.cancel();
-    const y = node.getBoundingClientRect?.().top;
-    const anchor = y === undefined ? undefined : Array.from(node.querySelectorAll<HTMLElement>('[data-reading-entry]')).find(element => element.getBoundingClientRect().bottom > y);
-    const before = { top: node.scrollTop, height: node.scrollHeight, y: anchor?.getBoundingClientRect().top };
-    const adjust = () => {
-      if (prepend.current !== pending || container.current !== node) return;
-      const top = anchor?.isConnected && before.y !== undefined
-        ? node.scrollTop + anchor.getBoundingClientRect().top - before.y
-        : prependScrollTop(before.top, before.height, node.scrollHeight);
-      if (top !== node.scrollTop) node.scrollTo({ top, behavior: 'instant' });
-    };
-    let idle: ReturnType<typeof setTimeout> | undefined, deadline: ReturnType<typeof setTimeout> | undefined;
-    const settle = () => {
-      if (!deadline || prepend.current !== pending) return;
-      clearTimeout(idle);
-      idle = setTimeout(pending.cancel, 300);
-    };
-    const layoutChanged = () => { adjust(); settle(); };
-    const resize = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(layoutChanged);
-    const observeSizes = () => {
-      if (node.firstElementChild) resize?.observe(node.firstElementChild);
-      // Watch the prefix as well: an image above and a card below can resize by opposite amounts.
-      for (const entry of node.querySelectorAll<HTMLElement>('[data-reading-entry]')) {
-        resize?.observe(entry);
-        if (entry === anchor) break;
-      }
-    };
-    // After that, only what a commit adds above the anchor joins (the page's entries as they land): a mutation never registers the whole
-    // conversation again.
-    const watchAbove = (entry: Element) => { if (anchor && anchor.compareDocumentPosition(entry) & PRECEDING) resize?.observe(entry); };
-    const observeAdded = (records: readonly MutationRecord[] = []) => {
-      for (const record of records) for (const added of record.addedNodes) {
-        if (added.nodeType !== ELEMENT) continue;
-        const element = added as Element;
-        if (element.matches('[data-reading-entry]')) watchAbove(element);
-        element.querySelectorAll('[data-reading-entry]').forEach(watchAbove);
-      }
-    };
-    // Commits, Markdown ones in a child too, are compensated before the next frame: a content ResizeObserver misses changes that cancel in total height.
-    // The view is watched whole (the room's history may be its first child); a commit takes its own changes, and those behind the anchor measure nothing.
-    const changed = (records: readonly MutationRecord[] = []) => {
-      if (!behind(anchor, records)) { observeAdded(records); adjust(); if (records.length) settle(); }
-    };
-    const mutations = typeof MutationObserver === 'undefined' ? null : new MutationObserver(changed);
-    const events = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
-    const pending = { commit: () => changed(mutations?.takeRecords?.()), cancel: () => {
-      clearTimeout(idle); clearTimeout(deadline);
-      resize?.disconnect(); mutations?.disconnect();
-      for (const event of events) node.removeEventListener?.(event, pending.cancel);
-      if (prepend.current === pending) prepend.current = null;
-    } };
-    prepend.current = pending;
-    if (anchor) {
-      observeSizes();
-      mutations?.observe(node, { childList: true, subtree: true, characterData: true, attributes: true });
-      resize?.observe(node);
-    }
-    for (const event of events) node.addEventListener?.(event, pending.cancel, { passive: true });
+    let hold = holdPlace(node), wanted = Infinity;
+    const request = { commit: (drawn: number) => hold.commit(drawn >= wanted), cancel: () => { hold.stop(); if (prepend.current === request) prepend.current = null; } };
+    prepend.current = request;
     holdPosition();
     // Release the streaming anchor for this prepend, then save the newly revealed first block.
     previous.current = { conversation, first: undefined };
-    const loaded = () => {
-      if (prepend.current !== pending) return;
-      deadline = setTimeout(pending.cancel, 2000);
-      settle();
-    };
     // A page more of what is held here first; only once all of it is drawn does the remote source give older entries, which then join the window.
-    const more = () => setPage({ conversation, count: tail.visible.filter(shownBlock).length + PAGE_VISIBLE });
-    if (tail.earlier || !remote) { more(); loaded(); return Promise.resolve(); }
+    const more = () => { wanted = tail.visible.filter(shownBlock).length + PAGE_VISIBLE; setPage({ conversation, count: wanted }); hold.landed(); };
+    if (tail.earlier || !remote) { more(); return Promise.resolve(); }
+    // The page joins the window whatever the reader did meanwhile; if they moved the view (a gesture ends the hold while the page is on its way), it
+    // lands held where they are now.
     return remote.loadEarlier().then(result => {
-      if (prepend.current !== pending) return;
-      if (result === false) { pending.cancel(); return; }
+      if (prepend.current !== request) return;
+      if (result === false) { request.cancel(); return; }
+      if (!hold.held()) hold = holdPlace(node);
       previous.current = { conversation, first: undefined };
-      more(); loaded();
+      more();
     });
   };
   return { ...tail, hasEarlier: tail.earlier > 0 || !!remote?.hasEarlier, showEarlier };

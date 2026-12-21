@@ -81,10 +81,11 @@ function boundMap(map, key, value) {
   map.set(key, value);
   while (map.size > SNAPSHOT_ENTRIES) map.delete(map.keys().next().value);
 }
-// A receipt event and the send reply can arrive in either order. Only consumption overrides refusal.
-const inputEvidence = ['queued', 'unknown', 'delivered', 'rejected', 'consumed'];
-function inputStatus(previous, next) {
-  return inputEvidence.indexOf(previous) > inputEvidence.indexOf(next) ? previous : next;
+// A live receipt can settle delivery as unknown on stop. A late send reply or replay cannot undo that receipt.
+const inputEvidence = { queued: 1, delivered: 2, unknown: 2, rejected: 3, consumed: 4 };
+function inputStatus(previous, next, live = false) {
+  const before = inputEvidence[previous] ?? 0, after = inputEvidence[next] ?? 0;
+  return after > before || live && after === before ? next : previous;
 }
 function recordInputStatus(record, clientMessageId, status) {
   record.inputs.set(clientMessageId, status);
@@ -1416,7 +1417,7 @@ function createRouter({
     }
   }
   function receiveInput(record, { payload: { clientMessageId, status }, replay }) {
-    if (inputStatus(record.inputs.get(clientMessageId), status) !== status) return false;
+    if (inputStatus(record.inputs.get(clientMessageId), status, !replay) !== status) return false;
     recordInputStatus(record, clientMessageId, status);
     if (status === 'rejected') clearPendingInternal(record, clientMessageId);
     if (!replay) {
@@ -1749,13 +1750,15 @@ function createRouter({
       // Closing the pane or the router closes the old record and the new one it starts (conversations): neither is taken after.
       const live = () => {
         if (closed || (reroute ? reroute.signal.aborted : previous.releasing) || next?.releasing || sessions.get(id) !== previous) throw new Error('session_closed');
+        const failure = next && nativeStageFailure(next);
+        if (failure) throw failure;
       };
       try {
         if (reroute) { await retireForSwitch(previous); live(); }
         const spec = { ...previous.spec, runtimeSessionId: randomUUID(), providerSessionId: null, threadId: null, leadScope: randomUUID(),
           handoffFile: undefined, takeover: undefined };
-        const { newConversationIdentity, path } = previous.nativePolicy;
-        finishPreparation = prepareConversation(spec, { newConversation: true });
+        const { newConversationIdentity, path } = previous.nativePolicy, transition = { newConversation: true };
+        finishPreparation = prepareConversation(spec, transition);
         if (refreshHandoff) { await refreshHandoff(spec); live(); }
         if (version !== revision(id)) throw new Error('session_changed');
         const route = routes.get(id);
@@ -1767,30 +1770,34 @@ function createRouter({
         if (started === ABORTED || route !== routes.get(id)) throw new Error('session_changed');
         if (newConversationIdentity) spec.providerSessionId = newConversationIdentity(started);
         current(id, runtimeSessionId); live();
-        const transition = { newConversation: true };
         const captured = captureRoom({ spec: previous.spec, record: previous }, transition);
         next.committed = true;
-        await activateNative(spec, null, { newConversation: true });
+        await activateNative(spec, null, transition);
         live();
-        sessions.set(id, next);
-        if (!reroute) switches.forget(id);
-        onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
-        commitRoom(captured, spec, transition, next);
         if (!remoteNative(spec) || newConversationIdentity) {
           saveSession(id, { agent: spec.agent, providerSessionId: newConversationIdentity ? spec.providerSessionId : null });
           next.savedId = spec.providerSessionId;
         }
+        sessions.set(id, next);
+        if (!reroute) switches.forget(id);
+        onOwnerReply?.(id, { projectId: previous.spec.projectId, runtimeSessionId: previous.spec.runtimeSessionId, forget: true });
+        commitRoom(captured, spec, transition, next);
         next.staged = false;
         next.roomReady = true;
-        for (const [event, memoryOnly] of next.buffered) forward(next, event, memoryOnly);
+        flushBuffered(next);
         observeRoom(next);
         bindHost(next, true);
-        next.buffered = [];
         const selected = wirePath(path);
         next.stream.publish('path.changed', { previous: selected, selected, reason: null });
         if (!reroute) await closeBeforeReuse(next, previous);
       } catch (error) {
-        if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next);
+        // Binding needs the new record in the pane. Until the old runtime starts closing it can still take the pane back.
+        try {
+          if (next && sessions.get(id) === next && !previous.releasing) {
+            sessions.set(id, previous);
+            if (next.savedId !== undefined) saveSession(id, { agent: previous.spec.agent, providerSessionId: historyId(previous) });
+          }
+        } finally { if (next && sessions.get(id) !== next) await closeBeforeReuse(previous, next); }
         if (closed || previous.stopError || sessions.get(id) !== previous || version === revision(id) || !routes.has(id)) throw error;
         retry = true;
       }

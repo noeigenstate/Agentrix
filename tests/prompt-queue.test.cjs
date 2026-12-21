@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { PromptQueue } = require('../electron/prompt-queue.cjs');
+const { PromptQueue, promptKey, promptText } = require('../electron/prompt-queue.cjs');
 const { CompletionWork } = require('../electron/completion-work.cjs');
 const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
 const { SubmissionTracker } = require('../electron/terminal-input.cjs');
@@ -189,6 +189,16 @@ test('a historical withdrawal cannot cancel a newer identical waiting send', () 
   q.cancel('same', 5100); assert.deepEqual(view(q), []);
 });
 
+test('a picture-only prompt compares by how many pictures it carries, however they are numbered', () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'AAAA' } };
+  const record = promptKey(promptText([image, image]));
+  for (const typed of ['[Image #1] [Image #2]', '[Image #3] [Image #4]', [{ type: 'text', text: '[Image #1] [Image #2]' }]]) assert.equal(promptKey(typed), record);
+  for (const other of ['[Image #2]', promptText([image]), promptText([image, image, image]), '[Image #1] caption']) assert.notEqual(promptKey(other), record);
+  const { q } = queue();
+  q.submit('[Image #1] [Image #2]', true, 1000); q.submit('[Image #1]', true, 1100); q.cancel('[Image #1]', 1200);
+  assert.deepEqual(view(q), ['queued:[Image #1] [Image #2]']);
+});
+
 test('shell commands are described in a few translated words', () => {
   const cases = {
     'npm test': '运行测试', 'cd app && pnpm run build': '构建项目', 'npx tsc --noEmit': '检查类型', 'git status --short': '查看 Git 状态',
@@ -199,4 +209,39 @@ test('shell commands are described in a few translated words', () => {
   assert.deepEqual(commandPhrase('node scripts/smoke.mjs --fast'), { phrase: '运行脚本', object: 'smoke.mjs' });
   assert.deepEqual(commandPhrase('"C:/tools/ffmpeg.exe" -i a.mp4'), { phrase: '运行命令', object: 'ffmpeg.exe' });
   assert.deepEqual(PHRASES.filter(phrase => !Object.prototype.hasOwnProperty.call(en, phrase)), []);
+});
+
+test('a late start overwriting a prior round drops the previous round reply while still claiming an unassigned reply', () => {
+  const { q } = queue();
+  q.start('任务A', 1000, 'idA');
+  q.reply({ at: 1800, text: '【交付】\n问题：完成任务A的修复' });
+  q.finish(2000);
+  assert.equal(q.task.summary, '完成任务A的修复');
+  q.start('任务B', 1500, 'idB');
+  assert.equal(q.task.summary, '任务B');
+  assert.equal(q.task.title, '任务B');
+  assert.equal(q.lastReply, null);
+  q.reply({ at: 1700, text: '【交付】\n问题：完成任务B的修复' });
+  assert.equal(q.task.summary, '完成任务B的修复');
+
+  const open = queue().q;
+  open.start('任务A', 1000, 'idA');
+  open.reply({ at: 1800, text: '【交付】\n问题：完成任务A的修复' });
+  open.start('任务B', 1500, 'idB');
+  open.finish(2000);
+  assert.equal(open.task.summary, '任务B');
+
+  const orphan = queue().q;
+  orphan.reply({ at: 1500, text: '【交付】\n优化：完成任务A' });
+  orphan.finish(2000);
+  orphan.start('任务A', 1000, 'idA');
+  assert.equal(orphan.task.summary, '完成任务A');
+  orphan.start('任务B', 1200, 'idB');
+  assert.equal(orphan.task.summary, '任务B');
+
+  const later = queue().q;
+  later.finish(2000);
+  later.reply({ at: 2500, text: '【交付】\n优化：后续轮次' });
+  later.start('任务A', 1000, 'idA');
+  assert.equal(later.task.summary, '任务A');
 });

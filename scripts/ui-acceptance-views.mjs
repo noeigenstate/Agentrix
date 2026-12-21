@@ -291,11 +291,15 @@ async function pictureMention({ app, page, shot }) {
   const unsent = [label('未发送的原文', '.reading-outbox .reading-notice-text'), label('收件人和图片', '.reading-outbox li > span:not(.reading-notice-text)'),
     button('取回', '.reading-outbox button')];
 
-  const thrown = await sendAs('thrown'), told = page.locator('.native-error');
-  await told.filter({ hasText: refusals.thrown }).waitFor();
-  await shot('refused', page.locator('body'), [label('拒收原因', '.native-error'), ...unsent, field('输入框', '.reading-composer textarea')],
-  [thrown, ...await waitsUnsent(page, words), check('没有留下发出的气泡', await page.locator('.reading-room-sent').count() === 0),
-    await standsAbove(page, '.reading-composer', '.native-error')]);
+  const thrown = await sendAs('thrown'), outbox = page.locator('.reading-outbox li');
+  await outbox.filter({ hasText: refusals.thrown }).waitFor();
+  const reasonCount = await page.evaluate(why => document.body.innerText.split(why).length - 1, refusals.thrown);
+  const noOverlayError = await page.locator('.native-error, .error-toast').count() === 0;
+  await shot('refused', page.locator('body'), [label('拒收原因', '.reading-outbox .reading-notice-why'), ...unsent, field('输入框', '.reading-composer textarea')],
+    [thrown, ...await waitsUnsent(page, words), check('没有留下发出的气泡', await page.locator('.reading-room-sent').count() === 0),
+      check('拒收原因只在窗口内出现一次', reasonCount === 1, reasonCount + ' 次'),
+      check('没有多余的 .native-error 或 .error-toast', noOverlayError),
+      await standsAbove(page, '.reading-composer', '.reading-outbox')]);
 
   const back = await takeBack(page, words), failed = await sendAs('failed'), lost = page.locator('.reading-room-sent.is-undelivered');
   await lost.waitFor();

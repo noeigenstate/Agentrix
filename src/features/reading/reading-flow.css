@@ -18,7 +18,7 @@
 
 /* A step: its node on the line, then what it is, under a head line with the speaker and the time. The line runs from each node's foot to the next one's head
    (the steps stand --step-space apart), never through the glass. */
-.reading-scroll { container-type: inline-size; }
+.reading-scroll { container-type: inline-size; container-name: reading-scroll; }
 .reading-step { position: relative; display: grid; grid-template-columns: var(--step-node) minmax(0, 1fr); column-gap: var(--step-gap); align-items: start; }
 .reading-step::before { content: ''; position: absolute; left: calc(var(--step-node) / 2 - 1px); top: var(--step-node); bottom: calc(-1 * var(--step-space)); width: 2px;
   border-radius: 1px; background: var(--flow-rail); }

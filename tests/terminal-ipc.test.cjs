@@ -300,7 +300,10 @@ test('injected restartPane is awaited by terminal:restart and terminal:restartPr
   assert.ok(restarted.some(([k, id]) => k === 'end' && id === 't2'));
 });
 
-test('a prompt report leaves a line the owner began at a prompt or ahead of the first one open; a key typed to a running command does not', () => {
+test('a prompt report leaves a line the owner began at a prompt or ahead of the first one open; a key typed to a running command does not', () => checkPrompt(false));
+test('shell-ready leaves a half-typed line open at the first prompt and running programs keep their keys', () => checkPrompt(true));
+
+function checkPrompt(ready) {
   const listeners = new Map(), written = [];
   const s = { status: 'starting', ready: false, sessionKey: 'key', terminalId: 'p', projectId: 'p', gate: { input: data => written.push(data) } };
   const sessions = new Map([['p', s]]);
@@ -311,6 +314,7 @@ test('a prompt report leaves a line the owner began at a prompt or ahead of the 
   let sequence = 0;
   const prompt = () => onEvent({ projectId: 'p', sessionKey: 'key', type: 'shell-prompt', sequence: ++sequence });
   const idle = () => s.ready && !s.inputDirty;
+  if (ready) onEvent({ projectId: 'p', sessionKey: 'key', type: 'shell-ready', sequence: ++sequence });
   type('pw'); prompt();
   assert.equal(idle(), false, 'typed ahead of the first prompt: the line is half typed when the prompt comes');
   type('d\r'); prompt();
@@ -324,4 +328,4 @@ test('a prompt report leaves a line the owner began at a prompt or ahead of the 
   for (const end of ['\x03', '\x15', ' -l\r']) { type('ls'); type(end); prompt(); assert.equal(idle(), true, JSON.stringify(end)); }
   type('\x1b[1;1R'); assert.equal(idle(), true, 'a reply of the terminal itself is no typing');
   assert.equal(written.length, 12, 'every key reached the shell as typed');
-});
+}

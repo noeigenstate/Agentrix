@@ -31,7 +31,7 @@
 /* 展开 is a text link beside the last line; its hit area reaches 32px high. */
 .reply-quote-toggle { position: relative; flex: none; padding: 0; border: 0; background: none; font: inherit; color: var(--text-2); text-decoration: underline; cursor: pointer; }
 .reply-quote-toggle::after { content: ''; position: absolute; inset: -6px -8px; }
-.reply-quote-items { container-type: inline-size; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.reply-quote-items { container-type: inline-size; container-name: reply-quote; flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .reply-quote-item { min-width: 0; }
 .reply-quote-item.is-multi { display: flex; align-items: flex-start; gap: 8px; }
 .reply-quote-meta { flex: none; display: flex; align-items: center; gap: 4px; color: var(--text-3); }
@@ -46,14 +46,17 @@
 .reply-quote-text .is-quiet { color: var(--text-3); }
 .reply-quote :is(.reply-quote-text, .reply-quote-thumb, .reply-quote-toggle):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* The pictures in the order the words named them: 48px squares, the same in a full window and a narrow card; with two or more in a narrow column they go above the words. */
-.reply-quote-thumbs { flex: none; display: flex; gap: 8px; }
+.reply-quote-thumbs { flex: none; display: flex; flex-wrap: wrap; max-width: 100%; gap: 8px; }
 .reply-quote-thumb { display: grid; place-items: center; flex: none; width: 48px; height: 48px; padding: 0; overflow: hidden; border: 1px solid var(--divider); border-radius: var(--radius-control);
   background: none; color: var(--text-3); cursor: zoom-in; }
 .reply-quote-thumb img { display: block; width: 100%; height: 100%; object-fit: cover; }
 button.reply-quote-thumb:hover { border-color: var(--border-hover); }
 .reply-quote-thumb:is(.is-gone, .is-more) { background: var(--bg-app); cursor: default; }
 .reply-quote-thumb.is-more { font-weight: var(--fw-strong); color: var(--text-2); }
-@container (max-width: 280px) { .reply-quote-item.is-multi { flex-direction: column; gap: 0; } .reply-quote-row.is-many { flex-direction: column; align-items: stretch; gap: 8px; } }
+@container reply-quote (max-width: 280px) {
+  .reply-quote-item.is-multi { flex-direction: column; gap: 0; }
+  .reply-quote-row.is-many { flex-direction: column; align-items: stretch; gap: 8px; }
+}
 
 /* The message a quote went back to lights up for a moment. */
 .reading-user { transition: background-color .12s ease; }

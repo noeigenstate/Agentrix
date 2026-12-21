@@ -92,9 +92,12 @@
 .native-panel-suggest span { color: var(--text-2); font-size: 13px; }
 
 .native-panel-skeleton { display: grid; gap: 10px; }
-.native-panel-skeleton > i { display: block; height: 12px; border-radius: 6px; background: linear-gradient(90deg, var(--bg-hover), var(--bg-selected), var(--bg-hover)) 0 0 / 200% 100%; animation: native-panel-shimmer 1.2s linear infinite; }
+.native-panel-skeleton > i { position: relative; display: block; height: 12px; border-radius: 6px; overflow: hidden; background: var(--bg-hover); }
+.native-panel-skeleton > i::after { content: ''; position: absolute; inset: 0;
+  background: linear-gradient(90deg, transparent, var(--bg-selected), transparent);
+  animation: native-panel-shimmer 1.2s linear infinite; }
 .native-panel-skeleton > i.is-big { width: 140px; height: 28px; }
-@keyframes native-panel-shimmer { to { background-position: -200% 0; } }
+@keyframes native-panel-shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
 
 /* The note after a setting was changed: two seconds, in the place of the panel. */
 .native-toast { position: absolute; left: 50%; bottom: 12px; z-index: 6; display: flex; align-items: center; gap: 8px; padding: 8px 14px 8px 12px; border: 1px solid var(--border); border-radius: 999px;

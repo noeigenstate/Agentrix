@@ -10,7 +10,31 @@ const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({
 
 const FOCUSABLE = 'a[href], button:not(:disabled), input:not(:disabled), iframe:not([tabindex="-1"]), video, [tabindex="0"]';
 
-type Shown = { kind: 'preview'; preview: Preview } | { kind: 'picture'; url: string } | { kind: 'folder'; listing: DirectoryListing } | { kind: 'document'; content: string } | { kind: 'error'; message: string };
+type Shown = { kind: 'preview'; preview: Preview } | { kind: 'picture'; url: string } | { kind: 'document'; content: string } | { kind: 'error'; message: string }
+  | { kind: 'folder'; listing: DirectoryListing; loadMore?: () => void; error?: string };
+
+// The first page and all its continuations belong to the same visit to this folder.
+function readFolder(projectId: string, path: string, show: (value: Shown) => void) {
+  let live = true, loading = false, listing: DirectoryListing | undefined;
+  const read = async () => {
+    if (!live || loading || listing?.nextOffset === null) return;
+    loading = true;
+    if (listing) show({ kind: 'folder', listing });
+    const result = await window.agentrix.listDirectory(projectId, path, listing?.nextOffset).catch(() => ({ ok: false as const, error: '无法预览此文件。' }));
+    if (!live) return;
+    loading = false;
+    if (!result.ok) {
+      show(listing ? { kind: 'folder', listing, loadMore: read, error: result.error } : { kind: 'error', message: result.error });
+      return;
+    }
+    const entries = new Map(listing?.entries.map(entry => [entry.path, entry]));
+    for (const entry of result.value.entries) entries.set(entry.path, entry);
+    listing = { ...result.value, entries: [...entries.values()] };
+    show({ kind: 'folder', listing, loadMore: read });
+  };
+  void read();
+  return () => { live = false; };
+}
 
 // The browser drops the focus on the window behind when what held it goes: a control removed or disabled, or a frame clicked before its page
 // arrived. The card takes it at once, and gives it back to a page button that works again. Returns the check, for a frame whose page arrives.
@@ -26,28 +50,23 @@ function useHeldFocus(card: RefObject<HTMLDivElement | null>, target: PopupTarge
   useLayoutEffect(hold, [target, shown]);
   // A frame that loses the focus tells only the window, and on macOS not even that.
   useEffect(() => { window.addEventListener('focus', hold); return () => window.removeEventListener('focus', hold); }, []);
+  // Escape here never reaches the conversation behind it (where it would interrupt the agent).
+  useEffect(() => {
+    const before = document.activeElement as HTMLElement | null;
+    card.current?.focus({ preventScroll: true });
+    const keys = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup(); } };
+    window.addEventListener('keydown', keys, true);
+    const off = window.agentrix.onFrameEscape?.(closePopup);
+    return () => { window.removeEventListener('keydown', keys, true); off?.(); if (before?.isConnected) before.focus({ preventScroll: true }); };
+  }, []);
   return hold;
 }
 
-// A page, document, picture, video or folder shown over the current view, read only: Escape, the close button or a
-// click beside it puts it away. A link inside a document, or an entry of a folder, opens the same way; a web address
-// opens outside.
-export function FilePopup({ target, onError }: { target: PopupTarget; onError: (message: string) => void }) {
+function usePopupContent(target: PopupTarget, pageIndex: number) {
   const [loaded, setLoaded] = useState<{ target: PopupTarget; page: number; value: Shown } | null>(null);
-  const [selected, setSelected] = useState<{ target: PopupTarget; page: number } | null>(null);
-  const [pageInput, setPageInput] = useState('1');
-  const [arrived, setArrived] = useState<string | null>(null);
-  const pageIndex = selected?.target === target ? selected.page : 0;
-  const shown = loaded?.target === target && loaded.page === pageIndex ? loaded.value : null;
-  // Keep the controls in place while the selected page loads, but never show the previous page as it.
-  const previous = loaded?.target === target && loaded.value.kind === 'preview' ? loaded.value.preview : null;
-  const textPage = previous?.kind === 'text' || previous?.kind === 'markdown' ? previous.page : null;
-  const loading = !shown;
-  const card = useRef<HTMLDivElement>(null);
-  const holdFocus = useHeldFocus(card, target, shown);
-  const fileName = target.path.split(/[\\/]/).filter(Boolean).at(-1) || target.path;
-  const name = target.kind === 'folder' && !target.path ? t('项目根目录') : fileName;
   useEffect(() => {
+    const show = (value: Shown) => setLoaded({ target, page: pageIndex, value });
+    if (target.kind === 'folder') return readFolder(target.projectId, target.path, show);
     let live = true, previewId: string | null = null;
     const release = () => { const id = previewId; previewId = null; if (id) void window.agentrix.closePreview(id).catch(() => {}); };
     let read: Promise<Shown>;
@@ -57,9 +76,6 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
         break;
       case 'image':
         read = window.agentrix.agentImage(target.path, target.projectId).then(result => result.ok ? { kind: 'picture', url: result.value.url } : { kind: 'error', message: result.error });
-        break;
-      case 'folder':
-        read = window.agentrix.listDirectory(target.projectId, target.path).then(result => result.ok ? { kind: 'folder', listing: result.value } : { kind: 'error', message: result.error });
         break;
       case 'document':
         read = window.agentrix.agentDocument(target.projectId, target.path).then(result => result.ok ? { kind: 'document', content: result.value.truncated ? `${result.value.content}\n\n…` : result.value.content } : { kind: 'error', message: result.error });
@@ -73,21 +89,33 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
         break;
     }
     void read.catch(() => ({ kind: 'error' as const, message: '无法预览此文件。' })).then(value => {
-      if (live) setLoaded({ target, page: pageIndex, value }); else release();
+      if (live) show(value); else release();
     });
     return () => { live = false; release(); };
   }, [target, pageIndex]);
+  // Keep the controls in place while the selected page loads, but never show the previous page as it.
+  const shown = loaded?.target === target && loaded.page === pageIndex ? loaded.value : null;
+  const previous = loaded?.target === target && loaded.value.kind === 'preview' ? loaded.value.preview : null;
+  const textPage = previous?.kind === 'text' || previous?.kind === 'markdown' ? previous.page : null;
+  return { shown, textPage };
+}
+
+// A page, document, picture, video or folder shown over the current view, read only: Escape, the close button or a
+// click beside it puts it away. A link inside a document, or an entry of a folder, opens the same way; a web address
+// opens outside.
+export function FilePopup({ target, onError }: { target: PopupTarget; onError: (message: string) => void }) {
+  const [selected, setSelected] = useState<{ target: PopupTarget; page: number } | null>(null);
+  const [pageInput, setPageInput] = useState('1');
+  const [arrived, setArrived] = useState<string | null>(null);
+  const pageIndex = selected?.target === target ? selected.page : 0;
+  const { shown, textPage } = usePopupContent(target, pageIndex);
+  const loading = !shown;
+  const card = useRef<HTMLDivElement>(null);
+  const holdFocus = useHeldFocus(card, target, shown);
+  const fileName = target.path.split(/[\\/]/).filter(Boolean).at(-1) || target.path;
+  const name = target.kind === 'folder' && !target.path ? t('项目根目录') : fileName;
   useEffect(() => { setPageInput(String(pageIndex + 1)); }, [target, pageIndex]);
   const selectPage = (page: number) => setSelected({ target, page });
-  // Escape here never reaches the conversation behind it (where it would interrupt the agent).
-  useEffect(() => {
-    const before = document.activeElement as HTMLElement | null;
-    card.current?.focus({ preventScroll: true });
-    const keys = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); closePopup(); } };
-    window.addEventListener('keydown', keys, true);
-    const off = window.agentrix.onFrameEscape?.(closePopup);
-    return () => { window.removeEventListener('keydown', keys, true); off?.(); if (before?.isConnected) before.focus({ preventScroll: true }); };
-  }, []);
   // Tab stays in the popup: past its last control or before its first lies an unseen stop that hands the focus on to its other end. A key handler
   // would miss the Tab that leaves a page's frame.
   const edge = (to: 0 | -1) => <span tabIndex={0} aria-hidden="true" style={HIDDEN_NOTE}
@@ -108,6 +136,8 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
       onClick={() => entry.kind === 'link' ? openLink(entry.path) : showPopup({ kind: entry.kind === 'directory' ? 'folder' : 'file', projectId: target.projectId, path: entry.path })}>
       {entry.kind === 'directory' ? <Folder size={15} weight="fill" /> : <File size={15} />}{entry.name}</button>)}
     {!shown.listing.entries.length && <p className="file-popup-message">{t('这个文件夹是空的。')}</p>}
+    {shown.error && <p className="form-error" role="alert">{t(shown.error)}</p>}
+    {shown.listing.nextOffset != null && <button type="button" disabled={!shown.loadMore} onClick={shown.loadMore}>{shown.loadMore ? t('加载更多') : t('正在读取…')}</button>}
   </div>;
   // Only its web links work: it has no folder of its own here for relative links and pictures to come from.
   else if (shown.kind === 'document') body = <div className="file-popup-document"><Suspense fallback={<div className="file-popup-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={shown.content} baseUrl="about:blank" onOpenLink={openLink} /></Suspense></div>;

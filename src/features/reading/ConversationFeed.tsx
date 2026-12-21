@@ -126,7 +126,8 @@ export function GeneratedImage({ src, picture, projectId, result = false, onErro
 }
 
 // A picture from the older part of a resumed SSH conversation: read back over the connection only when asked
-// (features/generated-images), then shown as any generated picture is.
+// (features/generated-images), then shown as any generated picture is. What it read back and its button's words belong to one picture of one
+// project: its caller keys it by both, so another starts from its button again.
 function DeferredPicture({ picture, projectId, result, onError }: { picture: GeneratedPicture; projectId: string; result: boolean; onError: (message: string) => void }) {
   const [src, setSrc] = useState<string | null>(null), [loading, setLoading] = useState(false);
   if (src) return <GeneratedImage src={src} picture={picture} projectId={projectId} result={result} onError={onError} />;
@@ -151,23 +152,27 @@ export function Message(props: Omit<Parameters<typeof MessageCard>[0], 'quote'>)
   return <MessageCard {...props} quote={useContext(FeedQuote)} />;
 }
 
+// The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
+const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [];
 // A reply card inside its agent's turn, with the local pictures, pages and videos it names shown under it
 // (the agents are told they can show one this way: reading-note.cjs). progress: a line said on the way to the round's answer, drawn quieter than it.
-// growing: the reply the agent is still writing, whose words are laid out again at Markdown's pace.
+// growing: the reply the agent is still writing, whose words are laid out again at Markdown's pace. Each streamed piece would read all of it again, so
+// the closing block is looked for only once words its heading needs are there, and the files it names are read once it is written.
 export function AssistantReply({ entry, agent, who, projectId, result = false, progress = false, growing = false, pathOf, onError }: {
   entry: ConversationEntry; agent: AgentProvider; who: string; projectId: string; result?: boolean; progress?: boolean; growing?: boolean; pathOf?: PathOf;
   onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
-  const shown = useMemo(() => withoutDelivery(entry.text || ''), [entry.text]);
+  const shown = useMemo(() => { const text = entry.text || ''; return DELIVERY_HEADING.test(text) ? withoutDelivery(text) : text; }, [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
-  const named = useMemo(() => entry.text ? replyFiles(entry.text) : [], [entry.text]);
+  const named = useMemo(() => entry.text && !growing ? replyFiles(entry.text) : NO_FILES, [entry.text, growing]);
   const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} /> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;
   const picture = entry.generated && entry.images?.[0] ? <GeneratedImage src={entry.images[0]} picture={entry.generated} projectId={projectId} result={result} onError={onError}>{result && words}</GeneratedImage>
-    : deferred ? <DeferredPicture picture={entry.generated!} projectId={projectId} result={result} onError={onError} /> : null;
+    : deferred ? <DeferredPicture key={`${projectId}\n${entry.generated!.path}`} picture={entry.generated!} projectId={projectId} result={result} onError={onError} />
+    : null;
   return <Message id={entry.id} text={entry.omitted ? undefined : shown} who={who} className={`reading-assistant is-${agent}${progress ? ' is-progress' : ''}`} pathOf={pathOf} onError={onError}>
       {result && picture}{!(result && picture) && !deferred && words}
       {entry.generated && !picture && <GeneratedCopy picture={entry.generated} projectId={projectId} onError={onError} />}
@@ -191,9 +196,15 @@ export function StepLabel({ tool, projectId, steps }: { tool: AgentActionBrief; 
   return roleOf(step) ? <RoleStepLabel tool={{ failed: false, ...step }} projectId={projectId} runs={runs} /> : <>{t('正在{step}', { step: actionText(step) })}</>;
 }
 
-function ToolGroup({ entries, live, projectId, runs, onError }: {
-  entries: ConversationEntry[]; live: boolean; projectId: string; runs: RoleRuns; onError: (message: string) => void;
-}) {
+// Two lists of the same records in the same order; a regrouped conversation hands its steps on in new lists.
+const sameEntries = (a: readonly ConversationEntry[], b: readonly ConversationEntry[]) => a.length === b.length && a.every((entry, index) => entry === b[index]);
+// Whether a memoised part's props match: `key` by `same`, every other prop by identity (each part is always given every prop).
+const propsMatch = <P extends object, K extends keyof P>(key: K, same: (a: P[K], b: P[K]) => boolean) => (before: P, after: P) =>
+  same(before[key], after[key]) && (Object.keys(after) as (keyof P)[]).every(name => name === key || Object.is(before[name], after[name]));
+
+// paused: the feed is out of sight, so a picture being drawn stops counting. A group draws again only when its steps or another prop changed.
+type ToolGroupProps = { entries: ConversationEntry[]; live: boolean; paused: boolean; projectId: string; runs: RoleRuns; onError: (message: string) => void };
+const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, runs, onError }: ToolGroupProps) {
   const running = entries.some(entry => !entry.tool?.done);
   const [open, setOpen] = useState(false);
   const failed = entries.filter(entry => entry.tool?.failed).length;
@@ -216,24 +227,24 @@ function ToolGroup({ entries, live, projectId, runs, onError }: {
     </button>
     {shown && <ul className="reading-tools-tree">{entries.flatMap(entry => {
       // A role call reads as what its role does, a line for each role a wait returned; the JSON it returned is never shown, a failure keeps one reason.
-      const tool = entry.tool!, role = !!roleOf(tool);
-      const output = role ? '' : tool.output || '', reason = role && tool.failed ? failureReason(tool.output || '') : '';
-      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}${role ? ' is-role' : ''}`}>
+      // A role's line and a memory line are words alone (is-role: no target column), a role's with its reason when it failed.
+      const tool = entry.tool!, role = !!roleOf(tool), note = memoryOf(tool), said = note && memoryLine(note, t);
+      const output = role ? '' : tool.output || '', reason = role && tool.failed ? failureReason(tool.output || '') : '', words = role || said ? ' is-role' : '';
+      const step = (key: string, head: ReactNode) => <li key={key} className={`${tool.done ? '' : 'is-running'} ${tool.failed ? 'is-failed' : ''} reading-tool-${tool.kind}${words}`}>
         <StepState running={!tool.done} failed={tool.failed} unconfirmed={unconfirmed(tool)} filled />
         {head}{tool.detail && <small title={tool.detail}><PathText text={tool.detail} /></small>}
         {reason && <small className="reading-tool-reason" title={reason}>{reason}</small>}
         {output && <pre className="reading-tool-output">{output}</pre>}
       </li>;
-      const note = memoryOf(tool), said = note && memoryLine(note, t);
       return role ? <RoleLines key={entry.id} tool={tool} projectId={projectId} runs={runs}>{(line, index) => step(`${entry.id}:${index}`, <b title={line}>{line}</b>)}</RoleLines>
         : said ? [step(entry.id, <b title={said}>{said}</b>)]
         : [step(entry.id, <><b>{stepVerb(tool)}</b><code title={tool.target}><PathText text={tool.target} literal={tool.kind === 'read' || tool.kind === 'edit'} /></code></>)];
     })}</ul>}
-    {drawing && <ImageProgress step={drawing.id} />}
+    {drawing && <ImageProgress step={drawing.id} paused={paused} />}
     {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} />}
     {memory.notes.length + memory.files.length > 0 && <MemoryLines {...memory} projectId={projectId} onError={onError} />}
   </div>;
-}
+}, propsMatch<ToolGroupProps, 'entries'>('entries', sameEntries));
 
 type Block = ReturnType<typeof blocks>[number];
 const atOf = (block: Block) => block.kind === 'tools' ? block.entries[0]?.at : block.entry.at;
@@ -254,11 +265,16 @@ const keepsAnswer = (entries: readonly ConversationEntry[]) => {
 };
 
 // A group of steps in its turn: whole in a split, in the main conversation (main) only its answer parts, then the latest result when the round ended on it.
-function StepsBlock({ block, main, live, showTime, projectId, runs, result, enter, onError }: {
-  block: Extract<Block, { kind: 'tools' }>; main: boolean; live: boolean; showTime: boolean; projectId: string; runs: RoleRuns; result: ReactNode; enter: 'item' | undefined;
-  onError: (message: string) => void;
-}) {
-  const at = atOf(block), group = (entries: ConversationEntry[]) => <ToolGroup entries={entries} live={live} projectId={projectId} runs={runs} onError={onError} />;
+// It draws again only when its steps or another prop changed.
+type StepsBlockProps = {
+  block: Extract<Block, { kind: 'tools' }>; main: boolean; live: boolean; paused: boolean; showTime: boolean; projectId: string; runs: RoleRuns; result: ReactNode;
+  enter: 'item' | undefined; onError: (message: string) => void;
+};
+const sameBlock = (a: Block, b: Block) => a.kind === 'message' ? b.kind === 'message' && a.entry === b.entry
+  : b.kind === 'tools' && a.id === b.id && sameEntries(a.entries, b.entries);
+const StepsBlock = memo(function StepsBlock({ block, main, live, paused, showTime, projectId, runs, result, enter, onError }: StepsBlockProps) {
+  const at = atOf(block), group = (entries: ConversationEntry[]) => <ToolGroup entries={entries} live={live} paused={paused} projectId={projectId} runs={runs}
+    onError={onError} />;
   if (!main) {
     const state = block.entries.some(entry => !entry.tool?.done) ? 'running' : block.entries.some(entry => entry.tool?.failed) ? 'failed' : null;
     return <AgentTurnItem at={at} showTime={showTime} kind="tools" state={state} enter={enter}>{group(block.entries)}</AgentTurnItem>;
@@ -274,7 +290,7 @@ function StepsBlock({ block, main, live, showTime, projectId, runs, result, ente
     </AgentTurnItem>}
     {result}
   </>;
-}
+}, propsMatch<StepsBlockProps, 'block'>('block', sameBlock));
 
 // Each agent turn's model: the first its own records name, else the nearest one named before it, else the one the caller knows (a split's call).
 function turnModels(turns: Turns, known: string | null) {
@@ -340,15 +356,16 @@ const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, 
 // liveTools: the turn ends on the conversation's last block, which may still run; growing: that block is a reply the agent is still writing.
 // runs: the role calls' names, given only to a turn that draws a role call. statusBelow: the room's items come after this turn, so the feed draws the
 // working line under them and the turn leaves it out. enter: the turn began while the feed was shown; itemEnter: of one identity, whether a block
-// came into it after (live-arrival.ts). Every prop is always passed, so sameAgentTurn compares them all.
+// came into it after (live-arrival.ts). paused: the feed is out of sight, given to the turn that ends it, where a step may still run. Every prop is
+// always passed, so the memo compares them all.
 type AgentTurnProps = {
   turn: AgentTurn; agent: AgentProvider; who: string; detail: string | null; model: string | null; projectId: string; main: boolean; latest: boolean;
-  round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; runs: RoleRuns | undefined; statusBelow: boolean; pathOf: PathOf;
-  enter: 'user' | 'reply' | undefined; itemEnter: (id: string) => 'item' | undefined; onError: (message: string) => void;
+  round: Decorations | null; anchor: string | undefined; liveTools: boolean; growing: boolean; paused: boolean; runs: RoleRuns | undefined; statusBelow: boolean;
+  pathOf: PathOf; enter: 'user' | 'reply' | undefined; itemEnter: (id: string) => 'item' | undefined; onError: (message: string) => void;
 };
 const NO_RUNS: RoleRuns = new Map();
-function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, runs = NO_RUNS, statusBelow, pathOf, enter, itemEnter,
-  onError }: AgentTurnProps) {
+function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, latest, round, anchor, liveTools, growing, paused, runs = NO_RUNS, statusBelow, pathOf, enter,
+  itemEnter, onError }: AgentTurnProps) {
   const live = round?.status ?? null, liveStatus = statusBelow ? null : live, tail = turn.blocks.at(-1);
   const tools = turn.blocks.flatMap(block => block.kind === 'tools' ? block.entries : []);
   const state = liveStatus && round?.running || tools.some(entry => !entry.tool?.done) ? 'running' : tools.some(entry => entry.tool?.failed) ? 'failed' : null;
@@ -370,7 +387,7 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
       {shown.map((block, order) => {
         const at = atOf(block), time = stepTime(at), showTime = time !== shownTime;
         shownTime = time;
-        if (block.kind === 'tools') return <StepsBlock key={block.id} block={block} main={main} live={liveTools && block === tail} showTime={showTime}
+        if (block.kind === 'tools') return <StepsBlock key={block.id} block={block} main={main} live={liveTools && block === tail} paused={paused} showTime={showTime}
           projectId={projectId} runs={runs} onError={onError} enter={itemEnter(block.id)}
           result={holds(block, anchor) && <div className="result-block">{round?.beforeResult}{round?.afterResult}</div>} />;
         const holdsResult = holds(block, anchor);
@@ -387,16 +404,11 @@ function AgentTurnStep({ turn, agent, who, detail, model, projectId, main, lates
   </TimelineStep>;
 }
 
-const sameBlock = (a: Block, b: Block) => a.kind === 'message' ? b.kind === 'message' && a.entry === b.entry
-  : b.kind === 'tools' && a.id === b.id && a.entries.length === b.entries.length && a.entries.every((entry, index) => entry === b.entries[index]);
 // A turn draws again only when what it shows changed: its records by identity (each change regroups the conversation, so the same records come in
 // new turn objects) and every other prop by value.
-function sameAgentTurn(before: AgentTurnProps, after: AgentTurnProps) {
-  const { turn: a, ...rest } = before, b = after.turn;
-  return a.id === b.id && a.at === b.at && a.blocks.length === b.blocks.length && a.blocks.every((block, index) => sameBlock(block, b.blocks[index]))
-    && (Object.keys(rest) as (keyof AgentTurnProps)[]).every(key => Object.is(before[key], after[key]));
-}
-const AgentTurnView = memo(AgentTurnStep, sameAgentTurn);
+const sameTurn = (a: AgentTurn, b: AgentTurn) => a.id === b.id && a.at === b.at && a.blocks.length === b.blocks.length
+  && a.blocks.every((block, index) => sameBlock(block, b.blocks[index]));
+const AgentTurnView = memo(AgentTurnStep, propsMatch<AgentTurnProps, 'turn'>('turn', sameTurn));
 
 // Whether a turn draws a role call, whose lines read the conversation's runs: a split draws every step, the main conversation only the owner's "!" lines.
 const drawsRoles = (turn: AgentTurn, main: boolean) =>
@@ -506,9 +518,11 @@ export const latestModel = (entries: readonly ConversationEntry[]) => [...entrie
 // inserts: what the room's roles said, placed between the turns by time (placeInserts).
 // grouped: the entries as blocks(entries, main) groups them, from a view that groups them for itself (the native session's window over them), so a
 // change of a long conversation is grouped once; left out, the feed groups them.
-export function ConversationFeed({ entries, grouped: given, agent: kind, projectId, live, role, model, inserts, onError, onOpenLink, children }: {
-  entries: ConversationEntry[]; grouped?: readonly Block[]; agent: AgentProvider; projectId: string; live: boolean; role?: string | null; model?: string | null;
-  inserts?: readonly FeedInsert[]; onError: (message: string) => void; onOpenLink?: (target: string) => void; children?: ReactNode;
+// paused: the feed is out of sight (its card behind an expanded project). Shown again, it is drawn as a restored one: nothing in it enters with motion,
+// what entered before included, which the browser would otherwise play again as the card shows. A picture being drawn meanwhile stops counting.
+export function ConversationFeed({ entries, grouped: given, agent: kind, projectId, live, paused = false, role, model, inserts, onError, onOpenLink, children }: {
+  entries: ConversationEntry[]; grouped?: readonly Block[]; agent: AgentProvider; projectId: string; live: boolean; paused?: boolean; role?: string | null;
+  model?: string | null; inserts?: readonly FeedInsert[]; onError: (message: string) => void; onOpenLink?: (target: string) => void; children?: ReactNode;
 }) {
   const decorations = useContext(ConversationDecorations);
   const pathLinks = useReadingPaths(projectId, onError, decorations?.frame?.ref);
@@ -526,7 +540,7 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
   const running = !!decorations?.running, roundStart = useMemo(() => main ? roundStartAt(entries) : null, [main, entries]);
   // The main conversation is live while a reader shows it; a split while its agent runs.
-  const arrival = useArrival(main || live, !!decorations?.restoring, turns, inserts ?? NO_INSERTS);
+  const arrival = useArrival(main || live, !!decorations?.restoring || paused, turns, inserts ?? NO_INSERTS);
   const turnIn = useSteady((id: string) => itemEnter(arrival, id));
   const placed = useMemo(() => placeInserts(turns, inserts ?? NO_INSERTS, earlier, running, roundStart, arrival), [turns, inserts, earlier, running, roundStart, arrival]);
   // The working line stays under what the room said: with the room's items under the newest turn, it is drawn after them in that turn's name.
@@ -562,10 +576,12 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
           enter={turnEnter(arrival, turn.entry.id)} onError={report} />;
         if (turn.kind === 'notice') return <NoticeLine key={turn.entry.id} entry={turn.entry} enter={turnEnter(arrival, turn.entry.id)} />;
         const spoke = models.get(turn.id) ?? null, speaker = speakerOf(speaking, spoke, cli), latest = index === latestAgent, tail = turn.blocks.at(-1) === last;
+        // A new round drops the old result's parts at once, as the owner's message comes: kept until its first reply, they would leave then, under
+        // the eyes of a reader waiting for it.
         return <AgentTurnView key={turn.id} turn={turn} agent={kind} who={speaker.name} detail={speaker.detail} model={spoke} projectId={projectId} main={main}
           latest={latest} round={latest ? decorations : null} anchor={latest ? decorations ? decorations.anchor : result?.anchor : undefined}
-          liveTools={tail && (live || main)} growing={tail && live} runs={drawsRoles(turn, main) ? runs : undefined} statusBelow={latest && statusBelow}
-          pathOf={pathOf} enter={turnEnter(arrival, turn.id)} itemEnter={turnIn} onError={report} />;
+          liveTools={tail && (live || main)} growing={tail && live} paused={tail && paused} runs={drawsRoles(turn, main) ? runs : undefined}
+          statusBelow={latest && statusBelow} pathOf={pathOf} enter={turnEnter(arrival, turn.id)} itemEnter={turnIn} onError={report} />;
       }), statusBelow && <TrailingStatus agent={kind} speaking={speaking} cli={cli} at={entries.at(-1)?.at}
         model={latestAgent >= 0 ? models.get((turns[latestAgent] as AgentTurn).id) ?? null : model ?? null} running={running}>{decorations!.status}</TrailingStatus>)}
       {children}

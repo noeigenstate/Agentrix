@@ -12,7 +12,6 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import { knownTime, relativeTime, relativeTimeChange } from '../../shared/time.ts';
 import { memberMark, offlineWords, stuckWords } from '../../shared/member-state.ts';
-import { modelName } from '../../shared/model-name';
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { modelLabel, openSeats } from '../../shared/routing-command.ts';
@@ -26,8 +25,8 @@ import {
   callSources, closeSplit, hasWaitTimer, noticeShown, projectCalls, recentChange, splitsOf, startingWord, useClock, useSplits, useUiVersion,
 } from './subagent-splits.ts';
 import {
-  type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, roomMention, seatModel,
-  teamRoles, useDirectorySeats, useSeenVersion, watchedSince,
+  type Member, directoryMembers, isUnread, leadPresence, leadingRow, markSeen, memberIndicator, roomMention, seatModel, stuckChange,
+  teamRoles, timeRuns, useDirectorySeats, useSeenVersion, watchedSince,
 } from './team-directory.ts';
 import { openMemberWindow } from './member-window.ts';
 import { StuckDialog } from './StuckDialog';
@@ -64,9 +63,11 @@ function Card({ avatar, status, unread, name, count = 0, temporary, indicator, p
   </li>;
 }
 
+// A stuck call's time stands still at its whole minutes; a running one's says in its tooltip that it is time taken.
 function indicatorOf(kind: ReturnType<typeof memberIndicator>, now: number) {
   if (kind.kind === 'awaiting') return <span className="team-member-badge soft-tag">{t('等你确认')}</span>;
-  if (kind.kind === 'elapsed') return <time>{elapsedClock(kind.at!)}</time>;
+  if (kind.kind === 'stuck') return <span>{t('卡了 {minutes} 分钟', { minutes: kind.at! })}</span>;
+  if (kind.kind === 'elapsed') { const clock = elapsedClock(kind.at!); return <time title={t('用时 {time}', { time: clock })}>{clock}</time>; }
   return kind.kind === 'time' ? <time>{relativeTime(kind.at, now)}</time> : null;
 }
 
@@ -145,7 +146,8 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
 }) {
   const turn = useMainTurn(terminal), presence = leadPresence(info), switching = useLeadSwitch(terminal, info);
   const usage = terminal?.agentUsage, settings = terminal?.agentSettings, model = usage?.model || settings?.model || null;
-  const name = model ? modelName(model) : null;
+  // Named as every member's model is: its catalog label.
+  const name = model ? modelLabel(info?.catalog ?? [], model) : null;
   const mark = memberMark({ awaiting: !!turn?.cli.waiting, working: turn?.activity === 'working', presence });
   const status: Status = mark === 'online' ? 'idle' : mark;
   const queued = turn?.prompts.filter(prompt => prompt.state !== 'working').length ?? 0;
@@ -206,17 +208,18 @@ export function TeamDirectory({ project, lead, previewOpen, onShowRoom }: {
   useUiVersion(); useSeenVersion(); watchedSince(projectId);
   const [menu, setMenu] = useState<Menu | null>(null), [stuck, setStuck] = useState<Stuck | null>(null);
   const sources = callSources(project.terminals);
-  const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working')
-    || sources.some(source => source.calls.some(call => call.items.some(item => item.endedAt == null)));
+  // A stuck call or one waiting for the owner is not working: its time stands still, so it keeps no clock ticking.
+  const moving = !!lead?.prompts?.some(prompt => prompt.state === 'working') || sources.some(source => source.calls.some(call => call.items.some(timeRuns)));
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, recent } = projectCalls(sources, open, now), labels = sources.length > 1;
-  // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on or a call ages out of 最近完成.
-  const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
-  const due = live ? null : nextOf(now, [recentChange(recent), ...ages]), [woken, wake] = useState(0);
-  useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
   const finished = recent.map(entry => entry.call);
   const members = directoryMembers({ roles: teamRoles(info), active: groups.flatMap(group => group.rows), finished, t,
     unread: (seat, row) => isUnread(projectId, seat, row) });
+  // At rest nothing ticks: the tab draws itself again when an age it shows (刚刚, N 分钟前) moves on, a call ages out of 最近完成 or a stuck
+  // member's minutes go up.
+  const ages = [...recent.map(entry => entry.at), leadEndedAt(lead)].map(at => { const wait = relativeTimeChange(at, now); return wait === null ? null : now + wait; });
+  const due = live ? null : nextOf(now, [recentChange(recent), ...ages, ...members.map(member => stuckChange(member, now))]), [woken, wake] = useState(0);
+  useEffect(() => wakeAt(due, () => wake(count => count + 1)), [due, woken]);
   // The Orchestrator's card brings the room back: the file preview closes (asking about unsaved edits), the splits close, and the composer drops its @.
   const toRoom = async () => {
     if (!await onShowRoom()) return;

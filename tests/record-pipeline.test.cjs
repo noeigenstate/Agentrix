@@ -112,10 +112,8 @@ test('oversized Claude recovery handles split keys and UTF-8 and caps retained n
   const oversized = new ClaudeImageLine(Buffer.from('{"data":"AAAA","text":"'));
   for (let index = 0; index < 20; index++) oversized.add(Buffer.alloc(1024 * 1024, 65));
   oversized.add(Buffer.from('"}'));
+  assert.ok(oversized.size <= 16 * 1024 * 1024 + 64 * 1024);
   assert.equal(oversized.record(), null);
-  assert.equal(oversized.discarded, true);
-  assert.equal(oversized.parts.length, 0);
-  assert.equal(oversized.buffer.length, 0);
 });
 
 test('Codex file cards and workdirs retain POSIX paths on every host platform', () => {
@@ -245,4 +243,38 @@ test('Codex script commands and workdirs stay with their own calls across litera
   assert.deepEqual(actions.map(action => action.cwd), ['/home/u/proj/tests', '/home/u/proj/docs', '/home/u/proj/scripts', '/home/u/proj', '/home/u/proj/other', '/home/u/proj', '/home/u/proj/skills/with spaces', '/home/u/proj/skills/other']);
   const escaped = codexActions({ type: 'custom_tool_call', call_id: 'escaped', input: `tools.exec_command({cmd: 'echo \\'hello\\' "world"', workdir: 'folder'});` }, 0, '/home/u/proj');
   assert.equal(escaped[0].target, 'echo \'hello\' "world"');
+});
+
+test('inOrder insertion drops out-of-window entries silently, resets on shifted middle inserts, and places same-ms first prompts before replies', () => {
+  const events = [], full = new ConversationLog(change => events.push(change), 400);
+  for (let i = 0; i < 400; i++) full.put({ id: `m${i}`, at: 1000 + i, role: 'assistant', text: `r${i}` });
+  events.length = 0;
+  full.put({ id: 'first', at: 500, role: 'user', text: 'first prompt' }, true);
+  assert.equal(full.list.length, 400);
+  assert.equal(full.list.some(entry => entry.id === 'first'), false);
+  assert.deepEqual(events, []);
+
+  const midEvents = [], mid = new ConversationLog(change => midEvents.push(change), 2);
+  mid.put({ id: 'a', at: 1000, role: 'assistant', text: 'a' });
+  mid.put({ id: 'c', at: 1200, role: 'assistant', text: 'c' });
+  midEvents.length = 0;
+  mid.put({ id: 'b', at: 1100, role: 'user', text: 'b' }, true);
+  assert.deepEqual(mid.list.map(entry => entry.id), ['b', 'c']);
+  assert.equal(midEvents.length, 1);
+  assert.equal(midEvents[0].reset, true);
+  assert.equal(midEvents[0].entry.id, 'b');
+
+  const tieEvents = [], tie = new ConversationLog(change => tieEvents.push(change));
+  const at = '2026-10-15T13:12:06.000Z';
+  claudeConversation(tie, { type: 'assistant', uuid: 'r1', timestamp: at, message: { content: [{ type: 'text', text: 'First answer' }] } });
+  tieEvents.length = 0;
+  claudeConversation(tie, user('First question', { uuid: 'p1', parentUuid: null, timestamp: at }));
+  assert.deepEqual(tie.list.map(entry => entry.id), ['u:p1', 'a:r1:0']);
+  assert.equal(tieEvents[0].reset, true);
+
+  const stable = new ConversationLog();
+  stable.put({ id: 'u0', at: 1000, role: 'user', text: 'earlier' });
+  stable.put({ id: 'r1', at: 1000, role: 'assistant', text: 'reply' });
+  stable.put({ id: 'p1', at: 1000, role: 'user', text: 'first' }, true);
+  assert.deepEqual(stable.list.map(entry => entry.id), ['u0', 'p1', 'r1']);
 });

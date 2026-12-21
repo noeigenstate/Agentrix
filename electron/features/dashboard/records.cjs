@@ -7,6 +7,19 @@ const { readJsonl, FILE_LIMIT, LINE_LIMIT, READ_LIMIT } = require('./jsonl.cjs')
 const KINDS = ['runs', 'grades', 'quota'];
 const QUOTA_INTERVAL = 10 * 60 * 1000, QUIT_DRAIN_MS = 2000;
 
+async function recordTail(file) {
+  let handle;
+  try {
+    handle = await fs.open(file, 'r');
+    const { size } = await handle.stat(), last = Buffer.alloc(1);
+    if (size) await handle.read(last, 0, 1, size - 1);
+    return { size, separator: size && last[0] !== 10 ? '\n' : '' };
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error;
+    return { size: 0, separator: '' };
+  } finally { await handle?.close(); }
+}
+
 // Each store has one ordered I/O queue. Recording never propagates a disk failure to its caller.
 class DashboardRecords {
   constructor(userData, { now = Date.now, log = message => console.warn(message) } = {}) {
@@ -19,7 +32,8 @@ class DashboardRecords {
     if (!KINDS.includes(kind)) throw new Error('Unknown dashboard record kind');
     return path.join(this.directory, `${kind}${previous ? '.1' : ''}.jsonl`);
   }
-  append(kind, record) {
+  // `redundant` runs at the record's turn, after every earlier write in the queue has settled.
+  append(kind, record, redundant = () => false) {
     let file, line;
     try {
       file = this.file(kind);
@@ -27,12 +41,13 @@ class DashboardRecords {
       if (Buffer.byteLength(line) > LINE_LIMIT) return Promise.resolve(false);
     } catch { return Promise.resolve(false); }
     const pending = (this.pending.get(kind) || Promise.resolve()).then(async () => {
+      if (redundant()) return false;
       await fs.mkdir(this.directory, { recursive: true });
-      const size = await fs.stat(file).then(stat => stat.size, error => { if (error.code === 'ENOENT') return 0; throw error; });
-      if (size + Buffer.byteLength(line) > FILE_LIMIT) {
+      const { size, separator } = await recordTail(file);
+      if (size + separator.length + Buffer.byteLength(line) > FILE_LIMIT) {
         await fs.rm(this.file(kind, true), { force: true });
-        if (size) await fs.rename(file, this.file(kind, true));
-      }
+        await fs.rename(file, this.file(kind, true));
+      } else line = separator + line;
       await fs.appendFile(file, line, { mode: 0o600 });
       this.notify(kind);
       return true;
@@ -54,23 +69,38 @@ class DashboardRecords {
     const windows = quotaWindows(limits, adapter.usage?.quotaGroupId);
     if (!windows.length) return;
     const key = `${provider}:${scope}`, signature = JSON.stringify(windows);
-    let previous = this.quotas.get(key);
-    if (!previous) { previous = { provider, scope }; this.quotas.set(key, previous); }
-    if (previous.signature === undefined) { this.writeQuota(previous, windows); return; }
-    if (previous.signature === signature) {
-      clearTimeout(previous.timer); previous.timer = null; previous.trailing = null;
+    let state = this.quotas.get(key);
+    if (!state) { state = { provider, scope }; this.quotas.set(key, state); }
+    state.latest = { signature, windows };
+    const previous = state.writing ?? state.saved;
+    if (previous?.signature === signature) {
+      clearTimeout(state.timer); state.timer = null; state.trailing = null;
       return;
     }
-    const remaining = QUOTA_INTERVAL - (this.now() - previous.at);
-    if (remaining <= 0) { this.writeQuota(previous, windows); return; }
-    previous.trailing = windows;
-    previous.timer ??= setTimeout(() => this.writeQuota(previous, previous.trailing), remaining);
-    previous.timer.unref?.();
+    const remaining = previous ? QUOTA_INTERVAL - (this.now() - previous.at) : 0;
+    if (remaining <= 0) { this.writeQuota(state, windows); return; }
+    this.trailQuota(state, windows, remaining);
+  }
+  trailQuota(state, windows, delay) {
+    state.trailing = windows;
+    state.timer ??= setTimeout(() => this.writeQuota(state, state.trailing), delay);
+    state.timer.unref?.();
   }
   writeQuota(state, windows) {
     clearTimeout(state.timer); state.timer = null; state.trailing = null;
-    state.signature = JSON.stringify(windows); state.at = this.now();
-    void this.append('quota', { provider: state.provider, scope: state.scope, windows });
+    const sample = { signature: JSON.stringify(windows), at: this.now() };
+    state.writing = sample;
+    // Only the write's turn knows whether an earlier write failed, so it compares with the saved sample then.
+    const repeat = () => state.saved?.signature === sample.signature;
+    void this.append('quota', { provider: state.provider, scope: state.scope, windows }, repeat).then(saved => {
+      if (saved) state.saved = sample;
+      if (state.writing !== sample) return;
+      state.writing = null;
+      // A failed write can leave the latest report unsaved after it cancelled its own trailing write. Retry it a window later.
+      if (!this.quitAttempted && !state.timer && state.latest.signature !== state.saved?.signature) {
+        this.trailQuota(state, state.latest.windows, QUOTA_INTERVAL - (this.now() - sample.at));
+      }
+    });
   }
   get busy() { return this.pending.size > 0; }
   async flush() { await Promise.all(this.pending.values()); }

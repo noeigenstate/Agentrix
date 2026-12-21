@@ -42,9 +42,10 @@ test('B4 stop requests a final result before AbortError and a resumed cumulative
    assert.equal(factory.usage.summary().monthUsdMicros, 1000000);
 });
 test('B4 SDK failure does not block a new native query', async t => {
-  const { session, fake, factory } = runtime(t);
+  const { session, fake, factory, events } = runtime(t);
   await session.start(); await session.send({ clientMessageId: randomUUID(), text: 'hold' }); await until(() => fake.inputs.length === 1);
   fake.fail(new Error('synthetic SDK crash')); await until(() => session.snapshot().state === 'failed');
+  assert.deepEqual(events.filter(event => event.type === 'turn.completed').map(event => event.payload.status), ['unknown']);
   assert.equal(factory.apiState().status, 'ready');
 });
 test('B4 missing resume baseline anchors history and records later cumulative evidence', async t => {

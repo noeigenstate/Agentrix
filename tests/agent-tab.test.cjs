@@ -184,10 +184,10 @@ test('a card shows avatar, name, one indicator and one line, with speed and sett
   for (const card of cards) {
     assert.deepEqual(React.Children.toArray(card.props.children).map(child => child.props.className), ['team-member-avatar', 'team-member-line', 'team-member-preview']);
   }
-  assert.match(html, /前端<\/b><span class="team-member-indicator"><time>[\d:]+<\/time>/, 'working: how long it has run');
+  assert.match(html, /前端<\/b><span class="team-member-indicator"><time title="用时 ([\d:]+)">\1<\/time>/, 'working: how long it has run, said as time taken');
   assert.match(html, /产品<\/b><span class="team-member-indicator"><\/span><\/span><span class="team-member-preview">待命 · Sonnet 5\.5</, 'idle: its seat model');
   assert.match(html, /后端<\/b><span class="team-member-indicator"><time>2 分钟前<\/time>/, 'a past reply: when it came');
-  assert.match(html, /设计师<\/b><span class="team-member-indicator"><time>[\d:]+<\/time><\/span><\/span><span class="team-member-preview">绘制成员目录</);
+  assert.match(html, /设计师<\/b><span class="team-member-indicator"><time title="用时 ([\d:]+)">\1<\/time><\/span><\/span><span class="team-member-preview">绘制成员目录</);
   assert.match(html, /总指挥<\/b>[^]*?未启动/, 'the Orchestrator of a terminal with no CLI says so');
 });
 
@@ -318,10 +318,10 @@ test('a member card speaks for its most pressing call, says 未确认 only after
   const view = await directory(t, 'real-state', calls);
   const card = name => view.html().match(new RegExp(`${name}</b>(?:<span class="team-member-count soft-tag">×\\d+</span>)?<span class="team-member-indicator">(.*?)</span></span><span class="team-member-preview">([^<]*)<`)).slice(1);
   assert.ok(subscribed.includes(subscribeClock), 'something runs: the directory follows the clock');
-  assert.deepEqual(card('前端'), ['<time>0:30</time>', '新的任务'], 'the newest running call and its own time, not the starting one listed last nor the oldest start');
-  assert.deepEqual(card('后端'), ['<time>0:05</time>', '正在启动 · 修复记录保存'], 'a start in its first seconds is not called unconfirmed');
+  assert.deepEqual(card('前端'), ['<time title="用时 0:30">0:30</time>', '新的任务'], 'the newest running call and its own time, not the starting one listed last nor the oldest start');
+  assert.deepEqual(card('后端'), ['<time title="用时 0:05">0:05</time>', '正在启动 · 修复记录保存'], 'a start in its first seconds is not called unconfirmed');
   t.mock.timers.tick(1000);
-  assert.deepEqual(card('后端')[0], '<time>0:06</time>', 'the time moves on with the clock');
+  assert.deepEqual(card('后端')[0], '<time title="用时 0:06">0:06</time>', 'the time moves on with the clock');
   calls[2].items[0].notice = 'unconfirmed';
   assert.equal(card('后端')[1], '启动中 · 未确认 · 修复记录保存', 'once main says the start went unconfirmed, the card says so');
   calls[0].items.push(task('dispatch:f4', 'frontend', { state: 'reviewing', startedAt: at - 9_000, endedAt: at, title: '修复菜单',

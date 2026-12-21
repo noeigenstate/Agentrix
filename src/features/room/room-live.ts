@@ -87,17 +87,38 @@ export function inPlaceOf<T extends { deliveries?: RoomDelivery[]; earlier?: tru
   return held?.deliveries ? { ...entry, ...(held.earlier && { earlier: true }), deliveries: [...mergeWords(held.deliveries, entry.deliveries ?? [], samePerson)] } : entry;
 }
 
+export const entryKey = ({ id, speaker }: LiveEntry) => speaker.kind === 'owner' ? roomKey(id) : id;
+
+// A dispatch keeps its start time and a talk its question time even after the run ends or the answer comes.
+function progressOf(entry: LiveEntry) {
+  const block = liveBlock(entry);
+  if (block?.kind === 'dispatch') return { open: IN_PROGRESS.has(block.state), at: block.endedAt ?? entry.at };
+  if (block?.kind === 'role-talk') return { open: block.answer === null, at: block.answeredAt ?? entry.at };
+  return { open: false, at: block?.kind === 'run-stop' ? block.endedAt ?? entry.at : entry.at };
+}
+
+// Either the read or the push may have seen the entry last. Keep an end over work in progress, then the later event, then the push on a tie.
+function mergeRead(pushed: LiveEntry, read: LiveEntry): LiveEntry {
+  const a = progressOf(pushed), b = progressOf(read);
+  const takeRead = a.open !== b.open ? a.open : a.at != null && b.at != null && b.at > a.at;
+  const merged = takeRead ? inPlaceOf(pushed, read) : inPlaceOf(read, pushed);
+  return read.earlier && !merged.earlier ? { ...merged, earlier: true } : merged;
+}
+
 // A packet's entries into their pane, each id once, an owner's message by whichever of its two main names it (the newest wins, but for its receipts: inPlaceOf);
 // a packet with nothing usable gives back the same panes. A replacing packet stands for the pane's whole cache: its usable entries alone, none clearing the pane.
-const keyOf = ({ id, speaker }: LiveEntry) => speaker.kind === 'owner' ? roomKey(id) : id;
-export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveEntry>>, packet: unknown): ReadonlyMap<string, ReadonlyMap<string, LiveEntry>> {
+export function mergePacket(panes: ReadonlyMap<string, ReadonlyMap<string, LiveEntry>>, packet: unknown,
+  pushed?: ReadonlySet<string>): ReadonlyMap<string, ReadonlyMap<string, LiveEntry>> {
   const { projectId, terminalId, entries, replace } = (packet ?? {}) as Partial<RoomEntriesPacket>;
   if (typeof projectId !== 'string' || typeof terminalId !== 'string' || !Array.isArray(entries)) return panes;
   const fresh = entries.filter(usable), key = paneKey(projectId, terminalId);
-  if (replace === true) return !fresh.length && !panes.get(key)?.size ? panes : new Map(panes).set(key, new Map(fresh.map(entry => [keyOf(entry), entry])));
+  if (replace === true) return !fresh.length && !panes.get(key)?.size ? panes : new Map(panes).set(key, new Map(fresh.map(entry => [entryKey(entry), entry])));
   if (!fresh.length) return panes;
   const pane = new Map(panes.get(key));
-  for (const entry of fresh) pane.set(keyOf(entry), inPlaceOf(pane.get(keyOf(entry)), entry));
+  for (const entry of fresh) {
+    const id = entryKey(entry), held = pane.get(id);
+    pane.set(id, held && pushed?.has(id) ? mergeRead(held, entry) : inPlaceOf(held, entry));
+  }
   return new Map(panes).set(key, pane);
 }
 

@@ -215,12 +215,16 @@ function placeWaiting() {
   if (waiting.size && !working) void drawWaiting();
 }
 
-function show(frame: HTMLElement, drawing: string, sourceLabel: string) {
+// The source button is named for the source and pressed while it shows: a frame the reader had switched to its source before the reply
+// was laid out again (Markdown.tsx) keeps it.
+function show(frame: HTMLElement, drawing: string, labels: DiagramLabels) {
   let picture = frame.querySelector<HTMLElement>(':scope > .reading-diagram');
   if (!picture) {
     picture = document.createElement('div'); picture.className = 'reading-code-doc reading-diagram';
     picture.attachShadow({ mode: 'open' }).adoptedStyleSheets = [diagramSheet()];
-    const toggle = document.createElement('button'); toggle.type = 'button'; toggle.dataset.codeSource = ''; toggle.textContent = sourceLabel;
+    const toggle = document.createElement('button'), source = frame.classList.contains('is-source');
+    toggle.type = 'button'; toggle.dataset.codeSource = ''; toggle.textContent = source ? labels.preview : labels.source;
+    toggle.setAttribute('aria-label', labels.source); toggle.setAttribute('aria-pressed', String(source));
     const bar = frame.querySelector(':scope > .reading-code-bar')!;
     bar.insertBefore(toggle, bar.querySelector('[data-copy-code]'));
     frame.classList.add('is-document', 'is-diagram'); frame.insertBefore(picture, frame.querySelector(':scope > pre'));
@@ -244,8 +248,9 @@ function refuse(frame: HTMLElement, label: string) {
 
 export const hasDiagrams = (html: string | null | undefined) => !!html?.includes(DIAGRAM_SOURCE);
 
-// The source button's word, and the line above a diagram not drawn by its reason ('more': a reply draws SHOWN).
-export type DiagramLabels = Record<'source' | 'more' | Refusal, string>;
+// The source button's words, showing the drawing and showing the source, and the line above a diagram not drawn by its reason ('more': a
+// reply draws SHOWN).
+export type DiagramLabels = Record<'source' | 'preview' | 'more' | Refusal, string>;
 
 // The face diagrams are drawn in, the window's own (--font-ui). A reply with a diagram asks for it before its new words go
 // into the page (Markdown.tsx), and it is read again only when the page's root changes (a theme, or a face set on it).
@@ -256,7 +261,7 @@ const readFont = () => { font = getComputedStyle(document.documentElement).fontF
 export function keepFont() {
   if (font) return;
   readFont();
-  new MutationObserver(readFont).observe(document.documentElement, { attributes: true });
+  new MutationObserver(readFont).observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
 }
 
 // The diagrams of a reply on the page that do not show this theme's drawing or their line yet; over: past the first SHOWN.
@@ -285,11 +290,11 @@ function place(reply: HTMLElement, labels: DiagramLabels) {
     try {
       if (typeof drawing === 'string') refuse(frame, labels[drawing]);
       else if (room < ROOM && drawing.markup.length > room) {
-        if (!frame.classList.contains('is-diagram')) show(frame, `${drawing.markup.slice(0, drawing.markup.indexOf('>') + 1)}</svg>`, labels.source);
+        if (!frame.classList.contains('is-diagram')) show(frame, `${drawing.markup.slice(0, drawing.markup.indexOf('>') + 1)}</svg>`, labels);
         waits = true; continue;
       } else {
         spend(drawing.markup.length);
-        stageDiagram(show(frame, drawing.markup, labels.source), key, source, pre.classList.contains(DIAGRAM_STILL));
+        stageDiagram(show(frame, drawing.markup, labels), key, source, pre.classList.contains(DIAGRAM_STILL));
       }
     } catch { /* the reply's other diagrams go on */ }
     frame.dataset.drawn = key;

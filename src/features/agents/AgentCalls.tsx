@@ -7,6 +7,7 @@ import type { AgentCall, FastMode, ProjectTerminal, SeatsInfo, SeatRole, TokenRa
 import { t } from '../../shared/i18n';
 import { fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
+import { timeRuns } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
 import { modelName } from '../../shared/model-name';
 import { brandIconOf } from './AgentBrandIcon';
@@ -331,8 +332,8 @@ export function CallsCard({ calls, terminalId, terminals, opener }: {
   const open = useSplits(), project = !!terminals, sources: CallSource[] = terminals ? callSources(terminals) : [{ id: terminalId, number: 1, calls }];
   useUiVersion();
   const projectKey = sources[0]?.id ?? terminalId, finishedOpen = isFinishedOpen(projectKey);
-  // Tick for elapsed worker times and wait timers.
-  const moving = sources.some(source => source.calls.some(call => call.items.some(item => !!item.seat && item.startedAt != null && item.endedAt == null)));
+  // Tick for elapsed worker times and wait timers; a stuck call or one waiting for the owner keeps no clock (src/shared/member-state.ts).
+  const moving = sources.some(source => source.calls.some(call => call.items.some(item => !!item.seat && item.startedAt != null && timeRuns(item))));
   const live = moving || hasWaitTimer(Date.now()), clock = useClock(live), now = live ? clock : Date.now();
   const { groups, recent } = projectCalls(sources, open, now, project), label = sources.length > 1;
   // At rest nothing ticks: the card draws itself again when a finished call ages out of 最近完成.

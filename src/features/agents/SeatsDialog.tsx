@@ -920,14 +920,14 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
   const { slotState, stateMark } = seatControls(state);
   const id = role.id, mark = slotState(id), custom = role.source === 'custom';
   const duty = custom ? role.duty : t(role.detail || role.duty);
-  // A defined role shows its permissions where the old output line was.
+  // A defined role shows its permissions where the old output line was. Every card, the lead's included, has the duty and this line on lines
+  // of their own (seats-dialog.css sets how many each takes).
   const output = role.definition ? accessSummary(role.definition) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
   // A specialty is a library writer main derives from Developer; Developer itself sits in the library too.
   const specialties = id === 'developer'
     ? state.draft.roles.filter(item => item.source === 'library' && item.inherits === 'developer' && item.kind === 'author').map(roleName) : [];
   const specialtyCount = specialties.length === 1 ? t('专长 1') : t('专长 {count}', { count: specialties.length });
   const specialtyNames = specialties.join(roleSeparator());
-  const leadDetail = [duty, output].filter(Boolean).join(' · ');
   const classes = ['seats-team-card', lead && 'is-lead', over === id && 'is-over', state.reorder.drag?.id === id && 'drag-source'].filter(Boolean).join(' ');
   const moreTitle = t('{seat}：角色操作', { seat: roleName(role) });
   return <article className={classes} data-seat={id} data-slot={id} aria-label={roleName(role)}>
@@ -942,12 +942,9 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
         {lead && <span className="seats-tag seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
         {changed && <span className="seats-chg" title={t('已改')}>●<span className="seats-sr-only">{t('已改')}</span></span>}
       </div>
-      {lead
-        ? <div className="seats-team-output"><p title={leadDetail} role="group" tabIndex={0} aria-label={leadDetail} data-role-detail>
-          {duty}{output && <span> · {output}</span>}</p>{mark && stateMark(mark)}</div>
-        : <><p title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
-          <div className="seats-team-output">{output && <p title={output} role="group" tabIndex={0} aria-label={output} data-role-detail>{output}</p>}
-            {mark && stateMark(mark)}</div></>}
+      <p title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
+      <div className="seats-team-output">{output && <p title={output} role="group" tabIndex={0} aria-label={output} data-role-detail>{output}</p>}
+        {mark && stateMark(mark)}</div>
     </div>
     {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
     {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor

@@ -154,7 +154,8 @@ export async function installFixture(app, page, projectId) {
       ipcMain.removeHandler(channel);
       ipcMain.handle(channel, (_event, ...args) => { globalThis.uiAcceptanceActions.push([channel, ...args]); return { ok: true, value: { status: 'accepted' } }; });
     }
-    // The owner's messages to roles are recorded, never delivered. refusal: how main answers the next one (thrown, failed, or taken).
+    // The owner's messages to roles are recorded, never delivered. refusal: how main answers the next one (thrown, failed, or taken). The answer names
+    // the message by the id the window gave it, as main does: under another id the window takes it for one sent before and drops its bubble.
     globalThis.uiAcceptanceSends = []; globalThis.uiAcceptanceRefusal = null;
     ipcMain.removeHandler('room:send');
     ipcMain.handle('room:send', (_event, _project, _terminal, input) => {
@@ -162,7 +163,7 @@ export async function installFixture(app, page, projectId) {
       const refusal = globalThis.uiAcceptanceRefusal;
       if (refusal === 'thrown') return { ok: false, error: data.refusals.thrown };
       const deliveries = input.targets.map(target => refusal === 'failed' ? { target, status: 'failed', reason: data.refusals.failed } : { target, status: 'delivered' });
-      return { ok: true, value: { messageId: 'sent-' + globalThis.uiAcceptanceSends.length, deliveries } };
+      return { ok: true, value: { messageId: input.messageId, deliveries } };
     });
     globalThis.uiAcceptanceUnread = () => {
       data.workspace.projects[0].terminals[0].agentUsage.calls[0].items.find(item => item.state === 'done').endedAt = Date.now();

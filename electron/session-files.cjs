@@ -39,8 +39,10 @@ const WALK_INTERVAL = 2000, NAMES_INTERVAL = 10000, WATCHED_WALK_INTERVAL = 5 * 
 
 async function* records(filename, { historyWindow = false } = {}) {
   const window = historyWindow ? transcriptWindow((await fsp.stat(filename)).size) : { offset: 0, skipping: false };
+  // Start one byte early when seeking so a preceding newline ends the skipped prefix instead of dropping the first whole record.
+  const start = window.offset > 0 ? window.offset - 1 : 0;
   let buffer = Buffer.alloc(0); let skipping = window.skipping, oversized = null;
-  for await (const chunk of fs.createReadStream(filename, { start: window.offset, highWaterMark: 64 * 1024 })) {
+  for await (const chunk of fs.createReadStream(filename, { start, highWaterMark: 64 * 1024 })) {
     buffer = Buffer.concat([buffer, chunk]);
     let index;
     while ((index = buffer.indexOf(10)) >= 0) {

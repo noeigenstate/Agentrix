@@ -25,6 +25,7 @@ function onEvent(deps, event, remote) {
 
 function resetShellState(deps, s, event, keepFolder = false) {
   s.ready = event.type === 'shell-prompt';
+  if (s.ready) s.promptSeen = true;
   // A line the owner began before this report (typed ahead of the prompt) is still being typed: the shell is not idle yet.
   s.inputDirty = s.lineOpen === true;
   s.status = 'shell';

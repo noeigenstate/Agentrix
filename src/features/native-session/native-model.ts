@@ -42,6 +42,7 @@ export type NativeModel = {
   // The turn under way (null when none): when it began and when it last gave any sign of work, by the time main heard it. The working line counts
   // from the one and tells a long silence from the other.
   round: { id: string; startedAt: number; lastActivityAt: number } | null;
+  // items is read by id: its own keys are only the top layer of the items (nextItems), the others inherited.
   order: string[]; items: Record<string, NativeItem>; requests: NativeRequest[]; receipts: Record<string, string>;
   path: { previous: string | null; selected: string; reason: string | null; at: number } | null;
   error: { code: string | null; message: string; willRetry: boolean } | null;
@@ -71,7 +72,7 @@ const NO_HISTORY: NativeHistory = { hasEarlier: false, cursor: null, loading: fa
 
 export const emptyModel = (): NativeModel => ({
   identity: null, lastSequence: null, refused: [], conversation: null, session: null, turn: { running: false, status: null, error: null, end: null }, round: null,
-  order: [], items: {}, requests: [], receipts: {}, path: null, error: null,
+  order: [], items: bottom(), requests: [], receipts: {}, path: null, error: null,
   limits: null, switchState: null, modeChange: null, compacting: false, model: null, routingNotice: null, opening: null, history: NO_HISTORY,
 });
 
@@ -87,6 +88,9 @@ const object = (value: unknown): Payload => (value && typeof value === 'object' 
 const objects = (value: unknown): Payload[] => (Array.isArray(value) ? value.filter(entry => entry && typeof entry === 'object') as Payload[] : []);
 const filled = (value: unknown) => typeof value === 'string' && value !== '';
 const count = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) && value >= 0 ? value : null);
+// The words a message or plan gives itself: a text, or the text blocks of a list. The view reads them so too (native-words.ts).
+export const textOf = (value: unknown) => (Array.isArray(value) ? value.map(entry => typeof entry === 'string' ? entry : text(object(entry).text) ?? '').filter(Boolean).join('\n')
+  : text(value) ?? '');
 
 // A turn's counts as it gave them; a count it did not give is null, and a turn that gave none has no tokens.
 function tokensOf(value: unknown): TokenCounts | null {
@@ -104,9 +108,27 @@ type Owned = 'items' | 'order' | 'requests' | 'receipts' | 'refused';
 let owned = new WeakSet<object>();
 function own<K extends Owned>(draft: NativeModel, key: K): NativeModel[K] {
   if (owned.has(draft[key])) return draft[key];
-  const value = draft[key], copy = (Array.isArray(value) ? [...value] : { ...value }) as NativeModel[K];
+  const value = draft[key], copy = (key === 'items' ? nextItems(draft.items) : Array.isArray(value) ? [...value] : { ...value }) as NativeModel[K];
   owned.add(copy);
   return (draft[key] = copy);
+}
+
+// The items are two layers: the ones folds changed lately, in a small top layer, over all the others, which it inherits. A fold copies only the top, so a
+// streamed piece costs the same in a conversation of thousands of items as in a short one, and the model before keeps its own layers; a top that has
+// grown to TOP_ITEMS items is merged into a new bottom. A bottom has no prototype, so an item id such as `__proto__`, `constructor` or `toString` reads
+// as an item or as none, never as what every object has.
+const TOP_ITEMS = 64;
+type Items = NativeModel['items'];
+const bottom = () => Object.create(null) as Items;
+// Every item of the layers, written into `into` (a bottom). for…in is the one reading that sees the inherited items too.
+function flatten(items: Items, into: Items = bottom()) {
+  for (const id in items) into[id] = items[id];
+  return into;
+}
+function nextItems(items: Items): Items {
+  const below = Object.getPrototypeOf(items) as Items | null;
+  if (below === null) return Object.create(items) as Items;
+  return Object.keys(items).length >= TOP_ITEMS ? flatten(items) : Object.assign(Object.create(below) as Items, items);
 }
 
 function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem | null {
@@ -120,13 +142,16 @@ function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem 
 function upsert(draft: NativeModel, event: AgentEvent, payload: Payload) {
   const base = touch(draft, event, text(payload.kind) ?? 'other');
   if (!base) return;
-  const content = object(payload.content), deltas = { ...base.deltas };
-  // A stream a newer message replaced is dropped whole, with the pieces already heard; a completed snapshot that carries its text replaces them.
-  if (content.discarded === true || filled(content.text)) Object.assign(deltas, { text: '', plan: '' });
-  if (content.discarded === true || filled(content.output)) deltas.output = '';
+  const content = object(payload.content), dropped = content.discarded === true, deltas = { ...base.deltas };
+  // A stream a newer message replaced is dropped whole, with the pieces already heard; a completed snapshot that gives its own words replaces them, read
+  // as the view reads them (textOf): a message's from its text or its content, a plan's from its text.
+  const said = textOf(content.text) !== '', words = said || textOf(content.content) !== '';
+  if (dropped || words) deltas.text = '';
+  if (dropped || said) deltas.plan = '';
+  if (dropped || filled(content.output)) deltas.output = '';
   // The time the record itself gives (a replayed item's own) is the item's; an item first heard as a delta had only the time it was heard.
   const merged = { ...base.content, ...content };
-  if (filled(content.text) && content.discarded !== true) delete merged.discarded;
+  if (words && !dropped) delete merged.discarded;
   own(draft, 'items')[base.id] = { ...base, kind: text(payload.kind) ?? base.kind, status: text(payload.status) ?? base.status, at: event.occurredAtMs ?? base.at, content: merged, deltas };
 }
 
@@ -138,10 +163,11 @@ function delta(draft: NativeModel, event: AgentEvent, payload: Payload) {
   if (channel === 'output' || channel === 'plan' || channel === 'text') own(draft, 'items')[base.id] = { ...base, deltas: { ...base.deltas, [channel]: base.deltas[channel] + piece } };
 }
 
-// A line of the conversation that is no item of the provider's: it stands where the event came, named by its sequence so a replay makes the same line.
+// A line of the conversation that is no item of the provider's: it stands where the event came, named by its sequence so a replay makes the same line,
+// in the same place (an earlier page may hold its event twice).
 function note(draft: NativeModel, event: AgentEvent, kind: string, content: Payload) {
   const id = `notice:${event.sequence}`;
-  own(draft, 'order').push(id);
+  if (!draft.items[id]) own(draft, 'order').push(id);
   own(draft, 'items')[id] = {
     id, kind, status: 'completed', content, turnId: event.turnId, at: event.occurredAtMs ?? event.receivedAtMs, model: draft.model, deltas: { text: '', output: '', plan: '' },
   };
@@ -255,8 +281,9 @@ export function fromSnapshot(snapshot: { lastSequence: number; events: AgentEven
 // The items of `earlier` that `model` lacks, in their order and ahead of its own. Only the conversation grows: the sequence, the session, the turn,
 // requests and usage stay the model's, so an earlier page is never news.
 function withEarlier(model: NativeModel, earlier: Pick<NativeModel, 'order' | 'items'>, history: NativeHistory): NativeModel {
-  const fresh = earlier.order.filter(id => !model.items[id]);
-  return { ...model, order: [...fresh, ...model.order], items: { ...Object.fromEntries(fresh.map(id => [id, earlier.items[id]])), ...model.items }, history };
+  const fresh = earlier.order.filter(id => !model.items[id]), items = bottom();
+  for (const id of fresh) items[id] = earlier.items[id];
+  return { ...model, order: [...fresh, ...model.order], items: flatten(model.items, items), history };
 }
 
 // An earlier page of the same session, folded on its own (its events may span connection epochs) and put before what the model holds.

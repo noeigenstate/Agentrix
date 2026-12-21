@@ -129,6 +129,16 @@ test('polls serially with stepped backoff and wakes the lead strictly once on co
   assert.ok(long.length < 1000 && !long.includes('\n') && long.endsWith('report to the owner.'));
 });
 
+test('an incomplete CI list keeps watching at startup and on polls until completion is confirmed', async () => {
+  const h = harness((_, call) => call < 3 ? { ...done, incomplete: true } : done);
+  const first = await h.start('pane', sha('a'));
+  assert.deepEqual([first.state, first.incomplete], ['watching', true]);
+  await h.advance();
+  assert.deepEqual([h.wakes.length, h.watch.list()[0]?.incomplete], [0, true]);
+  await h.advance();
+  assert.deepEqual([h.wakes.length, h.timers.size], [1, 0]);
+});
+
 test('a failed GitHub read at the no-runs deadline waits for evidence or three failures', async () => {
   for (const recover of [true, false]) {
     const h = harness((_request, call) => call <= 8 ? empty : recover && call > 9 ? done : { available: false, reason: 'github_ci_unavailable' });

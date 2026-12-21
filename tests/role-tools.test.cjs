@@ -3,10 +3,14 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
+const { EventEmitter } = require('node:events');
 const { execFileSync } = require('node:child_process');
 const { PassThrough } = require('node:stream');
 const { createRoleTools, serve, TOOLS } = require('../integration/role-tools.cjs');
-const { argumentsOf, run, dispatchEvent, detachedRuns } = require('../integration/dispatch.cjs');
+const { argumentsOf, run, dispatchEvent, detachedRuns, startDetached, waitDetached } = require('../integration/dispatch.cjs');
+const { DetachedRuns } = require('../integration/dispatch-outbox.cjs');
+const { createRoleResultTools } = require('../integration/role-artifacts.cjs');
 const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
 const { answeringBroker } = require('./fixtures/claude-broker.cjs');
 
@@ -101,6 +105,40 @@ test('start_role launches the seat on its own agent in the background and checks
   assert.equal(fs.readFileSync(args[args.indexOf('--brief') + 1], 'utf8'), 'Do the fix');
 });
 
+function detachedSession(t) {
+  const { env, folder } = session(t, 'conductor');
+  execFileSync('git', ['init', '--quiet', '--template='], { cwd: folder, windowsHide: true });
+  return { env, cwd: folder, tempRoot: folder, store: new DetachedRuns(detachedRuns(folder, true).directory) };
+}
+
+test('single and batch starts keep their confirmation when roles_status claims the start line first', async t => {
+  const fixture = detachedSession(t), taskId = randomUUID();
+  const engine = async (args, context) => {
+    const store = new DetachedRuns(fixture.store.directory);
+    if (args[0] === 'wait') return waitDetached(argumentsOf(args), { ...context, store });
+    const launch = (_file, argv) => {
+      const id = path.basename(argv.at(-1), '.json'), child = new EventEmitter();
+      child.unref = () => {};
+      store.observe = async check => {
+        await store.update(id, { started: startEvent(id, 'codex', { taskId }), startedAt: 1000, confirmedAt: 2000 });
+        await tools.roles_status();
+        assert.equal(store.claimStart(id), false);
+        return check();
+      };
+      queueMicrotask(() => child.emit('spawn'));
+      return child;
+    };
+    return startDetached(args, { ...context, store, launch });
+  };
+  const { tools } = createRoleTools({ ...fixture, engine });
+  const role = { seat: 'developer', title: 'Inspect', brief: 'Read', readOnly: true };
+  const one = await tools.start_role(role), batch = await tools.start_roles({ roles: [role, role] });
+  assert.deepEqual(batch.failed, []);
+  const all = [one, ...batch.started];
+  assert.deepEqual(all.map(role => role.task_id), [taskId, taskId, taskId]);
+  assert.deepEqual(new Set((await tools.roles_status()).roles.map(role => role.id)), new Set(all.map(role => role.id)));
+});
+
 test('start_role reports the requested and observed ultrafast seat', async t => {
   const choice = { model: 'gpt-6.2-sol', effort: 'high', fast: 'ultrafast' };
   const { env, folder } = session(t, 'conductor', { developer: choice });
@@ -183,6 +221,93 @@ test('role_result states a run that ended without a handback as a failure with i
   assert.equal(quiet.answer, 'Final text');
   const done = await tools.role_result({ id: 'run-done' });
   assert.deepEqual([done.reason, done.outcome, done.failed, done.lastWords], ['exit', 'handed back', undefined, undefined]);
+});
+
+test('SSH role_result recovers a full handback after restart and only falls back when its result file is absent', async t => {
+  const fixture = detachedSession(t), { store, cwd } = fixture, id = randomUUID();
+  const handback = { answer: 'Done', deadEnds: [], findings: ['Finding'],
+    needsDecision: [{ question: 'Keep?', options: [{ label: 'Yes', effect: 'Keep' }], recommendation: 'Yes' }],
+    verification: { ran: [{ command: 'check', result: 'pass', note: 'OK' }], unverified: [] } };
+  const engine = async (args, context) => {
+    if (args[0] === 'wait') return waitDetached(argumentsOf(args), { ...context, store });
+    const { roleArtifacts } = context, out = args[args.indexOf('--out') + 1], started = startEvent(id);
+    await createRoleResultTools({ ssh: true, runId: id, folder: roleArtifacts.folder }).tools.finish_role(handback);
+    fs.writeFileSync(out, 'Plain text', { mode: 0o600 });
+    store.create({ id, cwd, out, roleArtifacts, started, createdAt: Date.now() });
+    context.onEvent(started);
+  };
+  const open = () => createRoleTools({ ...fixture, ssh: true, engine }).tools;
+  const first = open(), role = await first.start_role({ seat: 'developer', title: 'Read', brief: 'Inspect', readOnly: true });
+  const { out, roleArtifacts } = store.read(id), file = path.join(roleArtifacts.folder, 'result.json');
+  const next = open(), read = () => next.role_result({ id: role.id });
+  assert.equal((await read()).answer, null);
+  const ended = endEvent(id, 'exit', { needsDecision: true, result: { source: 'finish-role', out } });
+  await store.update(id, { ended, settled: true, endedAt: Date.now() });
+  const result = await read();
+  assert.deepEqual([result.answer, result.outcome, result.needsDecision, result.findings, result.verification],
+    [handback.answer, 'handed back', handback.needsDecision, handback.findings, handback.verification]);
+  assert.deepEqual(await read(), result);
+  fs.writeFileSync(file, JSON.stringify({ ...JSON.parse(fs.readFileSync(file)), runId: randomUUID() }));
+  await assert.rejects(read(), /different run/);
+  fs.unlinkSync(file);
+  await store.update(id, { ended: endEvent(id, 'no-result', { detail: 'Stopped early', result: { source: 'final-text', out } }) });
+  const fallback = await read();
+  assert.deepEqual([fallback.answer, fallback.outcome, fallback.failed, fallback.lastWords], ['Plain text', 'not handed back (failure)', true, 'Stopped early']);
+  await store.update(id, { cwd: path.dirname(cwd) });
+  await assert.rejects(read(), /No role run/);
+  await store.update(id, { cwd, roleArtifacts: { ...roleArtifacts, token: randomUUID() } });
+  await assert.rejects(read(), /Invalid role/);
+});
+
+test('SSH role_result refuses a receipt pointing to another project’s directory or an unbound legacy directory', async t => {
+  const sharedTemp = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-ssh-shared-'));
+  t.after(() => fs.rmSync(sharedTemp, { recursive: true, force: true }));
+  const projectA = { ...detachedSession(t), tempRoot: sharedTemp };
+  const projectB = { ...detachedSession(t), tempRoot: sharedTemp };
+  const id = randomUUID(), handback = { answer: 'Private B answer', deadEnds: [], findings: ['Private B finding'] };
+  const makeEngine = fixture => async (args, context) => {
+    if (args[0] === 'wait') return waitDetached(argumentsOf(args), { ...context, store: fixture.store });
+    const { roleArtifacts } = context, out = args[args.indexOf('--out') + 1], started = startEvent(id);
+    await createRoleResultTools({ ssh: true, runId: id, folder: roleArtifacts.folder }).tools.finish_role(handback);
+    fs.writeFileSync(out, 'Plain B text', { mode: 0o600 });
+    fixture.store.create({ id, cwd: fixture.cwd, out, roleArtifacts, started, createdAt: Date.now() });
+    context.onEvent(started);
+  };
+  const open = fixture => createRoleTools({ ...fixture, ssh: true, engine: makeEngine(fixture) }).tools;
+  await open(projectB).start_role({ seat: 'developer', title: 'Read B', brief: 'Inspect B', readOnly: true });
+  const { out, roleArtifacts } = projectB.store.read(id);
+  const ended = endEvent(id, 'exit', { result: { source: 'finish-role', out } });
+  await projectB.store.update(id, { ended, settled: true, endedAt: Date.now() });
+  assert.deepEqual((await open(projectB).role_result({ id })).findings, handback.findings);
+
+  projectA.store.create({ id, cwd: projectA.cwd, out, roleArtifacts, started: startEvent(id), ended, settled: true,
+    createdAt: Date.now(), endedAt: Date.now() });
+  await assert.rejects(open(projectA).role_result({ id }), /different project/);
+
+  fs.unlinkSync(path.join(roleArtifacts.folder, '.agentrix-role-owner'));
+  await assert.rejects(open(projectB).role_result({ id }), /no run\/project binding/);
+});
+
+test('SSH role_result refuses a second run receipt that reuses another run’s plain-text directory', async t => {
+  const fixture = detachedSession(t), { store, cwd } = fixture, id1 = randomUUID(), id2 = randomUUID();
+  const engine = async (args, context) => {
+    if (args[0] === 'wait') return waitDetached(argumentsOf(args), { ...context, store });
+    const { roleArtifacts } = context, out = args[args.indexOf('--out') + 1], started = startEvent(id1);
+    fs.writeFileSync(out, 'First run private text', { mode: 0o600 });
+    store.create({ id: id1, cwd, out, roleArtifacts, started, createdAt: Date.now() });
+    context.onEvent(started);
+  };
+  const open = () => createRoleTools({ ...fixture, ssh: true, engine }).tools;
+  await open().start_role({ seat: 'developer', title: 'Run 1', brief: 'Inspect', readOnly: true });
+  const { out, roleArtifacts } = store.read(id1);
+  await store.update(id1, { ended: endEvent(id1, 'no-result', { detail: 'No handback', result: { source: 'final-text', out } }),
+    settled: true, endedAt: Date.now() });
+  assert.equal((await open().role_result({ id: id1 })).answer, 'First run private text');
+
+  store.create({ id: id2, cwd, out, roleArtifacts, started: startEvent(id2),
+    ended: endEvent(id2, 'no-result', { detail: 'Forged', result: { source: 'final-text', out } }),
+    settled: true, createdAt: Date.now(), endedAt: Date.now() });
+  await assert.rejects(open().role_result({ id: id2 }), /different run/);
 });
 
 test('role results and status expose a settled decision without reading the answer for status', async t => {
@@ -924,6 +1049,28 @@ test('MCP cancels a pending wait when stdin closes', { timeout: 5000 }, async t 
   assert.ok(signal);
   await done;
   assert.equal(signal.aborted, true);
+});
+
+test('sync_ci counts running checks beyond the storage limit and never verifies an incomplete list', async t => {
+  const { env, folder } = session(t, 'conductor'), headSha = 'a'.repeat(40);
+  const runs = Array.from({ length: 31 }, (_, index) => ({ databaseId: index + 1, headSha, status: 'completed', conclusion: 'success' }));
+  let rows, verified = 0;
+  const memory = { available: true, writer: { recordChecks: value => (rows = value).length }, latestCiChecks: () => rows,
+    db: { prepare: () => ({ all: () => { verified++; return []; } }) } };
+  const gitExec = async file => ({ stdout: file === 'git' ? headSha : JSON.stringify(runs) });
+  const { tools } = createRoleTools({ env, cwd: folder, gitExec, openMemory: () => memory });
+  const sync = () => tools.sync_ci({ limit: 30 });
+  runs[30].status = 'in_progress';
+  const active = await sync();
+  assert.deepEqual([active.checksAdded, active.running, verified], [30, 1, 0]);
+  assert.match(active.advice, /watch_ci/);
+  runs[30].status = 'completed';
+  const partial = await sync();
+  assert.deepEqual([partial.checksAdded, partial.running, verified], [30, 0, 0]);
+  assert.match(partial.advice, /incomplete/);
+  runs.pop();
+  assert.deepEqual(await sync(), { available: true, checksAdded: 30, running: 0 });
+  assert.equal(verified, 1);
 });
 
 test('watch_ci resolves the commit and makes one lead control request; SSH, native mode, a lost channel and running sync_ci say what to do', async t => {

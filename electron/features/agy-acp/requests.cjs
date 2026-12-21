@@ -7,7 +7,10 @@ const READ_TOOLS = new Set(['read_file', 'view_file', 'view_file_outline', 'view
 const EDIT_TOOLS = new Set(['edit_file', 'write_file', 'write_to_file', 'replace_file_content', 'multi_replace_file_content']);
 const PATH_FIELDS = ['AbsolutePath', 'FilePath', 'TargetFile', 'SearchPath', 'SearchDirectory', 'DirectoryPath', 'WorkingDirectory', 'Cwd',
   'Path', 'path', 'paths', 'cwd', 'file_path'];
-const kindOf = operation => ({ command: 'command', edit: 'file-change' })[operation] || 'tool';
+// An event names its item only by an ID of the session's form (native-session/validate.cjs), or the router drops the card. Another tool
+// call ID links the card to no item; agy is still answered by its own request ID.
+const itemLink = value => typeof value === 'string' && /^[\w:.-]{1,160}$/.test(value) ? value : null;
+const kindOf = operation =>({ command: 'command', edit: 'file-change' })[operation] || 'tool';
 const optionOf = (options, decision) => options.find(option => option?.kind === (decision === 'allow' ? 'allow_once' : 'reject_once'))?.optionId
   ?? options.find(option => option?.optionId === decision)?.optionId;
 
@@ -71,7 +74,7 @@ function createRequests({ spec, rpc, events, providerSessionId, active, setState
     if (method !== 'session/request_permission') return rpc.reject(id);
     if (params?.sessionId !== providerSessionId() || !active() || !params.toolCall || !Array.isArray(params.options) || pending.size >= 100)
       return rpc.respond(id, { outcome: { outcome: 'cancelled' } });
-    const intent = toolIntent(params.toolCall), requestId = randomUUID(), itemId = params.toolCall.toolCallId || null;
+    const intent = toolIntent(params.toolCall), requestId = randomUUID(), itemId = itemLink(params.toolCall.toolCallId);
     if (!owner && trustedRoleTool && ROLE_TOOLS.has(intent.tool)) return respond(id, params.options, 'allow');
     // An owner's session keeps its own permission choice for everything but a stop by program name, which reaches the whole computer.
     const killing = owner && intent.operation === 'command' && killsByName(intent.command);

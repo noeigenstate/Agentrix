@@ -65,13 +65,17 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved,
     observer.observe(node);
     return () => observer.disconnect();
   }, []);
+  // Read for what it shows alone: the group's callback changes whenever a sibling comes or goes, which reads no card again.
   useEffect(() => {
     if (!seen) return;
     let live = true;
     setCard(null); setFailed(null);
-    void window.agentrix.fileCard(projectId, file).then(result => { if (!live) return; if (result.ok) { setCard(result.value); onResolved(file, result.value); } else setFailed(result.error); }).catch(() => { if (live) setFailed('无法预览此文件。'); });
+    void window.agentrix.fileCard(projectId, file).then(result => { if (!live) return; if (result.ok) setCard(result.value); else setFailed(result.error); })
+      .catch(() => { if (live) setFailed('无法预览此文件。'); });
     return () => { live = false; };
-  }, [seen, projectId, file, onResolved]);
+  }, [seen, projectId, file]);
+  // The group tells pictures apart by the path main resolved them to, and starts that again when its files change: the card tells it what it holds.
+  useEffect(() => { if (card) onResolved(file, card); }, [card, file, onResolved]);
   const name = file.split(/[\\/]/).pop() || file;
   const kind = card?.kind ?? (/\.html?$/i.test(file) ? 'html' : /\.(?:md|markdown|mdx)$/i.test(file) ? 'markdown' : /\.(?:png|jpe?g|gif|webp|bmp)$/i.test(file) ? 'image' : 'video');
   const Icon = kind === 'html' ? FileHtml : kind === 'video' ? FilmStrip : kind === 'image' ? ImageIcon : FileText;
@@ -88,7 +92,7 @@ function FileCard({ projectId, file, renderMarkdown, onError, quiet, onResolved,
     if (failed) { onError(t(failed)); return; }
     try {
       const result = await window.agentrix.fileCard(projectId, file);
-      if (result.ok) { setCard(result.value); onResolved(file, result.value); show(result.value); }
+      if (result.ok) { setCard(result.value); show(result.value); }
       else onError(t(result.error));
     } catch { onError(t('无法预览此文件。')); }
   };

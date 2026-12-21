@@ -8,6 +8,7 @@ const exec = promisify(runFile);
 const SHA = /^(?:[a-f\d]{40}|[a-f\d]{64})$/i;
 const GIT_ENV = new Set(['GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR', 'GIT_NAMESPACE', 'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GH_REPO']);
 const ciFields = 'databaseId,headSha,workflowName,status,conclusion,url,startedAt,updatedAt';
+const MAX_WATCH_RUNS = 100;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const dateOf = value => Date.parse(value) || null;
 
@@ -188,11 +189,12 @@ function updateTaskFromCi(db, writer, sha, rows, completeList) {
   return deferred;
 }
 
-// The CI watch reads every run of the commit, including those still running, from one gh call.
-function runSummary(commit, observed) {
-  const count = status => observed.filter(run => run.status === status).length;
-  return { commit, total: observed.length, running: count('running'), passed: count('pass'), failed: count('fail'), skipped: count('skipped'),
-    runs: observed };
+// A full response or a discarded run leaves the commit's completion unconfirmed.
+function runSummary(commit, statuses, runs, received) {
+  const count = status => statuses.filter(value => value === status).length;
+  const incomplete = received > MAX_WATCH_RUNS || statuses.length !== received;
+  return { commit, total: statuses.length, running: count('running'), passed: count('pass'), failed: count('fail'), skipped: count('skipped'),
+    runs, ...(incomplete && { incomplete: true }) };
 }
 
 // details adds the run summary and HEAD supersession state for the CI watch; callers without it keep the plain write result.
@@ -204,18 +206,23 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, ex
   const superseded = details ? Boolean(head && head !== commit && await isAncestor(execFile, repoRoot, commit, head)) : undefined;
   const detailState = details ? { head, superseded } : {};
   const count = Number.isSafeInteger(limit) ? Math.min(30, Math.max(1, limit)) : 10;
+  const listLimit = (details ? MAX_WATCH_RUNS : count) + 1;
   const gh = args => command(execFile, repoRoot, 'gh', args);
   let runs;
-  try { runs = JSON.parse(await gh(['run', 'list', '--commit', commit, '--limit', String(count + 1), '--json', ciFields])); }
+  try { runs = JSON.parse(await gh(['run', 'list', '--commit', commit, '--limit', String(listLimit), '--json', ciFields])); }
   catch (error) {
     const reason = error.code === 'ENOENT' ? 'gh_unavailable' : 'github_ci_unavailable';
     return { available: false, checksAdded: 0, reason, ...(details && { commit, ...detailState }) };
   }
   if (!Array.isArray(runs)) return { available: false, checksAdded: 0, reason: 'invalid_ci_results', ...(details && { commit, ...detailState }) };
-  const rows = [], observed = [];
-  for (const run of runs.slice(0, count)) {
+  const rows = [], observed = [], statuses = [];
+  for (const [index, run] of runs.entries()) {
     if (run?.headSha !== commit || !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) continue;
-    const status = checkStatus(run), at = dateOf(run.updatedAt);
+    const status = checkStatus(run);
+    if (details) statuses.push(status);
+    // Only the displayed runs need job details and memory writes.
+    if (index >= count) continue;
+    const at = dateOf(run.updatedAt);
     const workflow = typeof run.workflowName === 'string' && run.workflowName ? run.workflowName : 'GitHub Actions';
     const url = typeof run.url === 'string' && /^https:\/\//.test(run.url) ? run.url : null;
     const jobs = status === 'fail' ? await failedJobs(gh, run) : [];
@@ -226,7 +233,7 @@ async function syncGitHubCi(db, repoRoot, { sha, limit = 10, details = false, ex
       command: workflow, status, ci_run_id: String(run.databaseId), ci_url: url, started_at: dateOf(run.startedAt), finished_at: at,
       summary: [run.conclusion, ...jobs].filter(Boolean).join('\n') });
   }
-  const summary = details ? { ...runSummary(commit, observed), ...detailState } : {};
+  const summary = details ? { ...runSummary(commit, statuses, observed, runs.length), ...detailState } : {};
   return waitForMemoryWrite(db, () => {
     const checksAdded = rows.length ? writer.recordChecks(rows) : 0;
     if (typeof checksAdded !== 'number') return { available: false, checksAdded: 0, reason: checksAdded?.reason || 'memory_write_failed', ...summary };

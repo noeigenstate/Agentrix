@@ -1,8 +1,36 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { shouldStickToBottom, countNewEntries, scrollToLatest, seeEntries } = require('../src/features/reading/useStickToBottom.ts');
+const { shouldStickToBottom, countNewEntries, scrollToLatest, seeEntries, scrollKey } = require('../src/features/reading/useStickToBottom.ts');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
 
 const metrics = (scrollTop, scrollHeight = 1000, clientHeight = 200) => ({ scrollTop, scrollHeight, clientHeight });
+// An element of this tag: closest() finds it in a selector list that names the tag.
+const element = tag => ({ closest: selector => selector.split(', ').includes(tag) ? {} : null });
+
+// A conversation of 40 entries in a view that counts the layout read right after a write in the same frame (back) and its bounds read (bounds).
+function follow(t) {
+  const handlers = {}, frames = new Map(), box = { top: 0, height: 1000, client: 200 }, reads = { back: 0, bounds: 0 };
+  let frame = 0, resize, wrote = false;
+  const read = key => { if (wrote) reads.back++; return box[key]; };
+  const node = {
+    get scrollTop() { return read('top'); }, get scrollHeight() { return read('height'); }, get clientHeight() { return read('client'); }, offsetWidth: 200, clientWidth: 200,
+    scrollTo({ top, behavior }) { wrote = true; if (behavior !== 'smooth') box.top = Math.max(0, Math.min(top, box.height - box.client)); },
+    getBoundingClientRect() { reads.bounds++; return { right: 200 }; },
+    addEventListener(name, handler) { handlers[name] = handler; }, removeEventListener() {},
+  };
+  const globals = { requestAnimationFrame: callback => { frames.set(++frame, callback); return frame; }, cancelAnimationFrame: id => frames.delete(id),
+    ResizeObserver: class { constructor(callback) { resize = callback; } observe() {} disconnect() {} }, window: { addEventListener() {}, removeEventListener() {} } };
+  const saved = Object.fromEntries(Object.keys(globals).map(key => [key, Object.getOwnPropertyDescriptor(globalThis, key)]));
+  for (const [key, value] of Object.entries(globals)) Object.defineProperty(globalThis, key, { value, writable: true, configurable: true });
+  const h = hookHarness('src/features/reading/useStickToBottom.ts'), list = Array.from({ length: 40 }, (_, index) => ({ id: String(index) }));
+  const container = { current: node }, content = { current: {} };
+  t.after(() => {
+    h.dispose();
+    for (const [key, descriptor] of Object.entries(saved)) if (descriptor) Object.defineProperty(globalThis, key, descriptor); else delete globalThis[key];
+  });
+  return { box, handlers, reads, render: () => h.render('useStickToBottom', container, content, list, 'session').result,
+    resize: () => resize(), frame: () => { for (const callback of frames.values()) callback(); frames.clear(); wrote = false; } };
+}
 
 test('a user scrolling upward beyond 40px releases the bottom', () => {
   assert.equal(shouldStickToBottom(true, metrics(700), metrics(800), false, true), false);
@@ -40,9 +68,38 @@ test('content growth without user input stays stuck', () => {
   assert.equal(shouldStickToBottom(true, metrics(800, 1400), metrics(800), false, false), true);
 });
 
-test('container resizing and content shrinking do not look like an upward gesture', () => {
-  assert.equal(shouldStickToBottom(true, metrics(600, 1000, 300), metrics(800), false, true), true);
-  assert.equal(shouldStickToBottom(true, metrics(500, 800), metrics(800), false, true), true);
+test('a view that grew or content that shrank explains an upward move as large as itself, not as a gesture', () => {
+  assert.equal(shouldStickToBottom(true, metrics(600, 1000, 300), metrics(700), false, true), true);
+  assert.equal(shouldStickToBottom(true, metrics(500, 800), metrics(700), false, true), true);
+});
+
+test('content shrinking in the frame the reader scrolls up far does not swallow their move', () => {
+  assert.equal(shouldStickToBottom(true, metrics(700, 1950, 500), metrics(900, 2000, 500), false, true), false);
+});
+
+test('a button or a link keeps its own keys and the paging keys still scroll from it; a field keeps every key', () => {
+  const key = (name, tag, extra) => scrollKey({ key: name, target: element(tag), ...extra });
+  assert.deepEqual(['PageUp', 'PageDown', 'Home', 'End', ' ', 'Enter', 'ArrowUp'].map(name => key(name, 'button')), ['up', 'down', 'up', 'down', null, null, null]);
+  assert.deepEqual([key('End', 'a'), key('PageUp', 'textarea'), key('ArrowUp', 'div'), key(' ', 'div', { shiftKey: true }), key('PageUp', 'div', { ctrlKey: true })],
+    ['down', null, 'up', 'up', null]);
+});
+
+test('PageUp from a focused button is the reader scrolling: content growing after it does not pull them back', t => {
+  const h = follow(t);
+  h.render(); h.frame();
+  h.handlers.keydown({ key: 'PageUp', target: element('button') }); h.box.top = 600; h.handlers.scroll();
+  assert.equal(h.render().stuck, false);
+  h.box.height = 1400; h.resize();
+  assert.equal(h.box.top, 600);
+});
+
+test('pinning and stopping a smooth jump read the layout before writing it, never right after; a click in the content reads none', t => {
+  const h = follow(t), view = h.render(); h.frame(); h.reads.back = 0;
+  h.box.height = 1400; h.resize(); h.frame();
+  h.box.top = 200; view.toBottom('smooth'); h.frame();
+  h.handlers.wheel({ deltaY: -10 });
+  h.handlers.pointerdown({ target: {}, clientX: 190 });
+  assert.deepEqual(h.reads, { back: 0, bounds: 0 });
 });
 
 test('scrolling up while a reply is being written releases the bottom in the same frame', () => {

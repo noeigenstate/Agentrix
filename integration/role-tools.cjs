@@ -8,9 +8,9 @@ const readline = require('node:readline');
 const { execFile } = require('node:child_process');
 const { randomUUID } = require('node:crypto');
 const { promisify } = require('node:util');
-const { validateSmallScope,
+const { validateSmallScope, detachedRuns,
   renderDispatchLine, renderDispatchStart, openDispatchMemory, readCodeFingerprint } = require('./dispatch.cjs');
-const { createRoleArtifacts, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
+const { createRoleArtifacts, bindRoleArtifacts, checkResultFolder, stampRoleArtifacts, sweepRoleArtifacts, readRoleResultFile, roleResultFields,
   RETENTION, ORPHAN_RETENTION, validInput } = require('./role-artifacts.cjs');
 
 const runtime = path.join(__dirname, fs.existsSync(path.join(__dirname, 'electron')) ? 'electron' : '../electron');
@@ -400,10 +400,12 @@ async function syncCi(memory, folder, { commit_sha, limit = 10 }, execute) {
   if (!Array.isArray(runs)) return memoryStatus('invalid_ci_results');
   const rows = [];
   let running = 0;
-  for (const run of runs.slice(0, limit)) {
+  for (const [index, run] of runs.entries()) {
     if (run?.headSha !== sha || !Number.isSafeInteger(run.databaseId) || run.databaseId <= 0) continue;
-    const status = ciStatus(run), finished = Date.parse(run.updatedAt) || null;
+    const status = ciStatus(run);
     if (status === 'running') { running++; continue; }
+    if (index >= limit) continue;
+    const finished = Date.parse(run.updatedAt) || null;
     const detail = status === 'fail' ? await gh(['run', 'view', String(run.databaseId), '--json', 'headSha,jobs']).catch(() => null) : null;
     const jobs = detail?.headSha === sha && Array.isArray(detail.jobs)
       ? detail.jobs.filter(job => ciStatus(job) === 'fail' && typeof job.name === 'string').map(job => job.name) : [];
@@ -414,8 +416,10 @@ async function syncCi(memory, folder, { commit_sha, limit = 10 }, execute) {
   }
   const checksAdded = rows.length ? memory.writer.recordChecks(rows) : 0;
   if (checksAdded?.available === false) return checksAdded;
-  const deferred = rows.length ? applyCiTaskStatus(memory, sha, rows, rows.length === runs.length) : null;
-  return deferred ?? { available: true, checksAdded, running, ...(running > 0 && { advice: 'Runs are in progress: call watch_ci and end your turn.' }) };
+  const complete = rows.length === runs.length;
+  const deferred = rows.length ? applyCiTaskStatus(memory, sha, rows, complete) : null;
+  const advice = running ? 'Runs are in progress' : !complete ? 'CI results are incomplete' : null;
+  return deferred ?? { available: true, checksAdded, running, ...(advice && { advice: advice + ': call watch_ci and end your turn.' }) };
 }
 
 // The desktop runs the watch; this process resolves the commit and makes one authenticated request.
@@ -459,11 +463,8 @@ async function copyWorktreeDependencies(modules, destination) {
       const target = await fs.promises.realpath(from).catch(error => {
         if (!['ENOENT', 'ELOOP'].includes(error.code)) throw error;
       });
-      if (target) {
-        const relative = path.relative(source, target);
-        if (relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative)) {
-          links.push([to, path.join(destination, relative), (await fs.promises.stat(target)).isDirectory()]);
-        }
+      if (target && contains(source, target)) {
+        links.push([to, path.join(destination, path.relative(source, target)), (await fs.promises.stat(target)).isDirectory()]);
       }
       return false;
     },
@@ -568,6 +569,16 @@ async function readRoleAnswer(file) {
   finally { await handle.close(); }
 }
 
+async function readHandback({ id, artifacts, out }, binding) {
+  if (binding) await checkResultFolder(artifacts.folder, id, binding);
+  const result = await readRoleResultFile(artifacts.folder, id);
+  const answer = !result?.answer?.trim() ? await readRoleAnswer(out) : null;
+  if (!result && answer === null) return null;
+  await stampRoleArtifacts(artifacts, 'read');
+  if (!result) return { answer };
+  return { ...roleResultFields(result), ...(answer?.trim() && { answer, answerSource: 'answer-file' }) };
+}
+
 function elapsedSeconds(run) {
   const end = run.endedAt ?? run.observedEndAt;
   const measured = run.startedAt !== undefined && (!run.end || run.endedAt !== undefined);
@@ -585,32 +596,19 @@ const routeTriple = value => value && typeof value === 'object'
 
 function buildStartRouting(started, choice) {
   const requested = { model: choice.model ?? null, effort: choice.effort ?? null, fast: choice.fast ?? false };
-  if (!started) {
-    return { model: null, effort: null, fast: null, source: 'pending', requested, effective: null, observed: null, verdict: null };
-  }
-  const effective = routeTriple(started.effective);
-  const observed = hasObservedModel(started.model)
-    ? { model: started.model, effort: started.effort ?? null, fast: started.fast ?? null }
-    : null;
+  if (!started) return { model: null, effort: null, fast: null, source: 'pending', requested, effective: null, observed: null, verdict: null };
+  const effective = routeTriple(started.effective), observed = hasObservedModel(started.model) ? routeTriple(started) : null;
   const source = ROUTING_SOURCES.has(started.modelSource) ? started.modelSource : (observed ? 'observed' : 'pending');
   const active = source === 'observed' ? observed : source === 'configured' ? effective : null;
-  return {
-    model: active?.model ?? null,
-    effort: active?.effort ?? started.effort ?? null,
-    fast: active?.fast ?? started.fast ?? null,
-    source,
-    requested,
-    effective,
-    observed,
-    verdict: started.routing?.verdict ?? null,
-  };
+  return { model: active?.model ?? null, effort: active?.effort ?? started.effort ?? null, fast: active?.fast ?? started.fast ?? null,
+    source, requested, effective, observed, verdict: started.routing?.verdict ?? null };
 }
 
 function mergeRouting(current, incoming) {
   if (!incoming) return current;
   if (current?.source !== 'configured' && current?.source !== 'observed') return incoming;
   if (!hasObservedModel(incoming.model)) return current;
-  const observed = { model: incoming.model, effort: incoming.effort ?? null, fast: incoming.fast ?? null };
+  const observed = routeTriple(incoming);
   return { ...current, ...observed, source: 'observed', observed, verdict: incoming.verdict ?? current.verdict ?? null };
 }
 
@@ -620,9 +618,8 @@ const helperFacts = event => ({ ...(Number.isInteger(event?.exitCode) && { helpe
   ...(Array.isArray(event?.helperLogTail) && { helperLogTail: event.helperLogTail.filter(line => typeof line === 'string').slice(-20) }) });
 
 // A start that returned at launch takes its routing and task, or its failure as its end.
-async function settleLaunch(run, { events = [], timing = new Map(), error }, choice, registry) {
-  const started = events.find(event => event.type === 'dispatch.started');
-  const failure = !started && !events.some(event => event.type === 'dispatch.detached')
+async function settleLaunch(run, { events = [], timing, started, pending, error }, choice, registry) {
+  const failure = !started && !pending
     && (events.find(event => /^dispatch\.(start-)?failed$/.test(event.type)) ?? { message: error ?? 'The role did not start.' });
   if (run.end || !started && !failure) return;
   const status = started && timing.get(started.id);
@@ -737,6 +734,11 @@ function writeOwnerImages(folder, images) {
   });
 }
 
+function contains(parent, dir) {
+  const rel = path.relative(parent, dir);
+  return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
+}
+
 function checkReplicaScope(base, work, allow, active) {
   const repo = repoFiles(work), writers = new Map();
   // Project memory can create the team folder before the first helper creates its board.
@@ -745,10 +747,6 @@ function checkReplicaScope(base, work, allow, active) {
   catch (error) { if (error.code !== 'ENOENT') throw error; }
   const physical = folder => {
     try { return fs.realpathSync.native(folder); } catch { return path.resolve(folder); }
-  };
-  const contains = (parent, dir) => {
-    const rel = path.relative(parent, dir);
-    return !path.isAbsolute(rel) && rel !== '..' && !rel.startsWith('..' + path.sep);
   };
   const here = physical(work), checkout = repo ? physical(repo.root) : here;
   let root = checkout;
@@ -994,6 +992,21 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return () => ownerTurns.delete(turn.id);
   }
 
+  // The launcher gets the receipt timing even when a concurrent wait already claimed the one-time start line.
+  async function launch(work, args, options) {
+    const { events, timing } = await call(args, options);
+    let started = events.find(event => event.type === 'dispatch.started');
+    let pending = events.find(event => event.type === 'dispatch.detached');
+    const [status] = timing.values();
+    if (!started && !pending && status && !status.waiting) {
+      const receipt = await detachedRuns(work).readNow(status.id);
+      if (receipt?.roleArtifacts?.token === options.roleArtifacts.token) started = receipt.started;
+      // Never discard a confirmed run if the receipt became unavailable before we could read its details.
+      if (!receipt && timestamp(status.confirmedAt) !== undefined) pending = status;
+    }
+    return { events, timing, started, pending };
+  }
+
   // A batch start returns once listed and spawned, so a turn's starts launch together.
   async function startedAtLaunch(launched, starting, launchRuns, launchRegistry, choice) {
     const id = launched && await Promise.race([launched.promise, starting.then(() => null, () => null)]);
@@ -1041,20 +1054,27 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     return open.some(run => run.end);
   }
 
-  // Over SSH a run this conversation does not hold (its start failed, or its role tools started again since) is read from its
-  // record on the server, the helper's receipt for the project folder, as a local lead reads it from the project's memory: why it
-  // could not start or how it ended, and its answer while its file is there.
+  // Over SSH, read an unheld run from the server receipt after verifying its directory binding.
   async function serverRecord(id) {
-    const { events } = await call(['wait', id, '--cwd', lastRoleCwd ?? cwd, '--timeout', '0']);
-    const own = events.filter(event => event.id === id);
-    const failure = own.find(event => event.type === 'dispatch.start-failed'), end = own.find(event => event.type === 'dispatch.ended');
-    if (!failure && !end && !own.some(event => event.type === 'dispatch.running')) throw new Error(`No role run ${id} on this server.`);
-    const answer = end?.result?.out ? await readRoleAnswer(end.result.out) : null;
-    const facts = failure && helperFacts(failure);
-    return { id, state: end ? 'ended' : 'running', ...(failure && { startFailed: renderDispatchLine(failure),
-      helperExitCode: facts.helperExitCode ?? end?.exitCode ?? null, ...(facts.helperExitSignal && { helperExitSignal: facts.helperExitSignal }),
-      helperLogTail: facts.helperLogTail ?? [] }),
-      ...(end && { end: renderDispatchLine(end), reason: end.reason, ...(end.detail && { detail: end.detail }) }), answer };
+    const work = lastRoleCwd ?? cwd, missing = () => new Error(`No role run ${id} on this server.`);
+    const receipt = runId(id) && await detachedRuns(work).readNow(id);
+    if (!receipt || typeof receipt.cwd !== 'string' || !path.isAbsolute(receipt.cwd)
+      || !contains(fs.realpathSync(cwd), fs.realpathSync(receipt.cwd))) throw missing();
+    const { events, timing } = await call(['wait', id, '--cwd', work, '--timeout', '0']);
+    const own = events.filter(e => e.id === id), by = type => own.find(e => e.type === type);
+    const failure = by('dispatch.start-failed'), end = by('dispatch.ended');
+    if (!failure && !end && !by('dispatch.running')) throw missing();
+    const refused = timing.get(id)?.refused;
+    const status = { id, state: end ? 'ended' : 'running', answer: null, refused: validRefusals(refused) ? refused : [],
+      ...(failure && { startFailed: renderDispatchLine(failure), helperExitCode: end?.exitCode ?? null, helperLogTail: [], ...helperFacts(failure) }),
+      ...(end && { end: renderDispatchLine(end), reason: end.reason, ...ended(end), ...(end.stoppedBy && { stoppedBy: end.stoppedBy }),
+        ...(end.needsDecision && { needsDecision: true }), ...(end.detail && end.reason !== 'no-result' && { detail: end.detail }) }) };
+    const { roleArtifacts: artifacts, out } = receipt, { folder, token } = artifacts ?? {};
+    if (!end || !artifacts) return status;
+    if (typeof folder !== 'string' || path.relative(await fs.promises.realpath(tempRoot), path.dirname(folder))
+      || out !== path.join(folder, 'answer.md') || end.result?.out !== out) throw new Error('Invalid role result path');
+    if (!fs.lstatSync(folder, { throwIfNoEntry: false })) return status;
+    return { ...status, ...await readHandback({ id, artifacts, out }, { token, project: cwd, cwd: receipt.cwd }) };
   }
 
   async function refresh(selected, seconds = 0, untilAny = false, cancellation) {
@@ -1099,20 +1119,21 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         ...(owner.turn && { ownerRound: owner.turn.ownerRound, leadTurn: owner.turn.id, fresh: choice.fresh }) };
       const { artifacts, out, files } = await writeStartFiles(tempRoot, owner, preface);
       const role = readOnly ? (choice.fresh ?? REVIEWING.test(seat)) ? 'review' : 'investigate' : 'exec';
-      const register = (runId, extra) => {
-        trackedId = claim.id = runId;
-        const run = Object.assign(launchRuns.get(runId) || { id: runId, ...slot, title, out, artifacts, ...binding, ...(batch && { batch }),
+      const bind = id => runId(id) && bindRoleArtifacts(artifacts, { runId: id, project: cwd, cwd: work });
+      const register = (id, extra) => {
+        trackedId = claim.id = id;
+        const run = Object.assign(launchRuns.get(id) || { id, ...slot, title, out, artifacts, ...binding, ...(batch && { batch }),
           calledAt, observedStartAt: Date.now() }, extra);
-        launchRuns.set(runId, run);
+        launchRuns.set(id, run);
         return run;
       };
       const launched = batch && !checkout ? Promise.withResolvers() : null;
-      const starting = call([agent, '--detach', '--seat', slot.seat, '--role', role, '--title', title,
+      const starting = launch(work, [agent, '--detach', '--seat', slot.seat, '--role', role, '--title', title,
         ...(small ? ['--small'] : []), ...(toOwner === true ? ['--to-owner'] : []), ...(autoAllowTests === false ? ['--no-auto-tests'] : []), ...taskFlags,
         ...worker.roleArgs(readOnly), ...(staggerMs ? ['--stagger-ms', String(staggerMs)] : []), ...(effort ? ['--effort-cap', effort] : []),
         '--cwd', work, ...files, ...allow.flatMap(glob => ['--allow', glob])], {
         roleArtifacts: artifacts, signal,
-        beforeLaunch: async runId => { const run = register(runId); await launchRegistry?.save([run]); },
+        beforeLaunch: async id => { await bind(id); const run = register(id); await launchRegistry?.save([run]); },
         ...(launched && { onLaunched: launched.resolve }),
         onTiming: status => { const run = status.waiting && register(status.id, { activity: renderDispatchLine(status.waiting) }); if (run) void launchRegistry?.save([run]); },
       });
@@ -1123,19 +1144,18 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         lastRoleCwd = work;
         return { id: launchedId, ...slot, title, state: 'starting', ...(taskId && { task_id: taskId }), ...(permissionNotice && { readOnly, permissionNotice }) };
       }
-      const { events, timing } = await starting;
-      const started = events.find(event => event.type === 'dispatch.started');
-      const pending = events.find(event => event.type === 'dispatch.detached');
+      const { events, timing, started, pending } = await starting;
       if (!started && !pending) throw startError(events);
-      const runId = (started ?? pending).id, status = timing.get(runId);
+      const id = (started ?? pending).id, status = timing.get(id);
+      await bind(id);
       const routing = buildStartRouting(started, choice);
       const runRouting = routing.source === 'configured' ? mergeRouting(routing, status?.routing) : status?.routing;
-      const run = register(runId, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
+      const run = register(id, { ...(runRouting && { routing: runRouting }), ...(started?.taskId && { taskId: started.taskId }),
         startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), activity: null });
       await launchRegistry?.save([run]);
       preface.commit(true);
       lastRoleCwd = work;
-      return { id: runId, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
+      return { id, ...slot, title, ...(started ? { started: renderDispatchStart(started) } : { state: 'starting' }), routing,
         ...(started?.taskId && { task_id: started.taskId }),
         ...(started?.autoAllowedTests?.length && { autoAllowedTests: started.autoAllowedTests }),
         ...(started?.autoTestsSkipped && { autoTestsSkipped: started.autoTestsSkipped }),
@@ -1150,9 +1170,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       }
       await checkout?.rollback().catch(() => {});
       throw error;
-    } finally {
-      claimingSeats.delete(claim);
-    }
+    } finally { claimingSeats.delete(claim); }
   }
 
   const tools = {
@@ -1210,7 +1228,6 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
     },
     async role_result({ id }) {
       const isEmptyAnswer = value => typeof value !== 'string' || !value.trim();
-      const resultFileSource = value => ['finish-role', 'final-text', 'legacy-heading'].includes(value?.source) ? value.source : 'finish-role';
       if (localLead) await loadRuns();
       const resultRegistry = registry;
       if (!runs.has(id)) {
@@ -1227,17 +1244,13 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
       await refresh([run], 1);
       const status = describe(run);
       const settled = run.end && !run.lost && (!resultRegistry || await resultRegistry.validate(run));
-      const result = settled ? await readRoleResultFile(run.artifacts.folder, id) : null;
-      const answer = settled && !result?.answer?.trim() ? await readRoleAnswer(run.out) : null;
-      if (result || answer !== null) {
+      const result = settled && await readHandback(run);
+      if (result) {
         run.answerRead = true;
-        await stampRoleArtifacts(run.artifacts, 'read');
         await resultRegistry?.save([run]);
-        const answerFile = answer?.trim() ? { answer, answerSource: 'answer-file' } : null;
-        const payload = { ...status, ...(result ? { ...roleResultFields(result), ...answerFile } : { answer }) };
-        const source = !result || answerFile ? 'answer-file' : resultFileSource(result);
-        recordResultRead(id, { found: true, source, empty: isEmptyAnswer(payload.answer) });
-        return payload;
+        const source = result.answerSource ?? result.source ?? 'answer-file';
+        recordResultRead(id, { found: true, source, empty: isEmptyAnswer(result.answer) });
+        return { ...status, ...result };
       }
       if (run.end) {
         const stored = storedResult(id);
@@ -1256,7 +1269,7 @@ function createRoleTools({ env = process.env, cwd = process.cwd(), engine,
         }
       }
       recordResultRead(id, { found: false, source: run.lost ? 'lost' : run.end ? 'missing' : 'running', empty: true });
-      return { ...status, answer, ...helperDiagnostics(run) };
+      return { ...status, answer: null, ...helperDiagnostics(run) };
     },
     async stop_role({ id }) {
       if (localLead) await loadRuns();

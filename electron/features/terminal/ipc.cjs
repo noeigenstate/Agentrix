@@ -308,10 +308,10 @@ function registerTerminalInput({ listen, getSession, nativeHost, scheduleState, 
   // Observe successful writes in shell order, including keys held behind a paste or a cursor query.
   function noteTyping(s, data, scheduled = false) {
     const wasReady = s.ready && !s.inputDirty;
-    // Keys typed at a prompt, or before the shell reported at all, wait in its line until a line end, Ctrl+C or Ctrl+U: a prompt
-    // reported meanwhile finds that line still open (shell-events.cjs). Keys typed while a command runs are the command's.
+    // shell-ready can precede the first prompt. Until then, keys wait in the shell's line just as they do at a prompt.
+    // After the first prompt, keys typed while a command runs belong to that command.
     if (/[\r\n\x03\x15]$/.test(data)) s.lineOpen = false;
-    else if (s.ready || s.status === 'starting') s.lineOpen = true;
+    else if (s.ready || !s.promptSeen) s.lineOpen = true;
     s.inputDirty = s.ownerTyped = true; if (data.includes('\r') || data.includes('\n')) s.ready = false;
     if (wasReady && !scheduled) scheduleState();
   }

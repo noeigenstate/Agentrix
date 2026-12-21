@@ -1060,7 +1060,8 @@ function sessionView(events, bridge, base = {}) {
     './action-text': { actionText: tool => `${tool.kind}:${tool.target}` }, './ConversationFeed': feed, './feed-parts': parts,
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },
-    './native-entries.ts': load('features/native-session/native-entries.ts'), './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
+    './native-entries.ts': base.entries ?? load('features/native-session/native-entries.ts'),
+    './native-pictures.ts': load('features/native-session/native-pictures.ts'), './native-bridge.ts': load('features/native-session/native-bridge.ts'), './mention-tokens': load('features/reading/mention-tokens.ts'), './NativeRequestCard': { NativeRequestCard() {} }, './NativePanel': { NativePanel }, './NativeToast': { NativeToast, fastFallbackText: () => '快速模式不可用' },'./panel-read.ts': load('features/native-session/panel-read.ts'), './native-billing-link.ts': load('features/native-session/native-billing-link.ts'), './native-session.css': {},
     './native-store.ts': { dismissNative: id => dismissed.push(id), refreshNativeSession: id => refreshed.push(id), nativeItem: (terminal, id) => entry.model.items[id], nativeShown: () => true, useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined, resolveSwitch: terminal => terminal },
     ...(base.handoffs && { './draft-handoff.ts': base.handoffs }), './NativeCutOff': { NativeCutOff }, './native-composer.ts': load('features/native-session/native-composer.ts'),
     './native-notices.ts': load('features/native-session/native-notices.ts'),
@@ -1077,6 +1078,8 @@ function sessionView(events, bridge, base = {}) {
   const find = predicate => elements(tree()).find(predicate), box = () => find(node => node.type === 'textarea');
   return {
     ev, find, box, tree, dismissed, refreshed, forgotten, handoff, parts, toBottom, NativeCutOff, show(list) { entry = build(list); }, switching(state) { change = state; },
+    // Folds more events on the model, as the store does: what they leave unchanged keeps its identity.
+    fold(list) { entry = { ...entry, model: model.applyEvents(entry.model, list).model }; },
     // The result window the view shows (props: state, onClose, onRefresh) and the note after a setting was changed.
     panel: () => find(node => node.type === NativePanel)?.props, toasts: () => elements(tree()).filter(node => node.type === NativeToast).map(node => node.props.text),
     voice: () => { tree(); return voice; }, voiceButton: () => find(node => node.type === VoiceButton)?.props,
@@ -1131,6 +1134,45 @@ test('a hidden card keeps the conversation it drew, its working line’s clock a
     card.paused = false;
     assert.deepEqual([view.feed().entries.map(entry => entry.text), line().props.paused, armed.includes(30_000)], [['hi', 'hello'], false, true], 'shown again, at once');
   } finally { globalThis.setTimeout = timeout; view.done(); }
+});
+
+test('a question that came while the card was shown rises in once: hidden and shown again, it is simply there, and a later one still rises in', () => {
+  const card = { paused: false }, view = sessionView(idle, {}, { waits: card });
+  const ask = id => view.ev('request.opened', { requestId: id, kind: 'command', blocking: true, title: 'Run ls', preview: 'ls', actions: [], providerData: {} });
+  const entering = () => elements(view.tree()).filter(node => node.props?.className === 'native-request-slot').map(node => node.props['data-enter']);
+  try {
+    view.tree(); view.fold([ask('r1')]);
+    assert.deepEqual(entering(), ['card']);
+    card.paused = true; view.tree(); card.paused = false;
+    assert.deepEqual(entering(), [undefined], 'shown again, its entrance does not play again');
+    view.fold([ask('r2')]);
+    assert.deepEqual(entering(), [undefined, 'card']);
+  } finally { view.done(); }
+});
+
+// What a hidden card sends from (its pending messages, the ↑ history, the lead's word on its sends and main's copy of the drafts) is not worked through
+// for each streamed piece: it waits for the card to show or a switch to begin, and then comes at once.
+test('a hidden card works through no streamed piece of a long conversation, and catches up at once when a switch begins or it shows', t => {
+  const real = load('features/native-session/native-entries.ts'), handoffs = require('../src/features/native-session/draft-handoff.ts'), calls = { pending: 0, sent: 0, heard: 0 };
+  const entries = { ...real, nativePending: (...args) => { calls.pending++; return real.nativePending(...args); }, sentTexts: (...args) => { calls.sent++; return real.sentTexts(...args); } };
+  const piece = ev => ev('item.delta', { channel: 'text', text: 'x' }, { itemId: 'live' });
+  const long = ev => [ev('session.state', { state: 'running', reason: null }), piece(ev), ...Array.from({ length: 500 }, (_, index) =>
+    ev('item.upsert', { kind: index % 2 ? 'agent-message' : 'user-message', status: 'completed', content: { text: `message ${index}` } }, { itemId: `m${index}` }))];
+  const card = { paused: false }, view = sessionView(long, {}, { waits: card, entries, handoffs: { ...handoffs, hearLead: (...args) => { calls.heard++; return handoffs.hearLead(...args); } } });
+  try {
+    view.tree(); card.paused = true; view.tree();
+    const offers = view.handoff.offers.length, started = performance.now();
+    Object.assign(calls, { pending: 0, sent: 0, heard: 0 });
+    for (let count = 0; count < 60; count++) { view.fold([piece(view.ev)]); view.tree(); }
+    t.diagnostic(`60 pieces while hidden: ${(performance.now() - started).toFixed(1)} ms`);
+    assert.deepEqual([calls.pending, calls.sent, calls.heard, view.handoff.offers.length - offers], [0, 0, 0, 0]);
+    // Main gives back a message of another window it never took, while the card is hidden: a switch that begins hands it on before the card shows.
+    view.fold([view.ev('item.upsert', { kind: 'user-message', status: 'interrupted', content: { text: 'keep me', clientMessageId: 'c9', unsent: true } }, { itemId: 'c9' })]);
+    view.handoff.locked = true; view.tree();
+    assert.deepEqual(view.handoff.offers.at(-1).undelivered.map(message => message.text), ['keep me']);
+    view.handoff.locked = false; card.paused = false;
+    assert.deepEqual(view.prompts().prompts.map(prompt => prompt.text), ['keep me'], 'shown again, at once');
+  } finally { view.done(); }
 });
 
 // The room's history (src/features/room): drawn once, first in the scroll and before the conversation, loaded apart.
@@ -1311,12 +1353,13 @@ test('while the box is shut a drop is taken and nothing is attached', async () =
 
 test('a message the main process refuses waits whole among the unsent ones with the reason, and the box is left to what is typed meanwhile', async () => {
   const answers = [{ ok: false, error: 'no such session' }, { ok: false, error: 'busy' }], view = sessionView(idle, { send: async () => answers.shift() });
-  const mine = [['please retry', '发给 总指挥']], alert = () => view.find(node => node.props?.role === 'alert').props.children;
+  const mine = [['please retry', '发给 总指挥']], alert = () => view.find(node => node.props?.role === 'alert')?.props.children;
   try {
     view.type('please retry'); view.press(); await settle();
-    assert.deepEqual([view.box().props.value, unsentOf(view), alert(), view.prompts().prompts], ['', mine, 'no such session', []], 'nothing is shown as sent');
+    assert.deepEqual([view.box().props.value, unsentOf(view), whyOf(view), alert(), view.prompts().prompts], ['', mine, ['总指挥 未送达：no such session'], undefined, []],
+      'nothing is shown as sent, and the reason is said once, on the draft');
     takeBack(view); view.press(); view.type('something else'); await settle();
-    assert.deepEqual([view.box().props.value, unsentOf(view), alert()], ['something else', mine, 'busy']);
+    assert.deepEqual([view.box().props.value, unsentOf(view), whyOf(view), alert()], ['something else', mine, ['总指挥 未送达：busy'], undefined]);
   } finally { view.done(); }
 });
 
@@ -1446,7 +1489,7 @@ test('the working line is the round’s: each round counts from its own start, a
 
   const { WorkingLine } = load('features/reading/ResultCard.tsx'), now = Date.now();
   const drawn = quiet => renderToStaticMarkup(React.createElement(WorkingLine, { agent: 'claude', label: '正在思考', startedAt: now - 200000, lastActivityAt: now - quiet }));
-  assert.match(drawn(130000), /（200 秒 · Esc 中断）.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
+  assert.match(drawn(130000), /（3:20 · Esc 中断）.*已有 2 分钟没有新动静，可以再等等，也可以按 Esc 中断。/s);
   assert.doesNotMatch(drawn(100000), /没有新动静/, 'under 120 s it says nothing more');
 });
 
@@ -1514,7 +1557,7 @@ test('a failed session whose conversation is known offers 重新连接此对话 
   const view = sessionView(ev => [ev('session.state', { state: 'idle' }, known)], { send: async () => ({ ok: false, error: words }) });
   try {
     view.type('hello'); view.press(); await settle();
-    assert.deepEqual([errorsOf(view).length, whyOf(view)], [1, [`总指挥 未送达：${words}`]], 'a session that goes on says why beside the box');
+    assert.deepEqual([errorsOf(view).length, whyOf(view)], [0, [`总指挥 未送达：${words}`]], 'a session that goes on says why once, on the draft');
     view.show(failedWith(stream(), known));
     assert.deepEqual([cut(view).agent, cut(view).reason, cut(view).conversation], ['claude', words, CONVERSATION]);
     assert.deepEqual([errorsOf(view), alertOf(view), whyOf(view)], [[], undefined, ['总指挥 未送达']], 'the line with the way back is the one place that says it');
@@ -1588,8 +1631,8 @@ test('a refused send during Codex startup keeps the draft among the unsent ones'
   const view = sessionView(ev => [ev('session.state', { state: 'starting' })], { send: async () => ({ ok: false, error }) }, { provider: 'codex' });
   try {
     view.type('keep this'); view.press(); await settle();
-    assert.deepEqual(unsentOf(view), [['keep this', '发给 总指挥']]);
-    assert.equal(view.find(node => node.props?.className === 'form-error native-error').props.children, error);
+    assert.deepEqual([unsentOf(view), whyOf(view)], [[['keep this', '发给 总指挥']], [`总指挥 未送达：${error}`]]);
+    assert.equal(view.find(node => node.props?.className === 'form-error native-error'), undefined, 'the reason is not said again over the box');
   } finally { view.done(); }
 });
 
@@ -1793,7 +1836,7 @@ test('@ a member in the native box: the mark goes with the words to main’s roo
     answer = { ok: false, error: '房间暂时不可用' };
     await pick('后'); view.type('again'); view.press(); await settle(); view.tree();
     assert.deepEqual([view.box().props.value, marks(), unsentOf(view)], ['', undefined, [['again', '发给 后端']]], 'whole among the unsent ones; the box is left alone');
-    assert.match(view.find(node => node.props?.role === 'alert').props.children, /房间暂时不可用/);
+    assert.deepEqual([whyOf(view), view.find(node => node.props?.role === 'alert')], [['后端 未送达：房间暂时不可用'], undefined], 'the reason on the draft alone');
 
     takeBack(view); assert.deepEqual([view.box().props.value, marks()], ['again', ['backend']], 'the words and the mark come back together');
     view.find(node => node.type === view.parts.MentionTargets).props.onRemove('backend'); view.tree();
@@ -1965,6 +2008,44 @@ test('questions are answered one by one with options, your own words or a secret
     const skip = cardView(request({ id: 'r3', kind: 'question', questions }), { answer: async (...args) => { sent.push(args); return { ok: true, value: {} }; } });
     try { skip.button('不回答').props.onClick(); await settle(); assert.deepEqual(sent, [['t1', 'rs1', 'r3', { decision: 'deny' }]], 'the owner can decline to answer'); } finally { skip.done(); }
   } finally { view.done(); }
+});
+
+test('a single question has one answer at a time: your own words un-pick the option, a pick empties them, and the arrows move the pick and the focus', async () => {
+  const sent = [], questions = [{ id: 'q1', question: 'Which database?', options: [{ label: 'SQLite' }, { label: 'Postgres' }, { label: 'MySQL' }] }];
+  const view = cardView(request({ id: 'r5', kind: 'question', questions }), { answer: async (...args) => { sent.push(args); return { ok: true, value: {} }; } });
+  try {
+    const radios = () => view.tree().filter(node => node.props?.role === 'radio'), checked = () => radios().map(node => node.props['aria-checked']);
+    const tabs = () => radios().map(node => node.props.tabIndex), focused = [];
+    const key = (index, name) => {
+      const options = { children: [0, 1, 2].map(at => ({ focus: () => focused.push(at) })) };
+      const event = { key: name, prevented: false, preventDefault() { this.prevented = true; }, currentTarget: { parentElement: options } };
+      radios()[index].props.onKeyDown(event);
+      return event.prevented;
+    };
+    assert.deepEqual(tabs(), [0, -1, -1], 'Tab reaches the group once, at its first option');
+    radios()[0].props.onClick(); view.input(0).props.onChange({ target: { value: 'Oracle' } });
+    assert.deepEqual([checked(), view.button('提交回答').props.disabled], [[false, false, false], false], 'your own words are the answer: no option stays checked');
+    radios()[1].props.onClick();
+    assert.deepEqual([checked(), view.input(0).props.value], [[false, true, false], ''], 'a pick is the answer: your words go');
+    assert.deepEqual([key(1, 'ArrowDown'), checked(), tabs(), focused], [true, [false, false, true], [-1, -1, 0], [2]], 'an arrow picks the next option and moves the focus to it');
+    key(2, 'ArrowRight'); key(0, 'ArrowUp');
+    assert.deepEqual([checked(), focused, key(2, 'Enter')], [[false, false, true], [2, 0, 2], false], 'and wraps at either end; another key is left alone');
+    view.button('提交回答').props.onClick(); await turns();
+    assert.deepEqual(sent, [['t1', 'rs1', 'r5', { answers: { q1: 'MySQL' } }]]);
+  } finally { view.done(); }
+});
+
+test('a question or kind named like what every object has (constructor, toString) opens empty and is answered as any other', async () => {
+  const sent = [], questions = [{ id: 'constructor', question: 'Which database?', options: [{ label: 'SQLite' }] }, { id: 'toString', question: 'Why?' }];
+  const view = cardView(request({ id: 'r4', kind: 'question', questions }), { answer: async (...args) => { sent.push(args); return { ok: true, value: {} }; } });
+  try {
+    assert.deepEqual([view.input(0).props.value, view.input(1).props.value, view.button('提交回答').props.disabled], ['', '', true]);
+    view.tree().find(node => node.props?.role === 'radio').props.onClick(); view.input(1).props.onChange({ target: { value: 'speed' } });
+    view.button('提交回答').props.onClick(); await settle();
+    assert.deepEqual(sent, [['t1', 'rs1', 'r4', { answers: { constructor: 'SQLite', toString: 'speed' } }]]);
+  } finally { view.done(); }
+  const odd = cardView(request({ kind: 'toString', title: '' }), {});
+  try { assert.equal(odd.tree().find(node => node.type === 'strong').props.children, '它在等你的回答'); } finally { odd.done(); }
 });
 
 // ---- the grid cell ------------------------------------------------------------------------------------------------------------------
@@ -2942,6 +3023,31 @@ test('a member marked while the team is still being read goes to the draft it wa
   assert.deepEqual([card.sends, card.talks], [[], [TO_BACKEND('old', [PICTURE('A')]), [['frontend', 'backend'], 'new', []]]]);
 });
 
+test('a clear from the team list voids a member still being read for the same draft, never for one moved out of the box', async t => {
+  const card = switchCard(t), view = card.open('rs1'), first = Promise.withResolvers(), second = Promise.withResolvers();
+  const clear = async () => { window.dispatchEvent(new CustomEvent('agentrix:room-mention', { detail: { projectId: 'p1', action: 'clear' } })); await card.draw(view); };
+  await card.draw(view); view.type('for lead'); view.tree();
+  card.members = () => first.promise; await card.mark(view, 'backend'); await clear();
+  first.resolve({ ok: true, value: TEAM }); await card.draw(view); await card.post(view);
+  assert.deepEqual([card.sends, card.talks], [[['for lead', []]], []], 'cleared after it was asked: the lead alone gets it');
+  card.members = async () => ({ ok: true, value: TEAM }); card.role = async () => ({ ok: false, error: 'offline' }); await card.write(view, 'old'); await card.post(view);
+  view.type('new'); view.tree(); card.members = () => second.promise; await card.mark(view, 'frontend');
+  card.takeBack(view); await clear(); second.resolve({ ok: true, value: TEAM }); await card.draw(view);
+  assert.deepEqual([card.shown(view), card.unsent(view)], [['old', [], 'the plan', []], [['new', '发给 前端']]]);
+});
+
+test('a member still being read when a new conversation begins is marked in none: the next message goes to the lead; through a switch of the model it still comes', async t => {
+  const card = switchCard(t), view = card.open('rs1'), before = Promise.withResolvers(), during = Promise.withResolvers();
+  await card.draw(view); view.type('/new'); view.tree();
+  card.members = () => before.promise; await card.mark(view, 'backend');
+  const next = await card.renew(view, 'rs2');
+  next.type('hello'); next.tree(); before.resolve({ ok: true, value: TEAM }); await card.draw(next); await card.post(next);
+  assert.deepEqual([card.sends, card.talks], [[['hello', []]], []], 'asked in the conversation left: the lead alone gets the new one’s message');
+  next.type('switched'); next.tree(); card.members = () => during.promise; await card.mark(next, 'backend');
+  const after = await card.cross(next, 'rs3'); during.resolve({ ok: true, value: TEAM }); await card.draw(after); await card.post(after);
+  assert.deepEqual([card.sends.length, card.talks], [1, [[['backend'], 'switched', []]]], 'the same conversation in another model: the draft keeps it');
+});
+
 test('a picture read late joins the draft it was dropped on: in the box, among the unsent ones, or none once that was sent', async t => {
   for (const meanwhile of ['nothing', 'taken back', 'sent']) {
     const card = switchCard(t), view = card.open('rs1'), read = Promise.withResolvers();
@@ -2978,12 +3084,22 @@ test('a message both refuse, the lead by a rejected receipt, waits whole among t
   assert.deepEqual([card.shown(view), card.unsent(view), view.prompts().prompts], [['', [], null, []], both, []]);
   await card.draw(view); view.type('for the lead alone'); view.tree(); await card.post(view);
   assert.deepEqual([card.unsent(view).at(-1), view.prompts().prompts], [['for the lead alone', '发给 总指挥'], []], 'one the lead alone was to get is no different');
-  assert.equal(view.find(node => node.props?.role === 'alert').props.children, '会话正在切换，请稍后重试。');
+  assert.deepEqual([whyOf(view).at(-1), view.find(node => node.props?.role === 'alert')], ['总指挥 未送达：会话正在切换，请稍后重试。', undefined]);
   const next = await card.cross(view, 'rs2');
   assert.equal(card.unsent(next).length, 2, 'once each in the next session');
   card.lead = async () => ({ ok: true, value: { status: 'queued' } }); card.role = async seats => delivered(seats[0]);
   card.takeBack(next); await card.post(next);
   assert.deepEqual([card.sends, card.talks], [[[`${QUOTED}@总指挥 @后端 old`, [PICTURE('A')]]], [TO_BACKEND('old', [PICTURE('A')])]]);
+});
+
+test('a reason an unsent message says is never said again over the box: a picture a member cannot take, and a member the lead’s message never reached', async t => {
+  const card = switchCard(t), view = card.open('rs1'), alerts = () => elements(view.tree()).filter(node => node.props?.role === 'alert').map(({ props }) => props.children);
+  card.role = async () => ({ ok: false, error: '这个角色收不了图片' });
+  await card.write(view, 'look'); await card.picture(view, 'A'); await card.post(view);
+  assert.deepEqual([whyOf(view), alerts()], [['后端 未送达：这个角色收不了图片'], []], 'refused whole by main: on the draft alone');
+  card.role = async () => ({ ok: true, value: { deliveries: [{ target: { seat: 'backend' }, status: 'failed', reason: 'offline' }] } });
+  await card.mark(view, 'lead'); await card.mark(view, 'backend'); await card.post(view, 'both');
+  assert.deepEqual([whyOf(view).at(-1), alerts()], ['后端 未送达：offline', []], 'the lead took it and the member did not: on its draft alone');
 });
 
 test('each unsent message says in its own entry who refused it and why: told anew when it is refused again, and gone once its words are the owner’s again', async t => {
@@ -3219,7 +3335,7 @@ test('a new conversation asked for before its terminal closed is nobody’s once
   await card.post(view, '/new'); assert.equal(view.box().props.disabled, true); view.leave();
   showTerminals(...REOPENED); const next = card.open('rs3'); await card.draw(next);
   let push; window.agentrix.room.onEntries = listener => { push = listener; return () => {}; };
-  const { usePaneEntries } = rendererLoader({ react: { useEffect: effect => effect(), useSyncExternalStore: (_, read) => read() },
+  const { usePaneEntries } = rendererLoader({ react: { useEffect: effect => effect(), useMemo: make => make(), useSyncExternalStore: (_, read) => read() },
     './workspace-gone.ts': require('../src/shared/workspace-gone.ts'),
     './room-types.ts': require('../src/shared/room-types.ts') }, /^\./)('src/features/room/useRoomLive.ts');
   const shown = () => [...usePaneEntries('p1', 't1').keys()]; shown();
@@ -3241,6 +3357,30 @@ test('a message the lead had in its queue and then gave back joins the draft of 
   assert.deepEqual([card.unsent(view), view.prompts().prompts], [FOR('后端、总指挥'), []]);
   assert.deepEqual(card.unsent(await card.cross(view, 'rs2')), FOR('后端、总指挥'));
 });
+
+// A hidden card works through no streamed piece, but what main refused meanwhile is handed on, as by a card that shows, wherever the drafts go on without
+// the view: another session takes the terminal with no switch (/new, a reconnection after the process exited), or the session is cut off.
+for (const paused of [false, true]) {
+  const where = paused ? 'hidden' : 'shown', unsent = (text, id) => view => view.ev('item.upsert', { kind: 'user-message', status: 'interrupted',
+    content: { text, clientMessageId: id, unsent: true } }, { itemId: id });
+  test(`what main refused while the card was ${where} waits among the unsent drafts once another session takes the terminal: another window’s card and this one’s send alike`, async t => {
+    const card = switchCard(t), cell = { paused: false }, view = card.open('rs1', { waits: cell }); let id;
+    card.lead = async message => { id = message; return { ok: true, value: { status: 'delivered' } }; };
+    view.type('mine'); await card.post(view); cell.paused = paused; view.tree();
+    view.fold([unsent('other', 'c9')(view), view.ev('input.receipt', { clientMessageId: 'c9', status: 'rejected' }), unsent('mine', id)(view)]);
+    view.tree(); view.leave();
+    const next = card.open('rs2', { waits: cell }); await card.draw(next);
+    assert.deepEqual([unsentOf(next).map(([words]) => words).sort(), card.sends.length], [['mine', 'other'], 1], 'handed on once, and nothing sent again');
+  });
+  test(`a send main gave back while the card was ${where} is refused, not in doubt, once the session is cut off`, async t => {
+    const card = switchCard(t), cell = { paused: false }, view = card.open('rs1', { waits: cell }); let id;
+    card.lead = message => { id = message; return new Promise(() => {}); };
+    view.type('mine'); await card.post(view); cell.paused = paused; view.tree();
+    view.fold([unsent('mine', id)(view), view.ev('session.state', { state: 'disconnected', reason: 'process_exited' })]);
+    view.tree();
+    assert.deepEqual(unsentOf(view), [['mine', '发给 总指挥']]);
+  });
+}
 
 // What main's room says of one member of a message, as the room tells it in the window the moment it comes.
 const tellRoom = (messageId, delivery) => window.dispatchEvent(new CustomEvent('agentrix:room-told', { detail: { terminalId: 't1',
@@ -4366,6 +4506,40 @@ test('/clear, /new and /reset begin a new conversation, the box shut meanwhile; 
   try { old.type('/new'); old.press(); await settle(); assert.deepEqual([old.box().props.value, alertOf(old)], ['/new', '当前版本还不支持这个命令'], 'a main without the call refuses'); } finally { old.done(); }
   const sent = [], codex = sessionView(idle, { newConversation: ok({ runtimeSessionId: 'x' }), send: async (...args) => { sent.push(args); return { ok: true, value: {} }; } }, CODEX);
   try { codex.type('/clear'); codex.press(); await settle(); assert.deepEqual(sent, []); assert.deepEqual(codex.refreshed, ['t1'], 'Codex also starts a new conversation through main'); } finally { codex.done(); }
+});
+
+test('a /permissions menu read that comes after the box changed opens nothing: typed words or a message ↑ brought go with Enter, unpicked', async () => {
+  const sent = [], reads = [], answer = { ok: true, value: { permissions: 'ask' } };
+  const bridge = { runOptions: () => new Promise(resolve => reads.push(resolve)), send: async (...args) => { sent.push(args); return { ok: true, value: {} }; } };
+  const view = sessionView(ev => [...idle(ev), userMessage(ev, 'c1', 'earlier')], bridge, CODEX), menuOpen = () => view.box().props['aria-expanded'];
+  try {
+    view.type('/permissions'); view.press(); await settle(); keyIn(view, 'ArrowUp'); view.tree();
+    reads.shift()(answer); await settle();
+    assert.equal(menuOpen(), false, 'a message ↑ brought meanwhile: the menu stays shut');
+    view.press(); await settle();
+    view.type('/permissions'); view.press(); await settle(); view.type('hello'); view.tree();
+    reads.shift()(answer); await settle();
+    assert.equal(menuOpen(), false, 'typed meanwhile: shut too');
+    view.press(); await settle();
+    assert.deepEqual(sent.map(args => args[3]), ['earlier', 'hello'], 'Enter sends the words and picks no permission');
+    view.type('/permissions'); view.press(); await settle(); reads.shift()(answer); await settle();
+    assert.equal(menuOpen(), true, 'an answer for the box as it was opens the menu');
+  } finally { view.done(); }
+});
+
+test('a picked permission main refuses after /permissions was asked again only says why: the box stays empty and the newer menu opens', async () => {
+  const calls = [], answer = { ok: true, value: { permissions: 'ask' } };
+  const bridge = { runOptions: (_terminal, _session, patch) => new Promise(resolve => calls.push({ patch, resolve })), send: async () => ({ ok: true, value: {} }) };
+  const view = sessionView(idle, bridge, CODEX), menuOpen = () => view.box().props['aria-expanded'];
+  try {
+    view.type('/permissions'); view.press(); await settle(); calls.shift().resolve(answer); await settle(); view.tree();
+    view.press(); await settle();
+    const save = calls.shift();
+    view.type('/permissions'); view.press(); await settle();
+    save.resolve({ ok: false, error: 'busy' }); await settle(); calls.shift().resolve(answer); await settle();
+    assert.notDeepEqual(save.patch, {}, 'the pick was being saved');
+    assert.deepEqual([menuOpen(), view.box().props.value, alertOf(view)], [true, '', 'busy']);
+  } finally { view.done(); }
 });
 
 test('native routing commands request the seats dialog without sending text or changing run options', async () => {

@@ -503,6 +503,18 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     const { scope, location } = currentProject(entry);
     return { remote: Boolean(scope.remote), cwd: scope.cwd, teamDir: scope.remote ? null : location.teamDir ?? null, spoolDir: entry.spoolDir };
   }
+  // The connection the idle check reads. One a replaced file or a recovery marker made unavailable, or that a failed reopen
+  // left closed, is opened again once no recovery runs here, no marker remains and the file exists (the check never creates
+  // one); until then the check asks again after its interval.
+  function idleConnection(dbPath) {
+    const db = dbs.get(dbPath), entry = active.get(dbPath);
+    if (db && db.reason !== 'memory_db_replaced' || entry?.lastWriter == null || !entry.users.size) return db;
+    if (recovery.waiting(dbPath) || fs.existsSync(storage.recoveryMarkerOf(dbPath)) || !fs.existsSync(dbPath)) return db;
+    const { scope, location } = currentProject(entry);
+    const opened = open(scope, location);
+    recoverHandbacks(opened);
+    return opened.db;
+  }
   // A write queued without opening a project here (the idle check's own failed write) makes it a candidate again.
   function markQueued(dbPath) {
     const entry = active.get(dbPath);
@@ -519,7 +531,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, markQueued, remember, detach, forget };
+  return { open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, detach, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -743,15 +755,16 @@ function closeOrphanRuns(db, place, rows, now, { createMemoryWriter, isAlive = p
       const receipt = stat && JSON.parse(fs.readFileSync(receiptFile, 'utf8'));
       if (receipt && (receipt.id !== id || receipt.helperPid && isAlive(receipt.helperPid) !== false)) continue;
       const end = (receipt?.ended || receipt?.startFailed) && detachedEnd(receipt, now);
+      let result;
       if (end) {
-        writer.finalizeRun({ run_id: id, ended_at: end.at, end_reason: end.reason, exit_code: end.exitCode ?? receipt.exitCode,
+        result = writer.finalizeRun({ run_id: id, ended_at: end.at, end_reason: end.reason, exit_code: end.exitCode ?? receipt.exitCode,
           end_detail: typeof end.detail === 'string' ? end.detail : null, stopped_by: ['lead', 'owner'].includes(end.stoppedBy) ? end.stoppedBy : null });
       } else {
         if (receipt?.ended || receipt?.settled || receipt?.startFailed || !live && !helper_pid) continue;
         const reason = started_at != null && started_at <= restartBefore ? RESTART_END_REASON : ORPHAN_END_REASON;
-        writer.finalizeRun({ run_id: id, end_reason: reason, ended_at: now, note: 'The run was found without a living worker.' });
+        result = writer.finalizeRun({ run_id: id, end_reason: reason, ended_at: now, note: 'The run was found without a living worker.' });
       }
-      closed++;
+      if (result.available !== false || result.spooled === true) closed++;
     } catch (error) { console.warn(`Memory left a run without a living worker open (${id}): ${error?.code ?? error?.message ?? error}`); }
   }
   return closed;
@@ -784,9 +797,11 @@ function createIdleScheduler({
     (timer = setTimer(() => { timer = null; tick(); }, Math.max(0, Math.min(...times) - nowOf())))?.unref?.();
   }
   function checkProject(dbPath, now) {
-    const db = getDb(dbPath);
-    if (!db || db.available === false || db.readOnly) return true;
-    try { return roleRunning(dbPath, db, now); } catch (error) {
+    try {
+      const db = getDb(dbPath);
+      if (!db || db.available === false || db.readOnly) return true;
+      return roleRunning(dbPath, db, now);
+    } catch (error) {
       warn(`Memory idle check skipped (${dbPath}): ${error?.message ?? error}`);
       return true;
     }
@@ -896,7 +911,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     finally { if (markQueued(dbPath)) retry?.sync(); }
   };
   const idle = createIdleScheduler({
-    roleRunning, getDb: key => dbs.get(key), hasIncoming: options.hasIncoming,
+    roleRunning, getDb: key => resolver.idleConnection(key), hasIncoming: options.hasIncoming,
     idleMs: options.idleMs, warn: options.warn, clock: options.clock, onTick: options.onTick,
   });
   const gitSync = createGitSync(backups);

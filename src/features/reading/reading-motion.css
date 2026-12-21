@@ -43,8 +43,10 @@
 :root[data-motion="off"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
   .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
   animation: none; }
+:root[data-motion="off"] .reading-status.is-claude .reading-status-mark::before { animation: none; }
 @media (prefers-reduced-motion: reduce) {
   :root[data-motion="system"] :is([data-enter], [data-enter] .reading-user, [data-enter] > .reading-node, [data-enter] .reading-step-head, .reading-tools-tree, .is-opening,
     .reading-latest, .reading-unseen, .reading-commands, .reading-quote, .reading-attachments, .reading-outbox, .reading-mention-target, .reading-code-bar button) {
     animation: none; }
+  :root[data-motion="system"] .reading-status.is-claude .reading-status-mark::before { animation: none; }
 }

@@ -9,9 +9,25 @@ const metrics = (node: HTMLElement): ScrollMetrics => ({ scrollTop: node.scrollT
 export function shouldStickToBottom(stuck: boolean, current: ScrollMetrics, previous: ScrollMetrics, ours: boolean, userInitiated: boolean): boolean {
   if (ours) return stuck;
   if (bottomDistance(current) <= 40) return true;
-  // Content that only grew (a reply being written) never moves the reader up, so an upward move in the same frame is still theirs.
-  const resized = current.scrollHeight < previous.scrollHeight || current.clientHeight !== previous.clientHeight;
-  return userInitiated && !resized && current.scrollTop < previous.scrollTop ? false : stuck;
+  // Content that shrank, or a view that grew, moves the top up by at most as much; the rest of an upward move in that frame is the reader's.
+  // Content that only grew (a reply being written) moves nobody, so all of it is theirs.
+  const resized = Math.max(0, previous.scrollHeight - current.scrollHeight) + Math.max(0, current.clientHeight - previous.clientHeight);
+  return userInitiated && current.scrollTop < previous.scrollTop - resized ? false : stuck;
+}
+
+const PAGING = ['PageUp', 'PageDown', 'Home', 'End'], SCROLLING = [...PAGING, 'ArrowUp', 'ArrowDown', ' '];
+// A key that scrolls the view, 'up' or 'down', or null. A field keeps every key and a button or a link its own (Space, Enter, the arrows a menu moves
+// by); the paging keys still scroll the view from them.
+export function scrollKey(event: KeyboardEvent): 'up' | 'down' | null {
+  const target = event.target as Element;
+  if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey || target.closest('input, textarea, select, [contenteditable="true"]')) return null;
+  if (!(target.closest('button, a') ? PAGING : SCROLLING).includes(event.key)) return null;
+  return ['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey ? 'up' : 'down';
+}
+
+// A press on the view's own scrollbar. Text selection and tool buttons target its content, and are told without reading the layout.
+export function onScrollbar(node: HTMLElement, event: PointerEvent) {
+  return event.target === node && event.clientX >= node.getBoundingClientRect().right - Math.max(16, node.offsetWidth - node.clientWidth);
 }
 
 // Count only the suffix after retained entries: a loaded history page is not a new message.
@@ -59,14 +75,15 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
   const pin = useCallback((behavior: ScrollBehavior = 'instant') => {
     const node = container.current;
     if (!node || !current.current.stuck) return;
-    const scroll = motion.current;
-    if (bottomDistance(node) <= 1) { scroll.smooth = false; scroll.previous = metrics(node); return; }
+    const scroll = motion.current, now = metrics(node);
+    if (bottomDistance(now) <= 1) { scroll.smooth = false; scroll.previous = now; return; }
     if (scroll.frame) cancelAnimationFrame(scroll.frame);
     scroll.frame = requestAnimationFrame(() => { scroll.frame = 0; });
     // Keep smooth jumps protected for their whole animation, including intermediate scroll events.
     scroll.smooth = behavior === 'smooth';
     scrollToLatest(node, behavior);
-    scroll.previous = metrics(node);
+    // Where the jump ends, known from the reading before it: the layout is not read back after the write.
+    scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight };
   }, [container]);
   const toBottom = useCallback((behavior: ScrollBehavior = 'instant') => { update({ stuck: true, unseen: 0 }); pin(behavior); }, [pin, update]);
   const holdPosition = useCallback(() => {
@@ -96,8 +113,9 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       if (scroll.smooth) {
         scroll.smooth = false;
         // A reader can interrupt a smooth jump with an upward gesture or a scrollbar drag.
-        node.scrollTo({ top: node.scrollTop, behavior: 'instant' });
-        scroll.previous = metrics(node);
+        const here = metrics(node);
+        node.scrollTo({ top: here.scrollTop, behavior: 'instant' });
+        scroll.previous = here;
       }
     };
     const onScroll = () => {
@@ -110,19 +128,8 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       scroll.previous = next;
     };
     const onWheel = (event: WheelEvent) => { if (event.deltaY) userInput(event.deltaY < 0); };
-    const onKey = (event: KeyboardEvent) => {
-      if (event.defaultPrevented || event.ctrlKey || event.metaKey || event.altKey) return;
-      if ((event.target as Element).closest('input, textarea, select, button, a, [contenteditable="true"]')) return;
-      if (['ArrowUp', 'ArrowDown', 'PageUp', 'PageDown', 'Home', 'End', ' '].includes(event.key)) {
-        userInput(['ArrowUp', 'PageUp', 'Home'].includes(event.key) || event.key === ' ' && event.shiftKey);
-      }
-    };
-    const onPointer = (event: PointerEvent) => {
-      // Native scrollbar events target the scroll container; text selection and tool buttons don't.
-      const bounds = node.getBoundingClientRect();
-      if (event.target !== node || event.clientX < bounds.right - Math.max(16, node.offsetWidth - node.clientWidth)) return;
-      scroll.dragging = true; userInput(true);
-    };
+    const onKey = (event: KeyboardEvent) => { const key = scrollKey(event); if (key) userInput(key === 'up'); };
+    const onPointer = (event: PointerEvent) => { if (onScrollbar(node, event)) { scroll.dragging = true; userInput(true); } };
     const endPointer = () => { if (scroll.dragging) userInput(false); scroll.dragging = false; };
     const onTouchStart = (event: TouchEvent) => { scroll.touchY = event.touches[0]?.clientY ?? null; };
     const onTouchMove = (event: TouchEvent) => {

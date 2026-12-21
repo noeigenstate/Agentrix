@@ -90,7 +90,7 @@ const tables = `最后那项失败查清了，检查正在重跑。
 | --- | --- | --- | --- | --- | --- | --- |
 | electron/features/agy-acp/session-handshake.cjs | Running | src/features/reading/ConversationFeed.tsx | Passed | tests/lead-switch-smoke-fixture.test.cjs | Blocked | scripts/lead-switch-smoke.mjs |`;
 const lead = { kind: 'agent', role: 'lead', seatId: 'lead', seatName: '总指挥', agent: 'claude', model: null, modelVerified: false, runId: null };
-const role = { ...lead, role: 'frontend', seatId: 'frontend', seatName: '前端', runId: 'r1' };
+const role = { ...lead, role: 'frontend', seatId: 'frontend', seatName: '前端', runId: 'r1', model: 'gpt-6.2-sol', modelVerified: true };
 const at = Date.UTC(2026, 11, 3, 15, 2);
 const items = [
   { kind: 'run', key: 'run:r1', at, runId: 'r1', seat: 'frontend', lead, question: null, stop: null, speaker: role, others: 0, current: false,
@@ -123,9 +123,10 @@ function measure() {
   const label = document.querySelector('.room-report-decide-label').getBoundingClientRect(), words = document.querySelector('.room-report-decide-text').getBoundingClientRect();
   const cells = [...document.querySelectorAll('.reading-markdown td')].map(cell => ({ text: cell.textContent.trim(), lines: lines(cell) }));
   const scroller = document.querySelector('.reading-scroll');
-  const lead = document.querySelector('.room-report-lead');
+  const lead = document.querySelector('.room-report-lead'), meta = document.querySelector('.room-report-meta');
   return { body: width(body), pieces: units.map(width), gaps, items, cells,
     lead: { width: width(lead), lines: lines(lead) },
+    head: { model: shown(document.querySelector('.reading-step.is-report .reading-step-model')), meta: meta.scrollWidth - meta.clientWidth },
     decide: { labelBottom: label.bottom, wordsTop: words.top },
     tables: [...document.querySelectorAll('.reading-markdown table')].map(table => ({ scroll: table.scrollWidth, shown: table.clientWidth })),
     page: { scroll: scroller.scrollWidth, shown: scroller.clientWidth } };
@@ -166,6 +167,8 @@ test('a role report keeps its width at every list depth and a table breaks no st
     }
     assert.deepEqual(laid.gaps, laid.gaps.map(({ pair }) => ({ pair, gap: pieceGaps[pair] })), `${width}px: the pieces stand apart by the scale`);
     assert.ok(laid.decide.wordsTop < laid.decide.labelBottom, `${width}px: the decision's words start on its label's line`);
+    // A head narrower than 480px drops the model first, so how long the run took and the files it changed are never cut short.
+    assert.deepEqual(laid.head, { model: width === 1180, meta: 0 }, `${width}px: the head's model and quiet facts`);
     for (const cell of laid.cells.filter(cell => /^[A-Za-z]+$/.test(cell.text))) assert.equal(cell.lines, 1, `${width}px: "${cell.text}" is not broken`);
     if (width === 430) assert.ok(laid.cells.find(cell => cell.text.startsWith('这一版里')).lines > 1, 'a long cell still wraps');
     assert.ok(laid.page.scroll <= laid.page.shown, `${width}px: no table stretches the conversation (${laid.page.scroll} > ${laid.page.shown})`);
