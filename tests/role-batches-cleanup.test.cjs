@@ -105,5 +105,8 @@ test('a check stopped by its signal stops its own process tree, with taskkill fo
   try { controller.abort(); result = await running; } finally { process.env.PATH = PATH; }
   assert.equal(result.exitCode, null);
   assert.match(result.tail, /Stopped\.$/);
-  assert.throws(() => process.kill(Number(fs.readFileSync(pidFile, 'utf8')), 0), { code: 'ESRCH' });
+  const pid = Number(fs.readFileSync(pidFile, 'utf8'));
+  await until(() => {
+    try { process.kill(pid, 0); return false; } catch (error) { return error.code === 'ESRCH'; }
+  });
 });
