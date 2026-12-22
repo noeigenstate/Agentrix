@@ -289,7 +289,8 @@ try {
   await page.evaluate(() => document.activeElement?.blur());
   await page.keyboard.press('Escape');
   await page.getByRole('menu', { name: '文件操作', exact: true }).waitFor({ state: 'detached', timeout: 5000 });
-  assert.equal(await tree.evaluate(element => element === document.activeElement), true, 'Escape closes the menu even without tree focus, then returns keyboard focus');
+  assert.equal(await page.locator('[data-node-path="external.txt"]').evaluate(row => row === document.activeElement), true,
+    'Escape closes the menu even without focus in it, then gives the focus back to the row it was opened on');
   await page.getByRole('treeitem', { name: 'microphone-check.html', exact: true }).click();
   const isolated = page.frameLocator('iframe[title="HTML 页面预览"]');
   try {
