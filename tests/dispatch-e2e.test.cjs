@@ -135,7 +135,12 @@ function mainFixture(t, { native = true, now = Date.now } = {}) {
   const handlers = new Map();
   registerTerminalIpc({ handle: (name, fn) => handlers.set(name, fn), listen() {}, confirmTerminalClose: async () => true,
     forgetRestorePlan() {}, disposeTerminal: context.disposeTerminal, startTerminal: () => start('synthetic-new-key') });
-  t.after(async () => { context.disposeDispatchInbox(); await session.calls?.dispatchReplay?.(); for (const value of sessions.values()) value.calls?.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => {
+    // Closing the inbox moves its folder aside and removes it: wait, or this removal races that one.
+    await context.disposeDispatchInbox(); await session.calls?.dispatchReplay?.();
+    for (const value of sessions.values()) value.calls?.dispose();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
   return { root, project, context, session, sessions, start, errors, warnings, binds: () => binds,
     restart: () => handlers.get('terminal:restart')('terminal') };
 }

@@ -96,7 +96,7 @@
 .reading-assistant { padding: 0 16px 0 var(--turn-pad); color: var(--flow-ink); }
 /* What the agent said on the way to a round's answer is told apart at a glance: in the secondary ink, its answer in the primary. */
 .reading-assistant.is-progress { color: var(--flow-muted); }
-.reading-assistant.is-progress .reading-markdown :is(strong, a) { color: inherit; }
+.reading-assistant.is-progress .reading-markdown :is(strong, a, mark.reading-mark) { color: inherit; }
 .reading-assistant .reading-markdown > :first-child { margin-top: 0; }
 .reading-assistant > :not(:first-child) { margin-top: 12px; }
 /* What a turn's steps wrote (documents, pages, videos), on the answer's edge: part of the answer in the main conversation, which shows no step. */
@@ -150,8 +150,9 @@
 .reading-tools-head.is-static { cursor: default; }
 .reading-tools-head.is-static:hover { background: var(--soft); }
 .reading-memory-note { padding: 2px 16px 12px 38px; font-size: calc(var(--fs-ui) * var(--reading-text)); color: var(--flow-ink); overflow-wrap: anywhere; }
-.reading-memory-note blockquote { margin: 8px 0 0; padding: 6px 12px; border-left: 2px solid var(--flow-line); color: var(--flow-muted); white-space: pre-wrap; }
-.reading-memory-note blockquote small { display: block; margin-bottom: 2px; color: var(--flow-faint); }
+/* The owner's words, not a callout the note itself holds: that keeps its own edge, wash and ink (reading-marks.css). */
+.reading-memory-note blockquote:not(.reading-alert) { margin: 8px 0 0; padding: 6px 12px; border-left: 2px solid var(--flow-line); color: var(--flow-muted); white-space: pre-wrap; }
+.reading-memory-note blockquote:not(.reading-alert) small { display: block; margin-bottom: 2px; color: var(--flow-faint); }
 /* What the steps wrote (cards, a picture being drawn) sits under the pill or inside the opened card. */
 .reading-tools > :is(.file-cards, .reading-generating) { margin-left: 0; }
 .reading-tools.is-open > :is(.file-cards, .reading-generating) { margin: 0 12px 12px; }

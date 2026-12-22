@@ -177,7 +177,7 @@ export function FilePopup({ target, onError }: { target: PopupTarget; onError: (
 }
 
 // A picture fits the window whole. One larger than that shows at its own size on a click, at the spot clicked; there
-// the mouse drags it about, and another click fits it again.
+// the mouse drags it about, and another click fits it again. The keys + (or =) and - (or 0) do the same, at its middle.
 export function Picture({ url, name }: { url: string; name: string }) {
   const [full, setFull] = useState(false), [larger, setLarger] = useState(false);
   const box = useRef<HTMLDivElement>(null), image = useRef<HTMLImageElement>(null);
@@ -188,10 +188,21 @@ export function Picture({ url, name }: { url: string; name: string }) {
   // Whether the window shows it smaller than it is, measured while it fits.
   const measure = () => { const img = image.current; if (img && !full) setLarger(img.naturalWidth > img.clientWidth + 1 || img.naturalHeight > img.clientHeight + 1); };
   useEffect(() => { if (full) return; measure(); window.addEventListener('resize', measure); return () => window.removeEventListener('resize', measure); }, [full]);
-  // At its own size, the point clicked stays under the pointer.
+  useEffect(() => {
+    if (!full && !larger) return;
+    const keys = (event: KeyboardEvent) => {
+      const zoom = ({ '+': true, '=': true, '-': false, 0: false } as Record<string, boolean>)[event.key];
+      if (zoom === undefined || event.ctrlKey || event.metaKey || event.altKey) return;
+      event.preventDefault(); setFull(zoom);
+    };
+    window.addEventListener('keydown', keys);
+    return () => window.removeEventListener('keydown', keys);
+  }, [full, larger]);
+  // At its own size, the point clicked stays under the pointer; opened by a key, its middle shows.
   useLayoutEffect(() => {
     const spot = focus.current, view = box.current, img = image.current; focus.current = null;
-    if (!full || !spot || !view || !img) return;
+    if (!full || !view || !img) return;
+    if (!spot) { view.scrollLeft = (view.scrollWidth - view.clientWidth) / 2; view.scrollTop = (view.scrollHeight - view.clientHeight) / 2; return; }
     const frame = view.getBoundingClientRect();
     view.scrollLeft = spot.x * img.naturalWidth - (spot.at.x - frame.left);
     view.scrollTop = spot.y * img.naturalHeight - (spot.at.y - frame.top);

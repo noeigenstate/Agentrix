@@ -1,5 +1,6 @@
 const { test, resources, removeTree, codexReadDelayEnv } = require('./fixtures/codex-app-server-lifecycle.cjs');
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
 const { spawn } = require('node:child_process');
@@ -1144,4 +1145,92 @@ test("a role's completed finish_role is told as handed back; a refused or failed
   for (const other of [{ ...item, result: { content: [], isError: true } }, { ...item, status: 'failed' }, { ...item, error: { message: 'refused' } },
     { ...item, tool: 'my_task' }, { ...item, server: 'other' }]) assert.deepEqual(told(role, other), [], JSON.stringify(other));
   assert.deepEqual(told({ owner: 'gui', runtimeSessionId: 'o' }, item), []);
+});
+
+test('turn/steer -32602 fallback preserves the prior clientMessageId for synthetic turn/completed and avoids resetLimit race', async t => {
+  const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'codex-steer-reset-'));
+  t.after(() => fs.rmSync(cwd, { recursive: true, force: true }));
+  const startedInputs = [], events = [];
+  let steerAttempts = 0, resets = 0, releaseSecondTurn, secondTurnSent = Promise.withResolvers();
+  const child = memoryServer(({ id, method, params }, send) => {
+    if (method === 'initialize') return send({ id, result: { userAgent: 'codex/0.170.0', platformFamily: 'unix' } });
+    if (['thread/resume', 'turn/start', 'turn/steer', 'turn/interrupt'].includes(method) && !params?.threadId) {
+      return send({ id, error: { code: -32602, message: 'missing threadId' } });
+    }
+    if (method === 'thread/start') {
+      return send({ id, result: { thread: { id: 't-steer' }, cwd,
+        sandbox: { type: 'dangerFullAccess' }, approvalPolicy: 'never', approvalsReviewer: 'user' } });
+    }
+    if (method === 'turn/start') {
+      startedInputs.push(params.clientUserMessageId);
+      const turn = { id: `turn-${startedInputs.length}`, status: 'inProgress', items: [] };
+      const reply = () => { send({ id, result: { turn } }); send({ method: 'turn/started', params: { turn } }); };
+      if (startedInputs.length === 2) { releaseSecondTurn = reply; secondTurnSent.resolve(); return; }
+      return reply();
+    }
+    if (method === 'turn/steer') { steerAttempts++; return send({ id, error: { code: -32602, message: 'turn already ended' } }); }
+    if (method === 'thread/read') return send({ id, result: { thread: { id: 't-steer', status: { type: 'idle' } } } });
+    if (method === 'thread/turns/list') {
+      return send({ id, result: { data: [{ id: 'turn-1', status: 'failed', items: [], error: { codexErrorInfo: 'usageLimitExceeded' } }] } });
+    }
+    send({ id, result: {} });
+  });
+  const resetDone = Promise.withResolvers();
+  const runtime = createCodexRuntime({
+    resolveExecutable: async () => 'fake-only', spawnProcess: () => child, stopChild: async () => {},
+    resetAtLimit: async () => {
+      resets++;
+      await secondTurnSent.promise;
+      queueMicrotask(() => resetDone.resolve());
+      return { status: 'redeemed', outcome: 'reset', remaining: 1, confirmed: true };
+    },
+  }).create({ owner: 'gui', cwd, env: { CODEX_HOME: cwd } }, event => events.push(event));
+  t.after(() => runtime.close());
+  await runtime.start();
+  await runtime.send({ clientMessageId: 'msg-1', text: 'first' });
+  const secondPromise = runtime.send({ clientMessageId: 'msg-2', text: 'second' });
+  // resetAtLimit resolves while msg-2's turn/start is still in flight; startingTurn blocks a duplicate msg-1 retry.
+  await resetDone.promise;
+  await Promise.resolve();
+  assert.deepEqual(startedInputs, ['msg-1', 'msg-2']);
+  releaseSecondTurn();
+  const second = await secondPromise;
+  assert.equal(second.status, 'delivered');
+  assert.equal(steerAttempts, 1);
+  assert.equal(resets, 1);
+  assert.deepEqual(startedInputs, ['msg-1', 'msg-2']);
+  assert.deepEqual(events.filter(e => e.type === 'turn.started').map(e => e.payload.clientMessageId), ['msg-1', 'msg-2']);
+});
+
+test('events filter empty deltas and empty item/started, keep head-prefix cap, and avoid O(N^2) multi-summary copies', () => {
+  const seen = [], captured = [];
+  const events = createEvents({ projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, e => seen.push(e), () => 1, null, x => x, null,
+    (_turnId, _itemId, info) => captured.push(info));
+  events.notification('item/started', { item: { id: 'm1', type: 'agentMessage', text: '' } });
+  events.notification('item/started', { item: { id: 'p1', type: 'plan', text: '' } });
+  events.notification('item/started', { item: { id: 'r1', type: 'reasoning', summary: [] } });
+  events.notification('item/agentMessage/delta', { itemId: 'm1', delta: '' });
+  assert.equal(seen.length, 0);
+
+  // Multi-summaryIndex reasoning stops at 256 KiB head-prefix and merges only in snapshot/completed.
+  const limit = 256 * 1024;
+  events.notification('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 0, delta: 'a'.repeat(limit - 10) });
+  events.notification('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 1, delta: '1234567890EXTRA' });
+  const beforeCap = seen.length;
+  for (let i = 0; i < 200; i++) events.notification('item/reasoning/summaryTextDelta', { itemId: 'r1', summaryIndex: 2, delta: 'ignored' });
+  assert.equal(seen.length, beforeCap, 'deltas past 256 KiB emit nothing');
+  const expectedReasoning = 'a'.repeat(limit - 10) + '\n' + '123456789';
+  assert.equal(events.snapshot().items.find(item => item.itemId === 'r1').content.text, expectedReasoning);
+  events.notification('item/completed', { item: { id: 'r1', type: 'reasoning', summary: ['a'.repeat(limit - 10), '1234567890EXTRA', 'more'] } });
+  assert.equal(events.snapshot().items.find(item => item.itemId === 'r1').content.text, expectedReasoning);
+
+  // Agent message head-prefix stays identical across deltas and completion while captureReply keeps full text.
+  events.notification('item/agentMessage/delta', { itemId: 'm1', delta: 'H'.repeat(limit - 2) });
+  events.notification('item/agentMessage/delta', { itemId: 'm1', delta: '12TAIL' });
+  events.notification('item/agentMessage/delta', { itemId: 'm1', delta: 'MORE' });
+  const expectedMsg = 'H'.repeat(limit - 2) + '12';
+  assert.equal(events.snapshot().items.find(item => item.itemId === 'm1').content.text, expectedMsg);
+  assert.equal(captured.map(c => c.text).join(''), 'H'.repeat(limit - 2) + '12TAILMORE');
+  events.notification('item/completed', { item: { id: 'm1', type: 'agentMessage', text: 'H'.repeat(limit - 2) + '12TAILMORE' } });
+  assert.equal(events.snapshot().items.find(item => item.itemId === 'm1').content.text, expectedMsg);
 });

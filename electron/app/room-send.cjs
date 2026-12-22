@@ -266,7 +266,7 @@ function createRoomDelivery(deps) {
       return { target, runId: result.runId, status: previous && result === first ? 'resumed' : 'started',
         ...(role.access === 'scoped' && { accessNote: 'scope_required' }) };
     } catch (error) {
-      if (error?.conductorOff) return batch.item ?? wait(conductorOff);
+      if (error?.conductorOff) return batch.item ? null : wait(conductorOff);
       return fail(target, error?.message || '角色未能收到消息。', prior?.id);
     }
   };

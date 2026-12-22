@@ -549,7 +549,7 @@
       "reason": "Loads the three.js layer of a moving flowchart on the first one shown."
     },
     "electron/app/room-host.cjs": {
-      "digest": "dfda93102cf41d972d4ee2bcedc457df63b4891ca298193c4b98aba84fdb7c1d",
+      "digest": "a28899193a3b3243aaafc47bfc89999fd23d8521aa94474233f127f2c2eff949",
       "targets": [
         "integration/dispatch.cjs"
       ],
@@ -584,14 +584,14 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "b3400d9c98fda6ad8e04f6219ea4e3d7d8457e6d339712ad604e181de5f9a2bb"
+      "digest": "72a234f4964aef12b69e43997fa37be247923f4572ac92543b0f3fbdca7dd0fb"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
         "electron/features/memory/write.cjs"
       ],
       "reason": "The database loads its writer on demand for migrations, Claude input and transcript reply repair, and queued writes. Node's SQLite module also creates the pre-migration snapshot.",
-      "digest": "b84ddef54a968a0d4ccd711177dae135cf9130fe21bed59312850b43da99b7b1"
+      "digest": "ed96058017dba1e2a838755062a86f7786bdc418b4299d682d7acf66a0612613"
     },
     "electron/features/agy-acp/adapter.cjs": {
       "targets": [
@@ -693,7 +693,7 @@
       "reason": "Loads carried runtime, command naming, outbox and intercept modules beside the source or packaged helper. The desktop inventory also installs the dispatch memory module, run-steps modules and signed lead role manifest. The result companion is used only by an on-disk helper."
     },
     "electron/features/agents/role-definition.cjs": {
-      "digest": "54a5618797dc1ce91fcf2474757550f849bb06021672c37660a307395038a6bd",
+      "digest": "14e2e242457149599844649fc9900fc0c361f122e1b79f66e36db4f1ec1fe54c",
       "targets": [
         "electron/features/agents/owner-mention.mjs"
       ],
@@ -770,6 +770,13 @@
       ],
       "reason": "Loads the Antigravity session module for its process stop only when a usage read has to end its child, so reading usage does not load the session runtime.",
       "digest": "a206e3a3423753dafecd6f0851663ffb6093a83d649402fa7b51affc47ffc5dc"
+    },
+    "electron/features/codex-app-server/index.cjs": {
+      "targets": [
+        "electron/features/codex-app-server/history-pages.cjs"
+      ],
+      "reason": "Loads desktop history paging on demand when a non-dispatch session replays or loads older turns, keeping it out of the SSH dispatch runtime.",
+      "digest": "6d26474a6a9bccc6f5a2dac4d47e91a9dc16ce91048623c0c13b592f621f7635"
     }
   },
   "unresolvedImports": {

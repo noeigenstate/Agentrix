@@ -44,7 +44,7 @@ export function useTeamMemory(projectId: string, shown: boolean) {
   const [form, setForm] = useState<MemoryForm | null>(null);
   const [folded, setFolded] = useState<Record<string, boolean>>({});
   const [kind, setKind] = useState('');
-  const root = useRef<HTMLElement>(null), focusNext = useRef(''), alive = useRef(true), reads = useRef(0), readFor = useRef('');
+  const root = useRef<HTMLElement>(null), focusNext = useRef(''), alive = useRef(true), reads = useRef(0), readFor = useRef(''), projectRef = useRef(projectId);
   const reload = async () => {
     const mine = ++reads.current;
     readFor.current = projectId;
@@ -53,6 +53,12 @@ export function useTeamMemory(projectId: string, shown: boolean) {
     if (alive.current && mine === reads.current) setData({ ...next, ready: true, loading: false });
   };
   useEffect(() => { alive.current = true; return () => { alive.current = false; }; }, []);
+  // Another project starts from nothing: an open form, a message or an entry of the last one must never act on this one.
+  useEffect(() => {
+    if (projectRef.current === projectId) return;
+    projectRef.current = projectId; focusNext.current = '';
+    setData(START); setBusy(null); setFailure(null); setNotice(''); setForm(null); setFolded({}); setKind('');
+  }, [projectId]);
   // Read once when the dialog opens, for the tab's count, and again each time the tab is shown: a role may have proposed since.
   useEffect(() => { if (shown || readFor.current !== projectId) void reload(); }, [projectId, shown]);
   // After a card moved or a form closed, focus goes to what stands for it, so the keyboard never falls out of the dialog.
@@ -64,19 +70,22 @@ export function useTeamMemory(projectId: string, shown: boolean) {
 
   const run = async (target: string, action: Action, call: (api: TeamMemoryApi) => Promise<MemoryReceipt>, done: string) => {
     if (busy) return;
+    // An answer that comes after the owner went to another project changes nothing there.
+    const originProjectId = projectId, current = () => alive.current && projectRef.current === originProjectId;
     setBusy({ target, action }); setFailure(null); setNotice('');
     try {
       const receipt = await call(window.agentrix.teamMemory);
-      if (receipt?.available === false && receipt.locked && alive.current) return setForm({ kind: 'replace', id: target, locked: receipt.locked });
+      if (!current()) return;
+      if (receipt?.available === false && receipt.locked) return setForm({ kind: 'replace', id: target, locked: receipt.locked });
       if (receipt?.available === false) throw new Error(refusalText(receipt.reason));
       await reload();
-      if (!alive.current) return;
+      if (!current()) return;
       setForm(null); setNotice(done);
       focusNext.current = '[data-memory-notice]';
     } catch (error) {
-      if (alive.current) setFailure({ target, message: t('没有完成：{message}', { message: messageOf(error) }) });
+      if (current()) setFailure({ target, message: t('没有完成：{message}', { message: messageOf(error) }) });
     } finally {
-      if (alive.current) setBusy(null);
+      if (current()) setBusy(null);
     }
   };
   const submit = () => {

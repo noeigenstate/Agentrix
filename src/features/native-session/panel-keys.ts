@@ -6,7 +6,10 @@ type Shown = { readonly current: HTMLElement | null };
 const shown: Shown[] = [];
 export function showPanel(panel: Shown) {
   shown.push(panel);
-  return () => { shown.splice(shown.indexOf(panel), 1); };
+  return () => {
+    const at = shown.indexOf(panel);
+    if (at >= 0) shown.splice(at, 1);
+  };
 }
 
 // A window is on top when what is drawn at its centre is its own: one that is hidden, or lies under a dialog, a menu, the guide or a file preview, is not.

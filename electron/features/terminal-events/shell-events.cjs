@@ -287,6 +287,12 @@ function rememberNativeMessage(s, id, text, at) {
   s.nativeMessages.delete(oldest);
 }
 
+function confirmActivityInput(s, at) {
+  if (typeof at !== 'number' || !Number.isFinite(at)) return;
+  s.activityConfirmedInputAt = Math.max(s.activityConfirmedInputAt || 0, at);
+  s.activityInputAt = Math.max(s.activityInputAt || 0, s.activityConfirmedInputAt);
+}
+
 function trackNativeInput(deps, s, event) {
   const { type, payload, receivedAtMs, itemId } = event;
   if (type !== 'input.receipt' && (type !== 'item.upsert' || payload.kind !== 'user-message')) return;
@@ -313,7 +319,8 @@ function trackNativeInput(deps, s, event) {
   const delivered = s.completionWork?.notifications.delete(deliveredInput(id));
   if (status === 'consumed') {
     const ended = toTurn && s.activityRawSnapshot?.ended && s.activityRawSnapshot.turnId === event.turnId;
-    s.promptQueue.start(text, ended ? s.activityRawSnapshot.updatedAt : receivedAtMs, id);
+    const confirmed = s.promptQueue.start(text, ended ? s.activityRawSnapshot.updatedAt : receivedAtMs, id);
+    if (typeof confirmed === 'number') confirmActivityInput(s, ended ? s.activityRawSnapshot.updatedAt : confirmed);
   } else {
     s.promptQueue.cancel(text, receivedAtMs, id);
     return delivered;
@@ -382,8 +389,30 @@ function trackRestore(deps, terminalId, s, event, autoContinue) {
   }
 }
 
+function createNativeSession(deps, id, spec, project, event) {
+  const s = { nativeStructured: true, nativeSpec: spec, terminalId: id, projectId: project.id, sessionId: spec.sessionId, skillSessionId: spec.skillSessionId,
+    sessionKey: spec.sessionKey, controlCapability: spec.controlCapability, bootstrapFile: spec.bootstrapFile,
+    status: 'codex', ready: false, cliActive: true, agent: spec.agent, nativeMode: event.transport,
+    activitySince: (deps.now ?? Date.now)(), codexActivity: 'unknown', error: null, nativeMessages: new Map(), usageEnv: spec.env,
+    recordRun: (call, value) => deps.dashboard.run(project, call, value),
+    terminal: { kill: () => { void deps.nativeSessions.stop(id, event.runtimeSessionId).catch(deps.report); }, resize() {} },
+    gate: { dispose() {} },
+    actions: new deps.ActionLog(() => {}), conversation: new deps.ConversationLog(() => {}) };
+  bindNativeQueue(deps, project, s);
+  if (spec.switchHost) { deps.retainAgentState(s, spec.switchHost); delete spec.switchHost; }
+  deps.sessions.set(id, s);
+  deps.bindDispatchInbox(s, project);
+  return s;
+}
+
 function structuredEvent(deps, id, event, autoContinue) {
   if (event.replay || deps.quitting) return;
+  if (event.type === 'item.delta') {
+    const s = deps.sessions.get(id);
+    if (!s?.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId || !deps.nativeSpecs.get(id)) return;
+    deps.roleInputEvent?.(s, event);
+    return;
+  }
   if (event.type === 'switch.updated') {
     const s = deps.sessions.get(id);
     if (s && (!s.nativeRuntimeSessionId || s.nativeRuntimeSessionId === event.runtimeSessionId)) { s.switchState = event.payload; s.nativePathReason = event.payload.reason; }
@@ -395,18 +424,7 @@ function structuredEvent(deps, id, event, autoContinue) {
   let s = deps.sessions.get(id);
   if (!s || !s.nativeStructured || s.nativeRuntimeSessionId !== event.runtimeSessionId) {
     if (event.type !== 'session.state' || event.payload.state !== 'starting') return;
-    s = { nativeStructured: true, nativeSpec: spec, terminalId: id, projectId: project.id, sessionId: spec.sessionId, skillSessionId: spec.skillSessionId,
-      sessionKey: spec.sessionKey, controlCapability: spec.controlCapability, bootstrapFile: spec.bootstrapFile,
-      status: 'codex', ready: false, cliActive: true, agent: spec.agent, nativeMode: event.transport,
-      activitySince: (deps.now ?? Date.now)(), codexActivity: 'unknown', error: null, nativeMessages: new Map(), usageEnv: spec.env,
-      recordRun: (call, value) => deps.dashboard.run(project, call, value),
-      terminal: { kill: () => { void deps.nativeSessions.stop(id, event.runtimeSessionId).catch(deps.report); }, resize() {} },
-      gate: { dispose() {} },
-      actions: new deps.ActionLog(() => {}), conversation: new deps.ConversationLog(() => {}) };
-    bindNativeQueue(deps, project, s);
-    if (spec.switchHost) { deps.retainAgentState(s, spec.switchHost); delete spec.switchHost; }
-    deps.sessions.set(id, s);
-    deps.bindDispatchInbox(s, project);
+    s = createNativeSession(deps, id, spec, project, event);
   }
   s.nativeRuntimeSessionId = event.runtimeSessionId;
   s.nativeUsage ||= deps.createNativeUsage(spec.agent);
@@ -435,7 +453,7 @@ function structuredEvent(deps, id, event, autoContinue) {
       s.completionWork.begin(event.receivedAtMs);
       deps.store.expectCompletion(project.id, true, completion);
     }
-    s.activityInputAt = event.receivedAtMs;
+    confirmActivityInput(s, event.receivedAtMs);
     deps.applyActivity(project, s, { threadId: event.providerSessionId || event.runtimeSessionId, turnId: event.turnId, state: 'working', updatedAt: event.receivedAtMs });
   }
   if (event.type === 'turn.completed') {

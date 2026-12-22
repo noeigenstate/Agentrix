@@ -375,6 +375,31 @@ test('the graphics backend follows the platform and the Vulkan loader, and the s
   const run = (stdout, error = null) => (_file, args, _options, done) => { assert.deepEqual(args, ['--list-devices']); done(error, stdout, ''); };
   assert.deepEqual(await listDevices('llama-server', 'metal', { run: run(output) }), [{ id: 'MTL0', name: 'Apple M2' }]);
   assert.deepEqual(await listDevices('llama-server', 'vulkan', { run: run('', new Error('crash')) }), []);
+  // AbortSignal cancels an in-flight probe without waiting for the 15s timeout, and VoiceManager.close aborts it.
+  const preAborted = new AbortController(); preAborted.abort();
+  assert.deepEqual(await listDevices('llama-server', 'vulkan', { run: () => assert.fail('pre-aborted never spawns'), signal: preAborted.signal }), []);
+  const controller = new AbortController();
+  let killed = false, passedSignal;
+  const pending = listDevices('llama-server', 'vulkan', {
+    signal: controller.signal,
+    run: (_file, _args, options) => { passedSignal = options.signal; return { kill: () => { killed = true; } }; },
+  });
+  controller.abort();
+  assert.deepEqual(await pending, []);
+  assert.equal(passedSignal, controller.signal); assert.equal(killed, true);
+  let deviceSignal;
+  const closing = new VoiceManager({ directory: os.tmpdir(), hardware: { backend: 'vulkan', gpuName: null },
+    llamaAsset: { size: 1, kind: 'vulkan', sha256: 'x' },
+    llamaRuntime: { ensure: async () => {}, stop: async () => {}, close: async () => {} },
+    listDevices: (_binary, _backend, options) => {
+      deviceSignal = options?.signal;
+      return new Promise(resolve => { options?.signal?.addEventListener('abort', () => resolve([]), { once: true }); });
+    } });
+  closing.llamaReady = true;
+  const check = closing.checkDevices();
+  await closing.close();
+  await check;
+  assert.equal(deviceSignal?.aborted, true); assert.equal(closing.breaker.tripped, false);
 });
 
 test('a role started twice at once runs one server, and close stops what is starting and refuses new starts', async () => {

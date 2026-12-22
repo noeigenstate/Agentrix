@@ -105,7 +105,7 @@ test('a grouped Agent tab card opens its member’s window by the team it was dr
   assert.equal(rows.length, 2);
   const buttons = rows.map(row => elements(row.props.children).find(node => node.type === 'button'));
   assert.deepEqual(buttons.map(button => button?.props.className), ['activity-call-open activity-task-open', 'activity-call-open activity-task-open'], 'every task line opens its window');
-  assert.match(rows[1].props.title, /^Task dispatch:unavailable\n运行中 · [^\n]+\n推断\nGPT-6\.1-Sol · max · 快速\n看它在做什么$/);
+  assert.match(rows[1].props.title, /^Task dispatch:unavailable\n运行中 · [^\n]+\n推断\nGPT-6\.1-Sol · 最高 · 快速\n看它在做什么$/);
   const html = renderToStaticMarkup(rows[0]);
   assert.match(html, /^<li class="is-running"[^>]*><button[^>]*><span class="activity-row-icon"><svg data-icon="CircleNotch"><\/svg><\/span>/);
   assert.match(html, /<p><span class="activity-call-role">运行中<\/span>Task dispatch:team-open<\/p>/, 'the state word leads the one-line subject');

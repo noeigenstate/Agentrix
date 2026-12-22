@@ -7,13 +7,21 @@ import { DataToggle, Legend, MarkShape, Marker, useTip, useWidth } from './Chart
 import { markerEvery, nearest, runs, spreadLabels, trendSeries, type TrendCell, yScale } from './chart-math';
 import { dayLabel, modelTitle, NONE, percent } from './format';
 import { useModels } from './model-look';
+import { Empty } from './Panel';
 import { ScrollRegion } from './ScrollRegion';
 
 const HEIGHT = 220, LEFT = 40, RIGHT = 136, TOP = 16, BOTTOM = 28, PLOT = HEIGHT - TOP - BOTTOM, LABEL_GAP = 14, MARK = 5, GUTTER = 16, NAME_MAX = 12;
 const clip = (name: string) => name.length > NAME_MAX ? `${name.slice(0, NAME_MAX - 1)}…` : name;
 const cellText = (cell: TrendCell) => cell ? t('{rate} · {count} 次任务', { rate: percent(cell.passRate), count: cell.tasks }) : NONE;
 
-export function TrendChart({ trend, models }: { trend: DashboardTrend; models: string[] }) {
+type TrendProps = { trend: DashboardTrend; models: string[] };
+
+// Models can come without a single day or week to draw: then there are no axes to lay out, only the sentence.
+export function TrendChart(props: TrendProps) {
+  return props.trend.buckets.length ? <Trend {...props} /> : <Empty>{t('这段时间没有任务，画不出走势。')}</Empty>;
+}
+
+function Trend({ trend, models }: TrendProps) {
   const [ref, width] = useWidth<SVGSVGElement>(), tip = useTip(), [hover, setHover] = useState<number | null>(null), { of } = useModels();
   const series = trendSeries(trend, models), { buckets } = trend;
   const plot = width - LEFT - RIGHT, step = buckets.length > 1 ? plot / (buckets.length - 1) : 0;

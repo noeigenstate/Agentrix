@@ -25,6 +25,17 @@ const LIMIT_REASONS = new Set(['credits_exhausted', 'account_limit']), REFUSED_K
 const MINUTE = 60000, TRIAL = 600000, CLI_RECHECK = 10000;
 const MANAGED = { win32: 'C:\\Program Files\\ClaudeCode', darwin: '/Library/Application Support/ClaudeCode', linux: '/etc/claude-code' };
 
+function samePath(left, right, platform) {
+  return platform === 'win32' ? left.toLowerCase() === right.toLowerCase() : left === right;
+}
+
+function insideRoot(folder, root, paths, platform) {
+  const a = platform === 'win32' ? folder.toLowerCase() : folder;
+  const b = platform === 'win32' ? root.toLowerCase() : root;
+  if (a === b) return true;
+  return a.startsWith(b.endsWith(paths.sep) ? b : b + paths.sep);
+}
+
 // The settings files Claude Code reads for a session of this spec: the user's (where the session's own environment
 // puts its config folder), the managed policy, then each project folder from cwd up to the project root.
 function settingsChain({ cwd, worktree, projectRoot, env } = {}, platform = process.platform) {
@@ -33,9 +44,12 @@ function settingsChain({ cwd, worktree, projectRoot, env } = {}, platform = proc
   const config = inherited.CLAUDE_CONFIG_DIR || (home ? paths.join(home, '.claude') : null);
   const files = [...(config ? [paths.join(config, 'settings.json')] : []), paths.join(MANAGED[platform] || MANAGED.linux, 'managed-settings.json')];
   const start = paths.resolve(cwd || process.cwd()), root = paths.resolve(worktree || projectRoot || start);
-  for (let folder = start; folder === root || folder.startsWith(root + paths.sep); folder = paths.dirname(folder)) {
+  for (let folder = start; insideRoot(folder, root, paths, platform); ) {
     files.push(paths.join(folder, '.claude', 'settings.json'), paths.join(folder, '.claude', 'settings.local.json'));
-    if (folder === root) break;
+    if (samePath(folder, root, platform)) break;
+    const parent = paths.dirname(folder);
+    if (samePath(parent, folder, platform)) break;
+    folder = parent;
   }
   return files;
 }
@@ -157,7 +171,13 @@ function createResolver({ keySaved, keyVersion = () => 0, inspectCli, now = Date
   // What stops a session on the route it would take: billing is the key's, the limit here is the sign-in's. `running`:
   // the facts for a session already on its way, which a billing refusal holds while Claude Code itself rewrites settings
   // files (/model, "always allow"): N1 is about the next new session.
-  function held(scope = '', card = null, { running = false } = {}) {
+  function held(scope = '', card = null, { running = false, billingPath = null } = {}) {
+    if (billingPath === 'api') {
+      const hasKey = keySaved();
+      return [cliFact(cliLatest, now()), hasKey && (facts.get('key', KEY) || facts.get('key', TESTED)),
+        hasKey && facts.get('billing', scope, { anyFingerprint: running }), hasKey && facts.get('limit', KEY),
+        card && facts.get('rate', card)].filter(Boolean);
+    }
     const keyed = route() === 'api';
     return [cliFact(cliLatest, now()), keyed && facts.get('billing', scope, { anyFingerprint: running }), !keyed && facts.get('limit', PLAN),
       card && facts.get('rate', card)].filter(Boolean);

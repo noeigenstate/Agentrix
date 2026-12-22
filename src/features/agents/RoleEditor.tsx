@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type R
 import type { RoleConfig, RoleDefinition, Seat, SeatMap, SeatModel, TeamRole } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
-import { fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
+import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
 import {
   checkTeamRules, nextRoleId, normalizeRoleText, ROLE_TEXT_LIMITS, validCustomRoleId,
@@ -178,7 +178,7 @@ function RoleModel({ catalog, seat, inherited, update }: {
   return <div className="seats-role-model">
     <Select label={t('模型')} value={seat?.model ?? ''} options={options} onChange={choose} />
     {seat && selected && <>
-      <Select label={t('强度')} value={seat.effort} options={selected.efforts.map(effort => ({ value: effort, label: effort }))}
+      <Select label={t('强度')} value={seat.effort} options={selected.efforts.map(effort => ({ value: effort, label: effortWord(effort, t) }))}
         onChange={effort => update({ ...seat, effort })} />
       <RoleFast seat={seat} row={selected} update={update} />
     </>}

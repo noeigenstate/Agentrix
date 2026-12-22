@@ -212,6 +212,10 @@ function createRoomHistory({ userData, memory, findTerminal, getSession, legacyA
       forgetting.add(terminalId);
       queueMicrotask(() => release(terminalId));
     },
+    projectIdOf(terminalId) {
+      if (!loaded()) return null;
+      return findTerminal(terminalId)?.project?.id ?? null;
+    },
     context(projectId, terminalId) {
       const { active, project, room } = historyScope(projectId, terminalId), session = getSession(terminalId);
       const conversation = active?.conversation ?? active?.id;

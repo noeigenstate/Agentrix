@@ -58,9 +58,10 @@ function mcpTool(name) {
 // The conductor's role tools and the project record tools beside them (integration/role-tools.cjs) in each CLI's spelling,
 // the same names src/shared/role-steps.ts roleToolOf reads; change both together.
 // answer_role is retired; it stays so older conversations still read its calls as role steps.
-const ROLE_TOOLS = ['start_role', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'];
+const ROLE_TOOLS = ['start_role', 'start_roles', 'suggest_scope', 'waive_check', 'long_wait', 'reply_owner', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role'];
 const RECORD_TOOLS = new Set(['plan_task', 'update_task', 'record_commit', 'sync_ci', 'watch_ci', 'cancel_ci_watch', 'report_bug', 'update_bug', 'memory_search', 'memory_get', 'task_board',
   'file_history', 'check_result', 'my_task', 'update_my_task', 'propose_memory', 'finish_role']);
+const RUN_RESULT_TOOLS = new Set(['start_role', 'start_roles', 'wait_roles', 'stop_role', 'role_result', 'roles_status', 'answer_role']);
 const ROLE_NAMES = new Map(['agentrix', 'agentrix_role'].flatMap(server => [...ROLE_TOOLS, ...RECORD_TOOLS].flatMap(tool =>
   [`mcp__${server}__${tool}`, `${server}.${tool}`, `mcp_${server}_${tool}`].map(name => [name, tool]))));
 const word = value => (typeof value === 'string' && value.trim() ? clip(value, 240) : undefined);
@@ -85,7 +86,10 @@ function roleRow(row) {
   // Only results kept by older versions say a run waits on an answer (waiting or menu).
   return { ...Object.fromEntries(kept), ...(row.waiting != null || row.menu != null ? { waiting: true } : {}) };
 }
-const ROLE_RUNS = value => Array.isArray(value) ? value.map(roleRow) : Array.isArray(value?.roles) ? { roles: value.roles.map(roleRow) } : roleRow(value);
+const ROLE_RUNS = value => Array.isArray(value) ? value.map(roleRow)
+  : Array.isArray(value?.roles) ? { roles: value.roles.map(roleRow) }
+  : Array.isArray(value?.started) ? { started: value.started.map(roleRow) }
+  : roleRow(value);
 // Codex's script tool heads what the script printed with these lines.
 const SCRIPT_HEAD = /^(?:Script \w+|Wall time [\d.]+ seconds|Output:)$/;
 // What a role call returned, for its step: the runs it named as JSON (ROLE_RUNS), for a record call only { available: false } when the project record
@@ -99,6 +103,7 @@ function roleOutput(result, failed, call) {
     // Codex can hand back the MCP result itself, its text parts inside content.
     if (Array.isArray(value?.content)) return roleOutput(value.content, failed || value.isError === true, call);
     if (RECORD_TOOLS.has(call)) { if (value?.available === false) return JSON.stringify({ available: false }); continue; }
+    if (!RUN_RESULT_TOOLS.has(call)) continue;
     const runs = value && typeof value === 'object' ? ROLE_RUNS(value) : null;
     if (runs) return JSON.stringify(runs);
   }

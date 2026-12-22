@@ -2,13 +2,18 @@
 // messages not yet in the conversation, the agent at work, the latest round's result, the quoted message, the scroll that follows the newest step and
 // the window of the latest blocks that grows a page as the owner reaches its top,
 // and the message box's own helpers: the memory of what was sent (↑ ↓), the command list (/) and the @ list (team members and files), with the
-// marks of the members a message goes to and its bubble; and the cards of the pictures, pages and videos a text names.
+// marks of the members a message goes to and its bubble; and the cards of the pictures, pages and videos a text names, what a click on a path in it
+// does (plain, or with the modifier) and its words without the closing 【交付】 block.
 export { AgentMark, TimelineStep } from './Timeline';
 export { InsertEnter, useInsertEnter } from './insert-enter.ts';
 // The steps' arrival motion goes with them wherever a view draws them (Timeline.tsx is loaded bare by tests, so it imports no style).
 import './reading-motion.css';
 export { FileCards } from './FileCards';
 export { replyFiles } from './reply-files';
+export { openReplyLink } from './reply-links.ts';
+export { useReadingPaths } from './useReadingPaths';
+export { openLinkInPopup } from '../files/file-popup.ts';
+export { withoutDelivery } from '../home/delivery.ts';
 export { Markdown } from './Markdown';
 export { DeliveryNotes, missedWords, PendingPromptEntries, RoomTo, UserImages, UserMessage, withRoomSent, type DeliveryNote, type MessageEntry,
   type SentActions } from './PendingPromptEntries';

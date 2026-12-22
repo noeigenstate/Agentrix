@@ -57,7 +57,7 @@ export const RoomGroups = memo(function RoomGroups({ groups, projectId, terminal
   return <ConversationDecorations.Provider value={READ_ONLY}>
     {parts.map(part => part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
       : part.kind === 'room' ? <RoomLiveItem key={part.key} item={part.item} projectId={projectId} terminalId={terminalId} onError={onError} />
-      : part.kind === 'unconfirmed' ? <TimelineStep key={part.key} at={part.entry.at} kind="user" who={t('来源未确认的输入')} mark={<Question size={18} />} latest={false}>
+      : part.kind === 'unconfirmed' ? <TimelineStep key={part.key} at={part.entry.at} kind="user" who={t('来源未核实的消息')} mark={<Question size={18} />} latest={false}>
         <div className="reading-user room-unconfirmed">{part.entry.text && <p>{part.entry.text}</p>}{part.entry.images && <UserImages images={part.entry.images} />}</div>
       </TimelineStep>
       : <ConversationFeed key={part.key} entries={part.entries} agent={part.agent} projectId={projectId} live={false} model={part.model}

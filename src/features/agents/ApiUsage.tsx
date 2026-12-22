@@ -22,6 +22,7 @@ import { clockWords, consoleCheck, money, noticeWords, windowWords } from '../na
 import { Metric, resetTime } from './Metric';
 import { brandIconOf } from './AgentBrandIcon.ts';
 import { displayedSeat } from './routing-seats.ts';
+import { followSeats } from './routing-store.ts';
 import { cliUpdatesSnapshot, openAgentsSettings, subscribeCliUpdates } from '../../shared/cli-updates.ts';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
 import './activity-pane.css';
@@ -227,21 +228,8 @@ function useSeats(projectId: string | undefined, terminalId: string, sessionId: 
   const [info, setInfo] = useState<SeatsInfo | null>(null);
   // A new session of the same terminal keeps the last answer until its own comes.
   useEffect(() => setInfo(null), [projectId, terminalId]);
-  useEffect(() => {
-    const api = typeof window === 'undefined' ? undefined : window.agentrix;
-    if (!api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request;
-      void api.routingSeats(projectId ?? null, terminalId).then(
-        next => { if (active && request === mine) setInfo(next); },
-        () => { if (active && request === mine) setInfo(null); },
-      );
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
-  }, [projectId, terminalId, sessionId]);
+  useEffect(() => globalThis.window?.agentrix ? followSeats(projectId ?? null, terminalId, setInfo) : undefined,
+    [projectId, terminalId, sessionId]);
   return info;
 }
 

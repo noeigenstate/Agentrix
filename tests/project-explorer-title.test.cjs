@@ -278,3 +278,95 @@ test('Shift+arrow runs grow and shrink around the row they started from', () => 
   assert.deepEqual(down(down(down(twice))).selected, ['c', 'd']);
   assert.equal(state.moveSelection(twice, order, 1).pivot, undefined, 'a plain arrow ends the run');
 });
+
+const row = (name, level) => ({ name, getAttribute: () => String(level), focus() { document.activeElement = this; } });
+const pressed = (key, extra) => ({ key, defaultPrevented: false, preventDefault() { this.defaultPrevented = true; }, stopPropagation: noop, ...extra });
+const words = { t: (value, values = {}) => value.replace(/\{(\w+)\}/g, (_, key) => values[key]) };
+
+test('the file tree is one Tab stop: its first row, then the row last focused, and the first again once that row goes', async t => {
+  let read;
+  stubGlobals(t, { document: { activeElement: null }, window: { agentrix: { listDirectory: () => (read = Promise.resolve({ ok: true,
+    value: { entries: ['a', 'b'].map(name => ({ name, path: name, kind: 'file' })), nextOffset: null, total: 2 } })) } } });
+  const mocks = { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './file-icons': { fileIcon: noop }, './entry-noise': { isCache: noop, isQuiet: noop },
+    './ExplorerFileActions': {}, './tree-reveal.ts': {}, './GitPanel': {}, './git-status': {}, './useGitStatus': {}, './i18n': words };
+  const root = hookHarness('src/features/files/ProjectExplorer.tsx', mocks), leaf = hookHarness('src/features/files/ProjectExplorer.tsx', mocks);
+  let stop = null, filled;
+  const setTabStop = value => { stop = typeof value === 'function' ? value(stop) : value; };
+  const props = { projectId: 'p', entry: { name: 'p', path: '', kind: 'directory' }, depth: -1, expanded: new Set(), revision: 0, enabled: true, selectedFile: null, hideNoise: false,
+    selected: new Set(), decorations: new Map(), reveal: null, onListingChanged: noop, tabStop: stop, setTabStop, setFilled: value => { filled = value; } };
+  root.render('TreeNode', props);
+  assert.equal(filled, false, 'without a row the tree itself is the stop');
+  await read; await null;
+  const children = elements(root.render('TreeNode', props).result).filter(node => node.type.name === 'TreeNode');
+  assert.equal(filled, true);
+  const button = (child, view = hookHarness('src/features/files/ProjectExplorer.tsx', mocks)) =>
+    elements(view.render('TreeNode', { ...child.props, tabStop: stop }).result).find(node => node.props.role === 'treeitem');
+  const stops = () => children.map(child => button(child).props.tabIndex);
+  assert.deepEqual(stops(), [0, -1]);
+  button(children[1]).props.onFocus();
+  assert.deepEqual([stop, stops()], ['b', [-1, 0]]);
+  button(children[1], leaf); leaf.dispose();
+  assert.deepEqual([stop, stops()], [null, [0, -1]]);
+  // The arrows go from row to row.
+  const rows = [row('a', 1), row('b', 1)], tree = { querySelectorAll: () => rows };
+  rows[0].closest = () => tree;
+  button(children[0]).props.onKeyDown(pressed('ArrowDown', { currentTarget: rows[0] }));
+  assert.equal(document.activeElement, rows[1]);
+  root.dispose();
+});
+
+test('the file menu opens inside the window on its first item, moves by arrows, keeps the file keys, and gives the focus back to its row', async t => {
+  const listeners = new Map(), claims = [], copied = [], items = ['open', 'copy', 'delete'].map(name => row(name, 0)), target = { ...row('a.txt', 1), dataset: { nodePath: 'a.txt' } };
+  stubGlobals(t, { document: { activeElement: null, addEventListener: (name, run) => listeners.set(name, run), removeEventListener: name => listeners.delete(name) },
+    window: { innerWidth: 1000, innerHeight: 700, getSelection: () => null, agentrix: { onFileProgress: () => noop, getFileProgress: async () => ({ ok: true, value: null }),
+      fileTreeFocus: (_id, on) => claims.push(on), copyEntries: async (_id, paths) => { copied.push(paths); return { ok: true, value: { count: 1 } }; } } } }, () => view.dispose());
+  const jsx = require('react/jsx-runtime'), box = { style: {}, offsetWidth: 250, offsetHeight: 400, contains: () => false, querySelector: () => items[0], querySelectorAll: () => items };
+  const view = hookHarness('src/features/files/ExplorerFileActions.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), 'react-dom': { createPortal: node => node },
+    './i18n': words, './platform': { commandShortcut: key => key },
+    'react/jsx-runtime': { ...jsx, jsxs: (type, props) => { if (props.role === 'menu') props.ref.current = box; return jsx.jsxs(type, props); } } });
+  const project = { id: 'p', name: 'P', kind: 'local' }, render = () => view.render('useExplorerFileActions', project, noop, noop, noop, noop).result;
+  const files = render(), menu = () => elements(render().overlays).find(node => node.props.role === 'menu');
+  files.tree.current = { querySelectorAll: () => [target], contains: () => true, focus: () => assert.fail('the row is there to take the focus') };
+  const open = () => { render().contextMenu({ name: 'a.txt', path: 'a.txt', kind: 'file' }, { preventDefault: noop, stopPropagation: noop, clientX: 990, clientY: 690 }); return menu(); };
+  open();
+  assert.deepEqual([box.style, document.activeElement.name], [{ left: '742px', top: '292px' }, 'open']);
+  const press = (key, extra) => menu().props.onKeyDown(pressed(key, { currentTarget: box, ...extra }));
+  for (const [key, name] of [['ArrowUp', 'delete'], ['ArrowDown', 'open'], ['End', 'delete'], ['Home', 'open']]) { press(key); assert.equal(document.activeElement.name, name, key); }
+  listeners.get('keydown')(pressed('Escape'));
+  assert.deepEqual([menu(), document.activeElement], [undefined, target]);
+  open(); press('c', { ctrlKey: true });
+  assert.deepEqual([copied, menu(), document.activeElement], [[['a.txt']], undefined, target], 'Ctrl+C in the menu copies its entry');
+  open(); listeners.get('pointerdown')({ target: {} });
+  assert.deepEqual([menu(), claims.at(-1)], [undefined, false], 'a press outside gives the file keys back');
+});
+
+test('the more menu of the file actions takes the focus, moves by arrows and gives it back on Escape', t => {
+  const listeners = new Map(), items = ['folder', 'paste'].map(name => row(name, 0)), trigger = row('trigger', 0);
+  const { render } = explorerView(t);
+  stubGlobals(t, { document: { activeElement: null, addEventListener: (name, run) => listeners.set(name, run), removeEventListener: name => listeners.delete(name) } });
+  render({}).find(node => node.props['aria-label'] === '资源管理器').props.onClick();
+  const find = test => render({}).find(test), menu = () => find(node => node.props.role === 'menu');
+  find(node => node.props.className === 'explorer-more').props.ref.current = { contains: () => false, querySelector: selector => selector.includes('haspopup') ? trigger : items[0] };
+  const open = () => { find(node => node.props['aria-haspopup'] === 'menu').props.onClick(); return menu(); };
+  open();
+  assert.equal(document.activeElement, items[0]);
+  listeners.get('keydown')(pressed('Escape'));
+  assert.deepEqual([menu(), document.activeElement], [undefined, trigger]);
+  open().props.onClick({ detail: 1 });
+  assert.deepEqual([menu(), document.activeElement], [undefined, items[0]], 'a pointer’s click does not hold the actions shown');
+});
+
+test('a picture larger than the window zooms with + and =, and fits again with - and 0; app zoom keys are left alone', t => {
+  const listeners = new Map();
+  stubGlobals(t, { window: { addEventListener: (name, run) => listeners.set(name, run), removeEventListener: name => listeners.delete(name) } }, () => view.dispose());
+  const view = hookHarness('src/features/files/FilePopup.tsx', { '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './FilePreview': {}, './file-popup': {}, './i18n': words });
+  const draw = () => view.render('Picture', { url: 'x.png', name: 'x.png' }).result;
+  const press = (key, extra) => { const event = pressed(key, extra); listeners.get('keydown')?.(event); return event.defaultPrevented; };
+  const picture = draw(), img = { naturalWidth: 2000, naturalHeight: 1000, clientWidth: 800, clientHeight: 400 }, box = { scrollWidth: 2000, clientWidth: 800, scrollHeight: 1000, clientHeight: 600 };
+  assert.equal(press('+'), false, 'a picture shown whole has nothing to zoom');
+  picture.props.ref.current = box; picture.props.children.props.ref.current = img; picture.props.children.props.onLoad(); draw();
+  const full = () => draw().props.className.includes('is-full');
+  assert.deepEqual([press('=', { ctrlKey: true }), full()], [false, false]);
+  for (const [key, zoomed] of [['+', true], ['-', false], ['=', true], ['0', false]]) assert.deepEqual([press(key), full()], [true, zoomed], key);
+  assert.deepEqual([box.scrollLeft, box.scrollTop], [600, 200], 'its middle shows');
+});

@@ -14,9 +14,10 @@ import { memberMark, offlineWords, stuckWords, timeRuns, type MemberMark } from 
 import { callModelName } from '../../shared/call-model-name';
 import { agentIdForLabel } from '../../shared/agent-label.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
-import { baseSeatId, formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
+import { baseSeatId, formatReplicaName, replicaOfSeat, roleName } from '../../shared/role-steps.ts';
+import { useTeam } from '../../shared/useSeatNames.ts';
 import { brandIconOf } from './AgentBrandIcon';
-import { failureText } from './AgentCalls';
+import { effortWord, failureText } from './AgentCalls';
 import { agentOfModel, resolveSeatId } from './routing-seats.ts';
 import { callSources, projectCalls, useClock, type CallRow } from './subagent-splits.ts';
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
@@ -25,15 +26,17 @@ import {
   isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
-import { Markdown } from '../reading/feed-parts';
+import { FileCards, Markdown, openLinkInPopup, openReplyLink, replyFiles, useReadingPaths, withoutDelivery } from '../reading/feed-parts';
 import { RoomTalkMessage, useRunTalk, type TalkMessage } from '../room/RoomTalk';
 import './member-window.css';
 
+// Under the popup a file card opens (.file-popup-overlay, 60): at the style sheet's 300 the file would open behind this window.
+const UNDER_POPUP = { zIndex: 59 };
 const DOT: Record<TaskState, string> = { starting: 'is-starting', running: 'is-running', waiting: 'is-waiting', done: 'is-done', failed: 'is-failed', stopped: 'is-failed' };
 // The head's one mark on the avatar, the member list's colours (src/shared/member-state.ts); offline draws a clock instead.
 const HEAD_DOT: Record<Exclude<MemberMark, 'offline'>, string> = { awaiting: 'is-waiting', stuck: 'is-stuck', working: 'is-running', online: 'is-done' };
 // Tab's stops in the window; a table or a code block of the report is one while it scrolls sideways (Chromium's focusable scrollers).
-const FOCUSABLE = 'button:not(:disabled), a[href], [tabindex="0"], .reading-markdown :is(table, pre)';
+const FOCUSABLE = 'button:not(:disabled, [tabindex="-1"]), a[href], [tabindex="0"], .reading-markdown :is(table, pre)';
 const tabStop = (node: HTMLElement) => !/^(?:TABLE|PRE)$/.test(node.tagName) || node.scrollWidth > node.clientWidth;
 
 // The member's live calls and those that ended while the window was open (each with the moment it was last seen live).
@@ -81,7 +84,7 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
   const shown = row || layout.pinned, status = headStatus(member, live, state === 'waiting');
-  return <div className="member-window-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
+  return <div className="member-window-overlay" style={UNDER_POPUP} onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
       <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} status={status}
         onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
@@ -117,7 +120,7 @@ function WindowHead({ id, name, seat, member, row, info, status: { mark, words }
   id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; status: ReturnType<typeof headStatus>;
   onMention?: () => void; onClose: () => void;
 }) {
-  const model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
+  const model = row ? [row.call.agent, callModelName(row.call), effortWord(row.call.effort)].filter(Boolean).join(' · ') : seatModel(info, seat);
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
   return <header className="member-window-head">
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
@@ -138,13 +141,22 @@ const durationOf = (startedAt: number | null, endedAt: number | null, now: numbe
 };
 
 function TaskList({ name, tasks, selected, now, onPick }: { name: string; tasks: readonly CallRow[]; selected: CallRow | null; now: number; onPick: (key: string) => void }) {
+  // One Tab stop, the chosen task; the arrows, Home and End choose another and take the focus along.
+  const keys = (event: KeyboardEvent<HTMLUListElement>) => {
+    const at = tasks.findIndex(row => row === selected), last = tasks.length - 1, next = at === last ? 0 : at + 1, previous = at > 0 ? at - 1 : last;
+    const target = ({ ArrowRight: next, ArrowDown: next, ArrowLeft: previous, ArrowUp: previous, Home: 0, End: last } as Record<string, number>)[event.key];
+    if (target === undefined) return;
+    event.preventDefault();
+    onPick(taskKey(tasks[target]));
+    event.currentTarget.querySelectorAll<HTMLButtonElement>('[role="tab"]')[target]?.focus();
+  };
   return <nav className="member-window-tasks" aria-label={t('{name} 正在做的任务', { name })}>
     <h3>{t('正在做 ({count})', { count: tasks.filter(isLiveRow).length })}</h3>
-    <ul role="tablist" aria-orientation="vertical">{tasks.map(row => {
+    <ul role="tablist" aria-orientation="vertical" onKeyDown={keys}>{tasks.map(row => {
       const state = rowState(row), time = durationOf(row.item.startedAt, row.item.endedAt, now), replica = replicaOfSeat(row.item.seat);
       const title = replica ? `#${replica} · ${row.item.title}` : row.item.title;
       return <li key={taskKey(row)} role="presentation">
-        <button type="button" role="tab" aria-selected={row === selected} className="member-window-task" title={title} onClick={() => onPick(taskKey(row))}>
+        <button type="button" role="tab" aria-selected={row === selected} tabIndex={row === selected ? 0 : -1} className="member-window-task" title={title} onClick={() => onPick(taskKey(row))}>
         <i className={`member-window-dot ${DOT[state]}`} aria-hidden="true" /><span className="member-window-task-title">{title}</span>{time && <time>{time}</time>}
         <span className={`member-window-task-sub ${DOT[state]}`}>{t(STATE_WORDS[state])}</span>
       </button></li>;
@@ -193,7 +205,8 @@ function Stages({ progress }: { progress: NonNullable<RunView['progress']> }) {
   </>;
 }
 
-// The controls a reply's Markdown carries work in the report as in the conversation: a code block's 源码 and 复制, and a web address, which opens outside.
+// The controls a reply's Markdown carries work in the report as in the conversation: a code block's 源码 and 复制, and a link: a web address opens
+// outside, a file in the open project's file tree or else in the popup over this window.
 function reportClick(event: MouseEvent, projectId: string, onError: (message: string | null) => void) {
   const at = (selector: string) => (event.target as Element).closest<HTMLElement>(selector), toggle = at('[data-code-source]'), button = at('[data-copy-code]');
   const told = (result: { ok: true } | { ok: false; error: string }) => { onError(result.ok ? null : result.error); return result.ok; };
@@ -206,13 +219,31 @@ function reportClick(event: MouseEvent, projectId: string, onError: (message: st
     });
     return;
   }
-  const link = at('a[href]'), href = link?.getAttribute('href') ?? '';
-  if (link) event.preventDefault();
-  if (/^https?:\/\//i.test(href)) void window.agentrix.openLink(projectId, href).then(told);
+  const link = at('a[href]');
+  if (!link) return;
+  event.preventDefault(); onError(null);
+  const href = link.getAttribute('data-reading-path') || link.getAttribute('href') || '';
+  if (href) void openReplyLink(projectId, href, new Map(), target => void openLinkInPopup(projectId, target, onError), onError);
 }
 
-// What the finished run left: its reason (when it did not finish), its report laid out as a reply of the conversation is (its words as the role wrote
-// them: a feed of its own, reading.css) and the time it took.
+// The report without the lead's mark it opens with ("@总指挥 …"), as the room's card shows it: by the team's name or the built-in one, in either language.
+const escaped = (word: string) => word.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function withoutLeadMark(report: string, lead: string) {
+  const names = [...new Set([lead, t('总指挥'), '总指挥', 'Orchestrator'])].sort((a, b) => b.length - a.length).map(escaped).join('|');
+  return report.replace(new RegExp(`^\\s*@(?:${names})(?=[\\s:：,，]|$)[\\s:：,，]*`, 'i'), '');
+}
+
+// The report laid out as a reply of the conversation is (a feed of its own, reading.css; a paragraph that calls the owner set apart), without the
+// 【交付】 block that closes it, and the pictures and pages the whole report names, that block's too, as the room's card shows them.
+function ReportWords({ report, agent, projectId, onError }: { report: string; agent: RunView['agent']; projectId: string; onError: (message: string | null) => void }) {
+  const team = useTeam(projectId), pathLinks = useReadingPaths(projectId, onError), files = replyFiles(report);
+  const words = withoutDelivery(withoutLeadMark(report, roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥')));
+  return <div className="member-window-report-text conversation-feed" data-agent={agent} {...pathLinks} onClick={event => reportClick(event, projectId, onError)}>
+    {words && <Markdown text={words} ownerAsk />}
+    {files.length > 0 && <FileCards projectId={projectId} files={files} renderMarkdown={text => <Markdown text={text} />} onError={onError} quiet compact />}</div>;
+}
+
+// What the finished run left: its reason (when it did not finish), its report, and the time it took.
 function Report({ view, row, state, time, projectId }: { view: RunView | null; row: CallRow | null; state: TaskState; time: string | null; projectId: string }) {
   const [trouble, setTrouble] = useState<string | null>(null);
   const failure = row?.item.failure ?? view?.failure, reason = failure ? failureText(failure) : null;
@@ -221,8 +252,7 @@ function Report({ view, row, state, time, projectId }: { view: RunView | null; r
   return <section className="member-window-report">
     <h3>{t(bad ? '最终汇报 · 没做完' : '最终汇报')}</h3>
     {reason && <p className="member-window-reason">{reason}</p>}
-    {view?.report && <div className="member-window-report-text conversation-feed" data-agent={view.agent} onClick={event => reportClick(event, projectId, setTrouble)}>
-      <Markdown text={view.report} /></div>}
+    {view?.report && <ReportWords report={view.report} agent={view.agent} projectId={projectId} onError={setTrouble} />}
     {trouble && <p className="member-window-error" role="alert">{trouble}</p>}
     {time && <p className="member-window-facts">{t('用时 {time}', { time })}</p>}
   </section>;

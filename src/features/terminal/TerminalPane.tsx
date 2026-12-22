@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import { Terminal, type IBuffer, type IDisposable, type IEvent } from '@xterm/xterm';
 import { fitTerminal } from './terminal-fit';
@@ -325,6 +325,36 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   return { fit, disconnect, paste };
 }
 
+const MENU_EDGE = 8;
+
+// The open context menu: held inside the window at its own measured size, its first usable item focused. The arrows, Home and End move between its items;
+// Escape and Tab close it and give the focus back (refocus), a press outside only closes it. The keys are taken on their way down, before xterm, so none reaches the program.
+function useContextMenu(at: { x: number; y: number } | null, box: RefObject<HTMLDivElement | null>, close: (refocus: boolean) => void) {
+  useLayoutEffect(() => {
+    const menu = box.current;
+    if (!at || !menu) return;
+    // The layout size: the opening animation scales what getBoundingClientRect reads.
+    menu.style.left = `${Math.max(MENU_EDGE, Math.min(at.x, window.innerWidth - menu.offsetWidth - MENU_EDGE))}px`;
+    menu.style.top = `${Math.max(MENU_EDGE, Math.min(at.y, window.innerHeight - menu.offsetHeight - MENU_EDGE))}px`;
+    menu.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [at]);
+  useEffect(() => {
+    if (!at) return;
+    const dismiss = (event: PointerEvent) => { if (!box.current?.contains(event.target as Node)) close(false); };
+    const keys = (event: KeyboardEvent) => {
+      const closes = event.key === 'Escape' || event.key === 'Tab';
+      const items = [...box.current?.querySelectorAll<HTMLButtonElement>('button:not(:disabled)') ?? []], index = items.indexOf(document.activeElement as HTMLButtonElement);
+      const target = ({ ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: items.length - 1 } as Record<string, number>)[event.key];
+      if (!closes && (target === undefined || !items.length)) return;
+      event.preventDefault(); event.stopPropagation();
+      if (closes) close(true); else items[(target + items.length) % items.length].focus();
+    };
+    document.addEventListener('pointerdown', dismiss);
+    document.addEventListener('keydown', keys, true);
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keys, true); };
+  }, [at]);
+}
+
 export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpenLink, remote = false }: {
   id: string; sessionId: string | null; fontSize: number; focused: boolean; onError: (message: string) => void;
   onOpenLink: (id: string, target: string) => void;
@@ -357,18 +387,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     }
     void copy(rows.join('\n').trimEnd());
   };
-  useEffect(() => {
-    if (!menu) return;
-    const dismiss = (event: PointerEvent) => { if (!menuRef.current?.contains(event.target as Node)) setMenu(null); };
-    // Escape closes the menu and is the menu's alone: taken on its way down, before xterm, which holds the focus, sends it to the program.
-    const escape = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation(); setMenu(null); term.current?.focus();
-    };
-    document.addEventListener('pointerdown', dismiss);
-    document.addEventListener('keydown', escape, true);
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape, true); };
-  }, [menu]);
+  useContextMenu(menu, menuRef, refocus => { setMenu(null); if (refocus) term.current?.focus(); });
 
   useEffect(() => {
     if (!host.current || !sessionId) return;
@@ -421,7 +440,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     term.current = terminal;
     const contextMenu = (event: MouseEvent) => {
       event.preventDefault();
-      setMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 230)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - 180)), selection: terminal.getSelection() });
+      setMenu({ x: event.clientX, y: event.clientY, selection: terminal.getSelection() });
     };
     terminal.element?.addEventListener('contextmenu', contextMenu);
     let disposed = false;
@@ -510,8 +529,8 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
       const frame = requestAnimationFrame(() => {
         if (!term.current) return;
         // ResizeObserver fits after reveal settles; fitting while xterm is still paused can leave its viewport a row behind.
-        // Selecting a split through its controls must leave the keyboard on that control.
-        if (!host.current?.closest('.terminal-split')?.contains(document.activeElement)) term.current.focus();
+        // Selecting a split through its controls, or with the press that opened its menu, must leave the keyboard there.
+        if (!menuRef.current && !host.current?.closest('.terminal-split')?.contains(document.activeElement)) term.current.focus();
       });
       return () => cancelAnimationFrame(frame);
     }
@@ -522,7 +541,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     <button role="menuitem" disabled={!menu.selection} onClick={() => action(() => { void copy(menu.selection); })}>{t('复制')}<span>{commandShortcut('C')}</span></button>
     <button role="menuitem" onClick={() => action(copyAll)}>{t('复制全部终端文字')}</button>
     <button role="menuitem" onClick={() => action(() => term.current?.selectAll())}>{t('全选')}<span>{commandShortcut(isMac ? 'A' : 'Shift+A')}</span></button>
-    <div className="menu-divider" />
+    <div className="menu-divider" role="separator" />
     <button role="menuitem" onClick={() => action(() => { void connection.current?.paste(); })}>{t('粘贴')}<span>{commandShortcut('V')}</span></button>
   </div>, document.body)}</>;
 }

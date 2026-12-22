@@ -1,6 +1,8 @@
 const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+const { hookHarness } = require('./helpers/hook-harness.cjs');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 const { importsOf, usesWindowMember } = require('./helpers/source-structure.cjs');
 const fs = require('node:fs');
 const path = require('node:path');
@@ -437,4 +439,32 @@ test('a table the region cuts through hides the cut columns until they are whole
   const css = readCss('src/features/dashboard/dashboard.css');
   assertRule(css, '.sticky .is-cut', { color: 'transparent' });
   assertRule(css, '.sticky .is-cut *', { visibility: 'hidden' }, 'its cells keep their lines and show no value');
+});
+
+test('models without a single day to draw get the sentence, not a broken chart', () => zh(() => {
+  const html = panel(view({ summary: fixture({ trend: { unit: 'day', buckets: [], points: [] } }) }), '可靠性走势');
+  assert.match(html, /<p class="empty">这段时间没有任务，画不出走势。<\/p>/);
+  assert.doesNotMatch(html, /<svg class="chart|<table/);
+}));
+
+test('the region’s own write does not make it write again; a new width is measured afresh', t => {
+  // A pinned column of 100 and columns 500 wide in all; the last column's added room makes the table wider still.
+  const held = {}, writes = [];
+  let width = 400, observed;
+  const node = {
+    style: { setProperty: (name, value) => { writes.push(name); held[name] = value; }, removeProperty: name => { writes.push(name); delete held[name]; } },
+    get clientWidth() { return width; }, get offsetWidth() { return width; }, get scrollWidth() { return Math.max(width, held['--last-min'] ? 400 + parseFloat(held['--last-min']) : 500); },
+    getBoundingClientRect: () => ({ left: 0, width }), querySelector: () => ({ getBoundingClientRect: () => ({ width: 100 }) }), querySelectorAll: () => [],
+    addEventListener() {}, removeEventListener() {},
+  };
+  stubGlobals(t, { ResizeObserver: class { constructor(read) { observed = read; } observe() {} disconnect() {} } });
+  hookHarness('src/features/dashboard/ScrollRegion.tsx', { './i18n': { t: text => text } }, { useRef: () => ({ current: node }) }).render('ScrollRegion', { label: 'x' });
+  assert.deepEqual(held, { '--pin': '100px', '--last-min': '300px' });
+  writes.length = 0;
+  observed(); observed();
+  assert.deepEqual(writes, []);
+  width = 450; observed();
+  assert.equal(held['--last-min'], '350px');
+  width = 600; observed();
+  assert.equal(held['--last-min'], undefined, 'a table that fits needs no added room');
 });

@@ -1,8 +1,10 @@
 const { adapterOf } = require('../cli-adapters/registry.cjs');
 const { agentOfModel, baseSeatId } = require('../routing/seat-rules.mjs');
+const { nameOf } = require('../claude-runtime/decide.cjs');
 
 const isPlainObject = value => !!value && typeof value === 'object' && !Array.isArray(value);
 const usesClaudeApi = (resolveAdapter, agent) => resolveAdapter(agent)?.nativePolicy?.usesClaudeAvailability === true;
+const reasonName = value => typeof value === 'string' ? value.replace(/^claude\./, '') : nameOf(value);
 const ACCOUNT_FALLBACKS = Object.freeze({
   'claude-sdk': deps => deps.getClaudeAccounts?.()?.account ?? null,
   'codex-app-server': deps => [...(deps.getCodexAccounts?.()?.entries?.values?.() || [])][0]?.value ?? null,
@@ -10,10 +12,12 @@ const ACCOUNT_FALLBACKS = Object.freeze({
 
 function readClaudeApiFacts(claudeRuntime, projectId) {
   try {
-    const facts = claudeRuntime?.facts?.(projectId || '') || [];
+    const facts = claudeRuntime?.facts?.(projectId || '', null, { billingPath: 'api' }) || [];
+    const refusal = claudeRuntime?.route?.()?.refusal || null;
+    const all = refusal ? [...facts, refusal] : facts;
     return {
-      keyFact: facts.find(item => item?.name === 'key') || null,
-      limitFact: facts.find(item => item?.name === 'limit') || null,
+      keyFact: all.find(item => item?.name === 'key') || null,
+      limitFact: all.find(item => item?.name === 'limit') || null,
     };
   } catch {
     return { keyFact: null, limitFact: null };
@@ -60,7 +64,7 @@ function createStateReaders(deps) {
         const status = runtime?.credentials?.status?.();
         if (!status && !runtime) return null;
         const { keyFact } = readClaudeApiFacts(runtime, projectId);
-        const invalid = keyFact && ['invalid_key', 'key_forbidden'].includes(keyFact.reason);
+        const invalid = ['invalid_key', 'key_forbidden'].includes(reasonName(keyFact?.reason));
         return {
           ...(typeof status?.saved === 'boolean' ? { hasApiKey: status.saved } : {}),
           ...(invalid ? { apiKeyValid: false } : {}),
@@ -78,8 +82,9 @@ function createStateReaders(deps) {
     try {
       if (usesClaudeApi(resolveAdapter, agent) && billingPath === 'api') {
         const { limitFact } = readClaudeApiFacts(deps.getClaudeRuntime?.(), projectId);
-        if (limitFact && ['credits_exhausted', 'account_limit'].includes(limitFact.reason)) {
-          return { exhausted: true, reason: limitFact.reason, resetsAtMs: null };
+        const reason = reasonName(limitFact?.reason);
+        if (['credits_exhausted', 'account_limit'].includes(reason)) {
+          return { exhausted: true, reason, resetsAtMs: null };
         }
         return null;
       }
@@ -107,8 +112,8 @@ function watchClaudeApiRuntime(claudeRuntime, changed) {
   const check = () => {
     const saved = claudeRuntime.credentials?.status?.()?.saved === true;
     const { keyFact, limitFact } = readClaudeApiFacts(claudeRuntime, '');
-    const keyOk = saved && !(keyFact && ['invalid_key', 'key_forbidden', 'no_key'].includes(keyFact.reason));
-    const limited = !!(limitFact && ['credits_exhausted', 'account_limit'].includes(limitFact.reason));
+    const keyOk = saved && !['invalid_key', 'key_forbidden', 'no_key'].includes(reasonName(keyFact?.reason));
+    const limited = ['credits_exhausted', 'account_limit'].includes(reasonName(limitFact?.reason));
     if (keyOk !== keyOkPrev || limited !== limitedPrev) changed();
     keyOkPrev = keyOk;
     limitedPrev = limited;

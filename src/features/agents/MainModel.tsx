@@ -7,11 +7,12 @@ import { useNow, wakeAt } from '../../shared/useNow';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { resolveSwitch, useNativeEntry } from '../native-session/native-store.ts';
 import { actionText } from './action-text';
-import { CALL_STATES, ModelHead, TaskList, taskRow } from './AgentCalls';
+import { CALL_STATES, ModelHead, effortWord, TaskList, taskRow } from './AgentCalls';
 import { resetTime } from './Metric';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { routedLead } from '../../shared/lead-routing-notices.ts';
 import { leadState } from './lead-state.ts';
+import { followSeats } from './routing-store.ts';
 
 const agentLabel = (agent: ProjectTerminal['agent']) => adapterOf(agent ?? 'codex')?.manifest.label ?? agent ?? 'codex';
 // A terminal's last worked prompt supplies its finished row when the Agent tab reopens. A closed terminal leaves its own behind,
@@ -44,21 +45,7 @@ function useSeats(terminalId: string | undefined, sessionId: string | null | und
   const [info, setInfo] = useState<SeatsInfo | null>(null);
   // A new session of the same terminal keeps the last answer until its own comes, so a switch never blanks the heading.
   useEffect(() => setInfo(null), [terminalId]);
-  useEffect(() => {
-    const api = typeof window === 'undefined' ? undefined : window.agentrix;
-    if (!terminalId || !api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request;
-      void api.routingSeats(null, terminalId).then(
-        next => { if (active && request === mine) setInfo(next); },
-        () => { if (active && request === mine) setInfo(null); },
-      );
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
-  }, [terminalId, sessionId]);
+  useEffect(() => terminalId ? followSeats(null, terminalId, setInfo) : undefined, [terminalId, sessionId]);
   return info;
 }
 
@@ -76,7 +63,7 @@ type Shown = { effort: boolean; fast: boolean };
 
 // The model is always named; an effort or fast setting only where it changes.
 function settingWords(values: Values, shown: Shown, label: (model: string) => string, agent?: string) {
-  return [agent, values.model && label(values.model), shown.effort && values.effort, shown.fast && fastSaid(values.fast)].filter(Boolean).join(' · ');
+  return [agent, values.model && label(values.model), shown.effort && effortWord(values.effort), shown.fast && fastSaid(values.fast)].filter(Boolean).join(' · ');
 }
 
 // What the lead still has to change to, said the same by both of the Agent tab's views of it; null when it runs what was chosen. The conversation's

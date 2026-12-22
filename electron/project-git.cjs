@@ -39,6 +39,82 @@ async function fileDiff(run, prefix, { path, staged, untracked }) {
   if (first < 0 || !output.startsWith(name, first)) throw new Error('无效的文件路径。');
   return output.slice(first + name.length);
 }
+const normalizeHunk = hunk => hunk.replace(/(?<=\n)(?=\r?\n)/g, ' ');
+const GIT_ESCAPES = { a: '\x07', b: '\b', t: '\t', n: '\n', v: '\v', f: '\f', r: '\r' };
+
+function unquoteGitPath(raw) {
+  if (!raw.startsWith('"') || !raw.endsWith('"')) return raw;
+  const bytes = [];
+  for (let i = 1; i < raw.length - 1; i++) {
+    if (raw[i] !== '\\') { bytes.push(...Buffer.from(raw[i], 'utf8')); continue; }
+    const octal = /^[0-7]{3}/.exec(raw.slice(i + 1));
+    if (octal) { bytes.push(parseInt(octal[0], 8)); i += 3; }
+    else { const next = raw[++i]; bytes.push(...Buffer.from(GIT_ESCAPES[next] || next, 'utf8')); }
+  }
+  return Buffer.from(bytes).toString('utf8');
+}
+
+function parseDiffGitPath(names) {
+  let second;
+  if (names.startsWith('"')) {
+    let i = 1;
+    while (i < names.length && names[i] !== '"') i += names[i] === '\\' ? 2 : 1;
+    second = names.slice(i + 2);
+  } else {
+    second = names.slice((names.length + 1) / 2);
+  }
+  return unquoteGitPath(second).replace(/^b\//, '');
+}
+
+function parsePatchPaths(patch, prefix = '') {
+  if (typeof patch !== 'string' || !patch) return [];
+  const found = new Set();
+  for (const section of patch.split(/(?<=\n)(?=diff --git )/)) {
+    const header = section.split(/(?<=\n)(?=@@ )/)[0];
+    let sectionPath = null;
+    for (const line of header.split(/\r?\n/)) {
+      if (!line.startsWith('--- ') && !line.startsWith('+++ ')) continue;
+      const raw = line.slice(4), trimmed = raw.startsWith('"') ? raw.replace(/\t.*$/, '') : raw.split('\t')[0];
+      if (trimmed === '/dev/null') continue;
+      const decoded = unquoteGitPath(trimmed).replace(/^[ab]\//, '');
+      if (decoded) { sectionPath = decoded; break; }
+    }
+    if (!sectionPath && header.startsWith('diff --git ')) sectionPath = parseDiffGitPath(/^.*/.exec(header)[0].slice(11));
+    const scoped = scopedPath(sectionPath, prefix);
+    if (scoped) found.add(scoped);
+  }
+  return [...found];
+}
+
+function createGitRunner(directory) {
+  // input: text for git's standard input (a patch). exitCodes: codes besides 0 whose output is still wanted.
+  return async (args, { input, exitCodes = [] } = {}) => {
+    try {
+      const child = exec('git', ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false',
+        '-c', 'i18n.logOutputEncoding=UTF-8', '-C', directory, ...args],
+        { env: gitEnvironment(), windowsHide: true, encoding: 'utf8', timeout: 8000, maxBuffer: MAX_OUTPUT });
+      if (input !== undefined) { child.child.stdin.on('error', () => {}); child.child.stdin.end(input); }
+      return (await child).stdout;
+    } catch (error) {
+      if (exitCodes.includes(error.code) && typeof error.stdout === 'string') return error.stdout;
+      if (error.code === 'ENOENT') throw new Error('未找到 Git，请先安装 Git 并重新打开应用。');
+      if (error.killed || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Git 读取超时或结果过大，请缩小项目范围后重试。');
+      throw new Error(String(error.stderr || error.message).trim().slice(0, 600));
+    }
+  };
+}
+
+async function resolvePatchTarget(directory, patch) {
+  if (typeof patch !== 'string' || !patch || patch.length > MAX_OUTPUT) return null;
+  const run = createGitRunner(directory);
+  const prefix = (await run(['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '');
+  const stat = await run(['apply', '--numstat', '-z', '-'], { input: patch });
+  const target = scopedPath(/^\d+\t\d+\t([^\0]+)\0(?:\d+\t\d+\t\1\0)*$/.exec(stat)?.[1], prefix);
+  if (!target) return null;
+  validatePath(target);
+  return target;
+}
+
 async function applyPatch(run, prefix, { path, patch, cached, reverse }) {
   // Git decodes quoted paths. A type change reports a deletion and an addition, both for the same path.
   const stat = await run(['apply', '--numstat', '-z', '-'], { input: patch });
@@ -52,25 +128,15 @@ async function applyPatch(run, prefix, { path, patch, cached, reverse }) {
   if (patch !== output) {
     // Match the window's raw hunk. Git can omit the space on empty context lines.
     const [header, ...hunks] = output.split(/(?<=\n)(?=@@ )/);
-    if (!patch.startsWith(header) || !hunks.includes(patch.slice(header.length))) throw new Error('无效的补丁。');
+    if (!patch.startsWith(header)) throw new Error('无效的补丁。');
+    const body = normalizeHunk(patch.slice(header.length));
+    if (body !== normalizeHunk(hunks.join('')) && !hunks.some(hunk => normalizeHunk(hunk) === body)) throw new Error('无效的补丁。');
   }
   await run(['apply', ...(reverse ? ['-R'] : []), ...(cached ? ['--cached'] : []), '--whitespace=nowarn', '-'], { input: patch });
 }
 async function readGitRaw(directory, action, value) {
   validateQuery(action, value);
-  // input: text for git's standard input (a patch). exitCodes: codes besides 0 whose output is still wanted.
-  const run = async (args, { input, exitCodes = [] } = {}) => {
-    try {
-      const child = exec('git', ['--no-pager', '-c', 'core.fsmonitor=false', '-c', 'log.showSignature=false', '-c', 'color.ui=false', '-c', 'i18n.logOutputEncoding=UTF-8', '-C', directory, ...args], { env: gitEnvironment(), windowsHide: true, encoding: 'utf8', timeout: 8000, maxBuffer: MAX_OUTPUT });
-      if (input !== undefined) { child.child.stdin.on('error', () => {}); child.child.stdin.end(input); }
-      return (await child).stdout;
-    } catch (error) {
-      if (exitCodes.includes(error.code) && typeof error.stdout === 'string') return error.stdout;
-      if (error.code === 'ENOENT') throw new Error('未找到 Git，请先安装 Git 并重新打开应用。');
-      if (error.killed || error.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER') throw new Error('Git 读取超时或结果过大，请缩小项目范围后重试。');
-      throw new Error(String(error.stderr || error.message).trim().slice(0, 600));
-    }
-  };
+  const run = createGitRunner(directory);
   try {
     const prefix = (await run(['rev-parse', '--show-prefix'])).replace(/\r?\n$/, '');
     if (action === 'status') return { repository: true, prefix, output: await run(['status', '--porcelain=v2', '-z', '--branch', '--untracked-files=all', '--ignore-submodules=none', '--', '.']) };
@@ -187,16 +253,27 @@ function parseDiff(raw) {
       if (/^Binary files .* differ$/.test(line)) result.binary = true;
     } else if (line.startsWith('\\')) hunk.lines.push({ type: '\\', text: line.slice(2) });
     else {
-      const type = line[0] === '+' ? '+' : line[0] === '-' ? '-' : ' ';
+      const marker = line[0];
+      const type = marker === '+' ? '+' : marker === '-' ? '-' : ' ';
       if (type === '+') result.added++; else if (type === '-') result.removed++;
-      hunk.lines.push({ type, text: line.slice(1) });
+      hunk.lines.push({ type, text: marker === '+' || marker === '-' || marker === ' ' ? line.slice(1) : line });
     }
   }
   for (const item of result.hunks) item.patch = [...header, item.header, ...item.lines.map(line => (line.type === '\\' ? '\\ ' : line.type) + line.text)].join('\n') + '\n';
   return result;
 }
 class ProjectGit {
-  constructor(remote) { this.remote = remote; this.pending = new Map(); }
+  constructor(remote) { this.remote = remote; this.pending = new Map(); this.prefixes = new Map(); }
+  async patchTarget(project, patch) {
+    if (typeof patch !== 'string' || !patch) return [];
+    if (project.kind !== 'ssh' && typeof project.path === 'string') {
+      try {
+        const target = await resolvePatchTarget(project.path, patch);
+        if (target) return [target];
+      } catch {}
+    }
+    return parsePatchPaths(patch, this.prefixes.get(project.id) || '');
+  }
   async read(project, action, value) {
     validateQuery(action, value);
     const key = JSON.stringify([project.id, project.path, action, value]);
@@ -205,6 +282,7 @@ class ProjectGit {
       const raw = project.kind === 'ssh'
         ? await this.remote(project.id).request('git', { action, value })
         : await readGitRaw(project.path, action, value);
+      if (raw.repository && typeof raw.prefix === 'string') this.prefixes.set(project.id, raw.prefix);
       switch (action) {
         case 'status': return parseStatus(raw);
         case 'history': return parseHistory(raw, value);
@@ -217,4 +295,4 @@ class ProjectGit {
     try { return await task; } finally { if (this.pending.get(key) === task) this.pending.delete(key); }
   }
 }
-module.exports = { ProjectGit, readGitRaw, parseStatus, parseHistory, parseFiles, parseDiff, gitEnvironment };
+module.exports = { ProjectGit, readGitRaw, parseStatus, parseHistory, parseFiles, parseDiff, parsePatchPaths, gitEnvironment };

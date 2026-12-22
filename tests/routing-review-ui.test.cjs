@@ -54,7 +54,7 @@ test('routing review shows every change, flag and custom text as plain text', ()
   assert.equal((html.match(/data-review-role=/g) ?? []).length, 3);
   assert.match(html, /<tr data-review-role="x-writer" data-risk="true">[^]*?<dt>名称<\/dt><dd>Writer<\/dd>[^]*?&lt;b&gt;Plain output&lt;\/b&gt;[^]*?<\/tr>/);
   assert.match(html, /<tr data-review-role="x-old">[^]*?Retired[^]*?&lt;b&gt;Plain output&lt;\/b&gt;[^]*?<\/tr>/);
-  assert.match(html, /<tr data-review-role="developer">[^]*?开发<\/span>[^]*?developer[^]*?<div class="seats-review-settings"><span>强度 <span>high<\/span> → <span>max<\/span><\/span><\/div>/);
+  assert.match(html, /<tr data-review-role="developer">[^]*?开发<\/span>[^]*?developer[^]*?<div class="seats-review-settings"><span>强度 <span>高<\/span> → <span>最高<\/span><\/span><\/div>/);
   for (const code of flags) {
     assert.ok(html.includes(`data-routing-flag="${code}"`));
     assert.ok(html.includes('data-routing-risk-count="' + code + '"'));
@@ -98,7 +98,11 @@ test('invalid and rejected routing show only main’s allowed actions and readab
   assert.match(html, /data-routing-action="keep"/);
   assert.doesNotMatch(html, /data-routing-action="(?:apply|overwrite)"|查看原文|忽略的条目/);
   const invalid = { ...link, raw: 'not JSON', actions: ['keep', 'overwrite'], error: { code: 'bad-json', message: '' } };
-  assert.match(render(invalid, { rawOpen: true }), /JSON 无效.*not JSON.*data-routing-action="overwrite"/);
+  assert.match(render(invalid, { rawOpen: true }), /格式写错了，无法读取.*not JSON.*data-routing-action="overwrite"/);
+  for (const [code, message] of [['too-large'], ['bad-utf8'], ['invalid-model'], ['ultracode-not-allowed'], ['some-new-code', '']]) {
+    const words = render({ ...invalid, error: { code, message } });
+    assert.doesNotMatch(words, /KiB|UTF-8|席位|布尔|some-new-code/, code);
+  }
   const rejected = { ...invalid, state: 'rejected', actions: [] };
   assert.doesNotMatch(render(rejected), /data-routing-action=/);
 });

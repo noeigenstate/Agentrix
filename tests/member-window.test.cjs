@@ -8,6 +8,7 @@ const React = require('react');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { progressOf } = require('../electron/features/run-steps/run-steps.mjs');
 const { timeoutScale } = require('../scripts/wait.mjs');
+const { replyFiles } = require('../src/features/reading/reply-files.ts');
 const { githubActions } = require('../scripts/clipboard-policy.cjs');
 
 // The member window, rendered without Electron or a DOM: a small renderer walks the element tree, keeps each component's hooks by its place in
@@ -154,21 +155,31 @@ const view = (runId, steps, patch = {}) => {
 // The reading view's parts a talk message is drawn with: its Markdown as plain text and the @ marks as the reading view draws them (the room's own test
 // draws them with the real parts).
 const feedParts = {
-  Markdown: ({ text }) => React.createElement('div', { className: 'md' }, text),
+  Markdown: ({ text, ownerAsk }) => React.createElement('div', { className: 'md', 'data-owner-ask': ownerAsk }, text),
+  replyFiles, FileCards: props => React.createElement('div', { className: 'file-cards', ...props }),
   RoomTo: ({ names }) => React.createElement('span', { className: 'reading-room-to' },
     names.map(name => React.createElement('span', { key: name, className: 'reading-room-mark' }, `@${name}`))),
 };
+
+// What a click on a path in the report does is the reading view's own, compiled with the window.
+function memberSource(hooks) {
+  const parts = { ...feedParts }, source = loader(hooks, { '../reading/feed-parts': parts });
+  for (const [file, name] of [['reading/reply-links.ts', 'openReplyLink'], ['reading/useReadingPaths.ts', 'useReadingPaths'],
+    ['files/file-popup.ts', 'openLinkInPopup'], ['home/delivery.ts', 'withoutDelivery']]) parts[name] = source(`features/${file}`)[name];
+  return source;
+}
 
 // One stand-in window and document per test, put back when the test ends (after every sidebar it drew is taken down).
 const environments = new WeakMap();
 function environment(t) {
   if (environments.has(t)) return environments.get(t);
   const listeners = new Map(), env = { events: [], disposers: [], focus: { activeElement: { focus() {}, isConnected: true } } };
-  const previous = ['window', 'document'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
+  const previous = ['window', 'document', 'addEventListener', 'removeEventListener'].map(name => [name, Object.getOwnPropertyDescriptor(globalThis, name)]);
   env.window = { agentrix: null, addEventListener: (type, listener) => listeners.set(type, [...listeners.get(type) ?? [], listener]),
     removeEventListener: (type, listener) => listeners.set(type, (listeners.get(type) ?? []).filter(item => item !== listener)),
     dispatchEvent: event => { env.events.push(event); for (const listener of listeners.get(event.type) ?? []) listener(event); return true; } };
   Object.defineProperty(globalThis, 'window', { configurable: true, value: env.window });
+  for (const name of ['addEventListener', 'removeEventListener']) Object.defineProperty(globalThis, name, { configurable: true, value: env.window[name] });
   Object.defineProperty(globalThis, 'document', { configurable: true, value: { documentElement: { dataset: {}, lang: '' }, addEventListener() {}, removeEventListener() {},
     get activeElement() { return env.focus.activeElement; } } });
   t.after(() => {
@@ -191,12 +202,13 @@ async function open(t, { items, runs = {}, seat = 'frontend', runId, trigger = n
     room: { onEntries: () => () => {}, entries: (projectId, terminalId) => Promise.resolve({ ok: true, value: terminalId === 't1' ? room : [] }) },
   };
   env.disposers.push(() => ui.dispose());
-  const source = loader(ui.hooks, { '../reading/feed-parts': feedParts });
+  const source = memberSource(ui.hooks);
   source('shared/i18n.ts').applyLanguage('zh');
   const { AgentSidebar } = source('features/agents/AgentSidebar.tsx'), windowRules = source('features/agents/member-window.ts');
   // The directory is drawn once the team's conductor mode is read; before that the sidebar's panel is the plain calls card.
-  const state = { project: project(items), panel: false };
-  ui.mount(() => React.createElement(AgentSidebar, { project: state.project, children: agent => state.panel ? agent.panel : null }));
+  const state = { project: project(items), panel: false, popup: null }, { usePopup } = source('features/files/file-popup.ts');
+  const Popup = () => { state.popup = usePopup(); return null; };
+  ui.mount(() => React.createElement(AgentSidebar, { project: state.project, children: agent => [state.panel ? agent.panel : null, React.createElement(Popup, { key: 'popup' })] }));
   await ui.settle();
   state.panel = panel;
   if (seat) windowRules.openMemberWindow({ projectId: 'p', seat, runId, trigger });
@@ -234,6 +246,19 @@ test('the window lists only work in progress, the newest first, and a finished r
     'a finished run opens at its report');
 });
 
+test('the task list is one Tab stop; the arrows, Home and End choose a task and take the focus along', async t => {
+  const items = ['a', 'b', 'c'].map((id, at) => task(id, 'frontend', { startedAt: NOW - (at + 1) * 10_000 }));
+  const win = await open(t, { items, runs: Object.fromEntries(items.map(({ id }) => [id.slice(9), view(id.slice(9), [])])) });
+  const focused = [], tabs = win.tasks().map((_, at) => ({ focus: () => focused.push(at) }));
+  const stops = () => win.ui.all().filter(node => node.props.role === 'tab').map(node => node.props.tabIndex);
+  assert.deepEqual(stops(), [0, -1, -1]);
+  for (const [key, at] of [['ArrowRight', 1], ['ArrowLeft', 0], ['ArrowLeft', 2], ['ArrowDown', 0], ['End', 2], ['Home', 0]]) {
+    win.ui.find(node => node.props.role === 'tablist').props.onKeyDown({ key, preventDefault() {}, currentTarget: { querySelectorAll: () => tabs } });
+    await win.redraw();
+    assert.deepEqual([win.tasks().findIndex(([, chosen]) => chosen), focused.at(-1), stops()[at]], [at, at, 0], key);
+  }
+});
+
 test('one task shows no list, and an idle member shows one sentence and its model with nothing read and no clock', async t => {
   const one = await open(t, { items: [task('a', 'frontend')], runs: { a: view('a', [step('read', 'learn')]) } });
   assert.ok(classes(one.dialog()).includes('is-single') && !one.ui.byClass('member-window-tasks').length, 'one task: no list');
@@ -259,6 +284,8 @@ test('a run that ends while the window is open puts its report or reason on top 
   assert.equal(win.ui.byClass('member-window-report').length, 0, 'no report while it runs');
   const log = win.ui.all().find(node => classes(node).includes('member-window-log'));
   assert.equal(log.props.ref.current.scrollTop, 1000, 'a running task opens at its latest step');
+
+  assert.match(win.ui.text(win.ui.byClass('member-window-who')[0]), /Sonnet 5\.5 · 高$/, 'the head says the thinking level in words');
 
   // It finishes: main's list drops it (a clean end leaves after 3 s) and its record now has the report.
   win.state.project.terminals[0].agentUsage.calls[0].items = [];
@@ -291,7 +318,7 @@ test('the final report is laid out by the conversation’s Markdown, its words u
 
   const calls = [], answers = [{ ok: false, error: '剪贴板正忙。' }, { ok: true }];
   Object.assign(globalThis.window.agentrix, { copy: text => { calls.push(['copy', text]); return Promise.resolve(answers.shift()); },
-    openLink: (id, href) => { calls.push(['open', id, href]); return Promise.resolve({ ok: true }); } });
+    openLink: (id, href) => { calls.push(['open', id, href]); return Promise.resolve({ ok: true, value: { kind: 'external' } }); } });
   const frame = { querySelector: () => ({ textContent: 'run();' }), classList: { toggle: () => true } };
   const part = (selector, extra) => { const node = { textContent: '', closest: name => name === selector ? node : name === '.reading-code' ? frame : null, ...extra }; return node; };
   const click = async target => { let held = false; words.props.onClick({ target, preventDefault: () => { held = true; } }); await win.redraw(); return held; };
@@ -305,7 +332,7 @@ test('the final report is laid out by the conversation’s Markdown, its words u
   await click(source);
   assert.deepEqual([copy.textContent, source.textContent], ['复制', '预览']);
   const link = href => part('a[href]', { getAttribute: () => href });
-  assert.deepEqual([await click(link('https://example.com/a')), await click(link('src/a.ts'))], [true, true], 'the window itself never follows a link');
+  assert.deepEqual([await click(link('https://example.com/a')), await click(link(''))], [true, true], 'the window itself never follows a link');
   assert.deepEqual(calls, [['copy', 'run();'], ['copy', 'run();'], ['open', 'p', 'https://example.com/a']]);
 
   const focused = [], stop = (tagName, wide = 0) => ({ tagName, scrollWidth: 100 + wide, clientWidth: 100, focus() { focused.push(this); } });
@@ -314,6 +341,50 @@ test('the final report is laid out by the conversation’s Markdown, its words u
   win.focus.activeElement = table;
   box.props.onKeyDown({ key: 'Tab', preventDefault() {} });
   assert.deepEqual(focused, [first], 'a table that scrolls sideways is the last stop, one that fits is none');
+});
+
+test('the final report drops the lead’s @ it opens with, marks a paragraph calling the owner and shows the files it names under a file’s own popup', async t => {
+  const report = '@总指挥：改好了，见 `shots/a.png`。\n\n@主人 要发布吗？';
+  const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW }),
+    other: view('other', [step('report', 'report')], { state: 'done', report: '@总指挥部 已通知。', endedAt: NOW }) };
+  const win = await open(t, { items: [], runs, runId: 'done' }), [laid] = win.ui.byClass('md'), [cards] = win.ui.byClass('file-cards');
+  assert.deepEqual([win.ui.text(laid), laid.props['data-owner-ask']], [report.replace('@总指挥：', ''), true]);
+  assert.deepEqual([cards.props.files, cards.props.projectId, cards.props.compact, cards.props.quiet], [['shots/a.png'], 'p', true, true]);
+  cards.props.onError('无法预览此文件。'); await win.redraw();
+  assert.equal(win.ui.text(win.ui.byClass('member-window-error')), '无法预览此文件。', 'a card that cannot open says why');
+  const popup = Number(readCss('src/features/files/file-popup.css').rule('.file-popup-overlay')['z-index']);
+  assert.ok(win.ui.byClass('member-window-overlay')[0].props.style.zIndex < popup, 'the file opens over the window, not behind it');
+  const plain = await open(t, { items: [], runs, runId: 'other' });
+  assert.deepEqual([plain.ui.text(plain.ui.byClass('md')), plain.ui.byClass('file-cards').length], ['@总指挥部 已通知。', 0], 'a longer name is not the lead’s');
+});
+
+test('a file the report links opens in the file tree or over the window, a modifier click shows it, and its closing 【交付】 block is left out but for its files', async t => {
+  const report = '@总指挥：改好了。\n\n【交付】\n问题：打不开\n原因：没接上\n结果：见 `shots/a.png`';
+  const runs = { done: view('done', [step('report', 'report')], { state: 'done', report, endedAt: NOW }) }, win = await open(t, { items: [], runs, runId: 'done' });
+  assert.equal(win.ui.text(win.ui.byClass('md')), '改好了。');
+  assert.deepEqual(win.ui.byClass('file-cards')[0].props.files, ['shots/a.png'], 'the file only the block names keeps its card');
+
+  const calls = [], [words] = win.ui.byClass('member-window-report-text'), said = () => win.ui.text(win.ui.byClass('member-window-error'));
+  let opened = { ok: true, value: { kind: 'file', path: 'src/a.ts' } };
+  Object.assign(globalThis.window.agentrix, { openLink: (id, path) => { calls.push(['open', id, path]); return Promise.resolve(opened); },
+    revealPath: (id, path) => { calls.push(['reveal', id, path]); return Promise.resolve({ ok: false, error: '找不到。' }); } });
+  const link = path => { const node = { dataset: { readingPath: path }, getAttribute: () => path, closest: name => name === 'a[href]' || name === '[data-reading-path]' ? node : null }; return node; };
+  const click = async (path, ctrlKey = false) => {
+    let stopped = false;
+    const event = { target: link(path), button: 0, ctrlKey, metaKey: false, clientX: 0, clientY: 0, preventDefault() {}, stopPropagation() { stopped = true; } };
+    words.props.onClickCapture(event);
+    if (!stopped) words.props.onClick(event);
+    await win.redraw();
+  };
+  await click('src/a.ts:3');
+  assert.deepEqual([calls.splice(0), win.state.popup], [[['open', 'p', 'src/a.ts:3']], { kind: 'file', projectId: 'p', path: 'src/a.ts' }], 'with no file tree open, over the window');
+  await click('shots/a.png', true);
+  assert.deepEqual([calls.splice(0), win.state.popup], [[], { kind: 'image', projectId: 'p', path: 'shots/a.png' }], 'a modifier click previews a picture');
+  await click('src/a.ts', true);
+  assert.deepEqual([calls.splice(0), said()], [[['reveal', 'p', 'src/a.ts']], '找不到。'], 'and shows any other file in the file manager, or says why not');
+  opened = { ok: false, error: '不在项目里。' };
+  await click('../b.ts');
+  assert.equal(said(), '不在项目里。', 'a file that cannot open says why');
 });
 
 test('stages show now, stopped and the end point, a phase entered twice says 第 N 次 with its 经过 line, and the counts follow the run', async t => {
@@ -461,7 +532,7 @@ test('on the overview a small card’s run line opens its member’s window for 
     runView: (projectId, id) => { reads.push([projectId, id]); return Promise.resolve(view(id, [step('read', 'learn')])); },
     room: { onEntries: () => () => {}, entries: () => Promise.resolve({ ok: true, value: [] }) } };
   env.disposers.push(() => ui.dispose());
-  const source = loader(ui.hooks, { '../reading/feed-parts': feedParts });
+  const source = memberSource(ui.hooks);
   source('shared/i18n.ts').applyLanguage('zh');
   const { OverviewMemberWindow } = source('features/agents/AgentSidebar.tsx'), { openMemberWindow } = source('features/agents/member-window.ts');
   ui.mount(() => React.createElement(OverviewMemberWindow, { projects: [project([task('a', 'frontend')])] }));

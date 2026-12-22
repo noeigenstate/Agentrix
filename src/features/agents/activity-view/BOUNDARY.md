@@ -19,6 +19,7 @@ Each agent shows its channel and quota windows as soon as a project opens. An al
 - `src/features/agents/RoutingKeyCard.tsx`
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/routing-seats.ts` (the seat each enabled role runs, for the models in use)
+- `src/features/agents/routing-store.ts` (shared routing read and listener for the card)
 - `src/features/native-session/native-billing-link.ts`
 - `src/features/native-session/native-bridge.ts`
 - `src/features/native-session/native-store.ts`

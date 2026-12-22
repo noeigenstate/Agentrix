@@ -80,6 +80,25 @@ test('going back, the other cards come in one in each frame and fade in at the s
   assert.deepEqual([page.waits(), 'turnsHeld' in page.shell.dataset], [[], true], 'stopped before any came in, and the flight back holds the turns itself');
 });
 
+test('what the side panes of an opening project hold waits until the card is on its way, and every landing lets go of the mark', t => {
+  const screen = display(t); let view;
+  stubGlobals(t, { CSS: { escape: value => value }, ResizeObserver: class { observe() {} disconnect() {} },
+    window: { innerWidth: 1280, innerHeight: 800, addEventListener: noop, removeEventListener: noop }, getComputedStyle: () => ({ visibility: 'visible' }) }, () => view?.dispose());
+  const { shell } = overview([]);
+  view = hookHarness('src/features/workspace/useProjectFocusMotion.ts',
+    { './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': rendererLoader()(HELD) });
+  const render = () => view.render('useProjectFocusMotion', 'smooth').result;
+  const marks = () => [shell.dataset.focusMotion, 'panesIn' in shell.dataset];
+  render().root.current = shell;
+  render().focus('p'); render(); screen.tick();
+  assert.deepEqual(marks(), ['opening', false], 'not in the frame the flight starts in');
+  screen.tick(); assert.deepEqual(marks(), ['opening', true]);
+  render().focus(null); render(); screen.tick(); screen.tick();
+  assert.deepEqual(marks(), ['closing', false]);
+  assertRule(readCss('src/features/workspace/workspace.css'),
+    '.app-shell[data-focus-motion="opening"]:not([data-panes-in]) :is(.focus-sidebar, .activity-pane)', { 'content-visibility': 'hidden' });
+});
+
 test('held turns keep their height, and a drag changes no inherited property of what lies in the cards', () => {
   const css = readCss('src/features/workspace/workspace.css');
   assertRule(css, ':is(.reading-step, .reading-turn-message)', { 'contain-intrinsic-block-size': 'auto 240px' });

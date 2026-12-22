@@ -121,6 +121,11 @@ test('a resync of the same session keeps the earlier items already drawn, with t
   const fresh = model.fromSnapshot({ ...tailSnapshot(ev), historyCursor: 'c201' });
   const kept = model.keepEarlier(shown, fresh);
   assert.deepEqual([kept.order, kept.history.cursor], [['u1', 'u100', 'a100'], 'c100']);
+  const refused = model.keepEarlier({ ...shown, history: { ...shown.history, error: 'refused' } }, fresh);
+  assert.deepEqual([refused.order, refused.history.cursor, refused.history.error], [['u1', 'u100', 'a100'], 'c201', null], 'a refresh drops a cursor whose page was refused, not the items shown');
+  const again = model.prependHistoryEvents(refused, { runtimeSessionId: 'rs1', historyCursor: 'c50', hasEarlier: true,
+    events: [said(stream(), 'u0', 'older', 'user-message', { replay: true }), said(old, 'u1', 'first', 'user-message', { replay: true })] });
+  assert.deepEqual([again.order, again.history.cursor], [['u0', 'u1', 'u100', 'a100'], 'c50'], 'a page over what is shown adds only the older item');
   assert.equal(model.keepEarlier(shown, model.fromSnapshot({ ...tailSnapshot(stream({ runtimeSessionId: 'rs2' })), runtimeSessionId: 'rs2' })).items.u1, undefined, 'another session starts afresh');
   assert.equal(model.prependHistoryEvents(shown, { runtimeSessionId: 'rs9', historyCursor: null, hasEarlier: false, events: [] }), shown, 'a page of another session changes nothing');
 });
@@ -211,6 +216,24 @@ test('the top of the conversation loads by itself only while scrolled up, never 
 
 // A resume replays for a while (agy for tens of seconds): until the snapshot is in and the session no longer starts, the room's history asks nothing,
 // and the room's items older than what is shown wait as they do behind earlier pages; at the end of the view the room never pages by itself.
+test('an earlier page that failed is not asked again by itself; the button still asks, and a page that came lets the top load again', t => {
+  const view = nativeView(t, { count: 2 }), history = change => {
+    view.state.entry = { ...view.state.entry, model: { ...view.state.entry.model, history: { ...view.state.entry.model.history, ...change } } };
+  };
+  view.state.stuck = true; view.render();
+  view.state.stuck = false; view.render();
+  assert.equal(view.observers.length, 1, 'the top in view loads by itself');
+  history({ loading: true }); view.render();
+  history({ loading: false, error: '历史位置已失效' });
+  const failed = view.render();
+  assert.equal(view.observers.length, 1, 'no new watch on the top after a failure');
+  failed.earlier.props.onClick();
+  assert.deepEqual(view.loads, ['t1'], 'the owner can still ask');
+  history({ loading: true, error: null }); view.render();
+  history({ loading: false }); view.render();
+  assert.equal(view.observers.length, 2, 'it loads by itself again once a page came');
+});
+
 test('while the session restores the room waits above it, and it pages by itself only while scrolled up', t => {
   const starting = nativeView(t, { count: 6, hasEarlier: false, session: 'starting' }), restoring = starting.render();
   assert.deepEqual([restoring.held, restoring.decorations.hasEarlier, restoring.earlier], [true, true, undefined], 'starting: held, with no button of the conversation’s own');

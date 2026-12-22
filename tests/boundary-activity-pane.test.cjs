@@ -85,7 +85,7 @@ test('a called model’s row asks for its member’s window only on a click, not
 test('the API usage card only reads the main process, and the parent relay can no longer type into a terminal', () => {
   const card = 'src/features/agents/ApiUsage.tsx';
   assert.deepEqual([...new Set(bridgeMembers(card, 'bridge'))], ['usage']);
-  assert.deepEqual([...new Set(bridgeMembers(card, 'api'))].sort(), ['onRouting', 'routingSeats'], 'the routing it reads for the models in use, nothing it saves');
+  assert.deepEqual([...new Set(bridgeMembers(card, 'api'))].sort(), [], 'routing is read through the shared routing-store, nothing saved directly');
   assert.deepEqual(identifiers(card, [...terminalWrites, 'setSettings', 'keySave', 'keyClear', 'answer', 'interrupt', 'send', 'start']), []);
   assert.equal(fs.existsSync(path.join(__dirname, '../src/features/agents/parent-relay.ts')), false);
   const ApiUsage = () => null;

@@ -37,6 +37,8 @@
 .app-shell[data-turns-held] .reading-scroll { overflow-anchor: auto; }
 /* A card coming back to the overview that waits for its frame (useProjectFocusMotion.ts). */
 .project-slot[data-slot-waits] { content-visibility: hidden; }
+/* What the side panes of an opening project hold waits for the card to be on its way (useProjectFocusMotion.ts); their own boxes have a fixed width. */
+.app-shell[data-focus-motion="opening"]:not([data-panes-in]) :is(.focus-sidebar, .activity-pane) { content-visibility: hidden; }
 .project-slot > .project-panel[data-focus-flight] { position: fixed; left: 0; top: 0; width: var(--focus-width); height: var(--focus-height); margin: 0; transform-origin: 0 0; will-change: transform; animation: none; transition: none; }
 
 /* A card's state is its edge: the signal span is a 2px inset ring in the error colour or a white breath (finished, not yet seen), none at rest; a working card draws no edge. */

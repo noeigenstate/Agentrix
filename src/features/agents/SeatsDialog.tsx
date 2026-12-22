@@ -11,7 +11,7 @@ import { agentShortLabel } from '../../shared/agent-label.ts';
 import type {
   FastMode, ProjectTerminal, RoleConfig, RoutingAction, RoutingConfig, SeatId, SeatIssue, SeatMap, SeatModel, SeatsInfo, TeamRole, Workspace,
 } from '../../shared/types';
-import { fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
+import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { t, currentLanguage } from '../../shared/i18n';
 import {
   paletteGroups, ageOf, ageChange, menuPlacement, withInstalled, assignCustom, assignModel, baselineFor, cleanDraft, configFor, draftRoles, resolveDraftSeats, updateDraftSeats,
@@ -62,10 +62,10 @@ const ISSUES: Record<Exclude<SeatIssue['code'], 'fast-unsupported'>, string> = {
   'model-unlisted': '已调整：这个模型不在当前列表里，实际使用 {substitute}',
   'effort-unsupported': '已调整：这个模型不支持所存的强度，实际使用 {substitute}',
 };
-// A fast issue's substitute is a fast setting, said in words, never shown as a value: ultrafast that runs fast, or a faster tier turned off.
-const issueText = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t(ISSUES[issue.code] ?? issue.code, { substitute: issue.substitute })
+// A thinking level is said in words, a model id as given. A fast issue's substitute is a fast setting, never shown as a value: ultrafast that runs fast, or a faster tier turned off.
+const issueText = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t(ISSUES[issue.code] ?? issue.code, { substitute: effortWord(issue.substitute, t) })
   : issue.substitute === true ? t('已调整：这个模型不支持极速，实际使用快速') : t('已调整：这个模型不支持快速，已自动关闭');
-const issueShort = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t('已调整 · {substitute}', { substitute: issue.substitute })
+const issueShort = (issue: SeatIssue) => issue.code !== 'fast-unsupported' ? t('已调整 · {substitute}', { substitute: effortWord(issue.substitute, t) })
   : issue.substitute === true ? t('已调整 · 已降为快速') : t('已调整 · 已关闭快速');
 const ageText = (at: number | null) => {
   const { unit, count } = ageOf(at, Date.now());
@@ -821,7 +821,7 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
   const { startDrag, dragged } = state.drag;
   const slot = role.id, seat = getSlot(working, slot), model = seat?.model;
   const name = model ? label(model) : t('未设置');
-  const summary = seat ? [seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode', role.fresh && t('新实例')].filter(Boolean).join(' · ') : '';
+  const summary = seat ? [effortWord(seat.effort, t), fastWord(seat.fast, t), seat.ultracode && 'Ultracode', role.fresh && t('新实例')].filter(Boolean).join(' · ') : '';
   return <button type="button" className="seats-gem" data-pick={slot} data-ultracode-on={seat?.ultracode || undefined} aria-haspopup="menu"
     aria-expanded={menu?.slot === slot && menu.kind === 'model'} title={[name, summary].filter(Boolean).join(' · ')}
     aria-label={t('{seat}：选择模型（{model}）', { seat: seatName(slot), model: [name, summary].filter(Boolean).join(' · ') })}
@@ -1241,7 +1241,7 @@ function PickerSettings({ state, role }: DialogPart & { role: TeamRole }) {
       <span>{t('强度')}</span>
       {(model?.efforts ?? [seat.effort]).map(effort => <button key={effort} type="button" className="seats-btn is-small"
         data-pop-effort={effort} aria-pressed={effort === seat.effort}
-        onClick={() => edit(setEffort(working, slot, effort, catalog))}>{effort}</button>)}
+        onClick={() => edit(setEffort(working, slot, effort, catalog))}>{effortWord(effort, t)}</button>)}
     </div>
     {showFast && tiers.length > 2 && <FastTiers slot={slot} tiers={tiers} value={fastValue(seat.fast)} label={fastLabel} note={fastNote} choose={chooseFast} />}
     {showFast && tiers.length <= 2 && <button type="button" className="seats-switch" role="switch" aria-checked={isFast(seat.fast)} data-fast={slot} data-tile-fast={slot}
@@ -1362,8 +1362,8 @@ export function SeatsDialog(props: SeatsDialogProps) {
             {tab === 'library'
               ? <RoleLibrary state={state} /> : tab === 'team' && <TeamChart state={state} />}
             {tab === 'team' && <ModelPalette state={state} />}
-            {props.projectId && <TeamMemoryTab projectId={props.projectId} shown={tab === 'memory'} conductor={!!state.source.info.conductor}
-              seatName={state.source.seatName} onCount={state.setMemoryCount} />}
+            {props.projectId && <TeamMemoryTab key={props.projectId} projectId={props.projectId} shown={tab === 'memory'}
+              conductor={!!state.source.info.conductor} seatName={state.source.seatName} onCount={state.setMemoryCount} />}
           </div></>}
         </div>
         {!review.visible && <DialogMenu state={state} />}

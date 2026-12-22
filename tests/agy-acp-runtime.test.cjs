@@ -1294,3 +1294,128 @@ test('a dispatched agy role defers silence during an active tool or background c
   assert.equal(reason(), 'rpc_timeout');
   await peer.runtime.close();
 });
+
+test('agy turnItems filters empty deltas, avoids empty upserts, preserves continuous text across thoughts, settles on tool switch, and keeps head-prefix 256KB', () => {
+  const { createEvents, turnItems } = require('../electron/features/agy-acp/events.cjs');
+  let clock = 1000;
+  const published = [], captured = [];
+  const emit = event => published.push(event);
+  emit.captureReply = (_turnId, itemId, update) => captured.push([itemId, update.text]);
+  const events = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, emit, () => clock);
+  const turn = turnItems(events, 'turn-live');
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } });
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '  ' } });
+  assert.equal(published.length, 0, 'empty and leading-whitespace deltas emit nothing');
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Hello ' } });
+  for (let i = 0; i < 50; i++) turn.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: `think-${i}-` + 'x'.repeat(1000) } });
+  clock += 1000;
+  turn.update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'heartbeat' } });
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'world' } });
+  assert.equal(published.some(event => event.type === 'item.upsert' && event.payload.content?.text === ''), false, 'no empty item.upsert');
+  const textDeltas = published.filter(event => event.type === 'item.delta' && event.payload.channel === 'text');
+  assert.deepEqual(textDeltas.map(event => [event.itemId, event.payload.text]), [['turn-live:text:1', '  Hello '], ['turn-live:text:1', 'world']]);
+  const thoughts = published.filter(event => event.type === 'item.delta' && event.payload.channel === 'reasoning-summary');
+  assert.equal(thoughts.length, 2, '50 rapid thoughts throttled to leading + 1s heartbeat');
+  assert.ok(thoughts[0].payload.text.length <= 512, 'thought snippet stays bounded');
+  assert.equal(published.some(event => event.type === 'item.upsert' && event.payload.kind === 'reasoning-summary'), false);
+
+  turn.update({ sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'read_file', rawInput: { Path: 'a.js' }, status: 'in_progress' });
+  const settledIdx = published.findIndex(event => event.type === 'item.upsert' && event.itemId === 'turn-live:text:1');
+  const toolIdx = published.findIndex(event => event.type === 'item.upsert' && event.itemId === 'c1');
+  assert.ok(settledIdx >= 0 && settledIdx < toolIdx, 'previous text block settles immediately before tool_call');
+  assert.equal(published[settledIdx].payload.status, 'completed');
+  assert.equal(published[settledIdx].payload.content.text, '  Hello world');
+
+  const head = 'A'.repeat(200000), tail = 'B'.repeat(200000);
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: head } });
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tail } });
+  turn.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'EXTRA_DROPPED' } });
+  const deltas2 = published.filter(event => event.type === 'item.delta' && event.itemId === 'turn-live:text:2');
+  const expectedHead = head + 'B'.repeat(262144 - 200000);
+  assert.equal(deltas2.map(event => event.payload.text).join(''), expectedHead);
+  assert.equal(deltas2.length, 2, 'stops emitting deltas once 256KB head cap is reached');
+  turn.finish('completed');
+  assert.equal(published.filter(event => event.type === 'item.upsert' && event.itemId === 'turn-live:text:1').length, 1, 'already-settled block not re-emitted on finish');
+  const final2 = published.findLast(event => event.type === 'item.upsert' && event.itemId === 'turn-live:text:2');
+  assert.equal(final2.payload.content.text, expectedHead, 'finish keeps head-prefix without overwriting to tail 256KB');
+  assert.equal(captured.filter(([id]) => id === 'turn-live:text:2').map(([, text]) => text).join(''), head + tail + 'EXTRA_DROPPED');
+
+  const replayPublished = [];
+  const replay = turnItems(createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => replayPublished.push(event), () => 100), 'turn-rep', true);
+  replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '' } });
+  replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: head } });
+  replay.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: tail } });
+  replay.finish('completed');
+  assert.equal(replayPublished[0].payload.content.text, expectedHead, 'replay keeps head-prefix 256KB too');
+});
+
+test('agy throttles streaming usage_update bursts and flushes latest context on turn completion', async t => {
+  let clock = 1000;
+  const due = new Set();
+  const timers = {
+    setTimeout: (run, ms) => { const task = { run, at: clock + ms }; due.add(task); return task; },
+    clearTimeout: task => due.delete(task),
+    advance(ms) { clock += ms; for (const task of [...due].filter(item => item.at <= clock)) { due.delete(task); task.run(); } },
+  };
+  const { createEvents } = require('../electron/features/agy-acp/events.cjs');
+  const published = [];
+  const events = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => published.push(event), () => clock, timers);
+  events.beginRound();
+  for (let i = 1; i <= 20; i++) {
+    clock += 10;
+    events.context({ used: i * 100, size: 1048576 });
+  }
+  assert.equal(published.length, 1, 'rapid streaming context updates emit leading edge once');
+  assert.equal(published[0].payload.contextTokens, 100);
+  timers.advance(750);
+  assert.equal(published.length, 2, 'trailing timer publishes newest context');
+  assert.equal(published[1].payload.contextTokens, 2000);
+  clock += 10;
+  events.context({ used: 2500, size: 1048576 });
+  assert.equal(published.length, 2);
+  events.tokens({ inputTokens: 10, outputTokens: 5, cachedReadTokens: 0, cachedWriteTokens: 0, thoughtTokens: 0 });
+  assert.equal(published.length, 3);
+  assert.deepEqual([published[2].payload.contextTokens, published[2].payload.round.output, due.size], [2500, 5, 0]);
+  clock += 10;
+  events.context({ used: 3000, size: 1048576 });
+  assert.equal(published.length, 3);
+  events.tokens(null);
+  assert.equal(published.length, 4);
+  assert.deepEqual([published[3].payload.contextTokens, due.size], [3000, 0]);
+  events.dispose();
+});
+
+test('agy live and replay use the same splitting rules across mid-reply thoughts and whitespace before tools', () => {
+  const { createEvents, turnItems } = require('../electron/features/agy-acp/events.cjs');
+  function runPair(updates) {
+    const livePublished = [], replayPublished = [];
+    const liveEvents = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => livePublished.push(event), () => 100);
+    const replayEvents = createEvents({ agent: 'agy', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => replayPublished.push(event), () => 100);
+    const live = turnItems(liveEvents, 'turn-pair', false), replay = turnItems(replayEvents, 'turn-pair', true);
+    for (const update of updates) { live.update(update); replay.update(update); }
+    live.finish('completed');
+    replay.finish('completed');
+    const summary = events => events.snapshot().events.filter(event => event.type === 'item.upsert')
+      .map(event => [event.payload.kind, event.payload.status, event.payload.content]);
+    return { live: summary(liveEvents), replay: summary(replayEvents), replayPublished };
+  }
+  const midThought = runPair([
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'A'.repeat(200000) } },
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'mid-thought' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'B'.repeat(100000) } },
+  ]);
+  assert.deepEqual(midThought.replay, midThought.live, 'mid-reply thought keeps one merged agent-message on both live and replay');
+  assert.equal(midThought.live.length, 1);
+  assert.equal(midThought.live[0][2].text, 'A'.repeat(200000) + 'B'.repeat(62144));
+
+  const wsBeforeTool = runPair([
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '   ' } },
+    { sessionUpdate: 'tool_call', toolCallId: 'c1', name: 'read_file', rawInput: { Path: 'a.js' }, status: 'completed' },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: '  ' } },
+    { sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'thinking' } },
+    { sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'done' } },
+  ]);
+  assert.deepEqual(wsBeforeTool.replay, wsBeforeTool.live, 'whitespace before tool is discarded identically on live and replay');
+  assert.deepEqual(wsBeforeTool.live, [['tool', 'completed', { tool: 'read_file' }], ['agent-message', 'completed', { text: '  done' }]]);
+  assert.equal(wsBeforeTool.replayPublished.some(event => event.payload?.kind === 'agent-message' && !event.payload.content.text.trim()), false);
+});

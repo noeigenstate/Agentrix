@@ -1,6 +1,6 @@
 /* 运行方式: the key field takes the settings pane's input look (settings.css, terminal-font-row). */
 .runtime-key { flex: none; justify-content: flex-end; }
-.runtime-key input { width: 220px; max-width: 48%; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
+.runtime-key input { width: 220px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text-1); background: var(--bg-input); }
 .runtime-key input::placeholder { color: var(--text-2); opacity: 1; }
 .runtime-key input:disabled { color: var(--text-2); }
 /* Claude's path names are long, and "(默认)" ends the first: the trigger is wide enough for the longest. */
@@ -15,9 +15,9 @@
 .runtime-test li > span:last-child { min-width: 0; overflow-wrap: anywhere; }
 .runtime-test small { display: block; margin-top: 2px; font-size: 12px; line-height: 16px; color: var(--text-2); }
 .runtime-test-mark { display: inline-flex; align-self: start; margin-top: 2px; }
-/* A line that compares two installs: each is a block of its label and its words, its file under them. */
-.runtime-test-split { display: grid; gap: 8px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--text-2); }
-.runtime-test-block { display: grid; grid-template-columns: 32px minmax(0, 1fr); column-gap: 8px; }
+/* A line that compares two installs: each is a block of its label and its words, its file under them; the labels share the widest one's width. */
+.runtime-test-split { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; margin-top: 8px; font-size: 12px; line-height: 16px; color: var(--text-2); }
+.runtime-test-block { display: grid; grid-column: 1 / -1; grid-template-columns: subgrid; }
 .runtime-test-block > b { font-weight: 600; color: var(--text-1); }
 .runtime-test-file { display: block; margin-top: 2px; color: var(--text-3); }
 .runtime-test li.is-ok .runtime-test-mark { color: var(--success-text); }

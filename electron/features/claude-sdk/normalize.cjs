@@ -1,7 +1,9 @@
 const { createHash } = require('node:crypto');
 const { claudeText, clean: conversationClean } = require('../../conversation-record.cjs');
 const { claudeToolInterrupted, commandPhrase } = require('../../agent-actions.cjs');
-const LIMIT = 2000, PREVIEW = 65536;
+const LIMIT = 2000, PREVIEW = 65536, MARKER = '<secret>', MARKER_MASK = '\0'.repeat(MARKER.length), PENDING_PLAIN_LIMIT = 4;
+// A slice can keep an oversized provider frame alive; copy when clipping.
+const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
 function remember(map, key, value) {
   map.set(key, value);
   if (map.size > LIMIT) map.delete(map.keys().next().value);
@@ -23,58 +25,170 @@ function bashExit(record, block, text, input) {
 function createNormalizer(emit, clean = value => value, captureReply) {
   const records = new Map(), messages = new Map(), tools = new Map();
   let current, compacted = false;
-  const preview = value => clean(String(value ?? '')).slice(0, PREVIEW);
+  function redactedAt(raw, cleaned, start) {
+    if (cleaned === raw || !cleaned.startsWith(MARKER, start)) return false;
+    return !raw.includes(MARKER) || clean(raw.replaceAll(MARKER, MARKER_MASK)).startsWith(MARKER, start);
+  }
+  function clipCleaned(raw, cleaned, limit) {
+    if (cleaned.length <= limit) return cleaned;
+    let end = limit;
+    // Never leave a half-redacted `<secre` marker when a redacted secret straddles the preview cap.
+    for (let offset = 1; offset < MARKER.length; offset++) {
+      const start = limit - offset;
+      if (start >= 0 && redactedAt(raw, cleaned, start)) { end = start; break; }
+    }
+    return copyPrefix(cleaned, end);
+  }
+  const preview = value => {
+    const raw = String(value ?? '');
+    return clipCleaned(raw, clean(raw), PREVIEW);
+  };
   const output = value => preview(conversationClean(typeof value === 'string' ? value : Array.isArray(value)
     ? value.map(block => block.type === 'text' ? block.text : block.type === 'image' ? '[Image result]' : '').filter(Boolean).join('\n')
     : value == null ? '' : JSON.stringify(value)));
+  function toolUsePayload(block) {
+    const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.path;
+    const isFile = ['Edit', 'Write', 'MultiEdit'].includes(block.name);
+    const description = typeof input === 'string' ? input : JSON.stringify(input);
+    const changes = isFile && typeof path === 'string'
+      ? [{ path: preview(path), kind: block.name === 'Write' ? 'write' : 'edit', diff: preview(input.content ?? `${input.old_string || ''}\n->\n${input.new_string || ''}`) }] : null;
+    return { kind: block.name === 'Bash' ? 'command' : isFile ? 'file-change' : 'tool', status: 'in-progress', content: {
+      name: block.name, input: preview(description), ...(command ? { command: preview(command), phrase: commandPhrase(command).phrase ?? null } : {}),
+      ...(typeof path === 'string' ? { path: preview(path) } : {}), ...(changes ? { changes } : {}),
+    } };
+  }
   function abandon(message, publish, capture) {
     for (const [index, block] of message.slots) {
       if (block.matched) continue;
+      if (block.type === 'tool_use') {
+        if (block.emitted && block.id) {
+          const payload = tools.get(block.id);
+          tools.delete(block.id);
+          publish('item.upsert', { kind: payload?.kind || 'tool', status: 'interrupted', content: { ...payload?.content, discarded: true } }, { itemId: block.id });
+        }
+        continue;
+      }
       const itemId = `${message.id}:${index}`;
+      block.text = ''; block.pending = '';
       if (block.type === 'text') capture?.(itemId, { discarded: true });
       if (block.emitted) publish('item.upsert', {
         kind: block.type === 'thinking' ? 'reasoning-summary' : 'agent-message', status: 'interrupted', content: { text: '', discarded: true },
       }, { itemId });
     }
   }
+  function appendBlock(block, rawChunk, { mode = 'stream', capture = null, itemId = null } = {}) {
+    const trackCapture = block.type === 'text' && !!capture;
+    if (block.capped && !trackCapture) return '';
+    const raw = block.pending + rawChunk;
+    block.pending = '';
+    if (!raw) return '';
+    let ready, pending = '', forcedMarker = false;
+    if (mode === 'stream' && typeof clean.split === 'function') ({ ready, pending } = clean.split(raw));
+    else if (mode === 'abort' && raw.length > PENDING_PLAIN_LIMIT) { ready = MARKER; forcedMarker = true; }
+    else ready = clean(raw);
+    if (trackCapture && ready) capture(itemId, { text: ready });
+    if (block.capped) {
+      block.pending = pending;
+      return '';
+    }
+    const readyRaw = pending ? raw.slice(0, -pending.length) : raw;
+    const remaining = PREVIEW - block.text.length;
+    if (ready.length <= remaining) {
+      block.text += ready;
+      block.capped = block.text.length >= PREVIEW;
+      block.pending = block.capped && !trackCapture ? '' : pending;
+      return ready;
+    }
+    const added = forcedMarker ? '' : clipCleaned(readyRaw, ready, remaining);
+    block.text += added;
+    block.capped = true;
+    block.pending = trackCapture ? pending : '';
+    return added;
+  }
+  function emitBlock(block, index, itemId, added, publish) {
+    const channel = block.type === 'thinking' ? 'reasoning-summary' : 'text';
+    if (!block.emitted) {
+      if (!block.text.trim()) return;
+      block.emitted = true;
+      publish('item.delta', { channel, text: block.text, index }, { itemId });
+      return;
+    }
+    if (added) publish('item.delta', { channel, text: added, index }, { itemId });
+  }
+  function flushBlock(block, index, publish, capture, mode = 'stop') {
+    if (!block || block.matched || block.type === 'tool_use' || !block.pending) return;
+    const itemId = `${current.id}:${index}`;
+    const added = appendBlock(block, '', { mode, capture, itemId });
+    emitBlock(block, index, itemId, added, publish);
+  }
+  function flushCurrent(publish, capture, mode = 'abort') {
+    if (!current || current.ended) return;
+    current.ended = true;
+    for (const [index, block] of current.slots) flushBlock(block, index, publish, capture, mode);
+  }
   function streamEvent(message, publish, capture) {
     const event = message.event;
     if (event?.type === 'message_start') {
       if (current && !current.ended) abandon(current, publish, capture);
       const id = event.message?.id || message.uuid;
-      current = { id, slots: new Map(), finals: new Map(), next: 0, ended: false }; remember(messages, id, current);
+      current = { id, slots: new Map(), finals: new Map(), next: 0, ended: false, replay: message.isReplay === true };
+      remember(messages, id, current);
     }
     if (!current?.id) return;
-    if (event?.type === 'message_stop') current.ended = true;
+    if (event?.type === 'message_stop') {
+      flushCurrent(publish, capture, 'stop');
+      return;
+    }
     const itemId = `${current.id}:${event?.index}`;
     if (event?.type === 'content_block_start') {
-      const block = { ...event.content_block, text: textOf(event.content_block), matched: false, emitted: false };
+      const initial = textOf(event.content_block);
+      const block = { ...event.content_block, text: '', pending: '', capped: false, matched: false, emitted: false };
       current.slots.set(event.index, block);
       current.next = Math.max(current.next, event.index + 1);
-      if (block.type === 'text' && typeof block.text === 'string' && block.text) capture?.(itemId, { text: block.text });
+      if (block.type !== 'tool_use' && initial) {
+        const added = appendBlock(block, initial, { capture, itemId });
+        emitBlock(block, event.index, itemId, added, publish);
+      }
+      if (block.type === 'tool_use' && typeof block.id === 'string' && block.id) {
+        const payload = toolUsePayload(block);
+        remember(tools, block.id, payload);
+        block.emitted = true;
+        publish('item.upsert', payload, { itemId: block.id });
+      }
+      return;
+    }
+    if (event?.type === 'content_block_stop') {
+      flushBlock(current.slots.get(event.index), event.index, publish, capture, 'stop');
+      return;
     }
     if (event?.type !== 'content_block_delta') return;
     const delta = event.delta, text = delta?.text ?? delta?.thinking;
+    if (typeof text !== 'string' || !text) return;
     let block = current.slots.get(event.index);
-    if (!block) { block = { type: delta?.type === 'thinking_delta' ? 'thinking' : 'text', text: '' }; current.slots.set(event.index, block); current.next = Math.max(current.next, event.index + 1); }
-    if (typeof text !== 'string' || block.matched) return;
-    if (block.type === 'text') capture?.(itemId, { text });
-    block.text = (block.text + text).slice(0, PREVIEW);
-    if (!block.text.trim()) return;
-    const visible = block.emitted ? text : block.text; block.emitted = true;
-    publish('item.delta', { channel: block.type === 'thinking' ? 'reasoning-summary' : 'text', text: preview(visible), index: event.index }, { itemId });
+    if (!block) {
+      block = { type: delta?.type === 'thinking_delta' ? 'thinking' : 'text', text: '', pending: '', capped: false, matched: false, emitted: false };
+      current.slots.set(event.index, block); current.next = Math.max(current.next, event.index + 1);
+    }
+    if (block.matched) return;
+    const added = appendBlock(block, text, { capture, itemId });
+    emitBlock(block, event.index, itemId, added, publish);
   }
   function assistantBlocks(id, blocks, publish, capture) {
     let state = messages.get(id);
     if (!state) { state = { id, slots: new Map(), finals: new Map(), next: 0 }; remember(messages, id, state); }
+    const slotText = candidate => candidate.capped || !candidate.pending ? candidate.text
+      : candidate.text + clipCleaned(candidate.pending, clean(candidate.pending), Math.max(0, PREVIEW - candidate.text.length));
     for (const block of blocks) {
       const body = textOf(block), shown = preview(body), key = digest(`${block.type}|${block.id || ''}|${shown}`);
-      const slot = [...state.slots].find(([, candidate]) => !candidate.matched && candidate.type === block.type &&
-        (block.type === 'tool_use' ? candidate.id === block.id : preview(candidate.text) === shown
-          || candidate.text?.trim() && shown.startsWith(preview(candidate.text)) || block.type === 'thinking' && !body));
+      const slot = [...state.slots].find(([, candidate]) => {
+        if (candidate.matched || candidate.type !== block.type) return false;
+        if (block.type === 'tool_use') return candidate.id === block.id;
+        const streamed = slotText(candidate);
+        return streamed === shown || streamed.trim() && shown.startsWith(streamed) || block.type === 'thinking' && !body;
+      });
       if (!slot && state.finals.has(key)) {
         // Two full replies can have the same clipped preview.
-        if (block.type === 'text') capture?.(`${id}:${state.finals.get(key)}`, { text: body, alternate: true });
+        if (block.type === 'text') capture?.(`${id}:${state.finals.get(key)}`, { text: clean(body), alternate: true });
         continue;
       }
       const index = slot ? slot[0] : state.next++;
@@ -82,20 +196,13 @@ function createNormalizer(emit, clean = value => value, captureReply) {
       if (slot || block.type === 'tool_use') state.finals.set(key, index);
       if (['text', 'thinking'].includes(block.type)) {
         const itemId = `${id}:${index}`;
-        if (block.type === 'text' && typeof body === 'string') capture?.(itemId, { text: body, final: true });
-        const text = !body && block.type === 'thinking' ? preview(slot?.[1].text) : shown;
+        if (block.type === 'text' && typeof body === 'string') capture?.(itemId, { text: clean(body), final: true });
+        const text = !body && block.type === 'thinking' ? (slot ? slotText(slot[1]) : '') : shown;
         // A matched slot is never read again: the streamed text it held goes with the final.
-        if (slot) slot[1].text = '';
+        if (slot) { slot[1].text = ''; slot[1].pending = ''; }
         if (text.trim()) publish('item.upsert', { kind: block.type === 'thinking' ? 'reasoning-summary' : 'agent-message', status: 'completed', content: { text } }, { itemId });
       } else if (block.type === 'tool_use') {
-        const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.path;
-        const isFile = ['Edit', 'Write', 'MultiEdit'].includes(block.name);
-        const description = typeof input === 'string' ? input : JSON.stringify(input);
-        const payload = { kind: block.name === 'Bash' ? 'command' : isFile ? 'file-change' : 'tool', status: 'in-progress', content: {
-          name: block.name, input: preview(description), ...(command ? { command: preview(command), phrase: commandPhrase(command).phrase ?? null } : {}),
-          ...(typeof path === 'string' ? { path: preview(path) } : {}),
-          ...(isFile && typeof path === 'string' ? { changes: [{ path: preview(path), kind: block.name === 'Write' ? 'write' : 'edit', diff: preview(input.content ?? `${input.old_string || ''}\n->\n${input.new_string || ''}`) }] } : {}),
-        } };
+        const payload = toolUsePayload(block);
         remember(tools, block.id, payload); publish('item.upsert', payload, { itemId: block.id });
       }
     }
@@ -136,6 +243,7 @@ function createNormalizer(emit, clean = value => value, captureReply) {
       return;
     }
     if (message.type === 'result') {
+      flushCurrent(publish, capture, 'abort');
       publish('context.compacting', { active: false });
       for (const [itemId, payload] of tools) publish('item.upsert', { ...payload, status: 'interrupted' }, { itemId });
       tools.clear(); const context = { compacted }; compacted = false; return context;
@@ -173,6 +281,11 @@ function createNormalizer(emit, clean = value => value, captureReply) {
   };
   // History is replayed into a query with no turn running: a tool call it left without a result ran in an earlier
   // process. Its result is unknown, never running and never done, and a later turn's end must not claim it.
+  normalize.flushPending = () => flushCurrent(
+    (type, payload, extra) => emit(type, payload, { occurredAtMs: null, ...extra, replay: current?.replay === true }),
+    current?.replay ? null : captureReply,
+    'abort',
+  );
   normalize.settleReplay = () => {
     for (const [itemId, payload] of tools) emit('item.upsert', { ...payload, status: 'unknown' }, { itemId, replay: true });
     tools.clear();

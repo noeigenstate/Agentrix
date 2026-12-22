@@ -291,9 +291,9 @@ test('a report draws none of 完成状态, 改动摘要 or 详细说明: the che
   Object.assign(back.blocks[0], { findings: ['按钮改成 `<button>`', '颜色用主题变量'], unverified: ['没有在 macOS 上看'],
     ran: [{ command: 'npm test', status: 'pass', note: '12/12' }, { command: 'npx tsc', status: 'fail' }] });
   const card = drawRun(live.liveItems([dispatch('run-f', 'frontend', 'done'), back])[0]);
-  assert.match(card, /<div class="room-report-lead"><div class="room-report-unit is-text"><div class="md">按钮做完了。样式也对齐了。<\/div><\/div><\/div>/,
-    'the opening is the first two sentences');
-  assert.ok(card.includes('<div class="room-report-points"><div class="room-report-unit is-text"><div class="md">还补了一条测试。</div></div></div>'),
+  assert.match(card, /<div class="room-report-lead"><div class="room-report-unit is-text"><div class="md">按钮做完了。<\/div><\/div><\/div>/,
+    'the opening is the first sentence alone');
+  assert.ok(card.includes('<div class="room-report-points"><div class="room-report-unit is-text"><div class="md">样式也对齐了。还补了一条测试。</div></div></div>'),
     'the rest of the first paragraph is shown under it');
   assert.doesNotMatch(card, /完成状态|改动摘要|详细说明|没有验证|项检查/, 'no folded part is named');
   assert.doesNotMatch(card, /npm test|npx tsc|12\/12|主题变量|macOS|room-report-panel|room-report-check/, 'and none of their contents is drawn');
@@ -510,6 +510,11 @@ test('a picture a report names shows as a small thumbnail under its words and a 
   assertRule(readCss('src/features/reading/file-cards.css'), '.file-cards.is-compact .file-card.is-thumb', { width: '96px' });
   const plain = draw(live.liveItems([dispatch('run-f', 'frontend', 'done'), handback('run-f', 'frontend', 6, '已完成按钮。')])[0]);
   assert.doesNotMatch(plain, /file-cards/);
+  const closed = draw(live.liveItems([dispatch('run-d', 'designer', 'done'),
+    handback('run-d', 'designer', 6, `设计好了。\n\n【交付】\n问题：没有图\n原因：没画\n结果：见 ${page}`)])[0]);
+  assert.match(closed, /<div class="md">设计好了。<\/div>/);
+  assert.doesNotMatch(closed, /【交付】|没有图/, 'a complete closing 【交付】 block is not drawn');
+  assert.ok(closed.includes(`data-reading-path="${page}"`), 'and the page only it names still has its card');
 });
 
 test('an owner-reply quotes the owner above its words', () => {

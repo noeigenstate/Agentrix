@@ -22,12 +22,12 @@ export const asksChoice = (state: SwitchState | null): state is SwitchState & { 
 // The question card, only while main asks (while it waits, only the choice to switch now is left). It looks like a request card but is no
 // request: a terminal session has no request list. An answer shuts the card until main moves the change on (the phase changes: waiting for
 // the tasks to end opens the choice to switch at once); a refused one opens it again with the reason. A late answer is ignored by main.
-type Choice = { requestId: string; phase: string; answerOf(action: 'wait' | 'now'): NativeAnswer; title: string; text: string; now: string; warning?: string | null };
+type Choice = { changeId: number; requestId: string; phase: string; answerOf(action: 'wait' | 'now'): NativeAnswer; title: string; text: string; now: string; warning?: string | null };
 function useChoiceCard(terminalId: string, sessionId: string | null, choice: Choice | null) {
-  const [answeredFor, setAnsweredFor] = useState<string | null>(null), [error, setError] = useState<string | null>(null);
+  const [answeredFor, setAnsweredFor] = useState<string | null>(null), [error, setError] = useState<{ asked: string; text: string } | null>(null);
   if (!choice) return null;
-  // The answer shuts only the question as it was asked: the same request in another phase (after 等它们结束) is a new question.
-  const asked = `${choice.requestId}/${choice.phase}`, busy = answeredFor === asked, choosing = choice.phase === 'awaiting-choice';
+  // The answer, and the reason one was refused, are only for the question as it was asked: the same request in another phase (after 等它们结束) is a new question.
+  const asked = `${choice.changeId}/${choice.requestId}/${choice.phase}`, busy = answeredFor === asked, choosing = choice.phase === 'awaiting-choice';
   const answer = async (action: 'wait' | 'now') => {
     const bridge = nativeBridge();
     if (busy || !bridge) return;
@@ -37,9 +37,12 @@ function useChoiceCard(terminalId: string, sessionId: string | null, choice: Cho
       .catch((failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) }));
     // Main ignores an answer to a change or a question that has moved on: that is not an answer taken.
     const ignored = result.ok && (result.value as { accepted?: boolean } | null)?.accepted === false;
-    if (!result.ok || ignored) { setError(result.ok ? t('这个选择已经过期，没有生效。') : result.error); setAnsweredFor(null); }
+    if (!result.ok || ignored) {
+      setError({ asked, text: result.ok ? t('这个选择已经过期，没有生效。') : result.error });
+      setAnsweredFor(current => (current === asked ? null : current));
+    }
   };
-  const told = error ?? choice.warning;
+  const told = error?.asked === asked ? error.text : choice.warning;
   return <section className="reading-choice native-request native-switch-question" role="group" aria-label={choice.title} aria-busy={busy}>
     <div className="reading-choice-head"><strong>{choice.title}</strong></div>
     <p className="native-switch-text">{choice.text}</p>
@@ -55,7 +58,7 @@ function useChoiceCard(terminalId: string, sessionId: string | null, choice: Cho
 
 export function SwitchQuestion({ terminalId, sessionId, state }: { terminalId: string; sessionId: string | null; state: SwitchState | null }) {
   return useChoiceCard(terminalId, sessionId, asksChoice(state) ? {
-    requestId: state.requestId, phase: state.phase, answerOf: action => ({ switch: { changeId: state.changeId, requestId: state.requestId, action } }),
+    changeId: state.changeId, requestId: state.requestId, phase: state.phase, answerOf: action => ({ switch: { changeId: state.changeId, requestId: state.requestId, action } }),
     title: t('现在切到 {path}？', { path: switchTargetWord(state) }), text: backgroundWords(state.background), now: t('现在切换'),
   } : null);
 }
@@ -67,7 +70,7 @@ export const asksMode = (state: ModeChange | null): state is ModeChange & { requ
 // themselves (the choice to stop stays). The card goes when main settles the change, or drops it because the owner switched back.
 export function ModeQuestion({ terminalId, sessionId, state }: { terminalId: string; sessionId: string | null; state: ModeChange | null }) {
   return useChoiceCard(terminalId, sessionId, asksMode(state) ? {
-    requestId: state.requestId, phase: state.phase, answerOf: action => ({ mode: { changeId: state.changeId, requestId: state.requestId, action } }),
+    changeId: state.changeId, requestId: state.requestId, phase: state.phase, answerOf: action => ({ mode: { changeId: state.changeId, requestId: state.requestId, action } }),
     title: state.phase === 'awaiting-choice' ? t('后台任务还在运行，现在切换模式？') : t('等后台任务结束后切换模式'),
     text: modeBackgroundWords(state.background), now: t('停止并切换'),
     warning: state.reason === 'stop_unconfirmed' ? t('后台任务没有确认停止，还在运行。') : null,

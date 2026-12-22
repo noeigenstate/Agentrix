@@ -38,7 +38,7 @@ function CommitDetails({ projectId, commit }: { projectId: string; commit: GitCo
     return () => { active = false; };
   }, [projectId, commit.hash]);
   return <div className="git-commit-detail" aria-label={t('提交 {hash} 的文件', { hash: commit.hash.slice(0, 8) })}>
-    <div className="git-commit-hash">{commit.hash}</div>
+    <div className="git-commit-hash" title={commit.hash}>{commit.hash}</div>
     {commit.parents.length > 1 && <p>{t('合并提交 · 相对第一父提交')}</p>}
     {error ? <p className="git-error" role="status">{error}</p> : !data ? <p>{t('正在读取文件…')}</p> : <>
       <p>{t('{count} 个已提交文件', { count: data.total })}{data.truncated ? t(' · 仅显示前 5000 项') : ''}</p>

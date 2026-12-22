@@ -44,25 +44,56 @@ async function shellFile(env) {
 }
 
 const OUTPUT_LIMIT = 30000, TRUNCATED = '\n[输出已截断]';
-// The output a command has written so far, kept to OUTPUT_LIMIT characters with the marker last; `output` sees each change.
-function outputBuffer(output) {
-  let stdout = '', stderr = '', combined = '', truncated = false;
+const BODY_LIMIT = Math.max(0, OUTPUT_LIMIT - TRUNCATED.length);
+// The output a command has written so far, kept to OUTPUT_LIMIT characters with the marker last; `output` sees each incremental delta.
+function outputBuffer(output, clean) {
+  let stdout = '', stderr = '', combined = '', emitted = 0, truncated = false;
+  const pending = { stdout: '', stderr: '' };
+  const emit = delta => {
+    if (!delta) return;
+    emitted += delta.length;
+    output?.({ delta, stdout, stderr, combined: truncated || emitted >= combined.length ? combined : combined.slice(0, emitted) });
+  };
+  const appendCleaned = (field, text) => {
+    if (truncated || !text) return;
+    const remaining = OUTPUT_LIMIT - stdout.length - stderr.length;
+    const clipped = text.slice(0, Math.max(0, remaining));
+    if (field === 'stdout') stdout += clipped; else stderr += clipped;
+    combined += clipped;
+    if (text.length > remaining) {
+      truncated = true;
+      combined = combined.slice(0, BODY_LIMIT) + TRUNCATED;
+      if (stderr.length >= TRUNCATED.length) stderr = stderr.slice(0, -TRUNCATED.length) + TRUNCATED;
+      else { stdout = stdout.slice(0, OUTPUT_LIMIT - stderr.length - TRUNCATED.length); stderr += TRUNCATED; }
+      emit(combined.slice(emitted));
+      return;
+    }
+    // Hold back the final TRUNCATED.length characters until exit or overflow so streaming never overshoots final output.
+    if (emitted < BODY_LIMIT) emit(combined.slice(emitted, Math.min(combined.length, BODY_LIMIT)));
+  };
   return {
     append(field, text) {
-      if (truncated) return;
-      const remaining = OUTPUT_LIMIT - stdout.length - stderr.length;
-      const clipped = text.slice(0, Math.max(0, remaining));
-      if (field === 'stdout') stdout += clipped; else stderr += clipped;
-      combined += clipped;
-      if (text.length > remaining) {
-        truncated = true;
-        combined = combined.slice(0, OUTPUT_LIMIT - TRUNCATED.length) + TRUNCATED;
-        if (stderr.length >= TRUNCATED.length) stderr = stderr.slice(0, -TRUNCATED.length) + TRUNCATED;
-        else { stdout = stdout.slice(0, OUTPUT_LIMIT - stderr.length - TRUNCATED.length); stderr += TRUNCATED; }
-      }
-      output({ stdout, stderr, combined });
+      if (truncated || !text) return;
+      if (typeof clean?.split !== 'function') return appendCleaned(field, clean ? clean(text) : text);
+      const { ready, pending: hold } = clean.split(pending[field] + text);
+      pending[field] = hold;
+      appendCleaned(field, ready);
     },
-    result: exitCode => ({ exitCode, stdout, stderr, combined }),
+    result(exitCode) {
+      if (!truncated) {
+        const abort = exitCode === null;
+        for (const field of ['stdout', 'stderr']) {
+          if (!pending[field]) continue;
+          const tail = pending[field]; pending[field] = '';
+          const resolved = typeof clean?.finishPending === 'function' ? clean.finishPending(tail, abort)
+            : abort && tail.length > 4 ? '<secret>' : clean ? clean(tail) : tail;
+          appendCleaned(field, resolved);
+        }
+      }
+      pending.stdout = ''; pending.stderr = '';
+      if (!truncated && emitted < combined.length) emit(combined.slice(emitted));
+      return { exitCode, stdout, stderr, combined };
+    },
   };
 }
 
@@ -71,7 +102,7 @@ function runShell({ env, ...options }) {
   return shellFile(safe).then(file => spawnShell(file, safe, options));
 }
 
-function spawnShell(file, safe, { cwd, command, signal, output, timeout = 120000 }) {
+function spawnShell(file, safe, { cwd, command, signal, output, clean, timeout = 120000 }) {
   return new Promise((resolve, reject) => {
     // Keep the parent alive while background jobs own the pipes. Cancellation can then
     // reap its whole Windows tree even after the submitted command itself has returned.
@@ -80,7 +111,7 @@ function spawnShell(file, safe, { cwd, command, signal, output, timeout = 120000
     const quoted = "'" + receipt.replaceAll("'", "'\\''") + "'";
     let finishClose; const closed = new Promise(resolve => { finishClose = resolve; });
     let child, stopped = false, settled = false, polling = true, drain, timer;
-    const buffer = outputBuffer(output);
+    const buffer = outputBuffer(output, clean);
     const cleanup = () => {
       polling = false; clearTimeout(timer); clearTimeout(drain);
       signal.removeEventListener('abort', stop);
@@ -133,9 +164,9 @@ function spawnShell(file, safe, { cwd, command, signal, output, timeout = 120000
 // the same time limit, output limit and stop. The worker says when the command itself returned; jobs it left running keep the
 // remote process, which `closed` waits for, until the session stops them.
 function remoteShell(connection) {
-  return ({ command, signal, output, timeout = 120000 }) => new Promise((resolve, reject) => {
-    const processId = randomUUID(), buffer = outputBuffer(output), decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
-    let settled = false, stopped = false, exited = false, drain, timer, finishClose;
+  return ({ command, signal, output, clean, timeout = 120000 }) => new Promise((resolve, reject) => {
+    const processId = randomUUID(), buffer = outputBuffer(output, clean), decoders = { stdout: new StringDecoder('utf8'), stderr: new StringDecoder('utf8') };
+    let settled = false, stopped = false, exited = false, exitText = '', drain, timer, finishClose;
     const closed = new Promise(done => { finishClose = done; });
     // A close the server did not take leaves no one to send its shell-exit: the process is over as far as this side can tell.
     const close = () => connection.request('shell-close', { processId }).catch(() => { if (!exited) ended(null); });
@@ -156,8 +187,15 @@ function remoteShell(connection) {
       if (message.type === 'shell-exit') return ended(message.code);
       const text = Buffer.from(message.data, 'base64');
       if (message.stream === 'exit') {
-        // Output already on its way still arrives within the drain, as runShell drains its pipes.
-        if (/^-?\d+$/.test(text.toString()) && !drain) drain = setTimeout(() => result(Number(text.toString())), 100);
+        // Buffer fragmented exit digits and parse once after the drain window, as runShell drains its pipes.
+        if (!settled && exitText.length < 32) exitText += text.toString('utf8');
+        if (!settled && /^-?\d+$/.test(exitText.trim())) {
+          clearTimeout(drain);
+          drain = setTimeout(() => {
+            const code = exitText.trim();
+            if (/^-?\d+$/.test(code)) result(Number(code));
+          }, 100);
+        }
       } else if (!settled && decoders[message.stream]) buffer.append(message.stream, decoders[message.stream].write(text));
     };
     connection.events.on('shell-process', receive); connection.events.on('exit', lost);

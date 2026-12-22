@@ -11,7 +11,7 @@ require('./fixtures/team-isolation.cjs');
 const { assertLatency } = require('./helpers/latency-budget.cjs');
 const { initMemoryTestGit } = require('./helpers/memory-test-repo.cjs');
 const { installKnowledgeLayer } = require('./fixtures/memory-knowledge-v5.cjs');
-const { openMemoryDb, repairStaleRecords, spoolWrite, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
+const { acquireInitLock, openMemoryDb, repairStaleRecords, spoolWrite, resolveDbPath, runInTx, SCHEMA_VERSION } = require('../electron/features/memory/db.cjs');
 const { codeFingerprint, createMemoryReader } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 
@@ -1025,4 +1025,38 @@ test('a committed write leaves one receipt named by its sequence, flushed outsid
   assert.equal(fs.existsSync(path.join(dir, 'pending-writes')), false);
   const seqs = db.prepare('SELECT seq FROM memory_writes ORDER BY seq').all().map(row => String(row.seq).padStart(16, '0'));
   assert.deepEqual(fs.readdirSync(path.join(dir, 'recovery-writes')).map(name => name.slice(0, 16)), seqs);
+});
+
+test('resolveDbPath strips inherited GIT_* repo overrides so another repository cannot hijack the database path', t => {
+  const repoA = makeDir(t), repoB = makeDir(t);
+  const overrides = {
+    GIT_DIR: path.join(repoB, '.git'),
+    GIT_WORK_TREE: repoB,
+    GIT_COMMON_DIR: path.join(repoB, '.git'),
+    GIT_INDEX_FILE: path.join(repoB, '.git', 'index'),
+    GIT_NAMESPACE: 'other',
+    GIT_OBJECT_DIRECTORY: path.join(repoB, '.git', 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(repoB, '.git', 'objects'),
+  };
+  const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  Object.assign(process.env, overrides);
+  try {
+    const resolved = resolveDbPath(repoA);
+    assert.equal(resolved.isGit, true);
+    assert.equal(fs.realpathSync.native(resolved.gitRoot), fs.realpathSync.native(repoA));
+    assert.equal(path.resolve(resolved.dbPath), path.join(fs.realpathSync.native(repoA), '.git', 'agentrix', 'memory.db'));
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});
+
+test('acquireInitLock unlock ignores ENOENT if the lock was already removed so original errors are not masked', t => {
+  const dir = makeDir(t, { git: false });
+  const unlock = acquireInitLock(dir, { waitForLock: false });
+  fs.rmSync(path.join(dir, 'db-init.lock'), { recursive: true, force: true });
+  assert.doesNotThrow(() => unlock());
+  assert.doesNotThrow(() => unlock());
 });

@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const { readCss, assertRule } = require('./helpers/css-rules.cjs');
 const { hookHarness } = require('./helpers/hook-harness.cjs');
-const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const noop = () => {};
 const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
@@ -132,6 +132,48 @@ test('a card with no size to start from ends its flight instead of scaling by no
   const writes = step.log.filter(([kind]) => kind === 'write');
   assert.equal(writes.some(([, what]) => what === 'animate'), false, writes.map(entry => entry.join(':')).join(', '));
   assert.ok(writes.some(([, what]) => what === 'panel-focusFlight'), 'the card lands in its slot');
+});
+
+// A card over fakes, with its activity pane and the menu's button.
+function card(t, startTransition = run => run()) {
+  const ActivityPane = () => null, focused = [];
+  stubGlobals(t, { window: { agentrix: {} }, document: { addEventListener: noop, removeEventListener: noop } });
+  const view = hookHarness('src/features/workspace/ProjectPanel.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => noop }), './native-store.ts': { useNativeValue: select => select(new Map()) }, './ProjectTerminals': { ProjectTerminals: noop },
+    './active-terminal': { useActiveTerminal: noop }, './ActivityPane': { ActivityPane }, './SubagentChip': { SubagentChip: noop }, './voice-input': { useVoice: () => ({}) },
+    './i18n': { t: text => text }, './time': {}, './shortcuts': { shortcut: noop }, './ProjectImageDialog': {}, './IconButton': { IconButton: noop },
+  }, { startTransition });
+  t.after(() => view.dispose());
+  const project = { id: 'p', name: 'P', path: '/p', kind: 'local', status: 'shell', terminals: [{ id: 't', status: 'shell' }], lastCompletedAt: null };
+  const render = focus => view.render('ProjectPanel', { project, index: 0, hidden: false, focused: focus, activityOpen: true, onFocus: id => focused.push(id) });
+  const { ActivityPaneLater } = view.load('src/features/workspace/ProjectPanel.tsx');
+  const pane = tree => elements(tree).find(node => node.type === ActivityPaneLater);
+  return { view, render, pane, ActivityPane, focused, find: predicate => elements(render(false).result).find(predicate) };
+}
+
+test('a card that expands builds its activity pane after the click’s render, with its column there at once; going back drops it at once', t => {
+  const { render, pane } = card(t);
+  assert.equal(pane(render(false).result), undefined);
+  const { result } = render(true);
+  assert.match(result.props.className, /has-activity/);
+  let transitions = 0;
+  const later = card(t, run => { transitions++; run(); }), [first, last] = later.view.render('ActivityPaneLater', pane(result).props).renders;
+  assert.deepEqual([first, last.type === later.ActivityPane, last.props.projectId, transitions], [null, true, 'p', 1]);
+  assert.equal(pane(render(false).result), undefined);
+});
+
+test('the card’s menu moves by the arrows, from its button too, and Escape closes it back to the button without expanding the card', t => {
+  const { find, focused } = card(t), log = [], calls = [];
+  const anchor = () => find(node => node.props.className === 'panel-menu-anchor'), menu = () => find(node => node.props.role === 'menu');
+  assert.equal(anchor().props.onKeyDown, undefined, 'closed, every key is the page’s');
+  find(node => node.props.label === '{name} 的更多操作').props.onClick();
+  const items = ['a', 'b', 'c'].map(name => ({ focus: () => log.push(name) })), button = { focus: () => log.push('button') };
+  const press = (key, target) => anchor().props.onKeyDown({ key, target, currentTarget: { querySelector: () => button, querySelectorAll: () => items },
+    preventDefault: () => calls.push('prevent'), stopPropagation: () => calls.push('stop') });
+  press('ArrowDown', button); press('ArrowUp', button); press('ArrowDown', items[2]); press('ArrowUp', items[1]); press('Enter', items[1]);
+  assert.deepEqual([log, calls.length, !!menu()], [['a', 'c', 'a', 'a'], 8, true], 'Enter stays the item’s own');
+  press('Escape', items[0]);
+  assert.deepEqual([log.at(-1), calls.slice(-2), menu(), focused], ['button', ['prevent', 'stop'], undefined, []]);
 });
 
 test('a long project name gives way before its branch tag, keeping its first letters', () => {

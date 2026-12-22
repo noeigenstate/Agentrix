@@ -53,3 +53,19 @@ test('built-in slash command descriptions have English translations', async () =
   const commands = [...await listAgentCommands({ agent: 'claude' }), ...await listAgentCommands({ agent: 'codex' })];
   assert.deepEqual(commands.map(item => item.description).filter(description => !Object.prototype.hasOwnProperty.call(en, description)), []);
 });
+
+test('en.json has no duplicate keys and translates all high-frequency role tool phrases', () => {
+  const source = fs.readFileSync(path.join(root, 'electron/locales/en.json'), 'utf8');
+  const seen = new Set(), duplicates = [];
+  for (const line of source.split(/\r?\n/)) {
+    const match = /^\s*"((?:[^"\\]|\\.)*)"\s*:/.exec(line);
+    if (!match) continue;
+    const key = JSON.parse(`"${match[1]}"`);
+    if (seen.has(key)) duplicates.push(key);
+    else seen.add(key);
+  }
+  assert.deepEqual(duplicates, []);
+  for (const key of ['同时安排角色', '确认可改范围', '确认可改范围：{title}', '跳过该项检查', '等待耗时任务', '回复主人', '提交待核实记录', '提交待核实记录：{title}', '更新任务状态']) {
+    assert.equal(typeof en[key], 'string', key);
+  }
+});

@@ -1,6 +1,6 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
-const { fastTiers, fastValue, fastWord, isFast } = require('../src/shared/fast-mode.ts');
+const { effortWord, fastTiers, fastValue, fastWord, isFast } = require('../src/shared/fast-mode.ts');
 // The seat's fast setting is off, fast or ultrafast; only a model row with ultrafast: true offers the third.
 const words = text => ({ 快速: 'Fast', 极速: 'Ultrafast', 普通: 'Standard' })[text] ?? text;
 
@@ -9,6 +9,12 @@ test('a fast setting reads as one of off, fast and ultrafast, each with its own 
   assert.deepEqual([false, true, 'ultrafast'].map(isFast), [false, true, true]);
   assert.deepEqual([false, true, 'ultrafast'].map(fast => fastWord(fast, words)), ['', 'Fast', 'Ultrafast']);
   assert.equal(fastWord(false, words, words('普通')), 'Standard', 'off says its word only where the caller shows off');
+});
+
+test('a thinking level is said in words, one not listed as given, and none stays none', () => {
+  assert.deepEqual(['low', 'medium', 'high', 'xhigh', 'max'].map(effort => effortWord(effort, text => text)), ['低', '中', '高', '超高', '最高']);
+  assert.deepEqual(['gemini-4-neon', 'toString', '', null, undefined].map(effort => effortWord(effort, () => 'translated')),
+    ['gemini-4-neon', 'toString', '', null, undefined]);
 });
 
 test('a seat shows the third choice only for a row with ultrafast: true', () => {

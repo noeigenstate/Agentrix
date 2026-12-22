@@ -1133,3 +1133,47 @@ test('healthy writes to an open project list no queue folder and write no queue 
     .map(name => JSON.parse(fs.readFileSync(path.join(dir, 'recovery-writes', name), 'utf8')).payload.args[0].id);
   assert.deepEqual(receipts.filter(id => ids.includes(id)), ids);
 });
+
+test('createMemoryOperations wires a throttled and deduplicated onError handler to the backup scheduler', async t => {
+  let onError, now = 1_000_000;
+  const reported = [], logged = [];
+  const fakeBackups = {
+    watch() {}, markDirty() {}, async flushAll() {}, async release() {}, dispose() {},
+  };
+  const operate = createMemoryOperations(os.tmpdir(), {
+    storage: require('../electron/features/memory/db.cjs'),
+    ...require('../electron/features/memory/write.cjs'),
+    ...require('../electron/features/memory/query.cjs'),
+    ...require('../electron/features/memory/import-legacy.cjs'),
+    ...require('../electron/features/memory/legacy-files.cjs'),
+    ...require('../electron/features/memory/legacy-cleanup.cjs'),
+    rebuildFromBackup: async () => ({}),
+    createBackupScheduler(opts) { onError = opts.onError; return fakeBackups; },
+  }, message => reported.push(message), {
+    clock: { now: () => now, setTimeout, clearTimeout },
+    backupErrorThrottleMs: 60_000,
+    warn: message => logged.push(message),
+  });
+  t.after(() => operate('flush', 100));
+  assert.equal(typeof onError, 'function');
+  onError('unopened.db', Object.assign(new Error('Unavailable'), { code: 'memory.backup_unavailable' }));
+  assert.equal(reported.length, 0, 'unopened writer connection does not emit a false backup warning');
+  const full = Object.assign(new Error('Disk full'), { code: 'ENOSPC' });
+  const readonly = Object.assign(new Error('Read-only'), { code: 'EROFS' });
+  onError('proj-a.db', full);
+  onError('proj-a.db', full);
+  assert.equal(reported.length, 1);
+  assert.match(translate('en', reported[0]), /disk space/i);
+  onError('proj-a.db', readonly);
+  assert.equal(reported.length, 2);
+  assert.match(translate('en', reported[1]), /read-only/i);
+  onError('proj-b.db', full);
+  assert.equal(reported.length, 3);
+  now += 59_999;
+  onError('proj-a.db', full);
+  assert.equal(reported.length, 3, 'same project and warning stays throttled before window elapses');
+  now += 1;
+  onError('proj-a.db', full);
+  assert.equal(reported.length, 4, 'same warning reports again after throttle window');
+  assert.equal(logged.length, 4);
+});

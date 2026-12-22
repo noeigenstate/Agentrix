@@ -260,3 +260,26 @@ test('memory tool steps carry only bounded, redacted metadata from completed cal
     { call: 'remember', key: 'release-notes', summary: 'Working copy <home>/repo <private-key>', updated: false },
     undefined, undefined, { call: 'recall', key: '回'.repeat(80) }]);
 });
+
+test('high-frequency Agentrix tools map to plain Chinese phrases across CLI prefixes without hijacking other servers', () => {
+  const steps = stepsOf([
+    tool('t1', 'mcp__agentrix__start_roles', {}),
+    tool('t2', 'agentrix.suggest_scope', { title: '改按钮' }),
+    tool('t3', 'mcp_agentrix_waive_check', {}),
+    up('t4', 'tool', 'completed', { tool: 'long_wait', server: 'agentrix_role', input: {} }),
+    tool('t5', 'mcp__agentrix_role__reply_owner', { text: '收到，继续处理。' }),
+    tool('t6', 'mcp_agentrix_role_propose_memory', { title: 'x' }),
+    up('t7', 'tool', 'completed', { tool: 'update_my_task', server: 'agentrix_role', input: { status: 'running', note: 'ok' } }),
+    up('t8', 'tool', 'completed', { tool: 'long_wait', server: 'github', input: {} }),
+  ]);
+  assert.deepEqual(steps.map(step => [step.act, step.phrase, step.said]), [
+    ['tool', '同时安排角色', null], ['tool', '确认可改范围', null], ['tool', '跳过该项检查', null],
+    ['tool', '等待耗时任务', null], ['say', '回复主人', '收到，继续处理。'], ['tool', '提交待核实记录', null],
+    ['tool', '更新任务状态', null], ['tool', 'long_wait', null],
+  ]);
+  const fromEntries = stepsFromEntries([
+    { id: 'e1', at: 1, role: 'tool', tool: { kind: 'mcp', tool: 'mcp__agentrix_role__long_wait', target: 'agentrix_role · long_wait', done: true } },
+    { id: 'e2', at: 2, role: 'tool', tool: { kind: 'mcp', tool: 'mcp__github__long_wait', target: 'github · long_wait', done: true } },
+  ], options);
+  assert.deepEqual(fromEntries.map(step => step.phrase), ['等待耗时任务', 'long_wait']);
+});

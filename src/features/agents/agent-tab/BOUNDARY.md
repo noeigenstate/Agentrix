@@ -16,7 +16,7 @@ Shows the selected terminal's Orchestrator, current step and prompt history in t
 - `src/features/agents/AgentCalls.tsx`
 - `src/features/agents/Metric.tsx`
 - `src/features/agents/action-text.ts`
-- `src/features/agents/lead-state.ts`
+- `src/features/agents/lead-state.ts` and `src/features/agents/routing-store.ts`
 - `src/features/native-session/native-store.ts`
 - `src/shared/elapsed-clock.ts`
 - `src/shared/i18n.ts`

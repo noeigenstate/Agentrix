@@ -21,21 +21,23 @@ const stands = parse => ({
   './owner-mention.ts': { ownerAskParts: () => null }, './themes.ts': { subscribeTheme: () => noop }, './diagram-guard.ts': { SHOWN: 3 },
   './markdown-diagram.ts': { drawDiagrams: noop, hasDiagrams: () => false, keepFont: noop, leaveDiagrams: noop },
 });
-function markdownView(t, { parse = text => `<p>${text}</p>`, long = () => null, reply = { querySelectorAll: () => [] } } = {}) {
+function markdownView(t, { parse = text => `<p>${text}</p>`, long = () => null, reply = { querySelectorAll: () => [] }, stand = {},
+  document = { createElement: () => ({ innerHTML: '', querySelectorAll: () => [] }) } } = {}) {
   const observers = [];
-  stubGlobals(t, { window: {}, document: { createElement: () => ({ innerHTML: '', querySelectorAll: () => [] }) },
+  reply.addEventListener ??= noop; reply.removeEventListener ??= noop;
+  stubGlobals(t, { window: {}, document,
     MutationObserver: class { constructor(seen) { observers.push(seen); } observe() {} disconnect() {} } });
   const runtime = Object.fromEntries(['jsx', 'jsxs'].map(name => [name, (type, props, key) => {
     if (props.className === 'reading-markdown') { reply.html = props.dangerouslySetInnerHTML.__html; props.ref.current = reply; }
     return jsx[name](type, props, key);
   }]));
   const view = hookHarness('src/features/reading/Markdown.tsx', { ...stands(parse), 'react/jsx-runtime': runtime,
-    './useLongMarkdown': { QUICK: 40, DOCUMENTS: { language: /^md$/, limit: 100 }, parsedDocument: noop, useLongMarkdown: (...args) => long(...args) } });
+    './useLongMarkdown': { QUICK: 40, DOCUMENTS: { language: /^md$/, limit: 100 }, parsedDocument: noop, useLongMarkdown: (...args) => long(...args) }, ...stand });
   t.after(() => view.dispose());
   const exported = view.load('src/features/reading/Markdown.tsx');
   // The reply's own box: the element Markdown hands its text to, drawn in the same render.
   exported.Laid = props => { const text = exported.Markdown(props); return text.type(text.props); };
-  return { draw: props => view.render('Laid', props).result, exported, observers };
+  return { draw: props => view.render('Laid', props).result, exported, observers, load: view.load };
 }
 const shown = element => element.props.className === 'reading-markdown' ? element.props.dangerouslySetInnerHTML.__html : `plain: ${element.props.children.props.text}`;
 
@@ -50,9 +52,33 @@ const HTML_REPLY = '开头\n\n<details>\n\n内容\n\n</details>\n\n<!--\n\n注�
 const LINKED = '先用 [说明][doc] 和 [doc]。\n\n- 列表\n\n后文\n\n[doc]: https://example.com/doc\n\n再一段';
 const FORMULA = '先说 $5 和 $10。\n\n然后\n\n$$\nx^2\n\n+ y\n$$\n\n以及 $x$ 的值';
 
-// The quick layout of a growing reply, as the reading view runs it while the reply streams in: steps of 1 to 7 characters.
+// Formulas over blank lines, after words, in lists, quotes and tables, never closed, and brackets that are none; code that only looks like a link's definition.
+const FORMULAS = [
+  '推导：\n$$\na\n\n= b\n$$\n\n后文\n\n\\[\nx\n\ny\n\\]\n\n再后文 $$z$$ 完\n\n一段',
+  '1. 步骤\n\n   $$\n   x\n   $$\n\n2. 再来\n$$\ny\n$$\n\n段落\n\n$$\nz\n\nw\n$$\n\n尾',
+  '- 项\n$$\nx\n\ny\n$$\n\n段\n\n$$q$$\n\n尾',
+  '句中 $$\nx\n$$\n\n段\n\n$$\ny\n\nz\n$$\n\n尾', '| a |\n|---|\n| b |\n$$\nx\n\ny\n$$\n\n尾', '> 引\n$$\nx\n\ny\n$$\n\n尾\n\n段',
+  '\\[草稿] 不是公式\n\n段落\n\n后来 \\] 才闭合\n\n尾', '$$\n没有闭合\n\n```\n$$\n```\n\n段落\n\n尾', '\\[!NOTE] 标记\n\n段落\n\n$$x$$ 和 $$y\n\nz$$\n\n尾',
+  '$$\na\n```a`b\n\n段落\n\n$$\n\ny\n\nz\n$$\n\n尾',
+];
+const CODE = '看代码 `arr[0]: 1`\n\n```ts\n[key]: value,\narr[0]: 1\n```\n\n段落 $x$ 与 $5\n\n尾段';
+const QUOTED = '先用 [说明][doc]\n\n段落\n\n<b>\n\n段落\n\n> [doc]: https://example.com\n\n尾';
+// Backticks with another backtick after them open no fence; tildes with tildes after them do, and hold what only looks like a definition.
+const NO_FENCE = '先用 [说明][doc]\n\n```a`b\n\n段落\n\n[doc]: https://example.com\n\n尾';
+const TILDES = '段落\n\n~~~a~b`c\n[doc]: x\n\n里面\n~~~\n\n```js\n[doc]: x\n```~`\n\n尾';
+
+// A growing reply laid out by its blocks, each parsed once.
+function byBlocks(exported, parse) {
+  const split = exported.growingBlocks(), done = new Map();
+  return (text, softBreaks) => {
+    const { pieces, tail } = split(text, String(softBreaks)), breaks = !softBreaks;
+    for (const piece of pieces) if (!done.has(piece)) done.set(piece, parse(piece.text, { breaks }));
+    return pieces.map(piece => done.get(piece)).join('') + parse(tail, { breaks });
+  };
+}
+// The layout of a growing reply, as the reading view runs it while the reply streams in: steps of 1 to 7 characters.
 function stream(t, text, softBreaks, check) {
-  const layOut = markdownView(t, { parse: (part, options) => readingMarked.parse(part, options) }).exported.growingLayout();
+  const layOut = byBlocks(markdownView(t).exported, (part, options) => readingMarked.parse(part, options));
   for (let end = 0, step = 0; end < text.length;) {
     end = Math.min(text.length, end + 1 + step++ % 7);
     check(layOut(text.slice(0, end), softBreaks), text.slice(0, end));
@@ -60,7 +86,8 @@ function stream(t, text, softBreaks, check) {
 }
 
 test('a growing reply parsed by its blocks gives byte for byte what parsing it whole gives, across lists, tables, fences, quotes, HTML and links', t => {
-  for (const [text, softBreaks] of [[REPLY, false], [REPLY, true], [HTML_REPLY, false], [LINKED, false], [FORMULA, false]]) {
+  for (const [text, softBreaks] of [[REPLY, false], [REPLY, true], [HTML_REPLY, false], [LINKED, false], [FORMULA, false],
+    [CODE, false], [QUOTED, false], [NO_FENCE, false], [TILDES, false], ...FORMULAS.map(text => [text, false])]) {
     stream(t, text, softBreaks, (laid, prefix) => assert.equal(laid, readingMarked.parse(prefix, { breaks: !softBreaks }), JSON.stringify(prefix.slice(-40))));
   }
 });
@@ -72,8 +99,7 @@ test('streaming a 3900-character reply in 30 layouts parses its settled blocks o
   for (let index = 1; text.length < 3900; index++) text += section(index);
   text = text.slice(0, 3900);
   let parsed = 0, growingMs = 0, wholeMs = 0, lastGrowing = 0, lastWhole = 0;
-  const { exported } = markdownView(t, { parse: (part, options) => { parsed += part.length; return readingMarked.parse(part, options); } });
-  const layOut = exported.growingLayout();
+  const layOut = byBlocks(markdownView(t).exported, (part, options) => { parsed += part.length; return readingMarked.parse(part, options); });
   for (let beat = 1; beat <= 30; beat++) {
     const prefix = text.slice(0, Math.round(text.length * beat / 30));
     let start = performance.now();
@@ -87,6 +113,181 @@ test('streaming a 3900-character reply in 30 layouts parses its settled blocks o
   t.diagnostic(`whole: ${whole} characters, ${wholeMs.toFixed(1)} ms (last ${lastWhole.toFixed(2)} ms); `
     + `by blocks: ${parsed} characters, ${growingMs.toFixed(1)} ms (last ${lastGrowing.toFixed(2)} ms)`);
   assert.ok(parsed * 5 < whole, `${parsed} characters parsed against ${whole}`);
+});
+
+test('formulas and code like arr[0]: leave blocks settled; only a line that defines a link lays the whole reply out again', t => {
+  const { exported } = markdownView(t), settled = text => exported.growingBlocks()(text, '').pieces.map(piece => piece.text).join('');
+  assert.equal(settled(CODE), CODE.slice(0, CODE.indexOf('尾段')));
+  assert.equal(settled(FORMULA), FORMULA.slice(0, FORMULA.indexOf('以及')), 'a formula with a blank line in it is one block');
+  assert.equal(settled(FORMULAS[0]), FORMULAS[0].slice(0, FORMULAS[0].indexOf('一段')));
+  assert.equal(settled('段落\n\n$$\nx\n\n还在公式里'), '段落\n\n', 'nothing inside an open formula is settled');
+  assert.equal(settled(LINKED), '');
+  assert.equal(settled(NO_FENCE), '');
+  assert.equal(settled(TILDES), TILDES.slice(0, -1));
+});
+
+test('while a reply grows, a last line that would read as something else for a moment waits; once it ends every word is laid out', t => {
+  const { exported } = markdownView(t);
+  const tail = (text, growing) => {
+    const { pieces, tail: last } = exported.growingBlocks()(text, '', growing);
+    return pieces.map(piece => piece.text).join('') + last;
+  };
+  const code = '```js\nconst a = 1;\n', table = '说明：\n| 列 | 值 |\n';
+  for (const [text, shows] of [['说明：\n-', '说明：\n'], ['说明：\n--', '说明：\n'], ['说明：\n=', '说明：\n'],
+    ['- 说明\n  -', '- 说明\n'], ['> 说明\n> -', '> 说明\n'],
+    [`${code}\``, code], [`${code}\`\``, code], ['段落\n``', '段落\n'], ['说明：\n| 列', '说明：\n'],
+    [table, '说明：\n'], [`${table}|--`, '说明：\n'], [`${table}|---|`, '说明：\n']]) {
+    assert.equal(tail(text, true), shows, JSON.stringify(text));
+    assert.equal(tail(text, false), text);
+  }
+  for (const text of ['说明：\n- 一', '说明：\n---\n', `${code}-`, `${code}| a`, `${code}\`\`\``, `${table}|---|---|`, `${table}|---|---|\n| a`, '| 不是表格\n第二行', '`a`']) {
+    assert.equal(tail(text, true), text, JSON.stringify(text));
+  }
+});
+
+// As much of the page's DOM as a reply is laid out with: elements parsed from well-formed HTML, found by tag, class or attribute.
+class Node {
+  constructor(tag, attributes = '', text = '') {
+    this.nodeType = tag ? 1 : 3; this.tagName = tag.toUpperCase(); this.attributes = attributes; this.nodeValue = text; this.childNodes = []; this.style = {}; this.dataset = {};
+  }
+  get className() { return / class="([^"]*)"/.exec(this.attributes)?.[1] ?? ''; }
+  set className(name) { this.setAttribute('class', name); }
+  get classList() { return { contains: name => this.className.split(' ').includes(name), add: name => { this.className = `${this.className} ${name}`.trim(); } }; }
+  getAttribute(name) { return new RegExp(` ${name}="([^"]*)"`).exec(this.attributes)?.[1] ?? null; }
+  setAttribute(name, value) { this.attributes = this.attributes.replace(new RegExp(` ${name}(="[^"]*")?(?= |$)`), '') + ` ${name}="${value}"`; }
+  get textContent() { return this.nodeType === 3 ? this.nodeValue : this.childNodes.map(node => node.textContent).join(''); }
+  set textContent(text) { this.replaceChildren(new Node('', '', text)); }
+  get outerHTML() { return this.nodeType === 3 ? undefined : `<${this.tagName.toLowerCase()}${this.attributes}>${this.innerHTML}</${this.tagName.toLowerCase()}>`; }
+  get innerHTML() { return this.childNodes.map(node => node.outerHTML ?? node.nodeValue).join(''); }
+  set innerHTML(html) {
+    const open = [this]; this.replaceChildren();
+    for (const [, close, tag, attributes, text] of html.matchAll(/<(\/?)(\w+)([^>]*)>|([^<]+)/g)) {
+      if (close) { open.pop(); continue; }
+      const node = new Node(tag ?? '', attributes, text); open.at(-1).append(node);
+      if (tag && !/^(?:br|hr|input)$/.test(tag)) open.push(node);
+    }
+  }
+  remove() { const siblings = this.parent?.childNodes; siblings?.splice(siblings.indexOf(this), 1); this.parent = null; }
+  append(...nodes) { for (const node of nodes) { node.remove(); node.parent = this; this.childNodes.push(node); } }
+  replaceChildren(...nodes) { for (const node of [...this.childNodes]) node.remove(); this.append(...nodes); }
+  replaceWith(node) { const { parent } = this, at = parent.childNodes.indexOf(this); node.remove(); parent.childNodes[at] = node; node.parent = parent; this.parent = null; }
+  matches(selector) {
+    return selector.split(', ').some(one => one[0] === '.' ? this.classList.contains(one.slice(1))
+      : one[0] === '[' ? new RegExp(` ${one.slice(1, -1)}\\b`).test(this.attributes) : this.tagName === one.toUpperCase());
+  }
+  querySelectorAll(selector) { return this.childNodes.flatMap(node => node.nodeType === 1 ? [...node.matches(selector) ? [node] : [], ...node.querySelectorAll(selector)] : []); }
+  querySelector(selector) { return this.querySelectorAll(selector)[0] ?? null; }
+  get rows() { return this.querySelectorAll('tr').map(row => ({ cells: row.querySelectorAll('th, td') })); }
+}
+
+test('a growing reply past the quick length keeps the very nodes of its settled blocks, and its last block made anew keeps its scroll; copy buttons count on', t => {
+  const reply = new Node('div'), listeners = {}, parsed = new Map(), asked = [];
+  Object.assign(reply, { addEventListener: (type, run) => { listeners[type] = run; }, removeEventListener: noop });
+  const parse = (part, options) => readingMarked.parse(part, options);
+  const long = (text, short, softBreaks) => { if (short) return null; asked.push(text); return parsed.get(text) ?? null; };
+  const { draw } = markdownView(t, { reply, parse, long, document: { createElement: tag => new Node(tag) }, stand: {
+    './i18n': { t: (text, values) => text.replace('{n}', values?.n), currentLanguage: () => 'zh' },
+    './useLongMarkdown': { QUICK: 80, DOCUMENTS: { language: /^md$/, limit: 100 }, parsedDocument: noop, parsedMarkdown: text => parsed.get(text), useLongMarkdown: long } } });
+  let text = '';
+  // Each beat is the text the pace lets through; a reply that has stopped growing is laid out at once.
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const grow = more => { draw({ text: text += more, growing: true }); t.mock.timers.tick(200); draw({ text, growing: true }); };
+  const same = () => assert.equal(reply.innerHTML, whole(text), 'the page reads as the whole reply laid out');
+  const whole = source => { const fresh = markdownView(t, { parse, document: { createElement: tag => new Node(tag) }, stand: {
+    './i18n': { t: (words, values) => words.replace('{n}', values?.n), currentLanguage: () => 'zh' },
+    './useLongMarkdown': { QUICK: 1e6, DOCUMENTS: { language: /^md$/, limit: 100 }, useLongMarkdown: noop } } });
+    return shown(fresh.draw({ text: source })); };
+  grow('第一段文字。\n\n```js\nconst first = 1;\n```\n\n');
+  grow('## 标题\n\n| a | b |\n|---|---|\n| 1 | 2 |\n\n');
+  grow('第二段文字，足够长，让整条回复超过一次排完的长度，继续写下去。\n\n```js\nconst second = 2;\n');
+  same();
+  const last = reply.querySelectorAll('pre').at(-1), kept = reply.childNodes.slice(0, reply.childNodes.indexOf(last.parent)), copy = reply.querySelectorAll('[data-copy-code]')[0];
+  assert.ok(text.length > 80 && kept.length > 6);
+  listeners.scroll({ target: Object.assign(last, { scrollLeft: 64 }) });
+  grow('const third = 3;\n');
+  assert.ok(kept.every((node, index) => reply.childNodes[index] === node), 'every block above the last is the same node');
+  assert.equal(reply.querySelectorAll('[data-copy-code]')[0], copy);
+  const again = reply.querySelectorAll('pre').at(-1);
+  assert.notEqual(again, last);
+  assert.equal(again.scrollLeft, 64, 'the block made anew stands where the reader had scrolled it');
+  assert.deepEqual(reply.querySelectorAll('[data-copy-code]').map(button => button.getAttribute('aria-label')), ['复制第 1 个代码块', '复制第 2 个代码块']);
+  same();
+  // A block longer than the quick length is the worker's: what was shown stays until it is there.
+  const before = reply.innerHTML;
+  grow(`const long = '${'x'.repeat(90)}';\n`);
+  assert.equal(reply.innerHTML, before);
+  assert.ok(asked.at(-1).startsWith('```js\nconst second') && !asked.at(-1).includes('第一段'), 'only the long block is asked for');
+  parsed.set(asked.at(-1), parse(asked.at(-1), { breaks: true }));
+  grow('');
+  draw({ text: text += '```\n\n结尾。', growing: false });
+  parsed.set(asked.at(-1), parse(asked.at(-1), { breaks: true }));
+  draw({ text: `${text}完`, growing: false }); text += '完';
+  assert.ok(kept.every((node, index) => reply.childNodes[index] === node), 'and stays it when the reply ends');
+  same();
+  grow('\n\n[x]: https://example.com\n');
+  assert.equal(kept[0], reply.childNodes[0], 'a link defined late takes no node whose words it leaves as they were');
+});
+
+// Markdown on the real useLongMarkdown, over a worker that answers when told to: each part asked for, in order, and the page it gives.
+function longView(t) {
+  const reply = new Node('div'), hook = {}, results = new Map(), pending = [], asked = [];
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const parse = (part, options) => readingMarked.parse(part, options);
+  const view = markdownView(t, { reply, parse, document: { createElement: tag => new Node(tag) }, stand: { './useLongMarkdown': hook, './markdown-parse.ts': {
+    DOCUMENTS: { language: /^md$/, limit: 100 }, parsedDocument: noop, parsedMarkdown: text => results.get(text), forgetMarkdown: text => results.delete(text),
+    parseMarkdown: text => {
+      let done; const promise = new Promise(resolve => { done = resolve; });
+      asked.push(text); pending.push({ text, done, promise }); return promise;
+    } } } });
+  Object.assign(hook, view.load('src/features/reading/useLongMarkdown.ts'));
+  const show = text => { view.draw({ text, growing: true }); t.mock.timers.tick(200); return view.draw({ text, growing: true }); };
+  const answer = async fails => {
+    const { text, done, promise } = pending.shift(), html = fails ? null : parse(text, { breaks: true });
+    if (!fails) results.set(text, html);
+    done(html); await promise;
+  };
+  return { reply, asked, pending, show, answer };
+}
+const LONG = [...'甲乙'].map(word => `${word.repeat(4200)}\n\n`);
+for (const [name, text, parts] of [
+  ['one long block and a short tail', `${LONG[0]}尾`, [LONG[0]]],
+  ['a short opening, a long block and a short tail', `开头\n\n${LONG[0]}尾`, [LONG[0]]],
+  ['two long blocks and a short tail', `${LONG.join('')}尾`, LONG],
+  ['a long block and a long tail', LONG[0] + LONG[1].trim(), [LONG[0], LONG[1].trim()]],
+  ['a link defined after backticks that open no fence', `[说明][doc]\n\n\`\`\`a\`b\n\n${LONG[0]}[doc]: https://example.com\n`, null],
+]) test(`a growing reply is laid out once the worker has its long parts, with nothing else changing: ${name}`, async t => {
+  const { reply, asked, pending, show, answer } = longView(t);
+  assert.match(shown(show(text)), /^plain: /);
+  for (const _ of parts ?? [text]) { await answer(); show(text); }
+  assert.equal(reply.innerHTML, readingMarked.parse(text, { breaks: true }));
+  assert.deepEqual([asked, pending.length], [parts ?? [text], 0], 'each long part is asked for once');
+  if (!text.endsWith('尾')) return;
+  const settled = reply.childNodes.slice(0, -2);
+  show(`${text}巴`);
+  assert.equal(reply.innerHTML, readingMarked.parse(`${text}巴`, { breaks: true }));
+  assert.ok(settled.length && settled.every((node, index) => reply.childNodes[index] === node), 'its settled blocks stay the same nodes');
+  assert.equal(asked.length, parts.length);
+});
+
+test('a long settled block that cannot be parsed shows the reply plain, and is not asked for again as the reply grows', async t => {
+  const { asked, show, answer } = longView(t), text = `${LONG.join('')}尾`;
+  show(text); await answer(); show(text); await answer(true);
+  for (const more of ['', '巴', '巴在这里']) assert.equal(shown(show(text + more)), `plain: ${text}${more}`);
+  assert.deepEqual(asked, LONG);
+});
+
+test('a reply laid out by its blocks marks no more than 2000 paths in all, the short names past them written out again', t => {
+  const mark = root => root.querySelectorAll('code').forEach(code => {
+    code.setAttribute('data-reading-path', ''); code.classList.add('reading-path-short'); code.title = `src/${code.textContent}\n提示`;
+  });
+  const replaceWith = Node.prototype.replaceWith;
+  t.after(() => { Node.prototype.replaceWith = replaceWith; });
+  Node.prototype.replaceWith = function (node) { replaceWith.call(this, typeof node === 'string' ? new Node('', '', node) : node); };
+  const { draw } = markdownView(t, { parse: (part, options) => readingMarked.parse(part, options), document: { createElement: tag => new Node(tag) }, stand: {
+    './reading-paths': { FILE_POSITION: /^$/, markReadingPaths: mark }, './useLongMarkdown': { QUICK: 9000, DOCUMENTS: { language: /^md$/, limit: 100 }, useLongMarkdown: noop } } });
+  const html = shown(draw({ text: `${'`a` '.repeat(1500)}\n\n${'`b` '.repeat(700)}`, paths: 'short' }));
+  assert.equal(html.match(/data-reading-path/g).length, 2000);
+  assert.equal(html.match(/src\/b/g).length, 200);
 });
 
 test('a reply crossing into the worker keeps what it showed until the long version is ready; only one never laid out shows plain', t => {

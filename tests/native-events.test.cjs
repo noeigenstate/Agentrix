@@ -15,19 +15,22 @@ test('session notices appear once in order across the snapshot and earlier pages
   assert.ok(full.events.every(event => event.replay) && live.length === notices.length && full.lastSequence === live.length);
 });
 
-test('the exact 4 MiB boundary follows escaped UTF-8 bytes through delta joins, cuts and replacements', () => {
+test('the exact 4 MiB boundary follows escaped UTF-8 bytes through head-prefix delta joins, cuts and replacements', () => {
   const first = { itemId: 'first' }, second = { itemId: 'second' };
-  for (const cut of [false, true]) {
+  for (const mode of ['join', 'cut-split', 'at-cap']) {
     const stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {}, () => 1);
     stream.publish('item.delta', { channel: 'text', text: 'replace me' }, first);
     stream.publish('item.delta', { channel: 'text', text: 'retained' }, second);
-    const output = cut ? '😀' + 'a'.repeat(262142) : '中"\\\n\u0001\ud83d';
+    const output = mode === 'at-cap' ? '😀' + 'a'.repeat(262142)
+      : mode === 'cut-split' ? 'a'.repeat(262143)
+        : '中"\\\n\u0001\ud83d';
     stream.publish('item.upsert', { kind: 'command', status: 'running', content: { text: '新', output } }, first);
     stream.turn('next-turn');
-    const text = cut ? '\t' : '\ude00abc中文';
+    const text = mode === 'at-cap' ? '\tignored' : mode === 'cut-split' ? '😀tail' : '\ude00abc中文';
     stream.publish('item.delta', { channel: 'output', text }, first);
+    if (mode === 'cut-split') stream.publish('item.delta', { channel: 'output', text: '\ude00never-joined' }, first);
     const { events } = stream.snapshot();
-    assert.deepEqual(events.at(-1).payload.content, { text: '新', output: (output + text).slice(-262144) });
+    assert.deepEqual(events.at(-1).payload.content, { text: '新', output: (output + text).slice(0, 262144) });
 
     // Fill the rest with a non-evictable request. The stored events still have their original replay flag.
     const request = stream.publish('request.opened', { requestId: 'hold', prompt: '' });
@@ -39,4 +42,51 @@ test('the exact 4 MiB boundary follows escaped UTF-8 bytes through delta joins, 
     stream.publish('request.opened', { requestId: 'hold', prompt: prompt + 'x' });
     assert.deepEqual(ids(), ['second', null], 'replacement keeps the first insertion position for eviction');
   }
+});
+
+test('deltas past TEXT_LIMIT keep head prefix without rescanning or re-encoding the accumulated body', () => {
+  const stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, () => {}, () => 1);
+  const head = 'HEAD:' + 'a'.repeat(262139);
+  stream.publish('item.delta', { channel: 'text', text: head }, { itemId: 'big' });
+  const stringify = JSON.stringify;
+  let encodedBytes = 0;
+  try {
+    JSON.stringify = (...args) => { const json = stringify(...args); encodedBytes += Buffer.byteLength(json); return json; };
+    for (let i = 0; i < 2000; i++) stream.publish('item.delta', { channel: 'text', text: 'chunk-' + i + '😀' }, { itemId: 'big' });
+  } finally { JSON.stringify = stringify; }
+  assert.equal(stream.snapshot().events[0].payload.content.text, head);
+  assert.ok(encodedBytes < 1024 * 1024, 'expected envelope-only O(N) encoding, got ' + encodedBytes + ' bytes');
+});
+
+test('reasoning-summary deltas and upserts emit live without consuming or evicting the 4 MiB snapshot cache', () => {
+  const live = [], stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r' }, event => live.push(event), () => 1);
+  stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'kept answer' } }, { itemId: 'keep' });
+  const chunk = '思'.repeat(20000);
+  for (let i = 0; i < 120; i++) {
+    stream.publish('item.delta', { channel: 'reasoning-summary', text: chunk, index: 0 }, { itemId: `think-${i % 20}` });
+  }
+  stream.publish('item.upsert', { kind: 'reasoning-summary', status: 'completed', content: { text: chunk } }, { itemId: 'think-0' });
+  const snap = stream.snapshot();
+  assert.equal(live.length, 122);
+  assert.equal(snap.lastSequence, 122);
+  assert.deepEqual(snap.events.map(event => event.itemId), ['keep']);
+});
+
+test('router-managed stream skips live snapshot encoding while keeping silent replay items and notice dedup', () => {
+  const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
+  const live = [];
+  const stream = createEventStream({ agent: 'claude', projectId: 'p', terminalId: 't', runtimeSessionId: 'r', [ROUTER_MANAGED]: true }, event => live.push(event), () => 1);
+  stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'replayed' } }, { itemId: 'old', replay: true, silent: true });
+  const stringify = JSON.stringify;
+  let calls = 0;
+  try {
+    JSON.stringify = (...args) => { calls++; return stringify(...args); };
+    stream.publish('item.delta', { channel: 'text', text: 'hello' }, { itemId: 'live' });
+    stream.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'hello' } }, { itemId: 'live' });
+    stream.publish('session.notice', { code: 'conversation_missing' });
+    stream.publish('session.notice', { code: 'conversation_missing' });
+  } finally { JSON.stringify = stringify; }
+  assert.equal(calls, 0, 'router-managed live events should not run snapshotEntry');
+  assert.equal(live.length, 3, 'duplicate session.notice is still deduplicated');
+  assert.deepEqual(stream.snapshot().events.map(event => event.itemId), ['old']);
 });

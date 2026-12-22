@@ -4,7 +4,7 @@ const { createHash } = require('node:crypto');
 const { execFileSync } = require('node:child_process');
 const { globRegExp } = require('../../boundaries.cjs');
 const {
-  bytes, getRow, hasRunFacts, hasRunSteps, hasTeamEntries, isCorruption,
+  bytes, getRow, gitExecEnv, hasRunFacts, hasRunSteps, hasTeamEntries, isCorruption,
   isStorageError, isUnavailable, prefixBytes, timelineId,
 } = require('./db.cjs');
 const { briefPaths, pathOf, scopesIntersect } = require('./path-scopes.cjs');
@@ -340,7 +340,7 @@ const gitTimeout = budget => Number.isFinite(budget?.maxMs) ? Math.max(1, Math.c
 function fingerprintGit(cwd, args, budget) {
   return execFileSync('git', args, {
     cwd, stdio: ['ignore', 'pipe', 'pipe'], windowsHide: true, maxBuffer: 64 * 1024 * 1024, timeout: gitTimeout(budget),
-    env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' },
+    env: gitExecEnv(),
   });
 }
 

@@ -192,3 +192,56 @@ test('preload forwards both set-channel arguments and returns the original IPC r
   assert.equal(await api.setUpdateChannel('stable'), response);
   assert.deepEqual(calls, [['updates:set-channel', 'beta', BETA_AGREEMENT_VERSION], ['updates:set-channel', 'stable', undefined]]);
 });
+
+test('channel switch, non-ready state transitions and sync quitAndInstall throws never leave installingUpdate stuck', async t => {
+  const updater = new EventEmitter(), handlers = new Map();
+  let installs = 0, failInstall = false, quitting = false, resolveDialog;
+  updater.checkForUpdates = async () => ({ isUpdateAvailable: true, updateInfo: { version: '1.3.27' }, cancellationToken: new CancellationToken() });
+  updater.downloadUpdate = async () => { updater.emit('update-downloaded', { version: '1.3.27' }); return []; };
+  updater.quitAndInstall = () => { installs++; if (failInstall) throw new Error('sync crash'); };
+  let controller;
+  const manager = new UpdateManager({ updater, version: '1.3.26', onChange: state => controller?.onStateChange(state) });
+  t.after(() => manager.dispose());
+  await manager.check();
+  const webContents = { mainFrame: { url: 'agentrix://app/index.html' } };
+  const event = { sender: webContents, senderFrame: webContents.mainFrame };
+  const adapter = createIpcAdapter({ ipcMain: { handle: (name, fn) => handlers.set(name, fn) }, getWindow: () => ({ webContents }), t: text => text });
+  controller = registerUpdatesIpc({ ...adapter, updateManager: manager, updateSettings() {}, getWindow: () => null, t: translate,
+    allowEditorClose: async () => true, liveTerminalCount: () => 0, runningWork: () => [], setQuitting: value => { quitting = value; },
+    dialog: { showMessageBox: () => new Promise(resolve => { resolveDialog = resolve; }) } });
+  const install = () => handlers.get('updates:install')(event);
+  const setChannel = (...args) => handlers.get('updates:set-channel')(event, ...args);
+  // Sync throw from quitAndInstall resets both manager.installing and IPC latch.
+  failInstall = true;
+  assert.deepEqual(await install(), { ok: false, error: 'sync crash' });
+  assert.equal(manager.installing, false); assert.equal(quitting, false);
+  // Install succeeds without exiting; switching channel resets installingUpdate and quitting so a later install works.
+  failInstall = false;
+  assert.deepEqual(await install(), { ok: true, value: true });
+  assert.equal(quitting, true);
+  assert.deepEqual(await install(), { ok: true, value: false });
+  assert.equal((await setChannel('beta', BETA_AGREEMENT_VERSION)).ok, true);
+  assert.equal(quitting, false); assert.equal(manager.installing, false);
+  assert.deepEqual(await install(), { ok: true, value: true }, 'install works again after channel switch');
+  // Any non-ready state transition clears the latch.
+  controller.onStateChange({ status: 'idle' });
+  assert.equal(quitting, false);
+  assert.deepEqual(await install(), { ok: true, value: true });
+  assert.equal(installs, 4);
+  // A channel switch while waiting for confirmation cancels the stale dialog attempt.
+  let confirming = true;
+  const dialogOpened = Promise.withResolvers();
+  const pendingHandlers = new Map();
+  const pendingAdapter = createIpcAdapter({ ipcMain: { handle: (name, fn) => pendingHandlers.set(name, fn) }, getWindow: () => ({ webContents }), t: text => text });
+  const pendingCtrl = registerUpdatesIpc({ ...pendingAdapter, updateManager: manager, updateSettings() {}, getWindow: () => null, t: translate,
+    allowEditorClose: async () => true, liveTerminalCount: () => confirming ? 1 : 0, runningWork: () => [], setQuitting: value => { quitting = value; },
+    dialog: { showMessageBox: () => { dialogOpened.resolve(); return new Promise(resolve => { resolveDialog = resolve; }); } } });
+  const first = pendingHandlers.get('updates:install')(event);
+  await dialogOpened.promise;
+  await pendingHandlers.get('updates:set-channel')(event, 'stable');
+  pendingCtrl.onStateChange({ status: 'idle' });
+  resolveDialog({ response: 1 });
+  assert.deepEqual(await first, { ok: true, value: false });
+  assert.equal(installs, 4, 'stale confirmation dialog must not install after channel switch');
+  confirming = false;
+});

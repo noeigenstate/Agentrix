@@ -132,6 +132,12 @@
 .reading-code pre { margin: 0; padding: var(--space-2) var(--space-3); overflow-x: auto; color: var(--text-1);
   font: var(--fw-regular) calc(var(--fs-meta) * var(--reading-text))/1.65 var(--font-mono); background: inherit; background-attachment: local; }
 .reading-code pre code { font: inherit; background: none; box-shadow: none; padding: 0; color: inherit; }
+/* On white the canvas and the border are almost the card itself (1.05:1 and 1.24:1): in the light theme a block is a step deeper, 1.14:1, its head band the
+   selected grey and its edge 1.5:1. A drawn diagram keeps its own card (reading-marks.css). */
+:where(:root[data-theme="light"]) .reading-code { border-color: color-mix(in srgb, var(--border-hover) 40%, var(--border));
+  background: color-mix(in srgb, var(--bg-selected) 50%, var(--bg-hover)); }
+:where(:root[data-theme="light"]) .reading-code-bar { background: var(--bg-selected); }
+:where(:root[data-theme="light"]) .reading-code-bar button:hover { background: var(--bg-card); }
 /* A table or a block that scrolls sideways is a stop for Tab (Chromium's focusable scrollers): it shows the app's ring, not the browser's. */
 .reading-markdown :is(table, pre):focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 /* A Markdown block laid out, its source behind the toggle beside the copy button. */

@@ -39,6 +39,6 @@ export function Scatter({ experiment }: { experiment: LabExperiment }) {
             <td className="num">{percent(row.rate)} <span className="muted">({outOf(row.tasksPassed, row.tasks)})</span></td></tr>)}</tbody></table>
       </ScrollRegion>
     </div>
-    {hidden.length > 0 && <p className="note">{t('{names}：成本不完整，没有画出来。', { names: hidden.map(row => armName(row.arm)).join('、') })}</p>}
+    {hidden.length > 0 && <p className="note">{t('{names}：成本不完整，没有画出来。', { names: hidden.map(row => armName(row.arm)).join(t('、')) })}</p>}
   </Panel>;
 }

@@ -281,3 +281,18 @@ test('rapid switches discard superseded queued checks and old failures', async (
   assert.equal(manager.getState().error, null);
   manager.dispose();
 });
+
+test('a synchronous quitAndInstall failure resets installing and ignores later unrelated errors', async () => {
+  const updater = fakeUpdater();
+  updater.checkForUpdates = async () => available('1.3.27');
+  updater.downloadUpdate = async () => { updater.emit('update-downloaded', { version: '1.3.27' }); return []; };
+  updater.quitAndInstall = () => { throw new Error('spawn failed'); };
+  const manager = new UpdateManager({ updater, version: '1.3.26' });
+  await manager.check();
+  assert.throws(() => manager.install(), /spawn failed/);
+  assert.equal(manager.installing, false);
+  assert.equal(manager.getState().status, 'ready');
+  updater.emit('error', new Error('late network error'));
+  assert.equal(manager.getState().status, 'ready', 'stale installing flag must not turn later errors into install errors');
+  manager.dispose();
+});

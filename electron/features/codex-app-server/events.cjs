@@ -8,13 +8,42 @@ const { typedCommand } = require('../../shared/agentrix-shims.cjs');
 const KINDS = { userMessage: 'user-message', agentMessage: 'agent-message', reasoning: 'reasoning-summary', commandExecution: 'command',
   fileChange: 'file-change', mcpToolCall: 'tool', dynamicToolCall: 'tool', plan: 'plan', webSearch: 'web', imageGeneration: 'agent-message' };
 const TEXT_LIMIT = 256 * 1024;
-function bounded(value) {
-  if (typeof value !== 'string') return null;
-  if (value.length <= TEXT_LIMIT) return value;
+function detachPrefix(value, limit = TEXT_LIMIT) {
   // A slice can keep the entire provider output alive. Copy the prefix, including any lone surrogate at the cut.
-  return Buffer.from(value.slice(0, TEXT_LIMIT), 'utf16le').toString('utf16le');
+  return Buffer.from(value.slice(0, limit), 'utf16le').toString('utf16le');
 }
-const appendDelta = (before, delta) => before?.length === TEXT_LIMIT ? before : bounded((before || '') + delta);
+function bounded(value, limit = TEXT_LIMIT) {
+  if (typeof value !== 'string') return null;
+  return value.length <= limit ? value : detachPrefix(value, limit);
+}
+function appendSummary(summaries, index, delta) {
+  let before = index;
+  for (let i = 0; i < index; i++) before += summaries[i]?.length || 0;
+  if (before >= TEXT_LIMIT) return '';
+  const room = TEXT_LIMIT - before - (summaries[index]?.length || 0);
+  if (room <= 0) return '';
+  const chunk = delta.length > room ? detachPrefix(delta, room) : delta;
+  summaries[index] = (summaries[index] || '') + chunk;
+  let used = 0;
+  for (let i = 0; i < summaries.length; i++) {
+    if (i > 0) used += 1;
+    if (used >= TEXT_LIMIT) { summaries.length = i; break; }
+    const part = summaries[i];
+    if (!part) continue;
+    if (used + part.length > TEXT_LIMIT) {
+      summaries[i] = detachPrefix(part, TEXT_LIMIT - used);
+      summaries.length = i + 1;
+      break;
+    }
+    used += part.length;
+  }
+  return chunk;
+}
+function materialize(payload) {
+  if (!payload?.content?.summaries) return payload;
+  const { summaries, ...content } = payload.content;
+  return { ...payload, content: { ...content, text: bounded(summaries.join('\n')) } };
+}
 const inlineImage = value => typeof value === 'string' && /^data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$/.test(value);
 const UNFINISHED = ['running', 'in-progress', 'pending'];
 const COMPLETED_BYTES = 4 * 1024 * 1024;
@@ -171,6 +200,31 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       captureReply?.(turnId, item.id, { text: item.text, final: true });
     }
   }
+  function applyDelta(method, params) {
+    if (completed.has(params.itemId) || typeof params.delta !== 'string' || !params.delta) return;
+    const channel = method.includes('outputDelta') ? 'output' : method.includes('reasoning') ? 'reasoning-summary' : method.includes('plan') ? 'plan' : 'text';
+    if (channel === 'text') captureReply?.(params.turnId ?? binding.turnId, params.itemId, { text: params.delta });
+    const kind = channel === 'output' ? 'command' : channel === 'reasoning-summary' ? 'reasoning-summary' : channel === 'plan' ? 'plan' : 'agent-message';
+    const previous = items.get(params.itemId) || { kind, status: 'running', content: {} };
+    const current = { ...previous, content: { ...previous.content } };
+    const field = channel === 'output' ? 'output' : 'text';
+    let chunk;
+    if (channel === 'reasoning-summary' && Number.isSafeInteger(params.summaryIndex)) {
+      if (params.summaryIndex < 0 || params.summaryIndex > 64) return;
+      const summaries = current.content.summaries ? [...current.content.summaries] : current.content.text ? [current.content.text] : [];
+      chunk = appendSummary(summaries, params.summaryIndex, params.delta);
+      if (!chunk) return;
+      current.content.summaries = summaries;
+      delete current.content.text;
+    } else {
+      const before = current.content[field] || '', room = TEXT_LIMIT - before.length;
+      if (room <= 0) return;
+      chunk = params.delta.length > room ? detachPrefix(params.delta, room) : params.delta;
+      current.content[field] = before + chunk;
+    }
+    items.set(params.itemId, current);
+    publish('item.delta', { channel, text: chunk, ...(Number.isSafeInteger(params.summaryIndex) ? { index: params.summaryIndex } : {}) }, { itemId: params.itemId });
+  }
   function notification(method, params) {
     if (!params.turnId || params.turnId === binding.turnId) rates.nativeCodex(method, params, now());
     if (method === 'item/started' || method === 'item/completed') {
@@ -206,25 +260,13 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
           payload.content.clientMessageId = turnClientId;
         }
       }
+      if (!live && ['agentMessage', 'plan', 'reasoning'].includes(item.type) && !payload.content.text) return;
       if (live) completed.add(item.id);
       if (live && spec.owner === 'dispatch' && item.status === 'declined') payload.providerStatus = 'declined';
       if (publish('item.upsert', payload, { itemId: item.id, turnId: params.turnId ?? binding.turnId }) && live) settle(item.id, 'live');
       if (live && handedBack(spec, item)) publish('role.handed_back', { callId: item.id, tool: 'finish_role' }, { turnId: params.turnId ?? binding.turnId });
     } else if (['item/agentMessage/delta', 'item/commandExecution/outputDelta', 'item/reasoning/summaryTextDelta', 'item/plan/delta'].includes(method)) {
-      if (completed.has(params.itemId) || typeof params.delta !== 'string') return;
-      const channel = method.includes('outputDelta') ? 'output' : method.includes('reasoning') ? 'reasoning-summary' : method.includes('plan') ? 'plan' : 'text';
-      if (channel === 'text') captureReply?.(params.turnId ?? binding.turnId, params.itemId, { text: params.delta });
-      const previous = items.get(params.itemId) || { kind: channel === 'output' ? 'command' : channel === 'reasoning-summary' ? 'reasoning-summary' : channel === 'plan' ? 'plan' : 'agent-message', status: 'running', content: {} };
-      const current = { ...previous, content: { ...previous.content } };
-      const field = channel === 'output' ? 'output' : 'text';
-      if (channel === 'reasoning-summary' && Number.isSafeInteger(params.summaryIndex)) {
-        if (params.summaryIndex < 0 || params.summaryIndex > 64) return;
-        const summaries = [...(current.content.summaries || [])];
-        summaries[params.summaryIndex] = appendDelta(summaries[params.summaryIndex], params.delta);
-        current.content.summaries = summaries; current.content.text = bounded(summaries.join('\n'));
-      } else current.content[field] = appendDelta(current.content[field], params.delta);
-      items.set(params.itemId, current);
-      publish('item.delta', { channel, text: bounded(params.delta), ...(Number.isSafeInteger(params.summaryIndex) ? { index: params.summaryIndex } : {}) }, { itemId: params.itemId });
+      applyDelta(method, params);
     } else if (method === 'turn/diff/updated') publish('turn.diff', { diff: bounded(params.diff) });
     else if (method === 'turn/plan/updated') publish('plan.updated', { explanation: bounded(params.explanation), steps: (params.plan || []).map(x => ({ step: x.step, status: x.status === 'inProgress' ? 'in-progress' : x.status })) });
     else if (method === 'thread/tokenUsage/updated') { const usage = tokenUsage(params.tokenUsage, baseline); cumulative = usage; publish('usage.updated', usage); }
@@ -268,9 +310,9 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     forgetChildren() { children.clear(); },
     activity: () => ({ known: true, count: children.size + [...items.values()].filter(item => ['command', 'tool'].includes(item.kind) && UNFINISHED.includes(item.status)).length }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
-      events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload }))]
+      events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload: materialize(payload) }))]
         .sort((a, b) => a.sequence - b.sequence).map(x => ({ ...x, replay: true })),
-      items: [...items].map(([itemId, payload]) => ({ itemId, ...payload })) }),
+      items: [...items].map(([itemId, payload]) => ({ itemId, ...materialize(payload) })) }),
   };
 }
 

@@ -185,6 +185,11 @@ test('a failure’s detail never shows a bare internal code: known codes read as
   const { failureText } = source('features/agents/AgentCalls.tsx');
   assert.equal(failureText({ reason: 'error', exitCode: 1, detail: 'rpc_timeout' }), '出错退出（代码 1） · 模型没有及时回应');
   assert.equal(failureText({ reason: 'unconfirmed', detail: 'some_new_code' }), '未能启动');
+  assert.deepEqual(['timeout', 'ENOENT', 'ESOMETHING', 'exit code 1', '1', 'oops'].map(detail => failureText({ reason: 'error', detail })),
+    ['出错退出 · 等待超时', '出错退出 · 找不到要运行的程序或文件', '出错退出', '出错退出', '出错退出', '出错退出']);
+  assert.equal(failureText({ reason: 'no-result', detail: 'Done' }), '没交回结果 · 最后说：Done', 'a role’s own last word stays');
+  assert.equal(failureText({ reason: 'scope' }), '改了允许范围外的文件');
+  assert.match(failureText({ reason: 'permission', refusal: 'kill_by_name' }), /^未完成：尝试按程序名结束进程/);
   assert.equal(failureText({ reason: 'error', detail: '磁盘已满。' }), '出错退出 · 磁盘已满。', 'main’s own sentence stays');
 });
 

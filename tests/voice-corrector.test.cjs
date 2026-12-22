@@ -96,23 +96,40 @@ function gpuManager(t, serve, options = {}) {
   return voice;
 }
 
-test('recognition uses the graphics card when usable, falls back to the processor for the rest of the run, and honours CPU only', async t => {
+test('recognition keeps GPU after transient HTTP or timeout errors, trips the breaker on driver or process faults, and honours CPU only', async t => {
   const calls = [];
-  let fail = false;
+  let mode = 'ok';
   const voice = gpuManager(t, (role, files) => ({ request: async (pathname, { body }) => {
     calls.push([role, pathname, files.gpu, body.get('prompt')]);
-    return fail ? new Response('{}', { status: 500 }) : new Response(JSON.stringify({ text: 'language Chinese<asr_text>显卡' }));
+    if (mode === 'http') return new Response('{}', { status: 500 });
+    if (mode === 'timeout') throw Object.assign(new Error('The operation was aborted due to timeout'), { name: 'TimeoutError' });
+    if (mode === 'crash') throw new Error('llama-server exited (1): Vulkan device lost');
+    return new Response(JSON.stringify({ text: 'language Chinese<asr_text>显卡' }));
   } }));
   const audio = wavFromSamples(new Float32Array(16000).fill(.2));
   assert.equal(await voice.transcribe(audio, { hotwords: 'README' }), '显卡');
   assert.deepEqual(calls, [['stt', '/v1/audio/transcriptions', true, 'README']]);
-  let state = await voice.getState();
-  assert.deepEqual([state.active, state.hardware.backend], ['qwen3-1.7b', 'vulkan']);
-  fail = true;
-  assert.equal(await voice.transcribe(audio), 'heard', 'a graphics failure finishes the recording on sherpa');
-  state = await voice.getState();
+  // Transient HTTP 500 and timeout fall back for that piece without permanently disabling GPU.
+  for (const transient of ['http', 'timeout']) {
+    mode = transient;
+    assert.equal(await voice.transcribe(audio), 'heard', `${transient} falls back to sherpa for this piece`);
+    const state = await voice.getState();
+    assert.deepEqual([state.active, state.hardware.backend, state.hardware.fallbackReason], ['qwen3-1.7b', 'vulkan', null]);
+  }
+  mode = 'ok';
+  assert.equal(await voice.transcribe(audio), '显卡', 'GPU remains active after transient request errors');
+  // Without a CPU fallback model, a transient HTTP error rethrows itself without tripping the GPU breaker.
+  const gpuOnly = gpuManager(t, () => ({ request: async () => new Response('{}', { status: 503 }) }));
+  gpuOnly.status.sensevoice.phase = 'missing';
+  await assert.rejects(gpuOnly.transcribe(audio), /HTTP 503/);
+  assert.equal(gpuOnly.breaker.tripped, false);
+  // A process/driver/device failure permanently trips the breaker for the rest of the run.
+  mode = 'crash';
+  assert.equal(await voice.transcribe(audio), 'heard', 'a driver or process fault finishes the recording on sherpa');
+  const state = await voice.getState();
   assert.deepEqual([state.active, state.hardware.backend, state.hardware.fallbackReason], ['sensevoice', 'cpu', '显卡推理启动失败，已自动切换为处理器运行。']);
-  fail = false; assert.equal(await voice.transcribe(audio), 'heard'); assert.equal(calls.length, 2, 'the breaker holds for the run');
+  const countAfterCrash = calls.length;
+  mode = 'ok'; assert.equal(await voice.transcribe(audio), 'heard'); assert.equal(calls.length, countAfterCrash, 'the breaker holds for the run');
   const cpu = gpuManager(t, () => assert.fail('CPU only never starts the GPU recognizer'), { gpuMode: 'cpu' });
   assert.equal(await cpu.transcribe(audio), 'heard'); assert.equal((await cpu.getState()).active, 'sensevoice');
 });

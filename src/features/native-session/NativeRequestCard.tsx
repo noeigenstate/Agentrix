@@ -20,12 +20,14 @@ const own = <Value,>(record: Readonly<Record<string, Value>>, key: string) => (O
 const word = (value: unknown) => (typeof value === 'string' && value !== '' ? value : null);
 const options = (question: Payload) => (Array.isArray(question.options) ? question.options.map(option => typeof option === 'string' ? { label: option, description: null } : { label: word((option as Payload)?.label) ?? '', description: word((option as Payload)?.description) }).filter(option => option.label) : []);
 const keyOf = (question: Payload, index: number) => word(question.id) ?? word(question.question) ?? String(index);
+// Two questions may read the same: a draft is kept by the question's place too.
+const draftKey = (question: Payload, index: number) => `${index}/${keyOf(question, index)}`;
 const isMultiple = (question: Payload) => question.multiSelect === true || question.multiple === true;
 
 // One question's answer: your own words or your pick (a multiple one, both); empty when you gave none.
 const answerOf = (question: Payload, draft: Draft): string | string[] | null => {
   const typed = draft.typed.trim();
-  if (isMultiple(question)) return [...draft.picked, ...(typed ? [typed] : [])];
+  if (isMultiple(question)) return [...new Set([...draft.picked, ...(typed ? [typed] : [])])];
   return typed || draft.picked[0] || null;
 };
 // How far an arrow moves the pick among a single question's options.
@@ -54,7 +56,7 @@ function Question({ question, draft, onChange, disabled }: { question: Payload; 
     {choices.length > 0 && <div className={`reading-choice-options${multiple ? ' is-multi' : ''}`} role={multiple ? 'group' : 'radiogroup'} aria-label={title}>
       {choices.map((choice, index) => {
         const on = draft.picked.includes(choice.label);
-        return <button type="button" key={choice.label} role={multiple ? 'checkbox' : 'radio'} aria-checked={on} tabIndex={multiple ? undefined : index === reached ? 0 : -1}
+        return <button type="button" key={`${index}/${choice.label}`} role={multiple ? 'checkbox' : 'radio'} aria-checked={on} tabIndex={multiple ? undefined : index === reached ? 0 : -1}
           className={`reading-choice-option reading-question-option${on ? ' is-checked' : ''}`} onClick={() => toggle(choice.label)} onKeyDown={event => move(event, index)}>
           <span className="reading-question-mark">{on ? <Check size={12} weight="bold" /> : index + 1}</span>
           <span className="reading-choice-label"><b>{choice.label}</b>{choice.description && <small>{choice.description}</small>}</span>
@@ -69,11 +71,11 @@ function Question({ question, draft, onChange, disabled }: { question: Payload; 
 }
 
 function QuestionForm({ request, drafts, onDraft, busy, onAnswer }: { request: NativeRequest; drafts: Drafts; onDraft(key: string, draft: Draft): void; busy: boolean; onAnswer(answer: NativeAnswer): void }) {
-  const answers = request.questions.map((question, index) => answerOf(question, own(drafts, keyOf(question, index)) ?? NONE));
+  const answers = request.questions.map((question, index) => answerOf(question, own(drafts, draftKey(question, index)) ?? NONE));
   const complete = answers.every(answer => (Array.isArray(answer) ? answer.length > 0 : !!answer));
   return <>
     {request.questions.map((question, index) => {
-      const key = keyOf(question, index);
+      const key = draftKey(question, index);
       return <Question key={key} question={question} draft={own(drafts, key) ?? NONE} disabled={busy} onChange={draft => onDraft(key, draft)} />;
     })}
     <div className="reading-question-actions">

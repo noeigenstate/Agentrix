@@ -761,13 +761,13 @@ function tellMode(deps, trackInput, s, project, leaving = false, remote) {
 async function switchMode(deps, trackInput, s, project, leaving, remote) {
   // The note describes the live mode. Overlapping changes finish in order and only the last one has a note to send.
   const history = s.routingHistory;
-  const pending = s.routingMode ??= { revision: 0, stopped: false };
+  const pending = s.routingMode ??= { revision: 0, stopped: false, stoppedAt: 0 };
   if (remote !== undefined && !pending.applying && remote === history?.expected?.conductor) return;
   const revision = ++pending.revision;
   pending.applying = true;
   const stopped = s.nativeRuntimeSessionId
     ? await Promise.resolve(deps.nativeSessions?.applyMode(s.terminalId, leaving)).catch(error => { deps.report(error); return false; }) : false;
-  pending.stopped ||= stopped === true;
+  if (stopped === true) { pending.stopped = true; pending.stoppedAt = revision; }
   if (pending.revision !== revision) return;
   pending.applying = false;
   const change = deps.nativeSessions?.switchState?.(s.terminalId);
@@ -782,9 +782,9 @@ async function switchMode(deps, trackInput, s, project, leaving, remote) {
   const clientMessageId = deps.randomUUID();
   trackInput(s, clientMessageId);
   const settle = state && s.trackModeNotice?.(clientMessageId, history.submit(state));
-  pending.stopped = false;
-  const receipt = await deps.nativeSessions?.send(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system')
+  const receipt = await Promise.resolve(deps.nativeSessions?.send?.(s.terminalId, s.nativeRuntimeSessionId, { clientMessageId, text: delivery.send }, 'system'))
     .catch(error => { deps.report(error); return { status: 'rejected' }; });
+  if (['queued', 'delivered', 'consumed'].includes(receipt?.status) && (pending.stoppedAt ?? 0) <= revision) pending.stopped = false;
   settle?.(receipt?.status);
   if (info?.conductor && pending.revision === revision && deps.sessions?.get(s.terminalId) === s) {
     const resume = s.resumeWhenConductor;
@@ -1286,7 +1286,53 @@ function readFailure(message, { code, stage, method, category, exitCode, signal 
 function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {}) {
   const { identify, bindRouting, claimRoomNote } = createRoutingHistory(deps);
   const catalogProviders = { codex: codexFactory, ...providers };
+  const boundSessions = new WeakMap();
   let sdkLoader;
+  function bindSessionThread(current, id, providerSessionId, isDelta = false) {
+    const spec = current.nativeSpec, prev = boundSessions.get(current);
+    if (prev?.bound && prev.providerSessionId === providerSessionId && prev.spec === spec
+      && prev.leadScope === spec?.leadScope && !spec?.leadScopePending
+      && prev.sessionKey === current.sessionKey && prev.roleDeliveryId === current.roleDeliveryId
+      && prev.bootstrapFile === current.bootstrapFile && prev.routingHistory === current.routingHistory
+      && prev.inheritedRoleDelivery === current.inheritedRoleDelivery) {
+      return;
+    }
+    if (isDelta && prev && !prev.bound && prev.providerSessionId === providerSessionId) return;
+    let scopeSaved = true;
+    try { saveRemoteScope(deps, spec, providerSessionId); }
+    catch (error) { scopeSaved = false; deps.report(error); }
+    identify(current, providerSessionId);
+    let roleBound = true;
+    if (deps.bindRoleDelivery) {
+      const project = deps.store?.findTerminal?.(id)?.project;
+      const hadInherited = current.inheritedRoleDelivery, wasPending = !!spec?.leadScopePending;
+      const priorDeliveryId = prev?.bound ? prev.roleDeliveryId : prev?.boundDeliveryId;
+      const sameBoundThread = prev?.bound ? prev.providerSessionId === providerSessionId : prev?.boundThread === providerSessionId;
+      const needsNewDelivery = !!priorDeliveryId && !sameBoundThread;
+      deps.bindRoleDelivery(current, project, providerSessionId);
+      if (!project) {
+        roleBound = false;
+      } else if (project.kind !== 'ssh') {
+        roleBound = !!current.bootstrapFile && !!current.roleDeliveryId && !spec?.leadScopePending
+          && (!needsNewDelivery || current.roleDeliveryId !== priorDeliveryId
+            || !!hadInherited && !current.inheritedRoleDelivery || wasPending && !spec?.leadScopePending);
+      }
+    }
+    if (scopeSaved && !spec?.leadScopePending && roleBound) {
+      boundSessions.set(current, {
+        bound: true, providerSessionId, spec, leadScope: spec?.leadScope,
+        sessionKey: current.sessionKey, roleDeliveryId: current.roleDeliveryId,
+        bootstrapFile: current.bootstrapFile, routingHistory: current.routingHistory,
+        inheritedRoleDelivery: current.inheritedRoleDelivery,
+      });
+    } else {
+      boundSessions.set(current, {
+        bound: false, providerSessionId,
+        boundThread: prev?.bound ? prev.providerSessionId : prev?.boundThread,
+        boundDeliveryId: prev?.bound ? prev.roleDeliveryId : prev?.boundDeliveryId,
+      });
+    }
+  }
   const diagnosticLog = deps.diagnosticLog || (directory ? createDiagnosticLog({
     file: path.join(path.dirname(directory), 'logs', 'native-session.log'),
     retryDetail({ terminalId, runtimeSessionId }) {
@@ -1482,7 +1528,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
     emit: event => deps.send('native:event', event), changed: (id, event) => {
       if (!event) { (id ? deps.broadcast || deps.scheduleState : deps.scheduleState)?.(); return; }
       const observeDecision = () => {
-        if (event.replay) return;
+        if (event.replay || event.type === 'item.delta') return;
         const decisions = ownerDecisionsOf(deps.sessions);
         if (!decisions) return;
         if (event.type === 'session.state' && ['stopped', 'failed', 'disconnected'].includes(event.payload?.state)) {
@@ -1513,11 +1559,7 @@ function nativeRouterOptions(deps, directory, codex, codexFactory, providers = {
         // A /new saves the thread while the old host is still present. Only its own runtime's events bind delivery.
         if (current?.nativeStructured && current.nativeRuntimeSessionId === event.runtimeSessionId) {
           if (switching && event.payload.fromAgent && event.payload.phase !== 'stable') ownerDecisionsOf(deps.sessions)?.clear(id, { leadOnly: true });
-          if (event.providerSessionId) {
-            try { saveRemoteScope(deps, current.nativeSpec, event.providerSessionId); } catch (error) { deps.report(error); }
-            identify(current, event.providerSessionId);
-            deps.bindRoleDelivery?.(current, deps.store.findTerminal(id)?.project, event.providerSessionId);
-          }
+          if (event.providerSessionId) bindSessionThread(current, id, event.providerSessionId, event.type === 'item.delta');
         }
         observeDecision();
       } catch (error) { deps.report(error); }

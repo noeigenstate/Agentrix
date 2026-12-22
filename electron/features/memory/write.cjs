@@ -270,10 +270,10 @@ function latestCiChecks(db, sha) {
       ) AS attempt
       FROM observations GROUP BY command,ci_run_id
     ), results AS (
-      SELECT o.id,o.status,row_number() OVER (PARTITION BY o.command,o.ci_job_name ORDER BY o.checked_at DESC,o.rowid DESC) AS version
+      SELECT o.id,o.command,o.ci_job_name,o.status,row_number() OVER (PARTITION BY o.command,o.ci_job_name ORDER BY o.checked_at DESC,o.rowid DESC) AS version
       FROM observations o JOIN workflows w USING (command,ci_run_id) WHERE w.attempt=1
     )
-    SELECT id,status FROM results WHERE version=1
+    SELECT id,command,ci_job_name,status FROM results WHERE version=1
   `).all(sha);
 }
 

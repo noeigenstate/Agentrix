@@ -2,28 +2,29 @@ import type {
   RoutingAction, RoutingFlag, RoutingReview as Review, RoutingRoleChange, RoutingRoleState, RoutingSource, SeatRole,
 } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { effortWord } from '../../shared/fast-mode.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
 
 const actions = { apply: '应用', keep: '保留当前', overwrite: '用当前设置覆盖文件' } as const;
 const layers = { file: '本项目路由文件', accepted: '上次接受的配置', local: '本机项目设置', template: '我的默认模板' } as const;
 const errors: Record<string, string> = {
-  'too-large': '路由文件超过 32 KiB。',
+  'too-large': '路由文件太大（不能超过 32 KB），请精简后再试。',
   'too-deep': '路由文件嵌套过深。',
-  'bad-utf8': '路由文件必须使用 UTF-8。',
-  'bad-json': '路由文件的 JSON 无效。',
+  'bad-utf8': '路由文件的文字编码不对，无法读取。请用文本编辑器重新保存，或用当前设置覆盖它。',
+  'bad-json': '路由文件的格式写错了，无法读取。请检查是否漏了逗号、引号或括号。',
   'unknown-key': '路由文件包含未知字段。',
   'newer-version': '需要更新的 Agentrix 版本。',
   link: '路由路径是链接。',
   'not-file': '路由路径不是普通文件。',
   'bad-format': '路由文件格式无效。',
   'invalid-role': '角色 ID 或来源无效。',
-  'invalid-model': '此席位无法使用所选模型。',
+  'invalid-model': '这个角色不能使用所选模型。',
   'invalid-effort': '此模型不支持这个思考强度。',
   'fast-not-allowed': '此模型不支持快速模式。',
   'role-text': '角色文字无效，或已启用角色的名称重复。',
   'role-limit': '超过角色数量上限。',
   'lead-locked': '总指挥必须保留。',
-  'ultracode-not-allowed': 'Ultracode 只支持 Claude 总指挥，设置值必须为布尔值。',
+  'ultracode-not-allowed': 'Ultracode 只支持 Claude 总指挥，而且只能设为开或关。',
   'file-changed': '文件已在磁盘上更改，请重新查看。',
   'file-unwritable': '无法写入路由文件。',
   'action-unavailable': '此操作已不可用。',
@@ -47,7 +48,7 @@ export function routingError(error: { code: string; message?: string; field?: st
     const field = (error.field ?? '').replace(/^definition\.?/, '') || 'definition';
     return t('角色定义里“{field}”不符合要求，请打开这个角色修改。', { field: t(definitionFields[field] ?? definitionFields.definition) });
   }
-  return t(Object.hasOwn(errors, error.code) ? errors[error.code] : error.message ?? error.code);
+  return t(Object.hasOwn(errors, error.code) ? errors[error.code] : error.message || '路由文件无法使用。');
 }
 
 export function escapeRoutingText(value: string) {
@@ -69,7 +70,8 @@ const roleFields = { model: '模型', effort: '强度', fast: '快速', ultracod
 function RoleSettingsDiff({ before, after }: Pick<RoutingRoleChange, 'before' | 'after'>) {
   // Fast keeps its yes/no; ultrafast is named.
   const value = (state: RoutingRoleState | null, field: keyof typeof roleFields) =>
-    field === 'ultracode' && state ? state.ultracode === true : field === 'fast' && state?.fast === 'ultrafast' ? t('极速') : state?.[field];
+    field === 'ultracode' && state ? state.ultracode === true : field === 'fast' && state?.fast === 'ultrafast' ? t('极速')
+      : field === 'effort' && state?.effort ? effortWord(state.effort, t) : state?.[field];
   return <div className="seats-review-settings">
     {(Object.keys(roleFields) as (keyof typeof roleFields)[]).filter(field => before?.[field] !== after?.[field]).map(field =>
       <span key={field}>{t(roleFields[field])} <span>{valueText(value(before, field))}</span> → <span>{valueText(value(after, field))}</span></span>)}

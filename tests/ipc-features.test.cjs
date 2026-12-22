@@ -97,6 +97,8 @@ test('editor guard shares one pending close, validates replies and times out aft
   assert.equal(await guard.allowEditorClose(), true);
   h.listeners.get('editor:dirty')(true, 'p', 'folder/file');
   assert.equal(guard.affectsEditor('p', ['folder']), true); assert.equal(guard.affectsEditor('other', ['folder']), false);
+  assert.equal(guard.affectsEditor('p', ['folder/', './folder///', './folder/./file', 'folder//file']), true);
+  assert.equal(guard.affectsEditor('p', ['', '.', './']), false);
   const first = guard.allowEditorClose(); assert.equal(guard.allowEditorClose(), first); assert.equal(shown, 1);
   h.listeners.get('editor:close-result')('wrong', true);
   t.mock.timers.tick(59999); assert.equal(guard.allowEditorClose(), first);
@@ -119,8 +121,14 @@ test('files registrar serializes saves, bounds UTF-8 content and keeps preview t
   await assert.rejects(save('p', 'a', 0, 'rev', '中'.repeat(350000)), /1 MB/); assert.equal(requests.length, 0);
   const first = save('terminal', 'a', 2, 'rev', '中文');
   await assert.rejects(save('p', 'a', 2, 'rev', 'second'), /正在保存/);
+  await assert.rejects(save('p', './a', 2, 'rev', 'alias'), /正在保存/);
+  await assert.rejects(save('p', 'a/', 2, 'rev', 'trailing'), /正在保存/);
+  await assert.rejects(save('p', './', 2, 'rev', 'empty'), /无效的项目文件路径/);
   assert.deepEqual(requests[0], ['save-file', { path: 'a', page: 2, revision: 'rev', data: Buffer.from('中文').toString('base64') }]);
   finish({ kind: 'markdown' }); assert.deepEqual(await first, { kind: 'markdown', token: ['a', 'markdown'] });
+  const nested = save('p', 'dir/a', 2, 'rev', 'nested');
+  await assert.rejects(save('p', './dir//./a/', 2, 'rev', 'nested alias'), /正在保存/);
+  finish({ kind: 'text' }); assert.deepEqual(await nested, { kind: 'text' });
   const retry = save('p', 'a', 2, 'rev', 'retry'); finish({ kind: 'text' }); assert.deepEqual(await retry, { kind: 'text' });
   const progress = { text: 'copy' }; controller.setProgress(progress); assert.equal(h.handles.get('files:progress')(), progress);
 });

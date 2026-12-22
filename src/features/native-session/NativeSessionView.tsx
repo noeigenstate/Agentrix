@@ -330,12 +330,14 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const restoring = model.lastSequence === null || model.session?.state === 'starting', earlier = restoring || tail.hasEarlier;
   const showEarlier = useSteady(() => void tail.showEarlier());
   const newRequests = useNewRequests(useMemo(() => model.requests.map(request => request.id), [model.requests]), restoring || paused);
+  // Main's page that failed is asked again only by the button: the top still in view would otherwise ask, fail and ask without end.
+  const pageFailed = tail.earlier === 0 && !!pages.error;
   useEffect(() => {
     const node = scroller.current, sentinel = node?.querySelector('.conversation-feed > .reading-earlier');
-    if (!node || !sentinel || !tail.hasEarlier || pages.loading || stuck || typeof IntersectionObserver === 'undefined') return;
+    if (!node || !sentinel || !tail.hasEarlier || pages.loading || pageFailed || stuck || typeof IntersectionObserver === 'undefined') return;
     const observer = new IntersectionObserver(([seen]) => { if (seen.isIntersecting) showEarlier(); }, { root: node, rootMargin: '200px 0px 0px' });
     observer.observe(sentinel); return () => observer.disconnect();
-  }, [sessionId, tail.hasEarlier, tail.earlier, pages.loading, stuck]);
+  }, [sessionId, tail.hasEarlier, tail.earlier, pages.loading, pageFailed, stuck]);
   const asked = model.requests.length + (asksChoice(change) ? 1 : 0) + (asksMode(model.modeChange) ? 1 : 0), askedBefore = useRef(0);
   useLayoutEffect(() => { if (asked > askedBefore.current) toBottom(); askedBefore.current = asked; }, [asked]);
   useTypingPlace(terminalId, input);
@@ -443,7 +445,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   };
   const voiceInput = useRef({ writable, edit, walked });
   voiceInput.current = { writable, edit, walked };
-  // The draft in the box when a dictation began: the words are its own, also when another one is in the box by the time they are recognized.
+  // The draft in the box when a dictation began: the words are its own, also when another one, or a sent message ↑ brought, is shown by the time they are recognized.
   const dictated = useRef<string | null>(null);
   useLayoutEffect(() => {
     let current = true;
@@ -461,7 +463,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
       const node = input.current, begun = dictated.current;
       if (!current || !voiceInput.current.writable || !node) return;
       dictated.current = null;
-      const draft = begun ?? holdBox(terminalId), aside = draft === holdBox(terminalId) ? null : draftOf(terminalId, draft);
+      const draft = begun ?? holdBox(terminalId), aside = shows(draft) ? null : draftOf(terminalId, draft);
       if (aside !== null) {
         if (!aside) return;
         const value = aside.text + words;
@@ -479,22 +481,28 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // Any change of the box that dictation did not make (typing, sending, taking a message back) ends the offer to restore the raw words.
   useEffect(() => voiceBoxChanged(terminalId, text), [terminalId, text]);
   // A picture pasted or dropped joins the ones that go with the next message; one the runtime would refuse is refused here, with the reason.
-  const attach = async (files: File[]) => {
-    const id = holdBox(terminalId), { pictures, error: problem } = await readPictures(files, MAX_PICTURES - carried.length);
-    reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES) }));
-    setError(problem);
+  // Reads run one after another, so each counts the pictures the ones before it added; an error goes when the owner attaches again, not when another read ends well.
+  const attaching = useRef<Promise<void>>(Promise.resolve());
+  const attach = (files: File[]) => {
+    const id = holdBox(terminalId);
+    setError(null);
+    attaching.current = attaching.current.then(async () => {
+      const { pictures, error: problem } = await readPictures(files, MAX_PICTURES - (draftOf(terminalId, id)?.images.length ?? 0));
+      reviseDraft(terminalId, id, ({ images }) => ({ images: [...images, ...pictures.filter(picture => !images.includes(picture))].slice(0, MAX_PICTURES) }));
+      if (problem) setError(problem);
+    });
   };
   const pasteImage = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const file = pastedPicture(event.clipboardData)?.getAsFile();
     if (!file) return;
-    event.preventDefault(); void attach([file]);
+    event.preventDefault(); attach([file]);
   };
   const carriesFiles = (event: DragEvent) => event.dataTransfer.types.includes('Files');
   const dragOver = (event: DragEvent) => { if (carriesFiles(event)) { event.preventDefault(); event.dataTransfer.dropEffect = writable ? 'copy' : 'none'; setDropping(writable); } };
   const drop = (event: DragEvent) => {
     if (!carriesFiles(event)) return;
     event.preventDefault(); setDropping(false);
-    if (writable) void attach([...event.dataTransfer.files]);
+    if (writable) attach([...event.dataTransfer.files]);
   };
   // A refused message of a conversation this window did not send it in is a card; it is sent again only by the owner's click, and then the card goes.
   const discard = (prompt: PendingPrompt) => hideCard(terminalId, prompt.id);
@@ -581,7 +589,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const gone = ({ missing }: Draft) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
   const boxNotes = [unsure(box), gone(box)].filter(Boolean);
   // Whom an unsent draft was for and what goes with its words.
-  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => target.name).join('、') || speaker.name }),
+  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => target.name).join(t('、')) || speaker.name }),
     draft.images.length > 0 && t('{count} 张图片', { count: draft.images.length }), draft.quote && t('带引用'),
     unsure(draft)].filter(Boolean).join(' · ');
   // Who refused it and why, in the words a bubble says it in, and what it lacks.

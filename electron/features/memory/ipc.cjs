@@ -898,11 +898,40 @@ function createQueueProbe(storage) {
   };
 }
 
+const BACKUP_ERROR_THROTTLE_MS = 5 * 60_000;
+
+function createBackupErrorReporter(report, { now = Date.now, throttleMs = BACKUP_ERROR_THROTTLE_MS, warn = message => console.warn(message) } = {}) {
+  const reported = new Map();
+  return {
+    onError(id, error) {
+      const message = writeWarning(error), key = id + '\0' + message, at = now();
+      const previous = reported.get(key);
+      if (previous != null && at - previous < throttleMs) return;
+      reported.set(key, at);
+      warn(`Memory backup failed (${id}): ${error?.code ?? error?.message ?? error}`);
+      report?.(message);
+    },
+    forget(id) {
+      const prefix = id + '\0';
+      for (const key of reported.keys()) if (key.startsWith(prefix)) reported.delete(key);
+    },
+    clear() { reported.clear(); },
+  };
+}
+
 function createMemoryOperations(userData, modules, report, options = {}) {
   const { storage, applySpoolOperation, runFactRow, createMemoryWriter, createMemoryReader, createBackupScheduler,
     rebuildFromBackup: rebuild, appendRunSteps } = modules;
   const dbs = new Map();
-  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir });
+  const backupErrors = createBackupErrorReporter(report, {
+    now: options.clock?.now, throttleMs: options.backupErrorThrottleMs, warn: options.warn,
+  });
+  const onBackupError = (id, error) => {
+    // A project recovered via direct reads may have no open writer in dbs when release flushes its dirty flag.
+    if (error?.code === 'memory.backup_unavailable' && !dbs.get(id)) return;
+    backupErrors.onError(id, error);
+  };
+  const backups = createBackupScheduler({ getDb: key => dbs.get(key), backupDirOf: key => dbs.get(key)?.backupDir, onError: onBackupError });
   const liveDeps = { storage, createMemoryWriter, isAlive: options.isAlive };
   let placeOf = () => null, markQueued = () => false, retry = null;
   // A run end the idle check could not write waits in the queue; the one-second retry replays it.
@@ -1116,6 +1145,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
         }
         // No request can take the connection between the last check and close.
         idle.forget(dbPath);
+        backupErrors.forget(dbPath);
         resolver.forget(dbPath);
         queue.forget(state.spoolDir);
         reads.drop(dbPath);
@@ -1141,7 +1171,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
         await imports.flush();
         sweep(undefined, true);
         await backups.flushAll(data);
-      } finally { backups.dispose(); reads.dispose(); }
+      } finally { backups.dispose(); backupErrors.clear(); reads.dispose(); }
       return true;
     }
     if (op === 'release') return release(scope);

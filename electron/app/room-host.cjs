@@ -546,9 +546,9 @@ const SSH_RUN_FILE = 'ssh-runs.json';
 const LOCAL_RUN_LIMIT = 512;
 const SSH_RUN_LIMIT = 512;
 const SSH_RUN_MAX_BYTES = 512 * 1024;
-const SSH_RUN_KEYS = ['id', 'terminalId', 'segmentId', 'seat', 'title', 'cwd', 'agent', 'readOnly', 'origin',
+const SSH_RUN_KEYS = ['id', 'projectId', 'terminalId', 'segmentId', 'seat', 'title', 'cwd', 'agent', 'readOnly', 'origin',
   'calledAt', 'observedStartAt', 'ownerMessageId', 'endedAt'];
-const SSH_RUN_OPTIONAL_STRINGS = ['seat', 'title', 'cwd', 'agent'];
+const SSH_RUN_OPTIONAL_STRINGS = ['projectId', 'seat', 'title', 'cwd', 'agent'];
 
 function sanitizeStoredSshRun(raw) {
   if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
@@ -570,17 +570,41 @@ function sanitizeStoredSshRun(raw) {
   return clean;
 }
 
-function serializeSshRuns(runs, maxBytes = SSH_RUN_MAX_BYTES) {
-  const prefix = '{"version":1,"runs":[', suffix = ']}';
-  let used = Buffer.byteLength(prefix + suffix, 'utf8');
+const omitKeys = (run, keys) => Object.fromEntries(Object.entries(run).filter(([key]) => !keys.includes(key)));
+
+function packSshRuns(runs, maxBytes, startBytes, hasExisting, skipOversized) {
+  let used = startBytes, dropped = false;
   const kept = [];
   for (let i = runs.length - 1; i >= 0; i--) {
     const item = JSON.stringify(runs[i]);
-    const itemBytes = Buffer.byteLength(item, 'utf8') + (kept.length ? 1 : 0);
-    if (used + itemBytes > maxBytes) continue;
+    const itemBytes = Buffer.byteLength(item, 'utf8') + (kept.length || hasExisting ? 1 : 0);
+    if (used + itemBytes > maxBytes) {
+      dropped = true;
+      if (skipOversized) continue;
+      break;
+    }
     used += itemBytes;
     kept.push(item);
   }
+  return { kept, used, dropped };
+}
+
+function serializeSshRuns(runs, maxBytes = SSH_RUN_MAX_BYTES) {
+  const prefix = '{"version":1,"runs":[', suffix = ']}';
+  const baseBytes = Buffer.byteLength(prefix + suffix, 'utf8');
+  const running = runs.filter(run => run.endedAt == null);
+  const ended = runs.filter(run => run.endedAt != null);
+  let packed = packSshRuns(running, maxBytes, baseBytes, false, true);
+  if (packed.dropped) {
+    const noTitle = packSshRuns(running.map(run => omitKeys(run, ['title'])), maxBytes, baseBytes, false, true);
+    if (noTitle.kept.length > packed.kept.length) packed = noTitle;
+    if (packed.dropped) {
+      const compact = packSshRuns(running.map(run => omitKeys(run, ['title', 'cwd'])), maxBytes, baseBytes, false, true);
+      if (compact.kept.length > packed.kept.length) packed = compact;
+    }
+  }
+  const kept = [...packed.kept];
+  if (!packed.dropped) kept.push(...packSshRuns(ended, maxBytes, packed.used, kept.length > 0, false).kept);
   kept.reverse();
   return `${prefix}${kept.join(',')}${suffix}`;
 }
@@ -618,9 +642,9 @@ function createSshRunStore(directory, report = () => {}, { maxBytes = SSH_RUN_MA
       finally { await fsp.rm(temporary, { force: true }); }
     });
     pending = next.catch(report);
-    return next.catch(report);
+    return pending;
   }
-  return { load, save };
+  return { load, save, flush: () => pending };
 }
 
 // A live owner run follows the lead within its conversation, even before its first dispatch event.
@@ -674,9 +698,32 @@ function createOwnerRunRegistry(sshRuns, { localLimit = LOCAL_RUN_LIMIT, sshLimi
       if (nextEnded != null) saved.endedAt = nextEnded;
       return sshRuns.save(ssh);
     },
-    forgetTerminal(terminalId) {
-      for (const map of [local, ssh]) for (const [id, run] of map) if (run.terminalId === terminalId) map.delete(id);
+    forgetTerminal(terminalId, { persistSsh = false, clearMemory = true } = {}) {
+      for (const [id, run] of local) if (run.terminalId === terminalId) local.delete(id);
+      let saved;
+      if (persistSsh) {
+        let removedSsh = false;
+        const match = typeof persistSsh === 'function' ? persistSsh : () => true;
+        for (const [id, run] of ssh) {
+          if (run.terminalId !== terminalId || !match(run)) continue;
+          ssh.delete(id);
+          removedSsh = true;
+        }
+        if (removedSsh) saved = sshRuns.save(ssh);
+      }
+      if (clearMemory) {
+        for (const [id, run] of ssh) if (run.terminalId === terminalId) ssh.delete(id);
+      }
+      return saved;
     },
+    forgetLocalTerminal(terminalId) {
+      for (const [id, run] of local) if (run.terminalId === terminalId) local.delete(id);
+    },
+    hasSshFor(terminalId) {
+      for (const run of ssh.values()) if (run.terminalId === terminalId) return true;
+      return false;
+    },
+    flush: () => sshRuns.flush?.() ?? Promise.resolve(),
   };
 }
 
@@ -792,7 +839,7 @@ function createRoomMessages({ feed, load, read, write }, checkTarget, notes, get
       finally { if (!saved) release?.(); }
       if (!saved) return false;
       remember(room, entry);
-      getObserver()?.clear?.(room.terminalId);
+      getObserver()?.clear?.(room.terminalId, { withLead: entry.withLead === true });
       return true;
     },
     async completeTargets(room, entry, deliveries) {
@@ -829,7 +876,7 @@ function createRoomAdmission(ownerRuns, checkTarget, authorize, revoke, clearBro
           return false;
         }
         const latest = checkTarget(room, run.seat);
-        await ownerRuns.admit(room.project.kind, { ...run, segmentId: latest.segmentId, terminalId: room.terminalId });
+        await ownerRuns.admit(room.project.kind, { ...run, projectId: room.project.id, segmentId: latest.segmentId, terminalId: room.terminalId });
         if (attempt) {
           attempt.binding = ownerRuns.get(run.id, room.terminalId);
           if (!attempt.binding) throw new Error(ROOM_CLOSED);
@@ -922,15 +969,76 @@ async function blockedWriter(room, prior, remoteWriters) {
   return blockedByOf(result.writers[0], room);
 }
 
+function isTerminalClosed(history, projectId, terminalId) {
+  if (!projectId) return false;
+  try {
+    const room = history.context(projectId, terminalId);
+    return projectId === terminalId && room.project?.primaryTerminalClosed === true;
+  } catch (error) { return isRoomClosed(error); }
+}
+
+function createSshForget(history, ownerRuns, report) {
+  let disposed = false;
+  const paneProjects = new Map(), pending = new Map(), settling = new Set();
+  function runSettle(terminalId, entry) {
+    if (pending.get(terminalId) === entry) pending.delete(terminalId);
+    const checked = new Map();
+    const closedFor = run => {
+      const projectId = run.projectId || entry.fallback;
+      if (!projectId) return false;
+      if (!checked.has(projectId)) checked.set(projectId, isTerminalClosed(history, projectId, terminalId));
+      return checked.get(projectId);
+    };
+    let task;
+    try {
+      const saved = ownerRuns.forgetTerminal(terminalId, { persistSsh: closedFor, clearMemory: disposed });
+      if (saved && !ownerRuns.hasSshFor(terminalId)) paneProjects.delete(terminalId);
+      task = Promise.resolve(saved);
+    } catch (error) { task = Promise.reject(error); }
+    task = task.catch(report).finally(() => { settling.delete(task); });
+    entry.task = task;
+    settling.add(task);
+    return task;
+  }
+  return {
+    remember(projectId, terminalId) {
+      paneProjects.delete(terminalId);
+      bounded(paneProjects, terminalId, projectId, 256);
+    },
+    forget(terminalId) {
+      if (disposed || !ownerRuns.hasSshFor(terminalId)) { ownerRuns.forgetTerminal(terminalId); return; }
+      ownerRuns.forgetLocalTerminal(terminalId);
+      const fallback = history.projectIdOf?.(terminalId) || paneProjects.get(terminalId) || null;
+      const existing = pending.get(terminalId);
+      if (existing && !existing.task) {
+        existing.fallback ||= fallback;
+        return existing.promise;
+      }
+      const entry = { fallback, task: null, promise: null };
+      // terminal:close removes the pane right after disposal; app quit leaves panes open.
+      entry.promise = Promise.resolve().then(() => entry.task ?? runSettle(terminalId, entry));
+      pending.set(terminalId, entry);
+      return entry.promise;
+    },
+    dispose() {
+      disposed = true;
+      for (const [terminalId, entry] of [...pending]) if (!entry.task) runSettle(terminalId, entry);
+      paneProjects.clear();
+      return Promise.all([...settling, ownerRuns.flush()]).then(() => {});
+    },
+  };
+}
+
 function createRoomHost({ history, memory, routing, memberPresence, integrationDir, send, intervene, stop, readReceipt, report, translate, previewImage,
   ownerDecision = null, claimModeNote = null, remoteLaunch = null, remoteWriters = null, remoteReceipt: readRemoteReceipt = null,
   remoteImages: uploadRemoteImages = null, stashImages: stashBrokerImages = null, clearImages: clearBrokerImages = null }) {
   let decisionObserver = ownerDecision;
   const ownerRuns = createOwnerRunRegistry(createSshRunStore(history.pendingDirectory, report)), notes = createRoomNotes(history, report, translate);
   const storage = createRoomStorage(history, memory, send, notes, () => decisionObserver);
-  const { feed, read, write, entries, sent, saved } = storage, observed = new Map();
+  const { feed, read, write, entries, sent, saved } = storage, observed = new Map(), sshForget = createSshForget(history, ownerRuns, report);
   const context = (projectId, terminalId) => {
     const room = history.context(projectId, terminalId);
+    sshForget.remember(projectId, terminalId);
     const includesRun = run => {
       const known = observed.get(run.id);
       const segment = known?.terminalId === terminalId ? known.segmentId : ownerRuns.get(run.id, terminalId)?.segmentId ?? run.segmentId;
@@ -947,18 +1055,17 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
   const messages = createRoomMessages(storage, checkTarget, notes, () => decisionObserver, ownerRuns, clearBrokerImages, history.pendingDirectory, report);
   const launch = createTrackedLaunch({ integrationDir, report, current, checkTarget, remoteLaunch, uploadRemoteImages, stashBrokerImages, clearBrokerImages,
     admit: messages.admit, unadmit: messages.unadmit });
-  function roomClosed(projectId, terminalId) {
-    try { history.context(projectId, terminalId); return false; }
-    catch (error) { return isRoomClosed(error); }
-  }
+  const roomClosed = (projectId, terminalId) => {
+    try { history.context(projectId, terminalId); return false; } catch (error) { return isRoomClosed(error); }
+  };
   async function scope(projectId, terminalId) {
-      let room;
-      try { room = context(projectId, terminalId); }
-      catch (error) { throw isRoomClosed(error) ? Object.assign(error, { roomClosed: true }) : error; }
-      const registered = await registeredRuns(room);
-      const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
-      const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forRoom(room), stored?.registered);
-      return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
+    let room;
+    try { room = context(projectId, terminalId); }
+    catch (error) { throw isRoomClosed(error) ? Object.assign(error, { roomClosed: true }) : error; }
+    const registered = await registeredRuns(room);
+    const stored = await read(room, 'room-records', { runSegments: room.segmentIds, registeredIds: registered.map(run => run.id) });
+    const runs = rosterRuns(room, stored?.runs ?? [], registered, ownerRuns.forRoom(room), stored?.registered);
+    return { ...room, runs: integrationDir && room.project.kind !== 'ssh' ? await inspectRoomRoster(integrationDir, runs) : runs };
   }
   const { hasPending, ...api } = createRoomSend({
     scope, roomClosed, pendingDirectory: history.pendingDirectory, report, uploadRemoteImages,
@@ -966,10 +1073,8 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     sent, saved, recovered: notes.delivered, latest: storage.latest,
     record: messages.record, authorize: messages.authorize, revoke: messages.revoke, completeTargets: messages.completeTargets, settled: messages.settled,
     intervene, launch, awaitStart: starts.wait, stop, current, checkTarget, translate, previewImage,
-    confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent,
-      (cwd, id) => room?.project?.kind === 'ssh'
-        ? readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)
-        : readReceipt(cwd, id)),
+    confirmStop: (run, stillCurrent, room) => confirmRoleStop(run, stillCurrent, (cwd, id) =>
+      room?.project?.kind === 'ssh' ? (readRemoteReceipt ? readRemoteReceipt(room, cwd, id) : Promise.resolve(null)) : readReceipt(cwd, id)),
   });
   const ownerRun = (id, session) => ownerRuns.get(id, session?.terminalId) ?? ownerRunBinding(session, id);
   const syncOwnerRun = row => {
@@ -982,14 +1087,15 @@ function createRoomHost({ history, memory, routing, memberPresence, integrationD
     starts.forget(terminalId);
     notes.forgetTerminal(terminalId);
     storage.forgetTerminal(terminalId);
-    ownerRuns.forgetTerminal(terminalId);
+    const sshCleanup = sshForget.forget(terminalId);
     messages.forgetTerminal(terminalId);
     clearBrokerImages?.({ terminalId });
     observations.forgetTerminal(terminalId);
-    void api.forgetTerminal(terminalId).catch(report);
+    const mail = api.forgetTerminal(terminalId).catch(report);
+    return sshCleanup ? Promise.all([mail, sshCleanup]).then(() => {}) : mail;
   }
   return { ...api, ...observations, forgetTerminal,
-    dispose() { notes.flush(); api.dispose(); },
+    dispose() { const cleanup = sshForget.dispose(); notes.flush(); api.dispose(); return cleanup; },
     observe(project, session, call, event) {
       starts.observe(session, call);
       if (call?.done) void api.refreshRoom(project.id, session.terminalId).catch(report);
@@ -1012,7 +1118,8 @@ const isAfterRun = (later, earlier) => Number.isSafeInteger(later?.startedAt) &&
 
 function taskLinks(observations, feed, report) {
   const recordOf = item => {
-    const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order, ...record } = item;
+    const { rows: _rows, lead: _lead, terminalId: _terminalId, original: _original, order: _order,
+      finished: _finished, fallback: _fallback, hadEnded: _hadEnded, ...record } = item;
     return record;
   };
   const findNextRun = item => {
@@ -1089,10 +1196,17 @@ function createRunOrigins({ read, write, load, report }) {
   return { confirmLaunch, originalRun, forgetOrigins };
 }
 
-async function finishObservedRun({ read, write, load, feed, say, stageReply }, room, row, known, call, event, direct, replay, findNextRun) {
-  const saved = await read(room, 'room-handback', { runId: row.id });
+async function finishObservedRun({ read, write, load, feed, say, stageReply, report }, room, row, known, call, event, direct,
+  { recordReplay, noticeReplay, alreadyNoticed, markNoticed }, findNextRun) {
+  let saved;
+  try { saved = await read(room, 'room-handback', { runId: row.id }); }
+  catch (error) { report?.(error); saved = { available: false }; }
+  if (saved?.available === false) return { available: false };
   const facts = handback(saved, event, room.project.kind === 'ssh' ? event?.answer : undefined);
   known.taskId ??= saved?.taskId ?? saved?.run?.task_id ?? null;
+  delete known.handback;
+  delete known.stop;
+  delete known.question;
   // A run stopped midway reports nothing: its record is the change of task, with the files it left in the working tree.
   if (row.state === 'stopped') {
     const by = stopSource(call, event), next = saved?.next ?? findNextRun(known);
@@ -1107,20 +1221,27 @@ async function finishObservedRun({ read, write, load, feed, say, stageReply }, r
   const origin = owner && { ...room, segmentId: owner.segmentId }, id = 'end:' + row.id;
   // Save the end before making its notice claimable. As with a reply, a staged notice
   // survives an interruption here, while a claimed notice stays gone on replay.
-  if (origin && !replay) stageReply?.(origin, id);
-  if (known.ownerStarted && !replay) await write(room, roomRunRecord(room.terminalId, row));
-  if (origin) say(origin, { id, at: row.endedAt, from: row.speaker, to: room.lead, text: answer }, replay);
+  if (origin && !alreadyNoticed) {
+    if (!noticeReplay) stageReply?.(origin, id);
+    if (known.ownerStarted && !recordReplay) await write(room, roomRunRecord(room.terminalId, row));
+    say(origin, { id, at: row.endedAt, from: row.speaker, to: room.lead, text: answer }, noticeReplay);
+    markNoticed();
+  } else if (known.ownerStarted && !recordReplay) {
+    await write(room, roomRunRecord(room.terminalId, row));
+  }
   if (answer && row.state === 'done' && replyTo) {
     const replied = await feed.message(room, { id: row.id, at: row.endedAt, kind: 'owner-reply', replyTo, text: answer,
       runId: row.id, decisionKey: `role:handback:${row.id}`, from: { runId: row.id, seat: row.seat } }, row.speaker, { kind: 'owner' });
     if (replied && !known.handback.needsDecision && !known.handback.changedFiles) delete known.handback;
   }
+  known.finished = true;
 }
 
 function createRoomObservations(deps) {
   const { context, write, feed, ownerRun, syncOwnerRun, report, observed: observations = new Map() } = deps;
   const { recordOf, findNextRun, linkStoppedTask } = taskLinks(observations, feed, report);
   const { confirmLaunch, originalRun, forgetOrigins } = createRunOrigins(deps);
+  const noticedEnds = new Map();
   let seq = 0;
   async function observe(project, session, call, event) {
     if (!call?.dispatch) return;
@@ -1151,9 +1272,18 @@ function createRoomObservations(deps) {
       ...direct, segmentId, taskId: known?.taskId,
       ...(origin ? { origin } : {}),
     });
+    const prior = known;
     const previous = known?.rows ?? Promise.resolve();
-    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null) && known.segmentId === row.segmentId) return started;
-    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq };
+    if (known?.state === row.state && known.session === row.session && (known.taskId ?? null) === (row.taskId ?? null)
+      && known.segmentId === row.segmentId && (!known.endedAt || known.finished || known.rows)) {
+      return started && known.rows ? Promise.all([started, known.rows]).then(([, result]) => result) : (known.rows ?? started);
+    }
+    const settled = prior && (!prior.endedAt || prior.finished) ? prior : prior?.fallback ?? null;
+    const hadEnded = first === prior ? !!prior.hadEnded : first.endedAt != null;
+    known = { ...row, terminalId: session.terminalId, revision: (known?.revision ?? 0) + 1, order: known?.order ?? ++seq,
+      fallback: settled, hadEnded,
+      ...(settled?.finished && { ...(settled.handback && { handback: settled.handback }),
+        ...(settled.stop && { stop: settled.stop }), ...(settled.question && { question: settled.question }) }) };
     // Only what the run's room line is written with: the pane's session and roster are not kept past a restart or lead change.
     const original = { project: room.project, terminalId: room.terminalId, segmentId: row.segmentId, cwd: room.cwd,
       lead: first.lead ?? room.lead };
@@ -1162,11 +1292,27 @@ function createRoomObservations(deps) {
     known.rows = previous.catch(report).then(async () => {
       if (started) await started;
       if (ownerStarted) await syncOwnerRun?.(row);
-      if (row.endedAt) await finishObservedRun(deps, room, row, known, call, event, direct, first.endedAt != null, findNextRun);
-      else if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
+      if (row.endedAt) {
+        const base = prior && (!prior.endedAt || prior.finished) ? prior : known.fallback;
+        const noticeState = {
+          recordReplay: base ? base.endedAt != null : known.hadEnded,
+          noticeReplay: known.hadEnded,
+          alreadyNoticed: noticedEnds.has(row.id),
+          markNoticed: () => bounded(noticedEnds, row.id, session.terminalId, 2048),
+        };
+        const finished = await finishObservedRun(deps, room, row, known, call, event, direct, noticeState, findNextRun);
+        if (finished?.available === false) {
+          if (observations.get(call.key) === known) {
+            if (base) { base.rows = null; observations.set(call.key, base); }
+            else observations.delete(call.key);
+          }
+          return finished;
+        }
+      } else if (known.ownerStarted) await write(room, roomRunRecord(room.terminalId, row));
       await feed.run(original, recordOf(known));
       await linkStoppedTask(room, known);
     }).finally(() => {
+      if (!known.endedAt || known.finished) delete known.fallback;
       if (observations.get(call.key) === known) known.rows = null;
     });
     bounded(observations, call.key, known, 1024);
@@ -1191,6 +1337,7 @@ function createRoomObservations(deps) {
     forgetTerminal(terminalId) {
       forgetOrigins(terminalId);
       for (const [key, item] of observations) if (item.terminalId === terminalId) observations.delete(key);
+      for (const [key, pane] of noticedEnds) if (pane === terminalId) noticedEnds.delete(key);
     },
     needsLeadNotice(id) {
       const { handback: result, stop, original } = observations.get(id) ?? {};

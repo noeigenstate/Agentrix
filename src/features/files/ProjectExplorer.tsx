@@ -1,4 +1,4 @@
-import { Suspense, lazy, useEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from 'react';
+import { Suspense, lazy, useEffect, useMemo, useRef, useState, type Dispatch, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode, type SetStateAction } from 'react';
 import {
   ArrowsInLineVertical, ArrowClockwise,
   CaretDown, CaretRight, FolderOpen,
@@ -7,7 +7,7 @@ import {
 import type { DirectoryListing, FileEntry, Project } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
 import { isCache, isQuiet } from './entry-noise';
-import { useExplorerFileActions } from './ExplorerFileActions';
+import { moveInMenu, useExplorerFileActions } from './ExplorerFileActions';
 import { useTreeReveal } from './tree-reveal.ts';
 import { foregroundPoll, listingKey } from './explorer-poll.ts';
 import { GitBadge, GitPanel, type GitOpenMode } from '../git/GitPanel';
@@ -46,6 +46,13 @@ function navigateTree(event: KeyboardEvent<HTMLButtonElement>, open: boolean, di
   target?.focus();
 }
 
+// With the focus on the tree itself (a click beside its rows) these keys go to the row that is its Tab stop.
+function enterTree(event: KeyboardEvent<HTMLDivElement>) {
+  if (event.target !== event.currentTarget || !['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) return;
+  const stop = event.currentTarget.querySelector<HTMLButtonElement>('[role="treeitem"][tabindex="0"]');
+  if (stop) { event.preventDefault(); stop.focus(); }
+}
+
 // The file actions stay a moment after the pointer has left the bar (files.css, --stay). A move over the tree that brings it nearer to them starts that
 // moment again, so a pointer on its way from a tab finds them however slow it is; one that rests or turns away lets it run out.
 export function keepTools(tools: HTMLElement | null, { clientX: x, clientY: y, movementX, movementY }: Pick<PointerEvent, 'clientX' | 'clientY' | 'movementX' | 'movementY'>) {
@@ -77,6 +84,8 @@ type NodeProps = {
   reveal: Reveal | null; onRevealed: () => void;
   // A read found this open folder's listing changed since its last read.
   onListingChanged: () => void;
+  // The tree is one Tab stop: the row last focused, or its first row (first) while there is none (null). The root tells whether it has rows (setFilled).
+  tabStop: string | null; setTabStop: Dispatch<SetStateAction<string | null>>; first?: boolean; setFilled?: (filled: boolean) => void;
 };
 
 export function TreeNode(props: NodeProps) {
@@ -100,6 +109,9 @@ export function TreeNode(props: NodeProps) {
     && !listing.entries.some(child => child.path === reveal.path);
   useEffect(() => { if (revealed && !reveal.found) { row.current?.scrollIntoView({ block: 'center' }); props.onRevealed(); } }, [revealed, reveal?.found]);
   useEffect(() => { if (seeking && !loading && listing!.nextOffset !== null && pages < REVEAL_PAGES) setPages(value => value + 1); }, [seeking, loading, listing, pages]);
+  // A row that goes (deleted, hidden, its folder closed) leaves the stop to the first row, unless another row has taken it.
+  const holdsStop = !root && props.tabStop === entry.path;
+  useEffect(() => holdsStop ? () => props.setTabStop(stop => stop === entry.path ? null : stop) : undefined, [holdsStop]);
   const wanted = useRef(pages), askedPages = useRef(pages), requestMore = useRef<(() => void) | null>(null);
   wanted.current = pages;
 
@@ -151,6 +163,8 @@ export function TreeNode(props: NodeProps) {
   const holds = (child: FileEntry, path?: string | null) => path === child.path || !!path?.startsWith(`${child.path}/`);
   const hidden = (child: FileEntry) => hideNoise && isCache(child) && !props.decorations.has(child.path) && !holds(child, selectedFile) && !holds(child, reveal?.path);
   const shown = listing?.entries.filter(child => !hidden(child)) ?? [];
+  const filled = !error && shown.length > 0;
+  useEffect(() => { if (root) props.setFilled?.(filled); }, [root, filled]);
   // Empty only once read to its last page with no row to show: nothing in it at all, or only the caches hidden.
   const empty = listing && !shown.length && listing.nextOffset === null && (listing.entries.length ? t('缓存和临时文件已隐藏') : t('空文件夹'));
   const unseen = seeking && !loading && listing && (listing.nextOffset === null ? t('这个文件夹里没有 {name}。', { name: reveal.path.split('/').at(-1)! })
@@ -161,7 +175,7 @@ export function TreeNode(props: NodeProps) {
     {!root && <button ref={row} className={`tree-row ${selected.has(entry.path) || !selected.size && !isDirectory && selectedFile === entry.path ? 'file-selected' : ''} ${isQuiet(entry) ? 'is-quiet' : ''}${revealed && reveal.found ? ' is-revealed' : ''}`}
       role="treeitem" aria-expanded={isDirectory ? open : undefined} aria-selected={selected.has(entry.path)}
       aria-level={depth + 1} aria-label={entry.name} title={`${entry.path || entry.name}${decoration ? ` · ${gitTitle(decoration.title)}` : ''}`} data-node-path={entry.path} data-node-kind={entry.kind} data-git-tone={decoration ? gitMark(decoration.code).tone : undefined}
-      style={{ paddingLeft: indent(depth) }}
+      style={{ paddingLeft: indent(depth) }} tabIndex={holdsStop || props.first && props.tabStop === null ? 0 : -1} onFocus={() => props.setTabStop(entry.path)}
       onClick={event => { if (choose(entry, event)) return; if (isDirectory) onToggle(entry.path); else onSelect(entry.path); }}
       onContextMenu={event => contextMenu(entry, event)}
       onKeyDown={event => navigateTree(event, open, isDirectory, () => onToggle(entry.path))}>
@@ -173,7 +187,7 @@ export function TreeNode(props: NodeProps) {
     </button>}
     {open && <div role="group" className="tree-children">
       {error ? <div className="tree-error" role="status" style={{ marginLeft: indent(depth + 1) + 18 }}>{error}</div> : <>
-        {shown.map(child => <TreeNode key={child.path} {...props} entry={child} depth={depth + 1} />)}
+        {shown.map((child, index) => <TreeNode key={child.path} {...props} entry={child} depth={depth + 1} first={root && index === 0} />)}
         {empty && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{empty}</div>}
         {/* The project's first read is one quiet 28px row (a folder's own row turns instead); a read again keeps the tree as it is. */}
         {!listing && (root
@@ -203,6 +217,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   const [moreOpen, setMoreOpen] = useState(false), more = useRef<HTMLDivElement>(null), tools = useRef<HTMLDivElement>(null);
   const [tab, setTab] = useState<Tab>('agent'), [gitRevision, setGitRevision] = useState(0);
   const [reveal, setReveal] = useState<Reveal | null>(null);
+  const [tabStop, setTabStop] = useState<string | null>(null), [filled, setFilled] = useState(false);
   const git = useGitStatus(project.id, true, revision);
   const decorations = useMemo(() => gitDecorations(git.status), [git.status]);
   const remote = project.kind === 'ssh';
@@ -236,11 +251,16 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     if (directory !== undefined) expand([directory]);
   }, onSelectFile, onFilesRemoved, onPathRenamed);
   useEffect(() => { if (changeRevision) { active(); setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
+  // Back to the menu's button, for the keyboard only: after a pointer's click the focus there would keep the actions shown.
+  const closeMore = () => { setMoreOpen(false); more.current?.querySelector<HTMLButtonElement>('[aria-haspopup]')?.focus(); };
   useEffect(() => {
     if (!moreOpen) return;
-    const dismiss = (event: Event) => { if (event.type === 'pointerdown' ? !more.current?.contains(event.target as Node) : (event as globalThis.KeyboardEvent).key === 'Escape') setMoreOpen(false); };
-    document.addEventListener('pointerdown', dismiss); document.addEventListener('keydown', dismiss);
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', dismiss); };
+    more.current?.querySelector<HTMLButtonElement>('[role="menu"] button')?.focus();
+    const dismiss = (event: Event) => { if (!more.current?.contains(event.target as Node)) setMoreOpen(false); };
+    // Tab goes on from the menu's button.
+    const keys = (event: globalThis.KeyboardEvent) => { if (event.key === 'Escape' || event.key === 'Tab') closeMore(); };
+    document.addEventListener('pointerdown', dismiss); document.addEventListener('keydown', keys);
+    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', keys); };
   }, [moreOpen]);
   // A path shown from elsewhere (a link in a reply): the Files tab, its folders opened and read again; the row is lit
   // for a moment once found, and a path not found clears after a while. A folder a link names is opened too; no file is opened and nothing is selected.
@@ -280,7 +300,8 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           <button className="icon-button" aria-label={t('刷新项目目录')} title={t('刷新项目目录')} onClick={() => setRevision(r => r + 1)}><ArrowClockwise size={15} /></button>
           <div className="explorer-more" ref={more}>
             <button className="icon-button" aria-label={t('更多文件操作')} title={t('更多文件操作')} aria-haspopup="menu" aria-expanded={moreOpen} onClick={() => setMoreOpen(open => !open)}><DotsThree size={17} weight="bold" /></button>
-            {moreOpen && <div className="dropdown explorer-more-menu" role="menu" aria-label={t('更多文件操作')} onClick={() => setMoreOpen(false)}>
+            {moreOpen && <div className="dropdown explorer-more-menu" role="menu" aria-label={t('更多文件操作')} onKeyDown={moveInMenu}
+              onClick={event => { if (event.detail) setMoreOpen(false); else closeMore(); }}>
               <button role="menuitem" onClick={() => files.openCreate('directory')}><FolderPlus size={16} />{t('新建文件夹')}</button>
               <button role="menuitem" onClick={files.pasteHere}><Clipboard size={16} />{t('粘贴文件')}</button>
               <button role="menuitem" onClick={() => onExpandedChange([''])}><ArrowsInLineVertical size={16} />{t('折叠所有文件夹')}</button>
@@ -289,11 +310,13 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
           </div>
         </div>}
       </div>
-      <div ref={files.tree} className="file-tree" hidden={!filesOpen} role="tree" tabIndex={0} aria-multiselectable="true" aria-label={t('{name} 的文件目录', { name: project.name })} onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
+      <div ref={files.tree} className="file-tree" hidden={!filesOpen} role="tree" tabIndex={filled ? -1 : 0} onKeyDown={enterTree}
+        aria-multiselectable="true" aria-label={t('{name} 的文件目录', { name: project.name })}
+        onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
         onPointerMove={event => keepTools(tools.current, event)}
         onFocusCapture={() => window.agentrix.fileTreeFocus(project.id, true)} onBlurCapture={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
         <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
-          reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} onListingChanged={active} />
+          tabStop={tabStop} setTabStop={setTabStop} setFilled={setFilled} reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} onListingChanged={active} />
       </div>
       {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
       {gitOpen && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}

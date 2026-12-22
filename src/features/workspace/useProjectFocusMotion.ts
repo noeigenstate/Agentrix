@@ -96,11 +96,11 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       stopMotion();
       animation?.cancel();
       supporting.forEach(item => item.cancel());
-      stopEntering(); wait(false);
+      stopEntering(); stopPanes(); wait(false);
       delete panel.dataset.focusFlight;
       panel.style.removeProperty('--focus-width');
       panel.style.removeProperty('--focus-height');
-      delete shell.dataset.focusMotion;
+      delete shell.dataset.focusMotion; delete shell.dataset.panesIn;
       land();
       if (stop.current === clear) stop.current = null;
     };
@@ -134,6 +134,9 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       sibling.removeAttribute('data-slot-waits');
       supporting.push(sibling.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, delay: Math.max(0, 60 + started - performance.now()), fill: 'both' }));
     });
+    // The side panes of an opening project have a fixed width, so the card lands without what they hold: that is laid out once the card is on its way, not in
+    // the flight's first frame (workspace.css, [data-panes-in]). The sidebar is still unseen then: its entrance starts after 120 ms.
+    const stopPanes = spread(opening ? [shell] : [], () => { shell.dataset.panesIn = ''; });
     // The slot's new size comes with the note: one the flight already lands at reads nothing. Its first note, as it is observed, is such a one,
     // and a read there followed what other observers of the same frame (each terminal's) had written, a second layout in the flight's first frame.
     const observer = new ResizeObserver(entries => {

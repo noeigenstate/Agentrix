@@ -127,6 +127,7 @@ function compile(file, hooks, stubs = {}) {
       t: (text, values = {}) => (stubs.language === 'zh' ? text : en[text] ?? text).replace(/\{(\w+)\}/g, (match, key) => values[key] ?? match),
     };
     if (name === './routing-seats') return seatsLib;
+    if (name === './routing-store.ts') return original(name);
     if (name === './role-definition') return require('../src/features/agents/role-definition.ts');
     if (['./RoleEditor', './RoutingReview'].includes(name)) return compile(name.slice(2) + '.tsx', hooks, stubs);
     if (name === '../../shared/agent-label.ts' || name === './AgentBrandIcon.ts' || name === '../native-session/native-bridge.ts'
@@ -813,6 +814,11 @@ test('the 更换 menu lists the row’s own efforts, switches fast only where th
   let menu = openMenu(h, 'developer');
   const choices = findAll(byAttr(menu, 'data-effort', 'developer'), node => node.props['data-pop-effort']);
   assert.deepEqual(choices.map(node => node.props['data-pop-effort']), ['low', 'high', 'ultra'], 'the effort menu is the row’s list');
+  assert.deepEqual(choices.map(textOf), ['low', 'high', 'ultra'], 'English keeps each level’s own name');
+  const chinese = openMenu(dialogHarness(t, seatsInfo({ catalog: catalog({ 'gpt-6.2-sol': { efforts: ['low', 'medium', 'high', 'xhigh', 'max'] } }) }), { language: 'zh' }), 'developer');
+  const levels = findAll(byAttr(chinese, 'data-effort', 'developer'), node => node.props['data-pop-effort']);
+  assert.deepEqual(levels.map(node => [node.props['data-pop-effort'], textOf(node)]),
+    [['low', '低'], ['medium', '中'], ['high', '高'], ['xhigh', '超高'], ['max', '最高']], 'Chinese words on the buttons, the saved value unchanged');
   assert.equal(byAttr(menu, 'data-fast', 'developer').props.disabled, false);
   assert.equal(findAll(menu, node => node.props['data-fast-note'] !== undefined).length, 0, 'a GPT fast row has no billing note');
   menu = openMenu(h, 'architect');
@@ -2083,9 +2089,9 @@ test('the conversation box uses accepted settings across drafts and never asks f
   byAttr(openMenu(h, 'architect'), 'data-assign', 'haiku').props.onClick();
   byAttr(h.render(), 'data-now').props.onClick();
   const choices = byAttr(h.render(), 'aria-label', '本次对话（只读）');
-  assert.match(textOf(byAttr(choices, 'data-current-seat', 'architect')), /Sonnet · medium/);
+  assert.match(textOf(byAttr(choices, 'data-current-seat', 'architect')), /Sonnet · 中/);
   assert.doesNotMatch(textOf(choices), /Haiku|→/);
-  assert.match(textOf(byAttr(choices, 'data-current-seat', 'orchestrator')), /Opus · high/);
+  assert.match(textOf(byAttr(choices, 'data-current-seat', 'orchestrator')), /Opus · 高/);
   assert.doesNotMatch(textOf(h.render()), /重启后生效/);
   byAttr(h.render(), 'data-save').props.onClick();
   await settle();
@@ -2405,5 +2411,85 @@ test('drawn: with 10 roles the dialog stays under the title bar and 16px inside 
         reached: row.map(({ button, at }) => at.bottom <= box.bottom && button.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))) };
     });
     assert.deepEqual(drawn, { inside: true, tall: true, reached: [true, true, true] }, `${width}×${height} at ${zoom * 100}%`);
+  }
+});
+
+// The expanded project's views of one bridge, each on its own hooks: they meet only in the shared store.
+function routingViews(t, answer) {
+  const { followTeamMode, teamMode } = require('../src/features/agents/team-mode.ts');
+  const reads = [], routing = new Set(), stops = [];
+  const agentrix = { onRouting: listener => { routing.add(listener); return () => routing.delete(listener); },
+    routingSeats: (...ids) => { reads.push(ids); return answer(...ids); } };
+  const props = (terminalId, sessionId) => [{ terminal: { id: terminalId, sessionId, cliActive: true } }, { projectId: 'shared', terminalId, sessionId },
+    { projectId: 'shared', terminal: { id: terminalId, sessionId, cliActive: false } }];
+  const views = [['MainModel.tsx', 'MainModelGroup', { './lead-state.ts': { leadState: () => ({}) } }], ['RoutingKeyCard.tsx', 'RoutingKeyCard', {}],
+    ['ApiUsage.tsx', 'ApiUsage', { '../native-session/native-store.ts': { useUsageRevision: () => 0 },
+      '../native-session/native-bridge.ts': { nativeBridge: () => null } }]]
+    .map(([file, name, stubs], index) => mount(t, file, name, props('shared-1', 's1')[index], stubs));
+  globalThis.window = { agentrix };
+  stops.push(followTeamMode('shared'));
+  // Like React: a commit ends every old effect before it starts a new one.
+  const draw = (terminalId, sessionId) => {
+    views.forEach((view, index) => { view.props = props(terminalId, sessionId)[index]; });
+    return views.map(view => view.render());
+  };
+  return { reads, routing, draw, teamMode, change: () => routing.forEach(listener => listener()),
+    leave: () => { views.forEach(view => view.unmount()); stops.forEach(stop => stop()); } };
+}
+
+test('the expanded project’s views share one routing read and one listener, and leave nothing behind', async t => {
+  let info = seatsInfo({ current: DEFAULTS, conductor: false });
+  const h = routingViews(t, async () => clone(info));
+  h.draw('shared-1', 's1'); await settle();
+  assert.deepEqual(h.reads.splice(0), [['shared', null], [null, 'shared-1']], 'the heading, the key and the usage card ask once between them');
+  assert.equal(h.routing.size, 1);
+  const [heading, key] = h.draw('shared-1', 's1');
+  assert.ok(heading.props.seats && key, 'and all of them show the answer');
+  info = { ...info, conductor: true };
+  h.change(); await settle();
+  assert.deepEqual(h.reads.splice(0), [['shared', null], ['shared', 'shared-1']], 'a change asks once for the project and once for its terminal');
+  assert.equal(h.teamMode('shared'), true);
+  const changed = h.draw('shared-1', 's1')[0].props.seats;
+  assert.equal(changed.conductor, true);
+  h.change(); await settle();
+  assert.equal(h.draw('shared-1', 's1')[0].props.seats, changed, 'an answer that says the same is the same object: no view draws again');
+  h.leave();
+  assert.equal(h.routing.size, 0);
+});
+
+test('a followed terminal is read again for each commit, never from an entry or a bridge that was left', async t => {
+  const { followSeats } = require('../src/features/agents/routing-store.ts');
+  const waiting = [], seen = [], asked = [], api = { routingSeats: (...ids) => { asked.push(ids); return new Promise((resolve, reject) => waiting.push({ resolve, reject })); } };
+  const saved = globalThis.window;
+  t.after(() => { globalThis.window = saved; });
+  globalThis.window = { agentrix: api };
+  const see = name => (info, ok) => seen.push([name, info?.id ?? null, ok]);
+  const first = followSeats('p', 't', see('first')), running = { current: {} };
+  waiting[0].resolve({ id: 1, ...running }); await settle();
+  const second = followSeats('p', 't', see('second'));
+  assert.deepEqual(seen.splice(0), [['first', 1, true], ['second', 1, true]], 'a later view has the last answer at once');
+  assert.equal(asked.length, 2, 'and asks for a new one');
+  waiting[1].reject(new Error('no answer')); await settle();
+  assert.deepEqual(seen.splice(0), [['first', null, false], ['second', null, false]]);
+  first(); second();
+  const late = followSeats('p', 't', see('late')); late();
+  waiting[2].resolve({ id: 2, ...running }); await settle();
+  globalThis.window = { agentrix: { ...api } };
+  const other = followSeats('p', 't', see('other'));
+  assert.deepEqual(seen, [], 'neither a left view nor another bridge gets an old answer');
+  other();
+});
+
+test('a terminal read before its project was known is read again only when main found no running lead', async t => {
+  const { followSeats } = require('../src/features/agents/routing-store.ts'), saved = globalThis.window;
+  t.after(() => { globalThis.window = saved; });
+  for (const [current, expected] of [[{}, [[null, 't']]], [null, [[null, 't'], ['p', 't']]]]) {
+    const asked = [], seen = [];
+    globalThis.window = { agentrix: { routingSeats: async (...ids) => { asked.push(ids); return { asked: ids[0], current }; } } };
+    const stops = [null, 'p'].map(projectId => followSeats(projectId, 't', info => seen.push(info.asked)));
+    await settle();
+    assert.deepEqual(asked, expected);
+    assert.deepEqual(seen, Array(2).fill(expected.at(-1)[0]), 'both views get the one answer that holds');
+    stops.forEach(stop => stop());
   }
 });

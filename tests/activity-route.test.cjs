@@ -195,7 +195,7 @@ test('a role group is built like the Orchestrator’s block: heading, model line
     .replace(/<h4( class="agent-team-heading")?>.*?<\/h4>/, '<h4>').replace(/(<li class="is-[\w-]+">.*?<\/li>)+/, '<task>');
   assert.equal(shape(group), shape(main), 'the same elements and classes: an h4, a model line, task lines and the fold');
   assert.match(group, /<span class="activity-row-icon"><svg class="loading-spinner" data-icon="CircleNotch"><\/svg><\/span><p><span class="activity-call-role">运行中<\/span>Task 0 Task 0/);
-  assert.match(group, new RegExp('<li class="is-preparing" title="Task 1\n准备中 · 1:0\\d\nOpus · high · 普通\n看它在做什么">'
+  assert.match(group, new RegExp('<li class="is-preparing" title="Task 1\n准备中 · 1:0\\d\nOpus · 高 · 普通\n看它在做什么">'
     + '<button type="button" class="activity-call-open activity-task-open" aria-label="开发 Task 1，准备中"><span class="activity-row-icon">'),
     'a task whose record cannot be read opens its member’s window too');
   assert.match(group, /<button type="button" class="activity-call-open activity-task-open" aria-label="开发 Task 0[^"]*，运行中">/, 'every task is one button');
@@ -263,7 +263,7 @@ test('grouped call rows show the status icon and the state word on the task line
       assert.match(starting, /<button type="button" class="activity-call-open activity-task-open"/);
       const seat = language === 'en' ? 'Developer' : '开发';
       const mode = language === 'en' ? en['普通'] : '普通';
-      assert.ok(done.includes(`<p>${seat} · Opus · high · ${mode}</p>`), 'in 最近完成 the note says the role and model');
+      assert.ok(done.includes(`<p>${seat} · Opus · ${language === 'en' ? 'high' : '高'} · ${mode}</p>`), 'in 最近完成 the note says the role and model');
       assert.match(failed, /<li class="activity-call-note"[^>]*><span><\/span><p><span data-routing-verdict="mismatch">/);
       assert.match(stopped, /data-routing-verdict="unknown"/);
       assert.match(stopped, /<time>1:05<\/time>/);
@@ -324,7 +324,7 @@ test('the right Activity pane has no copy of the main model or its prompt list',
 
 test('the models list says what will appear when empty, and lists each model with its calls, their states and the how-it-runs in both languages', () => {
   const empty = callsMarkup([]);
-  assert.ok(empty.includes('还没有调用其他模型。规划员分派任务后，会显示在这里。') && !empty.includes('activity-call-groups'));
+  assert.ok(empty.includes('还没有调用其他模型。总指挥分派任务后，会显示在这里。') && !empty.includes('activity-call-groups'));
   assert.ok(mainMarkup([]).includes('Opus 5.5'));
   const calls = [
     { agent: 'Claude Code', provider: 'Anthropic', model: 'claude-sonnet-5-5', effort: null, fast: null, preparing: 0, running: 1, reviewing: 1, tasks: [], items: [{ state: 'running', role: '执行', title: 'Polish <card>' }, { state: 'reviewing', role: '审核', title: 'Check spacing' }] },
@@ -332,10 +332,10 @@ test('the models list says what will appear when empty, and lists each model wit
   ];
   const html = callsMarkup(calls);
   const section = /<section class="activity-card activity-calls"[\s\S]*?<\/section>/.exec(html)[0], plain = section.replace(/<[^>]*>/g, '|');
-  for (const text of ['Sonnet 5.5', 'GPT-6.1-Sol', 'max · 快速', '运行中', '审核中', '准备中']) assert.ok(plain.includes(text), text);
+  for (const text of ['Sonnet 5.5', 'GPT-6.1-Sol', '最高 · 快速', '运行中', '审核中', '准备中']) assert.ok(plain.includes(text), text);
   assert.doesNotMatch(plain, /Anthropic|OpenAI|子代理/);
   assert.match(section, /title="Claude Code \/ Anthropic \/ Sonnet 5\.5"/);
-  assert.match(section, /title="Codex \/ OpenAI \/ GPT-6\.1-Sol\nmax · 快速"/);
+  assert.match(section, /title="Codex \/ OpenAI \/ GPT-6\.1-Sol\n最高 · 快速"/);
   assert.ok(section.includes('aria-label="调用的模型"') && !section.includes('activity-card-title') && !section.includes('activity-count'), 'a labelled list with no heading of its own: the tab is its title');
   assert.doesNotMatch(rightMarkup({ agentUsage: { calls } }), /activity-calls|调用的模型|activity-call-groups/, 'the right pane no longer lists the called models');
   assert.ok(section.includes('<span class="activity-call-text"><p>Polish &lt;card&gt;</p><small class="activity-call-sub">执行 · 运行中</small></span>'), 'two lines: what it does, then its role and state');
@@ -383,7 +383,7 @@ test('main and called heads share inline recorded effort and speed, including ex
   ]) for (const [effort, fast] of [['high', false], ['max', true], ['xhigh', null], [null, false], [null, true], [null, null], ['default', null], ['ultracode', null]]) {
     const call = { agent: label, provider: null, model, effort, fast, items: [] };
     const html = bothMarkup([call], language, { agent, agentSettings: { model, effort, fast }, agentUsage: { model, provider: null, calls: [call], limits: [] } });
-    const how = [effort === 'default' ? language === 'en' ? 'default' : '默认' : effort,
+    const how = [language === 'en' ? effort : { default: '默认', high: '高', max: '最高', xhigh: '超高' }[effort] ?? effort,
       fast == null ? null : fast ? language === 'en' ? 'Fast' : '快速' : language === 'en' ? 'Standard' : '普通'].filter(Boolean).join(' · ');
     const heads = [...html.matchAll(/<li class="activity-call-head" title="([^"]*)">([\s\S]*?)<\/li>/g)];
     assert.equal(heads.length, 2);
@@ -421,7 +421,7 @@ test('a single preparing or reviewing call shows its own state and reviewed rout
   const calls = new AgentCalls();
   calls.apply({ type: 'assistant', message: { content: [{ type: 'tool_use', name: 'Agent', id: 'a', input: { model: 'sonnet', effort: 'high', description: 'Check layout' } }] } });
   const called = callsMarkup(calls.snapshot());
-  assert.match(called, /<span class="activity-call-settings">high<\/span>/, 'the Agent tool’s effort reaches the rendered model head');
+  assert.match(called, /<span class="activity-call-settings">高<\/span>/, 'the Agent tool’s effort reaches the rendered model head');
   assert.doesNotMatch(called, /普通|快速|activity-call-note/, 'neither speed nor a duplicate note is inferred');
   calls.apply({ type: 'user', message: { content: [{ type: 'tool_result', tool_use_id: 'a', content: 'Checked' }] } });
   assert.match(callsMarkup(calls.snapshot()), /class="activity-call-item is-reviewing"/);
@@ -753,13 +753,13 @@ test('the main model section: the model its latest reply records (the setting on
   const usage = extra => ({ provider: 'Anthropic', limits: [], calls: [], ...extra });
   const html = mainMarkup([], 'zh', { agentUsage: usage({ model: 'claude-sonnet-5-5' }) });
   assert.match(html, /<section class="activity-card activity-main agent-team-group" aria-label="主模型"><h4>总指挥<\/h4>/);
-  assert.deepEqual(head(html), ['Claude Code / Anthropic / Sonnet 5.5\n设置为 Opus 5.5，实际回复来自 Sonnet 5.5\nxhigh · 普通', 'Sonnet 5.5'], 'the reply wins over the setting, and the tooltip says so');
+  assert.deepEqual(head(html), ['Claude Code / Anthropic / Sonnet 5.5\n设置为 Opus 5.5，实际回复来自 Sonnet 5.5\n超高 · 普通', 'Sonnet 5.5'], 'the reply wins over the setting, and the tooltip says so');
   assert.deepEqual(head(mainMarkup([], 'zh', { agentUsage: usage({ model: 'claude-opus-5-5' }) })),
-    ['Claude Code / Anthropic / Opus 5.5\nxhigh · 普通', 'Opus 5.5'], 'no mismatch remark when they agree');
-  assert.deepEqual(head(mainMarkup([], 'zh', { agentUsage: usage({}) })), ['Claude Code / Anthropic / Opus 5.5\nxhigh · 普通', 'Opus 5.5'], 'the setting stands in until a reply records the model');
+    ['Claude Code / Anthropic / Opus 5.5\n超高 · 普通', 'Opus 5.5'], 'no mismatch remark when they agree');
+  assert.deepEqual(head(mainMarkup([], 'zh', { agentUsage: usage({}) })), ['Claude Code / Anthropic / Opus 5.5\n超高 · 普通', 'Opus 5.5'], 'the setting stands in until a reply records the model');
   const waiting = mainMarkup([], 'zh', { agentSettings: null, agentUsage: usage({}) });
   assert.deepEqual(head(waiting), ['Claude Code / Anthropic', 'Claude Code']); assert.ok(main(waiting).includes('第一次回复后显示模型。'));
-  assert.ok(main(html).includes('<span class="activity-call-settings">xhigh · 普通</span>'), 'how it runs, in the head');
+  assert.ok(main(html).includes('<span class="activity-call-settings">超高 · 普通</span>'), 'how it runs, in the head');
   assert.doesNotMatch(main(html), /activity-call-note/, 'the same settings are not repeated below it');
   assert.doesNotMatch(main(html), /activity-call-tag|子代理/, 'the main agent is not a sub-agent');
   // The rate: average output speed; waiting before a finished reply; a dash when the records cannot be read (the tooltip says so).
@@ -780,7 +780,7 @@ test('an agy session shows its model and effort in the Orchestrator head; its us
     agentUsage: { provider: 'Google Antigravity', limits: [], calls: [], model: 'gemini-4-neon', context: { used: 17400, window: 1000000 } } };
   const head = /<li class="activity-call-head" title="([^"]*)">[\s\S]*?<p><b>([^<]*)<\/b><span class="activity-call-settings">([^<]*)<\/span>/.exec(mainMarkup([], 'zh', agy));
   assert.ok(head, 'the Orchestrator head names the model and how it runs');
-  assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / gemini-4-neon\nhigh', 'gemini-4-neon', 'high']);
+  assert.deepEqual(head.slice(1), ['Antigravity / Google Antigravity / gemini-4-neon\n高', 'gemini-4-neon', '高']);
   const markup = usageMarkup('zh', agy, { agy: 'subscription' }), section = agentSection(markup, 'Antigravity');
   assert.match(section, /<dt>通道<\/dt><dd><span>原生模式<\/span><\/dd>/);
   assert.doesNotMatch(markup, /上下文长度|17,400|<dt>连接<\/dt>|Antigravity 登录/, 'neither the context length nor the connection row');
@@ -811,7 +811,7 @@ test('no CLI shows round or conversation token rows, and the bars and other rows
 
 test('the main model shows Ultracode only when the session reports it is on', () => {
   const markup = ultracode => mainMarkup([], 'zh', { agentSettings: { model: 'opus', effort: 'high', fast: false, ultracode } });
-  assert.match(markup(true), /activity-call-settings">high · 普通 · Ultracode<\/span>/);
+  assert.match(markup(true), /activity-call-settings">高 · 普通 · Ultracode<\/span>/);
   for (const inactive of [false, null, undefined]) assert.doesNotMatch(markup(inactive), /Ultracode/);
 });
 
@@ -843,7 +843,7 @@ test('every group of called models has its own rate and inline effort, its calls
   assert.doesNotMatch(calls, /activity-call-tag|子代理/, 'the section heading identifies the called models');
   assert.equal((calls.match(/class="activity-call-head"/g) || []).length, 3, 'three groups, none merged');
   assert.deepEqual([...calls.matchAll(/<span class="activity-row-end activity-rate[^"]*" title="[^"]*">([^<]*)<\/span>/g)].map(match => match[1]), ['48 token/s'], 'each group has its own rate, and a group without one shows nothing');
-  assert.ok(calls.includes('<span class="activity-call-settings">high</span>') && calls.includes('<span class="activity-call-settings">max · 快速</span>'), 'effort and speed follow the bold model name');
+  assert.ok(calls.includes('<span class="activity-call-settings">高</span>') && calls.includes('<span class="activity-call-settings">最高 · 快速</span>'), 'effort and speed follow the bold model name');
   assert.doesNotMatch(calls, /activity-call-note/, 'settings are never repeated on a separate row');
   assert.deepEqual([...calls.matchAll(/<p>(claude-[a-z0-9-]+ work)<\/p>/g)].map(match => match[1]), ['claude-opus-5-5 work', 'claude-sonnet-5-5 work', 'claude-sonnet-5-5 work'], 'calls as given');
   const css = readCss('src/features/agents/activity-pane.css');
@@ -863,7 +863,7 @@ test('a dispatched worker that has not reported its model shows the requested on
   for (const language of ['zh', 'en']) assert.doesNotMatch(callsMarkup(calls.snapshot(), language), /unreported/);
   // The worker's report replaces the placeholder in its own group.
   assert.equal(calls.dispatch({ type: 'dispatch-routing', id: 'asked', model: 'gpt-6.1-sol', effort: 'max', fast: true }), true);
-  assert.deepEqual(heads(callsMarkup(calls.snapshot())), [['GPT-6.1-Sol', 'Codex / GPT-6.1-Sol\nmax · 快速'], ['模型未确认', 'Codex / 模型未确认']]);
+  assert.deepEqual(heads(callsMarkup(calls.snapshot())), [['GPT-6.1-Sol', 'Codex / GPT-6.1-Sol\n最高 · 快速'], ['模型未确认', 'Codex / 模型未确认']]);
 });
 
 test('an agent’s sections follow the connection: a session that reports plan windows is on a plan even when the connection is unknown; otherwise unknown and not connected say 额度 未知 and measure nothing', () => {

@@ -44,7 +44,7 @@ test('a notice is a quiet line of its own: no avatar, name or model, and the age
     ev('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 }), said(ev, 'a2', 'agent-message', 'second')]).model;
   const entries = nativeEntries(model), rules = `本机 Codex 有全局规则文件 ${RULES}，它会作用于每个项目，Agentrix 无法为本会话关闭它。`;
   assert.deepEqual(entries.filter(entry => entry.notice).map(entry => [entry.id, entry.model]), [['notice:3', undefined], ['notice:7', undefined]], 'marked, and spoken by no model');
-  assert.deepEqual(drawn(feed(entries)), [rules, 'user', 'agent', '上下文已压缩（自动）· 18 万 → 2 万 token', 'agent']);
+  assert.deepEqual(drawn(feed(entries)), [rules, 'user', 'agent', '上下文已压缩（自动）· 18 万 → 2 万 token · 较早的对话已整理成摘要，可以接着聊', 'agent']);
   const alone = feed(entries.slice(0, 1));
   assert.deepEqual([drawn(alone), /reading-node|reading-step-label|reading-step-model|GPT-6\.3-Astra/.test(alone)], [[rules], false], 'a session that only told it has no speaker');
   const other = stream('r2'), others = applyEvents(emptyModel(), [other('session.notice', { code: 'sign_in_route', reason: 'invalid_key' }),

@@ -18,7 +18,7 @@ import { modelLabel, openSeats } from '../../shared/routing-command.ts';
 import { roleIconOf } from '../../shared/routing-role-icons.ts';
 import { brandIconOf } from './AgentBrandIcon';
 import { actionText } from './action-text';
-import { TeamButton, failureText, lateNotice, rateValue } from './AgentCalls';
+import { TeamButton, effortWord, failureText, lateNotice, rateValue } from './AgentCalls';
 import { useLeadSwitch, useMainTurn } from './MainModel';
 import { agentOfModel, modelRow } from './routing-seats.ts';
 import {
@@ -96,10 +96,10 @@ function memberPreview(member: Member, info: SeatsInfo | null, now: number) {
 // Speed, effort, mode and service: off the card's face, in its tooltip.
 function memberTitle(member: Member, info: SeatsInfo | null, labels: boolean) {
   const row = leadingRow(member) ?? member.finished, seat = (info?.current ?? info?.effective)?.[member.seat];
-  const how = row ? [callModelName(row.call), row.call.effort, row.call.fast != null && fastWord(row.call.fast, t, t('普通')), row.call.provider]
-    : seat ? [modelLabel(info?.catalog ?? [], seat.model), seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode'] : [];
+  const how = row ? [callModelName(row.call), effortWord(row.call.effort), row.call.fast != null && fastWord(row.call.fast, t, t('普通')), row.call.provider]
+    : seat ? [modelLabel(info?.catalog ?? [], seat.model), effortWord(seat.effort), fastWord(seat.fast, t), seat.ultracode && 'Ultracode'] : [];
   const rate = rateValue(row?.call.rate);
-  const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join('、') : '';
+  const terminals = labels ? [...new Set(member.active.map(entry => entry.title ?? t('终端 {number}', { number: entry.number })))].join(t('、')) : '';
   return [member.name, how.filter(Boolean).join(' · '), rate != null && `${rate} token/s`, t(STATUS_WORDS[member.status]), stuckTask(member), terminals]
     .filter(Boolean).join('\n');
 }
@@ -114,7 +114,7 @@ type Actions = {
 
 // The hover @: marks the member in the room's composer, or takes its mark away.
 function MentionButton({ member, act }: { member: Member; act: Actions }) {
-  const label = t('在房间里 @ {role}', { role: member.name });
+  const label = t('在群聊里 @ {name}', { name: member.name });
   return <button type="button" className="icon-button" aria-label={label} title={label} onClick={() => act.mention(member, 'toggle')}><At size={14} /></button>;
 }
 
@@ -160,7 +160,7 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
     : status !== 'working' && ended ? { kind: 'time' as const, at: ended } : { kind: 'none' as const };
   const rate = rateValue(usage?.rate);
   // What it runs now, then what it is on its way to: the tooltip keeps the two apart as the card's face does.
-  const title = [t('总指挥'), [name, settings?.effort, settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
+  const title = [t('总指挥'), [name, effortWord(settings?.effort), settings?.fast != null && fastWord(settings.fast, t, t('普通')), settings?.ultracode && 'Ultracode', usage?.provider]
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, switching, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
@@ -206,7 +206,7 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
   };
   const pick = (action: () => void) => () => { onClose(false); action(); };
   return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: spot.x, top: spot.y }} onKeyDown={keys}>
-    <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
+    <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在群聊里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
       onClick={pick(() => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }); })}><Eye size={16} />{t('看它在做什么')}</button>
     <button type="button" role="menuitem" onClick={pick(() => openSeats({ projectId, terminalId }))}><GearSix size={16} />{t('配置它的模型')}</button>

@@ -98,18 +98,22 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
       };
       if (spec.providerSessionId) remember(spec.providerSessionId);
       const owner = {}; let leasedId = null;
+      const release = () => {
+        if (leasedId && leases.get(leasedId) === owner) leases.delete(leasedId);
+        leasedId = null;
+      };
       function acquire(id) {
-        if (!id) return;
+        if (!id || id === leasedId) return;
         if (leases.has(id) && leases.get(id) !== owner) throw new Error('该会话正在其他终端运行。');
+        release();
         leases.set(id, owner); leasedId = id;
       }
-      const release = () => { if (leasedId && leases.get(leasedId) === owner) leases.delete(leasedId); };
       const scope = spec.projectId || '', card = spec.terminalId || spec.runtimeSessionId;
       const route = remote ? { credentialVersion: () => 0, takesKey: () => false, providerReady: () => true, observe: () => {} } : {
         credentialVersion: () => credentialVersion, takesKey: () => resolver.route() === 'api', keyRefusal: () => nameOf(resolver.keyRefusal()?.reason),
         providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
         observe: observation => resolver.observe({ ...observation, scope, card, spec }) };
-      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, launchRemote, credentials, usage, now, onCost,
+      const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, launchRemote, credentials, usage, now, timers, onCost,
         generation: resolver.generation, initializationTimeoutMs, permissions, ...route,
         canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
         onSession: id => { acquire(id); remember(id); onSession?.(spec, id); }, audit: decision => recordDecision({ runId: spec.runId || null, ...decision }) });

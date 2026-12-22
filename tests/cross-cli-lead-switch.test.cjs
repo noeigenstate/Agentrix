@@ -1010,7 +1010,7 @@ test('cross-CLI switch notices show the switch in progress, failure and the hist
   stubGlobals(t, { document: { documentElement: {} } });
   const load = rendererLoader({}, /\/i18n$/);
   load('src/shared/i18n.ts').applyLanguage('zh');
-  const { switchLine, switchNote } = load('src/features/native-session/native-words.ts');
+  const { switchLine, switchNote, switchNoteCode } = load('src/features/native-session/native-words.ts');
   const state = { current: 'native', target: 'native', fromAgent: 'agy', toAgent: 'codex', toModel: codex.model,
     previousSession: { agent: 'agy', providerSessionId: 'source-id' } };
   for (const phase of ['waiting-turn', 'preparing', 'switching']) assert.ok(switchLine({ ...state, phase }), phase);
@@ -1022,9 +1022,19 @@ test('cross-CLI switch notices show the switch in progress, failure and the hist
     ['switch_start_failed', /Codex 启动失败.*能正常启动/],
     ['handoff_file_unavailable', /交接文件.*写入权限和磁盘空间/],
   ]) assert.match(switchNote({ ...state, phase: 'stable', outcome: 'failed', cause, requestId: 'retry' }), expected);
-  // A cause with no sentence of its own is still told: in words when the code is known, else the code itself.
+  // A cause with no sentence of its own is still told: in words when the code is known, else as an unknown problem, with the code kept for the tooltip.
   const unnamed = { ...state, phase: 'stable', outcome: 'failed', requestId: 'retry', reason: '运行方式切换失败，已保留原会话。' };
-  assert.match(switchNote({ ...unnamed, cause: 'resume_unavailable' }), /原会话。 原因：resume_unavailable。 请确认 Codex 已就绪/);
+  assert.match(switchNote({ ...unnamed, cause: 'resume_unavailable' }), /原会话。 原因：上一段对话已无法继续。 请确认 Codex 已就绪/);
+  assert.equal(switchNoteCode({ ...unnamed, cause: 'resume_unavailable' }), undefined, 'a cause told in words leaves no code');
+  for (const cause of ['brand_new_code', '-32600']) {
+    assert.match(switchNote({ ...unnamed, cause }), /原会话。 原因：未能识别的问题。 请确认 Codex 已就绪/);
+    assert.equal(switchNoteCode({ ...unnamed, cause }), cause);
+  }
+  // A change of model on the same CLI has no sentence from main: what its runtime raised is told in words too.
+  const sameCli = { ...unnamed, fromAgent: 'claude', toAgent: 'claude' };
+  for (const cause of ['resume_history_unavailable', 'missing_resume_identity', 'process_exited', 'codex_start_failed', 'agy_invalid_model', 'sdk_startup_failed']) {
+    assert.doesNotMatch(switchNote({ ...sameCli, cause }), /未能识别的问题|[a-z]+_[a-z]+/, cause);
+  }
   assert.match(switchNote({ ...unnamed, cause: 'billing_identity_mismatch' }), /原因：Claude Code 没有使用这个密钥。 请确认/);
 });
 

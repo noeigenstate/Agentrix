@@ -99,7 +99,9 @@ function registerFilePreviews({ handle, findProject, remoteFor, previewResources
   handle('project:file', readFile);
   handle('project:preview-close', id => previewResources.close(id));
   async function saveFile(id, relativePath, pageIndex, revision, content) {
-    const project = findProject(id), key = `${project.id}:${editorPath(relativePath, project.kind !== 'ssh')}`;
+    const project = findProject(id), normalized = editorPath(relativePath, project.kind !== 'ssh');
+    if (!normalized) throw new Error('无效的项目文件路径。');
+    const key = `${project.id}:${normalized}`;
     if (fileSaves.has(key)) throw new Error('此文件正在保存，请稍候。');
     if (typeof content !== 'string' || Buffer.byteLength(content, 'utf8') > 1024 * 1024) throw new Error('本次编辑内容超过 1 MB，请分段保存。');
     fileSaves.add(key);

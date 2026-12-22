@@ -5,7 +5,7 @@ import {
 } from '@phosphor-icons/react';
 import type { AgentCall, FastMode, ProjectTerminal, SeatsInfo, SeatRole, TokenRate } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { fastWord } from '../../shared/fast-mode.ts';
+import { effortWord as effortText, fastWord } from '../../shared/fast-mode.ts';
 import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { timeRuns } from '../../shared/member-state.ts';
 import { callModelName } from '../../shared/call-model-name';
@@ -17,6 +17,7 @@ import { exactCount } from './Metric';
 import { stoppedEnd } from './member-window.ts';
 import { wakeAt } from '../../shared/useNow.ts';
 import { callSeatRole, modelRow, roleGroups, routeVerdict } from './routing-seats.ts';
+import { followSeats } from './routing-store.ts';
 import { formatReplicaName, replicaOfSeat } from '../../shared/role-steps.ts';
 import {
   type CallRow, type CallSource, type RowState, callSources, noticeShown,
@@ -44,6 +45,9 @@ function Rate({ rate, quiet }: { rate: TokenRate | null | undefined; quiet?: boo
   return quiet ? null : <span className="activity-row-end activity-rate" title={t('这个模型的记录在这里读不到，所以没有速率。')}>— token/s</span>;
 }
 
+// The shared word for a thinking level, for the Agent tab's files whose boundary does not list fast-mode.ts.
+export const effortWord = (effort: string | null | undefined) => effortText(effort, t);
+
 // A head row: the name, recorded effort and speed, any non-default service (which gives way first), and a fixed rate column.
 export function ModelHead({ agent, name, effort, fast, ultracode, provider, title, rate, quiet }: {
   agent: string; name: string; effort?: string | null; fast?: FastMode | null; ultracode?: boolean | null;
@@ -52,7 +56,7 @@ export function ModelHead({ agent, name, effort, fast, ultracode, provider, titl
   const id = agentIdForLabel(agent);
   const Mark = id ? brandIconOf(id) : Circle;
   const visibleProvider = provider === (agent === 'Codex' ? 'OpenAI' : agent === 'Claude Code' ? 'Anthropic' : undefined) ? null : provider;
-  const how = [effort === 'default' ? t('默认') : effort, fast != null && fastWord(fast, t, t('普通')), ultracode === true && 'Ultracode'].filter(Boolean).join(' · ');
+  const how = [effortWord(effort), fast != null && fastWord(fast, t, t('普通')), ultracode === true && 'Ultracode'].filter(Boolean).join(' · ');
   return <li className="activity-call-head" title={[title, how].filter(Boolean).join('\n')}>
     <span className="activity-row-icon"><Mark size={16} /></span>
     <p><b>{name}</b>{how && <span className="activity-call-settings">{how}</span>}{visibleProvider && <span className="activity-call-provider">{visibleProvider}</span>}</p>
@@ -104,6 +108,7 @@ function refusalWord(code?: string) {
     case 'outside_worktree': return t('未完成：尝试修改项目外的文件');
     case 'read_only': return t('未完成：只读角色尝试修改');
     case 'git_forbidden': return t('未完成：尝试执行禁止的 Git 操作');
+    case 'kill_by_name': return t('未完成：尝试按程序名结束进程，可能误关其他程序');
     case 'commands_disabled': return t('未完成：此角色不能执行命令');
     case 'unsupported_tool':
     case 'unknown_tool': return t('未完成：使用了不允许的工具');
@@ -128,20 +133,25 @@ export function failureWord(failure: FailureFacts) {
   if (failure.reason === 'capacity') return t('模型满载');
   // A run someone stopped reads 已停止; one whose process went away on its own did not finish, as its window says (member-window stoppedEnd).
   if (failure.reason === 'killed') return stoppedEnd(failure) ? t('已停止') : t('未完成');
-  if (failure.reason === 'scope') return t('越界');
+  if (failure.reason === 'scope') return t('改了允许范围外的文件');
   if (failure.reason === 'permission') return refusalWord(failure.refusal);
   return failure.exitCode == null ? t('出错退出') : t('出错退出（代码 {code}）', { code: failure.exitCode });
 }
 
 // The failure with what main says about it; for a run that did not hand back, that is the role's last words.
-// Internal codes main may leave as a failure's detail, in words; another bare code (snake_case, no spaces) is dropped, never shown raw.
+// Internal codes main may leave as a failure's detail, in words; another bare code (snake_case, a system error's name, an exit code, a lone English
+// word) is dropped, never shown raw. A role's own last words may be one word, so for them a lone word stays.
 const DETAIL_WORDS: Record<string, string> = {
   rpc_timeout: '模型没有及时回应', rate_limited: '请求被限流', unconfirmed: '没有确认启动', credits_required: '额度已用完',
+  timeout: '等待超时', probe_timeout: '等待超时', ETIMEDOUT: '等待超时', ENOENT: '找不到要运行的程序或文件', EACCES: '没有访问权限', EPERM: '没有访问权限',
+  ECONNREFUSED: '无法连接', ECONNRESET: '连接已断开', process_exited: '后台程序意外退出', process_failed: '后台程序意外退出',
   spend_limit: '已达用量上限', disconnected: '连接已断开', write_failed: '写入失败', invalid_response: '回应无效',
 };
-const detailText = (detail: string) => DETAIL_WORDS[detail] ? t(DETAIL_WORDS[detail]) : /^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+$/.test(detail) ? null : detail;
+const BARE_CODE = /^(?:[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+|E[A-Z][A-Z0-9_]+|(?:exit(?:ed)?(?: with)?(?: code)? ?)?-?\d+)$/;
+const detailText = (detail: string, spoken: boolean) => Object.hasOwn(DETAIL_WORDS, detail) ? t(DETAIL_WORDS[detail])
+  : BARE_CODE.test(detail) || !spoken && /^[a-z]+$/i.test(detail) ? null : detail;
 export function failureText(failure: FailureFacts) {
-  const word = failureWord(failure), detail = failure.detail && detailText(failure.detail.trim());
+  const word = failureWord(failure), detail = failure.detail && detailText(failure.detail.trim(), failure.reason === 'no-result');
   if (!detail) return word;
   return failure.reason === 'no-result' ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }
@@ -178,14 +188,14 @@ export function callItem({ row, now, label, onOpen }: { row: CallRow; now: numbe
   const state = item.state as RowState;
   const failure = item.failure ? failureWord(item.failure) : null, word = failure ?? t(stateWord(item));
   // A dispatched worker that runs other settings than the lead declared says so in its tooltip.
-  const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: item.declared.effort ?? t('未报告'),
+  const declared = item.declared && t('分派时声明 {model} · {effort} · {mode}', { model: modelName(item.declared.model), effort: effortWord(item.declared.effort) ?? t('未报告'),
     mode: item.declared.fast == null ? t('未报告') : fastWord(item.declared.fast, t, t('普通')) });
-  const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join('、') }) : null;
+  const outside = item.failure?.files?.length ? t('改了允许范围之外的文件：{files}', { files: item.failure.files.join(t('、')) }) : null;
   const cells = <>
     <span className="activity-row-icon">{failure ? <WarningCircle size={14} weight="fill" aria-hidden="true" /> : CALL_STATES[state].icon}</span>
     <span className="activity-call-text"><p>{item.title}</p><small className="activity-call-sub">{t(item.role)} · {word}
-      {item.resumed && <span className="activity-call-pill" title={t('这一行由规划员续派唤醒。')}>{t('继续')}</span>}
-      {item.source === 'intercepted' && <span className="activity-call-pill" title={t('由脚本自行启动，不是分派器启动。')}>{t('自启动')}</span>}</small></span>
+      {item.resumed && <span className="activity-call-pill" title={t('由总指挥再次安排，接着之前的对话继续做。')}>{t('继续')}</span>}
+      {item.source === 'intercepted' && <span className="activity-call-pill" title={t('由脚本自行启动，不是由总指挥安排的。')}>{t('自启动')}</span>}</small></span>
     {label && <span className="activity-call-terminal">{row.title ?? t('终端 {number}', { number })}</span>}
   </>;
   const title = [item.title, failure, outside, declared, t('看它在做什么')].filter(Boolean).join('\n');
@@ -211,22 +221,19 @@ function TeamSeats({ projectId, terminals, children }: {
   useEffect(() => setInfo({}), [projectId]);
   const sessions = JSON.stringify(terminals.map(terminal => [terminal.id, terminal.sessionId, terminal.nativeRuntimeSessionId]));
   useEffect(() => {
-    const api = window.agentrix;
-    if (!api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = async () => {
-      const mine = ++request;
-      const entries = await Promise.all(terminals.map(async ({ id }) => [id, await api.routingSeats(projectId, id).catch(() => null)] as const));
-      if (active && request === mine) setInfo(Object.fromEntries(entries));
-    };
-    void load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
+    const found: TeamInfo = {};
+    const stops = terminals.map(({ id }) => followSeats(projectId, id, next => {
+      if (id in found && found[id] === next) return;
+      found[id] = next;
+      // The teams show together, once every terminal's has come.
+      if (terminals.every(terminal => terminal.id in found)) setInfo({ ...found });
+    }));
+    return () => stops.forEach(stop => stop());
   }, [projectId, sessions]);
   return children(info);
 }
 
-const VERDICTS = { mismatch: '核对不符', unknown: '核对未确认' } as const;
+const VERDICTS = { mismatch: '实际模型与设置不一致', unknown: '核对未确认' } as const;
 const TEAM_STATUS_ICONS = {
   failed: <Circle size={8} weight="fill" aria-hidden="true" />,
   stopped: <Stop size={14} weight="fill" aria-hidden="true" />,
@@ -244,7 +251,7 @@ function teamCallState(item: CallRow['item']) {
 function teamCallModel({ call }: CallRow, info?: SeatsInfo | null) {
   const catalogLabel = call.model && modelRow(info?.catalog ?? [], call.model)?.label;
   const name = callModelName({ ...call, model: call.model && (catalogLabel ? modelLabel(info?.catalog ?? [], call.model) : routingModelName(call.model)) });
-  return { name, label: [name, call.effort ?? '—', call.fast == null ? '—' : fastWord(call.fast, t, t('普通'))].join(' · ') };
+  return { name, label: [name, effortWord(call.effort) ?? '—', call.fast == null ? '—' : fastWord(call.fast, t, t('普通'))].join(' · ') };
 }
 
 // A role call: the Orchestrator's task line (a click opens its worker session), then a quiet note line only for what the line cannot say — its specialty or other
@@ -306,18 +313,7 @@ export function TeamButton({ projectId, terminalId, info, describedBy }: { proje
 // The routing of the terminal in use (the project's when none is), read again whenever the routing changes.
 function useRoutingInfo(projectId: string, terminalId: string) {
   const [info, setInfo] = useState<SeatsInfo | null>(null);
-  useEffect(() => {
-    const api = typeof window === 'undefined' ? undefined : window.agentrix;
-    if (!api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request;
-      void api.routingSeats(projectId, terminalId || null).then(next => { if (active && request === mine) setInfo(next); }, () => {});
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
-  }, [projectId, terminalId]);
+  useEffect(() => followSeats(projectId, terminalId || null, (next, ok) => { if (ok) setInfo(next); }), [projectId, terminalId]);
   return info;
 }
 
@@ -357,7 +353,7 @@ export function CallsCard({ calls, terminalId, terminals, opener }: {
     const onOpen: OpenRow = (row, trigger) => openCall({ row, info: selectedSeats ?? null, trigger: opener?.current ?? trigger });
     const renderRow = (row: CallRow, heading?: string, model = modelOf(row)) => teamTask({ row, roles, info: info?.[row.terminalId], now, labels: label, heading, model, onOpen });
     return <section className="activity-card activity-calls" aria-label={t('调用的模型')}>
-    {nothing && <p className="activity-empty">{t('还没有调用其他模型。规划员分派任务后，会显示在这里。')}</p>}
+    {nothing && <p className="activity-empty">{t('还没有调用其他模型。总指挥分派任务后，会显示在这里。')}</p>}
     {!empty && <ul className="activity-call-groups">
       {team ? roleGroups(roles, groups.flatMap(group => group.rows), selectedRoles).map(({ role, rows, offTeam, recordedName }) => {
         const entries = rows.map(row => ({ row, model: modelOf(row) }));

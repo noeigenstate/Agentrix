@@ -11,7 +11,7 @@ type Category = { id: string | null; name: string; tokens: number; kind: string 
 const categories = (value: unknown): Category[] => array(value).map(object).flatMap(row => word(row.name) && number(row.tokens) !== null
   ? [{ id: word(row.id), name: row.name as string, tokens: row.tokens as number, kind: word(row.kind) }] : []);
 // A category in the owner's words by its id; with no id, or one not known, the SDK's own name is shown as it came.
-const categoryWord = ({ id, name }: Category) => (id ? ({ 'system-prompt': t('系统提示'), 'system-tools': t('工具定义'), 'mcp-tools': t('MCP 工具'), 'custom-agents': t('自定义 Agent'),
+const categoryWord = ({ id, name }: Category) => (id ? ({ 'system-prompt': t('系统提示'), 'system-tools': t('工具定义'), 'mcp-tools': t('外部工具'), 'custom-agents': t('自定义 Agent'),
   'memory-files': t('记忆与 CLAUDE.md'), skills: t('技能'), messages: t('对话消息') } as Record<string, string>)[id.toLowerCase().replace(/[^a-z0-9]+/g, '-')] : undefined) ?? name;
 
 function contextHero(context: Record<string, unknown>, caption?: string): Panel['hero'] {
@@ -34,7 +34,7 @@ function composition(context: Record<string, unknown>): Segment[] {
 
 function context(local: Record<string, unknown>): { hero: Panel['hero']; groups: PanelGroup[] } {
   const facts = object(local.context), segments = composition(facts);
-  const biggest = [[t('MCP 工具'), named(facts.mcp)[0]], [t('记忆文件'), named(facts.memory)[0]], [t('技能'), named(facts.skills)[0]]] as const;
+  const biggest = [[t('外部工具'), named(facts.mcp)[0]], [t('记忆文件'), named(facts.memory)[0]], [t('技能'), named(facts.skills)[0]]] as const;
   const rows = biggest.flatMap(([label, row]): Row[] => row ? [{ label, value: row.name, note: compact(row.tokens) }] : []);
   return { hero: contextHero(facts), groups: [
     ...(segments.length ? [{ kind: 'composition', title: t('已用部分的构成'), segments } as const] : []),

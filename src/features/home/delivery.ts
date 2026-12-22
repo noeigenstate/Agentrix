@@ -12,6 +12,19 @@ const ALIASES: Record<string, Key> = Object.fromEntries([...FIX, ...OPTIMIZE].fl
 // A line that starts one part: "问题：…", "- **原因**: …", "Result: …".
 const START = /^\s*(?:[-*•]\s*)?(?:\*\*|__)?\s*(问题|原因|结果|优化|解决|对比|problem|cause|result|optimization|solves|before and after)\s*(?:\*\*|__)?\s*[:：]\s*(?:\*\*|__)?\s*(.*)$/i;
 
+// A code fence (CommonMark): opened by three or more of one mark, closed by the same mark, at least as many, with nothing after them. A run of
+// backticks with another backtick later on its line is code within the line and opens no fence.
+const FENCE = /^(\s*)(`{3,}(?!.*`)|~{3,})/;
+function fencedLines(lines: string[]) {
+  let close: RegExp | null = null;
+  return lines.map(line => {
+    if (close) { if (close.test(line)) close = null; return true; }
+    const opened = FENCE.exec(line);
+    if (opened) close = new RegExp(`^\\s{0,${opened[1].length + 3}}${opened[2][0]}{${opened[2].length},}\\s*$`);
+    return !!opened;
+  });
+}
+
 // The last summary in the reply, read once for both uses: the summary (null when the agent wrote none, or only part of
 // one), where its heading line is (-1 when there is none) and whether anything other than its three parts follows the
 // heading, which is then no closing block. strict (for hiding only) reads the way a closing block is written: a heading
@@ -20,8 +33,8 @@ const START = /^\s*(?:[-*•]\s*)?(?:\*\*|__)?\s*(问题|原因|结果|优化|�
 const CONTINUES = /^\s+\S|^\s*(?:[-*•]|\d+[.)])\s/;
 function scan(reply: string, strict = false) {
   const lines = reply.replace(/\r\n?/g, '\n').split('\n');
-  let from = -1, fence = false;
-  const fenced = lines.map(line => { if (/^\s*(?:```|~~~)/.test(line)) { fence = !fence; return true; } return fence; });
+  const fenced = fencedLines(lines);
+  let from = -1;
   for (let index = lines.length - 1; index >= 0; index--) if (!(strict && fenced[index]) && /^\s*(?:#+\s*)?(?:【交付】|\*\*交付\*\*|交付[:：]?\s*$|delivery[:：]?\s*$)/i.test(lines[index])) { from = index; break; }
   const found = new Map<Key, string[]>();
   let current: Key | null = null, stray = false;

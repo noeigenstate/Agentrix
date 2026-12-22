@@ -259,7 +259,7 @@ test('1.6.10 orchestrator definitions upgrade silently and every CLI brief direc
   for (const agent of ['claude', 'codex', 'agy']) {
     const rendered = briefOf({ cwd, agent, readOnly: true, allow: [] }, Buffer.from('检查方案。')).toString('utf8');
     assert.ok(rendered.includes(reportRules('zh')), `${agent} brief must carry the worker answer rule`);
-    assert.match(rendered, /待决定的事和选项只放进 needsDecision/);
+    assert.match(rendered, /待定项和选项只放 needsDecision/);
     assert.doesNotMatch(rendered, /@主人|@Owner/);
   }
 });

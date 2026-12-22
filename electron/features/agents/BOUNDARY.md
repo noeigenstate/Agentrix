@@ -41,7 +41,7 @@ Reader and source-test counts are covered by `tests/self-format-guard.test.cjs`.
 
 ## May import
 - `src/features/agents/AgentBrandIcon.ts` and `src/features/agents/Metric.tsx` (shared brand and count components)
-- `src/features/agents/routing-seats.ts` (Agent tab role groups and labels) and `src/features/agents/member-window.ts` (stoppedEnd)
+- `src/features/agents/routing-seats.ts` (Agent tab role groups and labels), `src/features/agents/routing-store.ts` (shared routing subscription) and `src/features/agents/member-window.ts` (stoppedEnd)
 - `src/shared/**`
 - `electron/agent-actions.cjs` and `electron/prompt-queue.cjs`
 - `electron/features/agent-projection/env.cjs` (agentEnvironment: Codex account reads run as sessions do, without host routing variables)

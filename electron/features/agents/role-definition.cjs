@@ -9,22 +9,22 @@ const { OWNER_MENTIONS } = require(bundled || fs.existsSync(ownerMentionCjs) ? o
 const REPLY_OPENING = 'Result or action first. No itemized recap.';
 const OWNER_FORMATS = [
   REPLY_OPENING,
-  'Only what affects decisions. 1 idea per short plain sentence. Numbers over adjectives.',
-  'Short? Plain text. Tables only to compare 3+. ```mermaid only for flows >2 sentences.',
-  '≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).',
-  'Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??',
+  'Decision facts only; 1 idea/plain line; numbers > adjectives.',
+  'Short? Plain text. Tables: 3+, short cells. ```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.',
+  '≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.',
+  '1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??',
 ].join('\n');
 const OWNER_CHAT_RULE = 'Owner chat only, except code/commits/files/briefs/fixed formats.\n' + OWNER_FORMATS;
 
 // The orchestrator speaks directly to the owner and can ask for a decision in its reply.
 const REPORT_RULE = Object.freeze({
   zh: [
-    '用大白话先说结论或主人要做的事。只写影响决定的内容，不逐条复述细节和过程。技术细节只放进交回工具的发现字段，可附本机预览路径。',
+    '用大白话先说结论或主人要做的事，只写影响决定的内容，不逐条复述过程，不写路径、命令或代码名，可附本机预览路径。',
     `需要主人决定的事单独成段，以 ${OWNER_MENTIONS.zh} 开头，写明选项、建议和理由。不需要主人决定时不要 @。`,
     OWNER_CHAT_RULE,
   ].join('\n'),
   en: [
-    'Technical details only in finish_role.findings. Local preview paths are OK.',
+    'Plain everyday words; no paths/commands/code; local previews OK.',
     `Start a paragraph with ${OWNER_MENTIONS.en} only for decisions (options, recommendation, why).`,
     OWNER_CHAT_RULE,
   ].join('\n'),
@@ -34,17 +34,18 @@ const REPORT_RULE = Object.freeze({
 const OWNER_ANSWER = 'Plain except reply_owner/finish_role.answer';
 const ROLE_ANSWER_RULE = Object.freeze({
   zh: [
-    'answer 只报结果，优先于角色模板。首句说做成了没有或通过没有。回复主人最多 4 条，每条一句，约 300 个汉字以内。',
-    '用大白话，不用自造标签、内部名称、任务编号或模块名。生僻术语首次即解释。',
-    '省略过程和尝试。文件路径、命令、代码名放进 findings 或 verification。逐项检查和通过、失败数量只放进 verification。待决定的事和选项只放进 needsDecision。',
-    '截图或页面最多附 2 个完整路径，末尾各占一行。',
+    'answer 只报结果，优先于角色模板。首句限一句简短结论（约25字内、句号结尾），说做成或通过没有，细节放后句；≤4条、每条一句、约300字内。',
+    '大白话，不用自造标签/内部名/任务号/模块名，生僻术语首次即解释。',
+    '省过程。路径/命令/代码名放 findings/verification；检查项与通过/失败数只放 verification；待定项和选项只放 needsDecision。',
+    '截图/页面最多附2个完整路径，末尾各占一行。',
     OWNER_ANSWER + '.',
   ].join('\n'),
   en: [
-    'Override templates. Pass/fail first. Define jargon. No internal IDs/names.',
-    'Keep paths/commands/code in findings/verification, checks/counts in verification, decisions/options in needsDecision.',
-    'End ≤2 full preview paths, 1/line.',
-    OWNER_ANSWER + ' (≤4 points, ~300 Chinese chars).',
+    'Override templates. Sentence 1: <=15-word pass/fail; details next',
+    'Define jargon; no internal IDs/names',
+    'findings: path/cmd/code; verification: +check/count; needsDecision: choices',
+    'End <=2 full preview paths, 1/line',
+    OWNER_ANSWER + ' (<=4 pts, ~150w)',
   ].join('\n'),
 });
 

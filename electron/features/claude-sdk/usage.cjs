@@ -25,26 +25,40 @@ function validUsage(value) {
 // ends. A failed write keeps the change for the next one; flush() writes what is waiting now, and so does the process's exit.
 const waiting = new Set();
 let exitHooked = false;
-function batchedWrite(write, { delayMs = 1000, timers = globalThis, warn = () => {} } = {}) {
+function registerExit(flush) {
+  waiting.add(flush);
+  if (!exitHooked) { exitHooked = true; process.on('exit', () => { for (const pending of [...waiting]) pending(); }); }
+}
+function batchedWrite(write, { delayMs = 1000, timers = globalThis, warn = () => {}, pending = waiting } = {}) {
   let timer = null, dirty = false;
   const save = () => {
     dirty = false;
     try { write(); return true; } catch (error) { dirty = true; warn(error); return false; }
   };
-  const settle = () => { timer = null; waiting.delete(flush); };
+  const track = () => { if (pending === waiting) registerExit(flush); else pending.add(flush); };
+  const syncWaiting = () => { if (dirty) track(); else pending.delete(flush); };
   function flush() {
-    if (timer) timers.clearTimeout(timer);
-    settle();
+    if (timer) { timers.clearTimeout(timer); timer = null; }
     if (dirty) save();
+    syncWaiting();
   }
   const arm = () => {
-    timer = timers.setTimeout(() => { settle(); if (dirty && save()) arm(); }, delayMs);
+    timer = timers.setTimeout(() => {
+      timer = null;
+      if (dirty && save()) arm();
+      else syncWaiting();
+    }, delayMs);
     timer?.unref?.();
-    waiting.add(flush);
-    if (!exitHooked) { exitHooked = true; process.on('exit', () => { for (const pending of [...waiting]) pending(); }); }
+    track();
   };
   return {
-    change() { dirty = true; if (!timer && save()) arm(); },
+    change() {
+      dirty = true;
+      if (!timer) {
+        if (save()) arm();
+        else syncWaiting();
+      }
+    },
     flush,
   };
 }

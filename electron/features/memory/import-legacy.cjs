@@ -5,7 +5,7 @@ const { isDeepStrictEqual, promisify } = require('node:util');
 const { createHash } = require('node:crypto');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const {
-  FINAL_STATES, batchChangedPaths, checkpointMemoryWal, getRow, insertRow, isUnavailable,
+  FINAL_STATES, batchChangedPaths, checkpointMemoryWal, getRow, gitExecEnv, insertRow, isUnavailable,
   legacyIncidentInfo, projectPath, runInTx, timelineId, updateRow,
 } = require('./db.cjs');
 const { applySpoolOperation, registerLegacyReply, repairTimelineRounds, recordRunFact, runFactRow, runFactTypes } = require('./write.cjs');
@@ -472,7 +472,7 @@ function importArchive(db, summary, now, rows, archiveRoot, indexed) {
 }
 
 async function gitOutput(execFile, cwd, args) {
-  const opts = { cwd, encoding: 'buffer', windowsHide: true, maxBuffer: 128 * 1024 * 1024, env: { ...process.env, GIT_OPTIONAL_LOCKS: '0' } };
+  const opts = { cwd, encoding: 'buffer', windowsHide: true, maxBuffer: 128 * 1024 * 1024, env: gitExecEnv() };
   const value = await (execFile.length >= 4 ? promisify(execFile) : execFile)('git', args, opts);
   const output = value?.stdout ?? value;
   if (Buffer.isBuffer(output)) {

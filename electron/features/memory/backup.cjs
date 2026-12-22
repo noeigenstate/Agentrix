@@ -476,9 +476,32 @@ function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true
   return job;
 }
 
+// Columns added in place without bumping SCHEMA_VERSION; older backups of the same version omit them.
+const COMPAT_DEFAULTS = {
+  runs: { lead_id: null, end_detail: null, pending_handback_json: null, stopped_by: null, helper_pid: null },
+  team_entry_anchors: { origin: 'proposal' },
+  team_entry_events: { note: null },
+};
+
+function prepareRestoredRow(table, row, version, tableColumns, allowedSet) {
+  const expected = version === 1 && table === 'checks' ? tableColumns.filter(key => key !== 'code_fingerprint_inferred') : tableColumns;
+  const allowed = version === 1 && table === 'checks' ? new Set(expected) : allowedSet;
+  const defaults = COMPAT_DEFAULTS[table];
+  for (const key of Object.keys(row)) if (!allowed.has(key)) throw invalidBackup();
+  for (const key of expected) {
+    if (Object.hasOwn(row, key)) continue;
+    if (!defaults || !Object.hasOwn(defaults, key)) throw invalidBackup();
+    row[key] = defaults[key];
+  }
+  if (Object.values(row).some(value => value !== null && !['string', 'number'].includes(typeof value))) throw invalidBackup();
+  if (table === 'timeline') row.kind = normalizeTimelineKind(row.kind, row.speaker_kind, row.provenance);
+  return row;
+}
+
 function restoreRows(db, file) {
   const columns = Object.fromEntries(BODY_TABLES[BACKUP_LAYOUT]
     .map(table => [table, db.prepare('PRAGMA table_info(' + table + ')').all().map(column => column.name)]));
+  const columnSets = Object.fromEntries(Object.entries(columns).map(([table, names]) => [table, new Set(names)]));
   return runInTx(db, () => {
     db.exec('PRAGMA defer_foreign_keys = ON; DROP INDEX idx_runs_active_task');
     let count, backupVersion;
@@ -488,10 +511,7 @@ function restoreRows(db, file) {
         if (!record || typeof record !== 'object') throw invalidBackup();
         const { table, row } = record;
         if (!Object.hasOwn(columns, table) || !row || Array.isArray(row) || typeof row !== 'object') throw invalidBackup();
-        const expected = version === 1 && table === 'checks' ? columns.checks.filter(key => key !== 'code_fingerprint_inferred') : columns[table];
-        if (expected.length !== Object.keys(row).length || !expected.every(key => Object.hasOwn(row, key))) throw invalidBackup();
-        if (Object.values(row).some(value => value !== null && !['string', 'number'].includes(typeof value))) throw invalidBackup();
-        if (table === 'timeline') row.kind = normalizeTimelineKind(row.kind, row.speaker_kind, row.provenance);
+        prepareRestoredRow(table, row, version, columns[table], columnSets[table]);
         insertRow(db, table, row);
         if (table === 'change_files') indexed.add(row.change_id);
       }));

@@ -274,3 +274,30 @@ test('a fingerprint reads a file again when its ctime is racy or its stat mode c
   codeFingerprint(cwd);
   assert.deepEqual(reads.filter(name => name === file), [file], 'a changed mode alone reads the file again');
 });
+
+test('codeFingerprint strips inherited GIT_* repo overrides and hashes the requested repository', t => {
+  const repoA = fingerprintRepo(t, 'agx-fp-a-'), repoB = fingerprintRepo(t, 'agx-fp-b-');
+  fs.writeFileSync(path.join(repoA, 'a.js'), 'repo-a\n');
+  fs.writeFileSync(path.join(repoB, 'b.js'), 'repo-b\n');
+  const expectedA = codeFingerprint(repoA), expectedB = codeFingerprint(repoB);
+  assert.notEqual(expectedA, expectedB);
+  const overrides = {
+    GIT_DIR: path.join(repoB, '.git'),
+    GIT_WORK_TREE: repoB,
+    GIT_COMMON_DIR: path.join(repoB, '.git'),
+    GIT_INDEX_FILE: path.join(repoB, '.git', 'index'),
+    GIT_NAMESPACE: 'other',
+    GIT_OBJECT_DIRECTORY: path.join(repoB, '.git', 'objects'),
+    GIT_ALTERNATE_OBJECT_DIRECTORIES: path.join(repoB, '.git', 'objects'),
+  };
+  const saved = Object.fromEntries(Object.keys(overrides).map(key => [key, process.env[key]]));
+  Object.assign(process.env, overrides);
+  try {
+    assert.equal(codeFingerprint(repoA), expectedA);
+  } finally {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  }
+});

@@ -859,3 +859,58 @@ test('a trim treats an unreadable backup as none and still evicts past the hard 
   await assert.rejects(exportBackupJsonl(db, backupDir, { recoveryBudget: evictToTwo }), { code: 'EISDIR' });
   assert.deepEqual(receiptsOf(recovery), newest);
 });
+
+test('older v5 backups missing incremental run and team-memory columns restore with defaults while unknown or required gaps still fail', async t => {
+  const { filename, backupDir } = location(t);
+  let file;
+  {
+    using db = openMemoryDb(filename);
+    const writer = createMemoryWriter(db, { spoolDir: null });
+    const { task_id: taskId } = writer.planTask({ title: 'Restore older v5', description: 'Backup compat fixture' });
+    const { run_id: runId } = writer.createRun({ task_id: taskId, seat: 'backend', agent: 'codex', helper_pid: process.pid });
+    writer.finalizeRun({ run_id: runId, reason: 'exit', answer_text: 'Done' });
+    writer.proposeEntry({ kind: 'orchestrator', agent: 'claude', model: 'opus' }, {
+      kind: 'decision', title: 'Keep v5 compat', statement: 'Fill omitted incremental columns', reason: 'Prevent empty rebuild',
+      anchors: [{ type: 'file', ref: 'electron/features/memory/backup.cjs' }],
+    });
+    ({ file } = await exportBackupJsonl(db, backupDir));
+  }
+  const baseRecords = readRecords(file);
+  baseRecords.pop();
+  for (const mode of ['legacy-v5-header', 'layout2-all-missing', 'layout2-missing-helper-pid']) {
+    const records = mode === 'legacy-v5-header' ? legacyRecords(file) : structuredClone(baseRecords);
+    const stripRow = (table, row) => {
+      if (table === 'runs') {
+        const omit = mode === 'layout2-missing-helper-pid'
+          ? ['helper_pid'] : ['lead_id', 'end_detail', 'pending_handback_json', 'stopped_by', 'helper_pid'];
+        for (const col of omit) delete row[col];
+      } else if (table === 'team_entry_anchors') delete row.origin;
+      else if (table === 'team_entry_events') delete row.note;
+    };
+    if (mode === 'legacy-v5-header') {
+      for (const row of records[0].teamEntryAnchors ?? []) stripRow('team_entry_anchors', row);
+      for (const row of records[0].teamEntryEvents ?? []) stripRow('team_entry_events', row);
+    }
+    for (const { table, row } of records.slice(1)) stripRow(table, row);
+    writeRecords(file, records);
+    fs.rmSync(path.join(backupDir, 'memory-backup.1.jsonl'), { force: true });
+    fs.writeFileSync(filename, 'corrupted database');
+    const rebuilt = await rebuildFromBackup(filename, backupDir);
+    assert.equal(rebuilt.invalidBackups, 0, mode);
+    assert.ok(rebuilt.restoredRows > 0, mode);
+    using restored = openMemoryDb(filename);
+    const run = restored.prepare('SELECT lead_id, end_detail, pending_handback_json, stopped_by, helper_pid FROM runs').get();
+    assert.deepEqual({ ...run }, { lead_id: null, end_detail: null, pending_handback_json: null, stopped_by: null, helper_pid: null }, mode);
+    assert.equal(restored.prepare('SELECT origin FROM team_entry_anchors').get().origin, 'proposal', mode);
+    assert.equal(restored.prepare('SELECT note FROM team_entry_events').get().note, null, mode);
+    assert.deepEqual(restored.prepare('PRAGMA foreign_key_check').all(), [], mode);
+  }
+  // A missing required column or an unknown extra column is still rejected as an invalid backup.
+  for (const corrupt of [row => { delete row.agent; }, row => { row.unknown_column = 'bad'; }]) {
+    const records = structuredClone(baseRecords);
+    corrupt(records.find(record => record.table === 'runs').row);
+    writeRecords(file, records);
+    fs.writeFileSync(filename, 'corrupted database');
+    assert.equal((await rebuildFromBackup(filename, backupDir)).invalidBackups, 1);
+  }
+});

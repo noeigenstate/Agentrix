@@ -137,10 +137,10 @@ class AgySession {
   startup = new AbortController();
   routingChanges = [];
 
-  constructor(spec, emit, { connect, dataDir, clientVersion, now, remoteContext }) {
+  constructor(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext }) {
     this.spec = { ...spec, agent: 'agy' };
     Object.assign(this, { connect, dataDir, clientVersion, now, remoteContext });
-    this.events = createEvents(this.spec, emit, now);
+    this.events = createEvents(this.spec, emit, now, timers);
     this.turns = new TurnQueue({ events: this.events, now, owner: spec.owner === 'gui', setState: this.setState, onModel: actual => this.model(actual),
       onActivity: this.reportActivity,
       beforeTurn: () => this.applyPendingRouting(), ownAgentsOff: () => ownAgentsOff(this.spec),
@@ -172,6 +172,7 @@ class AgySession {
     this.disconnectReason = code;
     this.rejectRouting(code);
     this.turns.end('unknown', code);
+    this.events.dispose?.();
     if (this.state !== 'starting') this.setState('disconnected', code);
   };
 
@@ -179,7 +180,7 @@ class AgySession {
     if (this.closing || this.disconnected || method !== 'session/update' || !params?.update || params.sessionId !== this.sessionId) return;
     if (params.update.sessionUpdate === 'usage_update') {
       if (this.state === 'starting') this.historyContext = params.update;
-      else this.events.context(params.update);
+      else this.events.context(params.update, { immediate: this.state === 'idle' });
     } else if (this.historyItems) this.historyItems.update(params.update, params);
     else this.turns.update(params.update);
   };
@@ -258,7 +259,7 @@ class AgySession {
       this.model(null, fallbackNotice);
       if (!owner && fallbackNotice) this.events.publish('worker.notice', { text: fallbackNotice });
       if (!owner && startedOver) this.events.publish('worker.notice', { text: STARTED_OVER });
-      if (this.historyContext) { this.events.context(this.historyContext); this.historyContext = null; }
+      if (this.historyContext) { this.events.context(this.historyContext, { immediate: true }); this.historyContext = null; }
       const activeExtensions = [local.extensions?.hooks && 'agy hooks', local.extensions?.mcp && 'MCP servers'].filter(Boolean);
       if (!owner && activeExtensions.length) {
         const text = `Project ${activeExtensions.join(' and ')} were enabled in this run. Some approvals may have bypassed Agentrix.`;
@@ -442,6 +443,7 @@ class AgySession {
       this.setState('stopping');
       this.rejectRouting('session_closed');
       this.turns.end('interrupted', 'session_closed');
+      this.events.dispose?.();
       try {
         await this.closeConnection();
         await this.opening?.catch(() => {});
@@ -450,10 +452,10 @@ class AgySession {
   }
 }
 
-function createAgyRuntime({ dataDir, clientVersion, now = Date.now, report, remoteContext, ...processOptions } = {}) {
+function createAgyRuntime({ dataDir, clientVersion, now = Date.now, timers = globalThis, report, remoteContext, ...processOptions } = {}) {
   const connect = createConnection(processOptions);
   return {
-    create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, remoteContext }),
+    create: (spec, emit) => new AgySession(spec, emit, { connect, dataDir, clientVersion, now, timers, remoteContext }),
     history: (spec, { signal } = {}) => listHistory(connect, spec.kind === 'ssh' || spec.geminiDir ? spec
       : { ...spec, geminiDir: agyProfileDir({ dataDir, env: spec.env ?? process.env, projectId: spec.projectId ?? null }) }, { signal, clientVersion }),
     // The catalog probe runs in a throwaway profile beside the neutral one.

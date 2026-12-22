@@ -12,13 +12,14 @@ const noop = () => {}, pad = 6;
 const element = () => ({ style: { setProperty: noop }, classList: { toggle: noop }, offsetHeight: 200 });
 
 // The tour over one target, with each overlay's style as the page ends up with it: what React rendered, then what the tour wrote.
-// With more than one thing to point at, `target` is the place of each by its selector; `pressNext` goes on to the second step.
-function tour(t, target, { pressNext = false } = {}) {
+// With more than one thing to point at, `target` is the place of each by its selector; `pressNext` goes on to the second step; `list` is the list the message box has open.
+function tour(t, target, { pressNext = false, list } = {}) {
   const shades = { current: Array.from({ length: 4 }, element) }, single = [];
   let view;
   stubGlobals(t, {
     window: { innerWidth: 1500, innerHeight: 942, addEventListener: noop, removeEventListener: noop },
-    document: { querySelector: () => null, querySelectorAll: selector => target[selector] ? [{ getClientRects: () => [1], place: target[selector] }] : [] }, ResizeObserver: class { observe() {} disconnect() {} },
+    document: { querySelector: () => null, querySelectorAll: selector => target[selector] ? [{ getClientRects: () => [1], getAttribute: () => 'list', focus: noop, place: target[selector] }] : [],
+      getElementById: () => list ?? null }, ResizeObserver: class { observe() {} disconnect() {} },
   }, () => view?.dispose());
   view = hookHarness('src/features/guide/GuideTour.tsx', {
     './i18n': { t: text => text }, './shortcuts': { shortcut: () => '' }, './platform': { isMac: false }, './cli-names': { cliNames: () => '' },
@@ -54,6 +55,15 @@ test('下达指令 points at the message box: its bubble stands right above it, 
   const [, left, top] = /^translate3d\((.+?)px, (.+?)px, 0\)$/.exec(bubble.transform).map(Number);
   assert.ok(left >= 350 && left + 340 <= 1070, `within the box’s sides: ${left}`);
   assert.equal(top + 200 + 14, 834, 'its foot is 14 px over the ring');
+});
+
+test('an open list that has lost its positioned parent or its pane begins where it is drawn', t => {
+  const place = (left, top, right, bottom) => ({ left, top, width: right - left, height: bottom - top }), at = top => ({ getBoundingClientRect: () => ({ top }), clientTop: 0 });
+  const target = { '.project-panel .reading-composer': place(350, 840, 1070, 890), '.project-panel .reading-composer textarea': place(360, 850, 1060, 880) };
+  for (const [offsetParent, pane, ringTop] of [[null, at(40), '694px'], [at(600), null, '694px'], [null, null, '694px'], [at(600), at(40), '614px']]) {
+    const list = { offsetParent, offsetTop: 20, closest: () => pane, getBoundingClientRect: () => ({ top: 700 }) };
+    assert.equal(tour(t, target, { pressNext: true, list }).ring.top, ringTop);
+  }
 });
 
 for (const scale of [1, 1.25, 1.5, 1.75, 2]) {

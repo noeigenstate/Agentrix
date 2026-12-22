@@ -9,7 +9,7 @@ const { updateBootstrapMode } = require('../electron/features/terminal-events/bo
 const { createClaudeSession } = require('../electron/features/claude-sdk/session.cjs');
 const { createSdkLoader } = require('../electron/features/claude-sdk/runtime.cjs');
 const { routeSettings } = require('../electron/features/claude-sdk/routing.cjs');
-const { runShell, shellExecutable } = require('../electron/features/claude-sdk/shell.cjs');
+const { runShell, remoteShell, shellExecutable } = require('../electron/features/claude-sdk/shell.cjs');
 const { createCredentials, apiEnvironment } = require('../electron/features/claude-sdk/credentials.cjs');
 const { createUsage } = require('../electron/features/claude-sdk/usage.cjs');
 const { createNormalizer } = require('../electron/features/claude-sdk/normalize.cjs');
@@ -811,4 +811,274 @@ test("a lead's step that starts roles with start_roles, every call of it a succe
   assert.deepEqual(await step([call(BATCH, 'i'), call(START, 'j')], ['i', 'j']), { continue: false });
   assert.deepEqual(await step([call(BATCH, 'k')], ['k'], { tool_response: [{ type: 'text', text: '{\n  "started": [],\n  "failed": []\n}' }] }), { continue: false });
   assert.equal(ended, 2);
+});
+
+test('!command output coalesces into 50ms item.delta(output) bursts and ends with one completed upsert', async t => {
+  const due = new Set(), delays = [];
+  const timers = {
+    setTimeout: (run, ms) => { delays.push(ms); const task = { run }; due.add(task); return task; },
+    clearTimeout: task => due.delete(task),
+    runAll() { for (const task of [...due]) { due.delete(task); task.run(); } },
+  };
+  let emitChunk, finishCommand;
+  const f = sessionFixture(t, {
+    timers,
+    runCommand: ({ output }) => new Promise(resolve => {
+      emitChunk = output;
+      finishCommand = result => resolve({ ...result, closed: Promise.resolve() });
+    }),
+  });
+  await f.session.start();
+  const task = f.session.shell('burst', 'seq 1 500');
+  const firstHalf = Array.from({ length: 250 }, (_, i) => `line-${i}\n`);
+  const secondHalf = Array.from({ length: 250 }, (_, i) => `line-${i + 250}\n`);
+  let combined = '';
+  for (const line of firstHalf) { combined += line; emitChunk({ delta: line, stdout: combined, stderr: '', combined }); }
+  const shellEvents = () => f.events.filter(event => event.itemId === 'shell:burst');
+  assert.deepEqual(shellEvents().map(event => [event.type, event.payload.status]), [['item.upsert', 'running']]);
+  timers.runAll();
+  assert.equal(shellEvents().filter(event => event.type === 'item.delta').length, 1);
+  assert.equal(shellEvents().at(-1).payload.channel, 'output');
+  assert.equal(shellEvents().at(-1).payload.text, firstHalf.join(''));
+  for (const line of secondHalf) { combined += line; emitChunk({ delta: line, stdout: combined, stderr: '', combined }); }
+  finishCommand({ exitCode: 0, stdout: combined, stderr: '', combined });
+  assert.deepEqual(await task, { exitCode: 0 });
+  const upserts = shellEvents().filter(event => event.type === 'item.upsert');
+  assert.deepEqual(upserts.map(event => event.payload.status), ['running', 'completed']);
+  assert.equal(upserts.at(-1).payload.content.output, combined);
+  assert.equal(shellEvents().filter(event => event.type === 'item.delta').length, 1);
+  assert.deepEqual(delays, [50, 50]);
+});
+
+test('remoteShell buffers fragmented exit stream chunks before parsing multi-digit and negative codes', async t => {
+  const { EventEmitter } = require('node:events');
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  for (const [parts, expected] of [[['12', '7'], 127], [['-', '9'], -9], [['0', '\n'], 0]]) {
+    let pid;
+    const connection = { events: new EventEmitter(), request: async (name, params) => { if (name === 'shell-open') pid = params.processId; } };
+    const running = remoteShell(connection)({ command: 'exit', signal: new AbortController().signal, output() {} });
+    await Promise.resolve();
+    for (const part of parts) {
+      connection.events.emit('shell-process', { processId: pid, stream: 'exit', data: Buffer.from(part).toString('base64') });
+      t.mock.timers.tick(50);
+    }
+    t.mock.timers.tick(50);
+    const result = await running;
+    assert.equal(result.exitCode, expected, JSON.stringify(parts));
+  }
+});
+
+test('normalizer caps streaming deltas to head preview, skips empty deltas, and locks [tool_use, text] order on start', () => {
+  const events = [], captured = [];
+  const normalize = createNormalizer((type, payload, extra) => events.push({ type, payload, ...extra }), value => value, (id, update) => captured.push([id, update]));
+  const stream = event => normalize({ type: 'stream_event', event });
+  stream({ type: 'message_start', message: { id: 'm-cap' } });
+  stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '' } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: '  ' } });
+  for (let i = 0; i < 80; i++) stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: i === 1 ? '   ' : String(i % 10).repeat(1000) } });
+  const fullBody = '  ' + Array.from({ length: 80 }, (_, i) => i === 1 ? '   ' : String(i % 10).repeat(1000)).join('');
+  normalize({ type: 'assistant', uuid: 'a-cap', message: { id: 'm-cap', content: [{ type: 'text', text: fullBody }] } });
+  const deltas = events.filter(event => event.type === 'item.delta');
+  assert.ok(deltas.every(event => event.payload.text.length > 0), 'no empty deltas');
+  assert.equal(deltas[1].payload.text, '   ', 'whitespace delta after emitted=true passes directly');
+  assert.equal(deltas.length, 67, 'stops emitting deltas once 65536 head cap is reached');
+  const streamedText = deltas.map(event => event.payload.text).join('');
+  const finalUpsert = events.findLast(event => event.type === 'item.upsert' && event.itemId === 'm-cap:0');
+  assert.equal(streamedText.length, 65536);
+  assert.equal(streamedText, finalUpsert.payload.content.text, 'streamed head matches final upsert without snap-back');
+  assert.equal(captured.filter(([, u]) => !u.final).map(([, u]) => u.text).join(''), fullBody);
+
+  // [tool_use, text] emits tool_use placeholder first so live order matches replay order.
+  const ordered = [], normOrder = createNormalizer((type, payload, extra) => ordered.push({ type, payload, ...extra }));
+  const emit = event => normOrder({ type: 'stream_event', event });
+  emit({ type: 'message_start', message: { id: 'm-ord' } });
+  emit({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu1', name: 'Bash', input: {} } });
+  emit({ type: 'content_block_start', index: 1, content_block: { type: 'text', text: '' } });
+  emit({ type: 'content_block_delta', index: 1, delta: { type: 'text_delta', text: 'after tool' } });
+  const assistant = { type: 'assistant', uuid: 'a-ord', message: { id: 'm-ord', content: [
+    { type: 'tool_use', id: 'tu1', name: 'Bash', input: { command: 'ls' } }, { type: 'text', text: 'after tool' },
+  ] } };
+  normOrder(assistant);
+  normOrder({ ...assistant, uuid: 'a-ord-dup' });
+  const firstSeen = [];
+  for (const event of ordered) if (!firstSeen.includes(event.itemId)) firstSeen.push(event.itemId);
+  const replayed = [];
+  createNormalizer((type, payload, extra) => replayed.push({ type, payload, ...extra }))({ ...assistant, isReplay: true });
+  assert.deepEqual(firstSeen, ['tu1', 'm-ord:1']);
+  assert.deepEqual(replayed.map(event => event.itemId), firstSeen, 'live order matches replay order');
+  assert.equal(ordered.filter(event => event.itemId === 'tu1').length, 2, 'placeholder + full tool_use upsert, duplicate ignored');
+  assert.equal(ordered.findLast(event => event.itemId === 'tu1').payload.content.command, 'ls');
+
+  // An abandoned stream before message_stop discards its placeholder tool_use too.
+  emit({ type: 'message_start', message: { id: 'm-retry' } });
+  emit({ type: 'content_block_start', index: 0, content_block: { type: 'tool_use', id: 'tu-drop', name: 'Read', input: {} } });
+  emit({ type: 'message_start', message: { id: 'm-next' } });
+  const discarded = ordered.findLast(event => event.itemId === 'tu-drop');
+  assert.equal(discarded.payload.status, 'interrupted');
+  assert.equal(discarded.payload.content.discarded, true);
+});
+
+test('Claude session throttles streaming usage.updated bursts and flushes on turn completion', async t => {
+  let clock = 1000;
+  const due = new Set();
+  const timers = {
+    setTimeout: (run, ms) => { const task = { run, at: clock + ms }; due.add(task); return task; },
+    clearTimeout: task => due.delete(task),
+    advance(ms) { clock += ms; for (const task of [...due].filter(item => item.at <= clock)) { due.delete(task); task.run(); } },
+  };
+  const f = sessionFixture(t, { auto: false, now: () => clock, timers });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'rate-1', text: 'stream' });
+  await f.ready;
+  f.fake.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'r1', model: 'claude-sonnet-5-5', usage: { output_tokens: 1 } } } });
+  for (let i = 2; i <= 20; i++) {
+    clock += 10;
+    f.fake.emit({ type: 'stream_event', event: { type: 'message_delta', usage: { output_tokens: i } } });
+  }
+  await until(() => f.session.tokenRate().outputTokens === 20);
+  const usages = () => f.events.filter(event => event.type === 'usage.updated');
+  assert.equal(usages().length, 1, 'leading-edge rate emit only during 190ms burst');
+  timers.advance(750);
+  assert.equal(usages().length, 2, 'trailing timer flushes pending rate update');
+  f.fake.emit({ type: 'result', uuid: 'r1-end', user_message_uuid: 'rate-1', subtype: 'success', terminal_reason: 'completed',
+    total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 20 } });
+  await until(() => f.events.some(event => event.type === 'turn.completed'));
+  assert.equal(usages().length, 3);
+  assert.equal(due.size, 0, 'turn completion clears pending usage timers');
+});
+
+test('Claude runtime releases the old session lease when onSession switches to a new provider ID', async t => {
+  const { runtime, fake, spec } = setup(t, { auto: false });
+  const firstEvents = [];
+  const first = runtime.create({ ...spec, providerSessionId: 'old-session-id' }, event => firstEvents.push(event));
+  t.after(() => first.close());
+  await first.start();
+  await first.send({ clientMessageId: 'm1', text: 'hi' });
+  await until(() => fake.inputs.length === 1);
+  fake.emit({ type: 'system', subtype: 'init', apiKeySource: 'ANTHROPIC_API_KEY', session_id: 'new-session-id' });
+  await until(() => firstEvents.some(event => event.providerSessionId === 'new-session-id'));
+  const second = runtime.create({ ...spec, runtimeSessionId: randomUUID(), providerSessionId: 'old-session-id' }, () => {});
+  t.after(() => second.close());
+  await assert.doesNotReject(second.start(), 'old lease was released on ID switch');
+  const conflict = runtime.create({ ...spec, runtimeSessionId: randomUUID(), providerSessionId: 'new-session-id' }, () => {});
+  t.after(() => conflict.close());
+  await assert.rejects(conflict.start(), /其他终端运行/);
+});
+
+test('close flushes pending !command deltas before stopped and emits nothing after shell stop timeout', async t => {
+  const due = new Set();
+  const timers = {
+    setTimeout: run => { const task = { run }; due.add(task); return task; },
+    clearTimeout: task => due.delete(task),
+    runAll() { for (const task of [...due]) { due.delete(task); task.run(); } },
+  };
+  let emitChunk, resolveLater;
+  const f = sessionFixture(t, {
+    timers,
+    shellStopTimeoutMs: 10,
+    runCommand: ({ output }) => new Promise(resolve => { emitChunk = output; resolveLater = resolve; }),
+  });
+  await f.session.start();
+  const running = f.session.shell('hung', 'sleep 100');
+  void running.catch(() => {});
+  emitChunk({ delta: 'late-tail', stdout: 'late-tail', stderr: '', combined: 'late-tail' });
+  assert.equal(due.size, 1);
+  await f.session.close();
+  const stoppedIndex = f.events.findIndex(event => event.type === 'session.state' && event.payload.state === 'stopped');
+  const deltaIndex = f.events.findIndex(event => event.type === 'item.delta' && event.itemId === 'shell:hung' && event.payload.text === 'late-tail');
+  assert.ok(deltaIndex >= 0 && deltaIndex < stoppedIndex, 'pending delta flushes in order before stopped');
+  assert.equal(due.size, 0, 'close clears 50ms coalescing timer after stop timeout');
+  const countAtClose = f.events.length;
+  timers.runAll();
+  emitChunk({ delta: 'after-close', stdout: 'late-tailafter-close', stderr: '', combined: 'late-tailafter-close' });
+  resolveLater({ exitCode: null, stdout: 'late-tail', stderr: '', combined: 'late-tail', closed: Promise.resolve() });
+  await running;
+  assert.equal(f.events.length, countAtClose, 'no delta or upsert emits after stopped');
+});
+
+test('remoteShell streaming deltas equal final combined output across the (29992, 30000] truncation window', async () => {
+  const { EventEmitter } = require('node:events');
+  async function runCase(chunks) {
+    let pid;
+    const deltas = [];
+    const connection = { events: new EventEmitter(), request: async (name, params) => { if (name === 'shell-open') pid = params.processId; } };
+    const running = remoteShell(connection)({ command: 'cat', signal: new AbortController().signal, output: chunk => deltas.push(chunk.delta) });
+    await Promise.resolve();
+    for (const part of chunks) {
+      connection.events.emit('shell-process', { processId: pid, stream: 'stdout', data: Buffer.from(part).toString('base64') });
+    }
+    connection.events.emit('shell-process', { processId: pid, type: 'shell-exit', code: 0 });
+    const result = await running;
+    return { streamed: deltas.join(''), result };
+  }
+  const over = await runCase(['a'.repeat(29998), 'bb', 'c'.repeat(20)]);
+  assert.equal(over.result.combined, 'a'.repeat(29992) + '\n[输出已截断]');
+  assert.equal(over.streamed, over.result.combined, 'truncated stream never overshoots final combined');
+  const exact = await runCase(['x'.repeat(29996)]);
+  assert.equal(exact.result.combined, 'x'.repeat(29996));
+  assert.equal(exact.streamed, exact.result.combined, 'untruncated tail in (29992, 30000] flushes on exit');
+});
+
+test('normalizer keeps one item with matching head across secret redaction at 65536 and never leaks secret fragments', async t => {
+  const secret = 'sk-ant-api03-test-secret-0123456789';
+  const clean = value => value.replaceAll(secret, '<secret>');
+  const events = [], normalize = createNormalizer((type, payload, extra) => events.push({ type, payload, ...extra }), clean);
+  const stream = event => normalize({ type: 'stream_event', event });
+  stream({ type: 'message_start', message: { id: 'm-sec' } });
+  stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(65530) } });
+  stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: secret + 'tail' } });
+  normalize({ type: 'assistant', uuid: 'a-sec', message: { id: 'm-sec', content: [{ type: 'text', text: 'a'.repeat(65530) + secret + 'tail' }] } });
+  const secDeltas = events.filter(event => event.type === 'item.delta');
+  const secUpserts = events.filter(event => event.type === 'item.upsert');
+  assert.deepEqual(secUpserts.map(event => event.itemId), ['m-sec:0'], 'slot matches without creating a second item');
+  assert.equal(secDeltas.map(event => event.payload.text).join(''), secUpserts[0].payload.content.text);
+  assert.ok(!secUpserts[0].payload.content.text.endsWith('<secre'), 'no half-redacted marker at 65536 boundary');
+  assert.ok(secDeltas.every(event => !event.payload.text.includes('sk-ant')), 'no secret prefix leaks in deltas');
+
+  // Redaction earlier in the message shortens text so cleaned length reaches 65536 across chunks.
+  const shortEvents = [], normShort = createNormalizer((type, payload, extra) => shortEvents.push({ type, payload, ...extra }), clean);
+  const emitShort = event => normShort({ type: 'stream_event', event });
+  emitShort({ type: 'message_start', message: { id: 'm-short' } });
+  emitShort({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+  emitShort({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: secret + 'a'.repeat(65510) } });
+  emitShort({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'b'.repeat(40) } });
+  normShort({ type: 'assistant', uuid: 'a-short', message: { id: 'm-short', content: [{ type: 'text', text: secret + 'a'.repeat(65510) + 'b'.repeat(40) }] } });
+  const shortUpserts = shortEvents.filter(event => event.type === 'item.upsert');
+  assert.deepEqual(shortUpserts.map(event => event.itemId), ['m-short:0']);
+  assert.equal(shortEvents.filter(event => event.type === 'item.delta').map(event => event.payload.text).join(''), shortUpserts[0].payload.content.text);
+  assert.equal(shortUpserts[0].payload.content.text, '<secret>' + 'a'.repeat(65510) + 'b'.repeat(18));
+
+  // A session key split across streaming chunks must not leak any fragment in item.delta.
+  const f = sessionFixture(t, { auto: false });
+  await f.session.start();
+  await f.session.send({ clientMessageId: 'split-key', text: 'echo' });
+  await f.ready;
+  f.fake.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm-split' } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'key=' + key.slice(0, 10) } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: key.slice(10) + ' ok' } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_stop', index: 0 } });
+  f.fake.emit({ type: 'assistant', uuid: 'a-split', user_message_uuid: 'split-key',
+    message: { id: 'm-split', model: 'fake-model', content: [{ type: 'text', text: 'key=' + key + ' ok' }] } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm-edge' } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'a'.repeat(65530) + key.slice(0, 10) } } });
+  f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: key.slice(10) + 'tail' } } });
+  f.fake.emit({ type: 'assistant', uuid: 'a-edge', user_message_uuid: 'split-key',
+    message: { id: 'm-edge', model: 'fake-model', content: [{ type: 'text', text: 'a'.repeat(65530) + key + 'tail' }] } });
+  f.fake.emit({ type: 'result', uuid: 'r-split', user_message_uuid: 'split-key', subtype: 'success', terminal_reason: 'completed', total_cost_usd: 0.01 });
+  await until(() => f.events.some(event => event.type === 'turn.completed'));
+  const splitDeltas = f.events.filter(event => event.type === 'item.delta' && event.itemId === 'm-split:0');
+  const splitUpserts = f.events.filter(event => event.type === 'item.upsert' && event.itemId?.startsWith('m-split:'));
+  assert.deepEqual(splitUpserts.map(event => event.itemId), ['m-split:0']);
+  assert.equal(splitDeltas.map(event => event.payload.text).join(''), 'key=<secret> ok');
+  assert.equal(splitUpserts[0].payload.content.text, 'key=<secret> ok');
+  const edgeDeltas = f.events.filter(event => event.type === 'item.delta' && event.itemId === 'm-edge:0');
+  const edgeUpserts = f.events.filter(event => event.type === 'item.upsert' && event.itemId?.startsWith('m-edge:'));
+  assert.deepEqual(edgeUpserts.map(event => event.itemId), ['m-edge:0']);
+  assert.equal(edgeDeltas.map(event => event.payload.text).join(''), 'a'.repeat(65530));
+  assert.equal(edgeUpserts[0].payload.content.text, 'a'.repeat(65530));
+  assert.ok([...splitDeltas, ...edgeDeltas].every(event => !event.payload.text.includes('sk-ant') && !event.payload.text.includes('fake-test-value')));
 });

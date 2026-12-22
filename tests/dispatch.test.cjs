@@ -1436,9 +1436,9 @@ test('small role briefs trim context by permission and preserve the default byte
   const team = { context: () => ['# Working now\n\nPeers.', '# Repository\n\n(clean)'] };
   const render = (options, currentTeam = team) => briefOf({ cwd, ...options }, Buffer.from('Inspect src/a.js.'), currentTeam, { repo });
   const read = { readOnly: true, allow: [] }, write = { allow: ['src/a.js'] };
-  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when the plain-reply rules put the result first).
+  // Pin the default briefs, so a change made for small briefs does not reach them (repinned when ROLE_ANSWER_RULE requires a short first sentence).
   assert.deepEqual([read, write].map(options => createHash('sha256').update(render(options).toString()).digest('hex')),
-    ['33be6981356927708cd20e2431599d0f02d7f074fe64fd73988ab12aac0584b5', '5fdaf20eb3248224fe4502d00c1e014bbac6ec93a2e84529e6be69fd90c11848']);
+    ['844f1c234f8f7ab53de1582adefefcd4691760e9483d585e34b47b2f502237e5', '276bf6cb4d573b473c18391525d0c3aee2dadd52fd5ae1db3cb92449ae8aee0d']);
 
   const readOnlyTeam = { context: () => assert.fail('small lookups should not gather team context') };
   const lookup = render({ ...read, small: true }, readOnlyTeam).toString();

@@ -159,3 +159,103 @@ test('an observed run keeps only the room fields its line is written with, not t
   await observations.observe(room.project, session, { key: 'run', dispatch: true, startedAt: 1, title: 'task', seat: 'docs' }, {});
   assert.deepEqual(Object.keys(written[0]).sort(), ['cwd', 'lead', 'project', 'segmentId', 'terminalId']);
 });
+
+test('unavailable or throwing room-handback does not cache an empty report or swallow lead notice and retries cleanly', async () => {
+  for (const mode of ['unavailable', 'busy']) {
+    const session = { terminalId: 'pane' }, written = [], errors = [];
+    const room = { project: { id: 'p', kind: 'local' }, terminalId: 'pane', segmentId: 's', segmentIds: ['s'], cwd: '/repo', session,
+      lead: { kind: 'agent' }, roles: [] };
+    let handbackReads = 0;
+    const observations = createRoomObservations({
+      context: () => room,
+      read: async (_room, op) => {
+        if (op !== 'room-handback') return { available: true };
+        if (++handbackReads === 1) {
+          if (mode === 'busy') throw Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' });
+          return { available: false };
+        }
+        return { available: true, run: { answer_text: '完整结论', needs_decision_json: JSON.stringify([{ question: '请拍板' }]) }, files: 1, checks: [] };
+      },
+      write: async () => true,
+      feed: { run: async (_orig, rec) => written.push(rec), message: async () => true },
+      ownerRun: () => null, report: err => errors.push(err.message), say: () => {},
+    });
+    const running = { key: 'run-1', dispatch: true, startedAt: 1, title: 'task', seat: 'docs' };
+    await observations.observe(room.project, session, running, { type: 'dispatch-start' });
+    const done = { ...running, done: true, finishedAt: 2 };
+    const first = await observations.observe(room.project, session, done, { type: 'dispatch-end', needsDecision: true });
+    assert.deepEqual(first, { available: false }, mode);
+    assert.equal(written.length, 1, 'must not persist an empty handback while unavailable');
+    if (mode === 'busy') assert.deepEqual(errors, ['SQLITE_BUSY']);
+
+    // Retry re-reads room-handback and publishes the real report.
+    const retry = await observations.observe(room.project, session, done, { type: 'dispatch-end', needsDecision: true });
+    assert.equal(retry, undefined);
+    assert.equal(handbackReads, 2);
+    assert.equal(written.at(-1).handback.summary, '完整结论');
+    assert.equal(observations.needsLeadNotice('run-1'), true);
+
+    // Cold completion without a prior running observation also clears cache on unavailable and retries cleanly.
+    handbackReads = 0;
+    const cold = { key: 'run-2', dispatch: true, startedAt: 3, finishedAt: 4, done: true, title: 'cold', seat: 'docs' };
+    assert.deepEqual(await observations.observe(room.project, session, cold, { type: 'dispatch-end', needsDecision: true }), { available: false });
+    assert.equal(await observations.observe(room.project, session, cold, { type: 'dispatch-end', needsDecision: true }), undefined);
+    assert.equal(observations.needsLeadNotice('run-2'), true);
+  }
+});
+
+test('already-ended run re-read failure after segment switch preserves state and does not repeat say on recovery', async () => {
+  for (const mode of ['unavailable', 'busy']) {
+    const session = { terminalId: 'pane' }, said = [], errors = [];
+    let segmentId = 'seg-1', failHandback = false;
+    let holdGate = null;
+    const room = () => ({ project: { id: 'p', kind: 'local' }, terminalId: 'pane', segmentId, segmentIds: ['seg-1', 'seg-2'],
+      cwd: '/repo', session, lead: { kind: 'agent', seatName: '总指挥' }, roles: [] });
+    const direct = { ownerMessageId: 'msg-1', readOnly: false, segmentId: 'seg-1', seat: 'docs', origin: 'owner' };
+    const observations = createRoomObservations({
+      context: room,
+      read: async (_room, op) => {
+        if (op !== 'room-handback') return { available: true };
+        if (holdGate) await holdGate.promise;
+        if (failHandback) {
+          if (mode === 'busy') throw Object.assign(new Error('SQLITE_BUSY'), { code: 'SQLITE_BUSY' });
+          return { available: false };
+        }
+        return { available: true, run: { answer_text: '完整结论', needs_decision_json: JSON.stringify([{ question: '请拍板' }]) }, files: 1, checks: [] };
+      },
+      write: async () => true,
+      load: async () => [{ id: 'msg-1', segmentId: 'seg-1', roomId: 'pane', speaker: { kind: 'owner' } }],
+      feed: { run: async () => {}, message: async () => true },
+      ownerRun: () => direct,
+      report: err => errors.push(err.message),
+      say: (_origin, msg, replay) => said.push({ id: msg.id, replay }),
+      stageReply: () => {},
+    });
+    const done = { key: 'run-seg', dispatch: true, startedAt: 1, finishedAt: 2, done: true, title: 'task', seat: 'docs' };
+
+    // 1. Initial finish in seg-1 succeeds and reminds lead once.
+    await observations.observe(room().project, session, done, { type: 'dispatch-end', needsDecision: true });
+    assert.equal(observations.needsLeadNotice('run-seg'), true);
+    assert.equal(said.length, 1);
+
+    // 2. Segment switches to seg-2 and room-handback fails; needsLeadNotice stays true both mid-flight and after failure.
+    segmentId = 'seg-2';
+    failHandback = true;
+    holdGate = Promise.withResolvers();
+    const pending = observations.observe(room().project, session, done, { type: 'dispatch-end', needsDecision: true });
+    await Promise.resolve();
+    assert.equal(observations.needsLeadNotice('run-seg'), true, 'needsLeadNotice stays true while re-read is in flight');
+    holdGate.resolve();
+    holdGate = null;
+    assert.deepEqual(await pending, { available: false }, mode);
+    assert.equal(observations.needsLeadNotice('run-seg'), true, 'needsLeadNotice stays true after failed re-read');
+    assert.equal(said.length, 1);
+    if (mode === 'busy') assert.deepEqual(errors, ['SQLITE_BUSY']);
+
+    // 3. Recovery retry in seg-2 succeeds without calling say a second time.
+    failHandback = false;
+    assert.equal(await observations.observe(room().project, session, done, { type: 'dispatch-end', needsDecision: true }), undefined);
+    assert.equal(observations.needsLeadNotice('run-seg'), true);
+    assert.equal(said.length, 1, 'same end must only notify once');
+  }
+});

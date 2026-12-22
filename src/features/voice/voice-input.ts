@@ -22,8 +22,10 @@ const listeners = new Set<() => void>();
 const set = (patch: Partial<VoiceSnapshot>) => { snapshot = { ...snapshot, ...patch }; listeners.forEach(listener => listener()); };
 
 const capture = new MicrophoneCapture();
-type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions };
+type Target = { id: string; sessionId: string; composer: Composer | null; onError: (message: string) => void; options: VoiceTranscribeOptions; cancelled?: boolean };
 let target: Target | null = null;
+// The recording that was ended and whose last samples are still on their way: it can still be cancelled.
+let stopping: Target | null = null;
 // One recording recognized in phrases: each phrase cut at a pause goes to the recognizer at once, the rest on Enter.
 type Phrases = { id: string; options: VoiceTranscribeOptions; sent: Promise<void>[]; drafts: string[] };
 let phrases: Phrases | null = null;
@@ -52,7 +54,7 @@ export function dictateInto(id: string, insert: (text: string) => Inserted | voi
   composers.set(id, composer);
   return () => {
     if (composers.get(id) === composer) composers.delete(id);
-    if (target?.composer === composer) void cancelDictation();
+    if ((target ?? stopping)?.composer === composer) void cancelDictation();
     if (placed?.composer === composer || waiting?.placed.composer === composer && !waiting.placed.draft) forgetCorrection(id);
   };
 }
@@ -146,7 +148,11 @@ function start() {
   window.agentrix.onVoiceState(model => set({ model }));
   window.agentrix.onVoiceCorrected?.(corrected);
   void window.agentrix.getVoiceState().then(result => { if (result.ok) set({ model: result.value }); });
-  document.addEventListener('visibilitychange', () => { if (document.hidden && snapshot.recording) void cancelDictation(); });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden) return;
+    if (looking) looking.dropped = true;
+    if (snapshot.recording || stopping) void cancelDictation();
+  });
   document.addEventListener('focusin', event => {
     const id = (event.target as Element | null)?.closest?.<HTMLElement>('[data-terminal-id]')?.dataset.terminalId;
     if (id) lastTerminal = id;
@@ -203,6 +209,8 @@ function dropPhrases() {
 }
 
 async function cancelDictation() {
+  // One being ended is still finish()'s, which clears the window's state once the microphone is released.
+  if (stopping) { stopping.cancelled = true; stopping = null; dropPhrases(); return capture.close(); }
   target = null; measuredLevel = 0; dropPhrases(); await capture.close(); set({ recording: null, opening: false, label: null, draft: '' });
 }
 
@@ -227,10 +235,11 @@ async function finish() {
   // Ended before the microphone was ready: nothing was heard, so nothing is recognized.
   if (snapshot.opening) return cancelDictation();
   const spoken = phrases;
-  target = null; measuredLevel = 0; set({ recording: null, busy: current.id });
-  const currentComposer = () => !current.composer || composers.get(current.id) === current.composer && current.composer.available();
+  target = null; stopping = current; measuredLevel = 0; set({ recording: null, busy: current.id });
+  // Cancelled, or its box gone, it is dropped without a word.
+  const currentComposer = () => !current.cancelled && (!current.composer || composers.get(current.id) === current.composer && current.composer.available());
   try {
-    const wav = await capture.stopRecording(); await capture.close();
+    const wav = await capture.stopRecording(); stopping = null; await capture.close();
     if (!currentComposer()) return;
     const heard = await recognize(wav, spoken, current.options, !!current.composer?.write);
     if (!heard.ok) throw new Error(heard.error);
@@ -242,19 +251,29 @@ async function finish() {
     if (!pasted.ok) throw new Error(pasted.error);
     focusTerminal(current.id);
   } catch (error) { if (currentComposer()) current.onError(microphoneMessage(error)); }
-  finally { if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
+  finally { stopping = null; if (phrases === spoken) dropPhrases(); await capture.close(); set({ busy: null, label: null, draft: '' }); }
 }
+
+// While the first use looks for a microphone, another click or press is the same request, not one to end it. A window hidden
+// meanwhile drops it, as it cancels a recording.
+let looking: { dropped: boolean } | null = null;
 
 // Click once to start talking. Click again, press Enter or press Ctrl+T to insert the recognised text into this
 // terminal's input for review; the owner sends it.
-export async function toggleDictation(id: string, sessionId: string | null, onError: (message: string) => void, label = '') {
+export async function toggleDictation(id: string, sessionId: string | null, onError: (message: string) => void, label = ''): Promise<void> {
+  if (looking) return;
   if (snapshot.busy) return onError(t('正在识别上一段语音，请稍候。'));
   if (snapshot.recording) return snapshot.recording === id ? finish() : onError(t('另一个终端正在录音，请先结束那一段。'));
   const composer = composers.get(id) ?? null;
   if (composer && !composer.available()) return;
   if (!sessionId && !composers.has(id)) return onError(t('请先启动终端，再使用语音输入。'));
   // The first use looks for a microphone, then takes the request again with what it found.
-  if (snapshot.microphone === null) { await watchMicrophone(); return toggleDictation(id, sessionId, onError, label); }
+  if (snapshot.microphone === null) {
+    const request = looking = { dropped: false };
+    try { await watchMicrophone(); } finally { looking = null; }
+    // The window was hidden, or the box it was for went, meanwhile.
+    return !request.dropped && (composers.get(id) ?? null) === composer ? toggleDictation(id, sessionId, onError, label) : undefined;
+  }
   if (snapshot.microphone === false) { void refreshMicrophone(); return onError(t('未检测到麦克风，请连接后重试。')); }
   if (!snapshot.model?.ready) {
     if (snapshot.model?.phase === 'downloading') return onError(t('语音模型正在下载（{percent}%），完成后即可使用。', { percent: snapshot.model.percent }));
@@ -281,9 +300,11 @@ export async function toggleDictation(id: string, sessionId: string | null, onEr
     capture.startRecording(phrases && sendPhrases(phrases));
     set({ microphone: true, opening: false });
   } catch (error) {
-    if (target === pending) { target = null; measuredLevel = 0; set({ recording: null, opening: false, label: null }); }
+    // Cancelled while opening, the microphone was closed under it: that is no failure to tell.
+    const failed = target === pending;
+    if (failed) { target = null; measuredLevel = 0; set({ recording: null, opening: false, label: null }); }
     if (!target) await capture.close();
-    if (!composer || composers.get(id) === composer && composer.available()) onError(microphoneMessage(error));
+    if (failed && (!composer || composers.get(id) === composer && composer.available())) onError(microphoneMessage(error));
     void refreshMicrophone();
   }
 }

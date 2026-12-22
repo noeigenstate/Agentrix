@@ -24,6 +24,8 @@ Read and follow this skill before every task in every session, across all projec
 
 - Describe what happened in place of made-up labels, internal names, task numbers, or module names.
 - Say “The confirmation dialog Agentrix should answer automatically now pops up, and the role waits there.” Avoid shorthand such as “permission regression / hook / gating.”
+- 中文对比示例 1 — 官腔：「已完成 `role-steps` 模块高优工具映射补齐及词条去重，相关单测全绿。」→ 大白话：「已经把常用工具的操作步骤改成好懂的话，并清掉了英文翻译里的重复项，相关测试都通过了。」
+- 中文对比示例 2 — 官腔：「触发权限门控回归，子代理在审批节点阻塞，需人工介入决策。」→ 大白话：「本来该由 Agentrix 自动点掉的确认框现在弹了出来，角色卡在那里等你确认。」
 - These rules guide your wording and the order of your reply. Follow the project's own reply format.
 
 ## Done when

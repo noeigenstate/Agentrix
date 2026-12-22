@@ -49,7 +49,7 @@ function commandStep(item: NativeItem, state: StepMark): Step {
   // row's list of checks reads the same in both. A record that gives only the tool's input names the command there.
   const { command: given, phrase, cwd, exitCode, durationMs, output } = commandOf(item), mark = marks(state);
   // A "!" line's output the model did not get (main says so) is said on its card: the command ran, but the model never saw what it printed.
-  const facts = [cwd && shortPath(cwd), exitCode !== null && t('退出码 {code}', { code: exitCode }), durationMs !== null && t('用时 {seconds} 秒', { seconds: (durationMs / 1000).toFixed(1) }),
+  const facts = [cwd && shortPath(cwd), !!exitCode && t('未正常结束（代码 {code}）', { code: exitCode }), durationMs !== null && t('用时 {seconds} 秒', { seconds: (durationMs / 1000).toFixed(1) }),
     item.content.modelDelivery === 'rejected' && t('输出未发送给模型')].filter(Boolean).join(' · ');
   return { kind: 'command', tool: 'command', target: given || fieldOf(toolOf(item).fields, 'command'), detail: facts, ...mark, failed: mark.failed || !!exitCode, output, ...(phrase ? { phrase } : {}) };
 }
@@ -61,6 +61,9 @@ function fileStep(item: NativeItem, state: StepMark): Step {
   return { kind: 'edit', tool: 'file-change', target: named.join('、'), detail: '', ...marks(state), written: named, output: result };
 }
 
+// A step the provider gives no kind of its own (Codex's item types), in words; its type is never shown.
+const PROVIDER_WORDS: Record<string, string> = { imageView: '查看图片', enteredReviewMode: '开始审查', exitedReviewMode: '结束审查',
+  contextCompaction: '压缩上下文', collabAgentToolCall: '安排助手', sleep: '等待' };
 function stepOf(item: NativeItem, settled: boolean): Step | null {
   const state = itemState(item, settled);
   const step = ((): Step | null => {
@@ -70,7 +73,7 @@ function stepOf(item: NativeItem, settled: boolean): Step | null {
       // The question tool is asked as a card and answered there; a step for it would say the same thing twice.
       case 'tool': return toolOf(item).name === 'AskUserQuestion' ? null : toolStep(item, state);
       case 'web': return { kind: 'web', tool: 'web', target: messageText(item), detail: '', ...marks(state) };
-      case 'other': return { kind: 'other', tool: String(item.content.providerType ?? 'other'), target: String(item.content.providerType ?? ''), detail: '', ...marks(state) };
+      case 'other': return { kind: 'other', tool: String(item.content.providerType ?? 'other'), target: t(PROVIDER_WORDS[String(item.content.providerType)] ?? '内置工具'), detail: '', ...marks(state) };
       default: return null;
     }
   })();

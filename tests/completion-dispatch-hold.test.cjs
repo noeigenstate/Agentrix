@@ -206,3 +206,98 @@ test('after the oldest dispatch lapses the timer still wakes for a newer held ru
   assert.equal(h.s.codexActivity, 'interrupted'); assert.equal(h.calls.openDispatch().count, 0); assert.equal(h.notifications(), 0);
   h.begin(); h.end(); assert.equal(h.notifications(), 1);
 });
+
+test('expiring a provisional queue item keeps confirmed input and turn start timestamps so old completions cannot end the new round', async t => {
+  t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: 2000 });
+  const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+  const { PromptQueue } = require('../electron/prompt-queue.cjs');
+  const LogStub = class { settle() {} };
+  let armed = false, notifications = 0;
+  const completed = new Set(), project = { id: 'project', kind: 'local', path: '/synthetic' }, sessions = new Map();
+  const spec = { owner: 'gui', terminalId: 'terminal', projectId: project.id, runtimeSessionId: 'rt-1', agent: 'claude', sessionId: 's1', sessionKey: 'k1', cwd: '/synthetic' };
+  const deps = {
+    sessions, nativeSpecs: new Map([[spec.terminalId, spec]]), PromptQueue, CompletionWork, ActionLog: LogStub, ConversationLog: LogStub,
+    nativeSessions: { stop: async () => {}, tokenRate: () => null },
+    createNativeUsage: () => ({ apply() {} }), bindDispatchInbox() {}, dashboard: { run() {} },
+    store: {
+      projects: [project], findTerminal: id => id === spec.terminalId ? { project, record: {} } : null, setRestore() {},
+      expectCompletion(_id, value = true) { armed = value; },
+      complete(_id, key) { if (!armed || completed.has(key)) return false; completed.add(key); armed = false; return true; },
+    },
+    broadcast() {}, scheduleState() {}, summarizeTask: () => '', notifyCompletion() { notifications++; }, scrubProjectSkills: async () => {},
+  };
+  Object.assign(deps, createTurnActivity(deps));
+  const shell = createShellEvents(deps);
+  const emit = (type, payload, extra = {}) => shell.structuredEvent(spec.terminalId, {
+    type, payload, runtimeSessionId: 'rt-1', providerSessionId: 'prov-1', transport: 'claude-sdk', receivedAtMs: Date.now(), ...extra,
+  });
+  emit('session.state', { state: 'starting' });
+  const s = sessions.get(spec.terminalId);
+  t.after(() => { s.promptQueue.reset(); s.completionWork?.reset(); });
+  // Turn 1 starts and completes at t=2100.
+  t.mock.timers.tick(50); emit('turn.started', { origin: 'user' }, { turnId: 'turn-1' });
+  t.mock.timers.tick(50); emit('turn.completed', { status: 'completed' }, { turnId: 'turn-1' });
+  assert.equal(notifications, 1); assert.equal(s.codexActivity, 'complete');
+  // A provisional prompt waits with grace, then a consumed owner input arrives before turn 2 starts.
+  t.mock.timers.tick(50); s.promptQueue.submit('provisional', false, Date.now());
+  t.mock.timers.tick(200);
+  shell.rememberNativeInput(spec, { clientMessageId: 'msg-2', text: 'second request' }, 'owner');
+  emit('input.receipt', { clientMessageId: 'msg-2', status: 'consumed' });
+  assert.equal(s.activityConfirmedInputAt, 2350); assert.equal(s.activityInputAt, 2350);
+  // Turn 2 starts at t=2500; provisional item expires later while queue is empty.
+  t.mock.timers.tick(150); emit('turn.started', { origin: 'user', clientMessageId: 'msg-2' }, { turnId: 'turn-2' });
+  assert.equal(s.activityConfirmedInputAt, 2500); assert.equal(s.activityInputAt, 2500);
+  s.promptQueue.items = s.promptQueue.items.filter(item => item.text === 'provisional');
+  // Force stale completion snapshot from turn 1 and let provisional item expire.
+  s.activityRawSnapshot = { threadId: 'prov-1', turnId: 'turn-1', state: 'complete', ended: true, updatedAt: 2100 };
+  t.mock.timers.tick(20100);
+  await Promise.resolve();
+  assert.equal(s.activityInputAt, 2500, 'queue expiry must not drop activityInputAt below activityConfirmedInputAt');
+  assert.equal(s.codexActivity, 'working'); assert.equal(notifications, 1);
+  // Real turn 2 completion still notifies once.
+  emit('turn.completed', { status: 'completed' }, { turnId: 'turn-2' });
+  assert.equal(s.codexActivity, 'complete'); assert.equal(notifications, 2);
+});
+
+test('structuredEvent takes the lightweight fast path for item.delta without calling scheduleState while still notifying roleInputEvent', () => {
+  const { createShellEvents } = require('../electron/features/terminal-events/shell-events.cjs');
+  const { PromptQueue } = require('../electron/prompt-queue.cjs');
+  const LogStub = class { settle() {} };
+  const project = { id: 'project', kind: 'local', path: '/synthetic' }, sessions = new Map(), roleEvents = [];
+  const spec = { owner: 'gui', terminalId: 'terminal', projectId: project.id, runtimeSessionId: 'rt-1', agent: 'codex',
+    sessionId: 's1', sessionKey: 'k1', cwd: '/synthetic' };
+  let scheduled = 0, findCalls = 0;
+  const deps = {
+    sessions, nativeSpecs: new Map([[spec.terminalId, spec]]), PromptQueue, CompletionWork, ActionLog: LogStub, ConversationLog: LogStub,
+    nativeSessions: { stop: async () => {}, tokenRate: () => null },
+    createNativeUsage: () => ({ apply() {} }), bindDispatchInbox() {}, dashboard: { run() {} },
+    store: {
+      projects: [project],
+      findTerminal: id => { findCalls++; return id === spec.terminalId ? { project, record: {} } : null; },
+      setRestore() {}, expectCompletion() {}, complete: () => false,
+    },
+    broadcast() {}, scheduleState() { scheduled++; }, applyActivity() {},
+    roleInputEvent(s, event) { roleEvents.push([s.terminalId, event.type, event.payload.text]); },
+  };
+  const shell = createShellEvents(deps);
+  shell.structuredEvent(spec.terminalId, {
+    type: 'session.state', payload: { state: 'starting' }, runtimeSessionId: 'rt-1', transport: 'codex-app-server', receivedAtMs: 100,
+  });
+  roleEvents.length = 0;
+  const beforeScheduled = scheduled, beforeFinds = findCalls;
+  for (let i = 0; i < 20; i++) {
+    shell.structuredEvent(spec.terminalId, {
+      type: 'item.delta', payload: { channel: 'text', text: `c${i}` }, runtimeSessionId: 'rt-1',
+      turnId: 't1', transport: 'codex-app-server', receivedAtMs: 100 + i,
+    });
+  }
+  shell.structuredEvent(spec.terminalId, {
+    type: 'item.delta', payload: { channel: 'text', text: 'stale' }, runtimeSessionId: 'rt-other',
+    turnId: 't1', transport: 'codex-app-server', receivedAtMs: 200,
+  });
+  assert.equal(scheduled, beforeScheduled, 'item.delta must not trigger scheduleState');
+  assert.equal(findCalls, beforeFinds, 'item.delta must skip store.findTerminal');
+  assert.equal(roleEvents.length, 20);
+  assert.deepEqual(roleEvents[0], ['terminal', 'item.delta', 'c0']);
+  sessions.get(spec.terminalId).promptQueue.reset();
+});

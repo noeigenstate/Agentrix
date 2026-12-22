@@ -8,7 +8,7 @@ export const claudeWords: Record<string, string> = {
   'claude.timeout': '检查 Claude Code 超时',
   'claude.failed': '运行 Claude Code 失败',
   'claude.unreadable': '无法读取 Claude Code',
-  'claude.no_key': '还没有保存 API key',
+  'claude.no_key': '还没有保存 API 密钥',
   'claude.invalid_key': 'API 密钥无效',
   'claude.key_forbidden': 'API 密钥没有调用权限。',
   'claude.api_unreachable': '无法连接 Anthropic API。',

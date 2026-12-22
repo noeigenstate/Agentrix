@@ -17,7 +17,8 @@ export type NativeEntry = {
   handoff: NativeHandoff | null;
 };
 
-const RESYNC_DELAY = 250, BATCH_DELAY = 16;
+// A snapshot that fails is asked for again this many times, each after a pause twice as long; a refresh asked for begins anew.
+const RESYNC_DELAY = 250, BATCH_DELAY = 16, SNAPSHOT_RETRIES = 3;
 // The events that change what the owner can do or sees as the session's state: they never wait for the frame.
 const CONTROL_EVENTS = new Set(['session.state', 'turn.started', 'turn.completed', 'request.opened', 'request.resolved', 'switch.updated', 'mode.updated', 'input.receipt', 'path.changed', 'error']);
 // Events that mean the account's numbers may have changed, so the usage panel reads them again.
@@ -27,6 +28,8 @@ const USAGE_EVENTS = new Set(['usage.updated', 'limits.updated', 'path.changed',
 let entries: ReadonlyMap<string, NativeEntry> = new Map(), usageRevision = 0, stopListening: (() => void) | null = null, stopUsageListening: (() => void) | null = null;
 let stopForgetting: (() => void) | null = null, dismissedSwitches: ReadonlySet<string> = new Set();
 const waiting = new Map<string, AgentEvent[]>(), loading = new Set<string>();
+// Terminals asked to be read again while a snapshot was on its way (it may be older than what the ask is for), and how often each one's failed in a row.
+const pendingRefresh = new Set<string>(), snapshotFailures = new Map<string, number>();
 // Who is told of a change, each only of what it reads: the readers of every entry (useNativeEntries, useNativeValue), of one terminal's (useNativeEntry,
 // its switch's note) and of the usage revisions. One event tells each reader once at most, and a terminal's news leaves the other cards alone.
 type Listener = () => void;
@@ -69,10 +72,11 @@ function bumpProject(change: { projectId?: unknown } | null | undefined) {
 // A change the main process already knows about (a key, a path): the usage card reads again without waiting for its timer.
 export const usageChanged = bump;
 
-function resync(terminalId: string) {
+function resync(terminalId: string, delay = RESYNC_DELAY) {
   if (resyncing.has(terminalId)) return;
-  resyncing.set(terminalId, setTimeout(() => { resyncing.delete(terminalId); void load(terminalId); }, RESYNC_DELAY));
+  resyncing.set(terminalId, setTimeout(() => { resyncing.delete(terminalId); void load(terminalId); }, delay));
 }
+function stopResync(terminalId: string) { clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId); }
 
 const leadBindingChanged = (event: AgentEvent) => !event.replay && event.type === 'switch.updated' && !!event.payload.fromAgent
   && (event.payload.outcome === 'switched' || event.payload.outcome === 'restored');
@@ -101,7 +105,11 @@ async function load(terminalId: string) {
   const base = snapshot ? known ? keepEarlier(known.model, snapshot) : snapshot : known?.model ?? emptyModel();
   const { model, resync: again } = applyEvents(base, asked);
   publish(terminalId, { model, dismissed: known?.dismissed ?? null, handoff: result?.ok && result.value ? result.value.handoff ?? null : known?.handoff ?? null });
-  if (again) {
+  if (pendingRefresh.delete(terminalId)) { stopResync(terminalId); void load(terminalId); return; }
+  const failures = result?.ok ? 0 : (snapshotFailures.get(terminalId) ?? 0) + 1;
+  snapshotFailures.set(terminalId, failures);
+  if (failures && failures <= SNAPSHOT_RETRIES) resync(terminalId, RESYNC_DELAY * 2 ** (failures - 1));
+  else if (again) {
     if (asked.some(leadBindingChanged)) void load(terminalId);
     else resync(terminalId);
   }
@@ -115,7 +123,7 @@ function onEvent(event: AgentEvent) {
   const rebound = leadBindingChanged(event);
   if (!known || loading.has(terminalId) || rebound) {
     // A committed lead already has a complete new binding in its snapshot.
-    if (rebound) { clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId); }
+    if (rebound) stopResync(terminalId);
     waiting.set(terminalId, [...waiting.get(terminalId) ?? [], event]);
     void load(terminalId);
     return;
@@ -134,7 +142,7 @@ function flush(terminalId: string) {
   publish(terminalId, { ...known, model });
   // A live state past a gap is main saying its quiet replay is over: the tail it left out is asked for at once, not after the pause.
   if (again && events.some(event => !event.replay && event.type === 'session.state' && event.sequence > (model.lastSequence ?? -1))) {
-    clearTimeout(resyncing.get(terminalId)); resyncing.delete(terminalId);
+    stopResync(terminalId);
     void load(terminalId);
     return;
   }
@@ -191,10 +199,13 @@ export function ensureNativeSession(terminalId: string, held?: string | null) {
   else if (followMain(terminalId, known) !== known) publish(terminalId, known);
 }
 
-// Asks again, for a session just started (its first events may have come before anyone listened).
+// Asks again, for a session just started (its first events may have come before anyone listened). A snapshot already on its way may have been taken
+// before that start, so another is asked for once it is in.
 export function refreshNativeSession(terminalId: string) {
   listen();
-  void load(terminalId);
+  snapshotFailures.delete(terminalId);
+  if (loading.has(terminalId)) pendingRefresh.add(terminalId);
+  else void load(terminalId);
 }
 
 const keep = (terminalId: string, change: (entry: NativeEntry) => NativeEntry) => {
@@ -277,9 +288,8 @@ export function takeHandoff(terminalId: string): NativeDraft | null {
 function forget({ terminalIds, projectIds }: Gone) {
   const closed = new Set(terminalIds);
   for (const id of closed) {
-    takeBatch(id); clearTimeout(resyncing.get(id));
-    for (const held of [resyncing, waiting, mainSessions, mainAfterFailure, historyAsks]) held.delete(id);
-    loading.delete(id);
+    takeBatch(id); stopResync(id);
+    for (const held of [waiting, mainSessions, mainAfterFailure, historyAsks, loading, pendingRefresh, snapshotFailures]) held.delete(id);
   }
   for (const id of projectIds) projectRevisions.delete(id);
   const kept = new Map([...entries].filter(([id]) => !closed.has(id)));
@@ -297,6 +307,7 @@ export function disposeNativeStore() {
   for (const batch of batches.values()) clearTimeout(batch.timer);
   batches.clear(); historyAsks.clear();
   entries = new Map(); usageRevision = 0; dismissedSwitches = new Set(); waiting.clear(); loading.clear(); resyncing.clear(); projectRevisions.clear();
+  pendingRefresh.clear(); snapshotFailures.clear();
   for (const group of [readers, usageReaders, terminalReaders, terminalSubscribes]) group.clear();
   mainSessions.clear(); mainAfterFailure.clear();
 }

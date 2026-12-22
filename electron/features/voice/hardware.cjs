@@ -26,12 +26,23 @@ function parseDevices(output) {
     .filter(Boolean).map(([, id, name]) => ({ id, name }));
 }
 
-// Resolves the devices the server can really use for backend; none when it fails or times out.
-function listDevices(binary, backend, { run = execFile, timeout = 15000, env } = {}) {
+// Resolves the devices the server can really use for backend; none when it fails, aborts or times out.
+function listDevices(binary, backend, { run = execFile, timeout = 15000, env, signal } = {}) {
+  if (signal?.aborted) return Promise.resolve([]);
   return new Promise(resolve => {
-    run(binary, ['--list-devices'], { timeout, windowsHide: true, cwd: path.dirname(binary), env }, (error, stdout = '', stderr = '') => {
-      if (error) { resolve([]); return; }
-      resolve(parseDevices(`${stdout}\n${stderr}`).filter(device => DEVICE_PREFIX[backend]?.test(device.id)));
+    let settled = false, child;
+    const finish = devices => {
+      if (settled) return;
+      settled = true;
+      signal?.removeEventListener('abort', onAbort);
+      resolve(devices);
+    };
+    const onAbort = () => { child?.kill?.(); finish([]); };
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const options = { timeout, windowsHide: true, cwd: path.dirname(binary), env, ...(signal && { signal }) };
+    child = run(binary, ['--list-devices'], options, (error, stdout = '', stderr = '') => {
+      if (error || signal?.aborted) { finish([]); return; }
+      finish(parseDevices(`${stdout}\n${stderr}`).filter(device => DEVICE_PREFIX[backend]?.test(device.id)));
     });
   });
 }

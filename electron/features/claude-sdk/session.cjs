@@ -20,7 +20,132 @@ const { claudeSubagentFolder } = require('./transcript-folder.cjs');
 const { openRemote, remoteTranscript, remoteFailure } = require('./remote.cjs');
 const { checkedVersion } = require('./executable.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
-const PLAN_USAGE_TIMEOUT = 10000;
+const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750;
+const LIMIT_TERMINALS = new Set(['blocking_limit', 'rapid_refill_breaker', 'api_error']);
+const SECRET_MARKER = '<secret>', PENDING_PLAIN_LIMIT = 4;
+
+// Single-pass secret redactor and streaming splitter. Overlapping secrets always match longest first
+// (leftmost on equal length), so chunked streaming and full-text redaction agree.
+function createSecretCleaner(secrets) {
+  let cachedCount = -1, groups = [];
+  const levels = () => {
+    if (cachedCount === secrets.size && groups.every(([, keys]) => keys.every(key => secrets.has(key)))) return groups;
+    const byLength = new Map();
+    let count = 0;
+    for (const key of secrets) {
+      if (typeof key !== 'string' || !key) continue;
+      const list = byLength.get(key.length) || [];
+      list.push(key);
+      byLength.set(key.length, list);
+      count++;
+    }
+    groups = [...byLength.entries()].sort((a, b) => b[0] - a[0]);
+    cachedCount = count;
+    return groups;
+  };
+  function scan(raw, holdTail) {
+    if (!secrets.size || !raw) return { ready: raw, pending: '' };
+    const matched = [];
+    let bound = raw.length;
+    for (const [length, keys] of levels()) {
+      const next = [];
+      let m = 0, pos = 0;
+      const fillGap = end => {
+        while (pos + length <= end) {
+          let best = -1;
+          for (const key of keys) {
+            const idx = raw.indexOf(key, pos);
+            if (idx >= 0 && idx + length <= end && (best < 0 || idx < best)) best = idx;
+          }
+          if (best < 0) break;
+          next.push([best, best + length]);
+          pos = best + length;
+        }
+      };
+      while (m < matched.length && matched[m][0] < bound) {
+        fillGap(matched[m][0]); next.push(matched[m]); pos = matched[m][1]; m++;
+      }
+      fillGap(bound);
+      if (holdTail) {
+        let nextBound = bound;
+        const start = Math.max(pos, bound - length + 1);
+        for (const key of keys) {
+          let p = start;
+          while (p < nextBound) {
+            p = raw.indexOf(key[0], p);
+            if (p < 0 || p >= nextBound) break;
+            const uncertain = p + length <= raw.length ? raw.startsWith(key, p) : key.startsWith(raw.slice(p));
+            if (uncertain) { nextBound = p; break; }
+            p++;
+          }
+        }
+        bound = nextBound;
+      }
+      matched.length = 0;
+      for (const span of next) if (span[1] <= bound) matched.push(span);
+    }
+    let ready = '', cursor = 0;
+    for (const [start, end] of matched) { ready += raw.slice(cursor, start) + SECRET_MARKER; cursor = end; }
+    return { ready: ready + raw.slice(cursor, bound), pending: raw.slice(bound) };
+  }
+  const clean = value => !secrets.size || typeof value !== 'string' || !value ? value : scan(value, false).ready;
+  clean.split = raw => scan(raw, true);
+  clean.finishPending = (raw, abort = false) => !raw ? '' : abort && raw.length > PENDING_PLAIN_LIMIT ? SECRET_MARKER : clean(raw);
+  return clean;
+}
+
+// Coalesces !command stdout/stderr bursts into ~50ms incremental deltas with cross-chunk secret redaction.
+function createShellDeltas(itemId, timers, publish, clean) {
+  let rawPending = '', readyPending = '', emitted = '', timer = null, sent = 0, done = false;
+  const resolveTail = abort => {
+    if (!rawPending) return '';
+    if (typeof clean?.finishPending === 'function') return clean.finishPending(rawPending, abort);
+    return abort && rawPending.length > PENDING_PLAIN_LIMIT ? SECRET_MARKER : clean ? clean(rawPending) : rawPending;
+  };
+  const emitReady = () => {
+    if (!readyPending) return;
+    const text = readyPending; readyPending = '';
+    emitted += text;
+    publish('item.delta', { channel: 'output', text }, { itemId });
+  };
+  const flush = () => {
+    if (timer) { timers.clearTimeout(timer); timer = null; }
+    if (!done) emitReady();
+  };
+  return {
+    push({ delta, stdout, stderr, combined } = {}, onOutput) {
+      if (done) return;
+      const full = combined ?? (typeof stdout === 'string' || typeof stderr === 'string' ? (stdout || '') + (stderr || '') : null);
+      const text = typeof delta === 'string' ? delta : full !== null ? full.slice(sent) : '';
+      if (full !== null) onOutput(full);
+      if (!text) return;
+      sent += text.length;
+      if (full === null) onOutput(null, text);
+      const raw = rawPending + text;
+      if (typeof clean?.split === 'function') {
+        const { ready, pending } = clean.split(raw);
+        rawPending = pending;
+        if (ready) readyPending += ready;
+      } else {
+        rawPending = '';
+        readyPending += clean ? clean(raw) : raw;
+      }
+      if (readyPending && !timer) { timer = timers.setTimeout(flush, SHELL_DELTA_MS); timer?.unref?.(); }
+    },
+    stop({ flushPending = false, abort = false } = {}) {
+      const tail = resolveTail(abort);
+      const finalText = emitted + readyPending + tail;
+      if (!done) {
+        const hadTimer = !!timer;
+        if (timer) { timers.clearTimeout(timer); timer = null; }
+        if (flushPending) { readyPending += tail; emitReady(); }
+        else if (!hadTimer && tail) { readyPending = tail; emitReady(); }
+      }
+      done = true; rawPending = ''; readyPending = '';
+      return finalText;
+    },
+  };
+}
 
 // Why this computer's Claude Code cannot run the session, in the words its start says.
 function cliFailure(error) {
@@ -36,7 +161,7 @@ async function waitWithin(task, milliseconds) {
 }
 function createClaudeSession(spec, emit, dependencies) {
   // `executableVersion(file)`: what the check that resolved this computer's CLI read of its version (executable.cjs checkedVersion).
-  const { loadSdk, resolveExecutable, executableVersion = checkedVersion, credentials, usage, now = Date.now, audit, runCommand = runShell,
+  const { loadSdk, resolveExecutable, executableVersion = checkedVersion, credentials, usage, now = Date.now, timers = globalThis, audit, runCommand = runShell,
     onCost = () => {}, observe = () => {}, onSession = () => {}, shellStopTimeoutMs = 3000 } = dependencies;
   // What this session saw of its route, told to the resolver with the generation its query began in.
   const billingOf = run => run.key ? 'api' : 'subscription';
@@ -71,17 +196,22 @@ function createClaudeSession(spec, emit, dependencies) {
     const jobs = [...shellControllers].filter(job => !foregroundOnly || !job.returned);
     for (const job of jobs) job.abort.abort();
     await waitWithin(Promise.allSettled(jobs.map(async job => { try { await job.task; } finally { await job.closed; } })), shellStopTimeoutMs);
-    for (const job of jobs) shellControllers.delete(job);
+    for (const job of jobs) {
+      job.stop?.();
+      shellControllers.delete(job);
+    }
   }
-  const shells = new Map();
-  function clean(value) {
-    let text = value;
-    for (const key of secrets) text = text.replaceAll(key, '<secret>');
-    return text;
-  }
+  const shells = new Map(), clean = createSecretCleaner(secrets);
+  const cleanAbort = raw => {
+    if (!secrets.size || typeof raw !== 'string' || !raw) return raw;
+    const { ready, pending } = clean.split(raw);
+    return ready + clean.finishPending(pending, true);
+  };
   const rates = new TokenRates('claude'), tally = createTally();
   let rateUsage = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, contextWindow: null, costUsdMicros: null, costEstimated: null };
+  let lastUsageAt = -Infinity, usageTimer = null, usagePending = false;
   let replaying = false;
+  const clearUsageTimer = () => { if (usageTimer) { timers.clearTimeout(usageTimer); usageTimer = null; } usagePending = false; };
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
     // Only a session that holds a secret has one to mask: without one the payload goes on as it is, never changed here.
@@ -94,9 +224,7 @@ function createClaudeSession(spec, emit, dependencies) {
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
   const requests = createRequests({ publish, isActive: () => turnId !== null, state: next => { if (!closed && !stopping) setState(next); } });
-  const captureReply = emit.captureReply && ((itemId, update) => {
-    emit.captureReply(turnId, itemId, typeof update.text === 'string' ? { ...update, text: clean(update.text) } : update);
-  });
+  const captureReply = emit.captureReply && ((itemId, update) => emit.captureReply(turnId, itemId, update));
   const normalize = createNormalizer(publish, clean, captureReply), policy = createPolicy(spec, audit);
   function publishRouting(run, observed) {
     if (routing || run.routingGeneration !== routingGeneration || observed === run.routingObserved) return;
@@ -146,14 +274,32 @@ function createClaudeSession(spec, emit, dependencies) {
     }
   }
   function tellConsumed() { for (const id of untold.splice(0)) receipt(id, 'consumed'); }
+  const publishRateUsage = (at = now()) => { clearUsageTimer(); lastUsageAt = at; publish('usage.updated', rateUsage); };
+  function scheduleRateUsage(message, at) {
+    if (message.type === 'stream_event' && message.event?.type === 'message_start') return;
+    const elapsed = Math.max(0, at - lastUsageAt);
+    if (elapsed >= USAGE_THROTTLE_MS) return publishRateUsage(at);
+    usagePending = true;
+    if (!usageTimer) {
+      usageTimer = timers.setTimeout(() => {
+        usageTimer = null;
+        if (usagePending && !closed && !stopping && turnId) publishRateUsage(now());
+        else usagePending = false;
+      }, USAGE_THROTTLE_MS - elapsed);
+      usageTimer?.unref?.();
+    }
+  }
   function begin(origin, clientMessageId) {
     turnId = randomUUID(); stream.turn(turnId);
     rates.nativeBegin(now());
+    clearUsageTimer(); lastUsageAt = -Infinity;
     rateUsage = { ...rateUsage, round: null };
     publish('turn.started', { origin, clientMessageId }); setState('running');
     tellConsumed();
   }
   function endTurn(outcome) {
+    if (usagePending) publishRateUsage();
+    else clearUsageTimer();
     publish('turn.completed', outcome);
     rates.nativeEnd(); turnId = null; stream.turn(null);
   }
@@ -232,8 +378,12 @@ function createClaudeSession(spec, emit, dependencies) {
         state: 'unavailable', limitsById: {}, resetCredits: null, ordinaryUsageAllowed: null, source: 'invalid_key' });
     }
     // A warning or a retry is only an observation. The CLI owns retries; only its final refusal stops input.
-    if (message.type !== 'result' || message.is_error !== true || run.interruptedInputs) return;
-    const notice = run.limitCandidate;
+    const hardLimit = message.type === 'result' && ['blocking_limit', 'rapid_refill_breaker'].includes(message.terminal_reason);
+    if (message.type !== 'result' || (message.is_error !== true && !hardLimit) || run.interruptedInputs) return;
+    const candidate = !message.terminal_reason || LIMIT_TERMINALS.has(message.terminal_reason) ? run.limitCandidate : null;
+    const terminalNotice = hardLimit
+      ? { code: 'rate_limited', resetsAtMs: limits?.notice?.resetsAtMs ?? null, message: LIMIT_MESSAGES.rate_limited } : null;
+    const notice = observed?.notice || candidate || terminalNotice;
     if (!notice) return;
     run.limitReason = refusalReason(notice.code); run.limitMessage = notice.message; run.quotaRejected = true;
     providerFailure = Object.assign(new Error(notice.message), { code: run.limitReason, beforeInput: true });
@@ -277,6 +427,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }).catch(() => {});
   }
   function streamFailure(run, next, code, message) {
+    normalize.flushPending();
     publish('error', { code, message, retryable: false, willRetry: false, stage: 'runtime' });
     requests.cancel(); unknownInput();
     if (turnId) endTurn(turnResult({}, { interrupted: !!run.interruptedInputs }));
@@ -330,7 +481,11 @@ function createClaudeSession(spec, emit, dependencies) {
           || message.type === 'stream_event' || message.type === 'user' && Array.isArray(message.message?.content) && message.message.content.some(block => block.type === 'tool_result')) run.executed = true;
         if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.model === '<synthetic>') run.synthetic = true;
         if (message.error === 'billing_error' && message.message?.model === '<synthetic>') run.billingRejected = true;
-        if (hasModelReply(message)) run.modelReplied = true;
+        if (hasModelReply(message)) {
+          run.modelReplied = true;
+          // Clear a rate-limit candidate only after a completed non-error assistant reply, not a single streamed delta.
+          if (message.type === 'assistant' && !message.isSidechain && !message.error) run.limitCandidate = null;
+        }
         if (message.type === 'assistant' && !message.parent_tool_use_id && message.message?.usage) {
           run.lastUsage = tokensOf(message.message.usage); run.lastModel = message.message.model;
         }
@@ -343,7 +498,8 @@ function createClaudeSession(spec, emit, dependencies) {
           }
           beginReply(run, message);
         }
-        if (rates.nativeClaude(message, now())) publish('usage.updated', rateUsage);
+        const rateAt = now();
+        if (rates.nativeClaude(message, rateAt)) scheduleRateUsage(message, rateAt);
         const context = normalize(message, { live: true });
         if (message.type !== 'result' || message.parent_tool_use_id) continue;
         const resultId = message.uuid || message.result_index;
@@ -368,6 +524,7 @@ function createClaudeSession(spec, emit, dependencies) {
         const contextTokens = lastUsage && [lastUsage.input, lastUsage.cachedInput, lastUsage.cacheWrite, lastUsage.output].every(value => value !== null)
           ? lastUsage.input + lastUsage.cachedInput + lastUsage.cacheWrite + lastUsage.output : null;
         const modelWindow = message.modelUsage?.[run.lastModel]?.contextWindow;
+        clearUsageTimer(); lastUsageAt = now();
         publish('usage.updated', { ...entry.snapshot, ...(Number.isSafeInteger(modelWindow) && modelWindow > 0 ? { contextWindow: modelWindow } : {}), contextTokens, round: tokensOf(message.usage) });
         if (entry.deltaUsdMicros > 0) onCost({ ...entry, spec: { ...spec, model: run.model || spec.model }, providerSessionId: providerId });
         requests.cancel();
@@ -426,7 +583,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (turnId || spec.owner !== 'dispatch') {
           closed = true;
           streamFailure(run, 'disconnected', 'sdk_failed', 'Claude Code 连接已断开。');
-        } else { unknownInput(); requests.cancel(); setState('stopped'); }
+        } else { normalize.flushPending(); unknownInput(); requests.cancel(); setState('stopped'); }
       }
     } catch (error) {
       // close()/idle retirement may reject iteration with AbortError. Its accounting was already settled above.
@@ -434,6 +591,7 @@ function createClaudeSession(spec, emit, dependencies) {
         if (!closed) {
           if (run.interruptedInputs) {
             if (!turnId) begin('automatic', null);
+            normalize.flushPending();
             endTurn(turnResult({}, { interrupted: true })); idle = true;
             requests.cancel(); unknownInput();
           } else {
@@ -448,7 +606,7 @@ function createClaudeSession(spec, emit, dependencies) {
       for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
       publish('context.compacting', { active: false });
       cancelQuery(run, 'ended');
-      secrets.delete(run.key); if (active === run) active = null;
+      if (active === run) active = null;
       if (idle && !closed && !stopping) setState('idle');
     }
   }
@@ -542,10 +700,10 @@ function createClaudeSession(spec, emit, dependencies) {
       observe({ kind: 'identity', observed: run.generation, via: billingOf(run) });
       if (closed || stopping || run.closing) throw new Error('会话已停止。');
       if (!prepareOnly && !canContinue()) {
-        cancelQuery(run, 'path_changed'); secrets.delete(key); return null;
+        cancelQuery(run, 'path_changed'); return null;
       }
     } catch (error) {
-      cancelQuery(run, 'startup'); secrets.delete(key);
+      cancelQuery(run, 'startup');
       if (stopping || closed) throw new Error('会话已停止。');
       const failure = startupFailure(error, { stderr: run.stderr.text(), key });
       if (observing) throw failure;
@@ -689,7 +847,10 @@ function createClaudeSession(spec, emit, dependencies) {
     if (closing) return closing;
     // Cleanup after a disconnect must not tell the host to clear the saved conversation.
     const disconnected = state === 'disconnected';
+    if (usagePending) publishRateUsage();
+    else clearUsageTimer();
     stopping = true;
+    normalize.flushPending();
     remoteAbort.abort();
     closing = (async () => {
       await stopShells();
@@ -829,10 +990,17 @@ function createClaudeSession(spec, emit, dependencies) {
       if (!oldest) throw new Error('会话消息过多，请启动新会话。');
       shells.delete(oldest[0]);
     }
+    // A command can run before the first query, or bill the plan while a key is saved: its output hides that key all the same.
+    // It needs no key itself, so one that cannot be read must not stop it.
+    let savedKey = null;
+    try { savedKey = credentials?.read(); } catch {}
+    if (savedKey) secrets.add(savedKey);
     shellAbort = new AbortController();
-    const job = { abort: shellAbort }; shellControllers.add(job);
+    let savedOutput = '', savedExitCode = null, notified = false, abandoned = false;
     const itemId = `shell:${clientMessageId}`, abort = shellAbort;
-    let savedOutput = '', savedExitCode = null, notified = false;
+    const deltas = createShellDeltas(itemId, timers, publish, clean);
+    const job = { abort: shellAbort, stop() { if (stopping) abandoned = true; deltas.stop({ flushPending: true, abort: true }); } };
+    shellControllers.add(job);
     const card = (status, output = savedOutput, exitCode = savedExitCode, extra = {}) => {
       savedOutput = output; savedExitCode = exitCode;
       publish('item.upsert', { kind: 'command', status, content: { command, cwd: spec.cwd, output, exitCode, ...extra } }, { itemId });
@@ -853,12 +1021,16 @@ function createClaudeSession(spec, emit, dependencies) {
     // The owner's own command: the session's env without the planner's shims (shellEnv), so a typed claude is the real CLI. An SSH
     // project's runs on the server, in its folder, on the environment the server's Claude Code runs on.
     const run = remote ? remoteShell(remote.connection) : runCommand;
-    const task = run({ cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal,
-      output: ({ stdout, stderr, combined }) => card('running', combined ?? stdout + stderr) }).then(async result => {
+    const task = run({ cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal, clean,
+      output: chunk => deltas.push(chunk, (full, piece) => { savedOutput = full ?? savedOutput + piece; }) }).then(async result => {
+      const aborted = result.exitCode === null || abort.signal.aborted;
+      deltas.stop({ abort: aborted });
       job.closed = result.closed;
       job.returned = true;
       void result.closed.then(() => shellControllers.delete(job));
-      card(result.exitCode === 0 ? 'completed' : result.exitCode === null ? 'interrupted' : 'failed', result.combined ?? result.stdout + result.stderr, result.exitCode);
+      if (closed || abandoned) return { exitCode: result.exitCode };
+      const rawOutput = result.combined ?? result.stdout + result.stderr;
+      card(result.exitCode === 0 ? 'completed' : result.exitCode === null ? 'interrupted' : 'failed', aborted ? cleanAbort(rawOutput) : rawOutput, result.exitCode);
       if (!abort.signal.aborted && result.exitCode !== null) {
         // Terminal success rows omit initial empty lines and trailing whitespace,
         // while preserving leading spaces; raw streams and card output stay intact.
@@ -871,7 +1043,14 @@ function createClaudeSession(spec, emit, dependencies) {
         if (delivery.status === 'rejected') throw new Error(notSent);
       }
       return { exitCode: result.exitCode };
-    }).catch(error => { if (job.returned) throw rejected(error); card('failed'); throw error; }).finally(() => {
+    }).catch(error => {
+      deltas.stop({ abort: true });
+      if (closed || abandoned) throw error;
+      if (job.returned) throw rejected(error);
+      card('failed', cleanAbort(savedOutput));
+      throw error;
+    }).finally(() => {
+      deltas.stop();
       shells.get(clientMessageId).settled = true;
       // A command that never started has nothing left to stop: only a returned one stays until its process has closed.
       if (!job.returned) shellControllers.delete(job);
@@ -934,4 +1113,4 @@ function createClaudeSession(spec, emit, dependencies) {
     connection, interrupt,
   };
 }
-module.exports = { createClaudeSession, inputQueue };
+module.exports = { createClaudeSession, createSecretCleaner, inputQueue };

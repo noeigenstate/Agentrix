@@ -187,3 +187,73 @@ test('a refusal stops only its own turn: a later automatic turn the provider acc
   assert.equal((await session.send({ clientMessageId: 'next', text: 'continue' })).status, 'queued'); await delivered;
   assert.equal(f.fake.calls.length, 1, 'the next message goes to the same query');
 });
+
+test('a transient rate limit cleared by a real model reply or non-limit terminal error never becomes a quota refusal', { timeout: 15000 * timeoutScale }, async t => {
+  for (const replied of [true, false]) {
+    const terminalId = randomUUID(), f = fixture(t, { auto: false }), session = f.create('gui', { terminalId });
+    await session.start();
+    const consumed = f.wait(event => event.type === 'routing.updated');
+    await session.send({ clientMessageId: 'first', text: 'offline input' }); await consumed;
+    f.fake.emit({ type: 'assistant', error: 'rate_limit', user_message_uuid: 'first', message: { model: '<synthetic>', content: [{ type: 'text', text: 'retrying' }] } });
+    if (replied) {
+      f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: 'first',
+        message: { id: 'real-1', model: 'fake-model', content: [{ type: 'text', text: 'Real progress' }] } });
+    }
+    const completed = f.wait(event => event.type === 'turn.completed');
+    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'first', subtype: 'error_during_execution', is_error: true,
+      terminal_reason: replied ? 'api_error' : 'prompt_too_long', total_cost_usd: 0.05, usage: { input_tokens: 10, output_tokens: 5 } });
+    const outcome = await completed;
+    assert.equal(outcome.payload.status, 'failed');
+    assert.doesNotMatch(outcome.payload.message, /速率限制/);
+    assert.equal(f.events.some(event => event.type === 'error' && event.payload.code === 'rate_limited'), false);
+    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, 'ready');
+    assert.equal(f.fake.closes.length, 0, 'unrelated error keeps the query open');
+    assert.equal((await session.send({ clientMessageId: 'second', text: 'continue' })).status, 'queued');
+  }
+});
+
+test('a single streamed retry char does not clear a rate-limit candidate and blocking_limit always triggers rate_limited', { timeout: 15000 * timeoutScale }, async t => {
+  for (const recoveredFirst of [false, true]) {
+    const terminalId = randomUUID(), f = fixture(t, { auto: false }), session = f.create('gui', { terminalId });
+    await session.start();
+    const consumed = f.wait(event => event.type === 'routing.updated');
+    await session.send({ clientMessageId: 'first', text: 'offline input' }); await consumed;
+    f.fake.emit({ type: 'assistant', error: 'rate_limit', user_message_uuid: 'first', message: { model: '<synthetic>', content: [{ type: 'text', text: 'retrying' }] } });
+    if (recoveredFirst) {
+      f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: 'first',
+        message: { id: 'real-1', model: 'fake-model', content: [{ type: 'text', text: 'Real progress' }] } });
+    } else {
+      f.fake.emit({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'x' } } });
+    }
+    const completed = f.wait(event => event.type === 'turn.completed');
+    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'first', subtype: 'error_during_execution', is_error: true,
+      terminal_reason: 'blocking_limit', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+    await completed;
+    assert.equal(f.events.filter(event => event.type === 'error' && event.payload.code === 'rate_limited').length, 1);
+    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, 'rate_limited');
+    await assert.rejects(session.send({ clientMessageId: 'later', text: 'must not reach CLI' }), { code: 'rate_limited' });
+  }
+});
+
+test('a synthetic non-limit assistant error does not clear a rate-limit candidate; only a genuine complete model reply clears it', { timeout: 15000 * timeoutScale }, async t => {
+  for (const replied of [false, true]) {
+    const terminalId = randomUUID(), f = fixture(t, { auto: false }), session = f.create('gui', { terminalId });
+    await session.start();
+    const consumed = f.wait(event => event.type === 'routing.updated');
+    await session.send({ clientMessageId: 'first', text: 'offline input' }); await consumed;
+    f.fake.emit({ type: 'assistant', error: 'rate_limit', user_message_uuid: 'first', message: { model: '<synthetic>', content: [{ type: 'text', text: 'retrying' }] } });
+    f.fake.emit({ type: 'assistant', error: 'server_error', user_message_uuid: 'first', message: { model: '<synthetic>', content: [{ type: 'text', text: 'temporary error' }] } });
+    if (replied) {
+      f.fake.emit({ type: 'assistant', uuid: randomUUID(), user_message_uuid: 'first',
+        message: { id: 'real-after-err', model: 'fake-model', content: [{ type: 'text', text: 'Recovered reply' }] } });
+    }
+    const completed = f.wait(event => event.type === 'turn.completed');
+    f.fake.emit({ type: 'result', uuid: randomUUID(), user_message_uuid: 'first', subtype: 'error_during_execution', is_error: true,
+      terminal_reason: 'api_error', total_cost_usd: 0, usage: { input_tokens: 0, output_tokens: 0 } });
+    await completed;
+    assert.equal(f.events.filter(event => event.type === 'error' && event.payload.code === 'rate_limited').length, replied ? 0 : 1);
+    assert.equal(f.runtime.apiState('p', null, 'gui', terminalId).status, replied ? 'ready' : 'rate_limited');
+    if (replied) assert.equal((await session.send({ clientMessageId: 'next', text: 'continue' })).status, 'queued');
+    else await assert.rejects(session.send({ clientMessageId: 'next', text: 'blocked' }), { code: 'rate_limited' });
+  }
+});

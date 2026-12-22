@@ -5,7 +5,7 @@ const { spawn, execFile } = require('node:child_process');
 const { randomUUID, createHash } = require('node:crypto');
 const { homedir, tmpdir, constants: { signals } } = require('node:os');
 const { createRpc, LOADING_DEADLINE, OPEN_DEADLINE, tierOfFast, fastFromTier, requestWithServiceTier } = require('./codex-rpc.cjs');
-const { createEvents, itemPayload, settleReplayed, turnCompletion, inlineImage, userContent } = require('./events.cjs');
+const { createEvents, turnCompletion, inlineImage, userContent } = require('./events.cjs');
 const { createRequests } = require('./requests.cjs');
 const { mergeLimits, accountConnection, restrictedLimits } = require('./account.cjs');
 const { assertCompatible, probeCapabilities, refusalCategory, commandName, builtinCommands, unsupported } = require('./compatibility.cjs');
@@ -26,8 +26,7 @@ const { guardHookCommand, guardThreadConfig, guardTrust, createGuardCache, runGu
 const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your messages while you work. Send no intermediary updates, '
   + 'preambles or progress commentary: start with your tools, and report once, when you hand back.';
 let sharedGuardCache;
-// A resumed conversation reads back this many of its newest generated pictures at once; older ones wait for the reader.
-const RECENT_PICTURES = 6;
+const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
 
 // What the owner's own session may do without asking (Settings.codexPermissions, and /permissions for one session): what
 // thread/start is given. 'config' gives nothing, so the CLI's own configuration decides. The names are electron/codex-permissions.cjs's
@@ -376,7 +375,27 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let releasedThreadId = null;
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
-      let accountRead = null, historyCursor = null;
+      let accountRead = null, historyPages = null;
+      const liveTurnIds = new Set(), liveItemIds = new Set(), liveClientIds = new Set();
+      let startingPending = false, startingFingerprint = null;
+      const noteLiveTurn = turn => {
+        if (typeof turn?.id === 'string' && turn.id) liveTurnIds.add(turn.id);
+        if (typeof turn?.rootTurnId === 'string' && turn.rootTurnId) liveTurnIds.add(turn.rootTurnId);
+      };
+      const liveState = {
+        turnIds: liveTurnIds, itemIds: liveItemIds, clientIds: liveClientIds,
+        isStarting: () => startingPending, startingFingerprint: () => startingFingerprint, echoFingerprint,
+      };
+      function getHistoryPages() {
+        historyPages ??= loadHistoryPages().createHistoryPages({
+          spec, events, render, translate, live: liveState,
+          request: (method, params, deadline) => startupRequest(rpc, method, params, deadline),
+          isAvailable: () => !closed && !!rpc && !!events.binding.providerSessionId,
+          isClosed: () => closed,
+          isRpcClosed: () => !rpc || rpc.closed,
+        });
+        return historyPages;
+      }
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null;
       let routing = null, routingGeneration = 0, updatingRoute = null, startingTurn = null, stoppingTurn = null;
       // Plain stops so far: one covers every input sent before it (interrupt).
@@ -427,10 +446,14 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       // runs one turn at a time, so a completion that names another turn is a late one of a turn a newer one replaced: it ends nothing.
       const turnId = turn => manualCommand === 'review' && turn?.rootTurnId ? turn.rootTurnId : turn?.id;
       function started(turn) {
+        const raw = turn;
         if (turnId(turn) !== turn?.id) turn = { ...turn, id: turnId(turn) };
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
         // The acknowledgement still counts as delivery if the process exited in the same read.
-        if (closed || state === 'disconnected' || finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
+        if (closed || state === 'disconnected') return;
+        noteLiveTurn(raw);
+        startingPending = false; startingFingerprint = null;
+        if (finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
         startingTurn?.resolve();
         const entry = receipts.get(clientMessageId);
@@ -449,6 +472,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function sendTurn(params) {
         const requested = tierOfFast(spec.fast), generation = routingGeneration;
         const starting = startingTurn = Promise.withResolvers();
+        startingPending = true;
+        startingFingerprint = receipts.get(params.clientUserMessageId)?.echoFingerprint ?? null;
         try {
           const { result, serviceTier } = await requestWithServiceTier(value => {
             if (generation !== routingGeneration) throw new Error('routing_changed');
@@ -465,7 +490,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           started(result.turn);
         } finally {
           starting.resolve();
-          if (startingTurn === starting) startingTurn = null;
+          if (startingTurn === starting) { startingTurn = null; startingPending = false; startingFingerprint = null; }
         }
       }
       // Steered items can omit clientId. Match within the named turn, in send order for identical inputs, and keep
@@ -538,6 +563,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (['thread/closed', 'thread/unsubscribed'].includes(method) && params.threadId === permissionProbe?.target.thread.id) permissionProbe = null;
         if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
         if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
+        if (method.startsWith('item/')) {
+          if (typeof params.turnId === 'string' && params.turnId) liveTurnIds.add(params.turnId);
+          else if (typeof (params.item?.id ?? params.itemId) === 'string' && (params.item?.id ?? params.itemId)) liveItemIds.add(params.item?.id ?? params.itemId);
+        }
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
           || ['thread/tokenUsage/updated', 'turn/plan/updated', 'turn/diff/updated'].includes(method))) executionSeen = true;
         if (method === 'skills/changed') { ++skillsGeneration; skills = null; skillsRead = null; }
@@ -561,7 +590,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (limited && outcome.terminalReason === 'usageLimitExceeded') {
             const entry = receipts.get(clientMessageId);
             const safe = !executionSeen && !currentUsage && Array.isArray(turn.items) && turn.items.length === 0 && entry?.input
-              && ['queued', 'delivered'].includes(entry.status) && !entry.retried;
+              && entry.turnId === id && ['queued', 'delivered'].includes(entry.status) && !entry.retried;
             if (!entry?.retried) void resetLimit(safe ? entry : null, id);
           }
           releaseTurnInputs(turnEntries, resetRetry?.entry);
@@ -605,7 +634,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           if (!message) return;
           if (result.auditFailed) message += translate('自动重置的日志未能保存。');
           const retry = result.confirmed && entry && !entry.retried && ['queued', 'delivered'].includes(entry.status)
-            && events.binding.turnId === retryTurnId && !active && state === 'idle';
+            && events.binding.turnId === retryTurnId && !active && !startingTurn && state === 'idle';
           if (result.confirmed) message += translate(retry ? '正在继续本条消息。' : '现在可以继续发送消息。');
           if (!reused || retry) events.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: reused ? translate('正在继续本条消息。') : message,
             resetCredit: { status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, confirmed: !!result.confirmed } } }, { itemId: randomUUID() });
@@ -828,7 +857,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           }
           acceptThread(result, options, { threadId, resumed, resuming, tmpdirEnv: env.TMPDIR });
           // Dispatch needs the resumed model context, not a copy of its historical output.
-          if (resumed && spec.owner !== 'dispatch' && !reopening) { stage = 'history'; await replayHistory(); }
+          if (resumed && spec.owner !== 'dispatch' && !reopening) { stage = 'history'; await getHistoryPages().replayHistory(); }
           assertOpen();
           if (rpc.closed) throw Object.assign(new Error('disconnected'), { code: 'disconnected' });
           // No setting keeps a global rules file out: the session starts, and the owner is told it applies to every project.
@@ -847,110 +876,6 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try { await shutdown(error); } catch {}
           throw error;
         }
-      }
-      const isVisiblePayload = payload => {
-        if (!payload) return false;
-        if (payload.kind === 'user-message') return payload.content?.internal !== true;
-        return payload.kind === 'agent-message' || payload.kind === 'plan';
-      };
-      async function requestTurnsPage(cursor, limit, maxPageLimit) {
-        let current = limit;
-        while (true) {
-          try {
-            const page = await startupRequest(rpc, 'thread/turns/list', {
-              threadId: events.binding.providerSessionId, cursor, limit: current, sortDirection: 'desc', itemsView: 'full',
-            }, OPEN_DEADLINE);
-            if (!Array.isArray(page?.data)) throw new Error('invalid_history');
-            return { page, nextLimit: Math.min(maxPageLimit, current * 2), droppedBytes: null };
-          } catch (error) {
-            if (error.code !== 'history_frame_limit') throw error;
-            if (current > 1) { current = Math.max(1, Math.floor(current / 2)); continue; }
-            // A single enormous turn cannot fit the display budget. Advance using metadata, keeping the session usable.
-            const page = await startupRequest(rpc, 'thread/turns/list', {
-              threadId: events.binding.providerSessionId, cursor, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded',
-            }, OPEN_DEADLINE);
-            if (!Array.isArray(page?.data)) throw new Error('invalid_history');
-            return { page, nextLimit: Math.min(maxPageLimit, 2), droppedBytes: error.bytes };
-          }
-        }
-      }
-      async function replayHistory() {
-        const boundedInitial = Number.isSafeInteger(spec.initialReplayLimit) && spec.initialReplayLimit > 0;
-        const targetItems = boundedInitial ? Math.min(spec.initialReplayLimit, 1000) : 1000;
-        const maxPageLimit = boundedInitial ? Math.min(20, targetItems) : 50;
-        const history = [], cursors = new Set();
-        let limit = maxPageLimit, bytes = 0, turns = 0, pictures = 0;
-        historyCursor = null;
-        while (history.length < targetItems && turns < 1000) {
-          const before = history.length;
-          try {
-            const { page, nextLimit, droppedBytes } = await requestTurnsPage(historyCursor, limit, maxPageLimit);
-            if (droppedBytes !== null) events.publish('item.dropped', { reason: 'too_large', bytes: droppedBytes }, { replay: true });
-            limit = nextLimit;
-            for (const turn of page.data) {
-              ++turns;
-              for (const item of [...(turn.items || [])].reverse()) {
-                // History comes newest first: its newest generated pictures are read back now, older ones when asked.
-                let mode = null;
-                const picture = image => render(image, mode = pictures++ < RECENT_PICTURES ? 'history' : 'later');
-                const serialized = JSON.stringify({ payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status), itemId: item.id, turnId: turn.id, mode });
-                const size = Buffer.byteLength(serialized) + 1024;
-                if (history.length >= 1000 || bytes + size > 4 * 1024 * 1024) { turns = 1000; break; }
-                // Detach bounded text slices from the large provider frame before retaining them.
-                history.push(JSON.parse(serialized)); bytes += size;
-              }
-              if (turns >= 1000) break;
-            }
-            historyCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
-          } catch (error) {
-            if (closed || rpc.closed) throw error;
-            // The thread is already bound. Keep the pages we read and the cursor for the missing page.
-            history.length = before;
-            events.publish('error', { code: 'history_unavailable', message: translate('暂时无法读取历史消息，可以继续对话。'),
-              stage: 'history', retryable: true, willRetry: false });
-            break;
-          }
-          if (!historyCursor) break;
-          cursors.add(historyCursor);
-        }
-        for (const item of history.reverse()) if (events.publish('item.upsert', item.payload, { itemId: item.itemId, turnId: item.turnId, replay: true }) && item.mode) events.settle(item.itemId, item.mode);
-      }
-      async function loadOlderHistory({ cursor: startCursor, limit: requested = 20 } = {}) {
-        if (closed || !rpc || !events.binding.providerSessionId) throw new Error('session_unavailable');
-        if (typeof startCursor !== 'string' || !startCursor) throw new Error('invalid_cursor');
-        const targetVisible = Number.isSafeInteger(requested) && requested > 0 ? Math.min(requested, 100) : 20;
-        const maxRaw = targetVisible * 4, maxPageLimit = Math.min(20, targetVisible);
-        const collected = [], cursors = new Set([startCursor]);
-        let cursor = startCursor, limit = maxPageLimit, bytes = 0, visible = 0, nextCursor = null;
-        while (visible < targetVisible && collected.length < maxRaw && bytes < 4 * 1024 * 1024) {
-          const { page, nextLimit, droppedBytes } = await requestTurnsPage(cursor, limit, maxPageLimit);
-          if (closed) throw new Error('session_closed');
-          if (droppedBytes !== null) {
-            collected.push({ type: 'item.dropped', payload: { reason: 'too_large', bytes: droppedBytes }, itemId: null, turnId: null, occurredAtMs: null });
-            ++visible;
-          }
-          limit = nextLimit;
-          nextCursor = page.nextCursor && !cursors.has(page.nextCursor) ? page.nextCursor : null;
-          for (const turn of page.data) {
-            for (const item of [...(turn.items || [])].reverse()) {
-              const picture = image => render(image, 'later');
-              const serialized = JSON.stringify({
-                type: 'item.upsert',
-                payload: settleReplayed(itemPayload(item, true, picture, translate), turn.status),
-                itemId: item.id, turnId: turn.id, occurredAtMs: null,
-              });
-              const size = Buffer.byteLength(serialized) + 1024;
-              if (collected.length >= 1000 || bytes + size > 4 * 1024 * 1024) { bytes = 4 * 1024 * 1024; break; }
-              const entry = JSON.parse(serialized);
-              collected.push(entry); bytes += size;
-              if (isVisiblePayload(entry.payload)) ++visible;
-            }
-            if (bytes >= 4 * 1024 * 1024) break;
-          }
-          if (!nextCursor) break;
-          cursors.add(nextCursor); cursor = nextCursor;
-        }
-        return { events: collected.reverse(), nextCursor };
       }
       function inputReceipt(id, status, turnId = events.binding.turnId) {
         const entry = receipts.get(id);
@@ -984,6 +909,23 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         inputReceipt(id, status);
         if (error.uncertain) setState('disconnected', 'input_delivery_unknown');
         return { clientMessageId: id, status, ...(!error.uncertain && error.code === -32602 ? { reason: 'worker_ended' } : {}) };
+      }
+      async function fallbackFromSteer(error, entry, clientId, userInput, base, generation, stop) {
+        // A steer refused after a plain stop is never started again as a turn of its own.
+        if (error.uncertain || error.code !== -32602 || generation !== routingGeneration || stop !== stops) throw error;
+        const read = await rpc.request('thread/read', { threadId: events.binding.providerSessionId, includeTurns: false });
+        const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
+        if (generation !== routingGeneration || stop !== stops) throw error;
+        const previous = page?.data?.find(turn => turn.id === entry.turnId);
+        if (read?.thread?.id !== events.binding.providerSessionId || read.thread.status?.type !== 'idle' || !['completed', 'failed', 'interrupted'].includes(previous?.status)) throw error;
+        // Only an explicit rejected steer plus an idle thread proves the input did not execute.
+        notification('turn/completed', { turn: previous });
+        if (active || startingTurn) throw error;
+        delete entry.turnId;
+        turnEntries.add(entry);
+        if (canReset) entry.input = userInput;
+        clientMessageId = clientId; origin = 'user';
+        await sendTurn(base);
       }
       function send(input) {
         const imageValid = value => inlineImage(value) || spec.owner === 'dispatch' && typeof value === 'string' && path.isAbsolute(value);
@@ -1029,26 +971,19 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (stop !== stops) throw Object.assign(new Error('stopped'), { code: 'stopped' });
             const steering = active, generation = routingGeneration;
             const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
+            liveClientIds.add(clientId);
             if (steering) entry.turnId = events.binding.turnId;
             entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
             if (canReset) entry.input = userInput;
-            clientMessageId = clientId; origin = 'user';
             const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
             let result, newTurn = !steering;
-            try { result = steering ? await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId }) : await sendTurn(base); }
-            catch (error) {
-              // A steer refused after a plain stop is never started again as a turn of its own.
-              if (!steering || error.uncertain || error.code !== -32602 || generation !== routingGeneration || stop !== stops) throw error;
-              const read = await rpc.request('thread/read', { threadId: events.binding.providerSessionId, includeTurns: false });
-              const page = await rpc.request('thread/turns/list', { threadId: events.binding.providerSessionId, limit: 1, sortDirection: 'desc', itemsView: 'notLoaded' });
-              if (generation !== routingGeneration || stop !== stops) throw error;
-              const previous = page?.data?.find(turn => turn.id === entry.turnId);
-              if (read?.thread?.id !== events.binding.providerSessionId || read.thread.status?.type !== 'idle' || !['completed', 'failed', 'interrupted'].includes(previous?.status)) throw error;
-              // Only an explicit rejected steer plus an idle thread proves the input did not execute.
-              notification('turn/completed', { turn: previous });
-              turnEntries.add(entry);
-              if (canReset) entry.input = userInput;
-              newTurn = true; await sendTurn(base);
+            try {
+              if (steering) result = await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId });
+              else { clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
+            } catch (error) {
+              if (!steering) throw error;
+              await fallbackFromSteer(error, entry, clientId, userInput, base, generation, stop);
+              newTurn = true;
             }
             if (!newTurn && result?.turnId !== entry.turnId) throw Object.assign(new Error('invalid_steer_response'), { uncertain: true });
             // An accepted notice releases its hold immediately. Owner and worker consumption follows the echoed item.
@@ -1247,7 +1182,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (name === 'compact' && argument) throw new Error(translate('这个命令不接受参数。'));
         if (!name && !argument) throw new Error(translate('请输入要运行的命令。'));
         const entry = receipts.get(id); turnEntries.add(entry);
-        clientMessageId = id; origin = 'user'; manualCommand = name || 'shell';
+        clientMessageId = id; origin = 'user'; manualCommand = name || 'shell'; startingPending = true;
         const previousTurn = events.binding.turnId;
         try {
           const params = { threadId: events.binding.providerSessionId };
@@ -1266,7 +1201,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           inputReceipt(id, 'consumed'); return { clientMessageId: id, status: 'consumed' };
         } catch (error) {
           turnEntries.delete(entry);
-          manualCommand = null; events.publish('context.compacting', { active: false });
+          manualCommand = null; startingPending = false; events.publish('context.compacting', { active: false });
           const uncertain = error.uncertain || events.binding.turnId !== previousTurn;
           if (uncertain) { inputReceipt(id, 'unknown'); setState('disconnected', 'input_delivery_unknown'); }
           throw Object.assign(new Error(translate('命令未能确认执行，请查看会话状态。')), { uncertain });
@@ -1315,6 +1250,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function shutdown(failure) {
         if (closed) return;
         closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort();
+        historyPages?.clear();
+        liveTurnIds.clear(); liveItemIds.clear(); liveClientIds.clear(); startingPending = false; startingFingerprint = null;
         stoppingTurn?.reject(new Error('session_closed'));
         if (!failure) setState('stopping');
         requests?.cancelAll();
@@ -1417,7 +1354,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         readUsage: async () => connected().request('account/usage/read', {}),
         history: async cursor => connected().request('thread/turns/list', { threadId: events.binding.providerSessionId, cursor: cursor || null, limit: 50, sortDirection: 'desc',
           itemsView: 'full' }, OPEN_DEADLINE),
-        historyCursor: () => historyCursor, loadOlderHistory,
+        historyCursor: () => historyPages?.cursor() ?? null,
+        loadOlderHistory: options => {
+          if (closed || !rpc || !events.binding.providerSessionId) return Promise.reject(new Error('session_unavailable'));
+          return getHistoryPages().loadOlderHistory(options);
+        },
         get pid() { return child?.pid; }, get threadResponse() { return threadResponse; },
       };
     },

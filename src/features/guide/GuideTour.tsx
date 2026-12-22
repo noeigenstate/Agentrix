@@ -25,8 +25,10 @@ function openList() {
   return id ? document.getElementById(id) : null;
 }
 // Where a list begins: as laid out, whatever its entrance animation draws, and inside the pane, which clips a list taller than itself.
+// A list with no such parent or outside a pane (either can go while the list closes) begins where it is drawn.
 function listTop(list: HTMLElement, pad: number) {
-  const parent = list.offsetParent!, pane = list.closest('.terminal-split-body')!;
+  const parent = list.offsetParent, pane = list.closest('.terminal-split-body');
+  if (!parent || !pane) return list.getBoundingClientRect().top;
   return Math.max(parent.getBoundingClientRect().top + parent.clientTop + list.offsetTop, pane.getBoundingClientRect().top + pad);
 }
 

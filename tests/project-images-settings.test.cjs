@@ -5,6 +5,7 @@ const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
+const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const nodes = node => Array.isArray(node) ? node.flatMap(nodes) : React.isValidElement(node) ? [node, ...nodes(node.props.children)] : [];
 const image = 'data:image/png;base64,aW1hZ2U=';
@@ -71,6 +72,11 @@ function settingsDialogFixture(t, props = {}) {
     useState(value) { const index = cursor++; if (!(index in slots)) slots[index] = value; return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }]; },
     useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
     useEffect(callback) { const index = cursor++; if (!(index in slots)) { slots[index] = true; callback(); } },
+    useLayoutEffect(run, deps) {
+      const index = cursor++, last = slots[index];
+      if (last && deps.every((value, at) => Object.is(value, last.deps[at]))) return;
+      last?.stop?.(); slots[index] = { deps, stop: run() };
+    },
     useMemo(build, deps) {
       const index = cursor++, last = slots[index];
       if (!last || deps.some((value, at) => !Object.is(value, last.deps[at]))) slots[index] = { value: build(), deps };
@@ -152,6 +158,30 @@ test('sidebar arrow navigation leaves thumbnail management and returns to the or
   assert.equal(h.tab('terminal').props['aria-current'], 'page'); assert.equal(h.section('project-images').props.hidden, true);
   h.find(node => node.type === 'nav').props.onKeyDown({ key: 'ArrowUp', preventDefault() { prevented++; } });
   assert.equal(h.title(), '外观'); assert.equal(h.section('appearance').props.hidden, false); assert.equal(prevented, 2); assert.deepEqual(h.updates, []);
+});
+
+test('Home and End go to the first and the last category, and any other key is left alone', t => {
+  const h = settingsDialogFixture(t); let prevented = 0;
+  const press = key => { h.find(node => node.type === 'nav').props.onKeyDown({ key, preventDefault() { prevented++; } }); return h.title(); };
+  assert.deepEqual([press('End'), press('ArrowDown'), press('ArrowUp'), press('Home'), press('a')], ['更新与关于', '外观', '更新与关于', '外观', '外观']);
+  assert.equal(prevented, 4);
+});
+
+test('the first look at a page shows its first row at once and the others one in each frame; left early it starts over, and seen whole it stays whole', t => {
+  let frames = [];
+  stubGlobals(t, { requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: () => { frames = []; } });
+  const h = settingsDialogFixture(t), tick = () => { const due = frames; frames = []; due.forEach(run => run()); };
+  const row = () => ({ style: { removeProperty(name) { delete this[name]; } } });
+  const pages = Object.fromEntries(['appearance', 'terminal', 'about'].map(id => [`#settings-${id}`, { children: [row(), row(), row()] }]));
+  h.find(node => node.props.className === 'settings-pane').props.ref.current = { scrollTo() {}, querySelector: id => pages[id] };
+  const look = id => { h.tab(id).props.onClick(); h.render(); }, shown = id => pages[`#settings-${id}`].children.map(({ style }) => style.display !== 'none');
+  look('terminal'); assert.deepEqual(shown('terminal'), [true, false, false], 'the click lays out one row');
+  tick(); tick(); assert.deepEqual(shown('terminal'), [true, true, false]);
+  look('about'); assert.deepEqual([shown('terminal'), shown('about')], [[true, true, true], [true, false, false]], 'left early, no row stays hidden');
+  look('terminal'); assert.deepEqual(shown('terminal'), [true, false, false], 'and its rows were not all laid out yet');
+  tick(); tick(); tick(); assert.deepEqual(shown('terminal'), [true, true, true]);
+  look('appearance'); assert.deepEqual(shown('appearance'), [true, true, true], 'the page the dialog opened on was seen');
+  look('terminal'); assert.deepEqual([shown('terminal'), frames.length], [[true, true, true], 0]);
 });
 
 test('appearance thumbnail management accepts existing SettingsDialog callers without a projects prop', t => {

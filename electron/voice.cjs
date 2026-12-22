@@ -88,6 +88,22 @@ const fileBytes = files => files.reduce((total, file) => total + file.size, 0);
 const missing = () => ({ phase: 'missing', percent: 0, error: null });
 const PAUSED = '下载已暂停，下次启动会继续。';
 const CORRECTOR_NOT_READY = '本地纠错模型尚未就绪。';
+// Driver, process or GPU device faults trip the GPU breaker permanently; transient HTTP/timeout errors do not.
+const GPU_FATAL_ERROR = new RegExp([
+  'llama-server (?:exited|could not start|did not start)',
+  '\\b(?:vulkan|metal|cuda|opencl|rocm|directml|driver)\\b',
+  'ggml_(?:vk|metal|cuda|sycl)',
+  'vk(?:error|result)',
+  'device\\s+lost',
+  'out\\s+of\\s+(?:device\\s+)?memory',
+  'gpu\\s+(?:error|crash|fault|hang|reset|device)',
+].join('|'), 'i');
+
+function isGpuFatalError(error, server) {
+  if (server?.exited || error?.gpuFatal === true) return true;
+  const message = `${error?.message || ''} ${error?.cause?.message || ''}`;
+  return GPU_FATAL_ERROR.test(message);
+}
 
 async function runtimePresent(directory, runtime) {
   try {
@@ -269,7 +285,8 @@ class VoiceManager {
   checkDevices() {
     if (this.hardware.backend === 'cpu' || !this.llamaReady) return Promise.resolve();
     this.devicesChecked ??= (async () => {
-      const devices = await this.listDevices(llama.serverBinary(this.llamaDirectory), this.hardware.backend);
+      const devices = await this.listDevices(llama.serverBinary(this.llamaDirectory), this.hardware.backend, { signal: this.closer.signal });
+      if (this.closed || this.closer.signal.aborted) return;
       if (!devices.length) this.breaker.trip(GPU_FAILED);
       else this.hardware.gpuName ??= devices[0].name;
       this.emit();
@@ -480,14 +497,21 @@ class VoiceManager {
         body: JSON.stringify(body), headers: { 'Content-Type': 'application/json' }, signal }) });
     } finally { this.correcting--; this.rest(); }
   }
-  // One piece on the graphics card when its model is there; a failure there finishes it, and the rest, on sherpa.
+  // One piece on the graphics card when its model is there; driver/process/device faults trip the GPU breaker,
+  // while ordinary HTTP/timeout/request errors only fall back for this piece.
   async recognizePiece(samples, hotwords) {
     if (this.gpuModel()) {
-      try { return await new LlamaAsrProvider({ server: () => this.sttServer() }).recognize(samples, hotwords); }
-      catch (error) {
+      let server = null;
+      try {
+        return await new LlamaAsrProvider({ server: async () => (server = await this.sttServer()) }).recognize(samples, hotwords);
+      } catch (error) {
         if (this.closed) throw error;
-        this.breaker.trip(GPU_FAILED); void this.llamaRuntime.stop('stt'); this.emit();
-        if (!this.active()) throw new Error(GPU_FAILED);
+        if (this.breaker.tripped || isGpuFatalError(error, server)) {
+          this.breaker.trip(GPU_FAILED); void this.llamaRuntime.stop('stt'); this.emit();
+          if (!this.active()) throw new Error(GPU_FAILED);
+        } else if (!this.active()) {
+          throw error;
+        }
       } finally { this.rest(); }
     }
     return new SherpaSttProvider((piece, words) => this.decode(piece, words)).recognize(samples, hotwords);

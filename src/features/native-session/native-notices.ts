@@ -20,7 +20,8 @@ function compactedLine({ content }: NativeItem) {
   const before = number(content.preTokens), after = number(content.postTokens);
   const what = content.trigger === 'manual' ? t('上下文已压缩（手动）') : t('上下文已压缩（自动）');
   // A Chinese bracket needs no space before the dot; an English one does.
-  return before !== null && after !== null ? `${what}${currentLanguage() === 'en' ? ' ' : ''}· ${t('{from} → {to} token', { from: tokenWords(before), to: tokenWords(after) })}` : what;
+  const line = before !== null && after !== null ? `${what}${currentLanguage() === 'en' ? ' ' : ''}· ${t('{from} → {to} token', { from: tokenWords(before), to: tokenWords(after) })}` : what;
+  return `${line} · ${t('较早的对话已整理成摘要，可以接着聊')}`;
 }
 
 function droppedLine({ content }: NativeItem) {

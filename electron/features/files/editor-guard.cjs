@@ -1,5 +1,8 @@
 function editorPath(value, local = true, platform = process.platform) {
-  const normalized = value.replaceAll('\\', '/');
+  if (typeof value !== 'string') return '';
+  const slash = value.replaceAll('\\', '/');
+  const leading = slash.startsWith('/') ? '/' : '';
+  const normalized = leading + slash.split('/').filter(part => part && part !== '.').join('/');
   return local && platform === 'win32' ? normalized.toLowerCase() : normalized;
 }
 
@@ -30,10 +33,12 @@ function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t,
   function affectsEditor(id, paths, local = false) {
     if (!editorDirty || editorFile?.id !== id) return false;
     const current = editorPath(editorFile.path, local, platform);
+    if (!current) return false;
     return paths.some(value => {
       if (typeof value !== 'string') return false;
       const candidate = editorPath(value, local, platform);
-      return current === candidate || current.startsWith(candidate + '/');
+      if (!candidate) return false;
+      return candidate === '/' ? current.startsWith('/') : current === candidate || current.startsWith(candidate + '/');
     });
   }
 

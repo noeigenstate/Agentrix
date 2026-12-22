@@ -22,7 +22,15 @@ export function ScrollRegion({ label, tall = false, children }: { label: string;
   useEffect(() => {
     const node = ref.current;
     if (!node) return;
+    // Its own write resizes the table and calls it again: with the widths it left, the properties already hold and are not written, so the calls end.
+    let settled = '';
+    const widths = () => [node.getBoundingClientRect().width, node.clientWidth, node.scrollWidth, node.querySelector('.sticky th')?.getBoundingClientRect().width].join();
     const read = () => {
+      if (widths() !== settled) { fit(); settled = widths(); }
+      hideCutColumns(node);
+    };
+    const fit = () => {
+      // The table's own width shows only without the last column's added room.
       node.style.removeProperty('--last-min');
       const overflowing = node.scrollWidth > node.clientWidth + 1, pinned = node.querySelector('.sticky th');
       setOver(overflowing);
@@ -30,7 +38,6 @@ export function ScrollRegion({ label, tall = false, children }: { label: string;
       const pin = pinned.getBoundingClientRect().width, room = node.getBoundingClientRect().width - (node.offsetWidth - node.clientWidth);
       node.style.setProperty('--pin', `${pin}px`);
       if (overflowing) node.style.setProperty('--last-min', `${room - pin}px`);
-      hideCutColumns(node);
     };
     read();
     const onScroll = () => hideCutColumns(node);

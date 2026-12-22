@@ -861,7 +861,7 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
   let common, root;
   try {
     [common, root] = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir', '--show-toplevel'], {
-      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, LC_ALL: 'C' },
+      cwd, encoding: 'utf8', windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'], env: gitExecEnv({ LC_ALL: 'C' }),
     }).replace(/\r?\n$/, '').split(/\r?\n/);
   } catch (error) {
     if (!/not a git repository/.test(error.stderr || '')) return null;
@@ -882,12 +882,16 @@ function resolveDbPath(cwd, { userData, sshFolder, create = false, canWrite } = 
   return { dbPath, dir, isGit: Boolean(common), teamDir, gitRoot: root };
 }
 
+const STRIPPED_GIT_ENV = /^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i;
+
+function gitExecEnv(extra = {}) {
+  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0', ...extra };
+  for (const key of Object.keys(env)) if (STRIPPED_GIT_ENV.test(key)) delete env[key];
+  return env;
+}
+
 function gitExecOptions() {
-  const env = { ...process.env, GIT_NO_LAZY_FETCH: '1', GIT_OPTIONAL_LOCKS: '0', GIT_TERMINAL_PROMPT: '0' };
-  for (const key of Object.keys(env)) {
-    if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|COMMON_DIR|NAMESPACE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES)$/i.test(key)) delete env[key];
-  }
-  return { env, encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
+  return { env: gitExecEnv(), encoding: 'utf8', windowsHide: true, timeout: 2_000, stdio: ['ignore', 'pipe', 'ignore'] };
 }
 
 function resolveGitDir(db) {
@@ -988,7 +992,9 @@ function acquireInitLock(dir, { waitForLock = true } = {}) {
     }
   }
   return () => {
-    fs.unlinkSync(path.join(lock, owner));
+    try { fs.unlinkSync(path.join(lock, owner)); } catch (error) {
+      if (error.code !== 'ENOENT') throw error;
+    }
     try { fs.rmdirSync(lock); } catch (error) {
       if (!LOCK_RETRY.has(error.code)) throw error;
     }
@@ -1612,7 +1618,7 @@ function repairStaleRecords(db) {
 module.exports = {
   allowMissingTimelineRun, replayingTimeline, replayingHandback, replayingProgress,
   SCHEMA_VERSION, FULL_COMMIT_ID, FINAL_STATES, RUN_FACT_TYPES, TRIM_WS,
-  isSqliteAvailable, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
+  isSqliteAvailable, gitExecEnv, resolveDbPath, resolveCommitId, commitExists, currentRepoHead, isCommitAncestor, openMemoryDb,
   runInTx, spoolWrite, prepareReceipt, publishReceipt, settleReceipt, drainSpool, enforceSingleActiveRun, acquireInitLock, archiveWrite, batchChangedPaths,
   bytes, checkpointMemoryWal, clipBugTitle, getRow, insertRow, isCorruption, isSelfMemoryPath, isStorageError,
   isUnavailable, legacyIncidentInfo, memoryError, checkSelfMemoryWrite, hasPending, hasQueuedWrites,

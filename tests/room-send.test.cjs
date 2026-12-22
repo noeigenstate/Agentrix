@@ -1298,3 +1298,26 @@ test('blockedByOf falls back to seat when worker title is null, empty or whitesp
   assert.deepEqual(blockedByOf({ id: runId, seat: 'ops', title: '部署任务' }, room), { seat: 'ops', name: '部署任务' });
   assert.deepEqual(blockedByOf({ id: runId, seat: 'review', title: '' }, room), { seat: 'review', name: '审查' });
 });
+
+test('retry hitting conductorOff mid-delivery returns null and keeps pending mail without re-publishing', async t => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), 'room-conductor-off-retry-'));
+  t.after(() => fs.rmSync(directory, { recursive: true, force: true }));
+  const team = roles.map(role => ({ ...role, access: 'read', presence: { state: 'offline', reason: 'not_logged_in' } }));
+  const room = { project: { id: 'p', kind: 'local' }, terminalId: 't', segmentId: 's', runs: [], roles: team, leadSeat: 'lead', conductor: true };
+  const published = [];
+  const api = createRoomSend({
+    scope: () => room, record: async () => true, intervene: async () => ({ status: 'delivered' }),
+    launch: async () => { throw Object.assign(new Error('指挥家模式已关闭'), { conductorOff: true }); },
+    stop: async () => ({}), confirmStop: async () => null, pendingDirectory: directory,
+    scheduleTimer: () => ({}), report: assert.fail,
+    completeTargets: (_room, entry, deliveries) => published.push({ id: entry.id, deliveries }),
+  });
+  t.after(() => api.dispose());
+  const sent = await api.send('p', 't', { text: '等上线再发', targets: [{ seat: 'review' }] });
+  assert.equal(published.length, 1);
+  // Role comes online, retry runs, and conductor mode flips off inside launch -> must return null and not re-publish.
+  team[1].presence = { state: 'online' };
+  await api.refreshRoom('p', 't');
+  assert.equal(published.length, 1, 'conductorOff during retry must not re-persist or re-publish pending delivery');
+  assert.equal(await api.hasPending(sent.messageId), true, 'pending mail stays queued while conductor mode is off');
+});

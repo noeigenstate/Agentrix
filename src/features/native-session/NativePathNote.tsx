@@ -6,7 +6,7 @@ import { Info, X } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { t } from '../../shared/i18n';
 import { dismissSwitchNote, resolveSwitch, useNativeEntry, useSwitchNoteShown } from './native-store.ts';
-import { isCrossCliSwitch, messageText, reasonWords, switchNote, switchTargetWord } from './native-words';
+import { isCrossCliSwitch, messageText, reasonWords, switchNote, switchNoteCode, switchTargetWord } from './native-words';
 import { copyNativeText, nativeBridge, type SwitchState } from './native-bridge.ts';
 import './native-session.css';
 
@@ -16,7 +16,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
   terminalId: string; switchState?: SwitchState | null; sessionId?: string | null;
 }) {
   const entry = useNativeEntry(terminalId), state = resolveSwitch(switchState, entry), shown = useSwitchNoteShown(terminalId, state), told = state && shown && switchNote(state);
-  const [error, setError] = useState<string | null>(null);
+  const [failure, setFailure] = useState<{ of: string; text: string } | null>(null);
   const [retrying, setRetrying] = useState<string | null>(null);
   const switched = isCrossCliSwitch(state) && state.phase === 'stable' && state.outcome === 'switched';
   // A switch to another CLI that went as chosen says nothing here: the room's switch line tells it, and the conversation before it is above. Only a
@@ -24,6 +24,9 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
   const warning = switched ? reasonWords(state.reason) : null;
   const said = switched ? (told && warning ? `${t('已切换到 {target}。', { target: switchTargetWord(state) })} ${warning}` : null) : told;
   if (!state || !said) return null;
+  // An error is for the state it came in: another change, request or phase does not show it.
+  const of = `${state.changeId}/${state.requestId}/${state.phase}`, error = failure?.of === of ? failure.text : null;
+  const setError = (text: string | null) => setFailure(text === null ? null : { of, text });
   const note = { text: said, dismiss: () => dismissSwitchNote(terminalId, state) };
   const requestId = state.phase === 'stable' && state.outcome === 'failed' ? state.requestId : null;
   const binding = sessionId ?? entry?.model.identity?.runtimeSessionId ?? null;
@@ -45,7 +48,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
     setError(result.ok ? null : result.error);
   };
   return <div className={`native-path-note${switched ? ' is-switch-complete' : ''}`} role="status">
-    <div className="native-path-summary"><Info size={14} aria-hidden="true" /><span>{note.text}</span>
+    <div className="native-path-summary"><Info size={14} aria-hidden="true" /><span title={switchNoteCode(state)}>{note.text}</span>
       {requestId && binding && <button type="button" className="button secondary small" disabled={retrying === requestId}
         onClick={() => void retry()}>{t('重试切换')}</button>}
       <button type="button" className="icon-button" title={t('知道了')} aria-label={t('知道了')} onClick={note.dismiss}><X size={13} /></button>

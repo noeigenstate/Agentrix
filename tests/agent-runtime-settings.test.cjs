@@ -57,7 +57,7 @@ test('the page shows whether a key is saved and that Claude uses its own sign-in
   try {
     view.render(); await settle();
     assert.equal(view.status(), '已保存');
-    assert.match(view.html(), /选 API 用保存的 API key 按量计费，key 无效或余额用完时自动改用 Claude Code 自己的登录（Pro\/Max 套餐）；选订阅始终用 Claude Code 自己的登录/);
+    assert.match(view.html(), /选 API 用保存的 API 密钥按量计费，密钥无效或余额用完时自动改用 Claude Code 自己的登录（Pro\/Max 套餐）；选订阅始终用 Claude Code 自己的登录/);
     assert.equal(view.select('Claude 的运行方式'), undefined, 'Claude runs one way: there is nothing to choose');
     assert.doesNotMatch(view.html(), /Codex 的界面/, 'Codex has only app-server, so there is nothing to choose');
     assert.equal(view.select('Codex 权限').props.className, 'runtime-select', 'its trigger is wide enough for “（默认）”');
@@ -74,7 +74,7 @@ test('a failed key status explains why and can be retried without claiming that 
   view.render(); await settle();
   assert.equal(view.status(), '读取失败'); assert.equal(view.alert(), 'denied');
   assert.ok(view.select('Claude 计费方式').props.disabled && view.button('测试连接').props.disabled);
-  assert.equal(view.button('去填写 API key'), undefined);
+  assert.equal(view.button('去填写 API 密钥'), undefined);
   bridge.keyStatus = async () => ({ ok: true, value: { saved: true } });
   view.button('重试').props.onClick();
   assert.equal(view.status(), '正在读取…'); await settle();
@@ -100,7 +100,7 @@ test('a key is sent once, its field empties at once, it never shows again, and c
     await settle();
     assert.deepEqual(bridge.calls, [['save', SECRET]]);
     assert.equal(view.status(), '已保存'); assert.ok(!view.html().includes(SECRET), 'the page never holds the key again');
-    assert.equal(view.secret().props.placeholder, '输入新的 key 以替换');
+    assert.equal(view.secret().props.placeholder, '输入新的密钥以替换');
     view.secret().props.onKeyDown({ key: 'Enter' }); assert.equal(bridge.calls.length, 1, 'Enter on an empty field sends nothing');
     assert.match(view.button('保存').props.className, /\bbutton secondary\b/); assert.equal(view.button('清除').props.className, 'text-button', 'clearing is the quieter action beside saving');
     view.button('清除').props.onClick(); await settle();
@@ -143,7 +143,7 @@ test('测试连接 waits for a saved key and for the owner’s click, shows its 
   const bridge = fake({ testConnection: (...args) => { calls.push(args); return new Promise(resolve => { finish = resolve; }); } }), view = page(bridge);
   try {
     view.render(); await settle();
-    assert.equal(view.button('测试连接').props.disabled, true, 'no key saved, nothing to test'); assert.equal(view.button('测试连接').props.title, '先保存 API key');
+    assert.equal(view.button('测试连接').props.disabled, true, 'no key saved, nothing to test'); assert.equal(view.button('测试连接').props.title, '先保存 API 密钥');
     view.secret().props.onChange({ target: { value: SECRET } }); view.button('保存').props.onClick(); await settle();
     assert.equal(view.button('测试连接').props.disabled, false); assert.equal(view.button('测试连接').props.title, undefined);
     assert.equal(calls.length, 0, 'saving a key runs no test: only a click does');
@@ -174,17 +174,17 @@ test('测试连接 waits for a saved key and for the owner’s click, shows its 
 });
 
 for (const [billing, path, expectedText, expectedHint, tone] of [
-  [{ status: 'ok', source: 'ANTHROPIC_API_KEY' }, 'api', 'ANTHROPIC_API_KEY', null, 'ok'],
-  [{ status: 'mismatch', source: 'apiKeyHelper' }, 'terminal', 'apiKeyHelper', 'Claude Code 没有使用这个密钥。', 'bad'],
-  [{ status: 'mismatch', source: '/login managed key' }, null, '/login managed key', 'Claude Code 没有使用这个密钥。 当前设置不允许启动新会话。', 'bad'],
+  [{ status: 'ok', source: 'ANTHROPIC_API_KEY' }, 'api', '保存的 API 密钥', null, 'ok'],
+  [{ status: 'mismatch', source: 'apiKeyHelper' }, 'terminal', '密钥脚本提供的密钥', 'Claude Code 没有使用这个密钥。', 'bad'],
+  [{ status: 'mismatch', source: '/login managed key' }, null, '登录时生成的密钥', 'Claude Code 没有使用这个密钥。 当前设置不允许启动新会话。', 'bad'],
   [{ status: 'unknown', source: null }, 'terminal', '未知', '无法确认 Claude Code 的计费来源，请重试。', 'warn'],
   [undefined, 'terminal', '未知', '无法确认 Claude Code 的计费来源，请重试。', 'warn'],
   [{ status: 'ok', source: SECRET }, null, '未知', '无法确认 Claude Code 的计费来源，请重试。', 'warn'],
   // A managed apiKeyHelper keeps apiKeySource=ANTHROPIC_API_KEY (real 2.1.322): the row names the helper and main's reason.
   [{ status: 'mismatch', source: 'ANTHROPIC_API_KEY', reported: { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'apiKeyHelper' },
-    detail: { text: '托管策略配置了 apiKeyHelper。（{detail}）', values: { detail: 'tokenSource=apiKeyHelper' } } }, 'terminal', 'apiKeyHelper', '托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）', 'bad'],
+    detail: { text: '托管策略配置了 apiKeyHelper。（{detail}）', values: { detail: 'tokenSource=apiKeyHelper' } } }, 'terminal', '密钥脚本提供的密钥', '托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）', 'bad'],
   [{ status: 'mismatch', source: null, reported: { apiKeySource: 'weird-source', tokenSource: null },
-    detail: { text: 'Claude Code 报告的计费来源不是 ANTHROPIC_API_KEY。', values: {} } }, null, '未知值', 'Claude Code 报告的计费来源不是 ANTHROPIC_API_KEY。 当前设置不允许启动新会话。', 'bad'],
+    detail: { text: 'Claude Code 报告的计费来源不是 ANTHROPIC_API_KEY。', values: {} } }, null, '未知来源', 'Claude Code 报告的计费来源不是 ANTHROPIC_API_KEY。 当前设置不允许启动新会话。', 'bad'],
   [{ status: 'unknown', source: null, detail: { text: 'Claude Code 初始化 {seconds} 秒仍未完成，无法确认计费来源。请稍后重试。', values: { seconds: 31 } } },
     'terminal', '未知', 'Claude Code 初始化 31 秒仍未完成，无法确认计费来源。请稍后重试。', 'warn'],
 ]) test(`the settings page renders the real billing-source words and mark (${billing?.status ?? 'older host'}, ${billing?.reported?.tokenSource ?? billing?.reported?.apiKeySource ?? (billing?.detail ? 'with reason' : 'plain')}, ${tone}, ${path})`, async () => {
@@ -515,7 +515,7 @@ test('Codex permissions: three choices, full when unset or unreadable, and a cho
     assert.deepEqual(control.props.options.map(option => option.value), ['full', 'config', 'ask']);
     assert.deepEqual(control.props.options.map(option => option.label), ['全部放开（默认）', '按 Codex 配置', '先询问']);
     assert.equal(control.props.value, 'full', 'no key: full');
-    assert.doesNotMatch(view.html(), /不询问，不使用沙箱/, 'the option description is in the menu only'); assert.match(view.html(), /\/permissions/); assert.match(view.html(), /派发的工作者不受影响/);
+    assert.doesNotMatch(view.html(), /不询问，不使用沙箱/, 'the option description is in the menu only'); assert.match(view.html(), /\/permissions/); assert.match(view.html(), /成员不受影响/);
     for (const value of ['config', 'ask', 'full']) control.props.onChange(value);
     assert.deepEqual(chosen, ['config', 'ask', 'full']);
     control.props.onChange('bypass');
@@ -572,7 +572,7 @@ test('Claude Code 权限: three values with 风险操作时询问 the default, e
     assert.equal(props.value, 'risky');
     assert.deepEqual(props.options.map(option => [option.value, option.label]), [['full', '全部放开'], ['risky', '风险操作时询问（默认）'], ['ask', '先询问']]);
     assert.match(String(props.options[0].description), /直接运行任何命令、修改任何文件.*请用在你信任的项目上/);
-    assert.match(view.html(), /立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；派发的工作者不受影响/);
+    assert.match(view.html(), /立即作用于你自己的 Claude Code 会话，本地和 SSH 都一样；正在运行的会话改为「先询问」时，从下一条消息起生效；成员不受影响/);
     props.onChange('full');
     props.onChange('bypass');
     assert.deepEqual(changes, ['full', 'risky']);
@@ -595,7 +595,7 @@ test('Claude Code background tasks: a switch that is off unless the setting says
 });
 
 test('Claude 计费方式: never chosen it shows what sessions do, a choice is sent alone and moves sessions without asking, and API without a key sends the owner to the key field', async () => {
-  const BILLING = 'Claude 计费方式', hint = '选了 API，但还没有保存 API key，现在用 Claude Code 自己的登录。';
+  const BILLING = 'Claude 计费方式', hint = '选了 API，但还没有保存 API 密钥，现在用 Claude Code 自己的登录。';
   for (const [saved, stored, shown] of [[true, undefined, 'api'], [false, undefined, 'subscription'], [true, 'subscription', 'subscription'], [false, 'api', 'api'], [true, 'bogus', 'api']]) {
     const bridge = fake(); bridge.state.saved = saved;
     if (stored !== undefined) bridge.state.settings.claudeBilling = stored;
@@ -612,7 +612,7 @@ test('Claude 计费方式: never chosen it shows what sessions do, a choice is s
     view.render(); await settle();
     const control = view.select(BILLING);
     assert.deepEqual(control.props.options.map(option => [option.value, option.label]), [['api', 'API'], ['subscription', '订阅']]);
-    assert.match(String(control.props.options[1].description), /保存的 API key 保留但不使用/);
+    assert.match(String(control.props.options[1].description), /保存的 API 密钥保留但不使用/);
     assert.match(view.html(), /你自己的会话和派发的 Claude 角色都按这里计费。SSH 项目始终用服务器上 Claude Code 的登录/);
     assert.match(view.html(), /同时应用到正在运行的会话，不再询问/); assert.doesNotMatch(view.html(), /先问你/);
     view.button('测试连接').props.onClick(); await settle(); assert.ok(view.html().includes('检测于'));
@@ -631,7 +631,7 @@ test('Claude 计费方式: never chosen it shows what sessions do, a choice is s
   try {
     keyless.render(); await settle();
     keyless.secret().props.ref.current = { focus: () => focused.push('key') };
-    keyless.button('去填写 API key').props.onClick();
+    keyless.button('去填写 API 密钥').props.onClick();
     assert.deepEqual(focused, ['key'], 'the hint’s button takes the owner to the key field');
   } finally { keyless.done(); }
 });

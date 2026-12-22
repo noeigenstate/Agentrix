@@ -184,7 +184,7 @@ test('the history speaks as the live conversation does: the lead by role and mod
   assert.deepEqual(heads(html), [
     { mark: 'User', name: '你', model: null },
     { mark: 'claude', name: '总指挥', model: 'Fable 5.2' },
-    { mark: 'Question', name: '来源未确认的输入', model: null },
+    { mark: 'Question', name: '来源未核实的消息', model: null },
     { mark: 'codex', name: '前端', model: 'GPT-6.2-Sol' },
   ]);
   assert.match(html, /<p class="room-seam" role="separator">总指挥由 Fable 5\.2 换为 gemini-4-neon · 23:57<\/p>/);

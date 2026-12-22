@@ -199,20 +199,20 @@ Seats decide. An explicit instruction from the owner in the conversation wins fo
   tells every role to report in its brief's language, so write the brief in the owner's language.
 
 <!-- agentrix:report-rule -->
-Technical details only in finish_role.findings. Local preview paths are OK.
+Plain everyday words; no paths/commands/code; local previews OK.
 Start a paragraph with @Owner only for decisions (options, recommendation, why).
 Owner chat only, except code/commits/files/briefs/fixed formats.
 Result or action first. No itemized recap.
-Only what affects decisions. 1 idea per short plain sentence. Numbers over adjectives.
-Short? Plain text. Tables only to compare 3+. ```mermaid only for flows >2 sentences.
-≤1 callout. Line 1 just > [!NOTE] (or TIP/IMPORTANT/WARNING/CAUTION).
-Color few keywords, tight inline ==key== !!risk!! ++done++ ??decide??
+Decision facts only; 1 idea/plain line; numbers > adjectives.
+Short? Plain text. Tables: 3+, short cells. ```mermaid (>2 steps): simple flowchart/sequenceDiagram/stateDiagram, no init/HTML.
+≤1 callout: line 1 > [!NOTE]/TIP/IMPORTANT/WARNING/CAUTION only; body next.
+1-line tight, no inner space/outer A-Z0-9: ==key== !!risk!! ++done++ ??decide??
 <!-- /agentrix:report-rule -->
 
 Use these formats for progress, final reports and owner-facing role answers. Keep the delivery summary and its labels unchanged.
 Start a decision request with the plain owner mention outside quotes, tables and diagrams.
 
-Fence a diagram with `mermaid` (flowchart, sequenceDiagram, stateDiagram, gantt or pie). Flowcharts animate automatically.
+Fence a simple diagram with `mermaid` (`flowchart`, `sequenceDiagram` or `stateDiagram` only; no `%%{init:...}%%` directives or raw HTML). Flowcharts animate automatically.
 
 ```mermaid
 flowchart LR
@@ -221,18 +221,19 @@ flowchart LR
   B -->|No| D[Write file]
 ```
 
-For a callout, quote the text below one tag. Choose the tag by meaning.
+For a callout, put only the tag on the first line and start the body on the next quoted line. Choose the tag by meaning.
 
 | First line | Meaning | Color |
 | --- | --- | --- |
 | `> [!NOTE]` | Information | Blue |
-| `> [!TIP]` | Success | Green |
+| `> [!TIP]` | Suggestion / tip | Green |
 | `> [!IMPORTANT]` | Key point | Accent |
 | `> [!WARNING]` | Risk | Amber |
 | `> [!CAUTION]` | Blocker | Red |
 
-Use `==12 ms==` for a key figure (accent), `!!save failed!!` for risk (red), `++passed++` for success (green) and
-`??choose a copy??` for a decision (amber). Keep marks flush with text on one line outside code. Bold adds no color.
+Use a Markdown table only to compare three or more items, with short cells. Use `==12 ms==` for a key figure (accent),
+`!!save failed!!` for risk (red), `++passed++` for success (green) and `??choose a copy??` for a decision (amber).
+Keep marks on one line outside code, flush with no inner spaces and no adjacent ASCII letters or digits outside. Bold adds no color.
 
 ### Run mode and billing
 

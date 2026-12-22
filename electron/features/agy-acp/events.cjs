@@ -3,7 +3,13 @@ const { commandPhrase } = require('../../command-phrase.cjs');
 const { TRANSPORT } = require('./session.cjs');
 const { toolIntent } = require('./requests.cjs');
 
-const bounded = text => text.slice(-262144);
+const TEXT_LIMIT = 262144;
+const REASONING_THROTTLE_MS = 1000;
+const REASONING_SNIPPET = 512;
+const USAGE_THROTTLE_MS = 750;
+// A slice can keep an oversized provider frame alive; copy when clipping.
+const copyPrefix = (text, limit) => text.length <= limit ? text : Buffer.from(text.slice(0, limit), 'utf16le').toString('utf16le');
+const bounded = text => copyPrefix(text, TEXT_LIMIT);
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const STATUS = new Map([['pending', 'pending'], ['in_progress', 'in-progress'], ['completed', 'completed'], ['failed', 'failed']]);
 const CHUNKS = { user_message_chunk: 'user-message', agent_message_chunk: 'agent-message', agent_thought_chunk: 'reasoning-summary' };
@@ -188,10 +194,15 @@ function tokenCounts(usage) {
     output: count(usage.outputTokens), reasoning: count(usage.thoughtTokens) };
 }
 
-function createEvents(spec, emit, now = Date.now) {
+function createEvents(spec, emit, now = Date.now, timers = globalThis) {
   const stream = createEventStream({ ...spec, transport: TRANSPORT }, emit, now);
   let contextTokens = null, contextWindow = null, total = null, round = null;
-  function usage() {
+  let lastUsageAt = -Infinity, usageTimer = null, usageDirty = false, publishedContext = null;
+  const clearUsageTimer = () => { if (usageTimer) { timers.clearTimeout(usageTimer); usageTimer = null; } usageDirty = false; };
+  function usage(at = now()) {
+    clearUsageTimer();
+    lastUsageAt = at;
+    publishedContext = `${contextTokens}:${contextWindow}`;
     const counts = total ?? tokenCounts({});
     stream.publish('usage.updated', { ...counts, contextTokens, contextWindow, round, costUsdMicros: null, costEstimated: null });
   }
@@ -199,15 +210,28 @@ function createEvents(spec, emit, now = Date.now) {
     ...stream,
     now,
     captureReply: emit.captureReply,
-    beginRound() { round = null; },
-    context(update) {
-      contextTokens = count(update.used);
-      contextWindow = count(update.size);
-      usage();
+    dispose: clearUsageTimer,
+    beginRound() { round = null; lastUsageAt = -Infinity; clearUsageTimer(); },
+    context(update, { immediate = false } = {}) {
+      const nextTokens = count(update.used), nextWindow = count(update.size);
+      const changed = nextTokens !== contextTokens || nextWindow !== contextWindow || publishedContext !== `${nextTokens}:${nextWindow}`;
+      contextTokens = nextTokens;
+      contextWindow = nextWindow;
+      if (!changed) return;
+      const at = now(), elapsed = Math.max(0, at - lastUsageAt);
+      if (immediate || elapsed >= USAGE_THROTTLE_MS) return usage(at);
+      usageDirty = true;
+      if (!usageTimer) {
+        usageTimer = timers.setTimeout(() => { usageTimer = null; if (usageDirty) usage(now()); }, USAGE_THROTTLE_MS - elapsed);
+        usageTimer?.unref?.();
+      }
     },
     tokens(value) {
       round = tokenCounts(value);
-      if (!round) return null;
+      if (!round) {
+        if (usageDirty) usage();
+        return null;
+      }
       total = Object.fromEntries(Object.entries(round).map(([name, value]) => [name,
         value === null ? total?.[name] ?? null : (total?.[name] ?? 0) + value]));
       usage();
@@ -258,75 +282,169 @@ function replayPictures() {
   };
 }
 
-function turnItems(events, turnId, replay = false) {
-  const items = new Map(), picture = replay && replayPictures();
-  let textKey = null, textIndex = 0, dropIndex = 0;
-  function put(itemId, kind, status, content, occurredAtMs = null) {
-    const item = { kind, status, content, occurredAtMs };
-    items.set(itemId, item);
-    events.publish('item.upsert', { kind, status, content }, { itemId, replay, ...(occurredAtMs !== null && { occurredAtMs }) });
+function buildToolEntry(previous, update, occurredAtMs) {
+  const intent = toolIntent(update);
+  const kind = ({ command: 'command', edit: 'file-change' })[intent.operation] || previous?.kind || 'tool';
+  const output = toolOutput(update), command = typeof intent.command === 'string' ? bounded(intent.command) : null;
+  const content = { ...previous?.content, ...(intent.tool && { tool: intent.tool }), ...(output !== null && { output: bounded(output) }) };
+  if (kind === 'command' && command) Object.assign(content, { command, phrase: commandPhrase(command).phrase, cwd: intent.paths[0] ?? null, exitCode: null });
+  if (kind === 'file-change' && intent.paths.length) content.changes = intent.paths.slice(0, 100).map(path => ({ path, kind: 'edit', diff: null }));
+  return { kind, status: STATUS.get(update.status) || previous?.status || 'in-progress', content, occurredAtMs: previous?.occurredAtMs ?? occurredAtMs };
+}
+
+function clearPending(state) {
+  state.pendingText = '';
+  state.pendingKind = null;
+  state.pendingAt = null;
+}
+
+// Shared leading-whitespace gate for live and replay so whitespace-only fragments before a tool or end are discarded identically.
+function takeTextChunk(state, kind, text, occurredAtMs) {
+  if (state.pendingKind && state.pendingKind !== kind) clearPending(state);
+  state.pendingKind = kind;
+  if (state.pendingAt === null && occurredAtMs !== null) state.pendingAt = occurredAtMs;
+  if (!text.trim()) {
+    if (state.pendingText.length < TEXT_LIMIT) state.pendingText = copyPrefix(state.pendingText + text, TEXT_LIMIT);
+    return null;
   }
-  function remember(itemId, item) {
-    items.set(itemId, item);
-    if (items.size > 1000) items.delete(items.keys().next().value);
+  const full = state.pendingText + text, at = state.pendingAt ?? occurredAtMs;
+  clearPending(state);
+  return { full, at };
+}
+
+function appendReplayChunk(state, kind, block, occurredAtMs) {
+  const { text } = block;
+  if (block.type !== 'image' && !text) return;
+  // Thoughts keep their own replay entry without splitting the surrounding agent-message, matching live continuity.
+  if (kind === 'reasoning-summary') {
+    let thought = state.thoughtKey ? state.items.get(state.thoughtKey) : null;
+    if (!thought && !text.trim()) return;
+    if (!thought) {
+      state.thoughtKey = `${state.turnId}:text:${++state.textIndex}`;
+      thought = { kind, status: 'completed', chunks: [], length: 0, occurredAtMs };
+      state.remember(state.thoughtKey, thought);
+    }
+    if (thought.occurredAtMs === null && occurredAtMs !== null) thought.occurredAtMs = occurredAtMs;
+    if (thought.length >= TEXT_LIMIT) return;
+    const piece = copyPrefix(text, TEXT_LIMIT - thought.length);
+    thought.chunks.push(piece);
+    thought.length += piece.length;
+    return;
   }
-  function chunk(kind, block, occurredAtMs) {
-    const { text } = block;
-    if (replay) {
-      if (items.get(textKey)?.kind !== kind) {
-        textKey = `${turnId}:text:${++textIndex}`;
-        remember(textKey, { kind, status: 'completed', chunks: [], length: 0, occurredAtMs });
-      }
-      const item = items.get(textKey);
-      if (item.occurredAtMs === null && occurredAtMs !== null) item.occurredAtMs = occurredAtMs;
-      if (block.type === 'image') return picture(item, block);
-      item.chunks.push(text);
-      item.length += text.length;
-      if (item.length > 524288) {
-        const tail = bounded(item.chunks.join(''));
-        item.chunks = [tail];
-        item.length = tail.length;
-      }
+  let item = state.textKey ? state.items.get(state.textKey) : null;
+  if (item && item.kind !== kind) { state.textKey = null; state.thoughtKey = null; item = null; }
+  if (!item) {
+    if (block.type === 'image') {
+      const lead = state.pendingKind === kind ? state.pendingText : '';
+      const at = (state.pendingKind === kind ? state.pendingAt : null) ?? occurredAtMs;
+      clearPending(state);
+      state.thoughtKey = null;
+      state.textKey = `${state.turnId}:text:${++state.textIndex}`;
+      item = { kind, status: 'completed', chunks: lead ? [lead] : [], length: lead.length, occurredAtMs: at };
+      state.remember(state.textKey, item);
+      state.picture(item, block);
       return;
     }
-    if (items.get(textKey)?.kind !== kind) {
-      textKey = `${turnId}:text:${++textIndex}`;
-      put(textKey, kind, 'in-progress', { text: '' }, occurredAtMs);
-    }
-    const item = items.get(textKey);
-    if (kind === 'agent-message') events.captureReply?.(turnId, textKey, { text });
-    item.content = { text: bounded(item.content.text + text) };
-    events.publish('item.delta', { channel: kind === 'reasoning-summary' ? 'reasoning-summary' : 'text', text: bounded(text) }, { itemId: textKey, replay });
+    const started = takeTextChunk(state, kind, text, occurredAtMs);
+    if (!started) return;
+    state.thoughtKey = null;
+    state.textKey = `${state.turnId}:text:${++state.textIndex}`;
+    const piece = bounded(started.full);
+    item = { kind, status: 'completed', chunks: [piece], length: piece.length, occurredAtMs: started.at };
+    state.remember(state.textKey, item);
+    return;
   }
+  if (item.occurredAtMs === null && occurredAtMs !== null) item.occurredAtMs = occurredAtMs;
+  if (block.type === 'image') return state.picture(item, block);
+  if (item.length >= TEXT_LIMIT) return;
+  const piece = copyPrefix(text, TEXT_LIMIT - item.length);
+  item.chunks.push(piece);
+  item.length += piece.length;
+}
+
+function appendLiveChunk(state, kind, text, occurredAtMs) {
+  if (!text) return;
+  if (kind === 'reasoning-summary') {
+    if (!text.trim()) return;
+    const at = state.events.now?.() ?? Date.now();
+    if (at - state.lastThoughtAt < REASONING_THROTTLE_MS) return;
+    state.lastThoughtAt = at;
+    state.thoughtKey ||= `${state.turnId}:thought`;
+    state.events.publish('item.delta', { channel: 'reasoning-summary', text: copyPrefix(text, REASONING_SNIPPET) },
+      { itemId: state.thoughtKey, replay: false, ...(occurredAtMs !== null && { occurredAtMs }) });
+    return;
+  }
+  let item = state.textKey ? state.items.get(state.textKey) : null;
+  if (item && item.kind !== kind) { state.settleText('completed'); item = null; }
+  if (!item) {
+    const started = takeTextChunk(state, kind, text, occurredAtMs);
+    if (!started) return;
+    state.textKey = `${state.turnId}:text:${++state.textIndex}`;
+    if (kind === 'agent-message') state.events.captureReply?.(state.turnId, state.textKey, { text: started.full });
+    const shown = bounded(started.full);
+    state.remember(state.textKey, { kind, status: 'in-progress', content: { text: shown }, occurredAtMs: started.at });
+    state.events.publish('item.delta', { channel: 'text', text: shown },
+      { itemId: state.textKey, replay: false, ...(started.at !== null && { occurredAtMs: started.at }) });
+    return;
+  }
+  if (kind === 'agent-message') state.events.captureReply?.(state.turnId, state.textKey, { text });
+  const current = item.content.text;
+  if (current.length >= TEXT_LIMIT) return;
+  const piece = copyPrefix(text, TEXT_LIMIT - current.length);
+  item.content = { text: current + piece };
+  state.events.publish('item.delta', { channel: 'text', text: piece }, { itemId: state.textKey, replay: false });
+}
+
+function turnItems(events, turnId, replay = false) {
+  const items = new Map();
+  const remember = (itemId, item) => {
+    items.set(itemId, item);
+    if (items.size > 1000) items.delete(items.keys().next().value);
+  };
+  const put = (itemId, kind, status, content, occurredAtMs = null) => {
+    remember(itemId, { kind, status, content, occurredAtMs });
+    events.publish('item.upsert', { kind, status, content }, { itemId, replay, ...(occurredAtMs !== null && { occurredAtMs }) });
+  };
+  const state = {
+    events, turnId, items, remember, picture: replay && replayPictures(),
+    textKey: null, textIndex: 0, dropIndex: 0, pendingText: '', pendingKind: null, pendingAt: null, thoughtKey: null, lastThoughtAt: -Infinity,
+    resetReplay() { clearPending(state); state.textKey = null; state.thoughtKey = null; },
+    settleText(status = 'completed') {
+      clearPending(state);
+      if (!state.textKey) return;
+      const id = state.textKey, item = items.get(id);
+      state.textKey = null;
+      if (!item || !['in-progress', 'pending'].includes(item.status)) return;
+      items.delete(id);
+      events.publish('item.upsert', { kind: item.kind, status, content: item.content },
+        { itemId: id, replay, ...(item.occurredAtMs !== null && { occurredAtMs: item.occurredAtMs }) });
+    },
+  };
   function tool(update, occurredAtMs) {
     const id = update.toolCallId;
     if (typeof id !== 'string' || !id) return;
     const itemId = replay ? `${turnId}:${id.slice(0, 120)}` : id;
-    textKey = null;
-    const previous = items.get(itemId), intent = toolIntent(update);
-    const kind = ({ command: 'command', edit: 'file-change' })[intent.operation] || previous?.kind || 'tool';
-    const output = toolOutput(update), command = typeof intent.command === 'string' ? bounded(intent.command) : null;
-    const content = { ...previous?.content, ...(intent.tool && { tool: intent.tool }), ...(output !== null && { output: bounded(output) }) };
-    if (kind === 'command' && command) Object.assign(content, { command, phrase: commandPhrase(command).phrase, cwd: intent.paths[0] ?? null, exitCode: null });
-    if (kind === 'file-change' && intent.paths.length) content.changes = intent.paths.slice(0, 100).map(path => ({ path, kind: 'edit', diff: null }));
-    const nextStatus = STATUS.get(update.status) || previous?.status || 'in-progress';
-    const at = previous?.occurredAtMs ?? occurredAtMs;
-    if (replay) remember(itemId, { kind, status: nextStatus, content, occurredAtMs: at });
-    else { put(itemId, kind, nextStatus, content, at); if (items.size > 1000) items.delete(items.keys().next().value); }
+    if (replay) state.resetReplay(); else state.settleText('completed');
+    const entry = buildToolEntry(items.get(itemId), update, occurredAtMs);
+    if (replay) remember(itemId, entry);
+    else put(itemId, entry.kind, entry.status, entry.content, entry.occurredAtMs);
   }
   return {
     update(value, envelope) {
       const kind = CHUNKS[value.sessionUpdate], occurredAtMs = updateTimestamp(value, envelope);
       const block = value.content, text = block?.type === 'text' && typeof block.text === 'string';
-      if (kind === 'user-message' ? replay && (text || block?.type === 'image') : kind && text) chunk(kind, block, occurredAtMs);
-      else if (['tool_call', 'tool_call_update'].includes(value.sessionUpdate)) tool(value, occurredAtMs);
+      if (kind === 'user-message' ? replay && (text || block?.type === 'image') : kind && text) {
+        if (replay) appendReplayChunk(state, kind, block, occurredAtMs);
+        else appendLiveChunk(state, kind, block.text, occurredAtMs);
+      } else if (['tool_call', 'tool_call_update'].includes(value.sessionUpdate)) tool(value, occurredAtMs);
     },
     drop(bytes) {
-      textKey = null;
-      remember(`${turnId}:dropped:${++dropIndex}`, { kind: 'item.dropped', bytes, occurredAtMs: null });
+      if (replay) state.resetReplay(); else state.settleText('completed');
+      remember(`${turnId}:dropped:${++state.dropIndex}`, { kind: 'item.dropped', bytes, occurredAtMs: null });
     },
     finish(status, timing = {}) {
-      if (replay) { publishReplay(events, items, status, timing); return; }
+      if (replay) { state.resetReplay(); publishReplay(events, items, status, timing); return; }
+      clearPending(state); state.textKey = null;
       for (const [itemId, entry] of items) {
         if (!['in-progress', 'pending'].includes(entry.status)) continue;
         const isText = Object.values(CHUNKS).includes(entry.kind);

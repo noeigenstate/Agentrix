@@ -33,8 +33,12 @@ const lines = (tool, runs = new Map()) => roleLines(tool, names, runs, i18n.t);
 
 test('every CLI’s spelling of a role tool is recognised by its name, and no other MCP tool is', () => {
   for (const name of ['mcp__agentrix__start_role', 'agentrix.start_role', 'mcp_agentrix_start_role', 'mcp_agentrix_role_start_role']) assert.equal(roleToolOf(name), 'start_role', name);
+  for (const [name, expected] of [['mcp__agentrix__start_roles', 'start_roles'], ['mcp__agentrix__suggest_scope', 'suggest_scope'],
+    ['mcp__agentrix__waive_check', 'waive_check'], ['mcp__agentrix_role__long_wait', 'long_wait'], ['mcp_agentrix_role_reply_owner', 'reply_owner']]) {
+    assert.equal(roleToolOf(name), expected, name);
+  }
   assert.equal(roleToolOf('wait_roles', 'agentrix'), 'wait_roles', 'Codex app-server gives the server apart');
-  for (const [name, server] of [['mcp__github__create_issue'], ['start_role'], ['start_role', 'github'], ['mcp__agentrix__start_roles']]) assert.equal(roleToolOf(name, server), null, name);
+  for (const [name, server] of [['mcp__github__create_issue'], ['start_role'], ['start_role', 'github'], ['mcp__agentrix__unknown_tool']]) assert.equal(roleToolOf(name, server), null, name);
   assert.equal(roleOf({ kind: 'mcp', tool: 'mcp__github__create_issue', target: 'github · create_issue', detail: '', done: true }), null);
   assert.deepEqual(roleCallOf('start_role', 'agentrix', { seat: 'product', title: '写需求', brief: 'long', ids: 'x' }), { call: 'start_role', seat: 'product', title: '写需求' });
 });
@@ -81,6 +85,16 @@ test('a step that kept only the tool’s name reads plainly with no role or task
   assert.deepEqual(lines(terminal('mcp__agentrix__start_role')), ['角色 正在接受任务']);
   assert.deepEqual(lines(terminal('agentrix.wait_roles')), ['等待角色完成']);
   assert.deepEqual(lines(terminal('mcp__agentrix__stop_role', true)), ['角色 已停止']);
+  assert.deepEqual(lines(step('start_roles', { roles: [{ seat: 'frontend', title: '改按钮' }] }, { started: [{ id: 'r8', seat: 'frontend', title: '改按钮' }], failed: [] })), ['同时安排角色']);
+  assert.deepEqual(lines(step('suggest_scope', { title: '改按钮' }, { allow: ['src/**'] })), ['确认可改范围：改按钮']);
+  assert.deepEqual(lines(terminal('mcp__agentrix__suggest_scope', true)), ['确认可改范围']);
+  assert.deepEqual(lines(step('waive_check', { runIds: ['r1'], reason: '已覆盖' }, { available: true })), ['跳过该项检查']);
+  assert.deepEqual(lines(step('long_wait', { what: '构建', minutes: 10, done: '完成' }, { id: 'w1' })), ['等待耗时任务']);
+  assert.deepEqual(lines(step('reply_owner', { message_id: 'm1', text: '收到' }, { ok: true })), ['回复主人']);
+  const batchRuns = roleRuns([step('start_roles', {}, { started: [{ id: 'r8', seat: 'frontend', title: '改按钮' }], failed: [] }),
+    step('long_wait', {}, { id: 'w1', seat: 'qa', title: '忽略' })]);
+  assert.deepEqual(batchRuns.get('r8'), { seat: 'frontend', title: '改按钮' });
+  assert.equal(batchRuns.has('w1'), false, 'non-run tools never register role runs');
 });
 
 test('English reads the same calls in English', t => {
@@ -202,7 +216,7 @@ test('the feed draws a role step as its sentence, never the JSON it returned, an
   assert.match(html, />产品 已开始：整理需求<\/b>/); assert.match(html, />等待 产品 完成<\/b>/);
   assert.match(html, /角色进展 2 条/); assert.doesNotMatch(html, /MCP|start_role|&quot;seat&quot;|reading-tool-output/);
   const mixed = [entry('x', { kind: 'command', tool: 'Bash', target: 'npm test', detail: '', done: true, failed: false }), roleOnly[1], entry('m', { kind: 'mcp', tool: 'mcp__github__x', target: 'github · x', detail: '', done: true, failed: false })];
-  assert.equal(groupSummary(mixed), '运行 1 条命令 · 角色进展 1 条 · 调用 1 个 MCP 工具');
+  assert.equal(groupSummary(mixed), '运行 1 条命令 · 角色进展 1 条 · 调用 1 个外部工具');
 });
 
 test('terminal transcripts and the reading view recognize the same project record tools', () => {
@@ -229,9 +243,9 @@ const RECORDS = [
   ['report_bug', { title: '按钮错位', description: 'x' }, '记录一个缺陷：按钮错位'], ['update_bug', { bug_id: 'b1', status: 'fixed' }, '更新缺陷记录'],
   ['memory_search', { query: '登录' }, '搜索项目记录：登录'], ['memory_get', { entity_type: 'task', entity_id: 't1' }, '读取一条项目记录'],
   ['task_board', {}, '查看任务安排'], ['file_history', { path: 'src/a.ts' }, '查看文件记录：src/a.ts'], ['file_history', { task_id: 't1' }, '查看改动记录'],
-  ['check_result', { command: 'npm test' }, '查看检查结果：npm test'], ['my_task', {}, '查看自己的任务'], ['update_my_task', { status: 'running', note: 'x' }, '记下任务进展'],
-  ['propose_memory', { kind: 'pitfall', title: 'Cache key misses the tenant' }, '提出一条待核实的团队记忆：Cache key misses the tenant'],
-  ['propose_memory', {}, '提出一条待核实的团队记忆'],
+  ['check_result', { command: 'npm test' }, '查看检查结果：npm test'], ['my_task', {}, '查看自己的任务'], ['update_my_task', { status: 'running', note: 'x' }, '更新任务状态'],
+  ['propose_memory', { kind: 'pitfall', title: 'Cache key misses the tenant' }, '提交待核实记录：Cache key misses the tenant'],
+  ['propose_memory', {}, '提交待核实记录'],
   ['finish_role', { answer: 'long' }, '交回最终结果'],
 ];
 
@@ -257,8 +271,16 @@ test('the feed draws a record step as its sentence and counts it as a project re
   assert.deepEqual(RECORDS.map(([call, input]) => lines(step(call, input, { ok: true }))[0]), ['Planning a task for Frontend: 改按钮', 'Planning a task: 改按钮',
     'Updating a task’s status', 'Recording commit 9a36df3', 'Syncing CI results for 9a36df3', 'Syncing CI results', 'Recording a defect: 按钮错位',
     'Updating a defect', 'Searching the project record: 登录', 'Reading a project record', 'Checking the task board', 'Reading the file’s history: src/a.ts',
-    'Reading the change history', 'Looking up the check result: npm test', 'Reading its own task', 'Noting its progress',
-    'Proposing unverified team memory: Cache key misses the tenant', 'Proposing unverified team memory', 'Handing back its final answer']);
+    'Reading the change history', 'Looking up the check result: npm test', 'Reading its own task', 'Updating a task’s status',
+    'Submitting an unverified record: Cache key misses the tenant', 'Submitting an unverified record', 'Handing back its final answer']);
+  assert.deepEqual([
+    lines(step('start_roles', {}, { started: [], failed: [] }))[0],
+    lines(step('suggest_scope', { title: 'Button' }, {}))[0],
+    lines(terminal('mcp__agentrix__suggest_scope', true))[0],
+    lines(step('waive_check', {}, {}))[0],
+    lines(step('long_wait', {}, {}))[0],
+    lines(step('reply_owner', {}, {}))[0],
+  ], ['Starting roles together', 'Checking editable scope: Button', 'Checking editable scope', 'Waiving the risk check', 'Waiting on a long-running task', 'Replying to the owner']);
   assert.equal(groupSummary(steps), '2 project record steps');
   assert.deepEqual(lines(step('memory_search', { query: 'x' }, { available: false, reason: 'r' })), ['Searching the project record: x, but the project record is unavailable']);
 });

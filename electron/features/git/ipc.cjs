@@ -1,3 +1,5 @@
+const { parsePatchPaths } = require('../../project-git.cjs');
+
 function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEditor, allowEditorClose, getWindow, dialog, t }) {
   handle('project:git-status', async id => {
     const project = findProject(id), status = await projectGit.read(project, 'status');
@@ -13,7 +15,12 @@ function registerGitIpc({ handle, findProject, projectGit, setBranch, affectsEdi
   handle('project:git-apply', async (id, patch, options = {}) => {
     const relative = typeof options?.path === 'string' ? options.path : '';
     let project = findProject(id);
-    if (relative && affectsEditor(project.id, [relative], project.kind !== 'ssh')) {
+    const targets = relative
+      ? [relative]
+      : typeof projectGit.patchTarget === 'function'
+        ? await projectGit.patchTarget(project, patch)
+        : parsePatchPaths(patch);
+    if (targets.length && affectsEditor(project.id, targets, project.kind !== 'ssh')) {
       if (!await allowEditorClose()) return { applied: false };
       project = findProject(id);
     }

@@ -76,6 +76,7 @@ class UpdateManager {
 
   setChannel(channel, betaAgreement = this.betaAgreement) {
     assertUpdateChannel(channel);
+    this.installing = false;
     this.revision++;
     this.active?.cancellationToken?.cancel();
     this.request = null;
@@ -156,7 +157,12 @@ class UpdateManager {
     this.assertCanInstall();
     beforeQuit?.();
     this.installing = true;
-    this.updater.quitAndInstall(true, true);
+    try {
+      this.updater.quitAndInstall(true, true);
+    } catch (error) {
+      this.installing = false;
+      throw error;
+    }
   }
   dispose() { this.disposed = true; this.active?.cancellationToken?.cancel(); clearTimeout(this.initialTimer); clearInterval(this.interval); }
 }

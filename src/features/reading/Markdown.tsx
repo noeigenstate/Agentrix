@@ -1,9 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import createDOMPurify, { type Config } from 'dompurify';
 import { readingMarked } from './markdown-escape';
-import { mayContainMath } from './markdown-math.ts';
 import { allowReadingMath, mathDisplayClass, mathSourceAttribute, readingMathAttributes } from './markdown-math-sanitize.ts';
-import { DOCUMENTS, QUICK, parsedDocument, useLongMarkdown } from './useLongMarkdown';
+import { DOCUMENTS, QUICK, parsedDocument, parsedMarkdown, useLongMarkdown } from './useLongMarkdown';
 import { currentLanguage, t } from '../../shared/i18n';
 import { FILE_POSITION, markReadingPaths } from './reading-paths';
 import { PathText } from './PathText';
@@ -40,10 +39,12 @@ export function sanitizeReadingHtml(parsed: string) {
 
 // A Markdown block the agent shows (a file's content, a draft) is laid out like the answer around it (DOCUMENTS), its source a click away.
 // documents gives its HTML: a short answer's is parsed here, a long answer's comes from the worker with it. Inside it (no documents),
-// Markdown blocks stay source.
+// Markdown blocks stay source. A reply laid out block by block (growingBlocks) counts on through its blocks: before is the one above, and
+// copies and paths are how many copy buttons and marked paths there are down to this one's end.
+type Laid = { html: string; copies: number; paths: number };
 const parseDocument = (source: string) => readingMarked.parse(source, undefined, false) as string;
 const readDocument = (source: string) => parsedDocument(source) ?? parseDocument(source);
-function finish(parsed: string, paths: PathNames, documents: ((source: string) => string) | null): string {
+function finish(parsed: string, paths: PathNames, documents: ((source: string) => string) | null, before?: Laid): Laid {
   const html = sanitizeReadingHtml(parsed);
   const root = document.createElement('div'); root.innerHTML = html;
   for (const box of root.querySelectorAll('input')) { box.type = 'checkbox'; box.disabled = true; }
@@ -58,7 +59,7 @@ function finish(parsed: string, paths: PathNames, documents: ((source: string) =
     const source = pre.textContent || '';
     if (!documents || !language || !DOCUMENTS.language.test(language) || !source.trim() || source.length > DOCUMENTS.limit) continue;
     const doc = document.createElement('div'); doc.className = 'reading-code-doc';
-    doc.innerHTML = finish(documents(source), 'full', null);
+    doc.innerHTML = finish(documents(source), 'full', null).html;
     // Named for the source and pressed while it shows (the feed's click switches the frame; Markdown keeps aria-pressed in step).
     const toggle = document.createElement('button'); toggle.type = 'button'; toggle.dataset.codeSource = ''; toggle.textContent = t('源码');
     toggle.setAttribute('aria-label', t('源码')); toggle.setAttribute('aria-pressed', 'false');
@@ -66,11 +67,26 @@ function finish(parsed: string, paths: PathNames, documents: ((source: string) =
     bar.insertBefore(toggle, bar.querySelector('[data-copy-code]'));
     frame.classList.add('is-document'); frame.insertBefore(doc, pre);
   }
-  if (documents) root.querySelectorAll('[data-copy-code]').forEach((button, index) => button.setAttribute('aria-label', t('复制第 {n} 个代码块', { n: index + 1 })));
+  const buttons = root.querySelectorAll('[data-copy-code]'), above = before?.copies ?? 0;
+  if (documents) buttons.forEach((button, index) => button.setAttribute('aria-label', t('复制第 {n} 个代码块', { n: above + index + 1 })));
   markAlerts(root);
   markShortColumns(root);
-  markReadingPaths(root, paths === 'short');
-  return root.innerHTML;
+  const marked = markPaths(root, paths === 'short', before?.paths ?? 0);
+  return { html: root.innerHTML, copies: above + buttons.length, paths: marked };
+}
+
+// markReadingPaths marks at most PATHS paths each time; a reply laid out block by block marks no more than that in all.
+const PATHS = 2000;
+function markPaths(root: HTMLElement, short: boolean, above: number) {
+  if (above >= PATHS) return above;
+  markReadingPaths(root, short);
+  const marked = [...root.querySelectorAll<HTMLElement>('[data-reading-path]')];
+  if (!above) return marked.length;
+  for (const path of marked.slice(PATHS - above)) {
+    if (path.tagName === 'A') { delete path.dataset.readingPath; path.removeAttribute('title'); }
+    else path.replaceWith(path.classList.contains('reading-path-short') ? /^.*/.exec(path.title)![0] : path.textContent ?? '');
+  }
+  return Math.min(PATHS, above + marked.length);
 }
 
 // A table's short columns, none of whose cells is longer than SHORT em (a CJK character an em, any other about half), never wrap
@@ -99,42 +115,164 @@ function markAlerts(root: HTMLElement) {
   }
 }
 
-const safely = (make: () => string) => { try { return make(); } catch { return null; } };
+const safely = <T,>(make: () => T) => { try { return make(); } catch { return null; } };
 
-// A growing reply is parsed by its blocks: those no later words can change are parsed once, and each layout parses only from the last of
-// them on, which gives what parsing the whole reply gives. Not where something reaches across blocks: a link's definition or a formula.
-export function growingLayout() {
-  let laid = { softBreaks: false, done: '', html: '' };
-  return (text: string, softBreaks: boolean) => {
-    const parse = (part: string) => readingMarked.parse(part, { breaks: !softBreaks }) as string;
-    if (text.includes(']:') || mayContainMath(text)) return parse(text);
-    if (laid.softBreaks !== softBreaks || !text.startsWith(laid.done)) laid = { softBreaks, done: '', html: '' };
-    const end = settledEnd(text, laid.done.length);
-    if (end > laid.done.length) laid = { softBreaks, done: text.slice(0, end), html: laid.html + parse(text.slice(laid.done.length, end)) };
-    return laid.html + parse(text.slice(end));
+// A growing reply is laid out by its blocks: those no later words can change (pieces, each at most QUICK characters unless one block is longer)
+// are parsed and finished once, and each layout does only the last of them on (tail) again, which gives what the whole reply gives. Not where
+// a link's definition reaches across blocks: that reply is one tail. mode: what else its look depends on; another one begins anew.
+type Piece = { text: string; laid?: Laid };
+type Blocks = { pieces: Piece[]; tail: string };
+export function growingBlocks() {
+  let kept = { mode: '', done: '', pieces: [] as Piece[] };
+  return (text: string, mode: string, growing = false): Blocks => {
+    if (kept.mode !== mode || !text.startsWith(kept.done)) kept = { mode, done: '', pieces: [] };
+    const read = settledEnds(text, kept.done.length);
+    if (!read) { kept = { mode, done: '', pieces: [] }; return { pieces: [], tail: text }; }
+    const pieces = [...kept.pieces];
+    let start = kept.done.length;
+    read.ends.forEach((end, index) => {
+      if (read.ends[index + 1] - start <= QUICK) return;
+      pieces.push({ text: text.slice(start, end) }); start = end;
+    });
+    kept = { mode, done: text.slice(0, start), pieces };
+    return { pieces, tail: growing ? steady(text.slice(start), read.fence) : text.slice(start) };
   };
 }
+
 // Where the blocks from `from` on that no later words can change end: at a line after a blank one that opens a block of its own (not
-// indented, no list item, no HTML), outside a fence. HTML can run on past blank lines, so nothing after a line that opens with it is settled.
-const FENCE = /^ {0,3}(`{3,}|~{3,})/, OPENS = /^[^\s<*+\-\d]/, HTML = /^ {0,3}</;
-function settledEnd(text: string, from: number) {
-  let end = from, fence: RegExp | null = null, blank = false;
+// indented, no list item, no HTML), outside a fence and a formula; and the marks of a fence still open at the end. Null where a line defines a
+// link, in a list or a quote too, or ends a definition's name. HTML can run on past blank lines, so nothing after a line that opens with it is settled.
+// MARKS may close a fence, and end a formula. FENCE opens one: after its backticks no other may follow on the line (that is code in the words).
+const MARKS = /^ {0,3}(`{3,}|~{3,})/, FENCE = /^ {0,3}(?:`{3,}[^`]*$|~{3,})/, OPENS = /^[^\s<*+\-\d]/, HTML = /^ {0,3}</;
+const DEFINES = /^(?:[\s>*+\-\d.)]*\[(?:\\.|[^[\]\\])+|[^[\]]*(?<!\\))\]:/;
+// A line that opens a display formula, as markdown-math.ts reads it. One in a list, a quote or a table, or after another in its paragraph,
+// may belong to that instead (loose): it is followed only to the next blank line, past which nothing is settled.
+const FORMULA = /^( {0,3})(\\\[(?!!(?:NOTE|TIP|IMPORTANT|WARNING|CAUTION)\\?\])|\$\$(?!\$))/i;
+const WORDS = /^(?:\*\*|[^\s<>*+\-\d])(?!.*(?:\||\$\$|\\\[))/;
+function settledEnds(text: string, from: number) {
+  const ends: number[] = [];
+  let fence = '', formula: { closer: string; loose: boolean } | null = null, blank = false, held = false, mixed = false;
   for (let at = from; at < text.length;) {
     const next = text.indexOf('\n', at), line = text.slice(at, next < 0 ? text.length : next);
+    const marks = MARKS.exec(line)?.[1];
     if (fence) {
-      if (fence.test(line)) fence = null;
-    } else {
-      if (HTML.test(line)) break;
-      if (blank && OPENS.test(line)) end = at;
       // A fence closes as marked closes it: its own run of marks, then only more marks and spaces.
-      const open = FENCE.exec(line)?.[1];
-      if (open) fence = new RegExp(`^ {0,3}${open}[~\`]* *$`);
+      if (marks?.startsWith(fence) && /^[~`]* *$/.test(line.trimStart())) fence = '';
+    } else {
+      if (DEFINES.test(line)) return null;
+      const inside: boolean = !!formula && !marks, opens: RegExpExecArray | null = inside ? null : FORMULA.exec(line);
+      if (formula?.loose && (marks || !line.trim())) held = true;
+      if (!inside) {
+        formula = null;
+        if (HTML.test(line)) held = true;
+        if (!held && blank && OPENS.test(line)) ends.push(at);
+        if (marks && FENCE.test(line)) { fence = marks; mixed ||= line[0] === ' '; }
+        else if (!line) mixed = false;
+        else if (opens) formula = { closer: opens[2] === '$$' ? '$$' : '\\]', loose: mixed || !!opens[1] };
+        else mixed ||= !WORDS.test(line);
+      }
+      const rest: string | null = formula && afterFormula(line.slice(opens?.[0].length ?? 0), formula.closer);
+      if (formula && rest !== null) {
+        if (/\$\$|\\\[/.test(rest)) held = true;
+        mixed = formula.loose || !!rest.trim(); formula = null;
+      }
     }
     blank = line === '';
     if (next < 0) break;
     at = next + 1;
   }
-  return end;
+  return { ends, fence };
+}
+// What follows a formula's closer on a line, null where the line does not close it.
+function afterFormula(line: string, closer: string) {
+  for (const { 0: found, index } of line.matchAll(/\\.|\$\$/g)) {
+    if (found === closer && (closer !== '$$' || line[index + 2] !== '$')) return line.slice(index + 2);
+  }
+  return null;
+}
+
+// The words a growing reply ends with, without a last line that would read as something else until the rest of it is there: "-" or "=" under a
+// paragraph (a heading), part of a fence's marks (a line of code), and a table's head until the row of dashes under it is whole (bare pipes).
+const TICKS = /^ {0,3}(`+|~+)$/, DASHES = /^[\s>]*(?:-+|=+)[ \t]*$/, ROW = /^\s*\|/, RULE = /^[\s|:-]+$/;
+const columns = (head: string) => head.trim().replace(/^\||\|$/g, '').split(/(?<!\\)\|/).length;
+function steady(tail: string, fence: string) {
+  const cut = tail.lastIndexOf('\n') + 1, ticks = TICKS.exec(tail.slice(cut))?.[1];
+  if (fence) return ticks && ticks[0] === fence[0] && ticks.length < fence.length ? tail.slice(0, cut) : tail;
+  if (ticks && ticks.length < 3 || DASHES.test(tail.slice(cut))) return tail.slice(0, cut);
+  const lines = tail.split('\n');
+  if (!lines.at(-1)) lines.pop();
+  const row = lines.length - 1, line = lines[row] ?? '', head = lines[row - 1] ?? '';
+  const partial = !tail.endsWith('\n') && RULE.test(line) && (line.match(/-+/g)?.length ?? 0) < columns(head);
+  let from = row + 1;
+  if (ROW.test(line) && !ROW.test(head)) from = row;
+  else if (partial && ROW.test(head) && !ROW.test(lines[row - 2] ?? '')) from = row - 1;
+  else if (partial && !ROW.test(head) && head.includes('|')) from = row;
+  return from > row ? tail : lines.slice(0, from).map(kept => `${kept}\n`).join('');
+}
+
+// A reply as laid out: what React writes where it lays the reply out itself (html), and its blocks where a growing one is put in place (placeBlocks).
+type Layout = { pieces: Piece[]; tail: string; html: string };
+// The part of a growing reply too long to parse here, which the worker is asked for: its first long block not yet parsed, or its long tail.
+function longPart({ pieces, tail }: Blocks, softBreaks: boolean) {
+  const block = pieces.find(({ text, laid }) => !laid && text.length > QUICK && parsedMarkdown(text, softBreaks) === undefined);
+  return block?.text ?? (tail.length > QUICK ? tail : '');
+}
+// long: what the worker has of that part (useLongMarkdown). Undefined while it is still awaited, null when it cannot be laid out.
+function layBlocks({ pieces, tail }: Blocks, long: string | null | false, softBreaks: boolean, paths: PathNames): Layout | null | undefined {
+  const parse = (text: string) => readingMarked.parse(text, { breaks: !softBreaks }) as string, waits = long === false ? null : undefined;
+  let before: Laid | undefined;
+  for (const piece of pieces) {
+    if (!piece.laid) {
+      const isLong = piece.text.length > QUICK, parsed = isLong ? parsedMarkdown(piece.text, softBreaks) : parse(piece.text);
+      if (parsed === undefined) return waits;
+      piece.laid = finish(parsed, paths, isLong ? readDocument : parseDocument, before);
+    }
+    before = piece.laid;
+  }
+  const isLong = tail.length > QUICK;
+  if (isLong && typeof long !== 'string') return waits;
+  const last = finish(isLong ? long as string : parse(tail), paths, isLong ? readDocument : parseDocument, before).html;
+  return { pieces, tail: last, html: pieces.map(({ laid }) => laid!.html).join('') + last };
+}
+
+// The nodes of a growing reply on the page with the HTML each was made from, and how many of them its first `count` pieces take, up to `last`.
+type Shown = { node: ChildNode; html: string };
+export type Placed = { box: HTMLElement | null; nodes: Shown[]; count: number; last?: Piece; settled: number };
+const nodesOf = (html: string): Shown[] => {
+  const holder = document.createElement('div'); holder.innerHTML = html;
+  return [...holder.childNodes].map(node => ({ node, html: (node as Element).outerHTML ?? node.nodeValue }));
+};
+// Puts a growing reply on the page: every node before the first that reads otherwise stays the very one it was, with the reader's selection,
+// focus and scroll and its drawn diagram; those from it on are made anew. They stay the reply's own children, as its styles expect.
+// Gives the nodes taken away and those put in.
+export function placeBlocks(box: HTMLElement, placed: Placed, { pieces, tail }: Pick<Layout, 'pieces' | 'tail'>) {
+  if (placed.box !== box) { box.replaceChildren(); Object.assign(placed, { box, nodes: [], count: 0, last: undefined, settled: 0 }); }
+  const goesOn = placed.count > 0 && pieces[placed.count - 1] === placed.last, at = goesOn ? placed.settled : 0;
+  const made = pieces.slice(goesOn ? placed.count : 0).flatMap(({ laid }) => nodesOf(laid!.html)), settled = at + made.length;
+  made.push(...nodesOf(tail));
+  let same = 0;
+  while (same < made.length && placed.nodes[at + same]?.html === made[same].html) same++;
+  const gone = placed.nodes.splice(at + same), fresh = made.slice(same);
+  for (const { node } of gone) node.remove();
+  for (const { node } of fresh) box.append(node);
+  placed.nodes.push(...fresh);
+  Object.assign(placed, { count: pieces.length, last: pieces.at(-1), settled });
+  return { gone, fresh };
+}
+// How far the reader has scrolled the boxes in a reply sideways, noted as they scroll: read while the reply is laid out, it would lay the page
+// out. A box made anew goes back to where the one it replaces was; nothing is touched for a reader who scrolled none.
+type Scrolls = WeakMap<Element, number>;
+const SCROLLERS = 'pre, table, .reading-math-display';
+const scrollersIn = (nodes: Shown[]) => nodes.flatMap(({ node }) => node.nodeType !== 1 ? []
+  : [...(node as Element).matches(SCROLLERS) ? [node as Element] : [], ...(node as Element).querySelectorAll(SCROLLERS)]);
+export function keepScroll({ gone, fresh }: Record<'gone' | 'fresh', Shown[]>, scrolls: Scrolls) {
+  const before = scrollersIn(gone);
+  if (!before.some(box => scrolls.get(box))) return;
+  const after = scrollersIn(fresh);
+  before.forEach((box, index) => {
+    const left = scrolls.get(box), now = after[index];
+    if (left && now) { now.scrollLeft = left; scrolls.set(now, left); }
+  });
 }
 
 // While an answer is still being written, its words are laid out again at most this often (ms), as a terminal's screen is read.
@@ -162,10 +300,12 @@ export function Markdown({ text: whole, softBreaks = false, ownerAsk = false, gr
 }) {
   const text = usePaced(whole, growing);
   const parts = useMemo(() => ownerAsk ? ownerAskParts(text) : null, [text, ownerAsk]);
-  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} />;
-  return <div className="reading-owner-parts">{parts.filter(part => part.token || part.text.trim()).map((part, index) => part.token
-    ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span><MarkdownText text={part.text} softBreaks={softBreaks} paths={paths} /></div>
-    : <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} />)}</div>;
+  if (!parts?.some(part => part.token)) return <MarkdownText text={text} softBreaks={softBreaks} paths={paths} growing={growing} />;
+  const written = parts.filter(part => part.token || part.text.trim()), last = written.length - 1;
+  return <div className="reading-owner-parts">{written.map((part, index) => {
+    const words = <MarkdownText key={index} text={part.text} softBreaks={softBreaks} paths={paths} growing={growing && index === last} />;
+    return part.token ? <div key={index} className="reading-owner-ask"><span className="reading-room-mark">{part.token}</span>{words}</div> : words;
+  })}</div>;
 }
 
 // The reader's choices on a reply's code blocks, by the block's place in it: those switched to their source (the feed's click), and copy
@@ -193,35 +333,58 @@ function restoreChoices(reply: Element, { source, copied }: CodeChoices) {
   });
 }
 
-function MarkdownText({ text, softBreaks, paths }: { text: string; softBreaks: boolean; paths: PathNames }) {
-  const language = currentLanguage(), short = text.length <= QUICK, [layOut] = useState(growingLayout);
-  const quick = useMemo(() => short ? safely(() => finish(layOut(text, softBreaks), paths, parseDocument)) : undefined, [text, language, short, softBreaks, paths]);
-  const long = useLongMarkdown(text, short, softBreaks);
-  // undefined while a long version is still being parsed, null when the reply cannot be laid out.
-  const laid = useMemo(() => short ? quick : long === null ? undefined : long === false ? null : safely(() => finish(long, paths, readDocument)),
-    [short, quick, long, language, paths]);
+// growing: once the reply has been seen growing, it is laid out block by block at any length, and its new words are put beside the blocks already
+// on the page (placeBlocks). Any other reply is laid out whole: here, or in the worker when it is long.
+function MarkdownText({ text, softBreaks, paths, growing = false }: { text: string; softBreaks: boolean; paths: PathNames; growing?: boolean }) {
+  const grew = useRef(false);
+  if (growing && typeof parsedMarkdown === 'function') grew.current = true;
+  const language = currentLanguage(), mode = `${softBreaks} ${paths} ${language}`, inBlocks = text.length <= QUICK || grew.current;
+  const [split] = useState(growingBlocks);
+  const blocks = useMemo(() => inBlocks ? split(text, mode, growing) : null, [text, mode, inBlocks, growing]);
+  const asked = blocks ? longPart(blocks, softBreaks) : text, long = useLongMarkdown(asked, asked.length <= QUICK, softBreaks);
+  // undefined while a long version is still being parsed, null when the reply cannot be laid out. A long block the worker has done is read from
+  // its cache, and long is null again for the part asked for next: that part being another one is what tells that there is more to lay out.
+  const laid = useMemo(() => safely((): Layout | null | undefined => {
+    if (blocks) return layBlocks(blocks, long, softBreaks, paths);
+    if (typeof long !== 'string') return long === false ? null : undefined;
+    const { html } = finish(long, paths, readDocument);
+    return { pieces: [], tail: html, html };
+  }), [blocks, asked, long, mode]);
   // Meanwhile what was shown stays, the quick version before it included: only a reply never laid out shows plain until then.
-  const mode = `${softBreaks} ${paths} ${language}`, last = useRef({ html: null as string | null, mode });
-  const html = laid !== undefined ? laid : last.current.mode === mode ? last.current.html : null, plain = html == null;
+  const last = useRef({ laid: null as Layout | null, mode }), shown = laid !== undefined ? laid : last.current.mode === mode ? last.current.laid : null;
+  const html = shown && shown.html, plain = html == null;
   // Diagrams go in before the paint, so a reply growing under a drawn one never shows its source in between; the reader's choices on its
-  // code blocks go back before them.
+  // code blocks go back before them, and its scrolled boxes after them.
   const reply = useRef<HTMLDivElement>(null), choices = useRef<CodeChoices>({ source: new Set(), copied: new Map() }), diagrams = hasDiagrams(html);
+  const placed = useRef<Placed>({ box: null, nodes: [], count: 0, settled: 0 }), scrolls = useRef<Scrolls>(new WeakMap());
+  // React writes the HTML it is given again whenever this object is another one, so one reply keeps one, and a growing one on the page the one it had.
+  const given = useRef({ __html: '' });
+  if (html != null && given.current.__html !== html && !(grew.current && reply.current)) given.current = { __html: html };
   if (diagrams) keepFont();
   const draw = () => drawDiagrams(reply.current!, { source: t('源码'), preview: t('预览'), heavy: t('这张图太大或太复杂，按源码显示'),
     kind: t('这种图不在这里绘制，按源码显示'), more: t('一条回复最多画 {count} 张图，这张按源码显示', { count: SHOWN }) });
-  useLayoutEffect(() => { last.current = { html, mode }; if (!plain) restoreChoices(reply.current!, choices.current); }, [html, mode]);
-  useLayoutEffect(() => { if (diagrams) draw(); }, [html, diagrams]);
+  useLayoutEffect(() => {
+    last.current = { laid: shown, mode };
+    if (!shown) return;
+    const changed = grew.current ? placeBlocks(reply.current!, placed.current, shown) : null;
+    restoreChoices(reply.current!, choices.current);
+    if (diagrams) draw();
+    if (changed) keepScroll(changed, scrolls.current);
+  }, [html, mode]);
   useEffect(() => {
     if (plain) return;
-    const shown = reply.current!, observer = new MutationObserver(() => readChoices(shown, choices.current));
-    observer.observe(shown, { subtree: true, attributes: true, attributeFilter: ['class', 'data-copied'] });
-    return () => observer.disconnect();
+    const box = reply.current!, observer = new MutationObserver(() => readChoices(box, choices.current));
+    observer.observe(box, { subtree: true, attributes: true, attributeFilter: ['class', 'data-copied'] });
+    // A scroll does not bubble; it is seen on its way down.
+    const scrolled = ({ target }: Event) => { if (target !== box) scrolls.current.set(target as Element, (target as Element).scrollLeft); };
+    box.addEventListener('scroll', scrolled, true);
+    return () => { observer.disconnect(); box.removeEventListener('scroll', scrolled, true); };
   }, [plain]);
   useEffect(() => {
     if (!diagrams) return;
-    const shown = reply.current!, stop = subscribeTheme(draw);
-    return () => { stop(); leaveDiagrams(shown); };
+    const box = reply.current!, stop = subscribeTheme(draw);
+    return () => { stop(); leaveDiagrams(box); };
   }, [diagrams]);
   if (html == null) return <p className="reading-plain"><PathText text={text} /></p>;
-  return <div ref={reply} className="reading-markdown" dangerouslySetInnerHTML={{ __html: html }} />;
+  return <div ref={reply} className="reading-markdown" dangerouslySetInnerHTML={given.current} />;
 }

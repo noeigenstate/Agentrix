@@ -10,7 +10,8 @@ function mainModel(language) {
   const load = rendererLoader({
     './i18n': { currentLanguage: () => language, t },
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }),
-    './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: () => null, TaskList: ({ children }) => children, taskRow: () => null },
+    './AgentCalls': { CALL_STATES: { running: { icon: null } }, ModelHead: () => null, TaskList: ({ children }) => children, taskRow: () => null,
+      effortWord: effort => ({ low: '低', high: '高', xhigh: '超高', max: '最高' })[effort] ?? effort },
     './Metric': { resetTime: () => '' },
     './action-text': { actionText: () => '' },
     './native-store.ts': { useNativeEntries: () => new Map(), useNativeValue: select => select(new Map()), useNativeEntry: () => undefined },
@@ -55,31 +56,31 @@ function lead(seat, patch = {}, agent = 'claude') {
 
 test('the lead’s line names an effort or fast change alone, or together with a new model, and says nothing when it runs what was saved', () => {
   assert.equal(lead({ model: 'opus', effort: 'high' }), null);
-  assert.equal(lead({ model: 'opus', effort: 'xhigh' }), '正在切换到 Opus · xhigh', 'effort alone');
+  assert.equal(lead({ model: 'opus', effort: 'xhigh' }), '正在切换到 Opus · 超高', 'effort alone');
   assert.equal(lead({ model: 'opus', effort: 'high', fast: true }), '正在切换到 Opus · 快速', 'fast alone');
   assert.equal(lead({ model: 'opus', effort: 'high', fast: false }, { agentSettings: { model: 'opus', effort: 'high', fast: 'ultrafast' } }),
     '正在切换到 Opus · 普通', 'turning fast off is named too');
-  assert.equal(lead({ model: 'sonnet', effort: 'xhigh', fast: true }), '正在切换到 Sonnet · xhigh · 快速', 'all three at once');
+  assert.equal(lead({ model: 'sonnet', effort: 'xhigh', fast: true }), '正在切换到 Sonnet · 超高 · 快速', 'all three at once');
 });
 
 test('a switch in flight says it is stopping, switching or waiting for the owner, with the target main names; a failed one keeps the running value apart', () => {
   const seat = { model: 'opus', effort: 'xhigh' }, change = phase => ({ switchState: { changeId: 4, phase, toModel: 'opus', toEffort: 'xhigh' } });
-  assert.equal(lead(seat, change('waiting-turn')), '正在停止并切换到 Opus · xhigh');
-  assert.equal(lead(seat, change('switching')), '正在切换到 Opus · xhigh');
-  assert.equal(lead(seat, change('awaiting-choice')), '等你确认后切换到 Opus · xhigh');
+  assert.equal(lead(seat, change('waiting-turn')), '正在停止并切换到 Opus · 超高');
+  assert.equal(lead(seat, change('switching')), '正在切换到 Opus · 超高');
+  assert.equal(lead(seat, change('awaiting-choice')), '等你确认后切换到 Opus · 超高');
   assert.equal(lead(seat, change('rolling-back')), null);
   const failed = { switchState: { changeId: 4, phase: 'stable', outcome: 'failed', toModel: 'opus', toEffort: 'xhigh' } };
-  assert.equal(lead(seat, failed), '没能切换到 Opus · xhigh，仍在用 Opus 5.5 · high', 'never “switching” after it failed');
+  assert.equal(lead(seat, failed), '没能切换到 Opus · 超高，仍在用 Opus 5.5 · 高', 'never “switching” after it failed');
   assert.equal(lead({ model: 'opus', effort: 'high' }, failed), null, 'a seat set back to what runs has nothing to tell');
   const told = lead({ model: 'opus', effort: 'high' }, { agentSettings: null, switchState: { changeId: 5, phase: 'preparing', toModel: 'opus', toEffort: 'max' } });
-  assert.equal(told, '正在切换到 Opus · max', 'a setting main names is shown while what runs is unknown');
+  assert.equal(told, '正在切换到 Opus · 最高', 'a setting main names is shown while what runs is unknown');
 });
 
 test('an Antigravity lead is read like any other: its reported settings, not its raw reply model, decide whether it switches', () => {
   const agy = (seat, patch) => lead(seat, { agentUsage: { model: 'gemini-3-pro-high' },
     agentSettings: { model: 'gemini-3-pro', effort: 'high', fast: null, ultracode: null }, nativeMode: 'agy-acp', ...patch }, 'agy');
   assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }), null);
-  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'low' }), '正在切换到 gemini-3-pro · low');
+  assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'low' }), '正在切换到 gemini-3-pro · 低');
   assert.equal(agy({ model: 'agy:gemini-3-flash', effort: 'high' }), '正在切换到 gemini-3-flash');
   assert.equal(agy({ model: 'agy:gemini-3-pro', effort: 'high' }, { switchState: { changeId: 1, phase: 'waiting-turn', toModel: 'agy:gemini-3-flash' } }),
     '正在停止并切换到 gemini-3-flash');

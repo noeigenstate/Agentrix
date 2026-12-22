@@ -74,7 +74,7 @@ test('the feed draws a memory call as one line, in a split and in the main conve
     assert.match(html, /aria-expanded="false"/, 'the note opens only when clicked');
     assert.doesNotMatch(html, /file-card|memory_remember|先别发正式版/);
     // The main conversation shows no step of its own; a split keeps its group pill, its tree closed.
-    assert.equal(/调用 2 个 MCP 工具/.test(html), !main);
+    assert.equal(/调用 2 个外部工具/.test(html), !main);
   }
   const lines = renderToStaticMarkup(React.createElement(MemoryLines, { notes: steps, files: [], projectId: 'p', onError() {} }));
   assert.match(lines, /^<div class="reading-memory"><div class="reading-tools"><button type="button" class="reading-tools-head"/, 'the existing tool pill');

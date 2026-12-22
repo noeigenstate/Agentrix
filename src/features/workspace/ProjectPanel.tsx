@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState } from 'react';
+import { memo, startTransition, useEffect, useRef, useState, type ComponentProps, type KeyboardEvent } from 'react';
 import { ArrowRight, Play, Plus, DotsThree, GitBranch, X, FolderOpen, ArrowCounterClockwise, Info, Globe, ImageSquare, Microphone, UsersThree } from '@phosphor-icons/react';
 import type { AgentCall, AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { nativeTells, useNativeValue } from '../native-session/native-store.ts';
@@ -96,6 +96,28 @@ export function placeMenu(node: HTMLDivElement | null) {
   const height = node.offsetHeight, place = menuPlacement(button, { width: node.offsetWidth, height }, room);
   Object.assign(node.style, { left: `${place.left - button.left}px`, top: `${place.top - button.top}px`, right: 'auto', maxHeight: `${place.maxHeight}px`,
     overflowY: height > place.maxHeight ? 'auto' : '', transformOrigin: `${place.fromLeft ? 'left' : 'right'} ${place.up ? 'bottom' : 'top'}` });
+}
+
+// The 更多 menu by keyboard, from its button or an item: up and down move between the items, and Escape closes it, back to the button and nothing else.
+export function menuKeys(event: KeyboardEvent<HTMLElement>, close: () => void) {
+  const anchor = event.currentTarget;
+  if (event.key === 'Escape') {
+    event.preventDefault(); event.stopPropagation();
+    close(); anchor.querySelector('button')?.focus();
+    return;
+  }
+  if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+  event.preventDefault(); event.stopPropagation();
+  const items = [...anchor.querySelectorAll<HTMLElement>('[role="menuitem"]')], at = items.indexOf(event.target as HTMLElement);
+  const target = event.key === 'ArrowDown' ? at + 1 : at < 0 ? items.length - 1 : at - 1;
+  items[(target + items.length) % items.length]?.focus();
+}
+
+// Built after the click that expands the card, in a render of its own: with it, the flight's first frame waited for the whole pane. The card keeps its column free.
+export function ActivityPaneLater(props: ComponentProps<typeof ActivityPane>) {
+  const [built, setBuilt] = useState(false);
+  useEffect(() => { startTransition(() => setBuilt(true)); }, []);
+  return built ? <ActivityPane {...props} /> : null;
 }
 
 function isRoundComplete(project: Project) {
@@ -215,7 +237,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
       {/* The way into the sub-agent views where CSS hides the activity pane (a narrow window); never on a small card. */}
       {focused && currentTerminal && <SubagentChip terminal={currentTerminal} terminals={project.terminals} />}
       {!multiple && stopped && hasTerminal && <button className="text-button panel-action" aria-label={t('重新启动')} onClick={() => onAction(api.startTerminal(first.id))}><Play size={12} weight="fill" /><span>{t('重启')}</span></button>}
-      {showHeaderActions && <div className="panel-menu-anchor" ref={menu}>
+      {showHeaderActions && <div className="panel-menu-anchor" ref={menu} onKeyDown={menuOpen ? event => menuKeys(event, () => setMenuOpen(false)) : undefined}>
         <IconButton label={t('{name} 的更多操作', { name: project.name })} onClick={() => setMenuOpen(!menuOpen)}><DotsThree size={20} weight="bold" /></IconButton>
         {menuOpen && <div ref={placeMenu} className="dropdown panel-menu" role="menu">
           {!focused && <button role="menuitem" onClick={() => action(() => onFocus(project.id))}><ArrowRight size={16} />{t('进入会话')}</button>}
@@ -235,7 +257,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}
       onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} />
-    {showActivity && <ActivityPane terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
+    {showActivity && <ActivityPaneLater terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}
     {error && !told && <div className="panel-error"><Info size={13} /><span>{t(error)}</span></div>}
   </article>;

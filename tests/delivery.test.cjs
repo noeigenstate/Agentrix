@@ -35,3 +35,14 @@ test('a reply that is nothing but its 交付 block keeps it, so the reading card
   assert.equal(withoutDelivery(only), only);
   assert.equal(withoutDelivery(`Done.\n\n${only}`), 'Done.');
 });
+
+test('a 交付 example stays whole inside its code fence: only the same mark, as long and alone on its line, closes it', () => {
+  const { withoutDelivery } = require('../src/features/home/delivery.ts');
+  const block = '【交付】\n问题：A\n原因：B\n结果：C';
+  for (const [open, inner] of [['````md', '```'], ['~~~', '```'], ['```', '~~~'], ['```', '```js']]) {
+    const reply = `示例：\n\n${open}\n${inner}\n${block}`;
+    assert.equal(withoutDelivery(reply), reply, `${inner} does not close ${open}`);
+  }
+  assert.equal(withoutDelivery(`示例：\n\`\`\`\`\n\`\`\`\nx\n\`\`\`\`\`\n\n${block}`), '示例：\n````\n```\nx\n`````', 'a longer run closes, and the real block after it still goes');
+  assert.equal(withoutDelivery(`\`\`\`npm test\`\`\` 通过。\n\n${block}`), '```npm test``` 通过。', 'code within a line opens no fence');
+});

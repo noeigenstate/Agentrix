@@ -298,11 +298,12 @@ export function prependHistoryEvents(model: NativeModel, page: NativeHistoryPage
 
 // A new snapshot of the same session holds only its tail: the earlier items the window already shows stay ahead of it, with the cursor that reached
 // them, so a resync never takes the pages the owner scrolled back to. Without an item in common the tail is newer than all of it and starts afresh.
+// A cursor whose page was refused is not kept: the snapshot's own leads back over the pages already shown (they are drawn once) to the older ones.
 export function keepEarlier(known: NativeModel, fresh: NativeModel): NativeModel {
   if (!known.identity || known.identity.runtimeSessionId !== fresh.identity?.runtimeSessionId) return fresh;
   const shared = known.order.findIndex(id => !!fresh.items[id]);
   if (shared <= 0) return fresh;
-  return withEarlier(fresh, { order: known.order.slice(0, shared), items: known.items }, known.history);
+  return withEarlier(fresh, { order: known.order.slice(0, shared), items: known.items }, known.history.error ? fresh.history : known.history);
 }
 
 export const canSend = (model: NativeModel) => !!model.session && SEND_STATES.has(model.session.state);

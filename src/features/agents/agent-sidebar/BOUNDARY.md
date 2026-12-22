@@ -26,6 +26,7 @@ A called model's row in the model list or the narrow window's chip asks by its c
 - `src/features/agents/MainModel.tsx`
 - `src/features/agents/subagent-splits.ts`
 - `src/features/agents/routing-seats.ts` (a call's role and a seat's model family)
+- `src/features/agents/routing-store.ts` (shared project and terminal routing subscription)
 - `src/features/agents/AgentBrandIcon.ts`
 - `src/features/agents/action-text.ts`
 - `src/features/room/RoomTalk.tsx` (the roles' talk of the run a member window shows, and its messages)

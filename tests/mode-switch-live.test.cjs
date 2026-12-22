@@ -120,7 +120,7 @@ test('the host stops the turn and applies the mode before the note, and the note
     adapterOf: () => ({ notes: { message: text => ({ send: text }) } }),
     routing: { modeNote: (_project, _session, _agent, stopped) => { order.push('note'); return modeNote(true, 'guide.md', false, stopped); } },
     nativeSessions: { applyMode: async id => { order.push('apply:' + id); await taken.promise; order.push('applied'); return true; },
-      send: async (id, runtimeSessionId, message, source) => { order.push('send'); deps.sent = { id, runtimeSessionId, message, source }; } } };
+      send: async (id, runtimeSessionId, message, source) => { order.push('send'); deps.sent = { id, runtimeSessionId, message, source }; return { status: 'delivered' }; } } };
   const { tellMode } = createNativeHost(deps);
   tellMode(s, { id: 'p' });
   assert.deepEqual(order, ['apply:t'], 'the note waits for the mode to be taken');

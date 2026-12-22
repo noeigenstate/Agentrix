@@ -137,7 +137,7 @@ test('Claude /context: the number and its bar, the three biggest parts and the r
   assert.deepEqual(renamed([used('brand-new', 'Brand new', 30), used('System_Prompt', 'Whatever', 20), used(undefined, 'No id', 10)]), ['Brand new', '系统提示', 'No id'], 'by id: an id not known or missing shows the SDK’s own name, a known one the owner’s word whatever its name');
   assert.deepEqual(renamed([{ id: 'messages', name: 'Messages', tokens: 30 }, { id: 'messages', name: 'Messages', tokens: 20, kind: 'free' }]), [], 'a part with no kind is not known to be used');
   assert.ok(Math.abs(composition.segments.reduce((sum, part) => sum + part.share, 0) - 100) < 1e-9);
-  assert.deepEqual(rowsOf(biggest), [['MCP 工具', 'playwright', '6.8k'], ['记忆文件', 'MEMORY.md', '3.1k'], ['技能', 'model-routing', '2.4k']]);
+  assert.deepEqual(rowsOf(biggest), [['外部工具', 'playwright', '6.8k'], ['记忆文件', 'MEMORY.md', '3.1k'], ['技能', 'model-routing', '2.4k']]);
   assert.equal(readPanel('claude', { ...contextLocal, context: { ...contextLocal.context, autoCompact: false } }).hero.caption, '已用 6% · 自动压缩已关闭');
   assert.equal(readPanel('claude', { ...contextLocal, context: { ...contextLocal.context, autoCompact: null } }).hero.caption, '已用 6%', 'a setting the SDK did not give is not told');
   assert.equal(readPanel('claude', { command: 'context', context: {} }), null, 'no context from the SDK is a failure to tell, not a window of unknowns');
@@ -565,7 +565,7 @@ test('words: receipts, routes, money and quota windows say what is known and "�
   assert.deepEqual(['queued', 'delivered', 'consumed', 'rejected', 'unknown', 'mystery', null].map(words.receiptWord), ['已排队', '已送达', '已被读取', '未送达', '送达状态未知', null, null]);
   assert.deepEqual([null, undefined, 0, 5, 1_234_567].map(words.money), ['未知', '未知', '$0.00', '<$0.01', '$1.23'], 'unknown is not zero, and zero is not unknown');
   assert.deepEqual(['credits_exhausted', 'rate_limited', 'account_limit', 'native_cli_required', 'no_key', 'something_new', 'a.b-c', null, '输入框里有未发送的文字', 'process exited'].map(words.reasonWords),
-    ['API 额度已用完', 'API 被限流', 'API 用量已达上限', '未找到原生 Claude Code，无法通过 API 运行', '还没有保存 API key', null, null, null, '输入框里有未发送的文字', 'process exited'],
+    ['API 额度已用完', 'API 被限流', 'API 用量已达上限', '未找到原生 Claude Code，无法通过 API 运行', '还没有保存 API 密钥', null, null, null, '输入框里有未发送的文字', 'process exited'],
     'a code we know is said in words, a code nobody mapped is not shown, and a sentence main wrote for the owner is shown as it is');
   assert.deepEqual(words.windowWords({ usedPercent: 40, windowDurationMins: 300, resetsAtMs: null }), { span: '5 小时', used: '40%', resets: '未知' });
   assert.deepEqual([words.windowWords(null), words.windowWords({ usedPercent: null, windowDurationMins: 10080, resetsAtMs: null }).used], [null, '未知']);
@@ -707,10 +707,22 @@ test('a project’s usage change reaches only that project’s revision; a malfo
   });
 });
 
+test('codes a session start may give read as words, and a step the provider gives no kind of its own never shows its type', () => {
+  const { applyEvents, emptyModel } = load('features/native-session/native-model.ts'), ev = stream();
+  const { reasonWords, refusalWords } = load('features/native-session/native-words.ts'), { nativeEntries } = load('features/native-session/native-entries.ts');
+  for (const code of ['capabilities_mismatch', 'handshake_failed', 'agy_session_in_use', 'ssh_worker_outdated', 'ENOENT']) assert.match(reasonWords(code) ?? '', /[一-鿿]/, code);
+  assert.deepEqual(['agy_session_in_use', 'brand_new_code', 'busy'].map(error => refusalWords({ ok: false, error })), ['这段对话正在其他终端运行，请先在那边关闭再试。', '未能识别的问题', 'busy']);
+  assert.deepEqual([{ ok: false, error: 'session_closed' }, { ok: true, value: { status: 'rejected', reason: 'session_closed' } }].map(refusalWords),
+    ['会话已关闭', '会话已关闭'], 'a message to a stopped session says why it was not taken');
+  const steps = ['enteredReviewMode', 'someNewItem'].map(providerType => ev('item.upsert', { kind: 'other', status: 'completed', content: { providerType } }, { itemId: providerType }));
+  steps.push(ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'ls', exitCode: 0 } }, { itemId: 'ok' }));
+  assert.deepEqual(nativeEntries(applyEvents(emptyModel(), steps).model).map(entry => [entry.tool.target, entry.tool.detail]), [['开始审查', ''], ['内置工具', ''], ['ls', '']], 'a clean exit says nothing');
+});
+
 test('the words of the route codes main gives for a path: the settings choices and the key and API refusals', () => {
   const { reasonWords } = load('features/native-session/native-words.ts');
   assert.deepEqual(['set_terminal', 'set_api', 'key_forbidden', 'api_unreachable', 'key_check_failed', 'cli_too_old', 'api_unavailable', 'no_key'].map(code => reasonWords(code)),
-    ['按设置使用终端', '按设置只用 API', 'API 密钥没有调用权限。', '无法连接 Anthropic API。', '无法完成 API 连接检查。', 'Claude Code 版本过低，请升级到 2.1.317 或更高', 'Claude API 路径当前不可用。', '还没有保存 API key']);
+    ['按设置使用终端', '按设置只用 API', 'API 密钥没有调用权限。', '无法连接 Anthropic API。', '无法完成 API 连接检查。', 'Claude Code 版本过低，请升级到 2.1.317 或更高', 'Claude API 路径当前不可用。', '还没有保存 API 密钥']);
 });
 
 // ---- the view -----------------------------------------------------------------------------------------------------------------------
@@ -777,7 +789,7 @@ test('events become the reading view’s entries: your message and pictures, the
     'a change keeps its files, not its diff');
   assert.deepEqual([by('t1').tool.kind, by('t1').tool.target, by('t1').tool.output], ['read', '/a/b.ts', 'file text'], 'a tool shows its result, never its input as JSON');
   assert.deepEqual([by('t2').tool.kind, by('t2').tool.target, by('t2').tool.failed, by('t2').tool.done], ['mcp', 'docs · search', true, true]);
-  assert.deepEqual([by('k2').tool.failed, by('k2').tool.detail], [true, '退出码 1 · 用时 1.5 秒'], 'a failed exit code fails the step; a folder nobody gave is not written');
+  assert.deepEqual([by('k2').tool.failed, by('k2').tool.detail], [true, '未正常结束（代码 1） · 用时 1.5 秒'], 'a failed exit code fails the step; a folder nobody gave is not written');
   assert.deepEqual([by('f2').tool.target, by('f2').tool.written], ['src/b.ts', ['src/b.ts']], 'Claude names its edited file only in the input');
   const bare = nativeEntries(applyEvents(emptyModel(), [ev('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: 'hi' } }, { itemId: 'a1', occurredAtMs: null, receivedAtMs: 5 }), ev('item.upsert', { kind: 'agent-message', status: 'completed', content: {} }, { itemId: 'a2' })]).model);
   assert.deepEqual(bare.map(entry => [entry.id, entry.at]), [['a1', 5]], 'an empty message is no entry');
@@ -950,7 +962,7 @@ test('the native view shows no step: no row, no reason, no output; a "!" card th
     ev('item.upsert', { kind: 'command', status: 'completed', content: { command: 'ls -la', exitCode: 0, output: 'BANG_LISTING' } }, { itemId: 'shell:c1' }),
     ev('item.upsert', { kind: 'command', status: 'in_progress', content: { command: 'sleep 9' } }, { itemId: 'k3' })]); // a running step keeps the last group open
   assert.doesNotMatch(html, /FILE_TEXT_BODY|more lines|and more/, 'no output of a read or a command');
-  assert.doesNotMatch(html, /npm run build|\/a\/b\.ts|error TS1|退出码 2|<code title="sleep 9">/, 'no row, reason or exit code of the agent’s steps');
+  assert.doesNotMatch(html, /npm run build|\/a\/b\.ts|error TS1|代码 2|<code title="sleep 9">/, 'no row, reason or exit code of the agent’s steps');
   assert.match(html, /正在运行 sleep 9/, 'what it does now is the working line');
   assert.equal((html.match(/class="reading-tools[ "]/g) || []).length, 1, 'one card, the owner’s own "!" command');
   assert.match(html, /<span>运行 1 条命令<\/span>/);
@@ -2399,6 +2411,17 @@ test('an account signed in while the agent has no main session names its plan an
   assert.doesNotMatch(codexApi, /API 用量记录|API 花费|activity-metrics/);
 });
 
+test('in English a connection test lists models and searched folders with commas, not the Chinese separator', () => {
+  const i18n = load('shared/i18n.ts'), { connectionLines } = words();
+  i18n.applyLanguage('en');
+  try {
+    const lines = connectionLines({ checkedAt: 1, key: { status: 'ok', detail: null, latencyMs: 1 }, models: ['a', 'b', 'c', 'd', 'e', 'f'],
+      cli: { status: 'missing', version: null, required: '2.1.317', reason: 'not_found', searched: ['one', 'two'] }, path: 'api', reason: null });
+    assert.equal(lines[1].text, 'a, b, c, d, e (6 in all)');
+    assert.match(lines[2].title, /one, two/);
+  } finally { i18n.applyLanguage('zh'); }
+});
+
 test('a connection test reads as four lines, each with a tone and a next step for what failed, and nothing in it can carry the key', () => {
   const { connectionLines } = words(), required = '2.1.317';
   const good = { checkedAt: 1, key: { status: 'ok', detail: null, latencyMs: 182.4 }, models: ['claude-opus-5-5', 'a', 'b', 'c', 'd', 'e', 'f'], cli: { status: 'ok', version: '2.1.317', required }, path: 'api', reason: null };
@@ -2417,7 +2440,7 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   assert.equal(hint('rate_limited').text, '被限流', 'a failed check shows no latency');
   const odd = connectionLines({ ...good, models: [], cli: { status: 'missing', version: null, required }, path: null });
   assert.deepEqual(odd.map(line => [line.tone, line.text]), [['ok', '有效 · 182 ms'], ['warn', '没有可用模型'], ['bad', '未找到'], ['warn', '未知']]);
-  assert.match(odd[2].hint, /请安装 Claude Code（需要 ≥ 2\.1\.317）/);
+  assert.match(odd[2].hint, /^请安装 Claude Code 2\.1\.317 或更新的版本，装好后重新测试连接。$/);
   // Anthropic's own reason follows the refusal; a key that may not list models but answered the token count reads as working.
   const refused = connectionLines({ ...good, key: { status: 'forbidden', detail: 'x', latencyMs: 1, error: 'permission_error: key is disabled' }, models: null })[0];
   assert.equal(refused.text, '无权限'); assert.match(refused.hint, /检查网络和代理（所在地区可能不受支持）。 Anthropic：permission_error: key is disabled$/);
@@ -2428,31 +2451,32 @@ test('a connection test reads as four lines, each with a tone and a next step fo
     '这个密钥不能读取模型列表，但能正常通过验证。 模型 claude-x-1 对这个密钥不可用。');
   // A CLI that was found but failed its check says how, with the file, instead of 未找到.
   const file = 'C:\\Users\\u\\.local\\bin\\claude.exe', cliLine = cli => connectionLines({ ...good, cli: { status: 'missing', version: null, required, ...cli } })[2];
-  assert.deepEqual([cliLine({ reason: 'timeout', found: file }).text, cliLine({ reason: 'timeout', found: file }).title], ['检查失败', file]);
-  assert.equal(cliLine({ reason: 'timeout', found: file }).hint, `找到 ${file}，但运行 claude --version 超时，请稍后重试。`);
-  assert.equal(cliLine({ reason: 'timeout', found: file, elapsedMs: 11500 }).hint, `找到 ${file}，但运行 claude --version 12 秒后仍没有结束，请稍后重试。`);
-  assert.equal(cliLine({ reason: 'failed', found: file, error: 'EPERM' }).hint, `找到 ${file}，但无法运行它（EPERM）。 请重新安装 Claude Code，或检查安全软件是否拦截。`);
-  assert.equal(cliLine({ reason: 'failed', found: file }).hint, `找到 ${file}，但无法运行它。 请重新安装 Claude Code，或检查安全软件是否拦截。`);
-  assert.equal(cliLine({ reason: 'unreadable', found: file }).hint, `找到 ${file}，但它没有输出版本号。 请重新安装 Claude Code，或检查安全软件是否拦截。`);
+  assert.deepEqual([cliLine({ reason: 'timeout', found: file }).text, cliLine({ reason: 'timeout', found: file }).title], ['检查失败', `找到 ${file}，但运行 claude --version 超时。`]);
+  assert.equal(cliLine({ reason: 'timeout', found: file }).hint, 'Claude Code 很久没有回应，请稍后重新测试连接。');
+  assert.equal(cliLine({ reason: 'timeout', found: file, elapsedMs: 11500 }).title, `找到 ${file}，但运行 claude --version 12 秒后仍没有结束。`);
+  assert.equal(cliLine({ reason: 'failed', found: file, error: 'EPERM' }).title, `找到 ${file}，但无法运行它（EPERM）。`);
+  assert.equal(cliLine({ reason: 'failed', found: file }).hint, '请重新安装 Claude Code，或检查安全软件是否拦截。', 'one thing to do; what was found is in the tooltip');
+  assert.equal(cliLine({ reason: 'unreadable', found: file }).title, `找到 ${file}，但它没有输出版本号。`);
   assert.equal(cliLine({ reason: 'failed' }).hint, '检查 Claude Code 时出错，请重试。');
   assert.deepEqual([cliLine({ reason: 'not_found' }).text, cliLine({ reason: 'not_found' }).title], ['未找到', null]);
   // None found says where main looked; an npm package without its native program says why and how to install the native one.
   const searched = ['~\\.local\\bin', '~\\.claude\\local', '~\\AppData\\Local\\Microsoft\\WinGet\\Links'];
-  assert.equal(cliLine({ reason: 'not_found', pathFolders: 14, searched }).hint,
-    '请安装 Claude Code（需要 ≥ 2.1.317）。 已查找 PATH 里的 14 个目录，以及 ~\\.local\\bin、~\\.claude\\local、~\\AppData\\Local\\Microsoft\\WinGet\\Links。');
-  assert.equal(cliLine({ reason: 'not_found', searched: ['~/.local/bin'] }).hint, '请安装 Claude Code（需要 ≥ 2.1.317）。 已查找 ~/.local/bin。');
+  assert.equal(cliLine({ reason: 'not_found', pathFolders: 14, searched }).title,
+    '已查找 PATH 里的 14 个目录，以及 ~\\.local\\bin、~\\.claude\\local、~\\AppData\\Local\\Microsoft\\WinGet\\Links。');
+  assert.equal(cliLine({ reason: 'not_found', searched: ['~/.local/bin'] }).title, '已查找 ~/.local/bin。');
   const incomplete = 'D:\\nodejs22\\node_modules\\@anthropic-ai\\claude-code', npm = cliLine({ reason: 'not_found', pathFolders: 14, searched, incomplete });
-  assert.deepEqual([npm.text, npm.title, npm.tone], ['安装不完整', incomplete, 'bad']);
-  assert.equal(npm.hint, `找到用 npm 安装的 Claude Code（${incomplete}），但里面没有原生程序：npm 跳过了它的安装步骤（npm 12 默认跳过，--ignore-scripts 或 --omit=optional 也会）。请改用官方安装器安装原生版：在 PowerShell 运行 irm https://claude.ai/install.ps1 | iex，装好后重新测试连接。`);
+  assert.deepEqual([npm.text, npm.tone], ['安装不完整', 'bad']);
+  assert.equal(npm.title, `找到用 npm 安装的 Claude Code（${incomplete}），但里面没有原生程序：npm 跳过了它的安装步骤（npm 12 默认跳过，--ignore-scripts 或 --omit=optional 也会）。`);
+  assert.equal(npm.hint, '请改用官方安装器安装 Claude Code：在 PowerShell 运行 irm https://claude.ai/install.ps1 | iex，装好后重新测试连接。');
   assert.match(cliLine({ reason: 'not_found', incomplete: '~/.npm-global/lib/node_modules/@anthropic-ai/claude-code' }).hint, /在终端运行 curl -fsSL https:\/\/claude\.ai\/install\.sh \| bash，/);
-  // A found CLI says where it came from and its file (main writes home as ~); a via this view does not know is shown as given.
+  // A found CLI says where it came from and its file (main writes home as ~); a via this view does not know reads 其他位置.
   const okLine = cli => connectionLines({ ...good, cli: { status: 'ok', version: '2.1.322', required, ...cli } })[2];
   const home = String.raw`~\AppData\Roaming\npm\node_modules\@anthropic-ai\claude-code\bin\claude.exe`, tools = String.raw`C:\Tools\claude.exe`;
   assert.deepEqual([okLine({}).text, okLine({}).hint, okLine({}).tone], ['版本 2.1.322（满足 ≥ 2.1.317）', null, 'ok']);
   const npmLine = okLine({ via: 'npm', fileShown: home });
   assert.deepEqual([npmLine.text, npmLine.hint, npmLine.title, npmLine.tone], ['版本 2.1.322（满足 ≥ 2.1.317） · 来自 npm 全局安装', home, home, 'ok']);
   assert.deepEqual(['path', 'npm', 'platform-package', 'local-bin', 'claude-local', 'winget', 'registry-path', 'system', 'someday'].map(via => okLine({ via }).text.split(' · ')[1]),
-    ['来自 PATH', '来自 npm 全局安装', '来自 npm 平台包', '来自 官方安装器', '来自 旧版本地安装', '来自 WinGet', '来自 系统 PATH（注册表）', '来自 系统目录', '来自 someday']);
+    ['来自 PATH', '来自 npm 全局安装', '来自 npm 平台包', '来自 官方安装器', '来自 旧版本地安装', '来自 WinGet', '来自 系统 PATH（注册表）', '来自 系统目录', '来自 其他位置']);
   // The terminal runs another install than native mode: a warning whose main line is the native one, the reason in a sentence,
   // and each install a block of its own (label, version and way, file on its own line).
   const split = okLine({ via: 'local-bin', fileShown: '~/.local/bin/claude', notice: 'cli_split_versions', split: { terminal: { version: '2.1.200', via: 'path', fileShown: tools } } });
@@ -2468,7 +2492,7 @@ test('a connection test reads as four lines, each with a tone and a next step fo
   const why = { text: 'Claude Code 的托管策略配置了 apiKeyHelper。（{detail}）', values: { detail: 'tokenSource=apiKeyHelper' } };
   const billed = connectionLines({ ...good, billing: { status: 'mismatch', source: 'ANTHROPIC_API_KEY', reported: { apiKeySource: 'ANTHROPIC_API_KEY', tokenSource: 'apiKeyHelper' }, detail: why },
     path: 'api', reason: 'billing_identity_mismatch' });
-  assert.deepEqual([billed[3].tone, billed[3].text, billed[3].hint], ['bad', 'apiKeyHelper', 'Claude Code 的托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）']);
+  assert.deepEqual([billed[3].tone, billed[3].text, billed[3].title, billed[3].hint], ['bad', '密钥脚本提供的密钥', 'apiKeyHelper', 'Claude Code 的托管策略配置了 apiKeyHelper。（tokenSource=apiKeyHelper）']);
   assert.equal(billed[4].text, 'API 密钥 · Claude Code 没有使用这个密钥');
   assert.equal(JSON.stringify(billed).split('托管策略').length, 2, 'the reason appears once');
   const unread = connectionLines({ ...good, billing: { status: 'unknown', source: null, detail: { text: '没有找到能用的 Claude Code，无法确认计费来源。', values: {} } }, path: 'api', reason: 'billing_unconfirmed' });
@@ -2538,7 +2562,7 @@ test('switch words: the line says the session is being stopped and where the cha
   // Both a move to another CLI and a change on the same one are told all through, with the model, thinking level and fast tier main names.
   const cross = { current: 'native', target: 'native', fromAgent: 'claude', toAgent: 'codex', toModel: 'gpt-6.2-sol' };
   assert.deepEqual(['waiting-turn', 'preparing', 'switching'].map(phase => line({ ...cross, phase, toEffort: 'high', toFast: true })),
-    ['正在停止当前会话，随后切换到 Codex · gpt-6.2-sol · high · 快速', '正在切换到 Codex · gpt-6.2-sol · high · 快速', '正在切换到 Codex · gpt-6.2-sol · high · 快速']);
+    ['正在停止当前会话，随后切换到 Codex · gpt-6.2-sol · 高 · 快速', '正在切换到 Codex · gpt-6.2-sol · 高 · 快速', '正在切换到 Codex · gpt-6.2-sol · 高 · 快速']);
   const same = { current: 'native', target: 'native', fromAgent: 'claude', toAgent: 'claude' };
   assert.equal(line({ ...same, toModel: 'opus', toEffort: 'default', toFast: false }), '正在停止当前会话，随后切换到 opus · 默认 · 普通');
   assert.equal(line({ ...same, phase: 'switching', toFast: 'ultrafast' }), '正在切换到 极速', 'only what changes is named');
@@ -2551,7 +2575,10 @@ test('switch words: the line says the session is being stopped and where the cha
   assert.equal(settled({ reason: '终端没有启动' }), null, 'a reason alone is not a failure: an ended change that gives no outcome says nothing');
   const kept = '运行方式切换失败，已保留原会话。';
   assert.equal(settled({ outcome: 'failed', reason: kept, cause: 'terminal_agent_exited' }), `没有切换成功，仍使用 API · ${kept} · Claude Code 在终端里启动后就退出了`, 'a cause we know is told in words after the reason');
-  assert.equal(settled({ outcome: 'failed', reason: kept, cause: 'ENOENT' }), `没有切换成功，仍使用 API · ${kept} · ENOENT`, 'one we do not know is shown as it is, so the failure can be told apart');
+  assert.equal(settled({ outcome: 'failed', reason: kept, cause: 'ENOENT' }), `没有切换成功，仍使用 API · ${kept} · 找不到要运行的程序或文件`, 'a system error reads in words');
+  assert.equal(settled({ outcome: 'failed', reason: kept, cause: 'brand_new_code' }), `没有切换成功，仍使用 API · ${kept} · 未能识别的问题`, 'a code nobody mapped is never shown raw');
+  assert.deepEqual(['low', 'medium', 'high', 'xhigh', 'max', 'someday'].map(toEffort => line({ ...same, phase: 'switching', toModel: 'opus', toEffort })),
+    ['低', '中', '高', '超高', '最高', 'someday'].map(word => `正在切换到 opus · ${word}`), 'each thinking level has its own word');
   assert.equal(settled({ outcome: 'switched', reason: '旧进程没有正常退出', cause: 'ENOENT' }), '旧进程没有正常退出', 'only a failure tells a cause');
   assert.equal(settled({ outcome: 'switched', reason: '旧进程没有正常退出' }), '旧进程没有正常退出', 'switched with a reason is a switch that worked, told as the warning it is');
   assert.deepEqual([settled({ outcome: 'switched' }), settled({ outcome: 'restored' }), settled({ outcome: 'stopped' })], [null, null, null], 'no reason, nothing to tell');
@@ -2766,7 +2793,7 @@ test('while the old session is stopped for a switch, the box says where it goes 
   try {
     assert.equal(slot().props.inert, false, 'the owner answers a request as usual');
     view.switching(switchState({ current: 'native', target: 'native', toModel: 'opus', toEffort: 'high' })); view.handoff.locked = true;
-    assert.deepEqual([view.box().props.placeholder, slot().props.inert], ['正在停止当前会话，随后切换到 opus · high', true]);
+    assert.deepEqual([view.box().props.placeholder, slot().props.inert], ['正在停止当前会话，随后切换到 opus · 高', true]);
     view.type('one more thing'); view.press(); await settle();
     assert.deepEqual([sends, view.box().props.value, view.box().props.disabled], [[], 'one more thing', false], 'the draft waits whole for the new session');
     view.switching(switchState({ phase: 'stable', outcome: 'switched' })); view.handoff.locked = false; view.press(); await settle();
@@ -4453,13 +4480,13 @@ test('a compaction and a dropped result are lines of the conversation, and the c
   // Events of the sequence that follows the model's.
   const next = (type, payload, extra) => ev(type, payload, { sequence: 4, ...extra });
   const lines = events => nativeEntries(applyEvents(model, events).model).map(entry => [entry.id, entry.role, entry.text, entry.tool]);
-  assert.deepEqual(lines([next('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 })]), [['notice:4', 'assistant', '上下文已压缩（自动）· 18 万 → 2 万 token', undefined]], 'a plain line of text, no step');
-  assert.deepEqual(lines([next('context.compacted', { trigger: 'manual', preTokens: 180000, postTokens: null })]), [['notice:4', 'assistant', '上下文已压缩（手动）', undefined]], 'a count no event gave is not written, and no number alone');
+  assert.deepEqual(lines([next('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 })]), [['notice:4', 'assistant', '上下文已压缩（自动）· 18 万 → 2 万 token · 较早的对话已整理成摘要，可以接着聊', undefined]], 'a plain line of text, no step');
+  assert.deepEqual(lines([next('context.compacted', { trigger: 'manual', preTokens: 180000, postTokens: null })]), [['notice:4', 'assistant', '上下文已压缩（手动） · 较早的对话已整理成摘要，可以接着聊', undefined]], 'a count no event gave is not written, and no number alone');
   assert.deepEqual(lines([next('item.dropped', { reason: 'too_large', bytes: 73400320 })]), [['notice:4', 'assistant', '有一条结果太大（70.0 MB），未显示，任务继续', undefined]]);
   assert.equal(lines([next('item.dropped', { reason: 'too_large' })])[0][2], '有一条结果太大，未显示，任务继续');
   i18n.applyLanguage('en');
   try {
-    assert.equal(lines([next('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 })])[0][2], 'Context compacted (automatic) · 180k → 20k tokens', 'in English: a space before the dot, and tokens');
+    assert.equal(lines([next('context.compacted', { trigger: 'auto', preTokens: 180000, postTokens: 20000 })])[0][2], 'Context compacted (automatic) · 180k → 20k tokens · Earlier messages were summarized; you can keep chatting', 'in English: a space before the dot, and tokens');
   } finally { i18n.applyLanguage('zh'); }
   for (const end of [next('context.compacting', { active: false }), next('context.compacted', { trigger: 'auto', preTokens: null, postTokens: null }), next('turn.completed', { status: 'completed' }), next('session.state', { state: 'stopped', reason: 'user' })])
     assert.equal(applyEvents(model, [end]).model.compacting, false, end.type);
@@ -4665,7 +4692,7 @@ test('a round a ! line drove offers no retry of the message above it, and a comm
   try {
     assert.ok(plain.decorations().afterResult, 'a round of a message has its actions');
     assert.deepEqual([!!shelled.decorations().afterResult, shellRound(shelled.feed().entries), shellRound(plain.feed().entries)], [false, true, false], 'no action under a round a "!" line drove: its retry would send the earlier message again');
-    assert.match(shelled.feed().entries.find(entry => entry.id === 'shell:s1').tool.detail, /退出码 1 · 输出未发送给模型/, 'the card says the model never saw the output');
+    assert.match(shelled.feed().entries.find(entry => entry.id === 'shell:s1').tool.detail, /未正常结束（代码 1） · 输出未发送给模型/, 'the card says the model never saw the output');
     const ok = sessionView(make => [...asked(make), card(make)], {});
     try { assert.doesNotMatch(ok.feed().entries.find(entry => entry.id === 'shell:s1').tool.detail, /输出未发送给模型/); } finally { ok.done(); }
   } finally { plain.done(); shelled.done(); }
@@ -4950,4 +4977,148 @@ test('drawn: in a low card the status panel keeps its head and close button in v
   const low = await drawn('low'), tall = await drawn('tall');
   assert.deepEqual({ ...low, top: low.top <= 24 }, { top: true, words: true, head: true, scrolls: true, clear: true }, `the low card's panel: ${JSON.stringify(low)}`);
   assert.deepEqual({ ...tall, top: tall.top >= 120 }, { top: true, words: true, head: true, scrolls: true, clear: true }, `a tall card keeps the gap above: ${JSON.stringify(tall)}`);
+});
+
+// ---- answers that come late or fail ---------------------------------------------------------------------------------------------------
+test('a refresh asked for while a snapshot is on its way reads once more after it, and one of a closed terminal does not', async () => {
+  const { workspaceShown } = load('shared/workspace-gone.ts'), asked = [];
+  const shown = ids => workspaceShown([{ id: 'p1', terminals: ids.map(id => ({ id })) }]);
+  await withBridge({ onEvent: () => () => {}, snapshot: () => new Promise(resolve => asked.push(resolve)) }, async store => {
+    const reply = (at, runtimeSessionId) => asked[at]({ ok: true, value: { runtimeSessionId, lastSequence: 1, events: [stream({ runtimeSessionId })('session.state', { state: 'idle' })] } });
+    shown(['t1']); store.ensureNativeSession('t1'); store.refreshNativeSession('t1'); store.refreshNativeSession('t1');
+    assert.equal(asked.length, 1, 'one snapshot at a time');
+    reply(0, 'old'); await turns();
+    assert.equal(asked.length, 2, 'the asks meanwhile are one more read');
+    reply(1, 'new'); await turns();
+    assert.deepEqual([entriesOf(store).get('t1').model.identity.runtimeSessionId, asked.length], ['new', 2]);
+    store.refreshNativeSession('t1'); store.refreshNativeSession('t1'); shown([]); reply(2, 'closed'); await turns();
+    assert.deepEqual([asked.length, entriesOf(store).get('t1')], [3, undefined]);
+  });
+});
+
+test('a snapshot that fails is asked for again three times at growing pauses and no more; the next refresh begins anew and a success ends it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  let calls = 0, answer = () => Promise.reject(new Error('ipc'));
+  await withBridge({ onEvent: () => () => {}, snapshot: () => { calls++; return answer(); } }, async store => {
+    const seen = async ms => { t.mock.timers.tick(ms); await turns(); return calls; };
+    store.ensureNativeSession('t1');
+    assert.deepEqual([await seen(0), await seen(250), await seen(499), await seen(1), await seen(1000), await seen(60_000)], [1, 2, 2, 3, 4, 4]);
+    answer = async () => ({ ok: false, error: 'busy' }); store.refreshNativeSession('t1'); assert.equal(await seen(0), 5);
+    answer = async () => ({ ok: true, value: { runtimeSessionId: 'rs1', lastSequence: 1, events: [stream()('session.state', { state: 'idle' })] } });
+    assert.deepEqual([await seen(250), await seen(60_000), store.nativeShown(entriesOf(store).get('t1'))], [6, 6, true]);
+  });
+});
+
+test('words dictated while ↑ shows a sent message go to the draft under it, which keeps its own words', async t => {
+  const card = switchCard(t), view = card.open('rs1');
+  view.show([...idle(view.ev), userMessage(view.ev, 'c1', 'sent before')]);
+  const node = voiceBox(view, 'mine'); view.tree();
+  view.find(element => element.type?.name === 'DictationStart').props.onStart();
+  keyIn(view, 'ArrowUp'); node.value = view.box().props.value; assert.equal(node.value, 'sent before');
+  assert.deepEqual(view.voice().insert(' words'), { at: 4, value: 'mine words', draft: card.hook.module.holdBox('t1') });
+  assert.equal(view.box().props.value, 'sent before', 'the message shown stays as it is');
+  keyIn(view, 'ArrowDown', { currentTarget: caretAt(11) });
+  assert.equal(view.box().props.value, 'mine words', '↓ past the newest brings the draft back with them');
+  document.activeElement = null;
+});
+
+test('pictures dropped at once are counted together, and one that joins never clears the error of another', async () => {
+  const view = sessionView(idle, {}), reader = globalThis.FileReader;
+  globalThis.FileReader = class { readAsDataURL(file) { Promise.resolve().then(() => { this.result = `data:${file.type};base64,${file.body}`; this.onload(); }); } };
+  const drop = (...files) => elements(view.tree()).find(node => node.props?.['data-native-session']).props.onDrop({ preventDefault() {},
+    dataTransfer: { types: ['Files'], files: files.map(([body, type = 'image/png']) => ({ type, body, size: 4 })) } });
+  const state = () => [elements(view.tree()).find(node => node.type === view.parts.UserImages)?.props.images.length, elements(view.tree()).find(node => node.props?.role === 'alert')?.props.children];
+  try {
+    drop(['A', 'image/gif']); drop(['B']); await settle(); await settle();
+    assert.deepEqual(state(), [1, '只能附加 PNG、JPEG 或 WebP 图片。']);
+    drop(['C'], ['D']); drop(['E'], ['F']); await settle(); await settle();
+    assert.deepEqual(state(), [4, '最多附加 4 张图片，请先移除一张。'], 'the picture left out is told');
+  } finally { globalThis.FileReader = reader; view.done(); }
+});
+
+test('the reason an answer was refused goes with its question: the next one shows its own warning, and a late refusal never opens or marks it', async () => {
+  const replies = [], view = noticeView({ answer: () => new Promise(resolve => replies.push(resolve)) });
+  const held = (patch = {}) => ({ changeId: 7, requestId: 'mq1', phase: 'awaiting-choice', background: { count: 1, known: true }, reason: null, ...patch });
+  const alert = state => view.modeQuestion(state).find(node => node.props?.role === 'alert')?.props.children;
+  const press = state => view.modeQuestion(state).findLast(node => node.type === 'button').props.onClick();
+  const next = held({ requestId: 'mq2', reason: 'stop_unconfirmed' });
+  try {
+    press(held()); replies[0]({ ok: false, error: 'refused' }); await settle();
+    assert.equal(alert(held()), 'refused');
+    assert.deepEqual([alert(next), alert(held({ phase: 'waiting-background' })), alert(held({ changeId: 8 }))], ['后台任务没有确认停止，还在运行。', undefined, undefined]);
+    press(held()); press(next); replies[1]({ ok: false, error: 'late' }); await settle();
+    assert.deepEqual([alert(next), view.modeQuestion(next).find(node => node.type === 'section').props['aria-busy']], ['后台任务没有确认停止，还在运行。', true]);
+  } finally { view.done(); }
+});
+
+test('the path note shows an error only for the change, request and phase it came in', async () => {
+  const store = load('features/native-session/native-store.ts');
+  const harness = hookHarness('src/features/native-session/NativePathNote.tsx', {
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './native-session.css': {}, './native-words': words(),
+    './native-bridge.ts': { nativeBridge: () => ({ answer: async () => ({ ok: false, error: 'refused' }) }) },
+    './native-store.ts': { useNativeEntry: () => undefined, resolveSwitch: store.resolveSwitch, useSwitchNoteShown: () => true },
+  });
+  const failed = patch => switchState({ phase: 'stable', outcome: 'failed', requestId: 'r1', reason: 'x', ...patch });
+  const nodes = patch => elements(harness.render('NativePathNote', { terminalId: 't1', sessionId: 'rs1', switchState: failed(patch) }).result);
+  const alert = patch => nodes(patch).find(node => node.props?.role === 'alert')?.props.children;
+  try {
+    nodes().find(node => node.type === 'button' && node.props.children === '重试切换').props.onClick(); await settle();
+    assert.deepEqual([alert(), alert({ changeId: 4 }), alert({ requestId: 'r2' }), alert({ phase: 'rolling-back' })], ['refused', undefined, undefined, undefined]);
+  } finally { harness.dispose(); }
+});
+
+// The real controller; `capture` stands in for the microphone, `look` holds the first look for one.
+async function dictation(t, capture = {}, look = null) {
+  const errors = [], heard = [], events = new Map(); let subscribed = false, opens = 0;
+  stubGlobals(t, { CSS: { escape: value => value }, document: { hidden: false, querySelector: () => null, addEventListener: (name, run) => events.set(name, run) },
+    navigator: { mediaDevices: { addEventListener() {}, enumerateDevices: async () => { await look; return [{ kind: 'audioinput' }]; } } },
+    window: { agentrix: { onVoiceState() {}, getVoiceState: async () => ({ ok: true, value: { ready: true } }), warmVoice() {},
+      transcribe: async wav => { heard.push(wav); return { ok: true, value: 'words' }; }, pasteTerminal: async () => ({ ok: true }) } } });
+  class MicrophoneCapture { async open() { opens++; await capture.open?.(); } async close() { capture.close?.(); } startRecording() {} stopRecording() { return capture.stop(); } }
+  const useSyncExternalStore = (subscribe, get) => { if (!subscribed) { subscribed = true; subscribe(() => {}); } return get(); };
+  const module = rendererLoader({ react: { useEffect() {}, useSyncExternalStore }, './voice-audio': { MicrophoneCapture },
+    './voice-context': { voiceContext: () => ({}) }, './i18n': { t: fill }, './platform': {}, './shortcuts': { shortcut: () => '' } })('src/features/voice/voice-input.ts');
+  module.useVoice(); await turns();
+  return { module, errors, heard, opens: () => opens, toggle: (id = 't1', session = 's1') => module.toggleDictation(id, session, message => errors.push(message)),
+    hide() { document.hidden = true; events.get('visibilitychange')(); document.hidden = false; } };
+}
+
+test('clicks while the first dictation looks for a microphone are the same request; a box gone meanwhile starts nothing and tells nothing', async t => {
+  let found = Promise.withResolvers();
+  const f = await dictation(t, {}, found.promise), first = f.toggle();
+  await f.toggle(); await f.toggle('t2'); found.resolve(); await first;
+  assert.deepEqual([f.module.useVoice().recording, f.module.useVoice().opening, f.opens(), f.errors], ['t1', false, 1, []]);
+  found = Promise.withResolvers();
+  const g = await dictation(t, {}, found.promise), leave = g.module.dictateInto('box', assert.fail), gone = g.toggle('box', null);
+  leave(); found.resolve(); await gone;
+  assert.deepEqual([g.opens(), g.errors], [0, []]);
+});
+
+test('a dictation cancelled while its end is still being taken, or while the microphone opens, is dropped without a word', async t => {
+  for (const cancel of ['hide', 'leave']) {
+    const tail = Promise.withResolvers(), f = await dictation(t, { stop: () => tail.promise, close: () => { if (f.module.useVoice().busy) tail.reject(new Error('closed')); } });
+    const leave = f.module.dictateInto('t1', assert.fail);
+    await f.toggle(); const ending = f.toggle();
+    if (cancel === 'hide') f.hide(); else leave();
+    await ending;
+    assert.deepEqual([f.heard, f.errors, f.module.useVoice().busy, f.module.useVoice().recording], [[], [], null, null], cancel);
+    await f.toggle('t2'); assert.equal(f.module.useVoice().recording, 't2', 'the next one starts');
+  }
+  const open = Promise.withResolvers(), f = await dictation(t, { open: () => open.promise }), opening = f.toggle();
+  await turns(); f.hide(); await turns(); open.reject(new TypeError('null context')); await opening;
+  assert.deepEqual([f.errors, f.module.useVoice().recording], [[], null]);
+});
+
+test('closing the microphone ends the wait for its last samples at once, and a flush that never comes leaves nothing behind', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { MicrophoneCapture } = require('../src/features/voice/voice-audio.ts'), released = Promise.withResolvers();
+  const connected = () => Object.assign(new MicrophoneCapture(), {
+    context: { sampleRate: 16000, close: () => released.promise }, node: { disconnect() {}, port: { postMessage() {}, close() {} } }, hasVoice: true });
+  const capture = connected(), stopped = capture.stopRecording(), closing = capture.close();
+  assert.equal(await stopped, null, 'no wait of two seconds, no read of a context that is gone');
+  const next = capture.context = { sampleRate: 48000 }; released.resolve(); await closing;
+  assert.equal(capture.context, next, 'a close that ends late leaves the newer microphone alone');
+  const silent = connected(), failed = assert.rejects(silent.stopRecording(), /麦克风没有响应/);
+  t.mock.timers.tick(2000); await failed;
+  assert.equal(silent.flushed, null);
 });

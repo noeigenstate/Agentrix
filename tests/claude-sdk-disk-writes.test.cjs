@@ -6,7 +6,7 @@ const path = require('node:path');
 const { randomUUID } = require('node:crypto');
 const { createClaudeRuntime } = require('../electron/features/claude-sdk/index.cjs');
 const { createCredentials } = require('../electron/features/claude-sdk/credentials.cjs');
-const { createUsage } = require('../electron/features/claude-sdk/usage.cjs');
+const { createUsage, batchedWrite } = require('../electron/features/claude-sdk/usage.cjs');
 const { fakeSdk } = require('./fixtures/claude-sdk.cjs');
 
 const safeStorage = { isEncryptionAvailable: () => true, encryptString: value => Buffer.from(value), decryptString: value => value.toString() };
@@ -78,4 +78,40 @@ test('the usage ledger keeps today’s totals per turn, batches its writes, flus
   assert.equal(Object.keys(saved.sessions).length, 5000); assert.equal(saved.sessions['old-0'], undefined);
   assert.equal(saved.sessions.new.cost, 1500000); assert.equal(Object.values(saved.days)[0], 1500000);
   assert.equal(createUsage({ file, now: () => at }).summary().todayUsdMicros, 1500000);
+});
+
+test('batchedWrite keeps failed timer and initial saves registered for exit retry until a write succeeds', () => {
+  const timers = manualTimers(), pending = new Set();
+  let calls = 0, fail = false;
+  const writer = batchedWrite(() => { calls++; if (fail) throw new Error('disk busy'); }, { timers, pending });
+  writer.change();
+  assert.equal(calls, 1); assert.equal(pending.size, 1);
+  writer.change();
+  fail = true;
+  timers.runAll();
+  assert.equal(calls, 2);
+  assert.equal(pending.size, 1, 'failed timer save keeps exit retry registered');
+  fail = false;
+  for (const fn of [...pending]) fn();
+  assert.equal(calls, 3);
+  assert.equal(pending.size, 0, 'successful exit flush clears registration');
+
+  const initialPending = new Set();
+  let initialCalls = 0, initialFail = true;
+  const initialWriter = batchedWrite(() => { initialCalls++; if (initialFail) throw new Error('disk busy'); }, { timers, pending: initialPending });
+  initialWriter.change();
+  assert.equal(initialCalls, 1);
+  assert.equal(initialPending.size, 1, 'failed initial save registers exit retry');
+  initialFail = false;
+  for (const fn of [...initialPending]) fn();
+  assert.equal(initialCalls, 2);
+  assert.equal(initialPending.size, 0);
+
+  initialFail = true;
+  initialWriter.change();
+  initialWriter.flush();
+  assert.equal(initialPending.size, 1, 'failed explicit flush keeps exit retry registered');
+  initialFail = false;
+  initialWriter.flush();
+  assert.equal(initialPending.size, 0);
 });

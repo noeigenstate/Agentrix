@@ -5,13 +5,17 @@
 .reading-step.is-report > .reading-step-body { gap: var(--space-1); margin-left: max(0px, calc(var(--reading-inset) - var(--step-lead))); padding: var(--space-3) var(--space-4);
   border-radius: var(--radius-panel); background: var(--soft); }
 .reading-step.is-report > .reading-step-body > .reading-step-head { padding-left: 0; }
-.room-report { display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
+/* A table, a formula or a diagram in it stands on the card's own colour. */
+.room-report { --reading-surface: var(--soft); display: flex; flex-direction: column; align-items: flex-start; gap: var(--space-1); min-width: 0; }
 .room-report > * { max-width: 100%; }
 .room-report-body { align-self: stretch; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }
 .room-report-body:focus-visible { outline: 2px solid var(--focus-ring); outline-offset: 2px; }
 .room-report-lead { min-width: 0; font-size: calc(var(--fs-verdict) * var(--reading-text, 1)); line-height: var(--lh-verdict); font-weight: var(--fw-strong); }
 .room-report-lead :is(h1, h2, h3, h4, h5, h6) { margin: 0; padding: 0; border: 0; font-size: inherit; font-weight: inherit; line-height: inherit; }
 .room-report-lead .reading-markdown strong { font-weight: inherit; }
+/* The opening is all semibold, so a mark in it is told by a soft chip with a hairline edge, not by its colour alone. At 8% its words keep 4.5:1. */
+.room-report-lead .reading-markdown mark.reading-mark { padding: 0 .25em; border-radius: 4px; background: color-mix(in srgb, var(--mark-tone) 8%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--mark-tone) 24%, transparent); box-decoration-break: clone; }
 .room-report-points { display: flex; flex-direction: column; gap: 0; margin-top: var(--space-2); }
 /* Two points stand 4px apart and a new heading 8px under what is before it; a table or a code block keeps its 12px (below). */
 .room-report-unit + .room-report-unit { margin-top: var(--space-1); }
@@ -20,6 +24,7 @@
 /* Inside a piece: no bullets and no indent at any depth, and nothing bolder than the scale's one strong weight. A table and a code block keep the
    conversation's own gap (reading.css). */
 .room-report-unit :is(p, ul, ol, blockquote) { margin: var(--space-1) 0; }
+.room-report-unit :is(blockquote.reading-alert, hr) { margin: var(--space-3) 0; }
 .room-report-unit .reading-markdown > :first-child, .room-report-unit .reading-owner-parts > :first-child { margin-top: 0; }
 .room-report-unit .reading-markdown > :last-child, .room-report-unit .reading-owner-parts > :last-child { margin-bottom: 0; }
 /* The pieces are laid out one by one, so a table or a code block on a piece's edge has no gap of its own there: the pieces stand as far apart as the
@@ -27,6 +32,10 @@
 .room-report-points:not(:first-child):has(> :first-child > .reading-markdown > :is(table, .reading-code):first-child),
 .room-report-unit + .room-report-unit:has(> .reading-markdown > :is(table, .reading-code):first-child),
 .room-report-unit:has(> .reading-markdown > :is(table, .reading-code):last-child) + .room-report-unit { margin-top: var(--space-3); }
+/* So do a callout and a rule. */
+.room-report-points:not(:first-child):has(> :first-child > .reading-markdown > :is(.reading-alert, hr):first-child),
+.room-report-unit + .room-report-unit:has(> .reading-markdown > :is(.reading-alert, hr):first-child),
+.room-report-unit:has(> .reading-markdown > :is(.reading-alert, hr):last-child) + .room-report-unit { margin-top: var(--space-3); }
 .room-report-unit :is(ul, ol) { padding-left: 0; }
 .room-report-unit ul { list-style: none; }
 /* The conversation draws its list dots itself (reading.css), not by list-style: the report shows none. */
@@ -41,7 +50,8 @@
 .room-report .reading-path-short { font-weight: var(--fw-strong); }
 
 /* The decision on a lighter row of its own: a tinted label (its words say it without the colour), the count of the others, then the question. */
-.room-report-decide { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2); margin-top: var(--space-3); padding: var(--space-2) var(--space-3);
+.room-report-decide { --reading-surface: var(--bg-card); display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-1) var(--space-2);
+  margin-top: var(--space-3); padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-control); background: var(--bg-card); }
 .room-report-decide-head { display: inline-flex; flex: none; align-items: center; gap: var(--space-2); }
 .room-report-decide-label { --tone: var(--warning); }

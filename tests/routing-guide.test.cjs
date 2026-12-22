@@ -124,6 +124,13 @@ test('routing renderer matches the model and launch cells for template, project 
     assert.match(rendered, /Result or action first\. No itemized recap\./);
     assert.match(rendered, /Keep the delivery summary and its labels unchanged\./);
     for (const tag of ['NOTE', 'TIP', 'IMPORTANT', 'WARNING', 'CAUTION']) assert.ok(rendered.includes('`> [!' + tag + ']`'));
+    assert.match(rendered, /\| `> \[!TIP\]` \| Suggestion \/ tip \| Green \|/);
+    assert.doesNotMatch(rendered, /\| `> \[!TIP\]` \| Success \|/);
+    assert.match(rendered, /only the tag on the first line and start the body on the next quoted line/);
+    assert.match(rendered, /`flowchart`, `sequenceDiagram` or `stateDiagram` only; no `%%\{init:\.\.\.\}%%` directives or raw HTML/);
+    assert.match(rendered, /Markdown table only to compare three or more items, with short cells/);
+    assert.match(rendered, /no inner spaces and no adjacent ASCII letters or digits outside/);
+    assert.doesNotMatch(rendered, /Technical details only in finish_role\.findings/);
     assert.match(rendered, /Bold adds no color\./);
     assert.match(rendered, /```mermaid\r?\nflowchart LR[\s\S]*?\r?\n```/);
     assert.doesNotMatch(rendered, /One point per paragraph|short bullets/);

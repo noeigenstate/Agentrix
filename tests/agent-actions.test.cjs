@@ -3,7 +3,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { ActionLog, TranscriptTail, claudeRecord, codexRecord, skillDescription } = require('../electron/agent-actions.cjs');
+const { ActionLog, TranscriptTail, claudeRecord, codexRecord, roleOutput, skillDescription } = require('../electron/agent-actions.cjs');
+const { ts, syntax, nodes } = require('./helpers/source-syntax.cjs');
 
 const cwd = path.join(os.tmpdir(), 'pg-actions-project');
 const claude = (type, content, extra = {}) => ({ type, timestamp: '2026-10-03T08:00:00.000Z', cwd, message: { content }, ...extra });
@@ -142,4 +143,46 @@ test('a Claude window keeps recent replies and actions and ignores tool results 
   assert.deepEqual(log.list.map(action => [action.id, action.done]), [['recent', true]]);
   assert.deepEqual(conversation.list.map(entry => entry.role), ['assistant', 'tool']);
   assert.equal(conversation.list[0].text, 'Recent reply'); assert.equal(conversation.list[1].tool.done, true);
+});
+
+test('terminal actions recognize all role tools synced with role-steps and filter non-run outputs', () => {
+  const namesIn = file => {
+    const [decl] = nodes(syntax(file), node => ts.isVariableDeclaration(node) && node.name.getText() === 'ROLE_TOOLS');
+    const list = ts.isAsExpression(decl?.initializer) ? decl.initializer.expression : decl?.initializer;
+    assert.ok(list && ts.isArrayLiteralExpression(list), `${file} declares ROLE_TOOLS`);
+    return list.elements.map(item => item.text).sort();
+  };
+  assert.deepEqual(namesIn('electron/agent-actions.cjs'), namesIn('src/shared/role-steps.ts'));
+
+  const log = new ActionLog();
+  for (const [id, name, input] of [
+    ['r1', 'mcp__agentrix__start_roles', { roles: [{ seat: 'frontend', title: '改按钮' }] }],
+    ['r2', 'mcp__agentrix__suggest_scope', { title: '改按钮', cwd }],
+    ['r3', 'mcp__agentrix__waive_check', { runIds: ['a'], reason: 'covered' }],
+    ['r4', 'mcp__agentrix_role__long_wait', { what: 'build', minutes: 10, done: 'ok' }],
+    ['r5', 'mcp__agentrix_role__reply_owner', { message_id: 'm1', text: '收到' }],
+    ['r6', 'mcp__agentrix__unknown_tool', { title: 'x' }],
+  ]) claudeRecord(log, use(id, name, input), cwd);
+  assert.deepEqual(log.list.map(action => action.role ?? null), [
+    { call: 'start_roles' }, { call: 'suggest_scope', title: '改按钮' }, { call: 'waive_check' },
+    { call: 'long_wait' }, { call: 'reply_owner' }, null,
+  ]);
+
+  const codex = new ActionLog(), at = '2026-10-03T08:00:00.000Z';
+  codexRecord(codex, { type: 'response_item', timestamp: at, payload: { type: 'custom_tool_call', call_id: 's1', name: 'exec',
+    input: 'text(await tools.agentrix.suggest_scope({title:"改按钮"}));text(await tools.agentrix_role.reply_owner({message_id:"m1",text:"ok"}))' } }, cwd);
+  codexRecord(codex, { type: 'response_item', timestamp: at, payload: { type: 'function_call', call_id: 's2',
+    name: 'mcp__agentrix__start_roles', arguments: JSON.stringify({ roles: [] }) } }, cwd);
+  assert.deepEqual(codex.list.map(action => action.role), [
+    { call: 'suggest_scope', title: '改按钮' }, { call: 'reply_owner' }, { call: 'start_roles' },
+  ]);
+
+  const started = JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮', started: 'long' }], failed: [{ seat: 'qa' }] });
+  assert.equal(roleOutput(started, false, 'start_roles'), JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮' }] }));
+  assert.equal(roleOutput(JSON.stringify({ content: [{ type: 'text', text: started }] }), false, 'start_roles'),
+    JSON.stringify({ started: [{ id: 'x1', seat: 'frontend', title: '改按钮' }] }));
+  for (const call of ['suggest_scope', 'waive_check', 'long_wait', 'reply_owner']) {
+    assert.equal(roleOutput(JSON.stringify({ id: 'w1', seat: 'qa', title: '忽略', ok: true }), false, call), undefined, call);
+    assert.equal(roleOutput('Invalid args\nextra line', true, call), 'Invalid args', call);
+  }
 });

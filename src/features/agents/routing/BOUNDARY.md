@@ -8,6 +8,7 @@ For a project the dialog has a third tab, 团队记忆: it mounts the team memor
 ## Owns
 - `src/features/agents/SeatsDialog.tsx`
 - `src/features/agents/routing-seats.ts`
+- `src/features/agents/routing-store.ts`
 - `src/features/agents/SeatsHost.tsx`
 - `src/features/agents/RoutingKeyCard.tsx`
 - `src/features/agents/RoleEditor.tsx`
@@ -21,6 +22,7 @@ For a project the dialog has a third tab, 团队记忆: it mounts the team memor
 - `SeatsHost` (`src/features/agents/SeatsHost.tsx`) — handles scoped routing requests and opens the dialog. App mounts it through ActivityPane's re-export.
 - `RoutingKeyCard` (`src/features/agents/RoutingKeyCard.tsx`) — a read-only summary in ActivityPane of each role's model and setting; the dialog opens from the Team and models entry at the bottom left, not from this card.
 - `roleGroups` (`src/features/agents/routing-seats.ts`) — `callSeatRole`, `modelRow`, `roleGroups`, `routeVerdict` and `shortLabel` support the Agent tab's role groups and labels.
+- `followSeats` (`src/features/agents/routing-store.ts`) — the shared routing read and listener of a project's and a terminal's views.
 - `roleIconOf` (`src/shared/routing-role-icons.ts`) — a role's mark by its id, the person for a custom role; the Agent tab draws it before each role group's name.
 
 ## May import
@@ -33,7 +35,7 @@ For a project the dialog has a third tab, 团队记忆: it mounts the team memor
 - `electron/features/routing/role-definition.mjs` (the description limit, the access tiers and main's definition check)
 - `src/features/agents/AgentBrandIcon.ts` (provider marks) and `src/features/agents/subagent-splits.ts` (the `CallRow` type)
 - `src/shared/*routing*.ts` (routing commands and automatic lead-switch notices)
-- `src/shared/fast-mode.ts` (a seat's off / fast / ultrafast setting, its words and how it fits another model)
+- `src/shared/fast-mode.ts` (a seat's off / fast / ultrafast setting, its words and how it fits another model; a thinking level's word)
 - `src/features/workspace/useProjectReorder.ts` (the shared drag-to-reorder hook)
 - `src/features/team-memory/TeamMemoryTab.tsx` (the 团队记忆 tab's panel, mounted for a project)
 

@@ -5,7 +5,7 @@ import type {
   SeatRole, SeatsInfo, SeatsSaveError, TeamRole,
 } from '../../shared/types';
 import { aliasTarget } from '../../shared/routing-command.ts';
-import { fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
+import { effortWord, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { adapterOf, adapterOfModel, adapters, agentOfModel, canonicalModelId, localModel } from '../../../electron/features/cli-adapters/registry.mjs';
 import { allowsUltracode, baseSeatId, rankByName, resolveSeatFast, unsupportedEffort, validModel } from '../../../electron/features/routing/seat-rules.mjs';
 
@@ -18,7 +18,7 @@ export function displayedSeat(info: SeatsInfo, id: SeatId) {
 }
 
 export const seatSettingText = (seat: Seat, model: string, t: (text: string) => string) =>
-  [model, seat.effort, fastWord(seat.fast, t), seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ');
+  [model, effortWord(seat.effort, t), fastWord(seat.fast, t), seat.ultracode && 'Ultracode'].filter(Boolean).join(' · ');
 
 // The dialog checks seat edits before saving. Main still validates saves and the dialog shows its refusal.
 export type SlotId = SeatId;

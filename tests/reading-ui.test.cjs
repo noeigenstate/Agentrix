@@ -659,7 +659,7 @@ test('a message main cut for size closes in English, and 复制 / 引用 take it
   const { ConversationFeed } = rendererLoader({ ...noTeam, './Markdown': { Markdown: ({ text }) => text },
     './MessageMenu': { MessageCard: ({ text, children }) => { cards.push(text); return React.createElement(React.Fragment, null, children); } },
     '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/reading/ConversationFeed.tsx');
-  const cut = '（内容过大，其余部分已省略）', english = en[cut];
+  const cut = '（内容过大，其余部分已省略）', english = en['（内容太长，为避免界面卡顿只显示了开头；完整内容仍保存在对话记录里）'];
   const entries = [{ id: 'u1', role: 'user', text: `make it blue\n${cut}`, at: 1 }, { id: 'a1', role: 'assistant', text: cut, at: 2 },
     { id: 'a2', role: 'assistant', text: `said ${cut} mid-line`, at: 3 }];
   const markup = renderToStaticMarkup(React.createElement(ConversationFeed, { entries, agent: 'codex', projectId: 'p', live: false, onError() {} }));
@@ -991,6 +991,21 @@ test('a table and a code block are one kind of well: the same edge and radius, a
       assert.ok(value >= 4.5, `${theme || 'dark '}${ink} on ${ground}: ${value.toFixed(2)}:1`);
     }
   }
+});
+
+test('in the light theme a code block stands out from the white reply: its ground, its head band and its edge a step deeper; the dark one is as before', () => {
+  const reading = readCss('src/features/reading/reading.css'), light = readCss('src/shared/styles/themes.css').rule(':root[data-theme="light"]');
+  const rgb = name => light[name].slice(1).match(/../g).map(c => parseInt(c, 16));
+  const lum = color => color.map(c => c / 255).map(c => c <= 0.04045 ? c / 12.92 : ((c + 0.055) / 1.055) ** 2.4).reduce((sum, c, i) => sum + c * [0.2126, 0.7152, 0.0722][i], 0);
+  const ratio = (a, b) => { const [x, y] = [lum(a), lum(b)].sort((p, q) => q - p); return (x + 0.05) / (y + 0.05); };
+  const mixed = value => { const [, over, share, under] = /^color-mix\(in srgb, var\((--[\w-]+)\) (\d+)%, var\((--[\w-]+)\)\)$/.exec(value);
+    return rgb(over).map((c, i) => c * share / 100 + rgb(under)[i] * (1 - share / 100)); };
+  const code = reading.rule(':where(:root[data-theme="light"]) .reading-code'), ground = mixed(code.background), edge = mixed(code['border-color']), white = rgb('--bg-card');
+  assert.ok(ratio(ground, white) >= 1.12 && ratio(ground, white) <= 1.2, `ground ${ratio(ground, white).toFixed(2)}:1`);
+  assert.ok(ratio(edge, white) >= 1.45 && ratio(edge, white) <= 1.7, `edge ${ratio(edge, white).toFixed(2)}:1`);
+  assert.ok(ratio(rgb('--text-1'), ground) >= 4.5 && ratio(rgb('--text-2'), rgb('--bg-selected')) >= 4.5);
+  assertRule(reading, ':where(:root[data-theme="light"]) .reading-code-bar', { background: 'var(--bg-selected)' });
+  assertRule(reading, '.reading-code', { border: '1px solid var(--border)', background: 'var(--bg-app)' });
 });
 
 test('the type stacks put each system\'s Latin face before its Chinese one, and a reply spaces Chinese from Latin written against it', () => {

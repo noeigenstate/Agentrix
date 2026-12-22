@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import {
   ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, Globe,
   MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
@@ -14,6 +14,7 @@ import { commandShortcut, isMac } from '../../shared/platform';
 import { TerminalFontSettings } from './TerminalFontSettings';
 import { UserAvatarSetting } from './UserAvatarSetting';
 import { ThemeSetting } from './ThemeSetting';
+import { spread } from '../workspace/held-turns.ts';
 import { Select } from '../../shared/Select';
 import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
@@ -79,6 +80,21 @@ function terminalRows({ settings, update, localShell }: PageProps & { localShell
   </>;
 }
 
+// A hidden page is never styled or laid out, so the first look at one did both for all its rows in the click's frame. Its first row shows at once and
+// the others follow one in each frame; from then on the page shows whole. One left before its last row came starts over at the next look.
+function useRowsInTurn(pane: RefObject<HTMLDivElement | null>, page: string) {
+  const seen = useRef(new Set([page]));
+  useLayoutEffect(() => {
+    const section = pane.current?.querySelector(`#settings-${page}`);
+    if (!section || seen.current.has(page)) return;
+    const rows = [...section.children].slice(1) as HTMLElement[];
+    const show = (row: HTMLElement) => { row.style.removeProperty('display'); };
+    rows.forEach(row => { row.style.display = 'none'; });
+    const stop = spread(rows, show, { done: () => seen.current.add(page) });
+    return () => { stop(); rows.forEach(show); };
+  }, [pane, page]);
+}
+
 export function SettingsDialog({ settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
   localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
   projects?: Project[]; projectId?: string; uiZoom?: Workspace['uiZoom']; settings: Settings; close: () => void; update: (patch: Partial<Settings>) => void; quit: () => void; onGuide: () => void;
@@ -93,18 +109,21 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
     { id: 'appearance', title: t('外观'), hint: t('主题、语言、缩放与动画'), icon: <Palette size={17} /> },
     { id: 'terminal', title: t('终端与编辑'), hint: t('终端、会话恢复与编辑器'), icon: <TerminalIcon size={17} /> },
     { id: 'agents', title: t('编码助手'), hint: cliNames('and'), icon: <Robot size={17} /> },
-    { id: 'runtime', title: t('运行方式'), hint: t('Claude 的 API key 与原生模式'), icon: <Cpu size={17} /> },
+    { id: 'runtime', title: t('运行方式'), hint: t('Claude 的 API 密钥与原生模式'), icon: <Cpu size={17} /> },
     { id: 'shortcuts', title: t('键盘快捷键'), hint: t('查看和修改快捷键'), icon: <Keyboard size={17} /> },
     { id: 'about', title: t('更新与关于'), hint: t('版本信息、应用更新与相关资源'), icon: <Info size={17} /> },
   ];
   const current = sections.find(section => section.id === activeSection) || sections[0];
   const choose = (id: string) => { setProjectImages(false); setActiveSection(id); pane.current?.scrollTo({ top: 0 }); };
+  useRowsInTurn(pane, current.id);
   useEffect(() => { dialog.current?.showModal(); }, []);
-  // Up and down move between categories while the sidebar has focus.
+  // Up, down, Home and End move between categories while the sidebar has focus.
   const navKeys = (event: React.KeyboardEvent) => {
-    if (event.key !== 'ArrowDown' && event.key !== 'ArrowUp') return;
+    const index = sections.indexOf(current), moves: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: sections.length - 1 };
+    const target = moves[event.key];
+    if (target === undefined) return;
     event.preventDefault();
-    const index = sections.findIndex(section => section.id === current.id), next = sections[(index + (event.key === 'ArrowDown' ? 1 : sections.length - 1)) % sections.length];
+    const next = sections[(target + sections.length) % sections.length];
     choose(next.id); dialog.current?.querySelector<HTMLElement>(`[data-settings-tab="${next.id}"]`)?.focus();
   };
   // A switch changes only which page shows: each page kept mounted is built again only when what it shows changes, so React skips the

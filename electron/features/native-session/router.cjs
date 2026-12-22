@@ -13,6 +13,8 @@ const { routingOwned, routingPatch, routingText } = require('../agents/agent-com
 const { hasOwnerMention } = require('../agents/owner-mention.mjs');
 const { isNoticeText, rememberOwnerInput, trackLeadTurn, writeLeadTurn } = require('../agents/lead-runs.cjs');
 const TAIL_VISIBLE = 20, TAIL_RAW = 80, INITIAL_REPLAY_LIMIT = 40, MAX_HISTORY_CURSORS = 256, MAX_INPUT_RECEIPTS = 2048;
+const DELTA_COALESCE_MS = 20, DELTA_TEXT_LIMIT = 262144;
+const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
 const DEFAULT_SSH_RECONNECT_DELAYS = [1000, 2000, 4000, 8000, 15000];
 const DEFAULT_SSH_RECONNECT_STABLE_MS = 60_000;
 const FATAL_RECONNECT_CODES = new Set([
@@ -99,12 +101,17 @@ function recordInputStatus(record, clientMessageId, status) {
     if (record.inputs.size <= MAX_INPUT_RECEIPTS) break;
   }
 }
+const EXTERNAL_CURSOR = /^ext:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 function registerExternalCursor(record, providerCursor) {
   if (typeof providerCursor !== 'string' || !providerCursor) return null;
   const byToken = record.historyCursors ||= new Map();
   const byValue = record.historyCursorByValue ||= new Map();
   const existing = byValue.get(providerCursor);
-  if (existing) return existing;
+  if (existing) {
+    byToken.delete(existing);
+    byToken.set(existing, providerCursor);
+    return existing;
+  }
   if (byToken.size >= MAX_HISTORY_CURSORS) {
     const oldest = byToken.keys().next().value;
     byValue.delete(byToken.get(oldest));
@@ -231,6 +238,75 @@ function reconnectFailureReason(error, spec, nativePolicy, isSsh, attempts, fall
   return detail ? `SSH 自动重连失败（已重试 ${attempts} 次）：${detail}`
     : `SSH 连接已断开，自动重连 ${attempts} 次均失败，请检查网络或服务器后重试。`;
 }
+function createCoalescedStream(spec, onEvent, now) {
+  const stream = createEventStream({ ...spec, [ROUTER_MANAGED]: false }, onEvent, now);
+  let pending = null, timer = null, providerId = spec.providerSessionId || null, turnId = null, coalescing = true;
+
+  function clearTimer() {
+    if (timer) { clearTimeout(timer); timer = null; }
+  }
+
+  function flush() {
+    clearTimer();
+    if (!pending) return null;
+    const batch = pending;
+    pending = null;
+    const text = batch.chunks.length === 1 ? batch.chunks[0] : batch.chunks.join('');
+    stream.provider(batch.providerId);
+    stream.turn(batch.turnId);
+    return stream.publish('item.delta', { ...batch.payload, text }, {
+      itemId: batch.itemId, replay: false, occurredAtMs: batch.occurredAtMs, silent: false,
+    });
+  }
+
+  function canCoalesce(batch, payload, itemId) {
+    return batch.itemId === itemId
+      && batch.payload.channel === payload.channel
+      && (batch.payload.index ?? null) === (payload.index ?? null)
+      && batch.providerId === providerId
+      && batch.turnId === turnId
+      && batch.length + payload.text.length <= DELTA_TEXT_LIMIT;
+  }
+
+  function publish(type, payload, options = {}) {
+    if (type === 'item.delta' && !options.replay && !options.silent && typeof payload?.text === 'string') {
+      if (!payload.text.length) return null;
+      if (coalescing) {
+        const itemId = options.itemId ?? null;
+        if (pending && canCoalesce(pending, payload, itemId)) {
+          pending.chunks.push(payload.text);
+          pending.length += payload.text.length;
+          return null;
+        }
+        if (pending) flush();
+        pending = {
+          itemId, payload, chunks: [payload.text], length: payload.text.length,
+          providerId, turnId, occurredAtMs: options.occurredAtMs ?? null,
+        };
+        timer = setTimeout(flush, DELTA_COALESCE_MS);
+        timer.unref?.();
+        return null;
+      }
+    }
+    if (pending) flush();
+    stream.provider(providerId);
+    stream.turn(turnId);
+    return stream.publish(type, payload, options);
+  }
+
+  return {
+    runtimeSessionId: stream.runtimeSessionId,
+    publish, flush,
+    drain() { coalescing = false; return flush(); },
+    discard() { coalescing = false; clearTimer(); pending = null; },
+    historyEvent: stream.historyEvent,
+    provider(id) { providerId = id; if (!pending) stream.provider(id); },
+    turn(id) { turnId = id; if (!pending) stream.turn(id); },
+    snapshot(options) { flush(); return stream.snapshot(options); },
+    historyPage(options) { flush(); return stream.historyPage(options); },
+  };
+}
+
 function createRouter({
   settings, resolveSpec, emit, changed = () => {}, now = Date.now,
   saveSession = () => {}, saveModelOptions = () => {}, invalidateSession = () => {}, saveInterrupted = () => {}, readHistory = async (_, { agent }) => ({ [agent]: null }),
@@ -287,7 +363,7 @@ function createRouter({
   const projectLimits = new Map(), historyReads = new Map();
   let closed = false;
   const ended = new Set(['stopped', 'failed', 'disconnected']);
-  const eventStream = spec => createEventStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now);
+  const eventStream = spec => createCoalescedStream(spec, event => { emit(event); changed(spec.terminalId, event); }, now);
   function lookupHistory(id, agent, list, env) {
     if (closed) return Promise.reject(new Error('session_closed'));
     const key = JSON.stringify([id, agent, list]);
@@ -357,6 +433,7 @@ function createRouter({
       receive({ type: 'reply.capture', turnId, itemId, payload }, true);
     nativePolicy.configure?.(spec, () => settings.get(), () => selection(spec).path === nativePolicy.path);
     record.receive = receive;
+    spec[ROUTER_MANAGED] = true;
     record.runtime = native.create(spec, receive);
     record.runtimeClose = null;
   }
@@ -671,7 +748,7 @@ function createRouter({
     record.epoch = event.connectionEpoch; record.sequence = event.sequence;
     if (!nativePolicy.structuredHistory && event.providerSessionId) record.providerSessionId = event.providerSessionId;
     if (event.provider === agent) rememberRuntimeEvent(spec, event);
-    if (!active || record.reconnecting || record.retiring) return;
+    if (closed || !active || record.reconnecting || record.retiring) return;
     // The local lead's turn, as its role tools read it: the owner's words that started it and the batch of the roles it starts
     // (lead-runs.cjs). A turn that ends, or that a new one replaces, lists that batch.
     const turn = record.leadTurn?.id;
@@ -726,7 +803,7 @@ function createRouter({
     if (event.type === 'input.receipt' && !receiveInput(record, event)) return;
     record.stream.provider(event.providerSessionId); record.stream.turn(event.turnId);
     record.stream.publish(event.type, event.payload, { itemId: event.itemId, replay: event.replay, occurredAtMs: event.occurredAtMs, silent: event.replay === true });
-    if (!event.replay) { switches.observe(id); modeChanges.observe(record); }
+    if (!event.replay && event.type !== 'item.delta') { switches.observe(id); modeChanges.observe(record); }
   }
   function releaseLock(record) {
     if (record.lock) occupied.delete(record.lock);
@@ -746,12 +823,17 @@ function createRouter({
   async function closeRecord(record, forReuse = false) {
     record.releasing = true;
     if (!forReuse) record.disposed = true;
+    if (closed) record.stream.discard();
+    else record.stream.drain();
     for (const id of record.notices?.keys() ?? []) settleNotice(record, id, 'unknown');
     modeChanges.observe(record);
     endLeadTurn(record);
     // A closed record forwards no more turn or state events, so nothing else ends a wait for its turn.
     settleTurnEnds(record);
     record.closing ||= closeRuntime(record).finally(() => {
+      if (closed) record.stream.discard();
+      else record.stream.drain();
+      record.receive = null;
       releaseLock(record); record.closeSettled = true;
     });
     // The source may already have closed before it took over a failed resume's reservation.
@@ -1040,14 +1122,38 @@ function createRouter({
     return startPane(id, options, automatic);
   }
   async function redirectOpening(id, run, record) {
-    const { target } = routes.get(id);
+    if (closed || record.disposed || record.stopping) throw new Error('session_closed');
+    const liveRecord = () => record.roomReady && !record.releasing && !ended.has(record.runtime.snapshot().state);
+    const desiredRoute = () => {
+      const target = routes.get(id)?.target ?? null;
+      if (target) return { target, sameAgent: true };
+      const next = leadTarget(asSession(record));
+      return { target: next, sameAgent: !next || next.agent === record.spec.agent };
+    };
+    const initial = desiredRoute();
     if (!record.announced && !record.lastState) record.stream.publish('session.state', { state: 'starting', reason: null });
-    record.retiring = true;
+    record.retiring = !liveRecord();
     run.release();
-    if (target || !leadTarget(asSession(record))) await applyRouting(id, target ?? record.spec);
+    if (initial.sameAgent) await applyRouting(id, initial.target ?? record.spec);
     else await reconcileLead(record.spec.projectId, new Set([id]));
-    const current = sessions.get(id);
-    if (!current) throw new Error('session_closed');
+    let current = sessions.get(id);
+    while (!closed && !busy.has(id) && !reconnecting.has(id) && current === record
+      && !current.disposed && !current.stopping
+      && !current.stopError && settledPhase(id) && switches.state(id)?.outcome !== 'stopped') {
+      const latest = desiredRoute();
+      if (!latest.sameAgent) break;
+      const desired = latest.target ?? record.spec;
+      if (liveRecord() && sameRoute(record.spec, desired)) {
+        record.retiring = false;
+        break;
+      }
+      const before = revision(id);
+      record.retiring = !liveRecord();
+      await applyRouting(id, desired);
+      current = sessions.get(id);
+      if (current === record && revision(id) <= before + 1 && !(liveRecord() && sameRoute(record.spec, desired))) break;
+    }
+    if (closed || !current || current.disposed || current.stopping || record.stopping) throw new Error('session_closed');
     settleStart(current.spec, null);
     return { runtimeSessionId: current.spec.runtimeSessionId };
   }
@@ -1151,6 +1257,7 @@ function createRouter({
   }
   function localSessions() {
     return [...sessions.values()].filter(record => {
+      if (record.disposed || record.stopping) return false;
       const state = switches.state(record.spec.terminalId);
       return record.retiring || state?.fromAgent && state.phase !== 'stable' || switches.recovering(record.spec.terminalId)
         || !ended.has(record.runtime.snapshot().state);
@@ -1182,6 +1289,7 @@ function createRouter({
   function resumedSwitchSpec(session, original, previousStream) {
     const { record } = original;
     const providerSessionId = original.spec.providerSessionId ?? record?.providerSessionId
+      ?? previousStream?.snapshot().events.findLast(event => event.providerSessionId)?.providerSessionId
       ?? record?.runtime.snapshot().events.findLast(event => event.providerSessionId)?.providerSessionId ?? null;
     const hasHistory = original.spec.hasHistory || record?.hasHistory || [...(record?.inputs.values() || [])].some(status => ['delivered', 'consumed', 'unknown'].includes(status))
       || previousStream?.snapshot().events.some(event => event.type === 'item.upsert' && event.payload.content?.unsent !== true);
@@ -1503,7 +1611,7 @@ function createRouter({
       const record = sessions.get(id);
       if ((starting.get(id)?.spec ?? record?.spec)?.projectId !== projectId) continue;
       saveRoute(id, null);
-      if (busy.has(id) || reconnecting.has(id)) continue;
+      if (!record || busy.has(id) || reconnecting.has(id)) continue;
       leadCandidates.add(record);
     }
     // A send can follow a save in the same call stack. Close the gate before returning to the caller.
@@ -1603,7 +1711,7 @@ function createRouter({
     const changingLead = state?.fromAgent && state.fromAgent !== state.toAgent && state.phase !== 'stable';
     if (pending && sameRoute(pending, target) && !record?.retiring && !changingLead && state?.outcome !== 'failed') return record?.routing ?? null;
     if (busy.has(id) || reconnecting.has(id)) { saveRoute(id, target); return null; }
-    if (!record || !record.retiring && (record.releasing || ended.has(record.runtime.snapshot().state))) return null;
+    if (!record || record.disposed || record.stopping || !record.retiring && (record.releasing || ended.has(record.runtime.snapshot().state))) return null;
     leadCandidates.delete(record);
     saveRoute(id, target);
     record.routingTarget = target;
@@ -1840,6 +1948,10 @@ function createRouter({
           : '会话正在重新连接，消息尚未发送，请稍后重试。');
       }
       requireStarted(record);
+      if (record.disposed || record.stopping) {
+        if (automatic) return { status: 'rejected', reason: 'session_closed' };
+        throw new Error('session_closed');
+      }
       if (record.lastState === 'disconnected' || record.runtime.snapshot().state === 'disconnected') {
         if (automatic) return { status: 'rejected', reason: 'disconnected' };
         throw new Error(record.spec.kind === 'ssh'
@@ -1922,10 +2034,17 @@ function createRouter({
     async stop(id, runtimeSessionId) {
       const record = current(id, runtimeSessionId);
       ownerStop(record);
-      const cleanup = switches.forget(id);
-      if (record.resuming) {
-        await cleanup;
-        if (sessions.get(id) !== record) return;
+      record.stopping = true;
+      try {
+        const cleanup = switches.forget(id);
+        if (record.resuming) {
+          await cleanup;
+          if (sessions.get(id) !== record) return;
+        }
+      } catch (error) {
+        // Nothing was closed yet, so the session runs on: it takes messages again and can be stopped again.
+        record.stopping = false;
+        throw error;
       }
       if (record.announced && starting.has(id)) return stopOpening(record);
       starting.get(id)?.controller.abort();
@@ -1962,9 +2081,16 @@ function createRouter({
         }
         return page;
       }
-      if (!cursor.startsWith('ext:')) throw new Error('无效的历史游标。');
-      const providerCursor = record.historyCursors?.get(cursor);
-      if (!providerCursor || typeof record.runtime?.loadOlderHistory !== 'function') throw new Error('无效的历史游标。');
+      if (!cursor.startsWith('ext:') || typeof record.runtime?.loadOlderHistory !== 'function') throw new Error('无效的历史游标。');
+      let providerCursor = record.historyCursors?.get(cursor);
+      if (providerCursor) {
+        record.historyCursors.delete(cursor);
+        record.historyCursors.set(cursor, providerCursor);
+      } else {
+        if (!EXTERNAL_CURSOR.test(cursor)) throw new Error('无效的历史游标。');
+        providerCursor = providerHistoryCursor(record);
+        if (!providerCursor) return { runtimeSessionId, events: [], historyCursor: null, hasEarlier: false };
+      }
       const loaded = await record.runtime.loadOlderHistory({ cursor: providerCursor, limit });
       if (current(id, runtimeSessionId) !== record || record.releasing) throw new Error('会话已变化，请刷新后重试。');
       const providerSessionId = providerId(record);
@@ -2078,6 +2204,7 @@ function createRouter({
     },
     async close() {
       closed = true; unsubscribeAvailability?.();
+      for (const record of [...sessions.values(), ...conversations.values()]) record.stream.discard();
       const reads = [...historyReads.values()]; for (const entry of reads) entry.abort.abort();
       for (const run of [...starting.values()]) run.release(true);
       for (const record of conversations.values()) record.abort.abort();

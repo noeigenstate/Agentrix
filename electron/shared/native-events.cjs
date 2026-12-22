@@ -4,9 +4,13 @@ const CONTROL_TYPES = new Set(['session.state', 'routing.updated', 'limits.updat
 const PENDING_RECEIPTS = new Set(['queued', 'rejected', 'unknown']);
 const NOTICE_TYPES = new Set(['context.compacted', 'item.dropped', 'session.notice']);
 const TEXT_LIMIT = 262144;
+const ROUTER_MANAGED = Symbol.for('agentrix.routerManagedStream');
 const jsonBytes = value => Buffer.byteLength(JSON.stringify(value));
 const isHistoryEvent = event => event.type === 'item.upsert' || NOTICE_TYPES.has(event.type);
 const isUnsentUser = event => event.type === 'item.upsert' && event.payload?.kind === 'user-message' && event.payload.content?.unsent === true;
+const isReasoningSummary = (type, payload) =>
+  type === 'item.delta' && payload?.channel === 'reasoning-summary'
+  || type === 'item.upsert' && payload?.kind === 'reasoning-summary';
 
 function isVisibleHistoryEvent(event) {
   if (NOTICE_TYPES.has(event.type)) return true;
@@ -19,14 +23,16 @@ function isVisibleHistoryEvent(event) {
 }
 
 function capPayloadImages(type, payload) {
-  if (type !== 'item.upsert' || !payload.content?.images || jsonBytes(payload) <= 1024 * 1024) return payload;
+  if (type !== 'item.upsert' || !payload.content?.images?.length || jsonBytes(payload) <= 1024 * 1024) return payload;
   const { images, ...content } = payload.content;
   return { ...payload, content: { ...content, images: [], imagesOmitted: true } };
 }
 
 // Two lone surrogates cost six JSON bytes each. Joined, they cost four UTF-8 bytes.
 function pairSaving(left, right) {
-  return left.length && /^[\udc00-\udfff]/.test(right) && /[\ud800-\udbff]$/.test(left) ? 8 : 0;
+  if (!left.length || !right.length) return 0;
+  const hi = left.charCodeAt(left.length - 1), lo = right.charCodeAt(0);
+  return hi >= 0xd800 && hi <= 0xdbff && lo >= 0xdc00 && lo <= 0xdfff ? 8 : 0;
 }
 
 function snapshotEntry(event, previous) {
@@ -36,15 +42,30 @@ function snapshotEntry(event, previous) {
   const content = { ...prior?.content, ...(event.type === 'item.upsert' && payload.content) };
   if (event.type === 'item.delta') {
     const { channel, text } = payload, field = channel === 'output' ? 'output' : 'text';
-    const before = content[field], joined = (before || '') + text;
-    content[field] = joined.slice(-TEXT_LIMIT);
-    if (typeof before === 'string' && typeof text === 'string') {
-      const removed = joined.slice(0, -TEXT_LIMIT);
-      // The quotes cancel. A pair can form at the append or split at the cut.
-      contentBytes = previous.contentBytes + jsonBytes(text) - jsonBytes(removed)
-        - pairSaving(before, text) + pairSaving(removed, content[field]);
+    const before = content[field];
+    if (typeof before === 'string' && typeof text === 'string' && typeof previous?.contentBytes === 'number') {
+      if (before.length >= TEXT_LIMIT) {
+        if (before.length > TEXT_LIMIT) content[field] = before.slice(0, TEXT_LIMIT);
+        else contentBytes = previous.contentBytes;
+      } else {
+        const remaining = TEXT_LIMIT - before.length;
+        const added = text.length > remaining ? text.slice(0, remaining) : text;
+        if (added.length) {
+          content[field] = before + added;
+          // Subtract the two JSON quotes around added; a surrogate pair can form across the join.
+          contentBytes = previous.contentBytes + jsonBytes(added) - 2 - pairSaving(before, added);
+        } else {
+          contentBytes = previous.contentBytes;
+        }
+      }
+    } else {
+      const joined = (before || '') + text;
+      content[field] = joined.length > TEXT_LIMIT ? joined.slice(0, TEXT_LIMIT) : joined;
     }
-    payload = { kind: prior?.kind || (channel === 'reasoning-summary' ? 'reasoning-summary' : 'agent-message'), status: 'in-progress' };
+    payload = {
+      kind: prior?.kind || (channel === 'reasoning-summary' ? 'reasoning-summary' : channel === 'plan' ? 'plan' : 'agent-message'),
+      status: 'in-progress',
+    };
   }
   contentBytes ??= jsonBytes(content);
   // Remeasure the envelope (sequence, timestamps, turn, etc.) with an empty object in place of the content.
@@ -93,10 +114,32 @@ function collectTailSnapshot(ordered, tailVisible, tailRaw) {
   return { events: ordered.filter(event => kept.has(event)).map(event => ({ ...event, replay: true })), hasEarlier, historyCursor };
 }
 
+function selectHistoryPage(stored, runtimeSessionId, { cursor, limit = 20 } = {}) {
+  const match = typeof cursor === 'string' && /^mem:(\d+)$/.exec(cursor);
+  const beforeSeq = match ? Number(match[1]) : NaN;
+  if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0) throw new Error('无效的历史游标。');
+  const visibleLimit = limit === undefined ? 20 : limit;
+  if (!Number.isSafeInteger(visibleLimit) || visibleLimit < 1 || visibleLimit > 100) throw new Error('无效的原生会话请求。');
+  const rawLimit = visibleLimit * 4;
+  const earlier = stored
+    .filter(event => isHistoryEvent(event) && !isUnsentUser(event) && event.sequence < beforeSeq)
+    .sort((a, b) => a.sequence - b.sequence);
+  let startIndex = earlier.length, visible = 0, raw = 0;
+  for (let i = earlier.length - 1; i >= 0; i--) {
+    if (visible >= visibleLimit || raw >= rawLimit) break;
+    startIndex = i; raw++;
+    if (isVisibleHistoryEvent(earlier[i])) visible++;
+  }
+  const selected = earlier.slice(startIndex).map(event => ({ ...event, replay: true }));
+  const hasEarlier = startIndex > 0;
+  return { runtimeSessionId, events: selected, historyCursor: hasEarlier ? `mem:${selected[0].sequence}` : null, hasEarlier };
+}
+
 function createEventStream(spec, emit, now = Date.now) {
   const { agent: provider, transport } = spec;
+  const routerManaged = spec?.[ROUTER_MANAGED] === true;
   let sequence = 0, providerSessionId = spec.providerSessionId || null, turnId = null, state = 'starting';
-  const entries = new Map(), epoch = randomUUID();
+  const entries = new Map(), seenNotices = routerManaged ? new Map() : null, epoch = randomUUID();
   const storedEvents = () => Array.from(entries.values(), entry => entry.event);
   let bytes = 0;
   function remove(key) {
@@ -105,7 +148,7 @@ function createEventStream(spec, emit, now = Date.now) {
   }
   function publish(type, payload, { itemId = null, replay = false, occurredAtMs = null, silent = false } = {}) {
     const notice = type === 'session.notice' && `notice:${payload.code}:${payload.reason ?? payload.path ?? ''}`;
-    if (notice && entries.has(notice)) return entries.get(notice).event;
+    if (notice && (entries.has(notice) || seenNotices?.has(notice))) return entries.get(notice)?.event ?? seenNotices.get(notice);
     payload = capPayloadImages(type, payload);
     const event = { schemaVersion: 1, eventId: randomUUID(), sequence: ++sequence, connectionEpoch: epoch,
       provider, transport,
@@ -114,6 +157,12 @@ function createEventStream(spec, emit, now = Date.now) {
     if (type === 'session.state') state = payload.state;
     if (type === 'turn.started' && !replay) {
       for (const field of ['plan.updated', 'turn.diff']) remove(field);
+    }
+    // High-frequency thinking summaries are live activity signals only, and router-managed runtimes keep live snapshots in the router.
+    if (isReasoningSummary(type, payload) || routerManaged && !silent) {
+      if (notice) seenNotices?.set(notice, event);
+      if (!silent) emit(event);
+      return event;
     }
     const key = NOTICE_TYPES.has(type) ? notice || `notice:${sequence}`
       : type.startsWith('item.') ? `item:${itemId}` : type.startsWith('request.') ? `request:${payload.requestId}` : type === 'input.receipt' ? `input:${payload.clientMessageId}` : type;
@@ -146,27 +195,10 @@ function createEventStream(spec, emit, now = Date.now) {
     const tailRaw = Number.isSafeInteger(options.tailRaw) && options.tailRaw > 0 ? options.tailRaw : 80;
     return { runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence, state, ...collectTailSnapshot(ordered, tailVisible, tailRaw) };
   }
-  function historyPage({ cursor, limit = 20 } = {}) {
-    const match = typeof cursor === 'string' && /^mem:(\d+)$/.exec(cursor);
-    const beforeSeq = match ? Number(match[1]) : NaN;
-    if (!Number.isSafeInteger(beforeSeq) || beforeSeq <= 0) throw new Error('无效的历史游标。');
-    const visibleLimit = limit === undefined ? 20 : limit;
-    if (!Number.isSafeInteger(visibleLimit) || visibleLimit < 1 || visibleLimit > 100) throw new Error('无效的原生会话请求。');
-    const rawLimit = visibleLimit * 4;
-    const earlier = storedEvents()
-      .filter(event => isHistoryEvent(event) && !isUnsentUser(event) && event.sequence < beforeSeq)
-      .sort((a, b) => a.sequence - b.sequence);
-    let startIndex = earlier.length, visible = 0, raw = 0;
-    for (let i = earlier.length - 1; i >= 0; i--) {
-      if (visible >= visibleLimit || raw >= rawLimit) break;
-      startIndex = i; raw++;
-      if (isVisibleHistoryEvent(earlier[i])) visible++;
-    }
-    const selected = earlier.slice(startIndex).map(event => ({ ...event, replay: true }));
-    const hasEarlier = startIndex > 0;
-    return { runtimeSessionId: spec.runtimeSessionId, events: selected,
-      historyCursor: hasEarlier ? `mem:${selected[0].sequence}` : null, hasEarlier };
-  }
-  return { runtimeSessionId: spec.runtimeSessionId, publish, historyEvent, provider(id) { providerSessionId = id; }, turn(id) { turnId = id; }, snapshot, historyPage };
+  return {
+    runtimeSessionId: spec.runtimeSessionId, publish, historyEvent,
+    provider(id) { providerSessionId = id; }, turn(id) { turnId = id; },
+    snapshot, historyPage: options => selectHistoryPage(storedEvents(), spec.runtimeSessionId, options),
+  };
 }
 module.exports = { createEventStream };

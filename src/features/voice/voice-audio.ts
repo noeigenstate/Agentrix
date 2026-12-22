@@ -72,13 +72,18 @@ export class MicrophoneCapture {
     this.chunks = []; this.count = 0; this.hasVoice = false; this.recording = true; this.onPhrase = onPhrase;
     this.segmenter = onPhrase ? new VoiceSegmenter(this.context?.sampleRate || 48000) : null;
   }
-  // The recording since the last phrase handed over (all of it when not in phrases); null when no words are left in it.
+  // The recording since the last phrase handed over (all of it when not in phrases); null when no words are left in it or
+  // the microphone was closed meanwhile.
   async stopRecording() {
-    if (!this.node || !this.context) throw new Error('麦克风尚未连接。');
+    const { node, context } = this;
+    if (!node || !context) throw new Error('麦克风尚未连接。');
+    const { sampleRate } = context;
     await new Promise<void>((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error('麦克风没有响应，请重试。')), 2000);
-      this.flushed = () => { clearTimeout(timer); resolve(); }; this.node!.port.postMessage('flush');
+      const timer = setTimeout(() => { this.flushed = null; reject(new Error('麦克风没有响应，请重试。')); }, 2000);
+      this.flushed = () => { clearTimeout(timer); resolve(); }; node.port.postMessage('flush');
     });
+    // Closed meanwhile: the recording was cancelled and its samples are gone.
+    if (this.node !== node) return null;
     if (!this.hasVoice) throw new Error('未检测到声音，请检查麦克风后重试。');
     let rest: Float32Array<ArrayBuffer>;
     if (this.segmenter) rest = this.segmenter.take();
@@ -86,12 +91,15 @@ export class MicrophoneCapture {
       rest = new Float32Array(this.count); let offset = 0;
       for (const chunk of this.chunks) { rest.set(chunk, offset); offset += chunk.length; }
     }
-    return encodeVoice(rest, this.context.sampleRate, true);
+    return encodeVoice(rest, sampleRate, true);
   }
+  // Everything is let go before the context's own close is awaited, so a close that ends late never clears what a newer open holds.
   async close() {
+    const { context } = this;
+    this.context = null; this.flushed?.(); this.flushed = null;
     this.recording = false; this.stream?.getTracks().forEach(track => track.stop()); this.stream = null;
     this.node?.disconnect(); this.node?.port.close(); this.node = null;
-    await this.context?.close().catch(() => {}); this.context = null; this.chunks = []; this.count = 0;
-    this.onLimit = null; this.onPhrase = null; this.segmenter = null;
+    this.chunks = []; this.count = 0; this.onLimit = null; this.onPhrase = null; this.segmenter = null;
+    await context?.close().catch(() => {});
   }
 }

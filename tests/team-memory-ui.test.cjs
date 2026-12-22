@@ -556,3 +556,37 @@ test('the preload sends each team memory call on its channel with the project an
   reply = { ok: true, value: { available: false, reason: 'ssh_memory_on_desktop' } };
   assert.deepEqual(await bridge.teamMemory.entries('p1'), reply.value, 'an unavailable answer is main’s value, for the panel to put in words');
 });
+
+test('another project starts clean: no form, message, filter or entry of the last one stays, and its late answer changes nothing', async t => {
+  const bridge = fakeBridge({ entries: [entry('d1'), live('v1'), live('c1', { kind: 'constraint' })], rules: [rule('r1')] }), entries = bridge.api.entries;
+  bridge.api.entries = projectId => projectId === 'p1' ? entries(projectId) : Promise.resolve({ available: true, entries: [entry('other')], has_more: false });
+  const h = mount(t, {}, bridge.api), locked = { entry_id: 'v1', key: 'k', version: 1, title: 'Entry v1' };
+  const go = async projectId => { h.props.projectId = projectId; h.render(); await settle(); return h.render(); };
+  for (const answer of [{ available: true }, { available: false, reason: 'entry_locked', locked }, new Error('late')]) {
+    let release;
+    bridge.api.confirm = () => new Promise((resolve, reject) => { release = () => answer instanceof Error ? reject(answer) : resolve(answer); });
+    let view = await go('p1');
+    press(view, 'data-kind-filter', 'constraint');
+    press(card(view, 'd1'), 'data-action', 'invalidate');
+    assert.ok(h.render().one('data-form', 'invalidate'));
+    press(card(view, 'd1'), 'data-action', 'confirm');
+    h.props.projectId = 'p2';
+    h.render();
+    assert.equal(h.render().one('data-entry'), undefined, 'nothing of the last project can be acted on while the new one is read');
+    await settle();
+    release();
+    await settle();
+    view = h.render();
+    assert.deepEqual(view.all('data-entry').map(node => node.props['data-entry']), ['other']);
+    assert.deepEqual(['data-form', 'data-failure'].map(name => view.one(name)), [undefined, undefined]);
+    assert.equal(textOf(view.one('data-memory-notice')), '');
+    assert.equal(card(view, 'other').one('data-action', 'confirm').props.disabled, false, 'the last project’s action does not hold this one');
+    assert.equal((await go('p1')).one('data-kind-filter', '').props['aria-pressed'], true, 'the filter is not carried over');
+  }
+});
+
+test('the routing dialog mounts the panel anew for each project', () => {
+  const [tab] = sourceNodes('src/features/agents/SeatsDialog.tsx', node => ts.isJsxSelfClosingElement(node) && node.tagName.getText() === 'TeamMemoryTab');
+  const key = tab.attributes.properties.find(attribute => attribute.name?.getText() === 'key');
+  assert.equal(key?.initializer.expression.getText(), 'props.projectId');
+});

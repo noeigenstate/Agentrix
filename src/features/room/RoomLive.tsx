@@ -260,7 +260,7 @@ function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; r
 function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayItem; resend?: Resend } & Props) {
   const team = useTeam(projectId), speaker = item.speaker, withdraw = useWithdraw(projectId, terminalId, onError);
   const owner = speaker.kind === 'owner', notes = notesOf(team, item.deliveries), again = notesOf(team, refusedBy(item, resend));
-  if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未确认的输入')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
+  if (speaker.kind !== 'agent') return <TimelineStep at={item.at} kind="user" who={t(owner ? '你' : '来源未核实的消息')} mark={owner ? <UserAvatar /> : <Robot size={18} />}>
     <div className="reading-user room-said" data-reading-entry={item.key}>
       <UserMessage text={item.text} images={item.images} imagesOmitted={item.imagesOmitted} to={item.to.map(seat => nameOf(team, seat))} />
       {item.deliveries.length > 0 && <DeliveryNotes deliveries={notes}

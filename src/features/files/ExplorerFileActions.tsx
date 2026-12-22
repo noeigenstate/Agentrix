@@ -1,5 +1,5 @@
 import { commandShortcut } from '../../shared/platform';
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Clipboard, FilePlus, FolderOpen, FolderPlus, PencilSimple, Trash, X, SpinnerGap } from '@phosphor-icons/react';
 import type { FileEntry, FileProgress, Project, Result } from '../../shared/types';
@@ -7,6 +7,16 @@ import { t } from '../../shared/i18n';
 
 type Edit = { kind: 'file' | 'directory' | 'rename'; directory: string; entry?: FileEntry };
 const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
+
+const MENU_EDGE = 8;
+// The arrows, Home and End move between the items of the menu the key was pressed in.
+export function moveInMenu(event: KeyboardEvent<HTMLElement>) {
+  const items = [...event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')], at = items.indexOf(document.activeElement as HTMLButtonElement);
+  const target = ({ ArrowDown: at + 1, ArrowUp: at - 1, Home: 0, End: items.length - 1 } as Record<string, number>)[event.key];
+  if (target === undefined || !items.length) return;
+  event.preventDefault(); event.stopPropagation();
+  items[(target + items.length) % items.length].focus();
+}
 
 function EditDialog({ edit, save, close }: { edit: Edit; save: (name: string) => Promise<void>; close: () => void }) {
   const dialog = useRef<HTMLDialogElement>(null);
@@ -48,24 +58,39 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
   }, [project.id]);
   useEffect(() => {
     if (!menu) return;
-    const dismiss = (event: PointerEvent) => { if (!menuElement.current?.contains(event.target as Node)) setMenu(null); };
+    // The menu goes with the focus in it, which tells no blur: main hears here that the file keys are no longer the tree's.
+    const dismiss = (event: PointerEvent) => { if (!menuElement.current?.contains(event.target as Node)) { setMenu(null); window.agentrix.fileTreeFocus(project.id, false); } };
     const escape = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== 'Escape') return;
-      event.preventDefault(); event.stopPropagation(); setMenu(null); tree.current?.focus();
+      if (event.key !== 'Escape' && event.key !== 'Tab') return;
+      event.preventDefault(); event.stopPropagation(); closeMenu();
     };
     document.addEventListener('pointerdown', dismiss);
     document.addEventListener('keydown', escape, true);
     return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape, true); };
   }, [menu]);
+  // Held inside the window at its measured layout size, which the opening animation does not scale, with its first usable item focused.
+  useLayoutEffect(() => {
+    const box = menuElement.current;
+    if (!menu || !box) return;
+    box.style.left = `${Math.max(MENU_EDGE, Math.min(menu.x, window.innerWidth - box.offsetWidth - MENU_EDGE))}px`;
+    box.style.top = `${Math.max(MENU_EDGE, Math.min(menu.y, window.innerHeight - box.offsetHeight - MENU_EDGE))}px`;
+    box.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus({ preventScroll: true });
+  }, [menu]);
   useEffect(() => { if (!message) return; const timer = setTimeout(() => setMessage(''), 5000); return () => clearTimeout(timer); }, [message]);
   const unwrap = async <T,>(promise: Promise<Result<T>>) => { const result = await promise; if (!result.ok) throw new Error(result.error); return result.value; };
   const run = async (operation: () => Promise<void>, refresh = true) => {
-    setMenu(null); setMessage('');
+    closeMenu(); setMessage('');
     try { await operation(); }
     catch (error) { setMessage(String((error as Error).message || error)); }
     finally { if (refresh) changed(); }
   };
   const rows = () => [...(tree.current?.querySelectorAll<HTMLElement>('[data-node-path]') || [])];
+  // Closes the menu and gives the focus back to the row it was opened on.
+  const closeMenu = () => {
+    if (!menu) return;
+    setMenu(null);
+    (rows().find(row => row.dataset.nodePath === menu.entry.path) ?? tree.current)?.focus({ preventScroll: true });
+  };
   const entryFor = (path: string): FileEntry => {
     const row = rows().find(row => row.dataset.nodePath === path);
     return { path, name: row?.getAttribute('aria-label') || path.split('/').at(-1) || project.name, kind: (row?.dataset.nodeKind || 'file') as FileEntry['kind'] };
@@ -101,7 +126,7 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     event.preventDefault(); event.stopPropagation();
     const paths = targets(entry); if (!selected.includes(entry.path)) setSelected(paths);
     window.agentrix.fileTreeFocus(project.id, true);
-    setMenu({ x: Math.max(8, Math.min(event.clientX, window.innerWidth - 250)), y: Math.max(8, Math.min(event.clientY, window.innerHeight - (project.kind === 'ssh' ? 365 : 410))), entry, targets: paths });
+    setMenu({ x: event.clientX, y: event.clientY, entry, targets: paths });
   };
   const backgroundEntry = (event: MouseEvent) => entryFor((event.target as Element).closest<HTMLElement>('[data-directory-path]')?.dataset.directoryPath || '');
   const onBackgroundClick = (event: MouseEvent) => {
@@ -117,10 +142,10 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     else if ((control && event.key.toLowerCase() === 'v') || (event.shiftKey && event.key === 'Insert')) { event.preventDefault(); event.stopPropagation(); void paste(folder(entry)); }
     else if (control && event.key.toLowerCase() === 'a') { event.preventDefault(); event.stopPropagation(); setSelected(rows().map(row => row.dataset.nodePath!).filter(Boolean)); }
     else if (event.key === 'Delete' && entry.path) { event.preventDefault(); event.stopPropagation(); void remove(targets(entry)); }
-    else if (event.key === 'F2' && entry.path) { event.preventDefault(); event.stopPropagation(); setEdit({ kind: 'rename', directory: parentOf(entry.path), entry }); }
+    else if (event.key === 'F2' && entry.path) { event.preventDefault(); event.stopPropagation(); closeMenu(); setEdit({ kind: 'rename', directory: parentOf(entry.path), entry }); }
     else if (event.key === 'Escape') setMenu(null);
   };
-  const openCreate = (kind: 'file' | 'directory', entry = focused()) => { setMenu(null); setEdit({ kind, directory: folder(entry) }); };
+  const openCreate = (kind: 'file' | 'directory', entry = focused()) => { closeMenu(); setEdit({ kind, directory: folder(entry) }); };
   const save = async (name: string) => {
     if (!edit) return;
     const result = await unwrap(edit.kind === 'rename'
@@ -131,15 +156,21 @@ export function useExplorerFileActions(project: Project, changed: (directory?: s
     if (edit.kind === 'file') select(result.path);
     changed(edit.directory);
   };
-  const overlays = <>{menu && createPortal(<div ref={menuElement} className="dropdown explorer-context-menu" role="menu" aria-label={t('文件操作')} style={{ left: menu.x, top: menu.y }}>
-    {project.kind !== 'ssh' && <><button role="menuitem" onClick={() => void reveal(menu.entry.path)}><FolderOpen size={16} />{t('打开文件位置')}</button><div className="menu-divider" /></>}
+  const overlays = <>{menu && createPortal(<div ref={menuElement} className="dropdown explorer-context-menu" role="menu" aria-label={t('文件操作')} style={{ left: menu.x, top: menu.y }}
+    onKeyDown={event => { moveInMenu(event); if (!event.defaultPrevented) onKeyDown(event); }} onFocus={() => window.agentrix.fileTreeFocus(project.id, true)}
+    onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
+    {project.kind !== 'ssh' && <><button role="menuitem" onClick={() => void reveal(menu.entry.path)}><FolderOpen size={16} />{t('打开文件位置')}</button>
+      <div className="menu-divider" role="separator" /></>}
     <button role="menuitem" onClick={() => void copy(menu.targets)}><Copy size={16} />{t('复制')}<span>{commandShortcut('C')}</span></button>
     <button role="menuitem" onClick={() => void copyPaths(menu.targets, 'absolute')}><Copy size={16} />{t('复制绝对路径')}<span>{commandShortcut('Shift+C')}</span></button>
     <button role="menuitem" onClick={() => void copyPaths(menu.targets, 'relative')}><Copy size={16} />{t('复制相对路径')}</button>
-    <button role="menuitem" onClick={() => void paste(folder(menu.entry))}><Clipboard size={16} />{t('粘贴')}<span>{commandShortcut('V')}</span></button><div className="menu-divider" />
+    <button role="menuitem" onClick={() => void paste(folder(menu.entry))}><Clipboard size={16} />{t('粘贴')}<span>{commandShortcut('V')}</span></button>
+    <div className="menu-divider" role="separator" />
     <button role="menuitem" onClick={() => openCreate('file', menu.entry)}><FilePlus size={16} />{t('新建文件')}</button>
     <button role="menuitem" onClick={() => openCreate('directory', menu.entry)}><FolderPlus size={16} />{t('新建文件夹')}</button>
-    <button role="menuitem" disabled={!menu.entry.path || menu.targets.length !== 1} onClick={() => { setEdit({ kind: 'rename', directory: parentOf(menu.entry.path), entry: menu.entry }); setMenu(null); }}><PencilSimple size={16} />{t('重命名')}<span>F2</span></button><div className="menu-divider" />
+    <button role="menuitem" disabled={!menu.entry.path || menu.targets.length !== 1}
+      onClick={() => { setEdit({ kind: 'rename', directory: parentOf(menu.entry.path), entry: menu.entry }); closeMenu(); }}><PencilSimple size={16} />{t('重命名')}<span>F2</span></button>
+    <div className="menu-divider" role="separator" />
     <button role="menuitem" className="danger-text" disabled={menu.targets.includes('')} onClick={() => void remove(menu.targets)}><Trash size={16} />{t('删除')}<span>Delete</span></button>
   </div>, document.body)}{edit && <EditDialog edit={edit} save={save} close={() => setEdit(null)} />}</>;
   const status = progress?.projectId === project.id ? <div className="explorer-file-status" role="status"><SpinnerGap className="loading-spinner" size={14} /><span>{t(progress.text)}</span><button className="icon-button" aria-label={t('取消文件操作')} onClick={() => void window.agentrix.cancelFileOperation()}><X size={13} /></button></div>

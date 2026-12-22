@@ -5,7 +5,8 @@ const { openMemoryDb } = require('../electron/features/memory/db.cjs');
 const { createMemoryReader, handoffFailedChecks, handoffOpenBugs } = require('../electron/features/memory/query.cjs');
 const { createMemoryWriter } = require('../electron/features/memory/write.cjs');
 const {
-  SETTLED_TASK_AGE_MS, isPlaceholderBug, isSettledTask, isStaleWaitingTask, isSupersededFailedCheck, normalizeCommandKey,
+  SETTLED_TASK_AGE_MS, createCheckEvaluationContext, isPlaceholderBug, isSettledTask, isStaleWaitingTask,
+  isSupersededFailedCheck, normalizeCommandKey, supersededCheckVerdict,
 } = require('../electron/features/memory/predicates.cjs');
 
 const NOW = Date.now(), DAY_MS = 24 * 60 * 60 * 1000;
@@ -92,4 +93,28 @@ test('the handoff board, open issues and failed checks are filtered from evidenc
   for (const name of ['memory_annotations', 'memory_digests', 'memory_extractions', 'memory_key_revisions', 'memory_key_current', 'consolidation_state']) {
     assert.equal(tables.includes(name), false, name);
   }
+});
+
+test('supersededCheckVerdict marks a failed CI check superseded when a newer non-pass rerun replaces it', t => {
+  const { db, write } = openFixture(t);
+  const sha = 'c'.repeat(40);
+  write.recordChecks([
+    {
+      id: 'ci-fail-old', source: 'ci_github', commit_sha: sha, command: 'CI / test', ci_run_id: '100', ci_job_name: 'unit',
+      status: 'fail', summary: 'Attempt 1 failed', finished_at: NOW - 2000, recorded_at: NOW - 2000,
+    },
+    {
+      id: 'ci-fail-new', source: 'ci_github', commit_sha: sha, command: 'CI / test', ci_run_id: '101', ci_job_name: 'unit',
+      status: 'fail', summary: 'Attempt 2 failed', finished_at: NOW - 1000, recorded_at: NOW - 1000,
+    },
+  ]);
+  const readCheck = id => db.prepare('SELECT rowid, * FROM checks WHERE id=?').get(id);
+  const ctx = createCheckEvaluationContext(db, { skipGit: true, repoHead: sha });
+
+  const oldVerdict = supersededCheckVerdict(db, readCheck('ci-fail-old'), ctx);
+  assert.ok(oldVerdict);
+  assert.equal(oldVerdict.reason, 'ci_rerun');
+  assert.equal(oldVerdict.evidenceId, 'ci-fail-new');
+  assert.equal(supersededCheckVerdict(db, readCheck('ci-fail-new'), ctx), null);
+  assert.deepEqual(handoffFailedChecks(db, { skipGit: true, repoHead: sha }).checks.map(check => check.id), ['ci-fail-new']);
 });

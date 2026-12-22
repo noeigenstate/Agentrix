@@ -89,6 +89,7 @@ function voiceController(t, { devices = [{ kind: 'audioinput' }], openError = nu
   return { controller, emit: value => emit(value), get notifications() { return notifications; },
     pasted, written, timers, media, get opens() { return opens; }, get started() { return started; }, phrase: wav => phrase(Promise.resolve(wav)),
     enter() { let taken = false; events.get('keydown')({ key: 'Enter', isComposing: false, preventDefault() { taken = true; }, stopPropagation() {} }); return taken; },
+    hide() { document.hidden = true; events.get('visibilitychange')(); document.hidden = false; },
     recognize: result => recognize(result), cancel() { events.get('keydown')({ key: 'Escape', preventDefault() {}, stopPropagation() {} }); } };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
@@ -105,6 +106,17 @@ test('startup never lists media devices or watches them; the first dictation loo
   await f.controller.toggleDictation('terminal', 'session', assert.fail); f.cancel(); await flush();
   assert.equal(f.media.lists, 1, 'later dictations reuse what was found'); assert.equal(f.media.watchers.length, 1);
   f.media.watchers[0][1](); await flush(); assert.equal(f.media.lists, 2, 'a device change is followed once watched');
+});
+
+test('a window hidden while the first use still looks for the microphone starts no recording, and the next click records', async t => {
+  const f = voiceController(t); await flush();
+  const asked = f.controller.toggleDictation('terminal', 'session', assert.fail);
+  f.hide(); await asked;
+  assert.equal(f.opens, 0, 'the microphone stays closed, also when the window is back before the look ends');
+  assert.equal(f.controller.useVoice().recording, null);
+  await f.controller.toggleDictation('terminal', 'session', assert.fail);
+  assert.equal(f.opens, 1); assert.equal(f.controller.useVoice().recording, 'terminal');
+  f.cancel(); await flush();
 });
 
 test('the voice shortcut is a first use too, and with no microphone it gives the missing-device message without opening one', async t => {

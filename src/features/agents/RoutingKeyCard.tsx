@@ -2,9 +2,10 @@ import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Hammer, Lightning } from '@phosphor-icons/react';
 import type { Seat, SeatId, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
-import { fastValue, fastWord } from '../../shared/fast-mode.ts';
+import { effortWord, fastValue, fastWord } from '../../shared/fast-mode.ts';
 import { modelLabel, routingRoleName } from '../../shared/routing-command.ts';
 import { displayedSeat, seatSettingText } from './routing-seats';
+import { followSeats } from './routing-store.ts';
 
 export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats, leadWorking }: {
   projectId?: string; terminalId: string; sessionId: string | null; workingSeats?: ReadonlySet<SeatId>; leadWorking?: boolean;
@@ -15,21 +16,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   const tightened = useRef(false);
   // A new session of the same terminal keeps the last roles until its own come: a switch never takes the card away.
   useEffect(() => setInfo(null), [projectId, terminalId]);
-  useEffect(() => {
-    const api = window.agentrix;
-    if (!api?.routingSeats) return;
-    let active = true, request = 0;
-    const load = () => {
-      const mine = ++request;
-      void api.routingSeats(projectId ?? null, terminalId).then(
-        next => { if (active && request === mine) setInfo(next); },
-        () => { if (active && request === mine) setInfo(null); },
-      );
-    };
-    load();
-    const off = api.onRouting?.(load);
-    return () => { active = false; off?.(); };
-  }, [projectId, terminalId, sessionId]);
+  useEffect(() => followSeats(projectId ?? null, terminalId, setInfo), [projectId, terminalId, sessionId]);
   // How tightly the list sits is worked out only when the browser reports the pane and its cards' sizes: right after it lays them out, when they
   // first show or the roles change, and when one changes size. Never in the middle of a render, and a list that still fits as it is gets no write.
   // A report only asks for the next frame; the frame measures and settles the list once, so its new size is reported later, not in a loop.
@@ -77,10 +64,10 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     <span className="activity-card-title activity-routing-title">{title}{badge && <span data-routing-pending>{badge}</span>}</span>
     <span ref={rowsRef} className="activity-routing-rows">{roles.map(role => {
       const seat = displayedSeat(info, role.id);
-      const name = titleOf(role), effort = seat?.effort ?? '—';
+      const name = titleOf(role), effort = effortWord(seat?.effort, t) ?? '—';
       const ultracode = role.id === info.lead && info.effective[role.id]?.ultracode === true;
       const fast = fastWord(seat?.fast, t);
-      const settingTitle = [seat?.effort, fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
+      const settingTitle = [effortWord(seat?.effort, t), fast, ultracode && 'Ultracode'].filter(Boolean).join(' · ');
       return <span key={role.id} className={`activity-routing-row${info.conductor ? '' : ' is-unavailable'}`} data-seat={role.id}>
         <span className="activity-routing-role" title={name}>{name}</span>
         <strong className="activity-routing-model" title={seat?.model}>

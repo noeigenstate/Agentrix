@@ -18,7 +18,12 @@ const TOOL_ACT = new Map(Object.entries({ read: 'read', notebookread: 'read', vi
   ls: 'list', list_dir: 'list', websearch: 'web', webfetch: 'web', web_search: 'web', search_web: 'web', web_fetch: 'web',
   read_url_content: 'web', notebookedit: 'edit', todowrite: null, update_plan: null, enterplanmode: null, exitplanmode: null }));
 // The role tools, under any server prefix (mcp__agentrix_role__x, mcp_agentrix_role_x, or x with its server apart).
-const ROLE_TOOL = /(?:^|_)(finish_role|reply_owner|memory_search|memory_get|my_task|task_board|file_history|check_result)$/;
+const ROLE_READ = new Set(['memory_search', 'memory_get', 'my_task', 'task_board', 'file_history', 'check_result']);
+const ROLE_TOOL_PHRASE = Object.freeze({
+  start_roles: '同时安排角色', suggest_scope: '确认可改范围', waive_check: '跳过该项检查',
+  long_wait: '等待耗时任务', reply_owner: '回复主人', propose_memory: '提交待核实记录', update_my_task: '更新任务状态',
+});
+const AGENTRIX_TOOL = /^(?:mcp__agentrix(?:_role)?__|mcp_agentrix(?:_role)?_|agentrix(?:_role)?\.)?([a-z_]+)$/;
 const LOOK = /screenshot|browser|chrome|playwright|computer|preview/i;
 const IMAGE = /\.(?:png|jpe?g|gif|webp)$/i;
 const RUNNING = new Set(['in-progress', 'running', 'pending']);
@@ -119,8 +124,12 @@ function actOf(kind, content, path) {
   }
   if (kind !== 'tool') return null;
   const name = text(content.name) || text(content.tool), bare = name.replace(/^mcp__.*__/, '');
-  const role = ROLE_TOOL.exec(bare.toLowerCase())?.[1];
-  if (role) return { act: role === 'finish_role' ? 'report' : role.startsWith('reply_') ? 'say' : 'read', phrase: null };
+  const agentrix = !content.server || MEMORY_SERVERS.includes(content.server);
+  const agentrixName = agentrix ? AGENTRIX_TOOL.exec(name.toLowerCase())?.[1] : null;
+  if (agentrixName === 'finish_role') return { act: 'report', phrase: null };
+  if (agentrixName === 'reply_owner') return { act: 'say', phrase: ROLE_TOOL_PHRASE.reply_owner };
+  if (agentrixName && ROLE_READ.has(agentrixName)) return { act: 'read', phrase: null };
+  if (agentrixName && Object.hasOwn(ROLE_TOOL_PHRASE, agentrixName)) return { act: 'tool', phrase: ROLE_TOOL_PHRASE[agentrixName] };
   const known = TOOL_ACT.get(bare.toLowerCase());
   if (LOOK.test(name) || known === 'read' && IMAGE.test(path)) return { act: 'look', phrase: null };
   if (known !== undefined) return known && { act: known, phrase: null };
@@ -287,8 +296,10 @@ function stepsFromEntries(entries, options) {
     const status = tool.failed ? 'failed' : tool.done ? 'completed' : 'in-progress';
     if (tool.kind === 'command') return [{ ...base, kind: 'command', status, content: { command: tool.target, phrase: tool.phrase } }];
     if (tool.kind === 'edit') return [{ ...base, kind: 'file-change', status, content: { changes: (tool.written || []).map(path => ({ path })) } }];
-    const name = ENTRY_TOOLS[tool.kind] || (tool.kind === 'mcp' ? text(tool.target).split(' · ').pop() : text(tool.tool));
-    return [{ ...base, kind: 'tool', status, content: { name, ...(tool.kind === 'read' && { path: tool.target }) } }];
+    const parts = tool.kind === 'mcp' ? text(tool.target).split(' · ') : [];
+    const server = parts.length > 1 ? parts[0] : undefined;
+    const name = ENTRY_TOOLS[tool.kind] || (parts.length > 1 ? parts.at(-1) : text(tool.tool));
+    return [{ ...base, kind: 'tool', status, content: { name, ...(server && { server }), ...(tool.kind === 'read' && { path: tool.target }) } }];
   });
   return foldSteps(events, options).steps;
 }

@@ -155,7 +155,8 @@ export function Message(props: Omit<Parameters<typeof MessageCard>[0], 'quote'>)
 // The line main closes a message it cut for size with (electron/oversized-record.cjs), alone or after a line break; the record keeps main's words
 // and the feed says them in the reader's language, which 复制 and 引用 then take as shown.
 const OMITTED = '（内容过大，其余部分已省略）';
-const readable = (text: string) => text === OMITTED ? t(OMITTED) : text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED) : text;
+const OMITTED_WORDS = '（内容太长，为避免界面卡顿只显示了开头；完整内容仍保存在对话记录里）';
+const readable = (text: string) => text === OMITTED || text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED_WORDS) : text;
 
 // The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
 const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [];
@@ -171,7 +172,7 @@ export function AssistantReply({ entry, agent, who, projectId, result = false, p
   const shown = useMemo(() => { const text = entry.text || ''; return readable(DELIVERY_HEADING.test(text) ? withoutDelivery(text) : text); }, [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
   const named = useMemo(() => entry.text && !growing ? replyFiles(entry.text) : NO_FILES, [entry.text, growing]);
-  const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} /> : null;
+  const words = shown ? <Markdown text={entry.omitted ? t('这条内容太长，为避免界面卡顿没有显示；完整内容仍保存在对话记录里。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} /> : null;
   // The latest result shows its picture first with the words under it; anywhere else the words come first. A picture
   // waiting to be read back shows its button in place of the words that say so.
   const deferred = !entry.images?.[0] && entry.generated?.deferred;

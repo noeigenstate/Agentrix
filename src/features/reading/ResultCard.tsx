@@ -127,7 +127,7 @@ export function ResultActions({ result, projectId, canSend, onContinue, onRetry,
     continue: () => onContinue(result.kind === 'picture' ? t('在这张图的基础上：') : undefined),
     ask: () => onContinue(), copy: () => copied(result.reply), retry: onRetry,
   };
-  const why = (id: ResultAction) => id === 'retry' ? t('只有代理停在输入处时才能重试') : '';
+  const why = (id: ResultAction) => id === 'retry' ? t('等当前回复结束后才能重试') : '';
   const actions = resultActions(result, { canSend });
   return <div className="result-actions" data-count={actions.length}>{actions.map(({ id, disabled }) => {
     const label = t(ACTIONS[id].label);
@@ -140,7 +140,7 @@ type ConversationEntryTool = NonNullable<ConversationEntry['tool']>;
 // A conductor role call is a part of its own (role), and so is a project record step (record), whichever kind its source gave it.
 const GROUP_PARTS: Record<ConversationEntryTool['kind'] | 'role' | 'record', string> = {
   read: '读取 {count} 个文件', edit: '编辑 {count} 个文件', command: '运行 {count} 条命令', search: '搜索 {count} 处', web: '访问 {count} 个网页',
-  skill: '使用 {count} 个技能', mcp: '调用 {count} 个 MCP 工具', agent: '派出 {count} 个子代理', other: '调用 {count} 个工具', role: '角色进展 {count} 条',
+  skill: '使用 {count} 个技能', mcp: '调用 {count} 个外部工具', agent: '派出 {count} 个助手', other: '调用 {count} 个工具', role: '角色进展 {count} 条',
   record: '项目记录 {count} 条',
 };
 const NO_NAMES: SeatNames = new Map(), NO_RUNS: RoleRuns = new Map();

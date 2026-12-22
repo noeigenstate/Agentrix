@@ -1763,3 +1763,371 @@ test('same-millisecond runs on one task only link forward, never back to an earl
   assert.equal('next' in pushed.findLast(entry => entry.id === `segment:room:stop:${secondRun}`).blocks[0], false);
 });
 
+test('explicitly closing an SSH pane clears ssh-runs.json while app quit preserves it', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-forget-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const closed = new Set();
+  const projects = { 'proj-ssh': { id: 'proj-ssh', kind: 'ssh', path: '/remote', primaryTerminalClosed: false } };
+  const store = createSshRunStore(dir, assert.fail);
+  await store.save(new Map([
+    ['run-split', { id: 'run-split', projectId: 'proj-ssh', terminalId: 'split-1', segmentId: 's1', origin: 'owner', ownerMessageId: 'm1', ssh: true }],
+    ['run-primary', { id: 'run-primary', projectId: 'proj-ssh', terminalId: 'proj-ssh', segmentId: 's0', origin: 'owner', ownerMessageId: 'm0', ssh: true }],
+    ['run-other', { id: 'run-other', projectId: 'proj-ssh', terminalId: 'split-2', segmentId: 's2', origin: 'owner', ownerMessageId: 'm2', ssh: true }],
+  ]));
+  const history = {
+    pendingDirectory: dir,
+    context(projectId, terminalId) {
+      if (closed.has(terminalId) || !projects[projectId]) throw new Error('项目或窗格已关闭。');
+      return { project: projects[projectId], terminalId, segmentId: 's', segmentIds: ['s'], cwd: '/remote', session: null, lead: null };
+    },
+  };
+  const host = createRoomHost({ history, memory: { openProjectMemory: async () => ({ available: true }) }, routing: () => ({ seatsInfo: () => ({ roles: [] }) }),
+    send() {}, report: assert.fail });
+  t.after(() => host.dispose());
+
+  // 1. Explicit secondary pane close: forgetTerminal followed synchronously by pane removal persists ssh-runs.json.
+  const closingSplit = host.forgetTerminal('split-1');
+  closed.add('split-1');
+  await closingSplit;
+  assert.deepEqual(store.load().map(r => r.id), ['run-primary', 'run-other']);
+
+  // 2. Explicit primary pane close: primaryTerminalClosed=true persists ssh-runs.json.
+  const closingPrimary = host.forgetTerminal('proj-ssh');
+  projects['proj-ssh'].primaryTerminalClosed = true;
+  await closingPrimary;
+  assert.deepEqual(store.load().map(r => r.id), ['run-other']);
+
+  // 3. Forgetting a still-open pane preserves ssh-runs.json and keeps the binding in memory.
+  await host.forgetTerminal('split-2');
+  assert.deepEqual(store.load().map(r => r.id), ['run-other']);
+
+  // 4. App quit (dispose before forgetTerminal): preserves remaining open pane in ssh-runs.json across restart.
+  host.dispose();
+  await host.forgetTerminal('split-2');
+  assert.deepEqual(store.load().map(r => r.id), ['run-other']);
+  const reopened = createRoomHost({ history, memory: { openProjectMemory: async () => ({ available: true }) },
+    routing: () => ({ seatsInfo: () => ({ roles: [] }) }), send() {}, report: assert.fail });
+  t.after(() => reopened.dispose());
+  assert.equal(reopened.isOwnerRun('run-split', { terminalId: 'split-1' }), false);
+  assert.equal(reopened.isOwnerRun('run-primary', { terminalId: 'proj-ssh' }), false);
+  assert.equal(reopened.isOwnerRun('run-other', { terminalId: 'split-2' }), true);
+});
+
+test('mentioning only a role without the lead keeps a pending lead decision while clearing role decisions or withLead', async t => {
+  const { registerApplicationIpc } = require('../electron/app/application-ipc.cjs');
+  const { ownerDecisionsOf } = require('../electron/app/owner-decisions.cjs');
+  const f = hostFixture(t, async () => ({ status: 'delivered' }));
+  const { host } = f.makeHost();
+  const sessions = new Map([[f.terminalId, f.session]]), decisions = ownerDecisionsOf(sessions);
+  const noop = () => {};
+  registerApplicationIpc({
+    createIpcAdapter: () => ({ handle: noop, listen: noop }), ipcMain: {}, devUrl: '', t: x => x, report: assert.fail,
+    registerRoutingIpc: noop, routing: {}, dialog: {}, store: { projects: [f.project], findTerminal: () => ({ project: f.project, record: f.project }), settings: {} },
+    registerAgentsIpc: noop, agents: {}, shell: {}, sessions, findProject: () => f.project, dashboard: {}, interventions: {},
+    registerSshIpc: noop, getSSHInfo: noop, sshAuth: {}, startTerminal: noop, startupErrors: new Map(), broadcast: noop,
+    registerUpdatesIpc: noop, updateManager: {}, updateStoreSettings: noop, allowEditorClose: noop, liveTerminalCount: noop,
+    registerFilesIpc: noop, remoteFor: noop, fileOperations: {}, clipboardWrites: {}, clipboard: {}, previewResources: {}, affectsEditor: noop,
+    send: noop, registerGitIpc: noop, projectGit: {}, setBranch: noop, registerVoiceIpc: noop, voiceManager: {},
+    registerEditorIpc: noop, registerNativeIpc: noop, registerClipboardIpc: noop, registerWindowIpc: noop, requestQuit: noop,
+    registerWorkspaceIpc: noop, registerImageIpc: noop, registerTerminalIpc: noop, registerUnavailableNative: noop, fs, roomHost: host,
+  });
+
+  // Lead asks owner to decide; owner sends to @backend only (without lead) -> lead decision stays.
+  decisions.observe(f.project, f.terminalId, { key: 'lead:1', at: 10, text: '@主人 请决定方案', speaker: { kind: 'agent', role: 'lead' } });
+  await host.send(f.project.id, f.terminalId, { text: '顺便查一下日志', targets: [{ seat: 'backend' }] });
+  assert.equal(decisions.get(f.terminalId)?.id, 'lead:1');
+
+  // Owner sends with withLead: true -> lead decision clears.
+  await host.send(f.project.id, f.terminalId, { text: '用方案 A', targets: [{ seat: 'backend' }], withLead: true });
+  assert.equal(decisions.get(f.terminalId), null);
+
+  // Role asks owner to decide; owner sends to @backend only -> role decision clears.
+  decisions.observe(f.project, f.terminalId, { key: 'role:1', at: 20, text: '@主人 确认接口', speaker: { kind: 'agent', role: 'role', seatId: 'backend' } });
+  await host.send(f.project.id, f.terminalId, { text: '按新接口做', targets: [{ seat: 'backend' }] });
+  assert.equal(decisions.get(f.terminalId), null);
+});
+
+test('legacy ssh-runs without projectId are kept unless the pane is identified and closed, and dispose awaits save', async t => {
+  const { WorkspaceStore } = require('../electron/state.cjs');
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'room-ssh-legacy-'));
+  t.after(() => fs.rmSync(root, { recursive: true, force: true }));
+
+  const ws = new WorkspaceStore(path.join(root, 'workspace.json'), { report: () => {} });
+  const projId = randomUUID();
+  ws.projects.push({ id: projId, name: 'remote', kind: 'ssh', path: '/remote', ssh: { host: 'fixture' }, primaryTerminalClosed: false, terminals: [] });
+  ws.save();
+  const splitId = ws.addTerminal(projId);
+  const split2Id = ws.addTerminal(projId);
+
+  const history = createRoomHistory({ userData: root, memory: { openProjectMemory: async () => ({ available: true }) },
+    findTerminal: id => ws.findTerminal(id), getSession: () => null, report: assert.fail });
+  const dir = history.pendingDirectory;
+  const store = createSshRunStore(dir, assert.fail);
+  const mkRun = (id, terminalId, extra = {}) => ({ id, terminalId, segmentId: 's1', origin: 'owner', ownerMessageId: 'm-' + id, ssh: true, ...extra });
+  await store.save(new Map([
+    ['legacy-split', mkRun('legacy-split', splitId)],
+    ['with-proj-split', mkRun('with-proj-split', splitId, { projectId: projId })],
+    ['legacy-evicted', mkRun('legacy-evicted', split2Id)],
+    ['unknown-legacy', mkRun('unknown-legacy', randomUUID())],
+  ]));
+
+  const boot = hist => createRoomHost({ history: hist, memory: { openProjectMemory: async () => ({ available: true }) },
+    routing: () => ({ seatsInfo: () => ({ roles: [] }) }), send() {}, report: assert.fail });
+
+  // 1. Direct forgetTerminal on unopened legacy split pane & unknown-ownership legacy run keeps both in ssh-runs.json.
+  const host1 = boot(history);
+  await host1.forgetTerminal(splitId);
+  await host1.forgetTerminal(store.load().find(r => r.id === 'unknown-legacy').terminalId);
+  assert.deepEqual(store.load().map(r => r.id).sort(), ['legacy-evicted', 'legacy-split', 'unknown-legacy', 'with-proj-split']);
+
+  // 2. removeTerminal write failure rolls back store.terminals -> both legacy and modern runs stay in ssh-runs.json and memory.
+  const failSave = t.mock.method(ws, 'save', () => { throw new Error('ENOSPC'); });
+  const closingRollback = host1.forgetTerminal(splitId);
+  assert.throws(() => ws.removeTerminal(splitId), /ENOSPC/);
+  await closingRollback;
+  failSave.mock.restore();
+  assert.deepEqual(store.load().map(r => r.id).sort(), ['legacy-evicted', 'legacy-split', 'unknown-legacy', 'with-proj-split']);
+  assert.equal(host1.isOwnerRun('legacy-split', { terminalId: splitId }), true);
+  await host1.dispose();
+
+  // 3. Stub history without projectIdOf: unopened legacy split and paneProjects > 256 eviction both preserve ssh-runs.json,
+  // including direct forgetTerminal and forgetTerminal-before-dispose on an open pane.
+  const openStub = {
+    pendingDirectory: dir,
+    context(projectId, terminalId) {
+      if (projectId !== projId || ![projId, splitId, split2Id].includes(terminalId) && !terminalId.startsWith('extra-')) {
+        throw new Error('项目或窗格已关闭。');
+      }
+      return { project: { id: projId, kind: 'ssh', primaryTerminalClosed: false }, terminalId, segmentId: 's', segmentIds: ['s'], cwd: '/remote', session: null, lead: null };
+    },
+  };
+  const host2 = boot(openStub);
+  // Populate paneProjects for split2Id, then evict it with 260 other panes.
+  await host2.entries(projId, split2Id);
+  for (let i = 0; i < 260; i++) await host2.entries(projId, `extra-${i}`);
+  await host2.forgetTerminal(split2Id);
+  const pOpen = host2.forgetTerminal(splitId);
+  await host2.dispose();
+  await pOpen;
+  assert.deepEqual(store.load().map(r => r.id).sort(), ['legacy-evicted', 'legacy-split', 'unknown-legacy', 'with-proj-split']);
+
+  // 4. Confirmed close followed immediately by dispose() (forgetTerminal -> removeTerminal -> dispose) awaits ssh-runs.json write.
+  const host3 = boot(history);
+  const renameOrig = fs.promises.rename;
+  const renameStarted = Promise.withResolvers(), allowRename = Promise.withResolvers();
+  let blockedRename = false;
+  const renameMock = t.mock.method(fs.promises, 'rename', async (from, to) => {
+    if (!blockedRename && path.basename(to) === 'ssh-runs.json') {
+      blockedRename = true;
+      renameStarted.resolve();
+      await allowRename.promise;
+    }
+    return renameOrig(from, to);
+  });
+  const closing = host3.forgetTerminal(splitId);
+  ws.removeTerminal(splitId);
+  const disposing = host3.dispose();
+  await renameStarted.promise;
+  let disposeDone = false, forgetDone = false;
+  void disposing.then(() => { disposeDone = true; });
+  void closing.then(() => { forgetDone = true; });
+  await Promise.resolve();
+  assert.deepEqual([disposeDone, forgetDone], [false, false], 'neither dispose() nor forgetTerminal() resolves before ssh-runs.json save finishes');
+  allowRename.resolve();
+  await Promise.all([disposing, closing]);
+  renameMock.mock.restore();
+  assert.deepEqual(store.load().map(r => r.id).sort(), ['legacy-evicted', 'unknown-legacy']);
+});
+
+test('ended run re-read failure after segment switch keeps lead notice and does not duplicate or re-notify claimed notes', async t => {
+  for (const claimed of [true, false]) {
+    const f = hostFixture(t, async () => ({ status: 'delivered' }));
+    f.seats.roles[1].access = 'all';
+    const previous = [];
+    let failHandback = false, runId = null;
+    localLauncher(t, f, (id, _brief, emit) => {
+      runId = id;
+      bindMember(f, id, 'backend');
+      emit({ type: 'dispatch.started', id });
+    });
+    const rawMemory = f.memory;
+    const { host } = f.makeHost({
+      async openProjectMemory(project, op, data, cwd) {
+        if (op === 'room-handback') {
+          if (failHandback) return { available: false };
+          return { available: true, run: { answer_text: '最终结论', needs_decision_json: JSON.stringify([{ question: '请决定' }]) }, files: 1, checks: [] };
+        }
+        return rawMemory.openProjectMemory(project, op, data, cwd);
+      },
+    }, assert.fail, f.history.pendingDirectory, previous);
+    t.after(() => host.dispose());
+
+    await host.send(f.project.id, f.terminalId, { text: '请修改', targets: [{ seat: 'backend' }] });
+    host.claimNote(f.project.id, f.terminalId); // clear send/start note
+    const call = { ...f.session.calls.calls.get(runId), finishedAt: Date.now() + 10, done: true };
+    f.session.calls.calls.set(runId, call);
+
+    // 1. Run finishes in segment 1 -> needsLeadNotice is true, lead note has '最终结论'.
+    await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId, needsDecision: true });
+    assert.equal(host.needsLeadNotice(runId), true);
+    if (claimed) {
+      assert.match(host.claimNote(f.project.id, f.terminalId)?.text ?? '', /最终结论/);
+      assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+    }
+
+    // 2. Switch to segment 2 within the same conversation; room-handback fails -> state and notice stay intact.
+    previous.push('segment');
+    f.session.nativeRuntimeSessionId = 'segment-2';
+    failHandback = true;
+    const failed = await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId, needsDecision: true });
+    assert.deepEqual(failed, { available: false });
+    assert.equal(host.needsLeadNotice(runId), true, `needsLeadNotice stays true during failure (claimed=${claimed})`);
+    if (claimed) assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+
+    // 3. room-handback recovers and observe retries in segment 2 -> still noticed once; claimed stays null.
+    failHandback = false;
+    const retried = await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId, needsDecision: true });
+    assert.equal(retried, undefined);
+    assert.equal(host.needsLeadNotice(runId), true);
+    if (claimed) {
+      assert.equal(host.claimNote(f.project.id, f.terminalId), null, 'claimed end notice must not repeat');
+    } else {
+      const note = host.claimNote(f.project.id, f.terminalId)?.text ?? '';
+      assert.equal(note.split('最终结论').length - 1, 1, 'unclaimed end notice appears exactly once');
+      assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+    }
+  }
+});
+
+test('R4: end notice is not repeated after feed.message fails on segment switch or concurrent observe', async t => {
+  for (const mode of ['segment-switch', 'concurrent']) {
+    const f = hostFixture(t, async () => ({ status: 'delivered' }));
+    f.seats.roles[1].definition = { access: 'all' };
+    const previous = [], errors = [];
+    let runId = null, failOwnerReplyWrite = true;
+    localLauncher(t, f, (id, _brief, emit) => {
+      runId = id;
+      bindMember(f, id, 'backend');
+      emit({ type: 'dispatch.started', id });
+    });
+    const rawMemory = f.memory;
+    const { host } = f.makeHost({
+      async openProjectMemory(project, op, data, cwd) {
+        if (op === 'room-handback') {
+          return { available: true, run: { answer_text: '任务已完成' }, files: 0, checks: [] };
+        }
+        if (op === 'write' && failOwnerReplyWrite && data.entries?.some(e => e.metadata?.roomEntry?.replyTo)) {
+          failOwnerReplyWrite = false;
+          throw new Error('FEED_MSG_FAIL');
+        }
+        return rawMemory.openProjectMemory(project, op, data, cwd);
+      },
+    }, err => errors.push(err.message), f.history.pendingDirectory, previous);
+    t.after(() => host.dispose());
+
+    await host.send(f.project.id, f.terminalId, { text: '请修改', targets: [{ seat: 'backend' }] });
+    host.claimNote(f.project.id, f.terminalId);
+    const call = { ...f.session.calls.calls.get(runId), finishedAt: Date.now() + 10, done: true };
+    f.session.calls.calls.set(runId, call);
+
+    if (mode === 'segment-switch') {
+      await assert.rejects(host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId }), /FEED_MSG_FAIL/);
+      assert.match(host.claimNote(f.project.id, f.terminalId)?.text ?? '', /后端 对 总指挥：任务已完成/);
+      assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+      previous.push('segment');
+      f.session.nativeRuntimeSessionId = 'segment-2';
+      await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+      const after = host.claimNote(f.project.id, f.terminalId)?.text ?? '';
+      assert.equal(after.includes('后端 对 总指挥：任务已完成'), false, 'R4 segment-switch: claimed lead end notice must not repeat');
+    } else {
+      const p1 = host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+      previous.push('segment');
+      f.session.nativeRuntimeSessionId = 'segment-2';
+      const p2 = host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+      await assert.rejects(p1, /FEED_MSG_FAIL/);
+      await p2;
+      const note = host.claimNote(f.project.id, f.terminalId)?.text ?? '';
+      assert.equal(note.split('后端 对 总指挥：任务已完成').length - 1, 1, 'R4 concurrent: lead end notice appears once');
+      assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+    }
+  }
+});
+
+test('R8: empty summary on first finish still notifies once when summary appears after segment switch', async t => {
+  const f = hostFixture(t, async () => ({ status: 'delivered' }));
+  f.seats.roles[1].definition = { access: 'all' };
+  const previous = [];
+  let runId = null, summary = '';
+  localLauncher(t, f, (id, _brief, emit) => {
+    runId = id;
+    bindMember(f, id, 'backend');
+    emit({ type: 'dispatch.started', id });
+  });
+  const rawMemory = f.memory;
+  const { host } = f.makeHost({
+    async openProjectMemory(project, op, data, cwd) {
+      if (op === 'room-handback') {
+        return { available: true, run: { answer_text: summary }, files: 1, checks: [] };
+      }
+      return rawMemory.openProjectMemory(project, op, data, cwd);
+    },
+  }, assert.fail, f.history.pendingDirectory, previous);
+  t.after(() => host.dispose());
+
+  await host.send(f.project.id, f.terminalId, { text: '请修改', targets: [{ seat: 'backend' }] });
+  host.claimNote(f.project.id, f.terminalId);
+  const call = { ...f.session.calls.calls.get(runId), finishedAt: Date.now() + 10, done: true };
+  f.session.calls.calls.set(runId, call);
+
+  // 1. First end read returns available:true with empty summary -> no notice yet.
+  await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+  assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+  assert.equal(host.needsLeadNotice(runId), true);
+
+  // 2. Summary becomes available after switching segment -> lead end notice fires once!
+  summary = '迟到的最终结论';
+  previous.push('segment');
+  f.session.nativeRuntimeSessionId = 'segment-2';
+  await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+  assert.match(host.claimNote(f.project.id, f.terminalId)?.text ?? '', /后端 对 总指挥：迟到的最终结论/);
+  assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+
+  // 3. Another segment switch must not repeat the notice.
+  previous.push('segment-2');
+  f.session.nativeRuntimeSessionId = 'segment-3';
+  await host.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+  assert.equal(host.claimNote(f.project.id, f.terminalId), null);
+
+  // 4. After restart, replaying an already-ended run must not re-notify the lead.
+  host.dispose();
+  const { host: reopened } = f.makeHost(f.openMemory(), assert.fail, f.history.pendingDirectory, previous);
+  t.after(() => reopened.dispose());
+  await reopened.observe(f.project, f.session, call, { type: 'dispatch-end', id: runId });
+  assert.equal(reopened.claimNote(f.project.id, f.terminalId), null);
+});
+
+test('S5: serializeSshRuns prioritizes running records over smaller ended records under byte cap', async t => {
+  const f = hostFixture(t);
+  const dir = f.history.pendingDirectory;
+  const store = createSshRunStore(dir, assert.fail, { maxBytes: 1024 });
+
+  // 1. Large running record (oversized title > 1024 B) + small ended record -> running record is preserved!
+  const runningLarge = { id: 'running-large', terminalId: f.terminalId, origin: 'owner', ownerMessageId: 'msg-r',
+    title: 'x'.repeat(1100), ssh: true };
+  const endedSmall = { id: 'ended-small', terminalId: f.terminalId, origin: 'owner', ownerMessageId: 'msg-e',
+    endedAt: 100, ssh: true };
+  await store.save(new Map([[endedSmall.id, endedSmall], [runningLarge.id, runningLarge]]));
+  const loaded1 = store.load();
+  assert.ok(loaded1.some(r => r.id === 'running-large'), 'running-large must be preserved under 1024 B cap');
+
+  // 2. Irreducible running record overflow -> smaller ended record must never crowd out or replace running records.
+  const tight = createSshRunStore(dir, assert.fail, { maxBytes: 420 });
+  const r1 = { id: 'run-1', terminalId: f.terminalId, origin: 'owner', ownerMessageId: 'm1-' + 'a'.repeat(120), ssh: true };
+  const r2 = { id: 'run-2', terminalId: f.terminalId, origin: 'owner', ownerMessageId: 'm2-' + 'b'.repeat(120), ssh: true };
+  const eSmall = { id: 'ended-tiny', terminalId: f.terminalId, origin: 'owner', ownerMessageId: 'me', endedAt: 50, ssh: true };
+  await tight.save(new Map([[eSmall.id, eSmall], [r1.id, r1], [r2.id, r2]]));
+  const loaded2 = tight.load();
+  assert.equal(loaded2.some(r => r.id === 'ended-tiny'), false, 'ended record must not be saved when a running record had to be dropped');
+  assert.ok(loaded2.some(r => r.id === 'run-2'), 'newest running record must be retained');
+});
+

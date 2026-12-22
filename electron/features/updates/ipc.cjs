@@ -13,7 +13,13 @@ function interruptionText(work, t) {
 }
 
 function registerUpdatesIpc({ handle, updateManager, updateSettings, openExternal, getWindow, dialog, t, allowEditorClose, liveTerminalCount, runningWork = () => [], setQuitting }) {
-  let installingUpdate = false;
+  let installingUpdate = false, installEpoch = 0;
+  function resetInstall() {
+    if (!installingUpdate) return;
+    installingUpdate = false;
+    installEpoch++;
+    setQuitting?.(false);
+  }
   handle('updates:state', () => updateManager.getState());
   handle('updates:check', () => updateManager.check());
   handle('updates:set-channel', async (channel, agreementVersion) => {
@@ -21,10 +27,16 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     if (channel === 'beta' && agreementVersion !== BETA_AGREEMENT_VERSION) throw new Error('请先阅读并同意测试协议。');
     const previousAgreement = updateManager.betaAgreement;
     updateSettings({ updateChannel: channel, ...(channel === 'beta' ? { betaAgreement: agreementVersion } : {}) });
-    try { return await updateManager.setChannel(channel, channel === 'beta' ? agreementVersion : undefined); }
+    const installBefore = installEpoch;
+    try {
+      const state = await updateManager.setChannel(channel, channel === 'beta' ? agreementVersion : undefined);
+      if (installEpoch === installBefore) resetInstall();
+      return state;
+    }
     catch (error) {
       // The check can fail after the channel changed, or after another switch. Keep the channel actually in use.
       const active = updateManager.getState();
+      if (active.status !== 'ready' && installEpoch === installBefore) resetInstall();
       if (active.channel !== channel || channel === 'beta' && !active.agreed) {
         updateSettings({ updateChannel: active.channel, betaAgreement: active.agreed ? BETA_AGREEMENT_VERSION : previousAgreement });
       }
@@ -58,15 +70,22 @@ function registerUpdatesIpc({ handle, updateManager, updateSettings, openExterna
     if (installingUpdate) return false;
     updateManager.assertCanInstall();
     installingUpdate = true;
+    const epoch = ++installEpoch;
     try {
-      if (!await allowEditorClose() || !await confirmRestart()) { installingUpdate = false; return false; }
-      updateManager.install(() => setQuitting(true));
+      if (!await allowEditorClose() || epoch !== installEpoch || !await confirmRestart() || epoch !== installEpoch) {
+        if (epoch === installEpoch) installingUpdate = false;
+        return false;
+      }
+      updateManager.install(() => setQuitting?.(true));
       return true;
-    } catch (error) { setQuitting(false); installingUpdate = false; throw error; }
+    } catch (error) {
+      if (epoch === installEpoch) { setQuitting?.(false); installingUpdate = false; }
+      throw error;
+    }
   }
   handle('updates:install', installUpdate);
   function onStateChange(state) {
-    if (state.status === 'error' && installingUpdate) { installingUpdate = false; setQuitting(false); }
+    if (installingUpdate && state?.status !== 'ready') resetInstall();
   }
   return { installUpdate, onStateChange };
 }

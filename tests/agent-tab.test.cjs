@@ -176,9 +176,9 @@ test('the directory leads with the Orchestrator and sorts every member by what n
 test('a card shows avatar, name, one indicator and one line, with speed and settings only in its tooltip', async t => {
   const view = await directory(t, 'card', workCalls()), html = view.html();
   const face = html.replace(/<[^>]*>/g, '|');
-  for (const hidden of ['token/s', 'high', '快速', '普通', 'Ultracode', 'OpenAI', 'Anthropic']) assert.ok(!face.includes(hidden), `${hidden} is not on a card's face`);
+  for (const hidden of ['token/s', 'high', '· 高', '快速', '普通', 'Ultracode', 'OpenAI', 'Anthropic']) assert.ok(!face.includes(hidden), `${hidden} is not on a card's face`);
   const frontend = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('前端'));
-  assert.match(frontend.props.title, /GPT-6\.1-Sol · high · 快速 · OpenAI\n100 token\/s/, 'the tooltip keeps the model, effort, mode, service and speed');
+  assert.match(frontend.props.title, /GPT-6\.1-Sol · 高 · 快速 · OpenAI\n100 token\/s/, 'the tooltip keeps the model, effort, mode, service and speed');
   const cards = view.nodes().filter(node => node.type === 'button' && node.props.className === 'team-member-main');
   assert.equal(cards.length, 7, 'one card for the Orchestrator and each member');
   for (const card of cards) {
@@ -201,16 +201,16 @@ test('a member card opens its window, the hover @ asks for an @, and the Orchest
     'a working member and an idle one each open their window, focus to return to the card');
   assert.deepEqual([splits.getSplits(), mentions()], [[], []], 'no split opens and no @ is asked for');
   assert.equal(view.nodes().some(node => node.props?.['aria-label']?.includes('工作分屏')), false, 'the split button is gone');
-  view.button('在房间里 @ 产品').props.onClick(); await settled();
+  view.button('在群聊里 @ 产品').props.onClick(); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'product' }, 'the hover @ toggles it');
-  view.button('在房间里 @ 总指挥').props.onClick(); await settled();
+  view.button('在群聊里 @ 总指挥').props.onClick(); await settled();
   assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'toggle', seat: 'lead' }, 'the Orchestrator’s hover @ toggles its mark by the lead seat');
   const leadCard = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('总指挥'));
   leadCard.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 4, currentTarget: { getBoundingClientRect: () => ({}), querySelector: () => null } });
   const items = view.nodes().filter(node => node.props?.role === 'menuitem');
   assert.deepEqual(items.map(node => node.props.disabled), [false, true, undefined], 'its menu: @ it, no window of its own (its work is the room), configure its model');
   items[0].props.onClick(); await settled();
-  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'add', seat: 'lead' }, '在房间里 @ 它 marks the Orchestrator');
+  assert.deepEqual(mentions().at(-1), { projectId: 'click', action: 'add', seat: 'lead' }, '在群聊里 @ 它 marks the Orchestrator');
   assert.equal(view.nodes().some(node => node.props?.role === 'menuitem'), false, 'the menu closes');
   const designer = view.nodes().find(node => node.type === 'li' && String(node.props.title).startsWith('设计师'));
   designer.props.onContextMenu({ preventDefault() {}, clientX: 4, clientY: 4, currentTarget: { getBoundingClientRect: () => ({}), querySelector: () => 'designer-card' } });
@@ -223,10 +223,10 @@ test('a member card opens its window, the hover @ asks for an @, and the Orchest
     'the Orchestrator’s card brings the room back: the preview is asked to close, the splits close and the @ clears');
 
   view.state.previewOpen = true; view.state.allow = false; events.length = 0;
-  view.button('在房间里 @ 产品').props.onClick(); await settled();
+  view.button('在群聊里 @ 产品').props.onClick(); await settled();
   assert.deepEqual([view.state.shown, mentions()], [2, []], 'an open preview is closed first, and a refused close sends no @');
   view.state.allow = true;
-  view.button('在房间里 @ 产品').props.onClick(); await settled();
+  view.button('在群聊里 @ 产品').props.onClick(); await settled();
   assert.deepEqual(mentions(), [{ projectId: 'click', action: 'toggle', seat: 'product' }]);
 });
 
@@ -458,13 +458,13 @@ test('with the Orchestrator alone the directory says to add members in 团队与
   const hint = view.nodes().find(node => node.props?.['data-team-hint'] !== undefined);
   assert.equal(hint.props.children, '现在只有总指挥。点「团队与模型」添加成员。');
   assert.match(html, /<\/ul><p class="team-config-hint" data-team-hint="true">/, 'the hint sits under the member list');
-  assert.equal(view.button('在房间里 @ 总指挥'), undefined, 'no hover @: main lists nobody to address');
+  assert.equal(view.button('在群聊里 @ 总指挥'), undefined, 'no hover @: main lists nobody to address');
   const button = view.button('团队与模型');
   assert.equal(button.props['aria-label'], '团队与模型', 'no routing file: nothing waits for confirmation');
   assert.equal(deep(button).some(node => node.props?.className === 'team-config-dot'), false);
   const staffed = await directory(t, 'staffed', []);
   assert.equal(staffed.nodes().some(node => node.props?.['data-team-hint'] !== undefined), false, 'a set-up team shows no hint');
-  assert.ok(staffed.button('在房间里 @ 总指挥'), 'and keeps the Orchestrator’s @');
+  assert.ok(staffed.button('在群聊里 @ 总指挥'), 'and keeps the Orchestrator’s @');
 });
 
 test('a card’s one mark: green online, blue working, amber waiting for the owner, red stuck or failed, and no unread dot', () => {
