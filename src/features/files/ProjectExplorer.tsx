@@ -217,6 +217,10 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
     catch (err) { setFolderError(String(err instanceof Error ? err.message : err)); }
   };
   const expanded = new Set(expandedPaths);
+  // The folders open as last asked: requests in one tick (two links shown at once, a paste beside a reveal) each add to the one
+  // before, not to the props of the last render.
+  const opened = useRef(expandedPaths); opened.current = expandedPaths;
+  const expand = (paths: string[]) => { opened.current = [...new Set([...opened.current, ...paths])]; onExpandedChange(opened.current); };
   // Read again while the window is in front, more slowly while the Git status and the open folders' listings stay the same; a change in either, or the
   // owner's own, brings the pace back.
   const poll = useRef<ReturnType<typeof foregroundPoll> | null>(null), seen = useMemo(() => JSON.stringify(git.status), [git.status]);
@@ -229,7 +233,7 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   useEffect(() => { active(); }, [seen]);
   const files = useExplorerFileActions(project, directory => {
     active(); setRevision(value => value + 1);
-    if (directory !== undefined) onExpandedChange([...new Set([...expandedPaths, directory])]);
+    if (directory !== undefined) expand([directory]);
   }, onSelectFile, onFilesRemoved, onPathRenamed);
   useEffect(() => { if (changeRevision) { active(); setRevision(value => value + 1); setGitRevision(value => value + 1); } }, [changeRevision]);
   useEffect(() => {
@@ -242,9 +246,10 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   // for a moment once found, and a path not found clears after a while. A folder a link names is opened too; no file is opened and nothing is selected.
   useTreeReveal(project.id, (path, open) => {
     const parts = path.split('/').filter(Boolean);
-    onExpandedChange([...new Set([...expandedPaths, '', ...parts.slice(0, open ? parts.length : -1).map((_, index) => parts.slice(0, index + 1).join('/'))])]);
+    expand(['', ...parts.slice(0, open ? parts.length : -1).map((_, index) => parts.slice(0, index + 1).join('/'))]);
     setTab('files');
-    setRevision(revision + 1); setReveal({ path: parts.join('/'), found: false, revision: revision + 1 });
+    // A listing read from this revision on judges the request; the read it starts may come later still.
+    setRevision(value => value + 1); setReveal({ path: parts.join('/'), found: false, revision: revision + 1 });
   });
   useEffect(() => {
     if (!reveal) return;

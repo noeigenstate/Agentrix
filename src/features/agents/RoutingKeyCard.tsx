@@ -32,9 +32,11 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
   }, [projectId, terminalId, sessionId]);
   // How tightly the list sits is worked out only when the browser reports the pane and its cards' sizes: right after it lays them out, when they
   // first show or the roles change, and when one changes size. Never in the middle of a render, and a list that still fits as it is gets no write.
+  // A report only asks for the next frame; the frame measures and settles the list once, so its new size is reported later, not in a loop.
   useLayoutEffect(() => {
     const rows = rowsRef.current, pane = rows?.closest('.activity-pane');
     if (!rows || !pane) return;
+    let frame = 0;
     const overflows = () => pane.scrollHeight > pane.clientHeight;
     const fit = () => {
       if (!tightened.current && !overflows()) return;
@@ -44,7 +46,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
       tightened.current = rows.toggleAttribute('data-dense', overflows());
       if (tightened.current) rows.toggleAttribute('data-compact', overflows());
     };
-    const resize = new ResizeObserver(fit);
+    const resize = new ResizeObserver(() => { frame ||= requestAnimationFrame(() => { frame = 0; fit(); }); });
     const observe = () => {
       resize.disconnect();
       resize.observe(pane);
@@ -53,7 +55,7 @@ export function RoutingKeyCard({ projectId, terminalId, sessionId, workingSeats,
     const mutation = new MutationObserver(observe);
     mutation.observe(pane, { childList: true });
     observe();
-    return () => { mutation.disconnect(); resize.disconnect(); };
+    return () => { cancelAnimationFrame(frame); mutation.disconnect(); resize.disconnect(); };
   }, [info]);
   if (!info?.roles?.length) return null;
   const roles = info.roles.filter(role => role.enabled !== false);

@@ -402,7 +402,16 @@ function registerTerminalIpc({
   registerTerminalInput({ listen, getSession, nativeHost, scheduleState, sendReply });
   registerTerminalSync({ handle, getSession, send });
   registerPaste({ handle, getSession, send, connected });
-  listen('terminal:focus', (id, focused) => { if (hasSession(id) && focused) { setActiveTerminal(id); setActiveFileTree(null); } else if (getActiveTerminal() === id) setActiveTerminal(null); });
+  listen('terminal:focus', (id, focused) => {
+    if (hasSession(id) && focused) { setActiveTerminal(id); setActiveFileTree(null); return; }
+    const active = getActiveTerminal();
+    if (!active) return;
+    if (active === id) { setActiveTerminal(null); return; }
+    if (focused) return;
+    let project;
+    try { project = findProject?.(id); } catch { return; }
+    if (project?.id === id && project.terminals?.some(item => item.id === active)) setActiveTerminal(null);
+  });
 }
 
 module.exports = { registerTerminalIpc, detachTerminalViews };

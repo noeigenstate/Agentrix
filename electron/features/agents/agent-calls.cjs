@@ -28,7 +28,7 @@ function taskNotificationRecord(record) {
 }
 const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
 // An SSH role card asks the server about its helper this often, and ends only after it has been gone this long.
-const REMOTE_DISPATCH_POLL = 3000, REMOTE_DISPATCH_GONE = 5000;
+const REMOTE_DISPATCH_POLL = 3000, REMOTE_DISPATCH_GONE = 5000, DISPATCH_POLL_CONCURRENCY = 4;
 const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
 // After its end a role's row waits for its helper to exit: asked after 1 s, then each wait doubles up to 30 s, 10 min in all.
 const HELPER_EXIT_POLL = 1000, HELPER_EXIT_POLL_MAX = 30_000, HELPER_EXIT_LIMIT = 10 * 60_000;
@@ -77,6 +77,15 @@ const childModel = (call, meta) => call.meter?.model || call.resultModel || text
 function resetChildSettings(call) {
   Object.assign(call, call.requested, { childEffort: null });
 }
+async function runBounded(items, limit, task) {
+  const list = [...items];
+  if (!list.length) return;
+  let index = 0;
+  await Promise.all(Array.from({ length: Math.min(limit, list.length) }, async () => {
+    while (index < list.length) await task(list[index++]);
+  }));
+}
+
 const agentRoles = new Map(Object.entries({ Explore: '搜索', Plan: '规划', 'general-purpose': '通用', claude: '通用', none: '通用', fork: '分身' }));
 const dispatchLabel = agent => adapterOf(agent)?.manifest.label ?? adapterOf('claude').manifest.label;
 const openRun = (call, now) => call.dispatch && !call.done && !call.reviewed && (call.startedAt ?? now) + LOST_WORK_TIMEOUT > now;
@@ -776,7 +785,15 @@ class AgentCalls {
       while (pending.size && this.calls === calls) {
         const ids = new Set(pending); pending.clear();
         const before = new Map([...ids].map(id => [id, this.signature(calls.get(id))]));
-        await this.readModels(folder, ids, calls);
+        const notify = id => {
+          const call = calls.get(id);
+          if (!call || call.reviewed) return;
+          const after = this.signature(call);
+          if (before.get(id) === after) return;
+          before.set(id, after);
+          this.changed();
+        };
+        await this.readModels(folder, ids, calls, notify);
         if (this.calls !== calls) return;
         for (const id of ids) {
           const call = calls.get(id);
@@ -893,25 +910,28 @@ class AgentCalls {
     call.model = childModel(call, meta);
     this.feeds.update(call, readable);
   }
-  async readModels(folder, ids, calls) {
-    for (const id of ids) {
-      const call = calls.get(id);
-      if (call?.dispatch && !call.done && this.readDispatchWaiting) {
-        await this.readWaiting(call, calls);
-        if (this.calls !== calls) return;
-      }
-      if (call?.dispatch && !this.local) {
-        await this.checkRemoteDispatch(id, call, calls);
-        if (this.calls !== calls) return;
-        continue;
-      }
-      if (call?.dispatch) {
-        if (!call.done) await this.checkLocalDispatch(id, call, calls);
-        if (this.calls !== calls || calls.get(id) !== call) return;
-        await this.feeds.readDispatch(call);
-      }
-      if (this.calls !== calls) return;
+  async readDispatchCall(id, calls, notify) {
+    if (this.calls !== calls) return;
+    const call = calls.get(id);
+    if (!call?.dispatch) return;
+    if (!call.done && this.readDispatchWaiting) {
+      await this.readWaiting(call, calls);
+      if (this.calls !== calls || calls.get(id) !== call) return;
     }
+    if (!this.local) {
+      await this.checkRemoteDispatch(id, call, calls);
+      if (this.calls === calls) notify?.(id);
+      return;
+    }
+    if (!call.done) await this.checkLocalDispatch(id, call, calls);
+    if (this.calls !== calls || calls.get(id) !== call) return;
+    await this.feeds.readDispatch(call);
+    if (this.calls === calls) notify?.(id);
+  }
+  async readModels(folder, ids, calls, notify) {
+    const dispatchIds = [...ids].filter(id => calls.get(id)?.dispatch);
+    await runBounded(dispatchIds, DISPATCH_POLL_CONCURRENCY, id => this.readDispatchCall(id, calls, notify));
+    if (this.calls !== calls) return;
     ids = new Set([...ids].filter(id => calls.get(id)?.agent === 'Claude Code' && !calls.get(id).dispatch));
     if (!folder || !ids.size) return;
     const home = rootValue(this.claudeHome);

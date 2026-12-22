@@ -520,3 +520,60 @@ test('a failed role run tells the helper why in one redacted line, and a result 
     assert.equal(err.reason, message);
   }
 });
+
+test('disconnected client settles timed-out room receipts and evicts stale run receipts after retention', async t => {
+  const transport = registrationChannel(), runId = randomUUID(), projectId = 'project';
+  const server = transport.createDispatchControl({ resolveRun: () => ({ runId, projectId, cwd: os.tmpdir(), allow: [] }) });
+  const { address } = await server.listen();
+  const ready = Promise.withResolvers(), stall = Promise.withResolvers();
+  const client = await transport.connectDispatchControl({ address, runId, projectId, onControl() { ready.resolve(); return stall.promise; } });
+  t.after(() => { stall.resolve('unknown'); client.close(); server.close(); });
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const control = { messageId: randomUUID(), type: 'intervene', room: true, text: '请确认' };
+  const pushed = server.pushControl(runId, control);
+  await ready.promise;
+  t.mock.timers.tick(3000);
+  const receipt = await pushed;
+  assert.equal(receipt.status, 'unknown');
+  client.close();
+  assert.deepEqual(await receipt.late, { runId, messageId: control.messageId, status: 'unknown' });
+  // Within retention, an immediate duplicate still reports the disconnected receipt.
+  assert.equal((await server.pushControl(runId, control)).status, 'unknown');
+  // A new queued receipt written after disconnect must not be evicted by the earlier disconnect timer.
+  const queued = { messageId: randomUUID(), type: 'intervene', text: '断连后排队' };
+  assert.equal((await server.pushControl(runId, queued)).status, 'queued');
+  // After retention, disconnected run receipts are evicted while post-disconnect queued receipts remain deduplicated.
+  t.mock.timers.tick(60_000);
+  assert.equal((await server.pushControl(runId, control)).status, 'queued');
+  assert.equal((await server.pushControl(runId, queued)).status, 'queued');
+  await assert.rejects(server.pushControl(runId, { ...queued, text: '冲突内容' }), /message_id_conflict/);
+});
+
+test('delayed socket close after control.close() does not schedule a receipt cleanup timer', async t => {
+  const { Duplex } = require('node:stream');
+  const runId = randomUUID(), projectId = 'project';
+  const server = createDispatchControl({ resolveRun: () => ({ runId, projectId, cwd: os.tmpdir(), allow: [] }) });
+  const deferredClose = Promise.withResolvers();
+  const socket = new Duplex({
+    allowHalfOpen: false,
+    read() {},
+    write(_chunk, _encoding, done) { done(); },
+    destroy(error, done) { void deferredClose.promise.then(() => done(error)); },
+  });
+  socket.setTimeout = () => {};
+  const registered = Promise.withResolvers();
+  const origWrite = socket._write.bind(socket);
+  socket._write = (chunk, encoding, done) => {
+    if (String(chunk).includes('"registered"')) registered.resolve();
+    origWrite(chunk, encoding, done);
+  };
+  server.accept(socket, { v: 1, type: 'register', runId, projectId, cwd: os.tmpdir(), allow: [] });
+  await registered.promise;
+  void server.pushControl(runId, { messageId: randomUUID(), type: 'stop' });
+  await server.close();
+  const setTimeoutMock = t.mock.method(globalThis, 'setTimeout');
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  deferredClose.resolve();
+  await closed;
+  assert.equal(setTimeoutMock.mock.callCount(), 0);
+});

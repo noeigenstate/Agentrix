@@ -169,9 +169,13 @@ export function LeadStart({
 }) {
   const remote = kind === 'ssh', seat = useSeat(projectId);
   const [wanted, setWanted] = useState(false);
-  const [halted, setHalted] = useState(() => leadKeepsExiting(terminalId));
-  // Main's reason the owner has asked past (a message or 重试); a reason that has not been is told and holds the start.
-  const [answered, setAnswered] = useState<string | null>(null);
+  // Whether the pane's CLI kept exiting, and main's reason the owner has asked past (a message or 重试); a reason that has not been is told and
+  // holds the start. Both are the pane's own: a box handed another pane (a small card's) takes that pane's, not those of the pane it left.
+  const [held, setHeld] = useState(() => ({ pane: terminalId, halted: leadKeepsExiting(terminalId), answered: null as string | null }));
+  const own = held.pane === terminalId ? held : { pane: terminalId, halted: leadKeepsExiting(terminalId), answered: null };
+  if (own !== held) setHeld(own);
+  const { halted, answered } = own;
+  const askPast = () => { forgetLeadStarts(terminalId); setHeld({ pane: terminalId, halted: false, answered: error }); };
   const told = error && error !== answered ? error : null;
   // The box's own start: on its way while it has no notice. A small card's box keeps it as the card hands it the split that start added.
   const [attempt, setAttempt] = useState<{ notice: Notice | null } | null>(null);
@@ -214,14 +218,13 @@ export function LeadStart({
     if (!sendable || !agent) return;
     setText(''); setAsked({ text: words, at: Date.now() });
     if (starting) { holdFirstMessage(terminalId, words); return; }
-    forgetLeadStarts(terminalId); setHalted(false); setAnswered(error);
-    begin(agent, words);
+    askPast(); begin(agent, words);
   };
   const onKeyDown = (event: KeyboardEvent<HTMLTextAreaElement>) => {
     if (event.nativeEvent.isComposing || event.key !== 'Enter' || event.shiftKey) return;
     event.preventDefault(); send();
   };
-  const retry = () => { forgetLeadStarts(terminalId); setHalted(false); setAnswered(error); setAttempt(null); setWanted(true); };
+  const retry = () => { askPast(); setAttempt(null); setWanted(true); };
   const exits: Notice | null = halted && agent ? { text: t('{name} 连续两次一启动就退出了，可能还没有登录。已停止自动启动，可以重试、新建终端自己运行，或打开智能体设置查看。',
     { name: labelOf(agent) }), section: 'agents', retry: true, exits: true } : null;
   const notice = attempt?.notice ?? block ?? refused ?? (told ? { text: failedWords(told), retry: true } : exits);

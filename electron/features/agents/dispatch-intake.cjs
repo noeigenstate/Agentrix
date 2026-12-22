@@ -1,13 +1,20 @@
-const { acceptDispatch, admitDispatch, dispatchDirectory, dispatchKeyId, roomMessageOf } = require('./dispatch-events.cjs');
+const { acceptDispatch, admitDispatch, dispatchDirectory, dispatchKeyId, roomMessageOf, readEnvelope, WIRE_FIELDS } = require('./dispatch-events.cjs');
 const { DispatchInbox } = require('./dispatch-inbox.cjs');
 const { ownerDecisionsOf } = require('../../app/owner-decisions.cjs');
 const { processAlive, runLiveness } = require('../team/run-liveness.cjs');
 const { workerOf } = require('../cli-adapters/workers.cjs');
 const fs = require('node:fs');
+const fsp = fs.promises;
 const path = require('node:path');
+const { randomUUID } = require('node:crypto');
 
 const DISPATCH_EVENTS = ['dispatch-declared', 'dispatch-notice', 'dispatch-start', 'dispatch-routing', 'dispatch-rate', 'dispatch-steps', 'dispatch-end',
   'dispatch-receipt', 'dispatch-input', 'room-message'];
+const SCHEDULED_CALL_EVENTS = new Set(['dispatch-rate', 'dispatch-receipt', 'dispatch-input', 'dispatch-notice']);
+const RECEIPT_FORMAT = 'agentrix.detached-run';
+const RECEIPT_TYPES = { started: 'dispatch.started', waiting: 'dispatch.waiting', startFailed: 'dispatch.start-failed', ended: 'dispatch.ended' };
+const RECEIPT_CACHE_LIMIT = 128;
+const receiptCache = new Map();
 const ROLE_NOTICE_TIMEOUT = 30000;
 // What a run's end says when its SSH channel went away: the words the server's helper records for the same end (integration/dispatch.cjs onHangup).
 const CONNECTION_GONE = 'SSH 连接已断开，角色已在远端结束。';
@@ -181,6 +188,69 @@ async function uploadSshImages(remote, images) {
   return { status: 'ok', imageIds };
 }
 
+function cloneReceipt(entry, legacy) {
+  const copy = structuredClone(entry);
+  Object.defineProperty(copy, 'legacy', { value: legacy, enumerable: false });
+  return copy;
+}
+
+function parseDetachedReceipt(text, id) {
+  const { value: entry, legacy } = readEnvelope(text, { format: RECEIPT_FORMAT });
+  if (entry.id !== id) throw new Error('Invalid detached run');
+  for (const [key, type] of Object.entries(RECEIPT_TYPES)) {
+    if (entry[key] == null) continue;
+    const event = entry[key];
+    readEnvelope(event, { channel: `${RECEIPT_FORMAT}.${key}`, legacy: false });
+    if (typeof event !== 'object' || event.type !== type || event.id !== id
+      || !WIRE_FIELDS.dispatch[type].required.every(field => Object.hasOwn(event, field))) {
+      throw new Error(`Invalid detached run event ${key}`);
+    }
+  }
+  return { entry, legacy };
+}
+
+async function readDetachedReceiptAsync(runs, id) {
+  if (typeof runs?.file !== 'function') return runs.read(id);
+  const file = runs.file(id);
+  try {
+    const stat = await fsp.lstat(file);
+    if (!stat.isFile() || stat.isSymbolicLink() || stat.size > 1024 * 1024) throw new Error('Unreadable detached run');
+    const cached = receiptCache.get(file);
+    if (cached && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size && cached.ino === stat.ino && cached.dev === stat.dev) {
+      return cloneReceipt(cached.entry, cached.legacy);
+    }
+    const { entry, legacy } = parseDetachedReceipt(await fsp.readFile(file, 'utf8'), id);
+    if (!receiptCache.has(file) && receiptCache.size >= RECEIPT_CACHE_LIMIT) receiptCache.delete(receiptCache.keys().next().value);
+    receiptCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, dev: stat.dev, entry: structuredClone(entry), legacy });
+    const result = cloneReceipt(entry, legacy);
+    runs.cache?.set?.(id, result);
+    return result;
+  } catch (error) {
+    if (error instanceof SyntaxError || ['ENOENT', 'EPERM', 'EACCES', 'EBUSY'].includes(error.code)) {
+      if (error instanceof SyntaxError || error.code === 'ENOENT') receiptCache.delete(file);
+      if (error.code === 'ENOENT') {
+        const hasLog = await fsp.access(file + '.log').then(() => true, () => false);
+        return hasLog ? undefined : null;
+      }
+      return runs.cache?.get?.(id) || undefined;
+    }
+    throw error;
+  }
+}
+
+async function readBoardLivenessAsync(board, id, callCwd, isAlive) {
+  if (!board || typeof id !== 'string' || !/^[\w.-]{1,160}$/.test(id)) return null;
+  try {
+    const file = path.join(board, `${id}.json`), stat = await fsp.lstat(file);
+    if (!stat.isFile() || stat.size > 65536) return null;
+    const entry = JSON.parse(await fsp.readFile(file, 'utf8'));
+    if (entry?.id !== id || typeof entry.cwd !== 'string' || !samePath(entry.cwd, callCwd)) return null;
+    return isAlive(entry.pid);
+  } catch (error) {
+    return error.code === 'ENOENT' ? false : null;
+  }
+}
+
 // Main's read of a role run's receipt (integration/dispatch.cjs DetachedRuns) in its project's team. Given the pane's bootstrap it
 // also judges a run its helper may have left (dispatch.cjs reconcileDetachedRun): one launched by an earlier app runtime, and one its
 // helper has not begun, which ends as a failed start once that helper is gone or the helper's start window has passed. So a batch
@@ -189,12 +259,13 @@ async function uploadSshImages(remote, images) {
 async function readRoleReceipt({ locateTeam, dispatch }, cwd, id, bootstrap) {
   const location = await locateTeam(cwd, { details: true });
   if (location.status !== 'found' && location.status !== 'outside_git') return;
-  const runs = dispatch.detachedRuns(cwd, false, location.team), receipt = runs.read(id);
+  const runs = dispatch.detachedRuns(cwd, false, location.team), receipt = await readDetachedReceiptAsync(runs, id);
   if (!bootstrap || !receipt || runs.isEnded(receipt)) return receipt;
   const elsewhere = receipt.launchRuntime && receipt.launchRuntime !== path.basename(path.dirname(bootstrap));
   // An admitted run stays the app's to follow while its helper lives; once that helper is gone before the run began, the
   // reconciliation's end is read back.
   if (!elsewhere && (receipt.started || receipt.admitted && processAlive(receipt.helperPid) !== false)) return receipt;
+  if (typeof runs.file === 'function') receiptCache.delete(runs.file(id));
   return dispatch.readDetachedRun(runs, id, { env: { ...process.env, AGENTRIX_BOOTSTRAP: bootstrap } });
 }
 
@@ -311,24 +382,61 @@ function createDispatchIntake(deps) {
     if (binding && s.nativeStructured && project.kind === 'ssh') queueMicrotask(() => tellHeldEnds(s, project, calls));
     return entry.inbox;
   }
+  function outboxClaimed(directory, resolved) {
+    for (const entry of inboxes.values()) {
+      const current = entry.inbox?.directory;
+      if (!current || entry.inbox.disposed) continue;
+      if (samePath(current, directory) || resolved && samePath(current, resolved)) return true;
+    }
+    return false;
+  }
+  function reportOutboxUnreadable(inbox) {
+    try {
+      inbox.refuse(null, 'dispatch.outbox_unreadable');
+    } catch (error) {
+      try { deps.report?.(error); } catch {}
+    }
+  }
+  async function removeOutboxDirectory(inbox) {
+    if (!inbox.directory) return;
+    try {
+      if (outboxClaimed(inbox.directory)) return;
+      const parent = path.dirname(inbox.directory);
+      const [root, folder, parentStat, dirStat] = await Promise.all([
+        fsp.realpath(path.dirname(parent)), fsp.realpath(inbox.directory), fsp.lstat(parent), fsp.lstat(inbox.directory),
+      ]);
+      const expected = path.join(root, 'dispatch-outbox', path.basename(inbox.directory));
+      if (path.basename(parent) !== 'dispatch-outbox' || path.relative(expected, folder)
+        || parentStat.isSymbolicLink() || dirStat.isSymbolicLink()
+        || outboxClaimed(inbox.directory, folder)) return;
+      const staging = path.join(path.dirname(folder), `.removing-${path.basename(folder)}-${randomUUID()}`);
+      await fsp.rename(folder, staging);
+      if (outboxClaimed(inbox.directory, folder)) {
+        const exists = await fsp.lstat(folder).then(() => true, error => error.code !== 'ENOENT');
+        if (!exists) {
+          try { await fsp.rename(staging, folder); } catch {}
+          return;
+        }
+      }
+      await fsp.rm(staging, { recursive: true, force: true });
+    } catch (error) {
+      if (error?.code !== 'ENOENT') reportOutboxUnreadable(inbox);
+    }
+  }
   function disposeDispatchInbox(terminalId) {
     if (terminalId === undefined) deps.roleWaits?.dispose();
     else deps.roleWaits?.cancelTerminal(terminalId);
     const entries = terminalId === undefined ? [...inboxes.values()] : [inboxes.get(terminalId)].filter(Boolean);
-    for (const { inbox, delivery } of entries) {
-      delivery?.dispose();
-      inbox.dispose();
-      if (!inbox.directory) continue;
-      try {
-        const parent = path.dirname(inbox.directory), root = fs.realpathSync(path.dirname(parent));
-        const folder = fs.realpathSync(inbox.directory), expected = path.join(root, 'dispatch-outbox', path.basename(inbox.directory));
-        if (path.basename(parent) === 'dispatch-outbox' && !path.relative(expected, folder)
-          && !fs.lstatSync(parent).isSymbolicLink() && !fs.lstatSync(inbox.directory).isSymbolicLink()) fs.rmSync(folder, { recursive: true, force: true });
-      } catch (error) { if (error.code !== 'ENOENT') inbox.refuse(null, 'dispatch.outbox_unreadable'); }
-    }
     // A removed terminal's session never comes back to be told of the ends held for it.
     if (terminalId === undefined) inboxes.clear(); else inboxes.delete(terminalId);
     brokerImages.clear(terminalId);
+    const removals = [];
+    for (const { inbox, delivery } of entries) {
+      delivery?.dispose();
+      inbox.dispose();
+      if (inbox.directory) removals.push(removeOutboxDirectory(inbox));
+    }
+    return removals.length ? Promise.all(removals).then(() => {}) : Promise.resolve();
   }
 
   function bindRoleDelivery(s, project, thread) {
@@ -417,7 +525,7 @@ function createDispatchIntake(deps) {
     // Over SSH the lead's record of it stays on the server: the run's signed declaration says it instead.
     const passThrough = event.type === 'dispatch-end' && !ownerRun
       && (project.kind === 'ssh' ? call?.toOwner === true : deps.roomHost?.isPassThrough?.(event.id, s) === true);
-    const ending = event.type === 'dispatch-end', starting = event.type === 'dispatch-start', declared = event.type === 'dispatch-declared';
+    const ending = event.type === 'dispatch-end', starting = event.type === 'dispatch-start', declared = event.type === 'dispatch-declared', lifecycle = declared || starting || ending;
     const current = lead => belongsToLead(lead, project, origin) && belongsToLead(lead, project, owners.get(call));
     const stale = !current(s);
     const notify = ending && !stale && (passThrough
@@ -451,8 +559,8 @@ function createDispatchIntake(deps) {
       if (event.agent === 'claude') rememberClaudeSource(event.sessionId, 'dispatch');
       try { deps.store?.queueRolePermissionsNotice?.(s.terminalId); } catch (error) { deps.report(error); }
     }
-    broadcast();
-    if (!declared && !starting && !ending) return true;
+    if (!stale || lifecycle && accepted) (stale || SCHEDULED_CALL_EVENTS.has(event.type) ? deps.scheduleState ?? broadcast : broadcast)?.();
+    if (!lifecycle) return true;
     const observed = !stale && deps.roomHost?.observe(project, s, updated, event)?.catch(deps.report);
     if (!ending) return true;
     const unavailable = verify && (await observed)?.available === false;
@@ -582,6 +690,7 @@ function createDispatchIntake(deps) {
           const location = await deps.loadTeamLocator().locateTeam(project.path, { details: true });
           if (location?.status === 'outside_git') return AgentCalls.alive(call.helperPid);
           if (!/^[a-f\d-]{36}$/i.test(call.key)) return null;
+          if (!deps.fs) return readBoardLivenessAsync(location?.team?.board, call.key, call.cwd, AgentCalls.alive);
           return runLiveness(location?.team?.board, call.key, { files, isAlive: AgentCalls.alive,
             validate: entry => typeof entry.cwd === 'string' && samePath(entry.cwd, call.cwd) });
         },

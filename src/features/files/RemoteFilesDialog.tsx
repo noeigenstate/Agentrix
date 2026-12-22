@@ -1,4 +1,6 @@
-import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import {
+  useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FocusEvent, type KeyboardEvent, type MouseEvent, type ReactNode, type SyntheticEvent,
+} from 'react';
 import { ArrowClockwise, ArrowUp, Clipboard, Copy, DownloadSimple, FileArrowUp, FolderSimple, X } from '@phosphor-icons/react';
 import type { DirectoryListing, FileEntry, FileProgress, Project, Result, TransferConflictMode } from '../../shared/types';
 import { fileIcon, folderIcon } from './file-icons';
@@ -39,7 +41,7 @@ async function unwrap<T>(promise: Promise<Result<T>> | undefined) {
 function useRemoteListing(projectId: string, path: string, revision: number) {
   const [listing, setListing] = useState<DirectoryListing | null>(null);
   const [loading, setLoading] = useState(false), [error, setError] = useState('');
-  // Only the latest request lands: a folder left (or refreshed) while it was still being read drops its answer.
+  // Only the latest request lands: a folder left (or refreshed) while it was still being read drops its answer, as does a dialog closed meanwhile.
   const request = useRef(0);
   const load = async (offset: number) => {
     const asked = ++request.current;
@@ -53,7 +55,7 @@ function useRemoteListing(projectId: string, path: string, revision: number) {
     } catch (err) { if (asked === request.current) setError(message(err)); }
     finally { if (asked === request.current) setLoading(false); }
   };
-  useEffect(() => { setListing(null); void load(0); }, [projectId, path, revision]);
+  useEffect(() => { setListing(null); void load(0); return () => { request.current += 1; }; }, [projectId, path, revision]);
   return { listing, loading, error, more: () => { if (listing?.nextOffset != null) void load(listing.nextOffset); } };
 }
 
@@ -123,7 +125,7 @@ function transferActions(project: Project, run: Run, setNotice: (notice: Notice)
 
 function useTransfers(project: Project, changed: () => void) {
   const [working, setWorking] = useState(false), [notice, setNotice] = useState<Notice>(null);
-  const [pending, setPending] = useState<PendingConflict | null>(null), [downloading, setDownloading] = useState<string[]>([]);
+  const [pending, setPending] = useState<PendingConflict | null>(null), [downloading, setDownloading] = useState('');
   // One transfer at a time: the ref turns away a second at once (a key, a drop or a click before the state re-renders),
   // leaving the running one's notice, conflict and lock alone. Only a transfer that finished writing refreshes the folder.
   const workingRef = useRef(false);
@@ -136,15 +138,16 @@ function useTransfers(project: Project, changed: () => void) {
     catch (error) { setNotice({ text: message(error), error: true }); }
     finally { workingRef.current = false; setWorking(false); if (wrote) changed(); }
   };
-  const downloadFile = async (entry: FileEntry) => {
-    setDownloading(list => [...list, entry.path]); setNotice(null);
+  // A file's own download is one of these transfers too: it starts beside no other, and none starts beside it.
+  const downloadFile = (entry: FileEntry) => run(async () => {
+    setDownloading(entry.path);
     try {
       const response = await window.agentrix.downloadRemoteFile(project.id, entry.path);
-      if (!response.ok) setNotice({ text: response.error, error: true });
-      else if (!response.value.cancelled) setNotice({ text: t('已保存到 {path}', { path: response.value.savedTo }) });
-    } catch (err) { setNotice({ text: message(err), error: true }); }
-    finally { setDownloading(list => list.filter(item => item !== entry.path)); }
-  };
+      if (!response.ok) throw new Error(response.error);
+      if (!response.value.cancelled) setNotice({ text: t('已保存到 {path}', { path: response.value.savedTo }) });
+      return true;
+    } finally { setDownloading(''); }
+  }, false);
   const actions = transferActions(project, run, setNotice, setPending);
   return { ...actions, working, notice, setNotice, pending, dismiss: () => setPending(null), downloading, downloadFile };
 }
@@ -255,7 +258,7 @@ function Row({ entry, busy, open, download, working = false, id, selected = fals
     <span className="remote-files-time">{timeLabel(entry.mtimeMs)}</span>
     <span>{directory ? downloadFolder && <button type="button" className="icon-button remote-files-download-folder" aria-label={label} title={label}
       disabled={working} onClick={alone(() => downloadFolder(entry))}><DownloadSimple size={15} /></button>
-      : <button type="button" className="remote-files-download" disabled={busy} aria-label={label}
+      : <button type="button" className="remote-files-download" disabled={working} aria-label={label}
         onClick={alone(() => download(entry))}>{busy ? t('下载中…') : t('下载')}</button>}</span>
   </li>;
 }
@@ -269,7 +272,8 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
   const drop = useDropAndPaste(paths => void transfers.upload(path, paths), () => void transfers.paste(path),
     () => transfers.setNotice({ text: t('无法读取拖入项目的本地路径。'), error: true }));
   useEffect(() => { dialog.current?.showModal(); }, []);
-  const entries = listing?.entries || [], order = entries.map(entry => entry.path), selected = selection.selected.filter(item => order.includes(item));
+  const entries = listing?.entries || [], order = entries.map(entry => entry.path), listed = new Set(order);
+  const selected = selection.selected.filter(item => listed.has(item)), chosen = new Set(selected);
   // A conflict asked about the folder left behind is dropped with it.
   const open = (next: string) => { setPath(next); setSelection(EMPTY); transfers.dismiss(); };
   const onKeyDown = (event: KeyboardEvent<HTMLElement>) => {
@@ -290,8 +294,10 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
   };
   // A click on the backdrop lands on the dialog element itself; one inside the content lands on a child.
   const backdrop = (event: MouseEvent<HTMLDialogElement>) => { if (event.target === event.currentTarget) onClose(); };
+  // Escape leaves the dialog open while a transfer runs: its conflict, outcome or error is told here.
+  const cancel = (event: SyntheticEvent<HTMLDialogElement>) => { if (transfers.working) event.preventDefault(); else onClose(); };
   const active = order.indexOf(selection.anchor);
-  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={onClose} onClick={backdrop}
+  return <dialog ref={dialog} className="settings-dialog remote-files-dialog" aria-label={t('远程文件')} onCancel={cancel} onClick={backdrop}
     onKeyDown={onKeyDown} {...focus} {...drop.handlers}>
     <div className="dialog-content">
       <div className="dialog-heading"><h2>{t('远程文件')}</h2>
@@ -308,8 +314,8 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
       {transfers.pending && <ConflictBar pending={transfers.pending} resolve={(pending, mode) => void transfers.resolve(pending, mode)} dismiss={transfers.dismiss} />}
       <ul className={`remote-files-list${drop.dragging ? ' is-drop-target' : ''}`} role="listbox" aria-multiselectable="true" aria-label={t('远程文件列表')}
         tabIndex={0} aria-activedescendant={active < 0 ? undefined : rowId(active)} aria-busy={loading} onKeyDown={listKeys}>
-        {entries.map((entry, index) => <Row key={entry.path} entry={entry} id={rowId(index)} selected={selected.includes(entry.path)}
-          busy={transfers.downloading.includes(entry.path)} working={transfers.working} open={open} download={transfers.downloadFile} downloadFolder={item => void transfers.download([item.path])}
+        {entries.map((entry, index) => <Row key={entry.path} entry={entry} id={rowId(index)} selected={chosen.has(entry.path)}
+          busy={transfers.downloading === entry.path} working={transfers.working} open={open} download={transfers.downloadFile} downloadFolder={item => void transfers.download([item.path])}
           choose={(item, event) => setSelection(selectRow(selection, order, item.path, event))} />)}
         {!error && listing && !listing.entries.length && <li className="remote-files-placeholder" role="presentation">{t('空文件夹')}</li>}
         {!error && !listing && <li className="remote-files-placeholder" role="presentation">{t('正在读取目录…')}</li>}

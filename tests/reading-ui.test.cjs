@@ -653,6 +653,21 @@ test('the feed draws from the groups a view hands it and groups nothing again; w
   assert.deepEqual([draw(groups), grouping], [own, 1], 'the same conversation, grouped once by the view that handed it over');
 });
 
+test('a message main cut for size closes in English, and 复制 / 引用 take it as shown; the record keeps main’s words', t => {
+  stubGlobals(t, { document: { documentElement: { dataset: {}, lang: '' }, compatMode: 'CSS1Compat', getElementById: () => null } });
+  const cards = [];
+  const { ConversationFeed } = rendererLoader({ ...noTeam, './Markdown': { Markdown: ({ text }) => text },
+    './MessageMenu': { MessageCard: ({ text, children }) => { cards.push(text); return React.createElement(React.Fragment, null, children); } },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) }, /^\.{1,2}\/(?!.*\.(?:json|css)$)/)('src/features/reading/ConversationFeed.tsx');
+  const cut = '（内容过大，其余部分已省略）', english = en[cut];
+  const entries = [{ id: 'u1', role: 'user', text: `make it blue\n${cut}`, at: 1 }, { id: 'a1', role: 'assistant', text: cut, at: 2 },
+    { id: 'a2', role: 'assistant', text: `said ${cut} mid-line`, at: 3 }];
+  const markup = renderToStaticMarkup(React.createElement(ConversationFeed, { entries, agent: 'codex', projectId: 'p', live: false, onError() {} }));
+  assert.ok(english && !markup.includes(`\n${cut}`) && markup.includes(`make it blue\n${english}`), markup);
+  assert.deepEqual(cards, [`make it blue\n${english}`, english, `said ${cut} mid-line`], 'only a closing line is main’s note; mid-line it is the message’s own words');
+  assert.equal(entries[0].text, `make it blue\n${cut}`);
+});
+
 test('the owner’s bubble drops the [Image #N] words of a picture shown under it and keeps those of one that is not', () => {
   const { UserMessage } = loadUI('features/reading/PendingPromptEntries.tsx', { './Markdown': { Markdown: ({ text }) => text } });
   const { unavailable } = require('../electron/picture-values.json');

@@ -23,7 +23,7 @@ function createGitRuntime({ getProjects, execFile, broadcast }) {
     });
   }
   function forgetBranch(id) { probes.delete(id); return branches.delete(id); }
-  function remoteBranch(id, branch) { branches.set(id, String(branch || '').slice(0, 120)); broadcast(); }
+  function remoteBranch(id, branch) { setBranch(id, String(branch || '').slice(0, 120)); }
   return { setBranch, captureBranch, getBranch: id => branches.get(id), forgetBranch, remoteBranch };
 }
 

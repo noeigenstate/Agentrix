@@ -36,10 +36,13 @@ export const TERMINAL_SPLITS: ReorderTarget = {
 
 // React moves a child with insertBefore or appendChild, which take it out of the page and put it in again: what was scrolled in it starts over
 // and the focus in it is lost. moveBefore, which TypeScript's DOM types do not have yet, moves it as it is; it takes only a child already there.
+// A browser without it keeps React's own moves.
 function keepMoved(grid: HTMLElement & { moveBefore?(node: Node, before: Node | null): void }) {
+  const moveBefore = grid.moveBefore;
+  if (typeof moveBefore !== 'function') return;
   grid.insertBefore = <T extends Node>(node: T, before: Node | null) => {
     if (node.parentNode !== grid) return Node.prototype.insertBefore.call(grid, node, before) as T;
-    grid.moveBefore!(node, before); return node;
+    moveBefore.call(grid, node, before); return node;
   };
   grid.appendChild = node => grid.insertBefore(node, null);
 }
@@ -131,24 +134,27 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
       if (next) { draft = next; setOrder(next); setDrag({ id: sourceId, targetId }); }
       return targetId;
     };
+    // Each frame reads first (the edge, the scroll, the hit test) and writes after: the scroll goes last, so the frame lays the page out once.
+    // A scroll that moved the slots is hit-tested on the next frame, from the place it reads there.
+    let lastTop: number | null = null;
     const scroll = (now: number) => {
       if (ended || !active || settling) return;
-      const box = area.getBoundingClientRect();
+      const box = area.getBoundingClientRect(), top = area.scrollTop;
       const elapsed = lastFrame === null ? 1000 / 60 : Math.min(50, Math.max(0, now - lastFrame)); lastFrame = now;
-      const old = area.scrollTop;
-      if (x >= box.left && x <= box.right && y >= box.top && y <= box.bottom) {
-        const direction = y < box.top + 42 ? -1 : y > box.bottom - 42 ? 1 : 0;
-        if (direction) area.scrollTop += direction * .72 * elapsed;
-      }
-      if (dirty || old !== area.scrollTop) { update(); dirty = false; }
+      const inside = x >= box.left && x <= box.right && y >= box.top && y <= box.bottom;
+      const direction = !inside ? 0 : y < box.top + 42 ? -1 : y > box.bottom - 42 ? 1 : 0;
+      if (dirty || lastTop !== null && top !== lastTop) { update(); dirty = false; }
+      lastTop = top;
+      if (direction) area.scrollTop = top + direction * .72 * elapsed;
       frame = requestAnimationFrame(scroll);
     };
     const activate = () => {
       if (ended || active) return;
-      active = true; suppressClick.current = true;
       // Capture on the stable grid: moving a card's DOM node must not cancel
       // the pointer gesture or leave its terminal in a selection operation.
-      grid.setPointerCapture(pointerId);
+      // A pointer the page no longer has refuses the capture: the press ends there, and lets go what it held.
+      try { grid.setPointerCapture(pointerId); } catch { abort(); return; }
+      active = true; suppressClick.current = true;
       keepMoved(grid);
       for (const [name, value] of Object.entries({ left: origin.left, top: origin.top, width: origin.width, height: origin.height })) panel.style.setProperty(`--drag-${name}`, `${value}px`);
       panel.style.setProperty('--drag-x', '0px'); panel.style.setProperty('--drag-y', '0px');
@@ -176,10 +182,13 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
     };
     // The card must leave its floating position (drag state) in the same frame its landing transform is
     // dropped; cancelling first would paint one frame back at the origin, a visible jump after release.
-    const clear = () => {
+    // From an effect or an unmount (sync false) React is already committing: flushSync is not allowed there, and the state is set as usual.
+    const clear = (sync = true) => {
       ended = true; cancel.current = null;
       animations.current = animations.current.filter(animation => animation !== landing);
-      flushSync(() => { setDrag(null); setOrder(null); }); landing?.cancel(); release?.();
+      const reset = () => { setDrag(null); setOrder(null); };
+      if (sync) flushSync(reset); else reset();
+      landing?.cancel(); release?.();
     };
     const finish = (save: boolean) => {
       if (ended || settling) return;
@@ -210,7 +219,7 @@ export function useReorder(enabled: boolean, context: string, ids: string[], onR
     const canceled = (event: globalThis.PointerEvent) => { if (event.pointerId === pointerId) finish(false); };
     const abort = () => { detach(); clear(); };
     const key = (event: KeyboardEvent) => { if (event.key === 'Escape') { event.preventDefault(); event.stopPropagation(); finish(false); } };
-    cancel.current = abort;
+    cancel.current = () => { detach(); clear(false); };
     document.addEventListener('pointermove', move, { passive: false }); document.addEventListener('pointerup', up); document.addEventListener('pointercancel', canceled);
     document.addEventListener('keydown', key, true); window.addEventListener('blur', abort); grid.addEventListener('lostpointercapture', abort);
   };

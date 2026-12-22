@@ -1251,6 +1251,40 @@ test('a pipe that cannot be reached is said once on the worker’s output and th
   assert.ok(listening.events.some(event => event.type === 'dispatch-end'));
 });
 
+test('eventSink timeout yields to the check phase so a same-tick pipe ENOENT is not misreported as timeout', async t => {
+  const { EventEmitter } = require('node:events');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'agentrix-outbox-race-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const bootstrap = path.join(root, 'bootstrap.json');
+  await fs.writeFile(bootstrap, JSON.stringify({ pipeName: 'agentrix-race-pipe', projectId: 'project', sessionKey: 'secret-for-test' }));
+  for (const [label, emitError, expected] of [['same-tick ENOENT', true, 'ENOENT'], ['genuine timeout', false, 'timeout']]) {
+    let onTimeout, socket;
+    const { eventSink } = loadWithStubs(require.resolve('../integration/dispatch-outbox.cjs'), (name, local) => {
+      if (name !== 'node:net') return local(name);
+      return {
+        ...local(name),
+        connect() {
+          socket = Object.assign(new EventEmitter(), {
+            destroyed: false,
+            setTimeout(_ms, cb) { onTimeout = cb; },
+            destroy() { if (this.destroyed) return; this.destroyed = true; process.nextTick(() => this.emit('close')); },
+            end() {},
+          });
+          return socket;
+        },
+      };
+    });
+    const notices = [], notified = Promise.withResolvers();
+    const send = eventSink(bootstrap, (code, detail) => { notices.push([code, detail]); notified.resolve(); }, 2000);
+    send({ type: 'dispatch-rate', id: randomUUID(), outputTokens: 1, activeMs: 10 });
+    assert.equal(typeof onTimeout, 'function', label);
+    onTimeout();
+    if (emitError) socket.emit('error', Object.assign(new Error('connect ENOENT'), { code: 'ENOENT' }));
+    await notified.promise;
+    assert.deepEqual(notices, [['events_undelivered', expected]], label);
+  }
+});
+
 test('headers are read as reports and missing or backwards timing never invents a rate', () => {
   const output = new WorkerOutput('codex');
   for (const line of ['model: actual', 'reasoning effort: high', 'service tier: standard', `session id: ${session}`]) output.line(line);
@@ -1739,4 +1773,105 @@ test('dispatch-start and dispatch.started include taskId when known and omit it 
   assert.equal(absentResult.code, 0, absentResult.stdout);
   assert.equal(Object.hasOwn(absent.events.find(event => event.type === 'dispatch-start'), 'taskId'), false);
   assert.equal(Object.hasOwn(absentResult.stdout.trim().split('\n').map(JSON.parse).find(event => event.type === 'dispatch.started'), 'taskId'), false);
+});
+
+test('worker propagates structured failure codes on disconnect, error and abnormal interruption while explicit stop stays clean', async () => {
+  const { registerAgyWorker } = require('../electron/features/native-session/worker.cjs');
+  const adapter = { manifest: { id: 'agy' }, worker: { brokerMethod: 'agy-acp.run' },
+    notes: { startup: () => ({ config: {} }) }, roleTools: { config: () => ({}) } };
+  async function runCase(drive) {
+    let handler, onControl, emitEvent;
+    const sent = Promise.withResolvers();
+    registerAgyWorker({
+      control: { onRequest(_name, fn) { handler = fn; } }, adapterOf: () => adapter, adapterOfModel: () => adapter,
+      runtimeOf: async () => ({ create: (_spec, emit) => { emitEvent = emit; return { async start() {}, async send() { sent.resolve(); return { status: 'delivered' }; }, async close() {} }; } }),
+    });
+    const runRecord = { runId: randomUUID(), projectId: 'pane', cwd: os.tmpdir(), allow: [], readOnly: true, local: true, agent: 'agy' };
+    const stream = { supportsFinish: true, emit() {}, onControl(fn) { onControl = fn; return () => {}; } };
+    const task = handler(runRecord, { prompt: 'work', model: 'gemini-3.8-flash', effort: 'low' }, stream);
+    await sent.promise;
+    await drive({ emit: emitEvent, control: onControl });
+    return task;
+  }
+  assert.deepEqual(await runCase(({ emit }) => {
+    emit({ type: 'turn.started', payload: {} });
+    emit({ type: 'session.state', payload: { state: 'disconnected', reason: 'rpc_timeout' } });
+  }), { status: 'failed', reason: 'rpc_timeout', detail: 'rpc_timeout' });
+  assert.deepEqual(await runCase(async ({ emit, control }) => {
+    emit({ type: 'turn.started', payload: {} });
+    emit({ type: 'error', payload: { code: 'rate_limited', message: '429' } });
+    emit({ type: 'turn.completed', payload: { status: 'failed', terminalReason: 'error_during_execution', error: 'error_during_execution' } });
+    emit({ type: 'session.state', payload: { state: 'idle' } });
+    await control({ type: 'finish' });
+  }), { status: 'failed', reason: 'rate_limited', detail: 'rate_limited' });
+  assert.deepEqual(await runCase(({ emit }) => {
+    emit({ type: 'session.state', payload: { state: 'disconnected', reason: null } });
+  }), { status: 'failed', reason: 'disconnected', detail: 'disconnected' });
+  assert.deepEqual(await runCase(({ control }) => control({ type: 'stop' })), { status: 'interrupted' });
+});
+
+test('dispatch preserves failure detail on broker error, disconnect and abnormal interruption without mislabeling killed, and renders stoppedBy', async t => {
+  const { run, endReason } = require('../integration/dispatch.cjs');
+  const { createDispatchControl } = require('../electron/features/agents/dispatch-control.cjs');
+  const baseEnd = { unconfirmed: false, stopped: false, spawnError: false, capacity: false, killedBy: 'SIGTERM', failed: false, code: 1, outOfScope: false, refused: false, hasResult: false };
+  assert.equal(endReason(baseEnd), 'error');
+  assert.equal(endReason({ ...baseEnd, stopped: true }), 'killed');
+
+  const endBase = { type: 'dispatch.ended', id: randomUUID(), agent: 'agy', model: 'gemini-3.8-flash', effort: 'low', fast: false,
+    exitCode: 1, reason: 'killed', rate: null, scope: { state: 'off', count: 0, files: [] }, refused: { count: 0 }, stops: 1, result: { source: 'final-text', out: 'out.md' } };
+  assert.match(renderDispatchLine({ ...endBase, stoppedBy: 'lead' }), /lead stopped 1/);
+  assert.match(renderDispatchLine({ ...endBase, stoppedBy: 'owner' }), /owner stopped 1/);
+  assert.match(renderDispatchLine({ ...endBase, stoppedBy: 'connection' }), /connection stopped 1/);
+
+  const cases = [
+    ['rpc_timeout', (_run, _p, stream) => {
+      stream.emit({ type: 'turn.started', turnId: 't1', providerSessionId: session, payload: {} });
+      stream.emit({ type: 'session.state', providerSessionId: session, payload: { state: 'disconnected', reason: 'rpc_timeout' } });
+      return { status: 'failed', reason: 'rpc_timeout', detail: 'rpc_timeout' };
+    }, 'rpc_timeout'],
+    ['rate_limited', (_run, _p, stream) => {
+      stream.emit({ type: 'turn.started', turnId: 't1', providerSessionId: session, payload: {} });
+      stream.emit({ type: 'error', providerSessionId: session, payload: { code: 'rate_limited', message: 'rate limited' } });
+      stream.emit({ type: 'turn.completed', turnId: 't1', providerSessionId: session, payload: { status: 'failed', terminalReason: 'rate_limited', error: 'rate_limited' } });
+      return { status: 'failed', reason: 'rate_limited', detail: 'rate_limited' };
+    }, 'rate_limited'],
+    ['abnormal_interrupted', (_run, _p, stream) => {
+      stream.emit({ type: 'turn.started', turnId: 't1', providerSessionId: session, payload: {} });
+      stream.emit({ type: 'turn.completed', turnId: 't1', providerSessionId: session, payload: { status: 'interrupted', terminalReason: 'cancelled', error: null } });
+      return { status: 'interrupted' };
+    }, 'The provider interrupted the turn without a stop request.'],
+    ['broker_catch', (_run, _p, stream) => {
+      stream.emit({ type: 'turn.started', turnId: 't1', providerSessionId: session, payload: {} });
+      throw new Error('broker exploded');
+    }, 'broker exploded'],
+  ];
+  for (const [label, handler, expectedDetail] of cases) {
+    const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), `agx-fail-${label}-`)));
+    t.after(() => fs.rm(dir, { recursive: true, force: true }));
+    const runtimeDir = path.join(dir, 'rt'), brief = path.join(dir, 'brief.md'), out = path.join(dir, 'out.md');
+    await fs.mkdir(runtimeDir, { mode: 0o700 });
+    await fs.writeFile(brief, 'Do work.', { mode: 0o600 });
+    const control = createDispatchControl({ resolveRun: req => ({ run: { ...req, local: true } }) });
+    t.after(() => control.close());
+    control.onRequest('agy-acp.run', handler);
+    const { address } = await control.listen();
+    const bootstrap = path.join(runtimeDir, 'pane.json');
+    const info = { pipeName: `agx-unused-${randomUUID()}`, controlAddress: address, controlCapability: 'cap', sessionKey: 'key', projectId: 'pane' };
+    await fs.writeFile(bootstrap, JSON.stringify(info), { mode: 0o600 });
+    const events = [];
+    const code = await run(['agy', '--role', 'exec', '--read-only', '--title', label, '--model', 'gemini-3.8-flash', '--effort', 'low', '--cwd', dir, '--brief', brief, '--out', out], {
+      env: { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap }, stdout: null, onEvent: event => events.push(event),
+      resolveExecutable: () => assert.fail('broker run must not launch a CLI'),
+    });
+    assert.equal(code, 1, label);
+    const endedEvent = events.find(event => event.type === 'dispatch.ended');
+    assert.equal(endedEvent.reason, 'error', label);
+    assert.equal(endedEvent.detail, expectedDetail, label);
+    assert.equal(Object.hasOwn(endedEvent, 'stoppedBy'), false, label);
+    const signedEnd = new DispatchOutbox({ directory: dispatchDirectory(bootstrap), id: endedEvent.id, projectId: 'pane', sessionKey: 'key' }).pending().find(frame => frame.type === 'dispatch-end');
+    assert.equal(validDispatch(signedEnd), true, label);
+    assert.equal(signedEnd.reason, 'error', label);
+    assert.equal(signedEnd.detail, expectedDetail, label);
+    assert.equal(Object.hasOwn(signedEnd, 'stoppedBy'), false, label);
+  }
 });

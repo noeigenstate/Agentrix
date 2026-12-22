@@ -110,8 +110,10 @@ function resizeTerminal(terminal: Terminal, cols: number, rows: number) {
   const at = buffer.baseY + buffer.cursorY;
   let row = at, cells = buffer.cursorX;
   while (row > 0 && buffer.getLine(row)?.isWrapped) cells += rowCells(buffer, --row, terminal.cols);
+  // xterm gives no marker for a line it cannot mark (outside the buffer): the size is taken and the cursor left where xterm put it.
   const start = terminal.registerMarker(row - at);
   terminal.resize(cols, rows);
+  if (!start) return;
   row = start.line;
   start.dispose();
   if (row < 0) return; // The line's start has left the history.
@@ -193,10 +195,11 @@ function clipboardPaste({ id, view, remote, paste, inOrder, closed, failed, warn
   // Gives the text pasted, '' when there is none, and nothing when the paste was over before it came. A failure is told once.
   const pasteInPlace = async (read: () => Promise<string>) => {
     const pasteId = `${view.viewId}:${++pastes}`;
-    let over = false, empty = false;
+    // told: main has this paste's receipt from this view already (its warning or its read error); the view gives one at most.
+    let over = false, empty = false, told = false;
     const reader = { ...view, pasteErrors: true };
     const end = (written: boolean, error?: unknown) => {
-      if (!written && !empty && !closed()) warn(pasteId, error ?? t('终端已变化或尚未就绪，请复制文字后手动粘贴。'));
+      if (!written && !empty && !closed()) { warn(pasteId, error ?? t('终端已变化或尚未就绪，请复制文字后手动粘贴。')); told = true; }
       over = true;
     };
     window.agentrix.holdTerminal(id, reader, pasteId).then(written => end(written), error => end(false, error));
@@ -212,10 +215,11 @@ function clipboardPaste({ id, view, remote, paste, inOrder, closed, failed, warn
     } catch (error) {
       if (over) return;
       if (closed()) return giveUp();
+      told = true;
       pasteReceipt(id, view, pasteId, { readError: error instanceof Error ? error.message : String(error) });
     } finally {
-      // A last view that closed during the read still tells main whether there was anything to paste.
-      if (closed()) pasteReceipt(id, view, pasteId, { empty });
+      // A last view that closed during the read still tells main whether there was anything to paste, unless it told main already.
+      if (closed() && !told) pasteReceipt(id, view, pasteId, { empty });
     }
   };
   return async () => {
@@ -244,7 +248,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   // arrived: what comes while main reads the history, kept for after it. live: all of that is drawn, so the pane may be fitted.
   // hidden: the pane had no room when last asked to fit. pasting: the paste xterm is giving to onData.
   let disposed = false, live = false, hidden = false, lastSeq = 0, pasting: PasteId | undefined;
-  let arrived: (() => void)[] | null = [], deadline: ReturnType<typeof setTimeout> | undefined;
+  let arrived: (() => void)[] | null = [], deadline: ReturnType<typeof setTimeout> | undefined, again: ReturnType<typeof setTimeout> | undefined;
   const goLive = () => { live = true; clearTimeout(deadline); pane.settled(); };
   const drained = () => { if (!live && !arrived && output.allParsed()) goLive(); };
   const failed = (error: unknown) => { if (!disposed) pane.report(error instanceof Error ? error.message : String(error)); };
@@ -288,7 +292,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
   }, only);
   const disconnect = (pageHide?: Event) => {
     if (disposed) return;
-    disposed = true; live = false; clearTimeout(deadline); output.close(); unsubscribe(); stopSizes?.(); stopPastes(); input.dispose();
+    disposed = true; live = false; clearTimeout(deadline); clearTimeout(again); output.close(); unsubscribe(); stopSizes?.(); stopPastes(); input.dispose();
     window.removeEventListener?.('pagehide', disconnect);
     const leaving = { ...view, reading: !pageHide };
     window.agentrix.detachTerminal?.(id, leaving);
@@ -301,7 +305,7 @@ function connectTerminal(terminal: Terminal, id: string, sessionId: string, pane
     if (arrived) { fitTerminal(terminal); return true; } // Nothing is drawn yet.
     if (!live) return false;
     // Shown again, the pane is fitted a turn later, if it still shows by then.
-    if (hidden) { hidden = false; size.know(); setTimeout(pane.settled); return false; }
+    if (hidden) { hidden = false; size.know(); clearTimeout(again); again = setTimeout(pane.settled); return false; }
     size.fit();
     return true;
   };
@@ -405,11 +409,12 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     if (!remote && isWindows) terminal.options.windowsPty = { backend: 'conpty', buildNumber: 21376 };
     const links = terminal.registerLinkProvider(createTerminalLinkProvider(terminal, activateLink, hoverLink, leaveLink));
     const styling = styleTerminal(terminal);
+    let fontFrame = 0;
     const fontObserver = new MutationObserver(records => {
       if (records.some(record => record.attributeName === 'data-terminal-weight')) setTerminalWeight(terminal, chosenWeight());
       if (records.some(record => record.attributeName === 'data-terminal-font-family')) {
         terminal.options.fontFamily = document.documentElement.dataset.terminalFontFamily || terminal.options.fontFamily;
-        requestAnimationFrame(() => { view.fit(); });
+        cancelAnimationFrame(fontFrame); fontFrame = requestAnimationFrame(() => { view.fit(); });
       }
     });
     fontObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-terminal-weight', 'data-terminal-font-family'] });
@@ -482,7 +487,7 @@ export function TerminalPane({ id, sessionId, fontSize, onError, focused, onOpen
     return () => {
       disposed = true;
       view.disconnect(); connection.current = null; selection.dispose(); links.dispose(); styling.dispose();
-      fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); clearTimeout(settle);
+      fontObserver.disconnect(); observer.disconnect(); motion?.disconnect(); cancelAnimationFrame(frame); cancelAnimationFrame(fontFrame); clearTimeout(settle);
       terminal.textarea?.removeEventListener('focus', focusIn); terminal.textarea?.removeEventListener('blur', focusOut); focusOut();
       terminal.element?.removeEventListener('contextmenu', contextMenu);
       gpu.current?.dispose(); gpu.current = null;

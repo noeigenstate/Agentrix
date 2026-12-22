@@ -9,18 +9,23 @@ import { NativeSessionView } from '../native-session/NativeSessionView';
 import { useHandoff, type Handoff } from '../native-session/draft-handoff.ts';
 import { ensureNativeSession, nativeShown, useNativeValue } from '../native-session/native-store.ts';
 import { TERMINAL_SPLITS, useReorder } from '../workspace/useProjectReorder';
-import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice } from '../../shared/types';
+import type { AgentsState, Project, ProjectTerminal, Result, RolePermissionsNotice, Settings } from '../../shared/types';
 import { t } from '../../shared/i18n';
 
 // The draft handoff of a run-mode switch, bound to its terminal by the card whatever the card shows (the native view or the owner's terminal),
 // so a switch never waits for a view that is not there: a card without a message box hands over an empty draft. The views never reach the bridge.
 // The handoff is read again on any native session's news; it and the view under it stay the same objects until one of its own values changes (`take`
 // only hands over `incoming`), so another session's news draws nothing here.
-function WithHandoff({ terminal, children }: { terminal: ProjectTerminal; children: (handoff: Handoff) => ReactNode }) {
+// children is a new function on each of the card's renders, so the view is drawn again only when the handoff or a value it reads (`deps`, the same
+// length every time) changes: the card's renders with nothing new for this split, as another split's news, keep its element and React skips it.
+function WithHandoff({ terminal, deps, children }: { terminal: ProjectTerminal; deps: readonly unknown[]; children: (handoff: Handoff) => ReactNode }) {
   const read = useHandoff(terminal.id, terminal.nativeRuntimeSessionId ?? null, terminal.switchState);
   const handoff = useMemo(() => read, [read.locked, read.offer, read.incoming]); // eslint-disable-line react-hooks/exhaustive-deps -- take follows incoming
-  return <>{useMemo(() => children(handoff), [children, handoff])}</>;
+  return <>{useMemo(() => children(handoff), [handoff, ...deps])}</>; // eslint-disable-line react-hooks/exhaustive-deps -- deps name what children reads
 }
+
+// How many splits fit side by side in this width: the grid renders again only when that changes, not on every pixel of a resize.
+export const columnCap = (width: number) => (width < 600 ? 1 : width < 1150 ? 2 : 3);
 
 function useInstalledAgents(local: boolean) {
   const [agents, setAgents] = useState<AgentsState | null>(null);
@@ -36,16 +41,18 @@ function useInstalledAgents(local: boolean) {
 }
 
 export function ProjectTerminals({ project, visible: projectVisible = true, paused = false, focused, fontSize, activeId, setActiveId, onExpand, onAction, onError,
-  onOpenLink, roleNotice }: {
+  onOpenLink, roleNotice, language, shortcuts }: {
   project: Project; visible?: boolean; focused: boolean; fontSize: number; activeId: string | null; setActiveId: (id: string) => void; onExpand: () => void;
   // Another project is expanded: each native view rests (no redraws, no clock) until the card shows again; its handoff stays bound below.
   paused?: boolean;
   roleNotice?: RolePermissionsNotice & { dismiss: () => void; onShown?: () => void };
+  // Not read here: the words and key labels the split views draw follow these settings, so a view kept from the last render must not keep old ones.
+  language?: Settings['language']; shortcuts?: Settings['shortcuts'];
   onAction: <T,>(promise: Promise<Result<T>>) => Promise<T | undefined>;
   onError: (message: string) => void; onOpenLink: (projectId: string, target: string) => void;
 }) {
   const area = useRef<HTMLDivElement>(null);
-  const [width, setWidth] = useState(600);
+  const [cap, setCap] = useState(columnCap(600));
   const terminals = project.terminals, agents = useInstalledAgents(project.kind === 'local');
   // A session without a terminal (the Claude API or Codex's app-server) has no pty to be "active" by: the native view stands where a terminal's would.
   // Only which splits show one is read from the native sessions (their ids, one line each), so their news renders the grid only when that changes.
@@ -55,21 +62,30 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
   const visible = terminals.filter(terminal => base.has(terminal.id) || !focused && isNative(terminal));
   const visibleIds = new Set(visible.map(terminal => terminal.id));
   const multiple = visible.length > 1;
-  const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(visible.length))), width < 600 ? 1 : width < 1150 ? 2 : 3);
+  const columns = Math.min(Math.max(1, Math.ceil(Math.sqrt(visible.length))), cap);
   const rows = Math.max(1, Math.ceil(visible.length / columns));
   const selected = terminalInUse(visible, activeId)?.id ?? null;
   // A small card's start takes a free pane that is not the owner's own terminal, else opens a split of its own (`split`).
   const launcherTerminal = terminals.find(terminal => !terminal.ownerShell && (!terminal.sessionId || terminal.status === 'exited')) ?? terminals[0];
   const runningCount = terminals.filter(terminal => terminal.sessionId && terminal.status !== 'exited' && terminal.status !== 'stopped').length;
-  const openTerminal = (id: string) => { setActiveId(id); if (!focused) onExpand(); };
+  // The card's latest callbacks, so the split views keep one newTerminal and one openLink while the card renders around them.
+  const latest = useRef({ setActiveId, onExpand, focused, onAction, onOpenLink });
+  latest.current = { setActiveId, onExpand, focused, onAction, onOpenLink };
+  const projectId = project.id;
   // A terminal of the owner's own, as 新建终端并分屏 opens.
-  const newTerminal = async () => { const id = await onAction(window.agentrix.addTerminal(project.id, true)); if (id) openTerminal(id); };
+  const newTerminal = useMemo(() => async () => {
+    const id = await latest.current.onAction(window.agentrix.addTerminal(projectId, true));
+    if (!id) return;
+    const { setActiveId: pick, focused: expanded, onExpand: expand } = latest.current;
+    pick(id); if (!expanded) expand();
+  }, [projectId]);
+  const openLink = useMemo(() => (target: string) => latest.current.onOpenLink(projectId, target), [projectId]);
   // A window opened (or reloaded) onto a native session that runs asks once for it; terminals with a pty have none. Main's word on the session it
   // holds goes with it: a pane main holds none on (a restart that failed) is the conversation with its message box again, not the ended session.
   useEffect(() => { for (const terminal of terminals) if (!terminal.sessionId) ensureNativeSession(terminal.id, terminal.nativeRuntimeSessionId ?? null); }, [terminals]);
   useEffect(() => {
     const node = area.current; if (!node) return;
-    const observer = new ResizeObserver(() => setWidth(node.clientWidth));
+    const observer = new ResizeObserver(() => setCap(columnCap(node.clientWidth)));
     observer.observe(node); return () => observer.disconnect();
   }, []);
   // The splits are dragged by their grip to another place, the way project cards are on the grid; each keeps its
@@ -84,6 +100,9 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
       if (!focused && !terminal.sessionId && !native) return null;
       const stopped = terminal.status === 'stopped' || terminal.status === 'exited';
       const name = `${project.name} ${terminal.title}`;
+      // Everything the split's view below reads besides its handoff.
+      const viewDeps = [terminal, native, focused, selected === terminal.id, fontSize, paused, agents, projectVisible, visibleIds.has(terminal.id),
+        roleNotice?.terminalId === terminal.id ? roleNotice : undefined, project.id, project.kind, onError, onAction, newTerminal, openLink, language, shortcuts];
       return <div key={terminal.id} className={`terminal-slot ${reorder.drag?.id === terminal.id ? 'drag-placeholder' : ''}`} data-terminal-slot={terminal.id} style={{ display: visibleIds.has(terminal.id) ? undefined : 'none' }}>
       <section className={`terminal-split ${selected === terminal.id ? 'is-active-terminal' : ''} ${reorder.drag?.id === terminal.id ? 'drag-source' : ''} ${reorder.drag?.targetId === terminal.id ? 'drop-target' : ''}`} data-terminal-id={terminal.id} data-session-id={terminal.sessionId || ''} data-codex-active={terminal.cliActive} aria-label={name} onPointerDownCapture={() => setActiveId(terminal.id)} onFocusCapture={() => setActiveId(terminal.id)}>
         {/* Only with several splits, and only while the pointer or the keyboard is in one: its drag grip (splits are reordered by it), restart and close, in its corner. */}
@@ -93,16 +112,16 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
             onClick={() => void onAction(window.agentrix.restartTerminal(terminal.id))}><ArrowCounterClockwise size={13} /></button>
           <button className="icon-button" title={t('关闭此终端')} aria-label={t('关闭 {name}', { name })} onClick={() => void onAction(window.agentrix.closeTerminal(terminal.id))}><X size={13} /></button>
         </div>}
-        <WithHandoff terminal={terminal}>{handoff => <div className="terminal-split-body" data-reading={native || !!terminal.agentStarting}>
+        <WithHandoff terminal={terminal} deps={viewDeps}>{handoff => <div className="terminal-split-body" data-reading={native || !!terminal.agentStarting}>
           {/* The note of a run-mode switch that did not go as chosen; the native view draws a change in flight and its question. */}
           <NativePathNote terminalId={terminal.id} switchState={terminal.switchState} sessionId={terminal.nativeRuntimeSessionId ?? null} />
           {terminal.sessionId ? <TerminalPane id={terminal.id} sessionId={terminal.sessionId}
             fontSize={fontSize} focused={focused && selected === terminal.id && !terminal.agentStarting}
-            onError={onError} onOpenLink={(_id, target) => onOpenLink(project.id, target)} remote={project.kind === 'ssh'} />
+            onError={onError} onOpenLink={(_id, target) => openLink(target)} remote={project.kind === 'ssh'} />
             : native ? <NativeSessionView terminalId={terminal.id} projectId={project.id} autoFocus={focused && selected === terminal.id} paused={paused}
               switchState={terminal.switchState} handoff={handoff}
               decision={terminal.awaitingDecision ?? null} roleAwaiting={!!terminal.agentUsage?.calls?.some(call => call.items.some(item => item.awaiting))}
-              onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />
+              onError={onError} onOpenLink={openLink} />
             // The owner's own terminal is only ever a terminal: with no shell yet it offers to open one, never the orchestrator's CLI.
             : terminal.ownerShell ? <div className="owner-terminal-start">
               <button type="button" className="text-button" onClick={() => void onAction(window.agentrix.startTerminal(terminal.id))}><TerminalIcon size={13} />{t('打开终端')}</button>
@@ -110,7 +129,7 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
             // No session yet: the conversation with its message box. The orchestrator seat's CLI starts here once this split is the one in use of an
             // expanded project, or with the owner's first message.
             : <LeadStart terminalId={terminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={projectVisible && focused && selected === terminal.id}
-              error={terminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={target => onOpenLink(project.id, target)} />}
+              error={terminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError} onOpenLink={openLink} />}
           {projectVisible && visibleIds.has(terminal.id) && roleNotice?.terminalId === terminal.id
             && <NativeToast text={roleNotice.message} onDismiss={roleNotice.dismiss} onShown={roleNotice.onShown} />}
         </div>}</WithHandoff>
@@ -121,6 +140,6 @@ export function ProjectTerminals({ project, visible: projectVisible = true, paus
         box for the card, whichever pane it starts in: the split its own start adds must not mount it anew and drop its words and its notice. */}
     {!focused && !visible.length && <LeadStart terminalId={launcherTerminal.id} projectId={project.id} kind={project.kind} agents={agents} armed={false} split
       error={launcherTerminal.error} onAction={onAction} onNewTerminal={() => void newTerminal()} onError={onError}
-      onOpenLink={target => onOpenLink(project.id, target)} runningCount={runningCount} onExpand={onExpand} />}
+      onOpenLink={openLink} runningCount={runningCount} onExpand={onExpand} />}
   </div>;
 }

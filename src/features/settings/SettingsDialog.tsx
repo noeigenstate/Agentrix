@@ -1,11 +1,11 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   ArrowsOutSimple, Terminal as TerminalIcon, Power, ArrowCounterClockwise, Monitor, Cpu, Info, Globe,
   MagnifyingGlassPlus, BookOpen, FloppyDisk, Palette, Robot, Keyboard, ImageSquare, ArrowLeft, X,
 } from '@phosphor-icons/react';
 import type { AgentsState, AppUpdateState, Project, Settings, Workspace } from '../../shared/types';
 import { VoiceSettings } from '../voice/VoiceSettings';
-import { currentLanguage, t } from '../../shared/i18n';
+import { t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
 import { ShortcutSettings } from '../shortcuts/ShortcutSettings';
 import { AgentsSettings } from '../agents/AgentsSettings';
@@ -18,6 +18,66 @@ import { Select } from '../../shared/Select';
 import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
 import { steps as ZOOM_STEPS } from '../../../electron/window-zoom.json';
+
+type PageProps = { settings: Settings; update: (patch: Partial<Settings>) => void };
+
+// The appearance page's rows; 管理… opens the project thumbnails in its place.
+function appearanceRows({ settings, update, uiZoom, openImages }: PageProps & { uiZoom?: Workspace['uiZoom']; openImages: () => void }) {
+  return <>
+    <ThemeSetting theme={settings.theme} update={theme => update({ theme })} />
+    <label className="setting-row"><span><Globe size={19} /><span><b>{t('语言')}</b><small>{t('界面与提示的语言')}</small></span></span>
+      <Select label={t('语言')} value={settings.language} onChange={value => update({ language: value as Settings['language'] })}
+        options={[{ value: 'zh', label: '中文' }, { value: 'en', label: 'English' }]} /></label>
+    <label className="setting-row"><span><MagnifyingGlassPlus size={19} /><span><b>{t('界面缩放')}</b>
+      <small>{t('界面和文字按同一比例缩放；自动：按当前显示器调整')}</small></span></span>
+      <Select label={t('界面缩放')} value={settings.uiZoom === null ? 'auto' : String(settings.uiZoom)}
+        onChange={value => update({ uiZoom: value === 'auto' ? null : Number(value) })}
+        options={[{ value: 'auto', label: settings.uiZoom === null ? t('自动（当前 {n}%）', { n: uiZoom ?? 100 }) : t('自动') },
+          ...ZOOM_STEPS.map(step => ({ value: String(step), label: `${step}%` }))]} /></label>
+    <UserAvatarSetting avatar={settings.userAvatar} update={userAvatar => update({ userAvatar })} />
+    <div className="setting-row" data-project-images-setting><span><ImageSquare size={19} /><span><b>{t('项目缩略图')}</b>
+      <small>{t('自动选择、固定图片与原有编号')}</small></span></span>
+      <button type="button" className="button secondary" data-project-images-open onClick={openImages}>{t('管理…')}</button></div>
+    <label className="setting-row"><span><Cpu size={19} /><span><b>{t('终端渲染')}</b>
+      <small>{t('GPU 加速：用显卡绘制终端文字，助手工作时处理器占用低得多；如果终端显示异常，改用兼容模式')}</small></span></span>
+      <Select label={t('终端渲染')} value={settings.terminalRenderer} onChange={value => update({ terminalRenderer: value as Settings['terminalRenderer'] })}
+        options={[{ value: 'gpu', label: t('GPU 加速') }, { value: 'dom', label: t('兼容模式') }]} /></label>
+    <label className="setting-row"><span><ArrowsOutSimple size={19} /><span><b>{t('界面动画')}</b><small>{t('窗口平滑放大；默认不受 Windows“动画效果”开关影响')}</small></span></span>
+      <Select label={t('界面动画')} value={settings.focusAnimation} onChange={value => update({ focusAnimation: value as Settings['focusAnimation'] })}
+        options={[{ value: 'smooth', label: t('开启') }, { value: 'system', label: t('跟随系统') }, { value: 'off', label: t('关') }]} /></label>
+    <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字号')}</b><small>{t('全屏与网格共用字号')}</small></span></span>
+      <Select label={t('终端字号')} value={String(settings.fontSize)} onChange={value => update({ fontSize: Number(value) })}
+        options={[10, 11, 12, 13, 14, 16, 18, 20].map(n => ({ value: String(n), label: `${n} px` }))} /></label>
+    <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字重')}</b><small>{t('文字偏细时可提高字重；不改变终端内容和字号')}</small></span></span>
+      <Select label={t('终端字重')} value={String(settings.terminalFontWeight)}
+        onChange={value => update({ terminalFontWeight: Number(value) as Settings['terminalFontWeight'] })}
+        options={[{ value: '400', label: t('标准') }, { value: '500', label: t('中等') }, { value: '600', label: t('更醒目') }]} /></label>
+    <TerminalFontSettings settings={settings} update={update} />
+  </>;
+}
+
+// The terminal and editing page's rows.
+function terminalRows({ settings, update, localShell }: PageProps & { localShell: Workspace['localShell'] }) {
+  return <>
+    {(localShell || !isMac) && <label className="setting-row">
+      <span><TerminalIcon size={19} /><span><b>{t('终端')}</b><small>{t('新开或重启的本地终端使用；SSH 项目始终使用 Bash')}</small></span></span>
+      <Select label={t('终端')} value={localShell ? localShell.kind : settings.shell} onChange={value => update({ shell: value as Settings['shell'] })} options={localShell
+        ? [{ value: 'bash', label: 'Bash' }, { value: 'zsh', label: localShell.zsh ? 'zsh' : t('zsh（未安装）'), disabled: !localShell.zsh }]
+        : [{ value: 'powershell', label: 'PowerShell' }, { value: 'cmd', label: t('命令提示符 (cmd)') }]} /></label>}
+    <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('启动时恢复工作')}</b>
+      <small>{t('重新打开上次的项目，助手接着最近的对话；被中断的任务自动发送“继续”')}</small></span></span>
+      <input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
+    <label className="setting-row"><span><Monitor size={19} /><span><b>{t('关闭到托盘')}</b><small>{t('关闭窗口后，终端和任务继续运行')}</small></span></span>
+      <input type="checkbox" checked={settings.closeToTray} onChange={e => update({ closeToTray: e.target.checked })} /></label>
+    <label className="setting-row">
+      <span><FloppyDisk size={19} /><span><b>{t('自动保存')}</b>
+        <small>{t('停止输入约 1 秒后、切换文件或离开窗口时保存编辑中的文件；关闭后按 {key} 保存', { key: commandShortcut('S') })}</small>
+      </span></span>
+      <input type="checkbox" checked={settings.autoSave} onChange={event => update({ autoSave: event.target.checked })} />
+    </label>
+    <VoiceSettings settings={settings} update={update} />
+  </>;
+}
 
 export function SettingsDialog({ settings, projects = [], projectId, uiZoom, localShell, agents, onAgents, initialSection, focusOnOpen = false, updates, onCheckUpdate, onInstallUpdate, onDownloadPage, onGuide, close, update, quit }: {
   localShell: Workspace['localShell']; agents: AgentsState | null; onAgents: (state: AgentsState) => void; initialSection: string; focusOnOpen?: boolean;
@@ -47,6 +107,15 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
     const index = sections.findIndex(section => section.id === current.id), next = sections[(index + (event.key === 'ArrowDown' ? 1 : sections.length - 1)) % sections.length];
     choose(next.id); dialog.current?.querySelector<HTMLElement>(`[data-settings-tab="${next.id}"]`)?.focus();
   };
+  // A switch changes only which page shows: each page kept mounted is built again only when what it shows changes, so React skips the
+  // hidden ones. t() reads the language, so a page that takes no settings follows it; openImages only sets state and scrolls the pane.
+  const language = settings.language, agentsShown = current.id === 'agents';
+  const openImages = () => { setProjectImages(true); pane.current?.scrollTo({ top: 0 }); };
+  const appearance = useMemo(() => appearanceRows({ settings, update, uiZoom, openImages }), [settings, update, uiZoom]);
+  const terminal = useMemo(() => terminalRows({ settings, update, localShell }), [settings, update, localShell]);
+  const agentsPage = useMemo(() => <AgentsSettings agents={agents} onChange={onAgents} visible={agentsShown} />, [agents, onAgents, agentsShown, language]);
+  const about = useMemo(() => <AboutSettings updates={updates} onCheck={onCheckUpdate} onInstall={onInstallUpdate} onDownloadPage={onDownloadPage} />,
+    [updates, onCheckUpdate, onInstallUpdate, onDownloadPage, language]);
   return <dialog className="settings-dialog settings-paned" ref={dialog} onCancel={close} onClick={event => { if (event.target === event.currentTarget) close(); }}>
     <div className="settings-shell">
       <aside className="settings-sidebar">
@@ -61,39 +130,12 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
           <button type="button" className="icon-button settings-close" aria-label={t('关闭设置')} title={t('关闭设置')} onClick={close}><X size={18} /></button>
         </header>
         <div className="settings-pane" ref={pane}>
-      <section className="settings-section" id="settings-appearance" aria-label={t('外观')} hidden={current.id !== 'appearance' || projectImages}>
-      <ThemeSetting theme={settings.theme} update={theme => update({ theme })} />
-      <label className="setting-row"><span><Globe size={19} /><span><b>{t('语言')}</b><small>{t('界面与提示的语言')}</small></span></span><Select label={t('语言')} value={settings.language} onChange={value => update({ language: value as Settings['language'] })} options={[{ value: 'zh', label: '中文' }, { value: 'en', label: 'English' }]} /></label>
-      <label className="setting-row"><span><MagnifyingGlassPlus size={19} /><span><b>{t('界面缩放')}</b><small>{t('界面和文字按同一比例缩放；自动：按当前显示器调整')}</small></span></span><Select label={t('界面缩放')} value={settings.uiZoom === null ? 'auto' : String(settings.uiZoom)} onChange={value => update({ uiZoom: value === 'auto' ? null : Number(value) })} options={[{ value: 'auto', label: settings.uiZoom === null ? t('自动（当前 {n}%）', { n: uiZoom ?? 100 }) : t('自动') }, ...ZOOM_STEPS.map(step => ({ value: String(step), label: `${step}%` }))]} /></label>
-      <UserAvatarSetting avatar={settings.userAvatar} update={userAvatar => update({ userAvatar })} />
-      <div className="setting-row" data-project-images-setting><span><ImageSquare size={19} /><span><b>{t('项目缩略图')}</b><small>{t('自动选择、固定图片与原有编号')}</small></span></span><button type="button" className="button secondary" data-project-images-open onClick={() => { setProjectImages(true); pane.current?.scrollTo({ top: 0 }); }}>{t('管理…')}</button></div>
-      <label className="setting-row"><span><Cpu size={19} /><span><b>{t('终端渲染')}</b><small>{t('GPU 加速：用显卡绘制终端文字，助手工作时处理器占用低得多；如果终端显示异常，改用兼容模式')}</small></span></span><Select label={t('终端渲染')} value={settings.terminalRenderer} onChange={value => update({ terminalRenderer: value as Settings['terminalRenderer'] })} options={[{ value: 'gpu', label: t('GPU 加速') }, { value: 'dom', label: t('兼容模式') }]} /></label>
-      <label className="setting-row"><span><ArrowsOutSimple size={19} /><span><b>{t('界面动画')}</b><small>{t('窗口平滑放大；默认不受 Windows“动画效果”开关影响')}</small></span></span><Select label={t('界面动画')} value={settings.focusAnimation} onChange={value => update({ focusAnimation: value as Settings['focusAnimation'] })} options={[{ value: 'smooth', label: t('开启') }, { value: 'system', label: t('跟随系统') }, { value: 'off', label: currentLanguage() === 'en' ? 'Off' : '关闭' }]} /></label>
-      <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字号')}</b><small>{t('全屏与网格共用字号')}</small></span></span><Select label={t('终端字号')} value={String(settings.fontSize)} onChange={value => update({ fontSize: Number(value) })} options={[10, 11, 12, 13, 14, 16, 18, 20].map(n => ({ value: String(n), label: `${n} px` }))} /></label>
-      <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端字重')}</b><small>{t('文字偏细时可提高字重；不改变终端内容和字号')}</small></span></span><Select label={t('终端字重')} value={String(settings.terminalFontWeight)} onChange={value => update({ terminalFontWeight: Number(value) as Settings['terminalFontWeight'] })} options={[{ value: '400', label: t('标准') }, { value: '500', label: t('中等') }, { value: '600', label: t('更醒目') }]} /></label>
-      <TerminalFontSettings settings={settings} update={update} />
-      </section>
+      <section className="settings-section" id="settings-appearance" aria-label={t('外观')} hidden={current.id !== 'appearance' || projectImages}>{appearance}</section>
       <section className="settings-section" id="settings-project-images" aria-label={t('项目缩略图')} hidden={current.id !== 'appearance' || !projectImages}>
         {projectImages && <><button type="button" className="text-button" data-project-images-back onClick={() => choose('appearance')}><ArrowLeft size={15} />{t('返回外观')}</button><ProjectImagesSettings projects={projects} /></>}
       </section>
-      <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>
-      {(localShell || !isMac) && <label className="setting-row"><span><TerminalIcon size={19} /><span><b>{t('终端')}</b><small>{t('新开或重启的本地终端使用；SSH 项目始终使用 Bash')}</small></span></span>
-        <Select label={t('终端')} value={localShell ? localShell.kind : settings.shell} onChange={value => update({ shell: value as Settings['shell'] })} options={localShell
-          ? [{ value: 'bash', label: 'Bash' }, { value: 'zsh', label: localShell.zsh ? 'zsh' : t('zsh（未安装）'), disabled: !localShell.zsh }]
-          : [{ value: 'powershell', label: 'PowerShell' }, { value: 'cmd', label: t('命令提示符 (cmd)') }]} /></label>}
-      <label className="setting-row"><span><ArrowCounterClockwise size={19} /><span><b>{t('启动时恢复工作')}</b><small>{t('重新打开上次的项目，助手接着最近的对话；被中断的任务自动发送“继续”')}</small></span></span><input type="checkbox" checked={settings.restoreSessions} onChange={event => update({ restoreSessions: event.target.checked })} /></label>
-      <label className="setting-row"><span><Monitor size={19} /><span><b>{t('关闭到托盘')}</b><small>{t('关闭窗口后，终端和任务继续运行')}</small></span></span><input type="checkbox" checked={settings.closeToTray} onChange={e => update({ closeToTray: e.target.checked })} /></label>
-      <label className="setting-row">
-        <span><FloppyDisk size={19} /><span><b>{t('自动保存')}</b>
-          <small>{t('停止输入约 1 秒后、切换文件或离开窗口时保存编辑中的文件；关闭后按 {key} 保存', { key: commandShortcut('S') })}</small>
-        </span></span>
-        <input type="checkbox" checked={settings.autoSave} onChange={event => update({ autoSave: event.target.checked })} />
-      </label>
-      <VoiceSettings settings={settings} update={update} />
-      </section>
-      <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={current.id !== 'agents'}>
-      <AgentsSettings agents={agents} onChange={onAgents} visible={current.id === 'agents'} />
-      </section>
+      <section className="settings-section" id="settings-terminal" aria-label={t('终端与编辑')} hidden={current.id !== 'terminal'}>{terminal}</section>
+      <section className="settings-section" id="settings-agents" aria-label={t('编码助手')} hidden={!agentsShown}>{agentsPage}</section>
       {current.id === 'runtime' && <section className="settings-section" id="settings-runtime" aria-label={t('运行方式')}>
         <AgentRuntimeSettings projectId={projectId} focusOnOpen={focusOnOpen}
           codexPermissions={settings.codexPermissions} onCodexPermissions={codexPermissions => update({ codexPermissions })}
@@ -102,9 +144,7 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
           claudeBackgroundTasks={settings.claudeBackgroundTasks} onClaudeBackgroundTasks={claudeBackgroundTasks => update({ claudeBackgroundTasks })} />
       </section>}
       {current.id === 'shortcuts' && <ShortcutSettings settings={settings} update={update} />}
-      <section className="settings-section" id="settings-about" aria-label={t('更新与关于')} hidden={current.id !== 'about'}>
-      <AboutSettings updates={updates} onCheck={onCheckUpdate} onInstall={onInstallUpdate} onDownloadPage={onDownloadPage} />
-      </section>
+      <section className="settings-section" id="settings-about" aria-label={t('更新与关于')} hidden={current.id !== 'about'}>{about}</section>
         </div>
       </div>
     </div>

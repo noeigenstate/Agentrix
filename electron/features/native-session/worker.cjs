@@ -190,34 +190,53 @@ async function continueDeniedTurn(approval, runtime, { denied, ready, mark }) {
   } catch { return false; /* The completed turn remains the result when the continuation cannot be sent. */ }
 }
 
+const TURN_NEUTRAL = new Set(['end_turn', 'cancelled', 'missing_stop_reason']);
+function eventFailureReason(event) {
+  if (event.type === 'error' && !event.replay && typeof event.payload?.code === 'string' && event.payload.code) return event.payload.code;
+  if (event.type === 'turn.completed' && event.payload.status !== 'completed') {
+    const reason = (typeof event.payload.error === 'string' && event.payload.error)
+      || (typeof event.payload.terminalReason === 'string' && event.payload.terminalReason) || null;
+    if (reason && !TURN_NEUTRAL.has(reason)) return reason;
+  }
+  return null;
+}
+function workerOutcome(status, reason, cancelled) {
+  return status === 'completed' || cancelled === 'stop' || !reason ? { status } : { status, reason, detail: reason };
+}
+function stateFinishReason(state, payloadReason, failureReason) {
+  return (typeof payloadReason === 'string' && payloadReason) || failureReason || (state === 'disconnected' ? 'disconnected' : null);
+}
+
 async function driveWorker({ spec, payload, stream, create, approval, initialImages = payload.images, initialConsume = null, resolveImageRef = null }) {
-  let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed';
+  let finish, finishRequested = false, done = false, state = 'starting', outcome = 'failed', failureReason = null;
   let runtime, closing, cancelled, refusal, continued = false;
   const pendingConsume = new Map();
   const consumeFor = id => { const fn = pendingConsume.get(id); if (!fn) return; pendingConsume.delete(id); try { fn(); } catch {} };
   const close = () => runtime && (closing ??= Promise.resolve().then(() => runtime.close()));
   const ended = () => !runtime || cancelled || ['failed', 'stopped', 'stopping', 'disconnected'].includes(state);
   const cancelStatus = () => cancelled === 'stop' ? 'interrupted' : 'failed';
+  const resultOf = (status, reason = failureReason) => workerOutcome(status, reason, cancelled);
   const completed = new Promise(resolve => { finish = resolve; });
   const onEvent = event => {
     if (event.type === 'input.receipt' && event.payload?.status === 'consumed') consumeFor(event.payload.clientMessageId);
-    if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; }
-    if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; }
+    if (event.type === 'turn.started') { done = false; finishRequested = false; refusal = null; failureReason = null; }
+    else if (event.type === 'error') failureReason = eventFailureReason(event) || failureReason;
+    else if (event.type === 'turn.completed') { done = true; outcome = event.payload.status; failureReason ??= eventFailureReason(event); }
     // Control can be delivered synchronously while emit handles turn.completed.
     stream.emit(event);
     if (event.type === 'request.resolved' && !event.replay) refusal ??= approval?.publishRefusal(event);
-    if (event.type === 'session.state') {
-      state = event.payload.state;
-      if (state === 'idle' && done && (!stream.supportsFinish || finishRequested)) finish({ status: outcome });
-      if (state === 'stopped') finish({ status: cancelled ? cancelStatus() : done ? outcome : 'failed' });
-      if (['failed', 'disconnected'].includes(state)) finish({ status: 'failed' });
-    }
+    if (event.type !== 'session.state') return;
+    state = event.payload.state;
+    const reason = stateFinishReason(state, event.payload.reason, failureReason);
+    if (state === 'idle' && done && (!stream.supportsFinish || finishRequested)) finish(resultOf(outcome));
+    else if (state === 'stopped') finish(resultOf(cancelled ? cancelStatus() : done ? outcome : 'failed', reason));
+    else if (['failed', 'disconnected'].includes(state)) finish(resultOf('failed', reason));
   };
   const unsubscribe = stream.onControl(async controlMessage => {
     if (controlMessage.type === 'disconnect' || controlMessage.type === 'stop') {
       cancelled ??= controlMessage.type;
       try { await close(); return 'delivered'; }
-      finally { finish({ status: cancelStatus() }); }
+      finally { finish(resultOf(cancelStatus())); }
     }
     if (controlMessage.type === 'finish') {
       if (!done) return { status: 'queued' };
@@ -231,38 +250,36 @@ async function driveWorker({ spec, payload, stream, create, approval, initialIma
       }
       finishRequested = true;
       if (state !== 'idle' || !done) return { status: 'queued' };
-      finish({ status: outcome }); return { status: 'delivered' };
+      finish(resultOf(outcome)); return { status: 'delivered' };
     }
     if (controlMessage.type === 'intervene') {
       return deliverWorkerIntervene(controlMessage, { spec, resolveImageRef, ended, send: input => runtime.send(input), consumeFor, pendingConsume,
         markPending: () => { const previous = { done, finishRequested }; finishRequested = false; done = false; return previous; },
-        restore: previous => { done = previous.done; finishRequested = previous.finishRequested; if (state === 'idle' && done && finishRequested) finish({ status: outcome }); } });
+        restore: previous => { done = previous.done; finishRequested = previous.finishRequested; if (state === 'idle' && done && finishRequested) finish(resultOf(outcome)); } });
     }
     return 'rejected';
   });
   try {
-    try {
-      runtime = await create(onEvent);
-      if (cancelled) return await completed;
-      await runtime[payload.resume ? 'resume' : 'start'](spec);
-      if (cancelled) return await completed;
-      const startMessageId = randomUUID();
-      if (initialConsume) pendingConsume.set(startMessageId, initialConsume);
-      const receipt = await runtime.send({ clientMessageId: startMessageId, text: payload.prompt, images: initialImages });
-      if (receipt?.status === 'consumed') consumeFor(startMessageId);
-      if (receipt?.status === 'rejected') {
-        pendingConsume.delete(startMessageId);
-        if (initialImages?.length) {
-          const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
-          throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
-        }
-        if (approval) finish({ status: 'failed' });
+    runtime = await create(onEvent);
+    if (cancelled) return await completed;
+    await runtime[payload.resume ? 'resume' : 'start'](spec);
+    if (cancelled) return await completed;
+    const startMessageId = randomUUID();
+    if (initialConsume) pendingConsume.set(startMessageId, initialConsume);
+    const receipt = await runtime.send({ clientMessageId: startMessageId, text: payload.prompt, images: initialImages });
+    if (receipt?.status === 'consumed') consumeFor(startMessageId);
+    if (receipt?.status === 'rejected') {
+      pendingConsume.delete(startMessageId);
+      if (initialImages?.length) {
+        const code = receipt.reason?.includes('没有提供图片输入') ? 'image_unsupported' : 'image_rejected';
+        throw Object.assign(new Error(receipt.reason || '这个角色收不了图片：当前会话拒绝了附件。'), { code });
       }
-    } catch (error) {
-      if (cancelled) return await completed;
-      throw error;
+      if (approval) finish(resultOf('failed', receipt.reason || 'input_rejected'));
     }
     return await completed;
+  } catch (error) {
+    if (cancelled) return await completed;
+    throw error;
   } finally {
     // Unconsumed broker image refs stay stashed so an automatic --resume segment can still resolve them.
     pendingConsume.clear(); unsubscribe?.(); await close();

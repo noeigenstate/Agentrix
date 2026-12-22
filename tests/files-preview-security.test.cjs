@@ -182,3 +182,37 @@ test('preview root is resolved once and a root replacement cannot change the con
   await assert.rejects(resources.resolve(view.url), /escaped/);
   assert.equal(rootReads, 1);
 });
+
+test('capturePage guards protocol unhandle with handled so prior setup and capture errors are never masked', async () => {
+  const scenarios = [
+    { name: 'invalid URL before handle', url: 'not-a-valid-url', expected: /Invalid URL/, expectUnhandle: 0 },
+    { name: 'handle throws', url: 'project-preview://outside/page.html', failHandle: true, expected: /handle failed/, expectUnhandle: 0 },
+    { name: 'load fails and unhandle throws', url: 'project-preview://outside/page.html', failLoad: true, failUnhandle: true, expected: /load failed/, expectUnhandle: 1 },
+  ];
+  for (const scenario of scenarios) {
+    let unhandles = 0, lastFilter = null;
+    class Window {
+      constructor() {
+        const session = {
+          protocol: {
+            handle() { if (scenario.failHandle) throw new Error('handle failed'); },
+            unhandle() { unhandles++; if (scenario.failUnhandle) throw new Error('unhandle failed'); },
+          },
+          webRequest: { onBeforeRequest: (_arg, fn) => { lastFilter = fn; } },
+        };
+        this.webContents = Object.assign(new EventEmitter(), {
+          session, setWindowOpenHandler() {}, setAudioMuted() {}, setWebRTCIPHandlingPolicy() {},
+        });
+      }
+      async loadURL() { if (scenario.failLoad) throw new Error('load failed'); }
+      isDestroyed() { return this.destroyed === true; }
+      destroy() { this.destroyed = true; }
+    }
+    const capture = createPageCapture(Window, { settle: 0 });
+    await assert.rejects(capture(scenario.url, { isOutsideUrl: () => true, hasUrl: () => false }), scenario.expected, scenario.name);
+    assert.equal(unhandles, scenario.expectUnhandle, scenario.name);
+    let blocked;
+    lastFilter({ url: 'https://example.invalid' }, result => { blocked = result.cancel; });
+    assert.equal(blocked, true, scenario.name);
+  }
+});

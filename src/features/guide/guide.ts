@@ -3,7 +3,12 @@
 // A beta may mark its additions with group: "new"; the list then shows them under their own heading and the rest under "earlier betas".
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
-  { title: "长回复更顺", text: "长回复输出时不再闪回纯文本，切到源码和“已复制”的状态在继续输出时保留，带美元符号的命令不再被当成公式。", highlight: true },
+  { title: "发消息不跳动", text: "跟在对话底部发消息和收到首条回复时画面不再突然上跳，超长消息的省略提示在英文界面也会显示为英文。", group: "new", highlight: true },
+  { title: "查找与切换更顺", text: "代码编辑器的页内查找、超大改动对比、切换设置分类和多个项目并排工作时明显减少卡顿，后台多角色并发时主界面响应更轻快。", group: "new" },
+  { title: "团队状态更准", text: "成员持续工作超过 30 分钟不会被误切断，主动停止不再亮红点盖过仍在运行的副本，失败原因改用易懂的文字说明。", group: "new" },
+  { title: "界面对比更清", text: "代码对比的行号在深浅主题下都更清晰，长项目名不再把分支标签挤成省略号，窄窗口下的语音设置、模型弹窗与成员右键菜单不再截断或重复。", group: "new" },
+  { title: "焦点与提示更稳", text: "切进文件编辑器会正确释放终端焦点，关过一次权限提示不会屏蔽后续新提示，额度与启动状态不再被晚到的旧数据覆盖，拖拽异常也不会卡住布局。", group: "new" },
+  { title: "长回复更顺", text: "长回复输出时不再闪回纯文本，切到源码和“已复制”的状态在继续输出时保留，带美元符号的命令不再被当成公式。" },
   { title: "翻历史不跳", text: "往上翻更早的对话时不再丢页或突然跳走，晚到的图片不会把内容顶开，按翻页键也不会被拉回底部。" },
   { title: "草稿不再丢", text: "卡片在后台时被拒收的消息会回到未发送草稿，新建对话或断线重连后也还在；拒收原因只显示一次。" },
   { title: "排队消息更准", text: "相同文字的排队消息不会被误删，也不会提前提示完成；只发图片的排队消息不再一直卡在队列里。" },

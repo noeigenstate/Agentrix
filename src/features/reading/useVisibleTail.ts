@@ -12,8 +12,9 @@ type ConversationBlock = { kind: 'message'; entry: ConversationEntry } | { kind:
 type AgentTurn = { kind: 'agent'; id: string; at: number; openedAt?: number; told?: string; blocks: ConversationBlock[] };
 type ConversationTurn = { kind: 'user'; entry: ConversationEntry } | AgentTurn;
 export const VISIBLE_TAIL_PAGE = 40;
-// The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top, and back to
-// the opening window once the owner is at the end with more than this many drawn.
+// The main conversation's window, in blocks it shows: about two screens when it opens, a page more each time the owner reaches its top. Its first
+// block stays while messages arrive, followed or not, so nothing above the view is taken out under the reader; once the owner is at the end with
+// more than COMPACT_VISIBLE drawn, it goes back to the opening window, once.
 export const INITIAL_VISIBLE = 16, PAGE_VISIBLE = 12, COMPACT_VISIBLE = 120;
 export const blockId = (block: ConversationBlock) => block.kind === 'message' ? block.entry.id : block.id;
 // Node.ELEMENT_NODE and Node.DOCUMENT_POSITION_DISCONNECTED, PRECEDING, FOLLOWING and CONTAINED_BY, read without a DOM.
@@ -174,8 +175,11 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
   // commit: the window a commit drew, by its count, so the page's own commit is told from those before it.
   const prepend = useRef<{ commit: (count: number) => void; cancel: () => void } | null>(null);
   const count = page.conversation === conversation ? page.count : INITIAL_VISIBLE;
-  const first = !stuck && previous.current.conversation === conversation ? previous.current.first : undefined;
+  const first = previous.current.conversation === conversation ? previous.current.first : undefined;
   const tail = visibleTail(grouped, count, first === undefined ? undefined : block => blockId(block) === first, shownBlock);
+  const shown = tail.visible.filter(shownBlock).length;
+  // The messages the last commit drew, read by a page that lands after later renders.
+  const drawnShown = useRef(shown);
   useLayoutEffect(() => {
     prepend.current?.cancel();
     return () => prepend.current?.cancel();
@@ -184,9 +188,14 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     if (stuck) prepend.current?.cancel();
     else prepend.current?.commit(count);
     previous.current = { conversation, first: tail.visible[0] ? blockId(tail.visible[0]) : undefined };
+    drawnShown.current = shown;
   });
-  // Back at the end with a long window drawn, it shrinks to the opening one; what leaves is a page away above.
-  useLayoutEffect(() => { if (stuck && count > COMPACT_VISIBLE) setPage({ conversation, count: INITIAL_VISIBLE }); }, [stuck, count, conversation]);
+  // Back at the end with a long window drawn (pages above or messages that arrived), it shrinks to the opening one; what leaves is a page away above.
+  useLayoutEffect(() => {
+    if (!stuck || shown <= COMPACT_VISIBLE) return;
+    previous.current = { conversation, first: undefined };
+    setPage({ conversation, count: INITIAL_VISIBLE });
+  }, [stuck, shown, conversation]);
   const showEarlier = () => {
     const node = container.current;
     if (!node || remote?.loading || !tail.earlier && !remote?.hasEarlier) return Promise.resolve();
@@ -195,11 +204,11 @@ export function useVisibleTail(grouped: readonly ConversationBlock[], conversati
     const request = { commit: (drawn: number) => hold.commit(drawn >= wanted), cancel: () => { hold.stop(); if (prepend.current === request) prepend.current = null; } };
     prepend.current = request;
     holdPosition();
-    // Release the streaming anchor for this prepend, then save the newly revealed first block.
-    previous.current = { conversation, first: undefined };
     // A page more of what is held here first; only once all of it is drawn does the remote source give older entries, which then join the window.
-    const more = () => { wanted = tail.visible.filter(shownBlock).length + PAGE_VISIBLE; setPage({ conversation, count: wanted }); hold.landed(); };
-    if (tail.earlier || !remote) { more(); return Promise.resolve(); }
+    // The window grows from the one drawn last (messages may have arrived while the remote page was on its way).
+    const more = () => { wanted = drawnShown.current + PAGE_VISIBLE; setPage({ conversation, count: wanted }); hold.landed(); };
+    // Release the streaming anchor only as the page is asked for: a render meanwhile (loading) keeps the window the reader sees.
+    if (tail.earlier || !remote) { previous.current = { conversation, first: undefined }; more(); return Promise.resolve(); }
     // The page joins the window whatever the reader did meanwhile; if they moved the view (a gesture ends the hold while the page is on its way), it
     // lands held where they are now.
     return remote.loadEarlier().then(result => {

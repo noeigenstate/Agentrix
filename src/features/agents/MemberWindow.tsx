@@ -22,7 +22,7 @@ import { callSources, projectCalls, useClock, type CallRow } from './subagent-sp
 import { directoryMembers, markSeen, seatModel, teamRoles, useDirectorySeats, type Member } from './team-directory.ts';
 import {
   type MemberWindowRequest, type Missing, type TaskState, LOG_START, STATE_WORDS, atLogEnd, clockOf, countWords, isLiveRow, isLiveState,
-  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
+  isRemote, logAfterSteps, logScrolled, missingText, routeOf, runIdOf, stageMarks, stepMark, stoppedEnd, stepSections, stepText, taskKey, taskState, windowLayout, withTalk,
 } from './member-window.ts';
 import { useRunView } from './useRunView.ts';
 import { Markdown } from '../reading/feed-parts';
@@ -80,15 +80,15 @@ export function MemberWindow({ project, lead, request, onClose, onMention }: {
     const items = [...box.current?.querySelectorAll<HTMLElement>(FOCUSABLE) ?? []].filter(tabStop), at = items.indexOf(document.activeElement as HTMLElement);
     if (event.shiftKey && at <= 0) { event.preventDefault(); items.at(-1)?.focus(); } else if (!event.shiftKey && at === items.length - 1) { event.preventDefault(); items[0]?.focus(); }
   };
-  const shown = row || layout.pinned;
+  const shown = row || layout.pinned, status = headStatus(member, live, state === 'waiting');
   return <div className="member-window-overlay" onMouseDown={event => { if (event.target === event.currentTarget) onClose(true); }}>
     <div ref={box} className={`member-window${layout.list ? '' : ' is-single'}`} role="dialog" aria-modal="true" aria-labelledby={nameId} onKeyDown={keys}>
-      <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} live={live} waiting={state === 'waiting'}
+      <WindowHead id={nameId} name={name} seat={seat} member={member} row={row ?? layout.tasks[0] ?? null} info={info} status={status}
         onMention={member && !member.temporary ? () => onMention(seat) : undefined} onClose={() => onClose(true)} />
       {layout.list && <TaskList name={name} tasks={layout.tasks} selected={row} now={now} onPick={key => choose(key)} />}
       <section className="member-window-main">
         {shown ? <RunBody key={runId ?? (row ? taskKey(row) : 'none')} row={row} runId={runId} read={read} view={view} state={state} now={now}
-          pinned={layout.pinned} name={name} talk={talk} projectId={project.id} />
+          pinned={layout.pinned} name={name} talk={talk} projectId={project.id} headWords={status.words} />
           : <Idle model={seatModel(info, seat)} />}
       </section>
     </div>
@@ -102,16 +102,22 @@ function avatarOf(seat: string, row: CallRow | null, info: SeatsInfo | null) {
   return <Mark size={20} />;
 }
 
-// waiting: the shown run waits for the owner's confirmation, so the head is amber even before the member list knows it.
-function WindowHead({ id, name, seat, member, row, info, live, waiting, onMention, onClose }: {
-  id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; live: readonly CallRow[]; waiting: boolean;
+// The head's one mark and its words. waiting: the shown run waits for the owner's confirmation, so the head is amber even before the member list knows it.
+function headStatus(member: Member | null, live: readonly CallRow[], waiting: boolean) {
+  const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
+  const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
+  // A copy someone stopped never speaks for the head while another still runs (member-window stoppedEnd).
+  const lead = live.find(item => !item.item.failure || !stoppedEnd(item.item.failure)) ?? live[0];
+  const words = mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
+    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : lead ? t(STATE_WORDS[rowState(lead)]) : t('待命');
+  return { mark, words };
+}
+
+function WindowHead({ id, name, seat, member, row, info, status: { mark, words }, onMention, onClose }: {
+  id: string; name: string; seat: string; member: Member | null; row: CallRow | null; info: SeatsInfo | null; status: ReturnType<typeof headStatus>;
   onMention?: () => void; onClose: () => void;
 }) {
   const model = row ? [row.call.agent, callModelName(row.call), row.call.effort].filter(Boolean).join(' · ') : seatModel(info, seat);
-  const stuck = member?.stuck ?? null, presence = member?.presence ?? null;
-  const mark = memberMark({ awaiting: waiting || member?.status === 'awaiting', stuck: !!stuck || member?.status === 'failed', working: live.length > 0, presence });
-  const words = mark === 'awaiting' ? t('等你确认') : mark === 'stuck' && stuck ? stuckWords(stuck.stuck, Date.now(), t) : mark === 'offline' && presence ? offlineWords(presence, t)
-    : live.length > 1 ? t('{count} 个进行中', { count: live.length }) : live.length ? t(STATE_WORDS[rowState(live[0])]) : t('待命');
   const atLabel = t('在群聊里 @ {name}', { name: member?.name ?? name });
   return <header className="member-window-head">
     <span className={`member-window-avatar is-${mark}`} aria-hidden="true">{avatarOf(seat, row, info)}
@@ -151,9 +157,9 @@ function Idle({ model }: { model: string | null }) {
 }
 
 // The run: title, state and time, its stages, 经过 and counts on top; the report (once it ended), then the steps by stretch, below.
-function RunBody({ row, runId, read, view, state, now, pinned, name, talk, projectId }: {
+function RunBody({ row, runId, read, view, state, now, pinned, name, talk, projectId, headWords }: {
   row: CallRow | null; runId: string | null; read: ReturnType<typeof useRunView>; view: RunView | null; state: TaskState; now: number; pinned: boolean; name: string;
-  talk: readonly TalkMessage[]; projectId: string;
+  talk: readonly TalkMessage[]; projectId: string; headWords: string;
 }) {
   const title = row?.item.title ?? view?.title ?? '', live = isLiveState(state);
   const startedAt = row?.item.startedAt ?? view?.startedAt ?? null, time = durationOf(startedAt, live ? null : view?.endedAt ?? row?.item.endedAt ?? null, now);
@@ -161,10 +167,12 @@ function RunBody({ row, runId, read, view, state, now, pinned, name, talk, proje
   const steps = view?.steps ?? [], progress = view?.progress;
   // An ended run, or one whose start nobody recorded, has not just started.
   const counts = progress ? countWords(progress.counts, live ? now - (knownTime(startedAt) ?? 0) : Infinity, t) : [];
+  // The head already says the state when it says the same word: the title's tag keeps its colour and the time only.
+  const word = t(STATE_WORDS[state]) === headWords ? null : t(STATE_WORDS[state]);
   return <>
     <div className="member-window-top">
       <div className="member-window-title"><h2 title={title}>{title}</h2>
-        <span className={`member-window-tag ${DOT[state]}`}>{t(STATE_WORDS[state])}{time && <time>{time}</time>}</span></div>
+        {(word || time) && <span className={`member-window-tag ${DOT[state]}`}>{word}{time && <time>{time}</time>}</span>}</div>
       {pinned && <p className="member-window-sub">{t('从对话里打开的这一次任务')}</p>}
       {progress && steps.length > 0 && <Stages progress={progress} />}
       {counts.length > 0 && <p className="member-window-counts">{counts.map(word => <span key={word.key} className={word.bad ? 'is-bad' : undefined}>{word.text}</span>)}</p>}
@@ -243,7 +251,7 @@ function Log({ row, read, view, state, missing, name, time, talk, projectId }: {
     if (!live) return;
     if (follow.following && steps.length > before) node.scrollTop = node.scrollHeight;
     setFollow(current => logAfterSteps(current, steps.length - before));
-  }, [steps.length, read.loaded]);
+  }, [steps.length, read.loaded, live, follow.following]);
   // A run that ends while it is shown: its report or reason, now at the top, comes into view; the steps stay below it.
   const wasLive = useRef(live);
   useLayoutEffect(() => {

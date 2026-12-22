@@ -1,9 +1,9 @@
-import { useEffect, useState } from 'react';
+import { memo, useEffect, useState } from 'react';
 import { BookOpen, Cpu, MagicWand, Microphone } from '@phosphor-icons/react';
 import { useVoice } from './voice-input';
 import './voice-overlay.css';
 import type { Settings, VoiceCorrectorId, VoiceCorrectorState, VoiceGpuMode, VoiceHardwareState, VoiceState } from '../../shared/types';
-import { currentLanguage, t } from '../../shared/i18n';
+import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
 import { Select } from '../../shared/Select';
 
@@ -14,14 +14,15 @@ const MODEL_WORDS: Record<string, { kind: string; note: string }> = {
   'qwen3-1.7b': { kind: '旗舰 · 显卡高精度', note: '推荐 8 GB 以上独立显卡或 Apple Silicon' },
 };
 const CORRECTORS: { value: VoiceCorrectorId; label: string }[] = [
-  { value: 'off', label: '关闭' }, { value: 'qwen3-0.6b', label: '轻量纠错（Qwen3-0.6B，约 400 MB）' },
+  { value: 'off', label: '关' }, { value: 'qwen3-0.6b', label: '轻量纠错（Qwen3-0.6B，约 400 MB）' },
   { value: 'qwen3-1.7b', label: '高精度纠错（Qwen3-1.7B，约 1.1 GB · 推荐）' },
 ];
 const BACKENDS: Record<VoiceHardwareState['backend'], string> = { vulkan: 'Vulkan', metal: 'Metal', cpu: 'CPU' };
 const downloadSize = (bytes: number) => bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`;
 
-// Settings › 终端与编辑: the recognizer, graphics acceleration, the local correction model and the owner's hotwords.
-export function VoiceSettings({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
+// Settings › 终端与编辑: the recognizer, graphics acceleration, the local correction model and the owner's hotwords. Moving between categories
+// keeps the dialog's props, so the rows are not drawn again for it.
+export const VoiceSettings = memo(function VoiceSettings({ settings, update }: { settings: Settings; update: (patch: Partial<Settings>) => void }) {
   const { model: voice } = useVoice();
   const gpuMode = settings.voiceGpuMode ?? 'auto', corrector = settings.voiceCorrector ?? 'off';
   return <>
@@ -29,16 +30,16 @@ export function VoiceSettings({ settings, update }: { settings: Settings; update
     <div className="setting-row"><span><Cpu size={19} /><span><b>{t('显卡加速')}</b>{gpuMode === 'auto' && hardwareNote(voice?.hardware)}</span></span>
       <Select label={t('显卡加速')} value={gpuMode} onChange={value => update({ voiceGpuMode: value as VoiceGpuMode })}
         options={[{ value: 'auto', label: t('自动（优先显卡）') }, { value: 'cpu', label: t('仅用处理器') }]} /></div>
-    <div className="setting-row"><span><MagicWand size={19} /><span><b>{t('本地小模型实时纠错')}</b>
+    <div className="setting-row voice-model-row"><span><MagicWand size={19} /><span><b>{t('本地小模型实时纠错')}</b>
       <small>{t('结合当前项目文件名和热词，离线修正同音错字和编程术语，不上传云端。')}</small></span></span>
       <span className="voice-model-setting">
         <Select label={t('本地小模型实时纠错')} value={corrector} onChange={value => update({ voiceCorrector: value as VoiceCorrectorId })}
-          options={CORRECTORS.map(option => ({ value: option.value, label: option.value === 'off' && currentLanguage() === 'en' ? 'Off' : t(option.label) }))} />
+          options={CORRECTORS.map(option => ({ value: option.value, label: t(option.label) }))} />
         {corrector !== 'off' && voice?.corrector && <CorrectorStatus state={voice.corrector} choice={corrector} />}
       </span></div>
     <VoiceHotwordsSetting value={settings.voiceHotwords ?? ''} onSave={voiceHotwords => update({ voiceHotwords })} />
   </>;
-}
+});
 
 // What was found, as it is: the graphics backend and card, else why recognition runs on the processor.
 function hardwareNote(hardware: VoiceHardwareState | undefined) {
@@ -59,7 +60,7 @@ function VoiceModelRow({ voice, choice, onChoose }: { voice: VoiceState | null; 
     : <button type="button" className="button secondary small" title={chosen.error ? t(chosen.error) : undefined} onClick={() => void window.agentrix.prepareVoice()}>
       {chosen.phase === 'error' ? t('重试下载') : t('下载模型')}</button>;
   const words = chosen && MODEL_WORDS[chosen.id];
-  return <div className="setting-row"><span><Microphone size={19} /><span><b>{t('本地语音输入')}</b>
+  return <div className="setting-row voice-model-row"><span><Microphone size={19} /><span><b>{t('本地语音输入')}</b>
     <small>{t('按 {key} 或点击输入框旁的麦克风说话，按回车识别并插入输入框，Esc 取消', { key: shortcut('voice') })}</small>
     {words && <small className="voice-setting-note">{t(words.note)}</small>}</span></span>
     {chosen && voice && <span className="voice-model-setting">

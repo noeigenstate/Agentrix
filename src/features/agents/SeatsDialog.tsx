@@ -213,6 +213,9 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
   useEffect(() => { setRefreshed(null); rememberMoved(given); }, [given]);
 
   const info = refreshed ?? given;
+  // What the dialog shows now, for a save that ends after the render that started it.
+  const latest = useRef(info);
+  latest.current = info;
   const localRows = remote ? info.catalog.filter(row => row.family !== remoteCatalogAgent) : info.catalog;
   const catalog = withInstalled(localRows, info.installed, family => info.remoteRefusals?.[family] ?? t('{agent} 未安装', { agent: agentShortLabel(family) })).map(row => {
     const manifest = adapterOfModel(row.model).manifest, error = info.catalogErrors?.[row.family];
@@ -252,7 +255,7 @@ function useCatalog({ info: given, projectId, terminalId }: SeatsDialogProps) {
     }
   };
   useListAge(info.catalogAt);
-  return { info, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo, remote, remoteError,
+  return { info, latest, catalog, roles, label, notice, setNotice, refreshing, refresh, moved, alive, loadInfo, remote, remoteError,
     remoteRefusals: remote ? info.remoteRefusals ?? {} : {} };
 }
 
@@ -321,7 +324,7 @@ function keepDraft(info: SeatsInfo, draft: ScopeDraft) {
 // Saves the scope's draft, and holds a close asked for meanwhile until main answers: saved, the dialog goes; not saved, it stays with the
 // draft and the reason. `stay` takes that close back: the owner went on editing.
 function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (previous: Drafts) => Drafts) => void, { projectId, onError, onSaved, onClose }: SeatsDialogProps) {
-  const { info, alive, setNotice, loadInfo } = source;
+  const { latest, alive, setNotice, loadInfo } = source;
   const [sending, setSending] = useState<Sending>(null), [conflict, setConflict] = useState(false);
   const [slow, setSlow] = useState(false), [discarding, setDiscarding] = useState(false);
   const leaving = useRef(false), detached = useRef(false);
@@ -351,9 +354,10 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
     watch();
     const result = await request;
     const failure = result.ok ? '' : t('没有保存：{message}', { message: result.error ? routingError(result.error) : result.message });
+    let loaded: SeatsInfo | undefined;
     if (result.ok && alive.current && !detached.current && !leaving.current) {
       watch();
-      await loadInfo({ scope, config, base, digest: result.digest });
+      loaded = await loadInfo({ scope, config, base, digest: result.digest });
     }
     clearTimeout(timer.current);
     if (!alive.current || detached.current) { if (failure) onError(failure); return; }
@@ -363,6 +367,8 @@ function useSave(source: ReturnType<typeof useCatalog>, setDrafts: (change: (pre
       setNotice({ kind: 'error', text: failure });
     }
     if (scope === 'project') setConflict(!result.ok && result.error?.code === 'file-changed');
+    // Edits made while the save ran are weighed against the settings main answered with, not those on screen when it began.
+    const info = loaded ?? latest.current;
     setDrafts(previous => {
       const current = previous[scope];
       if (!current) return previous;
@@ -439,7 +445,6 @@ function routingNames(source: ReturnType<typeof useCatalog>, draft: ReturnType<t
 }
 
 function usePanels({ hasDrafts, saving, canReset, stale, discardShown, setDiscarding, leave, slow, stay }: ReturnType<typeof useDraft>) {
-  const [query, setQuery] = useState('');
   const [folds, setFolds] = useState<Record<string, boolean>>({});
   const [nowOpen, setNowOpen] = useState(false);
   const [paletteOpen, setPaletteOpen] = useState(false);
@@ -484,7 +489,7 @@ function usePanels({ hasDrafts, saving, canReset, stale, discardShown, setDiscar
     beforeDiscard.current = panel && active !== panel && panel.contains(active) ? active as HTMLElement : null;
     setDiscarding(true);
   };
-  return { nowOpen, setNowOpen, paletteOpen, setPaletteOpen, nowBox, nowButton, paletteBox, paletteButton, query, setQuery, folds, setFolds, dialog, keepButton, close };
+  return { nowOpen, setNowOpen, paletteOpen, setPaletteOpen, nowBox, nowButton, paletteBox, paletteButton, folds, setFolds, dialog, keepButton, close };
 }
 
 function useMenu({ catalog }: ReturnType<typeof useCatalog>, { setNowOpen }: ReturnType<typeof usePanels>) {
@@ -586,9 +591,13 @@ function choiceActions(
   return { assign, drop, submitCustom, edit };
 }
 
+const ghostAt = ({ x, y }: { x: number; y: number }) => `translate(${x}px, ${y}px)`;
+
 function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceActions>['drop']) {
   const [over, setOver] = useState<SlotId | null>(null);
-  const [ghost, setGhost] = useState<{ model: string; x: number; y: number } | null>(null);
+  // The lifted model renders once; the pointer moves its ghost through the ref, once a frame, without drawing the dialog again.
+  const [ghost, setGhost] = useState<string | null>(null);
+  const ghostBox = useRef<HTMLSpanElement>(null), pointer = useRef({ x: 0, y: 0 });
   const clear = useRef<(() => void) | null>(null);
   useEffect(() => () => clear.current?.(), []);
   const dragged = useRef(false);
@@ -599,11 +608,17 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
     dragged.current = false;
     if (event.button || !isAvailable(catalog, model)) return;
     const origin = { x: event.clientX, y: event.clientY, moved: false };
+    let frame = 0;
+    const paint = () => {
+      frame = 0;
+      if (ghostBox.current) ghostBox.current.style.transform = ghostAt(pointer.current);
+      setOver(slotAt(pointer.current.x, pointer.current.y) ?? null);
+    };
     const move = (next: PointerEvent) => {
       if (!origin.moved && Math.hypot(next.clientX - origin.x, next.clientY - origin.y) < 5) return;
-      origin.moved = true; dragged.current = true;
-      setGhost({ model, x: next.clientX, y: next.clientY });
-      setOver(slotAt(next.clientX, next.clientY) ?? null);
+      pointer.current = { x: next.clientX, y: next.clientY };
+      if (!origin.moved) { origin.moved = true; dragged.current = true; setGhost(model); }
+      frame ||= requestAnimationFrame(paint);
     };
     const end = (next: PointerEvent, cancelled: boolean) => {
       clear.current?.();
@@ -613,6 +628,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
     };
     const up = (next: PointerEvent) => end(next, false), cancel = (next: PointerEvent) => end(next, true);
     clear.current = () => {
+      cancelAnimationFrame(frame);
       window.removeEventListener('pointermove', move);
       window.removeEventListener('pointerup', up);
       window.removeEventListener('pointercancel', cancel);
@@ -622,7 +638,7 @@ function useModelDrag(catalog: SeatModel[], drop: ReturnType<typeof choiceAction
     window.addEventListener('pointerup', up);
     window.addEventListener('pointercancel', cancel);
   };
-  return { over, ghost, startDrag, dragged };
+  return { over, ghost, ghostBox, pointer, startDrag, dragged };
 }
 
 type EditorState = { id: string; initial: RoleConfig; existing?: TeamRole; idLocked?: boolean };
@@ -747,7 +763,11 @@ function useDialogState(props: SeatsDialogProps) {
   }, [review.visible]);
   const edits = choiceActions(source, draft, popup), drag = useModelDrag(source.catalog, edits.drop);
   const [tab, setTab] = useState<Tab>('team'), [memoryCount, setMemoryCount] = useState<number>();
-  const switchTab = (next: Tab) => { popup.setMenu(null); panels.setPaletteOpen(false); setTab(next); };
+  const switchTab = (next: Tab) => {
+    popup.setMenu(null); panels.setPaletteOpen(false);
+    if (next === 'memory') panels.setNowOpen(false);
+    setTab(next);
+  };
   const reorder = useReorder(!!draft.config.conductor && tab === 'team' && !review.visible, draft.scope, draft.team,
     ids => { roles.arrange(ids); return Promise.resolve(); }, ROLE_CARDS);
   const { dialog, nowOpen, nowButton, paletteOpen, paletteButton, setNowOpen, setPaletteOpen, close } = panels;
@@ -855,10 +875,10 @@ function RoleActions({ state, role, library }: DialogPart & { role: TeamRole; li
   </div>;
 }
 
-function RoleLibrary({ state, query, setQuery, filter, setFilter }: DialogPart & {
-  query: string; setQuery: (value: string) => void; filter: string; setFilter: (value: string) => void;
-}) {
+function RoleLibrary({ state }: DialogPart) {
   const { roles, enabled } = state.draft;
+  // The library's own search and filter: a key typed draws the library, not the dialog.
+  const [query, setQuery] = useState(''), [filter, setFilter] = useState('');
   const customCount = roles.filter(role => role.source === 'custom').length;
   const search = query.trim().toLocaleLowerCase();
   // Every role Agentrix ships is built in, the library's included; only the owner's own roles are not.
@@ -995,7 +1015,9 @@ function TeamChart({ state }: DialogPart) {
 function ModelPalette({ state }: DialogPart) {
   const { catalog, info } = state.source, { paletteBox, paletteButton, paletteOpen, setPaletteOpen } = state.panels;
   const { startDrag, ghost } = state.drag;
-  const { query, setQuery, folds, setFolds } = state.panels;
+  const { folds, setFolds } = state.panels;
+  // The search is the tray's own: a key typed draws the tray, not the dialog.
+  const [query, setQuery] = useState('');
   const searching = query.trim() !== '', groups = paletteGroups(catalog, query);
   const chip = (row: SeatModel, old = false) => {
     const off = !row.available, name = modelLabel(catalog, row.model, true);
@@ -1124,15 +1146,18 @@ function DialogToolbar({ state }: DialogPart) {
   return <div className="seats-toolbar">
     {!state.review.visible && <RoutingTabs tab={tab} tabs={tabs} choose={switchTab} counts={counts} />}
     <span className="seats-grow" />
-    <button type="button" ref={nowButton} className="seats-btn" data-now aria-expanded={nowOpen}
-      onClick={() => setNowOpen(!nowOpen)}>{t('本次对话')}<CaretDown size={16} aria-hidden="true" /></button>
-    <span className="seats-age" data-catalog-at title={catalogs.map(({ shortLabel, at }) => `${shortLabel} ${ageText(at)}`).join(' · ')}>
-      {t('模型列表 {age}', { age: ageText(latest) })}
-    </span>
-    <button type="button" className="seats-btn is-icon" data-refresh disabled={refreshing === 'manual'}
-      title={t('刷新模型列表')} aria-label={t('刷新模型列表')} onClick={() => { void refresh(); }}>
-      <ArrowsClockwise size={16} aria-hidden="true" />
-    </button>
+    {/* This conversation's seats and the model list are routing's: team memory has neither. */}
+    {tab !== 'memory' && <>
+      <button type="button" ref={nowButton} className="seats-btn" data-now aria-expanded={nowOpen}
+        onClick={() => setNowOpen(!nowOpen)}>{t('本次对话')}<CaretDown size={16} aria-hidden="true" /></button>
+      <span className="seats-age" data-catalog-at title={catalogs.map(({ shortLabel, at }) => `${shortLabel} ${ageText(at)}`).join(' · ')}>
+        {t('模型列表 {age}', { age: ageText(latest) })}
+      </span>
+      <button type="button" className="seats-btn is-icon" data-refresh disabled={refreshing === 'manual'}
+        title={t('刷新模型列表')} aria-label={t('刷新模型列表')} onClick={() => { void refresh(); }}>
+        <ArrowsClockwise size={16} aria-hidden="true" />
+      </button>
+    </>}
     {!state.review.visible && tab === 'team' && <button type="button" ref={paletteButton} className="seats-btn"
       data-palette-toggle aria-expanded={paletteOpen}
       aria-controls="seats-model-tray" onClick={() => setPaletteOpen(!paletteOpen)}>
@@ -1320,9 +1345,8 @@ export function SeatsDialog(props: SeatsDialogProps) {
   const state = useDialogState(props);
   const { catalog, label } = state.source, { working } = state.draft;
   const { dialog, nowOpen, paletteOpen, close } = state.panels, { menu } = state.popup;
-  const [query, setQuery] = useState(''), [filter, setFilter] = useState('');
   const { editor } = state.roles, { review } = state;
-  const { ghost } = state.drag, { tab, keys } = state;
+  const { ghost, ghostBox, pointer } = state.drag, { tab, keys } = state;
   return createPortal(
     <div className="seats-overlay" onMouseDown={event => { if (event.target === event.currentTarget && !menu && !nowOpen && !paletteOpen && !editor && !review.busy) close(); }}>
       <div ref={dialog} className="seats-dialog" role="dialog" aria-modal="true" aria-labelledby="seats-title" tabIndex={-1} onKeyDown={keys}>
@@ -1336,15 +1360,15 @@ export function SeatsDialog(props: SeatsDialogProps) {
             close={state.source.info.routing.state === 'rejected' ? review.close : undefined} rawOpen={review.raw} toggleRaw={review.toggle} /> : <>
           <div className="seats-work">
             {tab === 'library'
-              ? <RoleLibrary state={state} query={query} setQuery={setQuery} filter={filter} setFilter={setFilter} /> : tab === 'team' && <TeamChart state={state} />}
+              ? <RoleLibrary state={state} /> : tab === 'team' && <TeamChart state={state} />}
             {tab === 'team' && <ModelPalette state={state} />}
             {props.projectId && <TeamMemoryTab projectId={props.projectId} shown={tab === 'memory'} conductor={!!state.source.info.conductor}
               seatName={state.source.seatName} onCount={state.setMemoryCount} />}
           </div></>}
         </div>
         {!review.visible && <DialogMenu state={state} />}
-        {ghost && <span className="seats-ghost" style={{ left: ghost.x, top: ghost.y }} data-family={modelRow(catalog, ghost.model)?.family}>
-          <i className="seats-mk" data-family={modelRow(catalog, ghost.model)?.family ?? agentOfModel(ghost.model)} />{label(ghost.model)}
+        {ghost && <span ref={ghostBox} className="seats-ghost" style={{ transform: ghostAt(pointer.current) }} data-family={modelRow(catalog, ghost)?.family}>
+          <i className="seats-mk" data-family={modelRow(catalog, ghost)?.family ?? agentOfModel(ghost)} />{label(ghost)}
         </span>}
         </div>
         {editor && <RoleEditor key={JSON.stringify([editor.id, !!editor.existing])} {...editor} roles={state.draft.roles} taken={state.roles.taken}

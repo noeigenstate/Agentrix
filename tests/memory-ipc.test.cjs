@@ -50,20 +50,24 @@ async function whileLocked(promise) {
 
 async function withMemory(body, workerFixture) {
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-ipc-'));
-  const warnings = [], workers = new Map();
+  const warnings = [], workers = new Map(), handles = [];
   const userData = path.join(dir, 'app');
-  const open = () => createMainMemory({ userData, report: warning => warnings.push(warning), startWorker: () => {
-    const thread = workerFixture?.start(userData) ?? new Worker(memoryModule, { workerData: { memoryHost: true, userData } });
-    workers.set(thread, new Promise(resolve => thread.once('exit', () => { workers.delete(thread); resolve(); })));
-    return thread;
-  } });
+  const open = () => {
+    const handle = createMainMemory({ userData, report: warning => warnings.push(warning), startWorker: () => {
+      const thread = workerFixture?.start(userData) ?? new Worker(memoryModule, { workerData: { memoryHost: true, userData } });
+      workers.set(thread, new Promise(resolve => thread.once('exit', () => { workers.delete(thread); resolve(); })));
+      return thread;
+    } });
+    handles.push(handle);
+    return handle;
+  };
   const memory = open();
   try {
     initMemoryTestGit(dir);
     await body(memory, { kind: 'local', path: dir }, warnings, open);
   }
   finally {
-    await memory.flush();
+    await Promise.all(handles.map(handle => handle.flush()));
     for (const [thread, exited] of workers) { thread.ref(); await exited; }
     assert.equal(path.dirname(path.resolve(dir)), base);
     fs.rmSync(dir, { recursive: true, force: true });
@@ -171,7 +175,7 @@ test('unavailable project reads have empty fact and session lists', async () => 
 });
 
 test('reopening the same project notices new and reappearing team records without an archive change', async () => {
-  await withMemory(async (memory, project) => {
+  await withMemory(async (memory, project, _warnings, open) => {
     const teamDir = path.join(project.path, '.git', 'agentrix');
     await memory.openProjectMemory(project, 'handoff', {});
     const journal = path.join(teamDir, 'journal.jsonl');
@@ -183,7 +187,7 @@ test('reopening the same project notices new and reappearing team records withou
     await write(memory, 'role-one');
     await memory.flush();
     assert.equal(fs.existsSync(journal), false);
-    const reopened = createMainMemory({ userData: path.join(project.path, 'app') });
+    const reopened = open();
     try {
       await write(reopened, 'role-two');
       assert.deepEqual((await reopened.openProjectMemory(project, 'worker-sessions', { agent: 'claude' })).sessions, ['role-one-session', 'role-two-session']);
@@ -193,7 +197,7 @@ test('reopening the same project notices new and reappearing team records withou
 });
 
 test('desktop startup imports a finished detached receipt even if its archive and legacy logs are unchanged', async () => {
-  await withMemory(async (memory, project) => {
+  await withMemory(async (memory, project, _warnings, open) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });
     fs.mkdirSync(path.join(dir, 'detached'));
     const receiptFile = path.join(dir, 'detached', 'detached-run.json');
@@ -207,7 +211,7 @@ test('desktop startup imports a finished detached receipt even if its archive an
     }
     fs.writeFileSync(receiptFile + '.tmp', JSON.stringify({ ...receipt, endedAt: 30, endReason: 'exit' }));
     fs.renameSync(receiptFile + '.tmp', receiptFile);
-    const reopened = createMainMemory({ userData: path.join(project.path, 'app') });
+    const reopened = open();
     try { await reopened.openProjectMemory(project, 'handoff', {}); }
     finally { await reopened.flush(4000); }
     using db = openMemoryDb(dbPath, { readOnly: true });
@@ -218,12 +222,12 @@ test('desktop startup imports a finished detached receipt even if its archive an
 });
 
 test('replayed transcript replies with different turn IDs are saved once at the same occurrence time', async () => {
-  await withMemory(async (memory, project) => {
+  await withMemory(async (memory, project, _warnings, open) => {
     const { dbPath } = resolveDbPath(project.path, { create: true });
     const first = { ...reply('terminal:claude:fixture-session:before:reply'), turn_id: 'before', occurred_at: 10, metadata: { terminalId: 'old-terminal' } };
     await memory.openProjectMemory(project, 'write', { entries: [first] });
     await memory.flush();
-    const reopened = createMainMemory({ userData: path.join(project.path, 'app') });
+    const reopened = open();
     const second = { ...first, id: 'terminal:claude:fixture-session:reopened:reply', turn_id: 'reopened', metadata: { terminalId: 'new-terminal' } };
     const owner = { ...second, id: 'owner-ask', kind: 'owner_ask', speaker_kind: 'owner', provenance: 'ipc_send', occurred_at: 5, body: 'Use my earlier reply' };
     try {
@@ -509,13 +513,12 @@ test('queued timeline writes keep their content when a run is missing and replay
 });
 
 test('a v5 upgrade blocked at startup keeps the queued reply across worker restart and saves it once', async () => {
-  await withMemory(async (memory, project, warnings) => {
+  await withMemory(async (memory, project, warnings, open) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });
     const old = openMemoryDb(dbPath);
     old.exec('DROP TABLE run_facts');
     old.close();
-    const profile = path.join(project.path, 'app');
-    const restarted = createMainMemory({ userData: profile, report: warning => warnings.push(warning) });
+    const restarted = open();
     try {
       await withDatabaseLock(dbPath, 'BEGIN IMMEDIATE', async release => {
         memory.record(project, project.path, { entries: [reply('queued-at-open')] });
@@ -656,10 +659,10 @@ test('a rollback journal reader delays the switch to WAL and its queued reply is
 });
 
 test('reopening a project whose legacy files were removed keeps both backups and the import stamp', async () => {
-  await withMemory(async (memory, project) => {
+  await withMemory(async (memory, project, _warnings, open) => {
     const { dir, dbPath } = resolveDbPath(project.path, { create: true });
     fs.writeFileSync(path.join(dir, 'memory.legacy.md'), 'A legacy project note\n');
-    const profile = path.join(project.path, 'app'), archiveDir = path.join(profile, 'memory');
+    const archiveDir = path.join(project.path, 'app', 'memory');
     const folder = process.platform === 'win32' ? project.path.toLowerCase() : project.path;
     const hash = createHash('sha1').update(folder).digest('hex').slice(0, 20);
     fs.mkdirSync(archiveDir, { recursive: true });
@@ -675,7 +678,7 @@ test('reopening a project whose legacy files were removed keeps both backups and
     using db = openMemoryDb(dbPath, { readOnly: true });
     const watermark = db.prepare("SELECT value, updated_at FROM meta WHERE key='legacy.watermark'");
     const saved = watermark.get();
-    const reopened = createMainMemory({ userData: profile });
+    const reopened = open();
     try { await reopened.openProjectMemory(project, 'handoff', {}); }
     finally { await reopened.flush(4000); }
     assert.deepEqual(watermark.get(), saved);
@@ -965,11 +968,12 @@ test('the idle check on the memory worker asks again while a run is open, stops 
     clearTimeout(entry) { if (entry) entry.cleared = true; },
   };
   const base = fs.realpathSync.native(os.tmpdir()), dir = fs.mkdtempSync(path.join(base, 'agentrix-memory-idle-'));
-  const warnings = [], userData = path.join(dir, 'app');
+  const warnings = [], workers = new Map(), userData = path.join(dir, 'app');
   const memory = createMainMemory({
     userData, report: warning => warnings.push(warning), timers,
     startWorker: requestSignal => {
       const thread = new Worker(memoryModule, { workerData: { memoryHost: true, userData, requestSignal, idleCheckMs: 40, notifyIdleTick: true } });
+      workers.set(thread, new Promise(resolve => thread.once('exit', () => { workers.delete(thread); resolve(); })));
       thread.on('message', msg => { if (msg?.type === 'memory_idle_tick') idleTicks.push(msg); });
       return thread;
     },
@@ -1016,6 +1020,7 @@ test('the idle check on the memory worker asks again while a run is open, stops 
     assert.equal(flushTimers[0].cleared, true, 'flush cleared its timeout cap after draining');
   } finally {
     await memory.flush();
+    for (const [thread, exited] of workers) { thread.ref(); await exited; }
     assert.equal(path.dirname(path.resolve(dir)), base);
     fs.rmSync(dir, { recursive: true, force: true });
   }

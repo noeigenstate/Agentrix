@@ -99,3 +99,67 @@ test('api.settings keeps only the three Codex permission choices and refuses any
     assert.deepEqual(f.calls, []);
   }
 });
+
+test('recent workspace checks use async access with bounded concurrency and timeout protection', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(fs, 'existsSync', () => { throw new Error('synchronous existsSync must not be called'); });
+  const handlers = new Map(), added = [];
+  let recent = [
+    { path: '/ok-1', name: 'One' },
+    { path: '/hung', name: 'Hung' },
+    { path: '/missing', name: 'Missing' },
+    { path: '/ok-2', name: 'Two' },
+  ];
+  let inFlight = 0, peak = 0, cleared = 0;
+  const twoStarted = Promise.withResolvers(), threeSettled = Promise.withResolvers();
+  const realClearTimeout = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'clearTimeout', id => {
+    realClearTimeout(id);
+    if (++cleared === 3) threeSettled.resolve();
+  });
+  const gates = new Map(recent.map(item => [item.path, Promise.withResolvers()]));
+  registerWorkspaceIpc({
+    handle: (name, fn) => handlers.set(name, fn),
+    getRecentProjects: () => recent,
+    getRecentEntry: folder => recent.find(item => item.path === folder),
+    forgetRecent: folder => { recent = recent.filter(item => item.path !== folder); },
+    clearHistory: () => { recent = []; },
+    addProject: (folder, name) => { added.push([folder, name]); return { project: { id: 'proj-1' } }; },
+    broadcast: () => {},
+    accessTimeout: 500,
+    accessConcurrency: 2,
+    access: async target => {
+      inFlight++; peak = Math.max(peak, inFlight);
+      if (inFlight === 2) twoStarted.resolve();
+      try {
+        if (target === '/hung') return await new Promise(() => {});
+        await gates.get(target).promise;
+        if (target === '/missing') throw Object.assign(new Error('ENOENT'), { code: 'ENOENT' });
+      } finally { inFlight--; }
+    },
+  });
+  const pending = handlers.get('workspace:recent')();
+  await twoStarted.promise;
+  assert.equal(peak, 2);
+  gates.get('/ok-1').resolve();
+  gates.get('/missing').resolve();
+  gates.get('/ok-2').resolve();
+  await threeSettled.promise;
+  t.mock.timers.tick(500);
+  assert.deepEqual(await pending, [
+    { path: '/ok-1', name: 'One', exists: true },
+    { path: '/hung', name: 'Hung', exists: false },
+    { path: '/missing', name: 'Missing', exists: false },
+    { path: '/ok-2', name: 'Two', exists: true },
+  ]);
+  assert.equal(peak, 2);
+  assert.equal(await handlers.get('workspace:add-recent')('/ok-1'), 'proj-1');
+  assert.deepEqual(added, [['/ok-1', 'One']]);
+  await assert.rejects(handlers.get('workspace:add-recent')('/missing'), /文件夹已不存在/);
+  await assert.rejects(handlers.get('workspace:add-recent')('/unknown'), /不在最近列表/);
+  const timedOutAdd = handlers.get('workspace:add-recent')('/hung');
+  t.mock.timers.tick(500);
+  await assert.rejects(timedOutAdd, /文件夹已不存在/);
+  assert.deepEqual((await handlers.get('workspace:forget-recent')('/hung')).map(item => item.path), ['/ok-1', '/missing', '/ok-2']);
+  assert.deepEqual(await handlers.get('workspace:clear-recent')(), []);
+});

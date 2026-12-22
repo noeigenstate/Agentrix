@@ -168,3 +168,107 @@ test('emptying the last page keeps its page number, and a BOM typed at the start
   assert.equal(result.status, 0, result.stderr || result.error?.message);
   assert.deepEqual(JSON.parse(result.stdout), local);
 });
+
+// The add-project dialog, transpiled with its hooks stubbed: each useState takes the next queued value, effects are collected to run by hand.
+function addProjectDialog(states = []) {
+  const React = require('react'), Module = require('node:module'), ts = require('typescript'), fsSync = require('node:fs');
+  const effects = [], hooks = { ...React, useState: initial => [states.length ? states.shift() : initial, () => {}], useRef: current => ({ current }), useEffect: fn => { effects.push(fn); } };
+  const filename = path.join(__dirname, '../src/features/workspace/AddProjectDialog.tsx'), mod = new Module(filename, module);
+  mod.require = name => name === 'react' ? hooks : name === '@phosphor-icons/react' ? new Proxy({}, { get: () => () => null })
+    : name.startsWith('.') ? { t: text => text, currentLanguage: () => 'zh', cliNames: () => '' } : require(name);
+  mod._compile(ts.transpileModule(fsSync.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
+  return { AddProjectDialog: mod.exports.AddProjectDialog, effects, states };
+}
+
+test('the add-project dialog stays open on Escape while adding, and its recent list survives a failed or late load', async () => {
+  let closed = 0, prevented = 0;
+  const cancel = { preventDefault: () => { prevented++; } };
+  const busy = addProjectDialog(['local', null, '', '', '', true]).AddProjectDialog({ onClose: () => { closed++; }, onAdded() {}, onError() {} });
+  busy.props.onCancel(cancel);
+  assert.deepEqual([closed, prevented], [0, 1], 'Escape while busy neither closes nor lets the dialog close itself');
+  const harness = addProjectDialog(), idle = harness.AddProjectDialog({ onClose: () => { closed++; }, onAdded() {}, onError() {} });
+  idle.props.onCancel(cancel);
+  assert.equal(closed, 1);
+
+  const list = idle.props.children.props.children[2].props.children[1];
+  // The list awaits its load before this test does, so a settled load has been handled once the test resumes.
+  const errors = [], run = load => { harness.effects.length = 0; list.type({ ...list.props, load: () => load, onError: message => errors.push(message) }); return harness.effects[0](); };
+  const failed = Promise.reject(new Error('IPC gone'));
+  run(failed); await failed.catch(() => {});
+  assert.match(errors[0] ?? '', /IPC gone/, 'a rejected load is reported, not left unhandled');
+  let finish;
+  const late = new Promise((_, reject) => { finish = reject; }), cleanup = run(late);
+  cleanup(); finish(new Error('late')); await late.catch(() => {});
+  assert.equal(errors.length, 1, 'a load that ends after unmount reports nothing');
+});
+
+const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+const noop = () => {}, icons = new Proxy({}, { get: () => noop });
+const fillIn = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]);
+
+// The remote files dialog on stub hooks, with `agentrix` standing in for main. `until` waits for the state changes that make its test true.
+function remoteFiles(t, agentrix, props = {}) {
+  let wake, changes = 0;
+  const view = hookHarness('src/features/files/RemoteFilesDialog.tsx', { '@phosphor-icons/react': icons, './file-icons': { fileIcon: noop, folderIcon: noop },
+    './i18n': { t: fillIn }, './platform': { commandShortcut: key => `Ctrl+${key}` }, './remote-files-state': rendererLoader()('src/features/files/remote-files-state.ts') },
+  {}, () => { changes++; wake?.(); });
+  stubGlobals(t, { window: { agentrix } }, () => view.dispose());
+  const until = async predicate => { while (!predicate()) await new Promise(resolve => { wake = resolve; }); };
+  return { render: () => elements(view.render('RemoteFilesDialog', { project: { id: 'r', path: '/srv', kind: 'ssh' }, onClose: noop, ...props }).result),
+    until, changes: () => changes, view };
+}
+
+test('a file’s own download is one transfer at a time, and Escape leaves the dialog open while one runs', async t => {
+  const calls = [], entries = ['a.txt', 'b.txt'].map(name => ({ name, path: name, kind: 'file' }));
+  let finish, closed = 0, prevented = 0;
+  const { render, until } = remoteFiles(t, {
+    listDirectory: async () => ({ ok: true, value: { path: '', total: 2, nextOffset: null, entries } }),
+    downloadRemoteFile: (_id, path) => { calls.push(path); return new Promise(resolve => { finish = resolve; }); },
+    pasteEntries: async () => { calls.push('paste'); return { ok: true, value: { status: 'done', pasted: [] } }; },
+  }, { onClose: () => { closed++; } });
+  await until(() => render().some(node => node.props.entry));
+  const dialog = () => render().find(node => node.type === 'dialog'), escape = () => dialog().props.onCancel({ preventDefault: () => { prevented++; } });
+  const download = path => { const row = render().find(node => node.props.entry?.path === path); return elements(row.type(row.props)).find(node => node.props.className === 'remote-files-download'); };
+  download('a.txt').props.onClick({ stopPropagation: noop });
+  assert.equal(download('b.txt').props.disabled, true, 'another row’s download waits while one runs');
+  download('b.txt').props.onClick({ stopPropagation: noop });
+  dialog().props.onKeyDown({ key: 'v', ctrlKey: true, target: { tagName: 'DIV' }, preventDefault: noop, stopPropagation: noop });
+  assert.deepEqual(calls, ['a.txt'], 'a second download and a paste are turned away');
+  escape();
+  assert.deepEqual([prevented, closed], [1, 0], 'Escape while it runs neither closes nor lets the dialog close itself');
+  finish({ ok: true, value: { savedTo: '<home>/a.txt', bytes: 1 } }); await until(() => !render().find(node => node.props.pick).props.working);
+  escape();
+  assert.deepEqual([prevented, closed], [1, 1]);
+});
+
+test('a folder read that answers after the dialog closed writes nothing', async t => {
+  let answer, read;
+  const { render, changes, view } = remoteFiles(t, { listDirectory: () => (read = new Promise(resolve => { answer = resolve; })) });
+  render(); view.dispose();
+  const before = changes();
+  answer({ ok: true, value: { path: '', total: 0, nextOffset: null, entries: [] } }); await read;
+  assert.equal(changes(), before);
+});
+
+// A small card's one box is handed the pane its own start added: how earlier starts there went and the reason asked past are that pane's.
+test('a box handed another pane takes that pane’s exits and reason, not those of the pane it left', async t => {
+  const starts = require('../src/features/terminal/lead-starts.ts'), now = Date.now();
+  starts.noteLeadStarted('a', now - 1000); starts.leadKeepsExiting('a', now); starts.noteLeadStarted('a', now - 1000);
+  const view = hookHarness('src/features/terminal/LeadStart.tsx', { '@phosphor-icons/react': icons, './i18n': { t: fillIn }, './cli-names': { cliNames: () => '' },
+    './native-bridge.ts': { nativeBridge: () => null }, './native-store.ts': { refreshNativeSession: noop }, './RoomHistory': { RoomHistory: noop },
+    './feed-parts': { TimelineStep: noop, UserMessage: noop }, './UserAvatar': { UserAvatar: noop }, './useFittingHint': { useFittingHint: () => '', fullHintProps: () => ({}) } });
+  const seats = Promise.resolve({ lead: 'orchestrator', leadAgent: null, effective: { orchestrator: { model: 'opus' } } });
+  stubGlobals(t, { window: { agentrix: { routingSeats: () => seats, onRouting: () => noop, getState: () => new Promise(noop) } } }, () => {
+    view.dispose(); for (const id of ['a', 'b', 'c']) starts.forgetLeadStarts(id);
+  });
+  const props = { terminalId: 'a', projectId: 'p', agents: { claude: { installed: true } }, armed: false, split: true, error: null,
+    onAction: promise => promise, onNewTerminal: noop };
+  const parts = (patch = {}) => elements(view.render('LeadStart', Object.assign(props, patch)).result);
+  const alert = patch => parts(patch).find(node => node.props.role === 'alert')?.props.children;
+  parts(); await seats;
+  assert.match(alert() ?? '', /连续两次一启动就退出了/);
+  assert.equal(alert({ terminalId: 'b' }), undefined, 'the pane handed over has not kept exiting');
+  parts({ error: 'rpc_timeout' }).find(node => node.type === 'button' && node.props.children === '重试').props.onClick();
+  assert.equal(alert({ terminalId: 'c' }), '没有启动成功。', 'the reason asked past in the pane left is told again in the next');
+});

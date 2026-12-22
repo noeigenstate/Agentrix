@@ -9,7 +9,7 @@ const MarkdownPreview = lazy(() => import('./MarkdownPreview').then(module => ({
 
 export function TextContent({ content }: { content: string }) {
   const viewport = useRef<HTMLDivElement>(null);
-  const [scroll, setScroll] = useState({ top: 0, height: 700 });
+  const [scroll, setScroll] = useState({ top: 0, height: 700 }), frame = useRef(0);
   const lines = useMemo(() => content.split('\n'), [content]);
   const width = useMemo(() => lines.reduce((max, line) => Math.max(max, Math.min(line.length, 2000)), 0), [lines]);
   useEffect(() => {
@@ -17,21 +17,29 @@ export function TextContent({ content }: { content: string }) {
     if (!node) return;
     const resize = new ResizeObserver(() => setScroll(value => ({ ...value, height: node.clientHeight })));
     resize.observe(node);
-    return () => resize.disconnect();
+    return () => { resize.disconnect(); cancelAnimationFrame(frame.current); };
   }, []);
+  // One redraw a frame however many scroll events arrive in it; the rows shown move by a transform, which lays nothing out again.
+  const onScroll = () => {
+    frame.current ||= requestAnimationFrame(() => { frame.current = 0; const top = viewport.current?.scrollTop ?? 0; setScroll(value => ({ ...value, top })); });
+  };
   const first = Math.max(0, Math.floor((scroll.top - 16) / 22) - 8);
   const last = Math.min(lines.length, first + Math.ceil(scroll.height / 22) + 20);
   const visible = lines.slice(first, last);
-  return <div className="file-code-scroll" ref={viewport} onScroll={event => { const top = event.currentTarget.scrollTop; setScroll(value => ({ ...value, top })); }}>
+  return <div className="file-code-scroll" ref={viewport} onScroll={onScroll}>
     <div className="file-code-page" style={{ height: lines.length * 22 + 44, minWidth: width * 7.3 + 90 }}>
-      <div className="file-code" style={{ top: first * 22 }}><div className="line-numbers" aria-hidden="true">{visible.map((_, index) => <span key={first + index}>{first + index + 1}</span>)}</div><pre tabIndex={0} aria-label={t('文件文本内容')}><code>{visible.join('\n') || ' '}</code></pre></div>
+      <div className="file-code" style={{ transform: `translateY(${first * 22}px)` }}>
+        <div className="line-numbers" aria-hidden="true">{visible.map((_, index) => <span key={first + index}>{first + index + 1}</span>)}</div>
+        <pre tabIndex={0} aria-label={t('文件文本内容')}><code>{visible.join('\n') || ' '}</code></pre></div>
     </div>
   </div>;
 }
 
-// The page a typed number means, from 0: the nearest there is. An empty box, or one that holds no number, means the page shown.
-export const typedPage = (typed: string, shown: number, count: number) =>
-  typed ? Math.max(0, Math.min(count - 1, Math.trunc(Number(typed)) - 1)) : shown;
+// The page a typed number means, from 0: the nearest there is. An empty box, or one that holds no finite number, means the page shown.
+export const typedPage = (typed: string, shown: number, count: number) => {
+  const page = Math.trunc(Number(typed));
+  return typed.trim() && Number.isFinite(page) ? Math.max(0, Math.min(count - 1, page - 1)) : shown;
+};
 
 function fileSize(bytes: number) {
   const units = ['B', 'KB', 'MB', 'GB', 'TB'];
@@ -98,7 +106,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   // Git: lines changed in the working tree but not staged, as the Git sidebar lists them (read again after
   // each save), and conflicts left in the text.
   const [diff, setDiff] = useState<GitDiff | null>(null);
-  const conflictCount = useMemo(() => editing ? findConflicts(draft).length : 0, [editing, draft]);
+  const conflicts = useMemo(() => editing ? findConflicts(draft) : [], [editing, draft]), conflictCount = conflicts.length;
   dirtyRef.current = dirty;
 
   // quiet: an automatic save. The editor stays enabled and keeps its focus, and whatever was typed
@@ -151,10 +159,14 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   useEffect(() => {
     if (!autoSave || !dirty) return;
     const timer = setTimeout(() => void saveRef.current(true), 1000);
+    return () => clearTimeout(timer);
+  }, [autoSave, dirty, draft]);
+  useEffect(() => {
+    if (!autoSave || !dirty) return;
     const blur = () => void saveRef.current(true);
     window.addEventListener('blur', blur);
-    return () => { clearTimeout(timer); window.removeEventListener('blur', blur); };
-  }, [autoSave, dirty, draft]);
+    return () => window.removeEventListener('blur', blur);
+  }, [autoSave, dirty]);
   guard.current = async () => {
     if (session.task && !await session.task) return false;
     if (!currentSession()) return false;
@@ -255,7 +267,8 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     node.focus(); node.setSelectionRange(from, to);
     if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) setDraft(node.value.slice(0, from) + replacement + node.value.slice(to));
   };
-  const editorField = <CodeEditor editor={editor} text={draft} diff={diff} onResolve={resolve}><textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving}
+  const editorField = <CodeEditor editor={editor} text={draft} diff={diff} conflicts={conflicts} onResolve={resolve}>
+    <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving}
     onChange={event => { session.draft = event.target.value; dirtyRef.current = session.draft !== savedText; setDraft(session.draft); setSaveMessage(''); }} onFocus={() => { window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); }

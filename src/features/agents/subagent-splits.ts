@@ -7,6 +7,9 @@ import type { AgentCall, ProjectTerminal, SeatsInfo } from '../../shared/types';
 export type SubagentSplit = { terminalId: string; callId: string };
 
 const callKey = (terminalId: string, callId: string) => JSON.stringify([terminalId, callId]);
+// The terminal of each kept card-state key, so pruning reads it instead of parsing every key on every workspace change.
+const keyTerminals = new Map<string, string>();
+const ownedKey = (terminalId: string, callId: string) => { const key = callKey(terminalId, callId); keyTerminals.set(key, terminalId); return key; };
 let splits: readonly SubagentSplit[] = [];
 const listeners = new Set<() => void>();
 const publish = (next: readonly SubagentSplit[]) => { splits = next; listeners.forEach(listener => listener()); };
@@ -84,7 +87,7 @@ export const isFinishedOpen = (projectKey: string) => finished.has(projectKey);
 export const toggleFinished = (projectKey: string) => { if (!finished.delete(projectKey)) finished.add(projectKey); touch(); };
 export const stopState = (terminalId: string, callId: string) => stopping.get(callKey(terminalId, callId));
 export const setStopState = (terminalId: string, callId: string, state: { pending: boolean; refusal?: string } | null) => {
-  if (state) stopping.set(callKey(terminalId, callId), state); else stopping.delete(callKey(terminalId, callId));
+  if (state) stopping.set(ownedKey(terminalId, callId), state); else stopping.delete(callKey(terminalId, callId));
   touch();
 };
 
@@ -92,7 +95,7 @@ export const setStopState = (terminalId: string, callId: string, state: { pendin
 const WAIT_MORE_MS = 15000;
 const waited = new Map<string, number>();
 export const noticeKey = (terminalId: string, callId: string) => callKey(terminalId, callId);
-export const waitMore = (terminalId: string, callId: string, now = Date.now()) => { waited.set(noticeKey(terminalId, callId), now + WAIT_MORE_MS); };
+export const waitMore = (terminalId: string, callId: string, now = Date.now()) => { waited.set(ownedKey(terminalId, callId), now + WAIT_MORE_MS); touch(); };
 export const noticeShown = (terminalId: string, item: RowItem, now: number) => item.state === 'starting' && item.notice === 'unconfirmed' && now >= (waited.get(noticeKey(terminalId, item.id)) ?? 0);
 // A starting call says 正在启动 until main marks its start unconfirmed (fifteen seconds without a confirmation); only then 启动中 · 未确认.
 // The member list and the Agent tab's model list both word a starting call by this one rule (the key; callers translate it).
@@ -108,7 +111,7 @@ export function closeSplit(terminalId: string, callId: string) {
 }
 // Terminals the workspace no longer has: their views close and their card state goes.
 export function pruneSplits(live: ReadonlySet<string>) {
-  for (const key of [...waited.keys(), ...stopping.keys()]) if (!live.has(JSON.parse(key)[0])) { waited.delete(key); stopping.delete(key); }
+  for (const [key, terminalId] of keyTerminals) if (!live.has(terminalId)) { keyTerminals.delete(key); waited.delete(key); stopping.delete(key); }
   for (const key of [...finished]) if (!live.has(key)) finished.delete(key);
   if (splits.some(item => !live.has(item.terminalId))) publish(splits.filter(item => live.has(item.terminalId)));
 }

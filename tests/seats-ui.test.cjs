@@ -147,8 +147,10 @@ function compile(file, hooks, stubs = {}) {
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX, target: ts.ScriptTarget.ES2022 } }).outputText, filename);
   return mod.exports;
 }
+// An inline component that holds state of its own (the tray's search) keeps it in slots of its own, however often a test walks the tree.
+let inlineScope = null;
 function mount(t, file, name, props, stubs) {
-  const slots = [], effects = [], previous = { window: globalThis.window, document: globalThis.document };
+  const slots = [], effects = [], previous = { window: globalThis.window, document: globalThis.document }, scopes = new Map();
   let cursor = 0;
   const hooks = {
     useState(initial) { const index = cursor++; if (!(index in slots)) slots[index] = typeof initial === 'function' ? initial() : initial; return [slots[index], value => { slots[index] = typeof value === 'function' ? value(slots[index]) : value; }]; },
@@ -161,7 +163,19 @@ function mount(t, file, name, props, stubs) {
   };
   hooks.useLayoutEffect = hooks.useEffect;
   const component = compile(file, hooks, stubs)[name];
-  const handle = { props, render(commit) { cursor = 0; const tree = component(handle.props); commit?.(tree); while (effects.length) effects.shift()(); return tree; }, unmount() { for (const slot of slots) slot?.cleanup?.(); } };
+  const scope = (id, run) => {
+    if (!scopes.has(id)) scopes.set(id, 10_000 * (scopes.size + 1));
+    const saved = cursor;
+    cursor = scopes.get(id);
+    try { return run(); } finally { cursor = saved; }
+  };
+  const handle = { props, unmount() { for (const slot of slots) slot?.cleanup?.(); }, render(commit) {
+    inlineScope = scope; cursor = 0;
+    const tree = component(handle.props);
+    commit?.(tree);
+    while (effects.length) effects.shift()();
+    return tree;
+  } };
   t.after(() => { handle.unmount(); globalThis.window = previous.window; globalThis.document = previous.document; });
   return handle;
 }
@@ -171,7 +185,8 @@ const inlineComponents = new Set([
   'PaneSwitches', 'TeamCard', 'SeatPicker', 'PickerSettings', 'TeamModelOptions', 'RoleLibrary', 'RoleActions', 'RoutingReview', 'RoleTextFields', 'RoleModel', 'RoleFast', 'FastTiers',
   'ProviderMark', 'PathText',
 ]);
-const childrenOf = node => inlineComponents.has(node.type?.name) ? node.type(node.props) : node.props.children;
+const childrenOf = node => !inlineComponents.has(node.type?.name) ? node.props.children
+  : inlineScope ? inlineScope(`${node.type.name}:${node.key}`, () => node.type(node.props)) : node.type(node.props);
 const walk = (node, visit) => {
   if (Array.isArray(node)) return node.forEach(child => walk(child, visit));
   if (!node || typeof node !== 'object' || !node.props) return;
@@ -216,6 +231,13 @@ function dialogHarness(t, info, props = {}) {
   return Object.assign(h, { calls, closed, refreshes, deliver: next => { current = next; changed?.(); }, outsideMouseDown, fire });
 }
 const keyEvent = key => ({ key, stopPropagation() {}, preventDefault() {} });
+// The frames a drag asks for: they run only when a test says so.
+function animationFrames(t) {
+  const frames = [], restore = { raf: globalThis.requestAnimationFrame, caf: globalThis.cancelAnimationFrame };
+  Object.assign(globalThis, { requestAnimationFrame: fn => frames.push(fn), cancelAnimationFrame: id => { if (id) frames[id - 1] = null; } });
+  t.after(() => Object.assign(globalThis, { requestAnimationFrame: restore.raf, cancelAnimationFrame: restore.caf }));
+  return { run: () => frames.splice(0).forEach(frame => frame?.()) };
+}
 
 test('model menu bounds keep a margin at both window edges', () => {
   const view = { width: 1280, height: 800 };
@@ -307,6 +329,7 @@ test('unavailable models are greyed with their reason, cannot be picked, and thi
 
 test('dragging a seat’s model onto another seat swaps them, and a tray model replaces the seat’s', t => {
   const h = dialogHarness(t, seatsInfo());
+  animationFrames(t);
   const listeners = {};
   globalThis.window.addEventListener = (type, listener) => { listeners[type] = listener; };
   globalThis.window.removeEventListener = type => { delete listeners[type]; };
@@ -335,6 +358,113 @@ test('dragging a seat’s model onto another seat swaps them, and a tray model r
   target = 'architect';
   listeners.pointerup({ clientX: 2, clientY: 2 });
   assert.equal(modelOf('architect'), 'Opus', 'a press without travel changes nothing');
+});
+
+test('a lifted model’s ghost follows the pointer by its transform, written once a frame at the last point', t => {
+  const h = dialogHarness(t, seatsInfo()), frames = animationFrames(t), listeners = {};
+  globalThis.window.addEventListener = (type, listener) => { listeners[type] = listener; };
+  globalThis.window.removeEventListener = type => { delete listeners[type]; };
+  let target = null;
+  globalThis.document.elementFromPoint = () => target && { closest: () => ({ dataset: { slot: target } }) };
+  byAttr(h.render(), 'data-chip', 'haiku').props.onPointerDown({ button: 0, clientX: 0, clientY: 0 });
+  listeners.pointermove({ clientX: 20, clientY: 30 });
+  const ghost = byAttr(h.render(), 'className', 'seats-ghost'), box = { style: {} };
+  assert.equal(ghost.props.style.transform, 'translate(20px, 30px)', 'it is drawn where it lifted');
+  ghost.props.ref.current = box; frames.run();
+  target = 'qa';
+  for (const x of [40, 50, 60]) listeners.pointermove({ clientX: x, clientY: 30 });
+  assert.equal(box.style.transform, 'translate(20px, 30px)', 'nothing moves between frames');
+  frames.run();
+  assert.equal(box.style.transform, 'translate(60px, 30px)');
+  assert.match(byAttr(h.render(), 'data-slot', 'qa').props.className, /is-over/);
+});
+
+test('an edit made while a save runs is weighed against the settings main answered with, not those shown when the save began', async t => {
+  let finish;
+  const h = dialogHarness(t, seatsInfo(), { api: { saveRouting: () => new Promise(resolve => { finish = () => resolve({ ok: true }); }) } });
+  const assign = (slot, model) => {
+    byAttr(h.render(), 'data-pick', slot).props.onClick(pickButton(slot));
+    byAttr(find(h.render(), node => node.props.role === 'menu'), 'data-assign', model).props.onClick();
+  };
+  assign('architect', 'sonnet');
+  byAttr(h.render(), 'data-save').props.onClick();
+  // Main's defaults move during the save: QA's is Haiku now, so Sonnet there becomes a change of its own.
+  h.deliver(seatsInfo({ defaults: { ...clone(DEFAULTS), qa: { model: 'haiku', effort: 'high' } } }));
+  await settle();
+  assign('qa', 'sonnet');
+  finish(); await settle();
+  const tree = h.render();
+  assert.equal(textOf(find(byAttr(tree, 'data-slot', 'qa'), node => node.props.className === 'seats-gem-name')), 'Sonnet', 'the edit is kept');
+  assert.match(textOf(byAttr(tree, 'data-routing-status')), /1 unsaved change/);
+});
+
+test('team memory shows none of routing’s toolbar: this conversation, the model list’s age and its refresh', t => {
+  const h = dialogHarness(t, seatsInfo());
+  const routing = tree => ['data-now', 'data-catalog-at', 'data-refresh'].filter(attr => byAttr(tree, attr));
+  assert.deepEqual(routing(h.render()), ['data-now', 'data-catalog-at', 'data-refresh']);
+  byAttr(h.render(), 'data-now').props.onClick();
+  byAttr(h.render(), 'data-routing-tab', 'memory').props.onClick();
+  const tree = h.render();
+  assert.deepEqual(routing(tree), []);
+  assert.equal(byAttr(tree, 'aria-label', 'This conversation (read-only)'), undefined, 'the open box closes with them');
+  byAttr(tree, 'data-routing-tab', 'library').props.onClick();
+  assert.deepEqual(routing(h.render()), ['data-now', 'data-catalog-at', 'data-refresh']);
+});
+
+test('the role library keeps its own search: a key typed filters its cards', t => {
+  const h = dialogHarness(t, seatsInfo());
+  byAttr(h.render(), 'data-routing-tab', 'library').props.onClick();
+  byAttr(h.render(), 'type', 'search').props.onChange({ target: { value: 'tester' } });
+  assert.deepEqual(findAll(h.render(), node => node.props['data-library-role']).map(node => node.props['data-library-role']), ['qa']);
+});
+
+// The activity pane's usage card reads on a timer, on a revision and on coming back into view: those reads overlap.
+test('a usage read answered after a newer one never replaces the newer numbers (nor the cache, written in the same step)', async t => {
+  const answers = [], listeners = {};
+  t.mock.timers.enable({ apis: ['setTimeout', 'setInterval'] });
+  const h = mount(t, 'ApiUsage.tsx', 'ApiUsage', { terminal: { id: 't1', sessionId: null, cliActive: false }, projectId: 'p-order' },
+    { '../native-session/native-store.ts': { useUsageRevision: () => 0 } });
+  globalThis.document = { visibilityState: 'visible', addEventListener: (type, fn) => { listeners[type] = fn; }, removeEventListener() {} };
+  globalThis.window = { agentrix: { nativeSession: { usage: () => new Promise(resolve => answers.push(resolve)) } } };
+  const usage = () => find(h.render(), node => 'installations' in node.props && 'usage' in node.props).props.usage;
+  h.render();
+  t.mock.timers.tick(0);
+  listeners.visibilitychange();
+  answers[1]({ ok: true, value: { agents: {}, read: 'newer' } }); await settle();
+  answers[0]({ ok: true, value: { agents: {}, read: 'older' } }); await settle();
+  assert.equal(usage().read, 'newer');
+});
+
+// Settings › 运行方式 opened to deal with the connection: compiled on the same hooks, with the shared rules it reads.
+test('a runtime page opened for the connection gives its focus once: saving a key afterwards never takes the owner’s focus again', async t => {
+  const shared = name => require(`../src/shared/${name}.ts`), focused = [];
+  const h = mount(t, '../settings/AgentRuntimeSettings.tsx', 'AgentRuntimeSettings', { focusOnOpen: true }, Object.fromEntries([
+    ...['codex-permissions', 'agy-permissions', 'claude-permissions', 'claude-billing'].map(name => [`../../shared/${name}.ts`, shared(name)]),
+    ['../native-session/native-store.ts', { useUsageRevision: () => 0, usageChanged() {} }], ['language', 'zh']]));
+  let gate = null;
+  const done = value => Promise.resolve({ ok: true, value });
+  globalThis.window = { agentrix: { nativeSession: { keyStatus: () => gate ?? done({ saved: true }), getSettings: () => done({}), usage: () => done({ agents: {} }),
+    keySave: () => done() } } };
+  const refs = tree => {
+    find(tree, node => node.props.type === 'password').props.ref.current = { focus: () => focused.push('key') };
+    find(tree, node => node.props.type === 'button' && textOf(node) === '测试连接').props.ref.current = { focus: () => focused.push('test') };
+  };
+  h.render(refs); await settle(); h.render(refs);
+  assert.deepEqual(focused, ['test'], 'a saved key: the test button');
+  find(h.render(refs), node => node.props.type === 'password').props.onChange({ target: { value: 'sk-ant-new' } });
+  let release;
+  gate = new Promise(resolve => { release = () => resolve({ ok: true, value: { saved: true } }); });
+  find(h.render(refs), node => node.props.type === 'button' && textOf(node) === '保存').props.onClick();
+  await settle(); h.render(refs);
+  release(); await settle(); h.render(refs);
+  assert.deepEqual(focused, ['test'], 'the key read again moves nothing');
+});
+
+test('the dialog stands under the title bar, a lifted model moves by its transform alone, and a library card’s buttons share its width', () => {
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-overlay', { padding: '40px 16px 16px' });
+  assertRule(css, '.seats-ghost', { top: '0', left: '0', 'will-change': 'transform' });
+  assertRule(css, '.seats-library-card .seats-role-actions > .seats-btn', { flex: '1 0 auto', 'padding-inline': '8px' });
 });
 
 test('Escape closes the open menu first and then the dialog; the X closes it too', t => {
@@ -1222,6 +1352,7 @@ test('an SSH server without claude keeps the Claude group in the orchestrator’
 
 test('dragging a model from the 模型盘 onto a seat assigns it, and a model the agent cannot run is greyed there', t => {
   const h = dialogHarness(t, seatsInfo({ catalog: REAL, installed: { claude: true, codex: false } }));
+  animationFrames(t);
   const listeners = {};
   globalThis.window.addEventListener = (type, listener) => { listeners[type] = listener; };
   globalThis.window.removeEventListener = type => { delete listeners[type]; };
@@ -1721,6 +1852,8 @@ test('routing rows reduce height before using two columns and expand as usage sh
   };
   globalThis.MutationObserver = class { observe() {} disconnect() {} };
   const h = mount(t, 'RoutingKeyCard.tsx', 'RoutingKeyCard', { terminalId: 't1' });
+  // Stubbed after mount, so the unmount that cancels the card's frame runs before the stub is put back.
+  const frames = animationFrames(t), report = () => { resize(); frames.run(); };
   window = { agentrix: { routingSeats: async () => seatsInfo() } };
   h.render();
   await settle();
@@ -1729,17 +1862,19 @@ test('routing rows reduce height before using two columns and expand as usage sh
   assert.deepEqual([...attributes], []);
   singleHeight = 748;
   resize();
+  assert.deepEqual([...attributes], [], 'a size report only asks for the next frame');
+  frames.run();
   assert.deepEqual([...attributes], ['data-dense'], '24px rows still fit in one column');
   singleHeight = 749;
-  resize();
+  report();
   assert.deepEqual([...attributes], ['data-dense', 'data-compact']);
-  resize();
+  report();
   assert.deepEqual([...attributes], ['data-dense', 'data-compact'], 'a two-column layout that fits must stay put');
   singleHeight = 748;
-  resize();
+  report();
   assert.deepEqual([...attributes], ['data-dense']);
   singleHeight = 708;
-  resize();
+  report();
   assert.deepEqual([...attributes], []);
 });
 
@@ -2254,7 +2389,7 @@ test('drawn: in English the dialog’s header cuts no button and touches no edge
 });
 
 // Every size the app's window takes, at 100% and at 125% (a zoomed window lays out on 1/1.25 of its pixels).
-test('drawn: with 10 roles the dialog stays 16px inside every window and its chart scrolls to the last row’s model buttons', browserTest, async t => {
+test('drawn: with 10 roles the dialog stays under the title bar and 16px inside every window, and its chart scrolls to the last row’s model buttons', browserTest, async t => {
   const extra = Object.fromEntries(['后端', '安全', '前端'].map((name, at) => [`x-more-${at}`, { from: 'developer', name, definition: { description: '按任务单实现并自测', access: 'scoped' } }]));
   const h = dialogHarness(t, seatsInfo({ project: extra, config: { roles: extra, conductor: true } }), { language: 'zh', stubs: { '../team-memory/TeamMemoryTab': { TeamMemoryTab: () => null } } });
   const markup = renderToStaticMarkup(h.render());
@@ -2266,7 +2401,7 @@ test('drawn: with 10 roles the dialog stays 16px inside every window and its cha
       const chart = document.querySelector('.seats-chart'), box = document.querySelector('.seats-dialog').getBoundingClientRect();
       chart.scrollTop = chart.scrollHeight;
       const row = [...chart.querySelectorAll('[data-pick]')].slice(-3).map(button => ({ button, at: button.getBoundingClientRect() }));
-      return { inside: box.top >= 16 && box.left >= 16 && box.bottom <= innerHeight - 16 && box.right <= innerWidth - 16, tall: Math.round(box.height) === Math.min(1000, innerHeight - 32),
+      return { inside: box.top >= 40 && box.left >= 16 && box.bottom <= innerHeight - 16 && box.right <= innerWidth - 16, tall: Math.round(box.height) === Math.min(1000, innerHeight - 56),
         reached: row.map(({ button, at }) => at.bottom <= box.bottom && button.contains(document.elementFromPoint(at.x + at.width / 2, at.y + at.height / 2))) };
     });
     assert.deepEqual(drawn, { inside: true, tall: true, reached: [true, true, true] }, `${width}×${height} at ${zoom * 100}%`);

@@ -31,7 +31,7 @@ test('cold recovery settles a clean direct answer without a lead wake, so the ne
     Object.assign(host, createDispatchIntake(host), createRoleNotices(host));
     host.bindRoleDelivery(session, { id: 'project', kind: 'local' }, 'thread');
     try { await calls.dispatchReplay(); }
-    finally { host.disposeDispatchInbox(); calls.dispose(); }
+    finally { await host.disposeDispatchInbox(); calls.dispose(); }
   }
   await restart();
   assert.ok(fs.existsSync(path.join(channel.directory, id, 'delivered.json')));
@@ -158,12 +158,12 @@ test('an unadmittable frame is counted once across wakes and sweeps and logged o
   assert.equal(inbox.refusalCounts.get(`${id}:dispatch.session_mismatch`), 2);
 });
 
-test('disposing one terminal inbox removes only its own outbox directory', t => {
+test('disposing one terminal inbox removes only its own outbox directory', async t => {
   const { createDispatchIntake } = require('../electron/features/agents/dispatch-intake.cjs');
   const { dispatchDirectory } = require('../electron/features/agents/dispatch-events.cjs');
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-inbox-dispose-'));
   const intake = createDispatchIntake({});
-  t.after(() => { intake.disposeDispatchInbox(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await intake.disposeDispatchInbox(); fs.rmSync(root, { recursive: true, force: true }); });
   const first = { terminalId: 'first', sessionKey: 'first-key', bootstrapFile: path.join(root, 'first.json') };
   const second = { terminalId: 'second', sessionKey: 'second-key', bootstrapFile: path.join(root, 'second.json') };
   for (const session of [first, second]) {
@@ -171,7 +171,7 @@ test('disposing one terminal inbox removes only its own outbox directory', t => 
     fs.mkdirSync(dispatchDirectory(session.bootstrapFile), { recursive: true });
     fs.writeFileSync(path.join(dispatchDirectory(session.bootstrapFile), 'marker'), 'synthetic');
   }
-  intake.disposeDispatchInbox('first');
+  await intake.disposeDispatchInbox('first');
   assert.equal(fs.existsSync(dispatchDirectory(first.bootstrapFile)), false);
   assert.equal(fs.readFileSync(path.join(dispatchDirectory(second.bootstrapFile), 'marker'), 'utf8'), 'synthetic');
   const linkedRuntime = path.join(root, 'linked-runtime'), external = path.join(root, 'external');
@@ -180,7 +180,7 @@ test('disposing one terminal inbox removes only its own outbox directory', t => 
   try { fs.symlinkSync(external, path.join(linkedRuntime, 'dispatch-outbox'), process.platform === 'win32' ? 'junction' : 'dir'); }
   catch (error) { if (['EPERM', 'EACCES', 'ENOTSUP'].includes(error.code)) return; throw error; }
   intake.bindDispatchInbox({ terminalId: 'linked', sessionKey: 'synthetic-key', bootstrapFile: path.join(linkedRuntime, 'linked.json') }, { kind: 'local' });
-  intake.disposeDispatchInbox('linked');
+  await intake.disposeDispatchInbox('linked');
   assert.equal(fs.readFileSync(path.join(external, 'linked.json', 'marker'), 'utf8'), 'kept', 'cleanup cannot traverse a linked outbox parent');
 });
 
@@ -259,7 +259,7 @@ test('main intake sweeps a registered local outbox after sixty seconds with no w
   const intake = createDispatchIntake({ callsOf: () => calls, broadcast: () => { changes++; broadcast(); }, rememberClaudeSource() {}, send() {} });
   const session = { terminalId: 'terminal', sessionKey: 'synthetic-key', bootstrapFile: path.join(root, 'bootstrap.json') };
   const inbox = intake.bindDispatchInbox(session, { id: 'project', kind: 'local' });
-  t.after(async () => { intake.disposeDispatchInbox(); await inbox.work; calls.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
+  t.after(async () => { await intake.disposeDispatchInbox(); await inbox.work; calls.dispose(); fs.rmSync(root, { recursive: true, force: true }); });
   const id = randomUUID(), outbox = new DispatchOutbox({ directory: dispatchDirectory(session.bootstrapFile), id,
     projectId: session.terminalId, sessionKey: session.sessionKey });
   outbox.append({ type: 'dispatch-declared', id, helperPid: process.pid, agent: 'claude', role: '执行', title: 'Synthetic sweep', cwd: root, worktree: root,
@@ -372,7 +372,7 @@ test('the ends held for a removed terminal are never told to a session that late
     helperPid: 7, agent: 'claude', role: '执行', title: 'Task', cwd: '/srv/project', worktree: '/srv/project',
     requested: { model: 'opus', effort: 'high', fast: false }, source: 'dispatch', at: 1000 });
   assert.equal(calls.byId(`dispatch:${id}`).done, true, 'the run ended with its channel');
-  intake.disposeDispatchInbox('terminal');
+  await intake.disposeDispatchInbox('terminal');
   const next = { terminalId: 'terminal', sessionKey: 'next-key', agent: 'claude', nativeStructured: true, nativeRuntimeSessionId: 'next' };
   sessions.set('terminal', next);
   intake.bindDispatchInbox(next, project);

@@ -124,8 +124,8 @@ function eventSink(filename, notice, wakeTimeout = PIPE_WAKE_TIMEOUT_MS, local =
     const address = process.platform === 'win32' && !bootstrap.pipeName.startsWith('\\\\') ? `\\\\.\\pipe\\${bootstrap.pipeName}` : bootstrap.pipeName;
     const event = queue.shift(), socket = net.connect(address);
     let failure = null, written = false;
-    // A busy Windows pipe can deliver a late wake. The signed outbox holds the actual event.
-    socket.setTimeout(wakeTimeout, () => { failure ??= 'timeout'; socket.destroy(); });
+    // A busy Windows pipe can deliver a late wake; yield to check so pending ENOENT beats timeout.
+    socket.setTimeout(wakeTimeout, () => setImmediate(() => { if (!socket.destroyed) { failure ??= 'timeout'; socket.destroy(); } }));
     socket.on('error', error => { failure ??= error.code || 'socket_error'; socket.destroy(); });
     socket.once('close', () => {
       if (!written) undelivered(failure || 'closed');

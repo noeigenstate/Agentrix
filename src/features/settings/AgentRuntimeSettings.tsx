@@ -123,8 +123,13 @@ export function AgentRuntimeSettings({ projectId, focusOnOpen = false, codexPerm
 }) {
   const runtime = useRuntimeSettings(projectId), saved = runtime?.keyStatus.saved ?? null;
   const [key, setKey] = useState('');
-  const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => { if (focusOnOpen && saved !== null) (saved ? testButton : keyField).current?.focus(); }, [focusOnOpen, saved]);
+  const keyField = useRef<HTMLInputElement>(null), testButton = useRef<HTMLButtonElement>(null), focused = useRef(false);
+  // Once, when the page opened for it first knows whether a key is saved: saving or clearing a key later never moves the owner's focus.
+  useEffect(() => {
+    if (!focusOnOpen || saved === null || focused.current) return;
+    focused.current = true;
+    (saved ? testButton : keyField).current?.focus();
+  }, [focusOnOpen, saved]);
   if (!runtime) return <p className="settings-note"><Info size={15} /><span>{t('这个版本没有原生会话。')}</span></p>;
   const { settings, keyStatus, busy, error, waiting, test, testing, testError, runTest, setAutoReset, setBilling } = runtime;
   const statusText = keyStatus.error !== undefined ? t('读取失败') : saved === null ? t('正在读取…') : saved ? t('已保存') : t('未保存');

@@ -8,37 +8,41 @@ const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
 
 const noop = () => {};
 const rect = (left, top, width, height) => ({ left, top, width, height, right: left + width, bottom: top + height });
+const sizes = () => ({ panel: rect(20, 60, 300, 200), slot: rect(240, 40, 960, 700) });
 
 // The page the flight runs on: every size read and every write, in order. scroll is the overview's scroll when the card opened.
-function page(log, scroll) {
+// box: where the card is drawn and its slot lies now; a retarget measures them again.
+function page(log, scroll, box = sizes()) {
   const read = (name, value) => () => { log.push(['read', name]); return value; };
   const marks = who => new Proxy({}, {
     set(target, key, value) { log.push(['write', `${who}+${String(key)}`]); target[key] = value; return true; },
     deleteProperty(target, key) { log.push(['write', `${who}-${String(key)}`]); delete target[key]; return true; },
   });
   const animation = () => ({ finished: new Promise(noop), cancel: noop });
-  const slot = { getBoundingClientRect: read('slot', rect(240, 40, 960, 700)), getClientRects: read('slot shown', [{}]) };
-  const panel = { parentElement: slot, dataset: marks('panel'), animate: () => { log.push(['write', 'animate']); return animation(); },
-    style: { setProperty: key => log.push(['write', key]), removeProperty: noop }, getBoundingClientRect: read('panel', rect(20, 60, 300, 200)) };
+  const slot = { getBoundingClientRect: () => { log.push(['read', 'slot']); return box.slot; }, getClientRects: read('slot shown', [{}]) };
+  const panel = { parentElement: slot, dataset: marks('panel'), animate: frames => { log.push(['write', 'animate', frames[0].transform]); return animation(); },
+    style: { setProperty: key => log.push(['write', key]), removeProperty: noop }, getBoundingClientRect: () => { log.push(['read', 'panel']); return box.panel; } };
   const area = { get scrollTop() { log.push(['read', 'scroll']); return scroll; }, set scrollTop(value) { log.push(['write', `scroll=${value}`]); },
     get scrollLeft() { return 0; }, set scrollLeft(_value) {} };
   const others = { '.titlebar': { getBoundingClientRect: read('titlebar', rect(0, 0, 1280, 36)) }, '.focus-sidebar': { animate: animation }, '.grid-area': area };
   return { dataset: marks('shell'), querySelector: selector => (selector.startsWith('[data-project-id') ? panel : others[selector] ?? null), querySelectorAll: () => [slot] };
 }
 
-function motion(t, scroll) {
+// observers: the callback of each ResizeObserver the flight makes.
+function motion(t, scroll, box, observers = []) {
   const log = [];
   let view;
   stubGlobals(t, {
-    CSS: { escape: value => value }, ResizeObserver: class { observe() {} disconnect() {} },
+    CSS: { escape: value => value }, ResizeObserver: class { constructor(run) { observers.push(run); } observe() {} disconnect() {} },
     window: { innerWidth: 1280, innerHeight: 800, addEventListener: noop, removeEventListener: noop },
     getComputedStyle: () => ({ visibility: 'visible' }),
   }, () => view?.dispose());
   view = hookHarness('src/features/workspace/useProjectFocusMotion.ts', {
     './motion': { motionReduced: () => false, observeMotion: () => noop }, './held-turns': { holdTurns: () => noop, spread: () => noop },
   });
-  view.render('useProjectFocusMotion', 'smooth').result.root.current = page(log, scroll);
+  view.render('useProjectFocusMotion', 'smooth').result.root.current = page(log, scroll, box);
   const step = id => { view.render('useProjectFocusMotion', 'smooth').result.focus(id); log.length = 0; view.render('useProjectFocusMotion', 'smooth'); return [...log]; };
+  step.log = log;
   return step;
 }
 const writesBefore = log => log.slice(0, log.findIndex(([kind]) => kind === 'read')).map(([, what]) => what);
@@ -105,4 +109,56 @@ test('no :has() of a card or the window stands ahead of a universal subject', ()
     const selectors = readCss(file).blocks.flatMap(block => block.selectors);
     assert.deepEqual(selectors.filter(selector => /:has\(.*\)[^)]*[\s>+~]\s*\*$/s.test(selector)), [], file);
   }
+});
+
+const note = (inlineSize, blockSize) => [{ borderBoxSize: [{ inlineSize, blockSize }] }];
+
+test('the slot’s note of the size the flight lands at reads nothing; a new size flies on from where the card is', t => {
+  const observers = [], box = sizes(), step = motion(t, 0, box, observers);
+  step('p');
+  step.log.length = 0; observers.at(-1)(note(960, 700));
+  assert.deepEqual(step.log, [], 'the first note, as the slot is observed, lays nothing out');
+  box.slot = rect(240, 40, 900, 700); observers.at(-1)(note(900, 700));
+  const reads = step.log.filter(([kind]) => kind === 'read').map(([, what]) => what);
+  assert.ok(reads.includes('slot') && reads.includes('panel'), `a new size is measured, and the card where it is: ${reads.join(' ')}`);
+  assert.ok(step.log.some(([, what]) => what === 'animate'), 'and flown to');
+});
+
+test('a card with no size to start from ends its flight instead of scaling by nothing', t => {
+  const observers = [], box = sizes(), step = motion(t, 0, box, observers);
+  step('p');
+  box.panel = rect(0, 0, 0, 0); box.slot = rect(240, 40, 900, 700); step.log.length = 0;
+  observers.at(-1)(note(900, 700));
+  const writes = step.log.filter(([kind]) => kind === 'write');
+  assert.equal(writes.some(([, what]) => what === 'animate'), false, writes.map(entry => entry.join(':')).join(', '));
+  assert.ok(writes.some(([, what]) => what === 'panel-focusFlight'), 'the card lands in its slot');
+});
+
+test('a long project name gives way before its branch tag, keeping its first letters', () => {
+  const css = readCss('src/features/workspace/workspace.css');
+  assertRule(css, '.panel-name > span', { flex: '0 1000 auto', 'min-width': '2em' });
+  assertRule(css, '.panel-name small', { flex: '0 1 auto', 'min-width': '0' });
+});
+
+// The small cards of the overview are heard by one Tab listener on the page, which reads every card before it writes any.
+test('one Tab reads every small card before it takes anything out of the order, and the last card gone takes the listener with it', t => {
+  const { skipUnseenInCard } = require('../src/features/workspace/card-tab.ts');
+  const log = [], listeners = new Set(), restores = [];
+  stubGlobals(t, { setTimeout: run => restores.push(run) });
+  const page = { addEventListener: (_type, run) => listeners.add(run), removeEventListener: (_type, run) => listeners.delete(run) };
+  const hidden = name => ({ name, tabIndex: 0, getAttribute: () => null, removeAttribute: () => log.push(`restore ${name}`),
+    getBoundingClientRect() { log.push(`read ${name}`); return { top: -500, bottom: -480 }; } });
+  const card = name => {
+    const item = hidden(name);
+    Object.defineProperty(item, 'tabIndex', { get: () => 0, set: () => log.push(`write ${name}`) });
+    const scroller = { getBoundingClientRect: () => ({ top: 0, bottom: 400 }), querySelectorAll: () => [item] };
+    return { ownerDocument: page, querySelectorAll: () => [scroller] };
+  };
+  const stops = [skipUnseenInCard(card('a')), skipUnseenInCard(card('b'))];
+  assert.equal(listeners.size, 1);
+  [...listeners][0]({ key: 'Tab', defaultPrevented: false });
+  assert.deepEqual(log, ['read a', 'read b', 'write a', 'write b']);
+  restores.forEach(run => run());
+  assert.deepEqual(log.slice(4), ['restore a', 'restore b']);
+  stops[0](); assert.equal(listeners.size, 1); stops[1](); assert.equal(listeners.size, 0);
 });

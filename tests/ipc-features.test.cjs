@@ -70,16 +70,19 @@ test('git registrar preserves detached labels, option coercion and editor cancel
   assert.equal(calls.length, count);
 });
 
-test('git runtime shares branch labels and broadcasts only local label changes', () => {
+test('git runtime shares branch labels and broadcasts only actual label changes', () => {
   const calls = []; let broadcasts = 0;
   const runtime = require('../electron/features/git/runtime.cjs').createGitRuntime({ getProjects: () => [{ id: 'p' }],
-    broadcast: () => { broadcasts++; }, execFile: (_file, args, options, done) => { calls.push([args, options]); done(null, args.includes('symbolic-ref') ? '' : 'abcdef012345\n'); },
+    broadcast: () => { broadcasts++; },
+    execFile: (_file, args, options, done) => { calls.push([args, options]); done(null, args.includes('symbolic-ref') ? '' : 'abcdef012345\n'); },
   });
   runtime.captureBranch({ id: 'p', path: '/p' });
   assert.equal(runtime.getBranch('p'), 'HEAD abcdef01'); assert.equal(broadcasts, 1);
   runtime.setBranch('p', 'HEAD abcdef01'); runtime.setBranch('gone', 'main'); assert.equal(broadcasts, 1);
   runtime.captureBranch({ id: 'p', kind: 'ssh' }); assert.equal(calls.length, 2);
-  runtime.remoteBranch('p', 'remote'); runtime.remoteBranch('p', 'remote'); assert.equal(broadcasts, 3);
+  runtime.remoteBranch('gone', 'remote'); assert.equal(runtime.getBranch('gone'), undefined); assert.equal(broadcasts, 1);
+  runtime.remoteBranch('p', 'remote'); runtime.remoteBranch('p', 'remote'); assert.equal(broadcasts, 2);
+  runtime.remoteBranch('p', 'r'.repeat(150)); assert.equal(runtime.getBranch('p'), 'r'.repeat(120)); assert.equal(broadcasts, 3);
   runtime.forgetBranch('p'); assert.equal(runtime.getBranch('p'), undefined);
 });
 

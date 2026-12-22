@@ -781,7 +781,7 @@ function gitChangeText({ before, after, refs = [], refCount = 0, refsUnavailable
 
 function renderDispatchEnd(event) {
   const { id, agent, exitCode, reason, rate, scope, refused, needsDecision, result, routing, fallback,
-    warnings = [], interventions, stops, treeStopFailure, gitChange, audit } = event;
+    warnings = [], interventions, stops, stoppedBy, treeStopFailure, gitChange, audit } = event;
   if (!agent) {
     const label = result.source === 'lab' ? (reason === 'killed' ? 'stopped' : reason) : 'error';
     const failure = warnings.find(value => value.code === 'lab_dispatch_failed');
@@ -800,7 +800,8 @@ function renderDispatchEnd(event) {
     + (gitChange ? gitChangeText(gitChange) : '')
     + (refused.count ? ` · refused ${refused.count}${refused.first ? ': ' + refused.first.action : ''}` : '') + restore + restoredText
     + (bookkeeping ? ' · WARNING: team bookkeeping failed: ' + bookkeeping : '')
-    + (interventions ? ` · owner intervened ${interventions}` : '') + (stops ? ` · owner stopped ${stops}` : '')
+    + (interventions ? ` · owner intervened ${interventions}` : '')
+    + (stops ? ` · ${stoppedBy || 'owner'} stopped ${stops}` : '')
     + (treeStopFailure ? ' · tree stop failed: ' + treeStopFailure : '')
     + (reason === 'no-result' ? ' · not handed back (finish_role not called)' : '')
     + ` · out ${result.out}${fallbackText(fallback)}${routing ? ' · routing ' + routing : ''}${needsDecision ? ' · needs decision' : ''}`
@@ -1395,12 +1396,11 @@ const hasDecisionHeading = answer => hasHeading(answer, 'Needs decision');
 const hasApprovalHeading = answer => hasHeading(answer, 'Needs approval');
 
 // handedBack is false when the role had finish_role and did not call it: a clean exit without a handback is a failure.
-function endReason({ unconfirmed, stopped, spawnError, capacity, killedBy, failed, code, outOfScope, refused, hasResult, approvalBlocked, handedBack }) {
+function endReason({ unconfirmed, stopped, spawnError, capacity, failed, code, outOfScope, refused, hasResult, approvalBlocked, handedBack }) {
   if (unconfirmed) return 'unconfirmed';
   if (stopped) return 'killed';
   if (spawnError) return 'error';
   if (capacity) return 'capacity';
-  if (killedBy) return 'killed';
   if (failed || code !== 0) return refused && !hasResult ? 'permission' : 'error';
   if (outOfScope) return 'scope';
   if (refused && (!hasResult || approvalBlocked)) return 'permission';
@@ -1985,7 +1985,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   let continuedDeniedTurn = false;
   let bootstrap, controlOpening = false, controlAttemptAt = 0, ending = false;
   let controlFailure = 'bootstrap/missing_environment', lastControlFailure, lastControlNotice;
-  let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason;
+  let nativeBilling = null, sshRuntime, roleDenial, nativeTerminalReason, nativeFail = null;
+  const noteFail = v => {
+    const t = diagnosticLine(v, { limit: 300 });
+    if (t && !/^(?:end_turn|cancelled|missing_stop_reason)$/.test(t)) nativeFail ??= t;
+    return t || undefined;
+  };
   let boardWatch, scopeRestoreBlocked = false, scopeRestoreReport;
   const roleReadOnly = () => options.readOnly || ['审查', '调查'].includes(options.role);
   const controlReceipts = new Map(), pendingRequests = new Set();
@@ -2140,9 +2145,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
   };
   const roleRouting = () => worker.observedRouting || worker.pinEffort && output.model !== null
     ? { ...output.routing(), verdict: routeVerdict() } : null;
-  // A start is confirmed only by the worker's own records: its session, and Codex's turn context in that session's file.
-  // While it runs, every new record is checked at once. A worker that has exited is judged once, on everything it left
-  // (final), so a fast worker that did start is reported started and done, and one without those records is not.
+  // Start is confirmed only by the worker's own records (session + Codex turn context); final checks after exit.
   const confirm = (final = false) => {
     if (segmentConfirmed || unconfirmed || spawnError || !child?.pid || !output.sessionId || !final && (exited || child.exitCode !== null)) return;
     if (resumeSession && output.sessionId !== resumeSession) { spawnError = new Error('Resumed worker reported a different session'); stop('SIGTERM', false); return; }
@@ -2179,8 +2182,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       send({ type: 'dispatch-rate', id, ...lastRate, ...(labMeter && output.usage()) });
     }, rateInterval);
   };
-  // A model reported after the start went out (app-server's turn can start before its session file names the model, or
-  // the server reroutes) is sent on. Transcript-verified workers clear that observation when the next turn starts.
+  // Forward post-start model updates (app-server reroutes or late session model).
   const reroute = () => {
     if (!started || endSent || memorySettled) return;
     if (segmentConfirmed) recordMemoryConfirmation();
@@ -2216,9 +2218,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     writeMemory('finalizeRun', payload);
     onMemoryTiming?.({ phase: 'finalize', ms: performance.now() - at });
   }
-  // The worker's own app-server reads its account and quota. A planner in a terminal has no native Codex session, so
-  // these reports are the pane's first-hand Codex reading. Each report reads the account afresh; it is named only with
-  // main's key (codexAccountKey, from a local control registration). Reports follow the start and stop at the end.
+  // Worker app-server account/quota reports for panes without a native Codex session (named locally via codexAccountKey).
   let codexAccountKey = null, heldLimits, pendingLimits, pendingAccount, finishingCodex;
   function reportAccount(limits) {
     const codex = activeRuntime;
@@ -2481,8 +2481,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       seat: options.seat ?? null, cwd: options.cwd, worktree: options.cwd, requested: declared(), source, parentId: null, resumed: !!options.resume,
       ...(options.expectedSeat && { expected: options.expectedSeat }),
       kind: taskKind(options), at: Date.now(),
-      // Over SSH main runs a broker role's model with the scope declared here: its request is checked against it. A run the lead
-      // passed through to answer the owner says so here too, since the lead's own record of it stays on the server.
+      // Over SSH, declare scope digest and toOwner for main's broker checks.
       ...(isSshDispatch(env) && { readOnly: roleReadOnly(), allowDigest: createHash('sha256').update(JSON.stringify(options.allow)).digest('hex'),
         ...(options.toOwner && { toOwner: true }) }) });
     workerEnv = withShims(workerEnv, { depth: 1 + (Number(env.AGENTRIX_DISPATCH_DEPTH) || 0), runId: id,
@@ -2735,7 +2734,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         const warning = diagnosticLine(event.payload.text);
         if (warning && roleWarnings.size < 4) roleWarnings.add(warning.slice(0, 240));
       } else if (event.type === 'turn.started') {
-        roleDenial = null; nativeTerminalReason = undefined; handedBackEarly = false;
+        roleDenial = null; nativeTerminalReason = undefined; nativeFail = null; handedBackEarly = false;
         nativeTurn = event.turnId; nativeRunning = true; output.confirmed = true;
         wakeNative?.();
         if (usesAppServer) void rollout.read().then(() => confirm()); else confirm();
@@ -2754,12 +2753,12 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       else if (event.type === 'usage.updated' && !event.replay) output.nativeUsage(event.payload, !!(options.resume || resumeSession));
       else if (event.type === 'limits.updated' && !event.replay && usesAppServer) reportAccount(event.payload);
-      else if (event.type === 'error' && (event.payload.code === 'billing_identity_mismatch' || event.payload.stage === 'startup'
-        && ['sdk_initialization_timeout', 'sdk_startup_failed', 'native_cli_required', 'native_cli_outdated'].includes(event.payload.code))) {
-        signal('transport', { path: 'claude-sdk', reason: event.payload.message });
-      }
-      else if (event.type === 'error' && event.payload.stage === 'startup') {
-        nativeStartupFailure ||= diagnosticLine(event.payload.message);
+      else if (event.type === 'error' && !event.replay) {
+        noteFail(event.payload.code || event.payload.message);
+        if (event.payload.code === 'billing_identity_mismatch' || event.payload.stage === 'startup'
+          && ['sdk_initialization_timeout', 'sdk_startup_failed', 'native_cli_required', 'native_cli_outdated'].includes(event.payload.code)) {
+          signal('transport', { path: 'claude-sdk', reason: event.payload.message });
+        } else if (event.payload.stage === 'startup') nativeStartupFailure ||= diagnosticLine(event.payload.message);
       }
       else if (event.type === 'item.upsert' && event.payload.kind === 'agent-message' && event.payload.status === 'completed') {
         const content = event.payload.content;
@@ -2768,18 +2767,17 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         void handBackEarly(event.turnId);
       } else if (event.type === 'turn.completed' && event.turnId === nativeTurn && !handedBackEarly) {
         nativeTerminalReason = event.replay ? undefined : event.payload.terminalReason;
+        if (event.payload.status !== 'completed') noteFail(event.payload.error || event.payload.terminalReason);
         output.failed ||= event.payload.status === 'failed' && !worker.recoversDeniedTurn;
         output.capacity ||= ['serverOverloaded', 'policyCapacityUnavailable', 'flexUnavailable'].includes(event.payload.terminalReason);
-        nativeRunning = false;
-        wakeNative?.();
+        nativeRunning = false; wakeNative?.();
         const { status } = event.payload;
-        settleNative?.({ code: status === 'completed' ? 0 : 1, outcome: status, killedBy: status === 'interrupted' ? 'SIGTERM' : null });
+        settleNative?.({ code: status === 'completed' ? 0 : 1, outcome: status, killedBy: status === 'interrupted' && stoppedOnRequest() ? 'SIGTERM' : null });
       } else if (event.type === 'session.state') {
-        nativeState = event.payload.state;
-        wakeNative?.();
+        nativeState = event.payload.state; wakeNative?.();
         if (['disconnected', 'failed'].includes(event.payload.state)) {
-          nativeRunning = false;
-          settleNative?.({ code: 1, killedBy: null });
+          noteFail(event.payload.reason || (event.payload.state === 'disconnected' ? 'disconnected' : null));
+          nativeRunning = false; settleNative?.({ code: 1, killedBy: null });
         }
       } else if (event.type === 'path.changed' && ['api', 'subscription'].includes(event.payload.selected)) {
         // Main's broker says how this role is billed: the saved API key, or the CLI's own sign-in.
@@ -2842,8 +2840,10 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         failed: output.failed, code: result.code, outOfScope: Boolean(outOfScope?.length), refused: refused.length > 0,
         hasResult, approvalBlocked, handedBack: artifacts ? roleResult?.source === 'finish-role' : undefined,
       });
-      const detail = hungUp ?? (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason === 'error' && result.outcome === 'unknown'
-        ? 'The provider ended the turn without confirming its outcome.' : undefined);
+      const detail = hungUp ?? (reason === 'no-result' ? lastWords(finalAnswer) : reason === 'unconfirmed' ? failedDetail : reason !== 'error' ? undefined
+        : nativeFail ?? result.detail ?? (result.killedBy ? `signal ${result.killedBy}`
+          : result.outcome === 'unknown' ? 'The provider ended the turn without confirming its outcome.'
+            : result.outcome === 'interrupted' ? 'The provider interrupted the turn without a stop request.' : undefined));
       const legacyDecision = !send.conversation && !roleResult && hasDecisionHeading(finalAnswer);
       const needsDecision = roleResult ? artifacts.roleNeedsDecision(roleResult) : legacyDecision || null;
       let codeState = null;
@@ -2907,7 +2907,8 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
     let result;
     for (;;) {
       detached?.activity?.({}, true);
-      workerProcess = null; brokerExited = false; brokerDone = false; nativeTurn = null; nativeState = null; wakeNative = null; nativeTerminalReason = undefined; nativeStartupCode = null;
+      workerProcess = null; brokerExited = false; brokerDone = false; nativeTurn = null; nativeState = null; wakeNative = null;
+      nativeTerminalReason = undefined; nativeFail = null; nativeStartupCode = null;
       handedBackEarly = false;
       const effective = { ...options, ...(resumeSession && { resume: resumeSession }) };
       if (resumeSession) {
@@ -2936,7 +2937,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       }
       const claude = worker.brokerMethod === 'claude-sdk.run';
       if (controlClient || usesAppServer || sshRuntime) {
-        // A later Claude role of a batch waits --stagger-ms, so the first one's request has written the shared prompt's cache; a stop wakes it.
+        // Stagger later Claude roles in a batch so the first writes the shared prompt cache.
         if (claude && !resumeSession && options.staggerMs > 0 && !stoppedOnRequest()) await new Promise(resolve => {
           const timer = setTimeout(wakeNative = () => { clearTimeout(timer); wakeNative = null; resolve(); }, options.staggerMs);
         });
@@ -2951,7 +2952,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         if (usesAppServer) {
           spec.observeProtocol = codexActivity(evidence => detached?.activity?.(evidence), () => nativeTurn);
           codexAccountKey = controlClient?.accountKey || null;
-          // The runtime launches synchronously, so the file is found before it is built; an injected resolver needs none (a test injecting only `launch` names its `locate`).
+          // Runtime launches synchronously; tests injecting only `launch` pass `locate`.
           const codex = resolveExecutable === executable ? await locate(env) : null;
           // A bare `codex` would find the shim folder again: no Codex outside it is a start failure.
           const found = async () => { if (resolveExecutable === executable && !codex) throw Object.assign(new Error('Codex was not found outside the Agentrix shim folder'), { code: 'ENOENT' }); return 'codex'; };
@@ -3040,7 +3041,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           // Main's broker owns this process. It supplies execution evidence in the streamed events.
           child = { pid: 'broker', exitCode: null };
           if (!started) workerStartedAt = Date.now();
-          // A broker that never reports the session ends the start as a CLI's would: stopped, and its channel closed so its reply ends the run.
+          // End unconfirmed broker runs the same way as CLI timeouts.
           if (!started) startTimer = setTimeout(() => {
             failed(`session not reported within ${startTimeout / 1000} s`, null, 'timeout');
             stop('SIGTERM', false);
@@ -3049,7 +3050,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
           }, startTimeout);
           const segmentImages = resumeSession ? resumeImages : initialRoomImages;
           const segmentImageRefs = resumeSession ? resumeImageRefs : initialImageRefs;
-          // A Claude role takes the part every role of the turn shares as its system prompt's addition, which its prompt cache keeps.
+          // Claude takes the shared batch prefix as system prompt addition for prompt caching.
           const prompt = claude ? sections.body : brief;
           const remote = controlClient.request(worker.brokerMethod, { prompt: prompt.toString('utf8'), model: options.model, effort: options.effort,
             ...(claude && { systemPrefix: sections.prefix }),
@@ -3061,22 +3062,22 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
             nativeRunning = false;
             wakeNative?.();
             if (!started && value?.status !== 'completed') stage('broker_error', { status: value?.status || 'none' });
-            // The broker settles every run with a status; a reply without one ends the role as failed.
+            const detail = value?.status === 'completed' ? undefined : noteFail(value?.detail || value?.reason);
             const result = { code: value?.status === 'completed' ? 0 : 1, outcome: value?.status || 'failed',
-              killedBy: value?.status === 'interrupted' ? 'SIGTERM' : null };
-            settleNative?.(result);
-            return result;
+              killedBy: value?.status === 'interrupted' && stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
+            settleNative?.(result); return result;
           }).catch(error => {
-            brokerDone = true;
-            nativeRunning = false;
-            wakeNative?.();
+            brokerDone = true; nativeRunning = false; wakeNative?.();
             stage('broker_error', { code: error?.code, message: error?.message });
             if (!started) {
               if (!nativeStartupCode && ROOM_IMAGE_CODES.has(error?.code)) nativeStartupCode = error.code;
               const message = ROOM_IMAGE_CODES.has(error?.code) ? error.reason || error.message : error?.message;
               if (!nativeStartupFailure && message) nativeStartupFailure = diagnosticLine(message);
             }
-            const failed = { code: 1, killedBy: segmentStopped || killed ? 'SIGTERM' : null };
+            const raw = error?.code === 'run_failed' && error?.reason ? error.reason
+              : typeof error?.code === 'string' && error.code ? error.code : error?.reason || error?.message;
+            const detail = noteFail(raw);
+            const failed = { code: 1, killedBy: stoppedOnRequest() ? 'SIGTERM' : null, ...(detail && { detail }) };
             settleNative?.(failed); return failed;
           });
           void remote.then(() => clearTimeout(startTimer));
@@ -3204,8 +3205,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
       child.once('exit', (code, signal) => {
         exited = true; clearTimeout(startTimer); clearInterval(pollTimer);
         if (segmentConfirmed) return;
-        // Its last output can still be in the pipes: once that is read (at most EXIT_SETTLE), decide from its records,
-        // without waiting for pipes a leftover child process may hold open.
+        // Drain remaining pipe output briefly before deciding unconfirmed exit.
         void Promise.race([segmentDrain, new Promise(resolve => setTimeout(resolve, EXIT_SETTLE))]).then(async () => {
           if (output !== segmentOutput || segmentConfirmed || unconfirmed) return;
           if (output !== segmentOutput) return;
@@ -3284,7 +3284,7 @@ async function runWorker(argv, { env = process.env, source = 'dispatch', launch 
         ...(endStoppedBy && { stoppedBy: endStoppedBy }),
         verdict: routeVerdict(), ...(refused.length && { refused }), endedAt });
       endSent = true;
-      ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure, stoppedBy: endStoppedBy });
+      ended({ exitCode: 1, reason, bookkeeping, treeStopFailure: stopFailure, stoppedBy: endStoppedBy, detail });
     }
     return 1;
   } finally {

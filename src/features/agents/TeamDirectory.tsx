@@ -3,7 +3,7 @@
 // who (avatar and its one status mark), its name (×N for parallel work), one indicator and one line of what it does; speed, effort and service are
 // in its tooltip and its window. A click opens the member's window (agentrix:member-window), or for a stuck member the stuck dialog; the hover @
 // puts it in the room's composer (agentrix:room-mention). Nothing here writes to a terminal, expands a project, raises a notice or changes project.unread.
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type ReactNode } from 'react';
 import { At, Clock, Eye, GearSix, Robot } from '@phosphor-icons/react';
 import type { Project, ProjectTerminal, SeatsInfo } from '../../shared/types';
 import { t } from '../../shared/i18n';
@@ -173,13 +173,25 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
 // When the Orchestrator's last round ended, when main knows it: its round's time, else the last completion; a missing one is no time.
 const leadEndedAt = (terminal: ProjectTerminal | undefined) => knownTime(terminal?.mainTurn?.updatedAt) ?? knownTime(terminal?.lastCompletedAt);
 
+type Box = { width: number; height: number };
+// Where a menu of this size opens for a point: 8px inside the window, and above the point when the room below it is too short.
+export const menuSpot = (point: { x: number; y: number }, size: Box, view: Box) => ({
+  x: Math.max(8, Math.min(point.x, view.width - size.width - 8)),
+  y: point.y + size.height <= view.height - 8 ? point.y : Math.max(8, point.y - size.height),
+});
+
 // The right-click (or Shift+F10) menu of a card: @ it in the room, see what it is doing (its window; the Orchestrator's work is the room
 // itself), configure its model.
 function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, terminalId }: {
   menu: Menu; member: Member | undefined; lead: boolean; alone: boolean; onClose: (refocus: boolean) => void; act: Actions; projectId: string; terminalId?: string;
 }) {
-  const box = useRef<HTMLDivElement>(null), close = useRef(onClose);
+  const box = useRef<HTMLDivElement>(null), close = useRef(onClose), [spot, setSpot] = useState({ x: menu.x, y: menu.y });
   close.current = onClose;
+  // Measured before it is painted, so a card near the window's bottom or right edge never shows a menu cut by it.
+  useLayoutEffect(() => {
+    const node = box.current;
+    if (node) setSpot(menuSpot(menu, { width: node.offsetWidth, height: node.offsetHeight }, { width: window.innerWidth, height: window.innerHeight }));
+  }, [menu.x, menu.y]);
   useEffect(() => {
     box.current?.querySelector<HTMLButtonElement>('button:not(:disabled)')?.focus();
     const away = (event: Event) => { if (!box.current?.contains(event.target as Node)) close.current(false); };
@@ -193,7 +205,7 @@ function MemberMenu({ menu, member, lead, alone, onClose, act, projectId, termin
     else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') { event.preventDefault(); items[(at + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length]?.focus(); }
   };
   const pick = (action: () => void) => () => { onClose(false); action(); };
-  return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: menu.x, top: menu.y }} onKeyDown={keys}>
+  return <div ref={box} className="dropdown team-menu" role="menu" aria-label={member.name} style={{ left: spot.x, top: spot.y }} onKeyDown={keys}>
     <button type="button" role="menuitem" disabled={member.temporary || lead && alone} onClick={pick(() => act.mention(member, 'add'))}><At size={16} />{t('在房间里 @ 它')}</button>
     <button type="button" role="menuitem" disabled={lead} aria-haspopup="dialog"
       onClick={pick(() => { markSeen(projectId, member); openMemberWindow({ projectId, seat: member.seat, trigger: menu.opener }); })}><Eye size={16} />{t('看它在做什么')}</button>

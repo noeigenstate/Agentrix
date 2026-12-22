@@ -1,4 +1,5 @@
 const fs = require('node:fs');
+const fsp = fs.promises;
 const path = require('node:path');
 const { createHash, createHmac, randomUUID, timingSafeEqual } = require('node:crypto');
 const { setTimeout: delay } = require('node:timers/promises');
@@ -10,7 +11,10 @@ const { runId } = require('../team/inbox.cjs');
 const LEAD_RUN_RETENTION = 30 * 60 * 1000;
 const LEAD_RUN_FORMAT = 'agentrix.lead-runs';
 const LEAD_RUN_LIMIT = 4 * 1024 * 1024;
+const RUNS_CACHE_LIMIT = 64;
 const SHARING_ERRORS = ['EPERM', 'EBUSY', 'EACCES'];
+const runsCache = new Map();
+const physicalDirectoryAsync = value => fsp.realpath(value).catch(() => value);
 const timestamp = value => Number.isSafeInteger(value) && value >= 0 && value <= 8.64e15 ? value : undefined;
 const paneId = value => typeof value === 'string' && /^[a-z\d_-]{1,100}$/i.test(value);
 const leadRunFile = (bootstrap, id) => paneId(id) ? path.join(path.dirname(bootstrap), `lead-runs-${id}.json`) : null;
@@ -30,9 +34,12 @@ function expired(run, now) {
     && (run.lost || answerRead(run) || !hasArtifactStamp(run));
 }
 
+const validPrivateStat = (stat, limit) => stat.isFile() && stat.size <= limit
+  && (!process.getuid || stat.uid === process.getuid() && !(stat.mode & 0o077));
+
 function readPrivateText(file, limit) {
   const stat = fs.lstatSync(file);
-  if (!stat.isFile() || stat.size > limit || process.getuid && (stat.uid !== process.getuid() || stat.mode & 0o077)) return;
+  if (!validPrivateStat(stat, limit)) return;
   const fd = fs.openSync(file, 'r');
   try {
     if (!sameFile(stat, fs.fstatSync(fd))) return;
@@ -42,8 +49,33 @@ function readPrivateText(file, limit) {
   } finally { fs.closeSync(fd); }
 }
 
+async function readPrivateTextAsync(file, limit) {
+  const stat = await fsp.lstat(file);
+  if (!validPrivateStat(stat, limit)) return;
+  const handle = await fsp.open(file, 'r');
+  try {
+    if (!sameFile(stat, await handle.stat())) return;
+    const buffer = Buffer.alloc(stat.size + 1);
+    const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+    if (bytesRead === stat.size) return buffer.toString('utf8', 0, bytesRead);
+  } finally { await handle.close(); }
+}
+
 const sameFile = (a, b) => a.dev === b.dev && a.ino === b.ino;
-const signer = key => body => createHmac('sha256', key).update(JSON.stringify(body)).digest();
+const signer = key => Object.assign(
+  body => createHmac('sha256', key).update(JSON.stringify(body)).digest(),
+  { keyId: createHash('sha256').update(key).digest('hex') },
+);
+
+function parseLeadRunSession(envelope, bootstrap, directory, projectDirectory, roleProjectDirectory) {
+  const { projectId, projectPath, sessionKey, leadScope = null } = envelope;
+  if (!paneId(projectId) || typeof sessionKey !== 'string' || !sessionKey || leadScope !== null && !runId(leadScope)
+    || !path.isAbsolute(projectPath ?? '')) return;
+  const relative = path.relative(projectDirectory, directory);
+  if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return;
+  const file = leadRunFile(path.join(directory, path.basename(bootstrap)), projectId);
+  return { projectId, projectDirectory, roleProjectDirectory, sessionKey, leadScope, file, sign: signer(sessionKey) };
+}
 
 function leadRunSession(bootstrap) {
   try {
@@ -51,14 +83,27 @@ function leadRunSession(bootstrap) {
     const directory = fs.realpathSync(path.dirname(bootstrap));
     if (!isOwnedDirectory(fs.lstatSync(directory), process.getuid?.(), process.getuid ? 0o077 : 0)) return;
     const text = readPrivateText(bootstrap, 256 * 1024);
-    const { projectId, projectPath, sessionKey, leadScope = null, roleProjectPath = projectPath } =
-      readEnvelope(text?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value;
-    if (!paneId(projectId) || typeof sessionKey !== 'string' || !sessionKey || leadScope !== null && !runId(leadScope)
-      || !path.isAbsolute(projectPath ?? '')) return;
-    const relative = path.relative(physicalDirectory(projectPath), directory);
-    if (!relative || relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) return;
-    const file = leadRunFile(path.join(directory, path.basename(bootstrap)), projectId);
-    return { projectId, projectDirectory: physicalDirectory(projectPath), roleProjectDirectory: physicalDirectory(roleProjectPath), sessionKey, leadScope, file, sign: signer(sessionKey) };
+    const envelope = readEnvelope(text?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value;
+    const { projectPath, roleProjectPath = projectPath } = envelope;
+    if (!path.isAbsolute(projectPath ?? '')) return;
+    const projectDirectory = physicalDirectory(projectPath);
+    const roleProjectDirectory = roleProjectPath === projectPath ? projectDirectory : physicalDirectory(roleProjectPath);
+    return parseLeadRunSession(envelope, bootstrap, directory, projectDirectory, roleProjectDirectory);
+  } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
+}
+
+async function leadRunSessionAsync(bootstrap) {
+  try {
+    if (!path.isAbsolute(bootstrap ?? '')) return;
+    const directory = await fsp.realpath(path.dirname(bootstrap));
+    if (!isOwnedDirectory(await fsp.lstat(directory), process.getuid?.(), process.getuid ? 0o077 : 0)) return;
+    const text = await readPrivateTextAsync(bootstrap, 256 * 1024);
+    const envelope = readEnvelope(text?.replace(/^\uFEFF/, ''), { format: 'agentrix.bootstrap' }).value;
+    const { projectPath, roleProjectPath = projectPath } = envelope;
+    if (!path.isAbsolute(projectPath ?? '')) return;
+    const projectDirectory = await physicalDirectoryAsync(projectPath);
+    const roleProjectDirectory = roleProjectPath === projectPath ? projectDirectory : await physicalDirectoryAsync(roleProjectPath);
+    return parseLeadRunSession(envelope, bootstrap, directory, projectDirectory, roleProjectDirectory);
   } catch { /* A missing bootstrap leaves the in-memory tools usable. */ }
 }
 
@@ -156,11 +201,11 @@ function writePrivateJson(file, value) {
   } finally { fs.rmSync(temporary, { force: true }); }
 }
 
-function roleConversation(file, cwd) {
-  const session = leadRunSession(file);
+function readRoleConversation(file, cwd, session) {
   if (!session) return null;
   try {
-    const relative = path.relative(session.roleProjectDirectory, physicalDirectory(cwd));
+    const resolved = cwd === session.projectDirectory ? cwd : physicalDirectory(cwd);
+    const relative = path.relative(session.roleProjectDirectory, resolved);
     if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
     const { id, sessionKey, leadScope = null } = JSON.parse(readPrivateText(file + '.role-delivery', 512));
     if (!channelId(id) || session.sessionKey !== sessionKey || session.leadScope !== leadScope) return null;
@@ -172,15 +217,95 @@ function roleConversation(file, cwd) {
   } catch { return null; }
 }
 
+async function readRoleConversationAsync(file, cwd, session) {
+  if (!session) return null;
+  try {
+    const resolved = cwd === session.projectDirectory ? cwd : await physicalDirectoryAsync(cwd);
+    const relative = path.relative(session.roleProjectDirectory, resolved);
+    if (relative === '..' || relative.startsWith('..' + path.sep) || path.isAbsolute(relative)) return null;
+    const { id, sessionKey, leadScope = null } = JSON.parse(await readPrivateTextAsync(file + '.role-delivery', 512));
+    if (!channelId(id) || session.sessionKey !== sessionKey || session.leadScope !== leadScope) return null;
+    const root = path.join(path.dirname(path.dirname(file)), 'role-delivery', id);
+    const info = JSON.parse(await readPrivateTextAsync(path.join(root, 'endpoint.json'), 8192));
+    if (info.id !== id || info.projectId !== session.projectId || info.projectPath !== session.roleProjectDirectory
+      || info.sessionKey !== sessionKey || !runId(info.key)) return null;
+    return { ...info, root };
+  } catch { return null; }
+}
+
+function roleConversation(file, cwd) {
+  return readRoleConversation(file, cwd, leadRunSession(file));
+}
+
+function cachedLeadRuns(file, stat, projectId, keyId) {
+  const entry = runsCache.get(file);
+  if (!entry || entry.mtimeMs !== stat.mtimeMs || entry.size !== stat.size
+    || entry.ino !== stat.ino || entry.dev !== stat.dev
+    || entry.projectId !== projectId || entry.keyId !== keyId) return null;
+  return structuredClone(entry.runs);
+}
+
+function rememberLeadRuns(file, stat, projectId, keyId, runs) {
+  if (!runsCache.has(file) && runsCache.size >= RUNS_CACHE_LIMIT) runsCache.delete(runsCache.keys().next().value);
+  runsCache.set(file, { mtimeMs: stat.mtimeMs, size: stat.size, ino: stat.ino, dev: stat.dev, projectId, keyId, runs: structuredClone(runs) });
+}
+
+function verifyLeadRuns(text, projectId, sign) {
+  const { value } = readEnvelope(text, { format: LEAD_RUN_FORMAT, legacy: false });
+  const { mac, ...body } = value;
+  if (body.projectId !== projectId || !Array.isArray(body.runs) || typeof mac !== 'string' || !/^[a-f\d]{64}$/.test(mac)
+    || !timingSafeEqual(Buffer.from(mac, 'hex'), sign(body))) return null;
+  return body.runs.filter(run => runId(run?.id) && timestamp(run.updatedAt) !== undefined);
+}
+
 function readLeadRuns(file, projectId, sign) {
   try {
-    const { value } = readEnvelope(readPrivateText(file, LEAD_RUN_LIMIT), { format: LEAD_RUN_FORMAT, legacy: false });
-    const { mac, ...body } = value;
-    if (body.projectId !== projectId || !Array.isArray(body.runs) || typeof mac !== 'string' || !/^[a-f\d]{64}$/.test(mac)
-      || !timingSafeEqual(Buffer.from(mac, 'hex'), sign(body))) return [];
-    return body.runs.filter(run => runId(run?.id) && timestamp(run.updatedAt) !== undefined);
+    const stat = fs.lstatSync(file);
+    if (!validPrivateStat(stat, LEAD_RUN_LIMIT)) { runsCache.delete(file); return []; }
+    const hit = cachedLeadRuns(file, stat, projectId, sign.keyId);
+    if (hit) return hit;
+    const fd = fs.openSync(file, 'r');
+    let text;
+    try {
+      if (!sameFile(stat, fs.fstatSync(fd))) return [];
+      const buffer = Buffer.alloc(stat.size + 1);
+      const bytes = fs.readSync(fd, buffer, 0, buffer.length, 0);
+      if (bytes !== stat.size) return [];
+      text = buffer.toString('utf8', 0, bytes);
+    } finally { fs.closeSync(fd); }
+    const runs = verifyLeadRuns(text, projectId, sign);
+    if (!runs) { runsCache.delete(file); return []; }
+    rememberLeadRuns(file, stat, projectId, sign.keyId, runs);
+    return runs;
   } catch (error) {
     if (SHARING_ERRORS.includes(error.code)) throw error;
+    runsCache.delete(file);
+    return [];
+  }
+}
+
+async function readLeadRunsAsync(file, projectId, sign) {
+  try {
+    const stat = await fsp.lstat(file);
+    if (!validPrivateStat(stat, LEAD_RUN_LIMIT)) { runsCache.delete(file); return []; }
+    const hit = cachedLeadRuns(file, stat, projectId, sign.keyId);
+    if (hit) return hit;
+    const handle = await fsp.open(file, 'r');
+    let text;
+    try {
+      if (!sameFile(stat, await handle.stat())) return [];
+      const buffer = Buffer.alloc(stat.size + 1);
+      const { bytesRead } = await handle.read(buffer, 0, buffer.length, 0);
+      if (bytesRead !== stat.size) return [];
+      text = buffer.toString('utf8', 0, bytesRead);
+    } finally { await handle.close(); }
+    const runs = verifyLeadRuns(text, projectId, sign);
+    if (!runs) { runsCache.delete(file); return []; }
+    rememberLeadRuns(file, stat, projectId, sign.keyId, runs);
+    return runs;
+  } catch (error) {
+    if (SHARING_ERRORS.includes(error.code)) throw error;
+    runsCache.delete(file);
     return [];
   }
 }
@@ -236,7 +361,7 @@ async function withLeadLock(file, action) {
 
 async function retryLeadFile(action) {
   for (let attempt = 0; ; attempt++) {
-    try { return action(); }
+    try { return await action(); }
     catch (error) {
       if (attempt === 4 || process.platform !== 'win32' || !SHARING_ERRORS.includes(error.code)) throw error;
       await delay(10 * 2 ** attempt);
@@ -253,8 +378,9 @@ async function writeLeadRuns(file, value, stillCurrent) {
       if (!stillCurrent()) return;
       const written = fs.lstatSync(temporary);
       fs.renameSync(temporary, file);
+      runsCache.delete(file);
       const current = fs.lstatSync(file, { throwIfNoEntry: false });
-      if (!stillCurrent() && current && sameFile(written, current)) fs.rmSync(file, { force: true });
+      if (!stillCurrent() && current && sameFile(written, current)) { fs.rmSync(file, { force: true }); runsCache.delete(file); }
     });
   } finally { try { fs.unlinkSync(temporary); } catch {} }
 }
@@ -296,6 +422,7 @@ function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign
     return current?.file === file && current.sessionKey === sessionKey && current.leadScope === leadScope;
   };
   const read = () => readLeadRuns(file, projectId, sign);
+  const readAsync = () => readLeadRunsAsync(file, projectId, sign);
   let queued = Promise.resolve();
   const update = edit => {
     queued = queued.then(() => withLeadLock(file, async () => {
@@ -308,14 +435,14 @@ function leadRunWriter(bootstrap, { projectId, file, sessionKey, leadScope, sign
     })).catch(() => {});
     return queued;
   };
-  return { stillCurrent, read, update };
+  return { stillCurrent, read, readAsync, update };
 }
 
 function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   const session = leadRunSession(bootstrap);
   if (!session) return;
   const manifest = manifestSession(bootstrap, session), { leadScope } = manifest, root = physicalDirectory(tempRoot);
-  const { stillCurrent, read, update } = leadRunWriter(bootstrap, manifest, now);
+  const { stillCurrent, readAsync, update } = leadRunWriter(bootstrap, manifest, now);
   const belongs = run => (run.leadScope ?? null) === leadScope;
   const validate = run => validLeadRun(run, root);
   function save(changed, removed) {
@@ -337,7 +464,7 @@ function leadRunRegistry(bootstrap, tempRoot, runs, now) {
   async function load() {
     if (!stillCurrent()) return;
     let saved;
-    try { saved = read(); } catch { return; }
+    try { saved = await readAsync(); } catch { return; }
     for (const entry of saved) {
       if (!belongs(entry) || expired(entry, now())) continue;
       if (!runs.has(entry.id) && !await validate(entry)) continue;
@@ -369,8 +496,15 @@ function sealLeadBatch(bootstrap, id, now = Date.now) {
 
 function manifestSession(bootstrap, session = leadRunSession(bootstrap)) {
   if (!session) return;
-  const channel = roleConversation(bootstrap, session.projectDirectory);
+  const channel = readRoleConversation(bootstrap, session.projectDirectory, session);
   return channel ? { ...session, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key) } : session;
+}
+
+async function manifestSessionAsync(bootstrap, session) {
+  const resolved = session ?? await leadRunSessionAsync(bootstrap);
+  if (!resolved) return;
+  const channel = await readRoleConversationAsync(bootstrap, resolved.projectDirectory, resolved);
+  return channel ? { ...resolved, leadScope: channel.leadScope ?? null, file: path.join(channel.root, 'runs.json'), sign: signer(channel.key) } : resolved;
 }
 
 const watchedLeadRunFile = (bootstrap, id) => manifestSession(bootstrap)?.file ?? leadRunFile(bootstrap, id);
@@ -383,8 +517,16 @@ function readLeadRolesSync(bootstrap, { terminalId, sessionKey, projectPath, rec
   return readLeadRuns(file, projectId, sign).filter(run => (run.leadScope ?? null) === leadScope);
 }
 
+async function readLeadRolesAsync(bootstrap, { terminalId, sessionKey, projectPath, recovery = false } = {}) {
+  const session = await manifestSessionAsync(bootstrap);
+  if (!session || session.projectId !== terminalId || !recovery && session.sessionKey !== sessionKey) return [];
+  if (projectPath && path.relative(session.roleProjectDirectory, await physicalDirectoryAsync(projectPath))) return [];
+  const { file, projectId, sign, leadScope } = session;
+  return (await readLeadRunsAsync(file, projectId, sign)).filter(run => (run.leadScope ?? null) === leadScope);
+}
+
 function readLeadRoles(bootstrap, binding) {
-  return retryLeadFile(() => readLeadRolesSync(bootstrap, binding)).catch(() => []);
+  return retryLeadFile(() => readLeadRolesAsync(bootstrap, binding)).catch(() => []);
 }
 
 async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {}) {
@@ -403,18 +545,19 @@ async function leadRunSnapshot(bootstrap, { calls, readReceipt, ...binding } = {
   return rows.filter(Boolean);
 }
 
-async function findLeadRun(bootstrap, id) {
-  const session = manifestSession(bootstrap);
-  if (!session) return;
-  const { file, projectId, sign, leadScope } = session;
-  const runs = await retryLeadFile(() => readLeadRuns(file, projectId, sign)).catch(() => []);
+async function findLeadRun(bootstrap, id, session) {
+  const manifest = await manifestSessionAsync(bootstrap, session);
+  if (!manifest) return;
+  const { file, projectId, sign, leadScope } = manifest;
+  const runs = await retryLeadFile(() => readLeadRunsAsync(file, projectId, sign)).catch(() => []);
   return runs.find(run => run.id === id && (run.leadScope ?? null) === leadScope);
 }
 const isLeadRun = async (bootstrap, id) => !!await findLeadRun(bootstrap, id);
 async function readLeadHandback(s, project, id, { readStored, readArtifact }) {
   if (!s?.bootstrapFile || !project || project.kind === 'ssh' || !runId(id)) return null;
-  const channel = roleConversation(s.bootstrapFile, project.path);
-  const entry = await findLeadRun(s.bootstrapFile, id);
+  const session = await leadRunSessionAsync(s.bootstrapFile);
+  const channel = await readRoleConversationAsync(s.bootstrapFile, project.path, session);
+  const entry = await findLeadRun(s.bootstrapFile, id, session);
   const stored = channel && await readStored(project, { id, leadId: channel.id }, entry?.cwd ?? project.path);
   const saved = stored?.state === 'ended' || stored?.source === 'finish-role' ? stored : null;
   if (entry && hasArtifactStamp(entry)) {
@@ -448,7 +591,8 @@ const startOf = run => timestamp(run.startedAt ?? run.observedStartAt ?? run.cal
 async function supersededLeadFailure(s, project, event, result, deps) {
   if (project.kind === 'ssh' || !event.reason || ['exit', 'killed'].includes(event.reason) || result?.reason === 'exit') return false;
   const { terminalId, sessionKey, roleDeliveryId } = s;
-  const channel = roleDeliveryId && roleConversation(s.bootstrapFile, project.path);
+  const session = roleDeliveryId ? await leadRunSessionAsync(s.bootstrapFile) : null;
+  const channel = roleDeliveryId && await readRoleConversationAsync(s.bootstrapFile, project.path, session);
   if (roleDeliveryId && (channel?.id !== roleDeliveryId || channel.projectId !== terminalId || channel.sessionKey !== sessionKey)) return false;
   const runs = await readLeadRoles(s.bootstrapFile, { terminalId, sessionKey, projectPath: project.path });
   const byId = new Map(runs.map(run => [run.id, run])), original = byId.get(event.id);
@@ -488,10 +632,10 @@ async function supersededLeadFailure(s, project, event, result, deps) {
 // the lead's tools found its receipt lost (`lost`). Null when the run has no batch or the list cannot be read: its end then wakes
 // the lead on its own.
 async function leadBatch(bootstrap, id) {
-  const session = manifestSession(bootstrap);
+  const session = await manifestSessionAsync(bootstrap);
   if (!session) return null;
   const { file, projectId, sign, leadScope } = session;
-  const runs = (await retryLeadFile(() => readLeadRuns(file, projectId, sign)).catch(() => [])).filter(run => (run.leadScope ?? null) === leadScope);
+  const runs = (await retryLeadFile(() => readLeadRunsAsync(file, projectId, sign)).catch(() => [])).filter(run => (run.leadScope ?? null) === leadScope);
   const batch = runs.find(run => run.id === id)?.batch;
   if (!runId(batch?.id)) return null;
   const listed = Array.isArray(batch.members) && batch.members.length <= 64 && batch.members.every(runId) ? batch.members : null;

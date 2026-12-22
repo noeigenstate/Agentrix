@@ -983,7 +983,7 @@ test('a prompt agy goes silent on disconnects after the silence, and a number st
     const prompt = until('session/prompt');
     await runtime.send(input('one'));
     await prompt;
-    if (spec.owner === 'dispatch' || spec.turnTimeoutMs) update({ sessionUpdate: 'tool_call', toolCallId: 'c1', status: 'in_progress' });
+    if (spec.turnTimeoutMs) update({ sessionUpdate: 'tool_call', toolCallId: 'c1', status: 'in_progress' });
     const disconnected = events.wait(event => event.type === 'session.state' && event.payload.state === 'disconnected');
     t.mock.timers.tick(waits[0]);
     // A fixed deadline ignores what agy says; the silence deadline restarts on it, so it is not spoken here.
@@ -1250,4 +1250,47 @@ test('an end_turn is a completed turn only when the model reported its output', 
   assert.equal(turnOutcome({ stopReason: 'end_turn', usage: { inputTokens: 10065, outputTokens: 23 } }).status, 'completed');
   assert.equal(turnOutcome({ stopReason: 'cancelled', usage: { outputTokens: 23 } }).status, 'interrupted');
   assert.deepEqual(turnOutcome({ stopReason: 'max_tokens', usage: { outputTokens: 23 } }), { status: 'failed', terminalReason: 'max_tokens', error: 'max_tokens' });
+});
+
+test('active streaming past 30 minutes is not cut off for owner or dispatch roles, while 10 minutes of silence still disconnects', async t => {
+  for (const owner of ['gui', 'dispatch']) {
+    t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+    const peer = await startScriptedRole(t, { spec: { owner } });
+    const prompt = peer.until('session/prompt');
+    await peer.runtime.send(input('stream-' + owner));
+    await prompt;
+    const tick = async ms => { t.mock.timers.tick(ms); await peer.settle(); };
+    const reason = () => peer.events.all.find(event => event.type === 'session.state' && event.payload.state === 'disconnected')?.payload.reason;
+    for (let step = 0; step < 9; step++) {
+      await tick(5 * MINUTE);
+      peer.update({ sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'chunk ' + step } });
+    }
+    assert.equal(reason(), undefined, `${owner}: 45 minutes of active streaming stays alive`);
+    await tick(10 * MINUTE - 1);
+    assert.equal(reason(), undefined, `${owner}: still inside 10-minute silence window`);
+    await tick(1);
+    assert.equal(reason(), 'rpc_timeout', `${owner}: 10 minutes of silence disconnects`);
+    await peer.runtime.close();
+    t.mock.timers.reset();
+  }
+});
+
+test('a dispatched agy role defers silence during an active tool or background command and still times out once idle', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const peer = await startScriptedRole(t, { spec: { owner: 'dispatch' } });
+  const prompt = peer.until('session/prompt');
+  await peer.runtime.send(input('dispatch-bg'));
+  await prompt;
+  const tick = async ms => { t.mock.timers.tick(ms); await peer.settle(); };
+  const reason = () => peer.events.all.find(event => event.type === 'session.state' && event.payload.state === 'disconnected')?.payload.reason;
+  peer.update({ sessionUpdate: 'tool_call', toolCallId: 'cmd1', name: 'run_command', status: 'in_progress' });
+  await tick(10 * MINUTE);
+  await tick(25 * MINUTE);
+  assert.equal(reason(), undefined, 'in-progress command defers past 10m and 30m');
+  peer.update({ sessionUpdate: 'tool_call_update', toolCallId: 'cmd1', status: 'completed', rawOutput: 'done' });
+  await tick(10 * MINUTE - 1);
+  assert.equal(reason(), undefined);
+  await tick(1);
+  assert.equal(reason(), 'rpc_timeout');
+  await peer.runtime.close();
 });

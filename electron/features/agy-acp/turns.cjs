@@ -7,7 +7,8 @@ const { OWN_AGENT_TOOL } = require('./profile.cjs');
 
 const MAX_QUEUE = 32;
 const MAX_RECEIPTS = 256;
-const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: 30 * 60 * 1000 });
+// session/prompt stays open for the whole turn; silence (and TASK_WAIT_LIMIT_MS during silent background waits) bounds it.
+const TURN_TIMEOUT = Object.freeze({ silenceMs: 10 * 60 * 1000, limitMs: null });
 // Even a missing final tool update must eventually give the ordinary prompt watchdogs control again.
 const TASK_WAIT_LIMIT_MS = 2 * 60 * 60 * 1000;
 const TASK_RECHECK_MS = 60_000;
@@ -322,7 +323,7 @@ class TurnQueue {
       if (this.active !== turn || turn.cancelling) return;
       turn.offset = offset;
       let deadline = this.turnTimeoutMs;
-      if (this.owner && deadline && typeof deadline === 'object') {
+      if (deadline && typeof deadline === 'object') {
         turn.work = promptWork(this.sessionId, this.now, this.openTaskLog?.());
         deadline = { ...deadline, deferMs: turn.work.deferMs };
       }

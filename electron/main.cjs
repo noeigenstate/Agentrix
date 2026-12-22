@@ -458,7 +458,7 @@ host.memberPresence = (info, projectId, terminalId) => {
   return decorated;
 };
 const roomHost = createRoomHost({ history: rooms, memory, integrationDir, routing: () => routing, memberPresence: host.memberPresence, send, report,
-  previewImage: src => roomPreview(window.webContents, src), claimModeNote,
+  previewImage: src => (window && !window.isDestroyed() ? roomPreview(window.webContents, src) : Promise.reject(new Error('无法读取群聊图片，请重新附图。'))), claimModeNote,
   intervene: interventions.interveneRoom, stop: interventions.stopAgent, readReceipt: readRoleReceipt, translate: t,
   remoteLaunch: (room, payload) => launchRemoteRun(room.terminalId, payload),
   remoteWriters: (room, cwd) => readRemoteWriters(room.terminalId, cwd),
@@ -567,7 +567,8 @@ app.whenReady()
       takeLaunchProject, getEditorFile, confirmTerminalClose, disposeProjectTerminals,
       projectAccounts, codexAccounts, clearDispatchAccount, ciWatch: host.ciWatch, forgetBranch, reorderTerminals, projectImageCandidates, restorePlans, fileCard, folderOf,
       remoteImage, registerImageIpc, app, nativeImage, isGeneratedImage, documentText, path, root, showWindow, saveDialogOptions,
-      saveTarget, adapterOf, folderHistory, registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => window.webContents }), nativeSpecs,
+      saveTarget, adapterOf, folderHistory, nativeSpecs,
+      registerTerminalIpc: deps => registerTerminalIpc({ ...deps, getPage: () => (window && !window.isDestroyed() ? window.webContents : undefined) }),
       handoffFile, disposeTerminal, scheduleState, roleNoticeSender: host.roleNoticeSender,
       rooms, roomHost, memberPresence: host.memberPresence, waitStuckRole: host.waitStuckRole,
       registerMemoryIpc, openProjectMemory: memory.openProjectMemory, releaseProjectMemory: memory.releaseProject, recordGrade: memory.recordGrade, syncProjectCommits: memory.sync,

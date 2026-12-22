@@ -1,5 +1,5 @@
 import { commandShortcut } from '../../shared/platform';
-import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type MouseEvent, type SyntheticEvent } from 'react';
 import { createPortal } from 'react-dom';
 import { Copy, Clipboard, FilePlus, FolderOpen, FolderPlus, PencilSimple, Trash, X, SpinnerGap } from '@phosphor-icons/react';
 import type { FileEntry, FileProgress, Project, Result } from '../../shared/types';
@@ -15,13 +15,16 @@ function EditDialog({ edit, save, close }: { edit: Edit; save: (name: string) =>
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
   useEffect(() => { dialog.current?.showModal(); input.current?.select(); }, []);
   const title = edit.kind === 'rename' ? t('重命名') : edit.kind === 'directory' ? t('新建文件夹') : t('新建文件');
-  return <dialog ref={dialog} className="settings-dialog file-edit-dialog" onCancel={close}><form className="dialog-content" onSubmit={async event => {
+  // While the name is being written the dialog stays: Esc, × and 取消 would leave the answer (its error) nowhere to show.
+  const cancel = (event: SyntheticEvent) => { if (busy) event.preventDefault(); else close(); };
+  return <dialog ref={dialog} className="settings-dialog file-edit-dialog" onCancel={cancel}><form className="dialog-content" onSubmit={async event => {
     event.preventDefault(); setBusy(true); setError('');
     try { await save(name); close(); } catch (error) { setError(String((error as Error).message || error)); } finally { setBusy(false); }
-  }}><div className="dialog-heading"><h2>{title}</h2><button className="icon-button" type="button" aria-label={t('关闭文件操作')} onClick={close}><X size={18} /></button></div>
+  }}><div className="dialog-heading"><h2>{title}</h2><button className="icon-button" type="button" aria-label={t('关闭文件操作')} disabled={busy} onClick={close}><X size={18} /></button></div>
     <label className="file-name-label">{t('名称')}<input ref={input} autoFocus value={name} onChange={event => setName(event.target.value)} required aria-label={t('文件或文件夹名称')} autoComplete="off" /></label>
     <p className="project-add-note" title={edit.directory || '/'}>{t('位置：{place}', { place: edit.directory || t('项目根目录') })}</p>{error && <p className="form-error" role="alert">{error}</p>}
-    <div className="dialog-footer"><button type="button" className="text-button" onClick={close}>{t('取消')}</button><button className="button primary" disabled={busy}>{busy ? t('处理中…') : edit.kind === 'rename' ? t('保存') : t('创建')}</button></div>
+    <div className="dialog-footer"><button type="button" className="text-button" disabled={busy} onClick={close}>{t('取消')}</button>
+      <button className="button primary" disabled={busy}>{busy ? t('处理中…') : edit.kind === 'rename' ? t('保存') : t('创建')}</button></div>
   </form></dialog>;
 }
 

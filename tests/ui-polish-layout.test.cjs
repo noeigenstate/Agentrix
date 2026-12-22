@@ -234,3 +234,89 @@ test('drawn at 150%: the narrow footer keeps its facts and the unsaved warning a
   await page.locator('.search-input input').blur();
   assert.equal(await cap(240), true, 'not in use, the key cap stays');
 });
+
+test('light theme: an unread card glows in the blue accent, softly, not in grey ink', () => {
+  assertRule(readCss('src/shared/styles/themes.css'), ':root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal',
+    { 'box-shadow': 'inset 0 0 40px 6px rgb(from var(--accent-fill) r g b / .18)' });
+});
+
+test('a permissions notice from main shows once and closes; a new one shows over the closed one', t => {
+  let push; const acks = [];
+  const state = notice => ({ projects: [{ id: 'p', name: 'P', terminals: [] }], settings: {}, rolePermissionsNotice: notice });
+  const first = { projectId: 'p', terminalId: 't', message: '权限 A' };
+  const app = appView(t, { bridge: { onState(fn) { push = fn; fn(state(first)); return noop; }, acknowledgeRolePermissionsNotice: id => acks.push(id) } });
+  const notice = () => app.render().find(node => 'roleNotice' in node.props).props.roleNotice;
+  notice().onShown();
+  assert.deepEqual([notice().message, notice().onShown, acks], ['权限 A', undefined, ['t']], 'shown and acknowledged once');
+  notice().dismiss();
+  assert.equal(notice(), undefined, 'closed while main still carries it');
+  push(state({ ...first, message: '权限 B' }));
+  assert.deepEqual([notice().message, typeof notice().onShown], ['权限 B', 'function'], 'a new notice shows over the closed one');
+  notice().dismiss();
+  assert.deepEqual([notice(), acks], [undefined, ['t', 't']], 'closing a fresh one acknowledges it');
+});
+
+test('at start-up a pushed value is never overwritten by the slower answer to the first ask; an answer with no push is taken', async t => {
+  const installed = { installed: true }, agents = id => ({ id, claude: installed, codex: installed, agy: installed });
+  const channels = {
+    agents: { on: 'onAgents', ask: 'getAgents', fresh: agents('pushed'), stale: agents('stale'), read: nodes => nodes.find(node => 'installations' in node.props).props.installations?.id, shown: 'pushed' },
+    updates: { on: 'onUpdateState', ask: 'getUpdateState', fresh: { status: 'ready' }, stale: { status: 'idle' }, read: nodes => nodes.find(node => 'updateReady' in node.props).props.updateReady, shown: true },
+    fullScreen: { on: 'onFullScreen', ask: 'isFullScreen', fresh: true, stale: false, read: nodes => /is-fullscreen/.test(nodes.find(node => /app-shell/.test(node.props.className)).props.className), shown: true },
+    sshAuth: { on: 'onSSHAuth', ask: 'getSSHAuth', fresh: [{ id: 'pushed' }], stale: [{ id: 'stale' }], read: nodes => nodes.find(node => node.props.request)?.props.request.id, shown: 'pushed' },
+  };
+  for (const quiet of ['fullScreen', 'agents']) await t.test(`${quiet} answered without a push`, async t => {
+    const listeners = {}, answers = {}, bridge = {};
+    for (const [name, channel] of Object.entries(channels)) {
+      bridge[channel.on] = fn => { listeners[name] = fn; return noop; };
+      bridge[channel.ask] = () => new Promise(resolve => { answers[name] = resolve; });
+    }
+    const app = appView(t, { bridge, './SSHAuthDialog': { SSHAuthDialog: noop } });
+    const pushed = Object.entries(channels).filter(([name]) => name !== quiet);
+    for (const [name, channel] of pushed) listeners[name](channel.fresh);
+    for (const [name, channel] of pushed) answers[name]({ ok: true, value: channel.stale });
+    answers[quiet]({ ok: true, value: channels[quiet].fresh });
+    // The quiet answer went in last on a chain as long as the others': once it shows, the stale answers have been heard too.
+    for (let turn = 0; turn < 50 && channels[quiet].read(app.render()) !== channels[quiet].shown; turn++) await Promise.resolve();
+    const nodes = app.render();
+    assert.deepEqual(Object.values(channels).map(channel => channel.read(nodes)), Object.values(channels).map(channel => channel.shown));
+  });
+});
+
+test('useVoice(select) hands back only the part it reads of the same voice state', () => {
+  const { useVoice } = require('./helpers/hook-harness.cjs').rendererLoader({ react: { useSyncExternalStore: (_subscribe, get) => get() },
+    './voice-audio': { MicrophoneCapture: class {} }, './voice-context': {}, './i18n': { t: fill }, './platform': {}, './shortcuts': {} })('src/features/voice/voice-input.ts');
+  const whole = useVoice();
+  assert.deepEqual([useVoice(voice => voice.draft), useVoice(voice => voice.recording), useVoice(voice => voice) === whole], ['', null, true]);
+});
+
+// Hooks kept per rendered instance, so a split's handoff wrapper keeps its memo between the card's renders.
+function keyedHooks() {
+  const instances = new Map(); let current;
+  const slot = make => { const index = current.cursor++; if (!(index in current.slots)) current.slots[index] = make(); return current.slots[index]; };
+  const same = (a, b) => a.length === b.length && a.every((value, index) => Object.is(value, b[index]));
+  const hooks = { ...require('react'), useState: initial => [slot(() => ({ value: typeof initial === 'function' ? initial() : initial })).value, noop],
+    useRef: initial => slot(() => ({ current: initial })), useEffect: () => { current.cursor++; }, useSyncExternalStore: (_subscribe, get) => get(),
+    useMemo: (factory, deps) => { const memo = slot(() => ({})); if (!memo.deps || !same(deps, memo.deps)) Object.assign(memo, { value: factory(), deps }); return memo.value; } };
+  const render = (key, Component, props) => { current = instances.get(key) ?? { slots: [] }; instances.set(key, current); current.cursor = 0; return Component(props); };
+  return { hooks, render };
+}
+
+test('splits count columns by width band; a split keeps its drawn view while the card renders with nothing new for it, and links go to the latest callback', () => {
+  const run = keyedHooks(), Pane = () => null, opened = [], handoff = { locked: false, offer: null, incoming: null };
+  const { ProjectTerminals, columnCap } = require('./helpers/hook-harness.cjs').rendererLoader({ react: run.hooks, '@phosphor-icons/react': icons, './i18n': { t: fill },
+    './draft-handoff.ts': { useHandoff: () => handoff }, './native-store.ts': { useNativeValue: select => select(new Map()), nativeShown: () => false, ensureNativeSession: noop },
+    './useProjectReorder': { TERMINAL_SPLITS: {}, useReorder: () => ({}) }, './LeadStart': {}, './TerminalPane': { TerminalPane: Pane }, './NativePathNote': { NativePathNote: noop },
+    './NativeToast': { NativeToast: noop }, './NativeSessionView': {} }, /terminal-visibility/)('src/features/terminal/ProjectTerminals.tsx');
+  assert.deepEqual([0, 599, 600, 1149, 1150, 4000].map(columnCap), [1, 1, 2, 2, 3, 3]);
+  const project = { id: 'p', name: 'P', kind: 'ssh', terminals: [{ id: 't', title: 'T', sessionId: 's', status: 'shell' }] };
+  const props = { project, focused: true, fontSize: 13, activeId: 't', setActiveId: noop, onExpand: noop, onAction: async () => {}, onError: noop };
+  const view = patch => {
+    const split = elements(run.render('grid', ProjectTerminals, { ...props, onOpenLink: noop, ...patch })).find(node => node.type.name === 'WithHandoff');
+    return run.render('split', split.type, split.props).props.children;
+  };
+  const first = view();
+  assert.equal(view({ onOpenLink: (...args) => opened.push(args) }), first, 'a new callback from the card keeps the view');
+  elements(first).find(node => node.type === Pane).props.onOpenLink('t', 'https://example.test');
+  assert.deepEqual(opened, [['p', 'https://example.test']], 'the kept view opens links through the latest callback');
+  assert.notEqual(view({ fontSize: 14 }), first, 'a value the view reads draws it again');
+});

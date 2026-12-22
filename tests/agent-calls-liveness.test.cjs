@@ -313,3 +313,32 @@ test('the pane\'s read reconciles an admitted, unbegun run only once its helper 
   assert.equal(await read(live), live);
   assert.equal(reconciled.length, 1);
 });
+
+test('readModels polls dispatched roles with bounded concurrency so one slow remote request does not block peers', async t => {
+  let active = 0, peak = 0;
+  const slow = Promise.withResolvers(), peersDone = Promise.withResolvers(), completed = [];
+  const ids = [1, 2, 3, 4, 5, 6].map(n => `11111111-1111-4111-8111-11111111111${n}`);
+  const f = tracker(t, {
+    local: false,
+    remoteDispatch: async call => {
+      active++; peak = Math.max(peak, active);
+      try {
+        if (call.key === ids[0]) await slow.promise;
+        else {
+          completed.push(call.key);
+          if (completed.length === ids.length - 1) peersDone.resolve();
+        }
+        return { alive: true, receipt: null };
+      } finally { active--; }
+    },
+  });
+  for (const id of ids) {
+    f.calls.dispatch({ ...start(), id, type: 'dispatch-declared', cwd: '/srv/project', requested: { model: 'gpt-test' }, at: 100 });
+  }
+  const poll = f.calls.readModels(null, new Set(ids), f.calls.calls);
+  await peersDone.promise;
+  assert.equal(completed.length, 5, 'all five peers finish while the first remote request is still pending');
+  assert.ok(peak > 1 && peak <= 4, `bounded concurrency stays between 2 and 4 (peak=${peak})`);
+  slow.resolve();
+  await poll;
+});

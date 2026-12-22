@@ -120,3 +120,40 @@ test('autofocus requires a focused live session and cancels when the split becom
   assert.equal(document.activeElement, h.body);
   assert.equal(h.focused.length, 1);
 });
+
+test('terminal:focus false clears an active split terminal when addressed by project ID and ignores other projects', () => {
+  const { registerTerminalIpc } = require('../electron/features/terminal/ipc.cjs');
+  const listeners = new Map();
+  let active = null, fileTree = 'p1';
+  const projects = {
+    p1: { id: 'p1', terminals: [{ id: 't2' }] },
+    p2: { id: 'p2', terminals: [{ id: 't3' }] },
+  };
+  const sessions = new Set(['p1', 't2', 'p2', 't3']);
+  registerTerminalIpc({
+    handle() {}, listen: (name, fn) => listeners.set(name, fn),
+    findProject: id => {
+      const found = projects[id] || Object.values(projects).find(project => project.terminals.some(item => item.id === id));
+      if (!found) throw new Error('项目不存在。');
+      return found;
+    },
+    getSession: () => undefined, hasSession: id => sessions.has(id),
+    getActiveTerminal: () => active, setActiveTerminal: id => { active = id; },
+    setActiveFileTree: id => { fileTree = id; }, send() {},
+  });
+  const focus = listeners.get('terminal:focus');
+  focus('t2', true);
+  assert.deepEqual([active, fileTree], ['t2', null]);
+  focus('p2', false);
+  assert.equal(active, 't2', 'another project blur leaves active split terminal intact');
+  focus('missing', false);
+  assert.equal(active, 't2', 'unknown project ID does not throw or clear focus');
+  focus('p1', false);
+  assert.equal(active, null, 'project ID blur from file editor clears active split terminal');
+
+  focus('p1', true);
+  focus('t2', false);
+  assert.equal(active, 'p1', 'blurring a non-active split does not clear primary terminal');
+  focus('p1', false);
+  assert.equal(active, null, 'direct terminal ID blur clears primary terminal');
+});

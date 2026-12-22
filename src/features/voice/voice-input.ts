@@ -161,7 +161,11 @@ function start() {
 }
 
 function subscribe(listener: () => void) { start(); listeners.add(listener); return () => { listeners.delete(listener); }; }
-export function useVoice() { return useSyncExternalStore(subscribe, () => snapshot); }
+// The whole voice state, or only the part select reads: a view that reads one value renders only when that value changes, not on every
+// draft, level or model news.
+export function useVoice(): VoiceSnapshot;
+export function useVoice<T>(select: (voice: VoiceSnapshot) => T): T;
+export function useVoice<T>(select?: (voice: VoiceSnapshot) => T) { return useSyncExternalStore(subscribe, () => (select ? select(snapshot) : snapshot)); }
 
 function microphoneMessage(error: unknown) {
   const name = (error as DOMException)?.name;

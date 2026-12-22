@@ -71,6 +71,11 @@ function settingsDialogFixture(t, props = {}) {
     useState(value) { const index = cursor++; if (!(index in slots)) slots[index] = value; return [slots[index], next => { slots[index] = typeof next === 'function' ? next(slots[index]) : next; }]; },
     useRef(value) { const index = cursor++; return slots[index] ??= { current: value }; },
     useEffect(callback) { const index = cursor++; if (!(index in slots)) { slots[index] = true; callback(); } },
+    useMemo(build, deps) {
+      const index = cursor++, last = slots[index];
+      if (!last || deps.some((value, at) => !Object.is(value, last.deps[at]))) slots[index] = { value: build(), deps };
+      return slots[index].value;
+    },
   };
   const List = () => null, Avatar = () => null;
   const filename = path.join(__dirname, '../src/features/settings/SettingsDialog.tsx'), mod = new Module(filename, module);
@@ -90,13 +95,16 @@ function settingsDialogFixture(t, props = {}) {
     : name === '../../shared/platform' ? { isMac: false, isLinux: false, commandShortcut: key => 'Ctrl+' + key }
     : name === '../shortcuts/shortcuts' ? { shortcut: () => 'Ctrl+Shift+V' } : components[name] || original(name);
   mod._compile(ts.transpileModule(fs.readFileSync(filename, 'utf8'), { compilerOptions: { module: ts.ModuleKind.CommonJS, jsx: ts.JsxEmit.ReactJSX } }).outputText, filename);
-  const settings = { language: 'zh', uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} };
-  const render = () => { cursor = 0; return mod.exports.SettingsDialog({ settings, initialSection: 'appearance', localShell: null, agents: null, updates: null, update: patch => updates.push(patch), close: empty, quit: empty, onGuide: empty, onAgents: empty, onCheckUpdate: empty, onInstallUpdate: empty, onDownloadPage: empty, projects, ...props }); };
+  const settings = { language: 'zh', uiZoom: null, terminalFontWeight: 400, userAvatar: '', shortcuts: {} }, update = patch => updates.push(patch);
+  const render = () => { cursor = 0; return mod.exports.SettingsDialog({ settings, initialSection: 'appearance', localShell: null, agents: null, updates: null, update,
+    close: empty, quit: empty, onGuide: empty, onAgents: empty, onCheckUpdate: empty, onInstallUpdate: empty, onDownloadPage: empty, projects, ...props }); };
   const find = predicate => nodes(render()).find(predicate);
-  return { render, updates, List, Avatar, find,
+  const section = id => find(node => node.props.id === `settings-${id}`);
+  return { render, updates, List, Avatar, find, section,
     open: () => find(node => node.props['data-project-images-open'] === true).props.onClick(),
     tab: id => find(node => node.props['data-settings-tab'] === id),
-    section: id => find(node => node.props.id === `settings-${id}`),
+    // A page's rows, inside the fragment its kept rows come in.
+    rows: id => React.Children.toArray(section(id).props.children.props.children),
     title: () => find(node => node.props.className === 'settings-main-head').props.children[0].props.children,
   };
 }
@@ -105,7 +113,7 @@ test('project thumbnails enter from one appearance row and keep the original sid
   const h = settingsDialogFixture(t), tree = nodes(h.render());
   const tabs = tree.filter(node => node.props['data-settings-tab']).map(node => node.props['data-settings-tab']);
   assert.deepEqual(tabs, ['appearance', 'terminal', 'agents', 'runtime', 'shortcuts', 'about']);
-  const appearance = h.section('appearance'), children = React.Children.toArray(appearance.props.children);
+  const children = h.rows('appearance');
   const avatar = children.findIndex(node => node.type === h.Avatar), entry = children.findIndex(node => node.props['data-project-images-setting'] === true);
   assert.equal(entry, avatar + 1); assert.equal(children[entry].props.className, 'setting-row');
   assert.equal(h.section('project-images').props.hidden, true);
@@ -151,8 +159,17 @@ test('appearance thumbnail management accepts existing SettingsDialog callers wi
   assert.deepEqual(h.find(node => node.type === h.List).props.projects, []); assert.deepEqual(h.updates, []);
 });
 
+test('switching category builds no hidden page again, and the agents page is built again when it shows', t => {
+  const h = settingsDialogFixture(t), pages = () => ['appearance', 'terminal', 'agents', 'about'].map(id => h.section(id).props.children);
+  const before = pages();
+  h.tab('terminal').props.onClick(); h.tab('about').props.onClick();
+  assert.deepEqual(pages().map((page, index) => page === before[index]), [true, true, true, true]);
+  h.tab('agents').props.onClick();
+  assert.equal(h.section('agents').props.children.props.visible, true, 'so it reads the saved key again');
+});
+
 test('interface zoom row follows the language row and offers automatic plus 80-150 percent', t => {
-  const h = settingsDialogFixture(t, { uiZoom: 90 }), children = React.Children.toArray(h.section('appearance').props.children);
+  const h = settingsDialogFixture(t, { uiZoom: 90 }), children = h.rows('appearance');
   const row = children.findIndex(node => nodes(node).some(inner => inner.props.label === '界面缩放')), language = children.findIndex(node => nodes(node).some(inner => inner.props.label === '语言'));
   assert.equal(row, language + 1);
   const select = h.find(node => node.props.label === '界面缩放').props;

@@ -1,5 +1,7 @@
 /* Shared routing surfaces and controls. */
-.seats-overlay { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 16px; background: color-mix(in srgb, var(--bg-app) 72%, transparent); -webkit-app-region: no-drag; }
+/* The dialog clears the 40px title bar (its window buttons and macOS's lights), and keeps 16px from the other edges. */
+.seats-overlay { position: fixed; inset: 0; z-index: 400; display: grid; place-items: center; padding: 40px 16px 16px;
+  background: color-mix(in srgb, var(--bg-app) 72%, transparent); -webkit-app-region: no-drag; }
 body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-dialog { --seats-shadow: 0 16px 40px rgb(0 0 0 / .22); position: relative; display: flex; flex-direction: column; width: min(1560px, 100%); height: min(100%, 1000px);
   min-width: 0; min-height: 0;
@@ -155,7 +157,8 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-gem-summary { grid-area: 2 / 2; color: var(--text-2); }
 .seats-gem > svg { grid-area: 1 / 3 / span 2; }
 .seats-sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
-.seats-ghost { position: fixed; z-index: 450; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
+/* The lifted model follows the pointer by its transform alone (SeatsDialog's useModelDrag writes it once a frame). */
+.seats-ghost { position: fixed; top: 0; left: 0; z-index: 450; will-change: transform; display: inline-flex; align-items: center; gap: 8px; min-height: 32px; padding: 0 8px;
   border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-card); pointer-events: none; }
 .seats-dialog button > svg, .seats-op-settings button > *, .seats-op-chip > *, .seats-chip > * { pointer-events: none; }
 
@@ -273,7 +276,9 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; }
 .seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: 16px; }
 .seats-library-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
-.seats-library-card .seats-role-actions { margin-top: auto; }
+.seats-library-card .seats-role-actions { margin-top: auto; gap: 4px; }
+/* A card's buttons share its width: from 1024px the three stay on one line, and buttons that do wrap fill their line, never one left alone. */
+.seats-library-card .seats-role-actions > .seats-btn { flex: 1 0 auto; padding-inline: 8px; }
 .seats-library-card h3 { font-size: 14px; line-height: 20px; }
 .seats-library-card > p { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .seats-library-joined { margin-inline-start: auto; }

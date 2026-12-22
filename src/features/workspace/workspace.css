@@ -61,7 +61,8 @@
 .app-shell:not(.focus-mode) .panel-header:hover { background: var(--bg-hover); }
 .panel-index { display: inline-grid; place-items: center; min-width: 24px; height: 20px; padding: 0 5px; border-radius: 999px; font: 600 11px var(--font-mono); font-variant-numeric: tabular-nums; color: var(--text-1); background: var(--bg-selected); }
 .panel-name { display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; padding: 0; border: 0; background: transparent; font-size: 14px; font-weight: 600; text-align: left; color: var(--text-1); }
-.panel-name > span { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A long name gives way first, down to its first letters; only then does its branch or host tag shrink. Shrunk alike, the name's long basis took the tag's room. */
+.panel-name > span { flex: 0 1000 auto; min-width: 2em; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .panel-name small { display: block; flex: 0 1 auto; min-width: 0; max-width: 140px; padding: 0 8px; border-radius: 999px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; line-height: 20px; color: var(--text-2); background: var(--bg-input); }
 .focus-mode .panel-name small { max-width: 280px; }
 .panel-name small svg { vertical-align: -1px; margin-right: 3px; }

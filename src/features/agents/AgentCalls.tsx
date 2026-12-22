@@ -134,8 +134,14 @@ export function failureWord(failure: FailureFacts) {
 }
 
 // The failure with what main says about it; for a run that did not hand back, that is the role's last words.
+// Internal codes main may leave as a failure's detail, in words; another bare code (snake_case, no spaces) is dropped, never shown raw.
+const DETAIL_WORDS: Record<string, string> = {
+  rpc_timeout: '模型没有及时回应', rate_limited: '请求被限流', unconfirmed: '没有确认启动', credits_required: '额度已用完',
+  spend_limit: '已达用量上限', disconnected: '连接已断开', write_failed: '写入失败', invalid_response: '回应无效',
+};
+const detailText = (detail: string) => DETAIL_WORDS[detail] ? t(DETAIL_WORDS[detail]) : /^[a-z][a-z0-9]*(?:[_-][a-z0-9]+)+$/.test(detail) ? null : detail;
 export function failureText(failure: FailureFacts) {
-  const word = failureWord(failure), detail = failure.detail;
+  const word = failureWord(failure), detail = failure.detail && detailText(failure.detail.trim());
   if (!detail) return word;
   return failure.reason === 'no-result' ? t('{word} · 最后说：{words}', { word, words: detail }) : `${word} · ${detail}`;
 }

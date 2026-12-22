@@ -119,9 +119,9 @@
   .voice-halo.is-near, .voice-overlay-keys kbd, .theme-option, .panel-name small, .panel-error, .explorer-tab-count, .git-hunk-bar, .markdown-body :not(pre) > code) { --bg-input: var(--bg-hover); }
 :root[data-theme="light"] :is(.decision-option, .file-card-name, .theme-option, .reading-jump.icon-button):hover { --bg-hover: var(--bg-selected); }
 
-/* The completion glow of a finished, not yet seen grid card: the same inset vignette from the edge inward, no line, now in ink: --text-1 at 0.22 alpha
-   (the dark theme's white at .3 would be invisible on white). Same selector as the rule in workspace.css, behind the theme attribute. */
-:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 48px 8px rgb(from var(--text-1) r g b / 0.22); }
+/* The completion glow of a finished, not yet seen grid card: the same inset vignette from the edge inward, no line, in the blue accent at .18 alpha
+   (the dark theme's white would be invisible on white, and ink reads as a grey smudge there). Same selector as the rule in workspace.css, behind the theme attribute. */
+:root[data-theme="light"] .app-shell:not(.focus-mode) .project-panel.has-unread:not([data-focus-flight], .drag-source) .panel-signal { box-shadow: inset 0 0 40px 6px rgb(from var(--accent-fill) r g b / .18); }
 
 /* The box on the decision page (the owner's values): its border #cbd5e1 (soft, against the white box), the brand blue #5686c4 for its focused border and its send button once there is
    text (3.75:1 on white and for a white icon on it), the 0 4px 18px shadow. Dark keeps the token border, no shadow, and the same blue, which is 4.1:1 on the card. */

@@ -164,3 +164,34 @@ test('drawn: one step gives a 320px window, many give 600px with the log scrolli
   await page.setViewportSize({ width: 1200, height: 400 });
   assert.deepEqual(await drawn(60), [352, true], 'the 24px dim stays on both sides');
 });
+
+test('a copy someone stopped makes no red mark and never speaks over a copy still running; a real failure still does', async t => {
+  stubWindow(t);
+  const { directoryMembers, leadingRow } = source('features/agents/team-directory.ts');
+  const row = (id, patch) => ({ call: call([]), item: item(id, 'frontend', patch) });
+  const killed = { reason: 'killed', exitCode: null, detail: '负责人停止了它。' };
+  const stopped = row('s', { failure: { ...killed, stoppedBy: 'lead' }, startedAt: NOW - 10_000, endedAt: NOW - 1_000 }), running = row('r', { startedAt: NOW - 60_000 });
+  const members = (active, finished = []) => directoryMembers({ roles: seats.roles.slice(1), active, finished, unread: () => true, t: key => key });
+  const front = list => list.find(member => member.seat === 'frontend');
+  const parallel = front(members([stopped, running]));
+  assert.equal(parallel.status, 'working', 'the stopped copy is no failure');
+  assert.equal(leadingRow(parallel).item.id, 'r', 'the running copy speaks for the card');
+  assert.equal(front(members([], [{ ...stopped, item: { ...stopped.item, endedAt: NOW } }])).status, 'idle', 'an unread stopped run is no red mark');
+  assert.equal(front(members([running, row('x', { failure: { ...killed, detail: '进程意外退出。' } })])).status, 'failed', 'a lost process is a failure');
+});
+
+test('a failure’s detail never shows a bare internal code: known codes read as words, unknown ones are dropped', t => {
+  stubWindow(t);
+  const { failureText } = source('features/agents/AgentCalls.tsx');
+  assert.equal(failureText({ reason: 'error', exitCode: 1, detail: 'rpc_timeout' }), '出错退出（代码 1） · 模型没有及时回应');
+  assert.equal(failureText({ reason: 'unconfirmed', detail: 'some_new_code' }), '未能启动');
+  assert.equal(failureText({ reason: 'error', detail: '磁盘已满。' }), '出错退出 · 磁盘已满。', 'main’s own sentence stays');
+});
+
+test('a card’s menu opens inside the window: above the point near the bottom edge, left of it near the right edge', t => {
+  stubWindow(t);
+  const { menuSpot } = source('features/agents/TeamDirectory.tsx'), size = { width: 182, height: 120 }, view = { width: 1024, height: 768 };
+  assert.deepEqual(menuSpot({ x: 100, y: 200 }, size, view), { x: 100, y: 200 }, 'room below: at the point');
+  assert.deepEqual(menuSpot({ x: 100, y: 700 }, size, view), { x: 100, y: 580 }, 'no room below: it opens above the point');
+  assert.deepEqual(menuSpot({ x: 1000, y: 60 }, size, { width: 1024, height: 100 }), { x: 834, y: 8 }, 'never past an edge, 8px in');
+});

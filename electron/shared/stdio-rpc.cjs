@@ -75,6 +75,7 @@ function observeProcess(child, read, fail, passthroughErrorCodes) {
 // the decision. New output or the end of the wait starts fresh silence and limit windows, preserving total time for diagnostics.
 function armDeadlines(task, deadline, { timers, now, listening, expire }) {
   const quiet = deadline && typeof deadline === 'object' ? { ...SILENCE_DEADLINE, ...deadline } : null;
+  const hasLimit = quiet && Number.isSafeInteger(quiet.limitMs) && quiet.limitMs > 0;
   let started, silence, limit, deferred = false;
   const clearTimers = () => { timers.clearTimeout(silence); timers.clearTimeout(limit); };
   function timedOut() {
@@ -95,7 +96,7 @@ function armDeadlines(task, deadline, { timers, now, listening, expire }) {
     deferred = false;
     clearTimers();
     silence = timers.setTimeout(timedOut, quiet ? quiet.silenceMs : deadline);
-    if (quiet) limit = timers.setTimeout(timedOut, quiet.limitMs);
+    if (hasLimit) limit = timers.setTimeout(timedOut, quiet.limitMs);
   }
   task.clear = () => { clearTimers(); listening.delete(task); };
   task.heard = () => {
@@ -149,7 +150,7 @@ function createRpc(child, {
   child.stdout.on('data', chunk => { for (const task of listening) task.heard(); read(chunk); });
   child.stdin.on('drain', () => { blocked = false; flush(); });
   return {
-    // deadline: milliseconds, or { silenceMs, limitMs } (SILENCE_DEADLINE fills a missing one). A timed-out request is never sent again.
+    // deadline: milliseconds, or { silenceMs, limitMs } (SILENCE_DEADLINE fills a missing one; limitMs: null disables the total cap). A timed-out request is never sent again.
     request(method, params, deadline = timeout, { onWritten, timeoutFromWrite = false } = {}) {
       return new Promise((resolve, reject) => {
         const id = String(++counter), task = { resolve, reject, sent: false, method, onWritten, timeoutFromWrite };

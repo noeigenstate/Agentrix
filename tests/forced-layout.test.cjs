@@ -336,7 +336,11 @@ test('the routing card reads the pane only when the browser reports its size, an
   };
   const info = { roles: [{ id: 'lead', name: 'lead' }], effective: {}, catalog: [], conductor: true, lead: 'lead' };
   let view;
-  stubGlobals(t, { window: { agentrix: { routingSeats: async () => info } } }, () => view?.dispose());
+  const frames = [], flush = () => frames.splice(0).forEach(run => run?.());
+  stubGlobals(t, {
+    window: { agentrix: { routingSeats: async () => info } },
+    requestAnimationFrame: run => frames.push(run), cancelAnimationFrame: id => { if (id) frames[id - 1] = null; },
+  }, () => view?.dispose());
   view = hookHarness('src/features/agents/RoutingKeyCard.tsx', {
     '@phosphor-icons/react': icons, './i18n': { t: text => text }, './routing-command.ts': { modelLabel: () => 'M', routingRoleName: name => name },
     './routing-seats': { displayedSeat: () => ({ model: 'm', effort: 'high' }) },
@@ -345,13 +349,18 @@ test('the routing card reads the pane only when the browser reports its size, an
   await Promise.resolve(); await Promise.resolve();
   for (let index = 0; index < 3; index++) view.render('RoutingKeyCard', { terminalId: 't', sessionId: 's' });
   assert.equal(log.reads, 0, 'showing and rendering the card read nothing');
-  browser.report();
-  assert.equal(log.reads, 2);
+  browser.report(); browser.report();
+  assert.equal(log.reads, 0, 'a report only asks for the next frame');
+  flush();
+  assert.equal(log.reads, 2, 'two reports before a frame measure once');
   assert.deepEqual(log.writes, [], 'a list that fits as it is gets no write');
-  overflow = true; browser.report();
+  overflow = true; browser.report(); flush();
   assert.ok(attributes.has('data-dense') && attributes.has('data-compact'), 'a pane that overflows still tightens the list');
-  overflow = false; browser.report();
+  overflow = false; browser.report(); flush();
   assert.deepEqual([...attributes], [], 'and loosens it again once it fits');
+  const reads = log.reads;
+  browser.report(); view.dispose(); flush();
+  assert.equal(log.reads, reads, 'a frame asked for before the card goes away never runs');
 });
 
 test('the message box’s hint reads its room only when the browser reports a size, not in the render that mounts it', t => {

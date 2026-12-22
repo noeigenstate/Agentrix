@@ -152,6 +152,11 @@ export function Message(props: Omit<Parameters<typeof MessageCard>[0], 'quote'>)
   return <MessageCard {...props} quote={useContext(FeedQuote)} />;
 }
 
+// The line main closes a message it cut for size with (electron/oversized-record.cjs), alone or after a line break; the record keeps main's words
+// and the feed says them in the reader's language, which 复制 and 引用 then take as shown.
+const OMITTED = '（内容过大，其余部分已省略）';
+const readable = (text: string) => text === OMITTED ? t(OMITTED) : text.endsWith(`\n${OMITTED}`) ? text.slice(0, -OMITTED.length) + t(OMITTED) : text;
+
 // The words every heading of a closing block has (withoutDelivery, home/delivery.ts): a reply with neither has no block to hide.
 const DELIVERY_HEADING = /交付|delivery/i, NO_FILES: string[] = [];
 // A reply card inside its agent's turn, with the local pictures, pages and videos it names shown under it
@@ -163,7 +168,7 @@ export function AssistantReply({ entry, agent, who, projectId, result = false, p
   onError: (message: string) => void;
 }) {
   // The closing 【交付】 block is read by the homework card, not shown here; what is shown is also what 复制 and 引用 take.
-  const shown = useMemo(() => { const text = entry.text || ''; return DELIVERY_HEADING.test(text) ? withoutDelivery(text) : text; }, [entry.text]);
+  const shown = useMemo(() => { const text = entry.text || ''; return readable(DELIVERY_HEADING.test(text) ? withoutDelivery(text) : text); }, [entry.text]);
   // File cards come from the whole reply: agents name their deliverables in the block's 结果.
   const named = useMemo(() => entry.text && !growing ? replyFiles(entry.text) : NO_FILES, [entry.text, growing]);
   const words = shown ? <Markdown text={entry.omitted ? t('此条对话过大，未在此显示。') : shown} ownerAsk={entry.mentionsOwner === true && !entry.omitted} growing={growing} /> : null;
@@ -340,12 +345,12 @@ const Reply = memo(AssistantReply);
 const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, enter, onError }: {
   entry: ConversationEntry; lead: string | null; members: readonly string[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
 }) {
-  const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner';
+  const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner', text = readable(entry.text || '');
   const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
   return <TimelineStep at={entry.at} kind="user" who={who} detail={speaker.detail} latest={latest} mark={mark} enter={enter}>
-    <Message id={entry.id} text={entry.omitted ? undefined : entry.text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
+    <Message id={entry.id} text={entry.omitted ? undefined : text} who={who} className={`reading-user${entry.answer ? ' is-answer' : ''}`} onError={onError}>
       {entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
-      <UserMessage text={entry.text || ''} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
+      <UserMessage text={text} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
         to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} />
       {(entry as MessageEntry).deliveries?.length ? <DeliveryNotes deliveries={(entry as MessageEntry).deliveries!} /> : null}</Message>
   </TimelineStep>;

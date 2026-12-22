@@ -159,7 +159,9 @@ button.remote-files-name:hover > span { text-decoration: underline; }
   transition: transform .2s; }
 .remote-files-progress-track > span.is-indeterminate { width: 30%; animation: remote-files-progress 1.2s ease-in-out infinite; }
 @keyframes remote-files-progress { from { transform: translateX(-100%); } to { transform: translateX(334%); } }
-@media (prefers-reduced-motion: reduce) { .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; } }
+/* Without motion (the app's setting, or the system's under "system") the unknown share is the whole track, dimmed, not a still 30% stub. */
+:root[data-motion="off"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; }
+@media (prefers-reduced-motion: reduce) { :root[data-motion="system"] .remote-files-progress-track > span.is-indeterminate { animation: none; width: 100%; opacity: .4; } }
 
 /* A file open over the workbench: tabs, a toolbar, the content, a footer. */
 .file-preview { position: absolute; inset: 0; z-index: 5; display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; overflow: hidden; background: var(--bg-app); }
@@ -227,6 +229,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .editor-surface { position: relative; display: flex; flex: 1; min-width: 0; min-height: 0; }
 .editor-surface > .file-text-editor { position: relative; z-index: 1; }
 .editor-measure { position: absolute; left: 0; top: 0; visibility: hidden; white-space: pre; pointer-events: none; }
+.editor-measure > span { display: block; width: max-content; }
 .markdown-editor-surface, .markdown-source-pane { display: flex; flex: 1; min-height: 0; min-width: 0; flex-direction: column; }
 .markdown-source-pane[hidden] { display: none; }
 /* Merge conflicts: each side is a band behind the text (current, incoming, base) in the diff's meaning colours; the choice buttons sit at the end of the <<<<<<< line. */
@@ -258,7 +261,7 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .editor-error .text-button { margin-left: 10px; font-weight: 600; }
 .file-code-scroll { flex: 1; overflow: auto; min-height: 0; background: var(--bg-app); }
 .file-code-page { position: relative; min-width: 100%; }
-.file-code-page .file-code { position: absolute; }
+.file-code-page .file-code { position: absolute; top: 0; left: 0; }
 .file-code { display: flex; padding: 16px 18px 28px 0; width: max-content; min-width: 100%; font: 400 12px/22px var(--font-mono); }
 .line-numbers { display: flex; flex-direction: column; position: sticky; left: 0; min-width: 56px; margin-right: 16px; padding: 0 16px 0 20px; text-align: right; user-select: none; color: var(--text-3); background: var(--bg-app); border-right: 1px solid var(--divider); }
 .line-numbers > span { height: 22px; }

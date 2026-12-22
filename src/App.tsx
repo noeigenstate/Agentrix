@@ -36,11 +36,16 @@ const FilePopup = lazy(() => import('./features/files/FilePopup').then(module =>
 const GitDiffView = lazy(() => import('./features/git/GitDiffView').then(module => ({ default: module.GitDiffView })));
 
 const api = window.agentrix;
+type NextFrame = (run: () => void) => void;
 // A terminal added by shortcut appears after the next state update; focus it once its input exists.
-function focusTerminalWhenReady(id: string, tries = 60) {
+function focusTerminalWhenReady(id: string, later: NextFrame, tries = 60) {
   const input = document.querySelector<HTMLElement>(`[data-terminal-id="${CSS.escape(id)}"] .xterm-helper-textarea`);
-  if (input?.getClientRects().length) input.focus(); else if (tries > 0) requestAnimationFrame(() => focusTerminalWhenReady(id, tries - 1));
+  if (input?.getClientRects().length) input.focus(); else if (tries > 0) later(() => focusTerminalWhenReady(id, later, tries - 1));
 }
+// Which permissions notice is which: main's record has no id, so its terminal and its words tell one from the next.
+const noticeKey = (notice: RolePermissionsNotice) => `${notice.terminalId}\n${notice.message}`;
+// The notice the window last showed, or false once the owner closed it. It speaks only for that notice: a new one from main shows over it.
+type ShownNotice = { key: string; notice: RolePermissionsNotice | false };
 
 // The conversation's message box first, then a terminal's input. Check each focus attempt before falling back.
 function focusOverviewProject(id: string) {
@@ -56,18 +61,21 @@ function focusOverviewProject(id: string) {
 
 export function App() {
   const [workspace, setWorkspace] = useState<Workspace | null>(null);
-  const [displayedRoleNotice, setDisplayedRoleNotice] = useState<RolePermissionsNotice | false | null>(null);
-  const roleNotice = displayedRoleNotice ?? workspace?.rolePermissionsNotice;
+  const [shownNotice, setShownNotice] = useState<ShownNotice | null>(null);
+  // Main's notice is new until the window has shown or closed that same one; the one shown stays after main lets it go.
+  const incomingNotice = workspace?.rolePermissionsNotice;
+  const freshNotice = incomingNotice && shownNotice?.key !== noticeKey(incomingNotice) ? incomingNotice : null;
+  const roleNotice = freshNotice ?? (shownNotice?.notice || undefined);
   const acknowledgeRoleNotice = useCallback(() => {
-    if (!roleNotice) return;
-    setDisplayedRoleNotice(roleNotice);
-    api.acknowledgeRolePermissionsNotice?.(roleNotice.terminalId);
-  }, [roleNotice]);
+    if (!freshNotice) return;
+    setShownNotice({ key: noticeKey(freshNotice), notice: freshNotice });
+    api.acknowledgeRolePermissionsNotice?.(freshNotice.terminalId);
+  }, [freshNotice]);
   // The notice its project's card shows, one object while it stays the same: a card whose props did not change skips its render.
   const cardNotice = useMemo(() => roleNotice ? {
-    ...roleNotice, onShown: displayedRoleNotice ? undefined : acknowledgeRoleNotice,
-    dismiss: () => { if (!displayedRoleNotice) acknowledgeRoleNotice(); setDisplayedRoleNotice(false); },
-  } : undefined, [roleNotice, displayedRoleNotice, acknowledgeRoleNotice]);
+    ...roleNotice, onShown: freshNotice ? acknowledgeRoleNotice : undefined,
+    dismiss: () => { acknowledgeRoleNotice(); setShownNotice({ key: noticeKey(roleNotice), notice: false }); },
+  } : undefined, [roleNotice, freshNotice, acknowledgeRoleNotice]);
   useWorkspaceAppearance(workspace);
   const [agents, setAgents] = useState<AgentsState | null>(null);
   // Native full screen (F11, ⌃⌘F or an expanded project): the title bar auto-hides there.
@@ -170,7 +178,16 @@ export function App() {
     if (switchTimer.current) clearTimeout(switchTimer.current);
     switchTimer.current = setTimeout(() => { setProjectSwitch(null); switchTimer.current = null; }, 1200);
   }, []);
-  useEffect(() => () => { if (switchTimer.current) clearTimeout(switchTimer.current); }, []);
+  // Every frame the window asks for its own work is let go with it.
+  const frames = useRef(new Set<number>());
+  const nextFrame = useCallback<NextFrame>(run => {
+    const id = requestAnimationFrame(() => { frames.current.delete(id); run(); });
+    if (id) frames.current.add(id);
+  }, []);
+  useEffect(() => () => {
+    if (switchTimer.current) clearTimeout(switchTimer.current);
+    frames.current.forEach(id => cancelAnimationFrame(id)); frames.current.clear();
+  }, []);
   useEffect(() => {
     const remember = (event: FocusEvent) => { const id = (event.target as Element | null)?.closest?.<HTMLElement>('[data-project-id]')?.dataset.projectId; if (id) lastProject.current = id; };
     document.addEventListener('focusin', remember);
@@ -180,18 +197,21 @@ export function App() {
   useEffect(() => {
     if (!api) return;
     let live = true, pushed = false;
+    // A value main pushes as it changes and is asked once here: an answer that comes after a push, or after the window let go, is older than what it has.
+    const follow = <T,>(listen: (apply: (value: T) => void) => () => void, ask: () => Promise<Result<T>>, apply: (value: T) => void) => {
+      let heard = false;
+      const off = listen(value => { heard = true; apply(value); });
+      void perform(ask()).then(value => { if (live && !heard && value !== undefined && value !== null) apply(value); });
+      return off;
+    };
     const offState = api.onState(state => { pushed = true; setWorkspace(previous => keepUnchanged(previous, state)); });
     const offFocus = api.onFocusProject(id => focusProjectRef.current(id));
     const offError = api.onError(reportError);
-    const offUpdates = api.onUpdateState(setUpdates);
-    const offAgents = api.onAgents(setAgents);
-    const offFullScreen = api.onFullScreen(setFullScreen);
-    perform(api.isFullScreen()).then(value => { if (typeof value === 'boolean') setFullScreen(value); });
-    const offAuth = api.onSSHAuth(setSSHAuth);
+    const offUpdates = follow(apply => api.onUpdateState(apply), () => api.getUpdateState(), setUpdates);
+    const offAgents = follow(apply => api.onAgents(apply), () => api.getAgents(), setAgents);
+    const offFullScreen = follow(apply => api.onFullScreen(apply), () => api.isFullScreen(), value => { if (typeof value === 'boolean') setFullScreen(value); });
+    const offAuth = follow(apply => api.onSSHAuth(apply), () => api.getSSHAuth(), setSSHAuth);
     const offEditor = api.onEditorClose(id => { void allowNavigation().then(accepted => api.editorCloseResult(id, accepted), () => api.editorCloseResult(id, false)); });
-    perform(api.getSSHAuth()).then(requests => { if (requests) setSSHAuth(requests); });
-    perform(api.getAgents()).then(state => { if (state) setAgents(state); });
-    perform(api.getUpdateState()).then(state => { if (state) setUpdates(state); });
     api.getState().then(result => { if (!live) return; if (!result.ok) setStartupError(result.error); else if (!pushed && result.value) setWorkspace(result.value); },
       (err: unknown) => { if (live) setStartupError(String(err)); })
       // A launch by `agentrix <folder>` shows its project once the workspace is here.
@@ -204,7 +224,11 @@ export function App() {
   }, [perform, reportError, allowNavigation]);
   // A card that sends the owner to a settings page (the launcher's incomplete Claude Code) asks with this event.
   useEffect(() => {
-    const open = (event: Event) => { const { section, focus } = (event as CustomEvent<{ section: string; focus?: boolean }>).detail; setSettingsSection(section); setSettingsFocus(!!focus); setSettingsOpen(true); };
+    // An event sent without its detail, or with no page named, still opens the settings, on the page they show by default.
+    const open = (event: Event) => {
+      const { section, focus } = (event as CustomEvent<{ section?: unknown; focus?: boolean } | null>).detail ?? {};
+      setSettingsSection(typeof section === 'string' && section ? section : 'appearance'); setSettingsFocus(!!focus); setSettingsOpen(true);
+    };
     window.addEventListener('agentrix:open-settings', open);
     return () => window.removeEventListener('agentrix:open-settings', open);
   }, []);
@@ -220,7 +244,7 @@ export function App() {
     .find(id => !!id && navigation.current.includes(id)), [focusedId]);
   // What a shortcut does; the app menu's commands of the same name run it too.
   const runAction = useCallback((action: ShortcutAction) => {
-    if (action === 'search' && !focusedId) { setSearchOpen(true); requestAnimationFrame(() => queryInput.current?.focus()); }
+    if (action === 'search' && !focusedId) { setSearchOpen(true); nextFrame(() => queryInput.current?.focus()); }
     else if (action === 'addProject') setAddOpen(true);
     else if (action === 'voice') void quickDictation(reportError);
     else if (action === 'overview') void returnToGrid();
@@ -232,7 +256,7 @@ export function App() {
       void (async () => {
         if (!focusedId && !await focusProject(id)) return;
         const terminal = await perform(api.addTerminal(id));
-        if (terminal) focusTerminalWhenReady(terminal);
+        if (terminal) focusTerminalWhenReady(terminal, nextFrame);
       })();
     }
     else if (action === 'removeProject') {
@@ -251,13 +275,13 @@ export function App() {
       if (focusedId) void focusProject(next).then(accepted => {
         if (!accepted) return;
         showProjectSwitch(next);
-        requestAnimationFrame(() => {
+        nextFrame(() => {
           if (lastProject.current === next) document.querySelector<HTMLElement>(`[data-project-id="${CSS.escape(next)}"]`)?.scrollIntoView({ block: 'nearest' });
         });
       });
       else { focusOverviewProject(next); showProjectSwitch(next); }
     }
-  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch]);
+  }, [focusedId, currentProject, returnToGrid, focusProject, perform, reportError, showProjectSwitch, nextFrame]);
   useEffect(() => {
     // App shortcuts (configurable in settings). In text boxes and the editor, standard editing keys such as
     // Ctrl+A keep their meaning; in terminals and elsewhere the shortcut wins, before xterm sees the key.

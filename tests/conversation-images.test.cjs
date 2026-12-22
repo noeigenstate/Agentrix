@@ -84,11 +84,16 @@ test('missing, unreadable and oversized local images leave ordered tiles without
 });
 
 test('four-image and thumbnail-size limits include placeholders', async t => {
-  const { file } = fixture(t);
+  const { directory } = fixture(t);
+  const files = Array.from({ length: 8 }, (_, index) => {
+    const file = path.join(directory, `pasted-${index}.png`);
+    fs.writeFileSync(file, png());
+    return file;
+  });
   let reads = 0;
   setThumbnailer(() => { reads++; return 'data:image/png;base64,' + 'A'.repeat(IMAGE_LIMIT + 128); });
   const log = new ConversationLog();
-  codexConversation(log, item(Array.from({ length: 8 }, () => ({ type: 'local_image', path: file }))));
+  codexConversation(log, item(files.map(file => ({ type: 'local_image', path: file }))));
   await nextChange(log);
   assert.deepEqual(log.list[0].images, Array(4).fill(IMAGE_OMITTED));
   assert.equal(reads, 4);

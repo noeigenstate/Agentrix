@@ -257,12 +257,14 @@ export function ApiUsage({ terminal, terminals = [terminal], projectId, installa
   const seen = useRef(revision);
   useEffect(() => {
     if (!bridge) return;
-    let active = true;
+    let active = true, latest = 0;
     const state = reader.current;
+    // Reads overlap (minute, revision, visibility); only the newest one may write the card and the cache.
     const read = async () => {
+      const mine = ++latest;
       state.last = Date.now();
       const result = await bridge.usage(projectId).catch((failure: unknown) => ({ ok: false as const, error: failure instanceof Error ? failure.message : String(failure) }));
-      if (!active) return;
+      if (!active || mine !== latest) return;
       if (result.ok) { observe(key, bridge, result.value); setUsage(result.value); setError(null); } else setError(result.error);
     };
     state.read = () => void read();

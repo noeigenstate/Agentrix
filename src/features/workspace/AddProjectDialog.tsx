@@ -18,18 +18,23 @@ function RecentList<T>({ label, icon, load, forget, clear, view, busy, onOpen, o
   view: (item: T) => RecentRow; busy: boolean; onOpen: (item: T) => void; onError: (message: string) => void;
 }) {
   const [items, setItems] = useState<T[]>([]);
-  const update = async (request: Promise<Result<T[]>>) => {
-    const result = await request; if (result.ok) setItems(result.value); else onError(result.error);
+  const live = useRef(true);
+  const update = async (request: () => Promise<Result<T[]>>) => {
+    try {
+      const result = await request();
+      if (!live.current) return;
+      if (result.ok) setItems(result.value); else onError(result.error);
+    } catch (error) { if (live.current) onError(String(error)); }
   };
-  useEffect(() => { void update(load()); }, []);
+  useEffect(() => { live.current = true; void update(load); return () => { live.current = false; }; }, []);
   if (!items.length) return null;
   return <section className="recent-projects" aria-label={label}>
-    <div className="recent-heading"><span><ClockCounterClockwise size={14} />{label}</span><button type="button" className="text-button" disabled={busy} onClick={() => void update(clear())}>{t('清空')}</button></div>
+    <div className="recent-heading"><span><ClockCounterClockwise size={14} />{label}</span><button type="button" className="text-button" disabled={busy} onClick={() => void update(clear)}>{t('清空')}</button></div>
     <ul>{items.map(item => { const row = view(item); return <li key={row.key} className={row.missing ? 'is-missing' : ''}>
       <button type="button" className="recent-open" disabled={busy || row.missing} title={row.title} onClick={() => onOpen(item)}>
         {icon}<span><b>{row.name}</b><small>{row.detail}</small></span><time>{openedAt(row.at)}</time>
       </button>
-      <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')} aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(forget(item))}><X size={13} /></button>
+      <button type="button" className="icon-button" disabled={busy} title={t('从最近列表删除')} aria-label={t('从最近列表删除 {name}', { name: row.name })} onClick={() => void update(() => forget(item))}><X size={13} /></button>
     </li>; })}</ul>
   </section>;
 }
@@ -62,7 +67,7 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
     }
     setFolder(value);
   };
-  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={onClose} onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
+  return <dialog className="settings-dialog project-dialog" ref={dialog} onCancel={event => { event.preventDefault(); if (!busy) onClose(); }} onClick={event => { if (event.target === event.currentTarget && !busy) onClose(); }}>
     <form className="dialog-content" onSubmit={event => { event.preventDefault(); void add(() => kind === 'local' ? window.agentrix.addProjects() : window.agentrix.addSSHProject({ host, path: folder, name })); }}>
       <div className="dialog-heading"><h2>{t('添加项目')}</h2><button type="button" className="icon-button" aria-label={t('关闭添加项目')} onClick={onClose}><X size={18} /></button></div>
       <div className="project-kind-selector">

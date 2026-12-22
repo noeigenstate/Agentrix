@@ -7,10 +7,10 @@ type Flight = { id: string; from: Bounds; opening: boolean };
 // One leg of the flight: the slot it lands in, and where and how large it starts, kept inside the viewport.
 type Course = { target: DOMRect; left: number; top: number; width: number; height: number };
 
-// Reads only, so a leg's sizes come from one layout. null when the slot has no size to land in.
+// Reads only, so a leg's sizes come from one layout. null when the slot has no size to land in, or the card none to start from (a scale by nothing).
 function course(shell: HTMLElement, slot: HTMLElement, from: Bounds): Course | null {
   const target = slot.getBoundingClientRect();
-  if (!target.width || !target.height) return null;
+  if (!target.width || !target.height || !(from.width > 0) || !(from.height > 0)) return null;
   // Leaving native fullscreen can immediately make the viewport smaller.
   // Keep the whole moving card inside that viewport while it shrinks.
   const top = shell.querySelector('.titlebar')?.getBoundingClientRect().bottom || 0;
@@ -134,7 +134,13 @@ export function useProjectFocusMotion(mode: 'smooth' | 'system' | 'off') {
       sibling.removeAttribute('data-slot-waits');
       supporting.push(sibling.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, delay: Math.max(0, 60 + started - performance.now()), fill: 'both' }));
     });
-    const observer = new ResizeObserver(retarget);
+    // The slot's new size comes with the note: one the flight already lands at reads nothing. Its first note, as it is observed, is such a one,
+    // and a read there followed what other observers of the same frame (each terminal's) had written, a second layout in the flight's first frame.
+    const observer = new ResizeObserver(entries => {
+      const size = entries.at(-1)?.borderBoxSize?.[0];
+      if (size && Math.abs(size.inlineSize - target.width) + Math.abs(size.blockSize - target.height) < 1) return;
+      retarget();
+    });
     const stopMotion = observeMotion(() => { if (motionReduced()) clear(); });
     stop.current = clear;
     fly(first, duration);

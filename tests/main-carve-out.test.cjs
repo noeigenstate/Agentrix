@@ -139,3 +139,19 @@ test('main supplies the workspace registrar to the application IPC assembly', ()
   assert.ok(registration.arguments[0].properties.some(property =>
     ts.isShorthandPropertyAssignment(property) && property.name.text === 'registerWorkspaceIpc'));
 });
+
+test('main guards window.webContents with window && !window.isDestroyed() in roomHost.previewImage and terminal getPage', () => {
+  const hasWindowGuard = node => nodes(node, candidate => ts.isBinaryExpression(candidate)
+    && candidate.operatorToken.kind === ts.SyntaxKind.AmpersandAmpersandToken
+    && candidate.left.getText(tree) === 'window'
+    && candidate.right.getText(tree) === '!window.isDestroyed()').length > 0;
+  const [roomHostCall] = nodes(tree, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+    node.expression.text === 'createRoomHost');
+  const previewProp = roomHostCall.arguments[0].properties.find(p => ts.isPropertyAssignment(p) && p.name.text === 'previewImage');
+  assert.ok(previewProp && hasWindowGuard(previewProp.initializer), 'roomHost.previewImage guards window.webContents');
+  const [ipcCall] = nodes(tree, node => ts.isCallExpression(node) && ts.isIdentifier(node.expression) &&
+    node.expression.text === 'registerApplicationIpc');
+  const terminalProp = ipcCall.arguments[0].properties.find(p => ts.isPropertyAssignment(p) && p.name.text === 'registerTerminalIpc');
+  const [getPageProp] = nodes(terminalProp, node => ts.isPropertyAssignment(node) && node.name.text === 'getPage');
+  assert.ok(getPageProp && hasWindowGuard(getPageProp.initializer), 'registerTerminalIpc getPage guards window.webContents');
+});

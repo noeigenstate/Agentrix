@@ -184,3 +184,26 @@ test('a deferred limit releases its timer on reply or exit and cannot protect an
   child.emit('exit', 1); await flush();
   assert.deepEqual([active.error.code, clock.live()], ['process_exited', 0]);
 });
+
+test('a silence deadline with limitMs: null survives active streaming past SILENCE_DEADLINE and times out only after silence', async t => {
+  const clock = manualClock(), checks = [];
+  const { child, rpc, receive } = fixture(t, clock);
+  const streaming = watch(rpc.request('session/prompt', {}, { silenceMs: 30000, limitMs: null, deferMs: waitedMs => { checks.push(waitedMs); return waitedMs < 700000 ? 60000 : 0; } }));
+  assert.equal(clock.live(), 1, 'limitMs: null arms only the silence watchdog');
+  for (let step = 0; step < 20; step++) {
+    clock.tick(25000);
+    child.stdout.emit('data', Buffer.from('{"method":"session/update","params":{}}\n'));
+  }
+  await flush();
+  assert.equal(streaming.settled, false, 'active streaming past 500s is not cut off');
+  clock.tick(30000); await flush();
+  assert.deepEqual([streaming.settled, checks], [false, [530000]], 'silence invokes deferMs');
+  clock.tick(180000); await flush();
+  assert.equal(streaming.settled, false);
+  clock.tick(30000); await flush();
+  assert.deepEqual([streaming.error.code, streaming.error.uncertain, streaming.error.waitedMs, clock.live()], ['rpc_timeout', true, 740000, 0]);
+
+  const reply = rpc.request('session/prompt', {}, { silenceMs: 1000, limitMs: null });
+  receive({ id: '2', result: 'ok' });
+  assert.deepEqual([await reply, clock.live()], ['ok', 0]);
+});

@@ -23,6 +23,7 @@ const registrationCodes = new Set(['dispatch.session_mismatch', 'dispatch.contro
   'dispatch.project_mismatch', 'dispatch.duplicate_run', 'dispatch.remote_project', 'dispatch.conductor_off', 'dispatch.off_team', 'dispatch.role_limit', 'dispatch.seat_busy']);
 // Run ids once admitted over SSH (a run binds there at most once); the newest REMOTE_ADMITTED are kept.
 const REMOTE_ADMITTED = 4096;
+const RECEIPT_RETENTION_MS = 60_000;
 
 function seatBusy(run, peers) {
   if (!run.seat) return false; // Legacy seatless registrations.
@@ -42,8 +43,10 @@ function seatBusy(run, peers) {
 const leadModes = new Set(['native', 'codex', 'native-independent']);
 function makeReceiptRoom(receipts, limit) {
   if (receipts.size < limit) return true;
-  const oldest = [...receipts].find(([, entry]) => entry.settled);
-  return !!oldest && receipts.delete(oldest[0]);
+  for (const [key, entry] of receipts) {
+    if (entry.settled) return receipts.delete(key);
+  }
+  return false;
 }
 function rememberReceipt(receipts, id, signature, task) {
   const receipt = { signature, settled: false, promise: task.finally(() => { receipt.settled = !receipt.waiting; }) };
@@ -128,8 +131,33 @@ async function leadRequest(ciWatch, lead, { method, payload = {} }) {
 // credentials; `via.limit` ({ pane, size }) caps that pane's runs at once.
 function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccountKey, now = Date.now }) {
   const clients = new Map(), handlers = new Map(), sockets = new Set(), receipts = new Map(), admitted = new Set();
-  const drains = new Set(), disconnects = new Set();
-  let server, address, socketDirectory;
+  const drains = new Set(), disconnects = new Set(), receiptTimers = new Map();
+  let server, address, socketDirectory, closed = false;
+  function clearReceiptTimer(runId) {
+    const timer = receiptTimers.get(runId);
+    if (!timer) return;
+    clearTimeout(timer);
+    receiptTimers.delete(runId);
+  }
+  function scheduleReceiptCleanup(runId) {
+    if (closed) return;
+    clearReceiptTimer(runId);
+    const prefix = `${runId}:`;
+    const stale = [];
+    for (const [key, entry] of receipts) {
+      if (key.startsWith(prefix)) stale.push([key, entry]);
+    }
+    if (!stale.length) return;
+    const timer = setTimeout(() => {
+      receiptTimers.delete(runId);
+      if (closed || clients.has(runId)) return;
+      for (const [key, entry] of stale) {
+        if (receipts.get(key) === entry && entry.settled && !entry.waiting) receipts.delete(key);
+      }
+    }, RECEIPT_RETENTION_MS);
+    timer.unref?.();
+    receiptTimers.set(runId, timer);
+  }
   function track(pending, task) {
     pending.add(task);
     const settled = () => pending.delete(task);
@@ -185,6 +213,7 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
         }
         client = { run, send, pending: new Map(), control: null, requests: new Map(), delivered: new Map(), brokerRequested: false, supportsFinish: value.finishProtocol === 1,
           ...(via && { pane: result.limit.pane }) };
+        clearReceiptTimer(run.runId);
         clients.set(run.runId, client); socket.setTimeout(0);
         send({ type: 'registered', runId: run.runId, ...(accountKey && verified.local === true ? { accountKey } : {}) });
         return;
@@ -267,8 +296,14 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
     send = frames(socket, value => { void handle(value).catch(() => socket.destroy()); }, () => {
       sockets.delete(socket);
       if (!client || client.lead) return;
-      if (clients.get(client.run.runId) === client) clients.delete(client.run.runId);
-      for (const [messageId, task] of client.pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
+      const runId = client.run.runId;
+      if (clients.get(runId) === client) clients.delete(runId);
+      const pending = [...client.pending];
+      client.pending.clear();
+      client.requests.clear();
+      client.delivered.clear();
+      for (const [messageId, task] of pending) { clearTimeout(task.timer); task.resolve({ messageId, status: 'unknown' }); }
+      if (!clients.has(runId)) scheduleReceiptCleanup(runId);
       disconnect(client);
     });
     // The helper gives up on registration after 2 s; this idle limit is longer, so the helper's wait is the one that ends it.
@@ -312,15 +347,22 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
             return resolve({ messageId, status: 'unknown' });
           }
           // The caller gets its timeout now. Keep this slot in the bounded receipt cache until this connection answers or closes.
-          const cached = receipts.get(key), late = Promise.withResolvers();
+          const cached = receipts.get(key);
+          if (!cached) {
+            client.pending.delete(messageId);
+            return resolve({ messageId, status: 'unknown' });
+          }
+          const late = Promise.withResolvers();
           cached.waiting = true;
           client.pending.set(messageId, { resolve(result) {
+            cached.waiting = false;
             cached.promise = Promise.resolve(result);
             cached.settled = true;
             late.resolve({ ...result, runId });
           } });
           resolve({ messageId, status: 'unknown', late: late.promise });
         }, 3000);
+        timer.unref?.();
         client.pending.set(control.messageId, { resolve, timer });
         try {
           // The push is a wake-up. The helper obtains the actual control from its durable inbox.
@@ -330,14 +372,26 @@ function createDispatchControl({ resolveRun, ciWatch, accountKey = processAccoun
       return rememberReceipt(receipts, key, signature, promise);
     },
     async close() {
+      closed = true;
+      for (const timer of receiptTimers.values()) clearTimeout(timer);
+      receiptTimers.clear();
       for (const socket of sockets) socket.destroy();
       closeListener(server);
       // A socket may emit close later. Start its disconnect once before taking the shutdown snapshot.
-      for (const client of clients.values()) disconnect(client);
-      const [workers, controls] = await Promise.all([Promise.allSettled(drains), Promise.allSettled(disconnects)]);
-      const failed = [...workers, ...controls].find(result => result.status === 'rejected');
-      if (failed) throw failed.reason;
-      return workers;
+      for (const client of clients.values()) {
+        for (const task of client.pending.values()) clearTimeout(task.timer);
+        disconnect(client);
+      }
+      try {
+        const [workers, controls] = await Promise.all([Promise.allSettled(drains), Promise.allSettled(disconnects)]);
+        const failed = [...workers, ...controls].find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+        return workers;
+      } finally {
+        for (const timer of receiptTimers.values()) clearTimeout(timer);
+        receiptTimers.clear();
+        receipts.clear();
+      }
     },
   };
 }

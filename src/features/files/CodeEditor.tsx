@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState, type KeyboardEvent as ReactKeyboa
 import { ArrowDown, ArrowUp, X } from '@phosphor-icons/react';
 import type { GitDiff } from '../../shared/types';
 import { findMatches, lineAt, matchFrom, stepMatch, type Match } from './editor-find';
-import { findConflicts, lineMarks, type Conflict } from '../git/editor-git';
+import { lineMarks, type Conflict } from '../git/editor-git';
 export { findConflicts, resolveConflict, type Conflict } from '../git/editor-git';
 import { t } from '../../shared/i18n';
 
@@ -18,12 +18,17 @@ function useEditorView(editor: RefObject<HTMLTextAreaElement | null>): EditorVie
   useEffect(() => {
     const node = editor.current; if (!node) return;
     const measure = () => { const style = getComputedStyle(node); setView({ top: node.scrollTop, left: node.scrollLeft, height: node.clientHeight, line: parseFloat(style.lineHeight) || 24, padding: parseFloat(style.paddingTop) || 0, paddingLeft: parseFloat(style.paddingLeft) || 0 }); };
-    const scroll = () => setView(value => ({ ...value, top: node.scrollTop, left: node.scrollLeft }));
+    // One redraw a frame however many scroll events arrive in it.
+    let frame = 0;
+    const scroll = () => { frame ||= requestAnimationFrame(() => { frame = 0; setView(value => ({ ...value, top: node.scrollTop, left: node.scrollLeft })); }); };
     const select = () => { if (document.activeElement === node) setCaret(lineAt(node.value, node.selectionStart)); };
     measure(); select();
     const resize = new ResizeObserver(measure); resize.observe(node);
     node.addEventListener('scroll', scroll); node.addEventListener('focus', select); document.addEventListener('selectionchange', select);
-    return () => { resize.disconnect(); node.removeEventListener('scroll', scroll); node.removeEventListener('focus', select); document.removeEventListener('selectionchange', select); };
+    return () => {
+      cancelAnimationFrame(frame); resize.disconnect(); node.removeEventListener('scroll', scroll); node.removeEventListener('focus', select);
+      document.removeEventListener('selectionchange', select);
+    };
   }, [editor]);
   return { ...view, caret };
 }
@@ -49,9 +54,12 @@ function EditorGutter({ view, text, diff }: { view: EditorView; text: string; di
 
 // The editor shell: gutter, conflict layer and the textarea (children) mount together, so the view
 // hook attaches to the textarea as soon as it exists.
-export function CodeEditor({ editor, text, diff, onResolve, children }: { editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode }) {
+// conflicts: findConflicts(text), read once by the file view for its status line too.
+export function CodeEditor({ editor, text, diff, conflicts, onResolve, children }: {
+  editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[];
+  onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode;
+}) {
   const view = useEditorView(editor);
-  const conflicts = useMemo(() => findConflicts(text), [text]);
   const find = useEditorFind(editor, text);
   return <div className="file-editor">
     <EditorGutter view={view} text={text} diff={diff} />
@@ -60,19 +68,23 @@ export function CodeEditor({ editor, text, diff, onResolve, children }: { editor
   </div>;
 }
 
-// The width of text as the textarea draws it: a hidden copy of its text styles beside it lays the text out with the
-// same fonts (Chinese ones included), spacing and tab stops.
+// The widths of texts as the textarea draws them: a hidden copy of its text styles beside it lays them out with the
+// same fonts (Chinese ones included), spacing and tab stops, one block per text. All are written before any is read,
+// so a whole screen of find marks costs one layout, and the styles are copied only when they change.
 const MIRRORED = ['fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'fontVariantLigatures', 'fontFeatureSettings', 'fontKerning', 'letterSpacing', 'wordSpacing', 'tabSize', 'textRendering'] as const;
 const mirrors = new WeakMap<HTMLTextAreaElement, HTMLSpanElement>();
-function measurer(node: HTMLTextAreaElement) {
+function measureWidths(node: HTMLTextAreaElement, texts: readonly string[]) {
   let mirror = mirrors.get(node);
   if (!mirror?.isConnected) {
     mirror = document.createElement('span'); mirror.className = 'editor-measure'; mirror.setAttribute('aria-hidden', 'true');
     node.parentElement?.append(mirror); mirrors.set(node, mirror);
   }
-  const style = getComputedStyle(node), copy = mirror;
-  for (const name of MIRRORED) copy.style[name] = style[name];
-  return (value: string) => { copy.textContent = value; return copy.getBoundingClientRect().width; };
+  const style = getComputedStyle(node), copy = mirror.style;
+  for (const name of MIRRORED) if (copy[name] !== style[name]) copy[name] = style[name];
+  mirror.replaceChildren(...texts.map(text => { const line = document.createElement('span'); line.textContent = text; return line; }));
+  const widths = Array.from(mirror.children, line => line.getBoundingClientRect().width);
+  mirror.replaceChildren();
+  return widths;
 }
 const lineStarts = (text: string) => { const starts = [0]; for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) starts.push(index + 1); return starts; };
 const rowOf = (starts: readonly number[], position: number) => { let low = 0, high = starts.length - 1; while (low < high) { const middle = (low + high + 1) >> 1; if (starts[middle] <= position) low = middle; else high = middle - 1; } return low; };
@@ -90,7 +102,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
     node.setSelectionRange(match.start, match.end);
     const style = getComputedStyle(node), line = parseFloat(style.lineHeight) || 24, y = (parseFloat(style.paddingTop) || 0) + rowOf(lineStarts(text), match.start) * line;
     if (y < node.scrollTop || y + line > node.scrollTop + node.clientHeight) node.scrollTop = y - node.clientHeight / 2;
-    const x = (parseFloat(style.paddingLeft) || 0) + measurer(node)(text.slice(text.lastIndexOf('\n', match.start - 1) + 1, match.start));
+    const x = (parseFloat(style.paddingLeft) || 0) + measureWidths(node, [text.slice(text.lastIndexOf('\n', match.start - 1) + 1, match.start)])[0];
     if (x < node.scrollLeft + 24 || x > node.scrollLeft + node.clientWidth - 80) node.scrollLeft = Math.max(0, x - node.clientWidth / 3);
   }, [index, matches]);
   const step = (direction: 1 | -1) => { const next = stepMatch(index, matches.length, direction); if (next >= 0) { from.current = matches[next].start; setIndex(next); } };
@@ -114,7 +126,7 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
     };
     node.addEventListener('keydown', key);
     return () => node.removeEventListener('keydown', key);
-  });
+  }, [editor, open, index, matches]);
   const keys = (event: ReactKeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent?.isComposing) return;
     if (event.key === 'Enter' || event.key === 'F3') { event.preventDefault(); step(event.shiftKey ? -1 : 1); }
@@ -138,17 +150,17 @@ function FindLayer({ view, text, matches, current, editor }: { view: EditorView;
   const starts = useMemo(() => lineStarts(text), [text]);
   const node = editor.current;
   if (!node) return null;
-  const width = measurer(node);
   const { first, last } = visibleRows(view, starts.length);
   const from = starts[first] ?? 0, to = last < starts.length ? starts[last] : text.length + 1;
   let low = 0, high = matches.length;
   while (low < high) { const middle = (low + high) >> 1; if (matches[middle].start < from) low = middle + 1; else high = middle; }
-  const bands: ReactNode[] = [];
-  for (let at = low; at < matches.length && matches[at].start < to && bands.length < 400; at++) {
-    const match = matches[at], row = rowOf(starts, match.start), lineStart = starts[row];
-    const left = width(text.slice(lineStart, match.start)), right = width(text.slice(lineStart, match.end));
-    bands.push(<i key={match.start} className={at === current ? 'is-current' : ''} style={{ left: view.paddingLeft + left - view.left, top: view.padding + row * view.line - view.top, width: Math.max(2, right - left), height: view.line }} />);
-  }
+  const shown = matches.slice(low, low + 400).filter(match => match.start < to), rows = shown.map(match => rowOf(starts, match.start));
+  const widths = measureWidths(node, shown.flatMap((match, at) => [text.slice(starts[rows[at]], match.start), text.slice(starts[rows[at]], match.end)]));
+  const bands = shown.map((match, at) => {
+    const left = widths[2 * at], right = widths[2 * at + 1], top = view.padding + rows[at] * view.line - view.top;
+    return <i key={match.start} className={low + at === current ? 'is-current' : ''}
+      style={{ left: view.paddingLeft + left - view.left, top, width: Math.max(2, right - left), height: view.line }} />;
+  });
   return <div className="find-bands" aria-hidden="true">{bands}</div>;
 }
 

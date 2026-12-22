@@ -14,7 +14,7 @@ function createPageCapture(BrowserWindow, { timeout = 10000, settle = 500, fontW
     contents.on('will-redirect', event => event.preventDefault());
     contents.on('will-frame-navigate', event => { if (!resources?.hasUrl(event.url) && event.url !== 'about:blank') event.preventDefault(); });
     contents.setAudioMuted(true);
-    let deadline;
+    let deadline, handled = false;
     try {
       if (offline) {
         contents.setWebRTCIPHandlingPolicy('disable_non_proxied_udp');
@@ -29,6 +29,7 @@ function createPageCapture(BrowserWindow, { timeout = 10000, settle = 500, fontW
           if (!['GET', 'HEAD'].includes(request.method)) return new Response(null, { status: 405 });
           try { return resourceResponse(await resources.resolve(request.url), request); } catch { return new Response(null, { status: 404 }); }
         });
+        handled = true;
       }
       const render = async () => {
         // DOM-ready lets local content render even if an external asset never finishes loading.
@@ -58,8 +59,8 @@ function createPageCapture(BrowserWindow, { timeout = 10000, settle = 500, fontW
       clearTimeout(deadline);
       if (!page.isDestroyed()) page.destroy();
       if (offline) {
-        session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, denyRequest);
-        session.protocol.unhandle('project-preview');
+        try { session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, denyRequest); } catch { }
+        if (handled) try { session.protocol.unhandle('project-preview'); } catch { }
       }
     }
   };

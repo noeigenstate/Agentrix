@@ -6,6 +6,8 @@ import { fileDiff, newFileModes, type GitDiffMode } from './git-diff';
 import { gitMark } from './git-status';
 
 type Shown = { diff: GitDiff; mode: GitDiffMode };
+// A diff is drawn this many lines at a time across its hunks, so a huge file never mounts all its rows at once.
+const LINE_PAGE = 2000;
 async function readChanges(projectId: string, filePath: string, mode: GitDiffMode) {
   const status = mode === 'untracked' ? await window.agentrix.gitStatus(projectId) : null;
   // A list that cannot be read (too long for the main process) says no more of this file than a cut-off one.
@@ -33,6 +35,8 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   const [loading, setLoading] = useState(true);
   const [busy, setBusy] = useState(false);
   const [revision, setRevision] = useState(0);
+  const [limit, setLimit] = useState(LINE_PAGE);
+  useEffect(() => { setLimit(LINE_PAGE); }, [projectId, filePath, mode]);
   useEffect(() => {
     let active = true; setLoading(true);
     readChanges(projectId, filePath, mode).then(result => {
@@ -67,6 +71,10 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   const revertTitle = untracked ? t('不要这个新文件：从磁盘删除') : t('不要这处修改：把这些行恢复成修改前的样子');
   const name = filePath.split('/').at(-1);
   const hunks = diff?.hunks || [];
+  // The lines before each hunk: a hunk is drawn when it starts within the limit, cut at it.
+  const before: number[] = [];
+  let total = 0;
+  for (const hunk of hunks) { before.push(total); total += hunk.lines.length; }
 
   let body;
   if (loading && !diff) body = <div className="file-preview-message"><SpinnerGap size={22} className="loading-spinner" />{t('正在读取更改…')}</div>;
@@ -75,8 +83,10 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   else if (!hunks.length) body = <div className="file-preview-message" role="status"><Check size={28} /><p>{staged ? t('这个文件没有已暂存的更改了。') : t('这个文件没有待处理的更改了。')}</p><button className="button secondary small" onClick={onClose}>{t('返回对话')}</button></div>;
   else body = <div className="git-diff-body" role="list" aria-label={t('文件更改')}>
     {!diff?.text && <p className="git-diff-note" role="status">{t('这个文件不是 UTF-8 文本，只能查看，不能逐块保留或还原。')}</p>}
-    {hunks.map((hunk, index) => <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} disabled={waiting || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
+    {hunks.map((hunk, index) => (before[index] < limit || total <= limit) && <HunkView key={`${hunk.header}:${index}`} hunk={hunk} index={index} shown={limit - before[index]}
+      disabled={waiting || !diff?.text} keepLabel={keepLabel} keepTitle={keepTitle} revertTitle={revertTitle}
       onKeep={() => void keep(hunk.patch)} onRevert={staged ? undefined : () => void revert(hunk.patch, 1)} />)}
+    {total > limit && <button type="button" className="tree-load-more" onClick={() => setLimit(value => value + LINE_PAGE)}>{t('加载更多（{shown} / {total}）', { shown: limit, total })}</button>}
   </div>;
 
   return <section className="file-preview git-diff-view" aria-label={t('文件更改')}>
@@ -95,8 +105,9 @@ export function GitDiffView({ projectId, filePath, mode, onClose, onOpenFile, on
   </section>;
 }
 
-function HunkView({ hunk, index, disabled, keepLabel, keepTitle, revertTitle, onKeep, onRevert }: {
-  hunk: GitHunk; index: number; disabled: boolean; keepLabel: string; keepTitle: string; revertTitle: string; onKeep: () => void; onRevert?: () => void;
+// shown: how many of its lines are drawn (a huge diff is drawn in parts).
+function HunkView({ hunk, index, shown, disabled, keepLabel, keepTitle, revertTitle, onKeep, onRevert }: {
+  hunk: GitHunk; index: number; shown: number; disabled: boolean; keepLabel: string; keepTitle: string; revertTitle: string; onKeep: () => void; onRevert?: () => void;
 }) {
   // A staged hunk has no 还原: reversing its patch would rewrite the working tree, not the index (as 全部还原 above).
   let oldLine = hunk.oldStart, newLine = hunk.newStart;
@@ -115,7 +126,7 @@ function HunkView({ hunk, index, disabled, keepLabel, keepTitle, revertTitle, on
       {onRevert && <button type="button" className="git-hunk-action git-revert" disabled={disabled} title={revertTitle} aria-label={`${t('还原')} ${title}`} onClick={onRevert}><ArrowCounterClockwise size={13} weight="bold" />{t('还原')}</button>}
     </div>
     <div className="git-hunk-lines">
-      {hunk.lines.map((line, at) => {
+      {hunk.lines.slice(0, shown).map((line, at) => {
         if (line.type === '\\') return <div key={at} className="git-line git-line-note"><span /><span /><span /><pre>{t('（文件末尾没有换行）')}</pre></div>;
         const numbers = [line.type === '+' ? '' : String(oldLine++), line.type === '-' ? '' : String(newLine++)];
         return <div key={at} className={`git-line ${line.type === '+' ? 'git-line-added' : line.type === '-' ? 'git-line-removed' : ''}`}>

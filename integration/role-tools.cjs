@@ -624,7 +624,8 @@ async function settleLaunch(run, { events = [], timing, started, pending, error 
   if (run.end || !started && !failure) return;
   const status = started && timing.get(started.id);
   Object.assign(run, { activity: null, ...(failure ? { end: failure.type ? renderDispatchLine(failure) : failure.message, observedEndAt: Date.now(),
-    detail: failure.message, reason: failure.code === 'timeout' ? 'unconfirmed' : 'error', startFailed: true, ...helperFacts(failure) } : { routing: mergeRouting(buildStartRouting(started, choice), status?.routing),
+    detail: failure.message, reason: ['timeout', 'unconfirmed'].includes(failure.code) ? 'unconfirmed' : 'error',
+    startFailed: true, ...helperFacts(failure) } : { routing: mergeRouting(buildStartRouting(started, choice), status?.routing),
     startedAt: timestamp(status?.startedAt), confirmedAt: timestamp(status?.confirmedAt), ...(started.taskId && { taskId: started.taskId }) }) });
   await registry?.save([run]);
 }

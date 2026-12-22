@@ -1,9 +1,34 @@
+const fsp = require('node:fs/promises');
 const { sanitizeProjectSvg } = require('../../project-svg.cjs');
 const { CODEX_PERMISSIONS, VOICE_HOTWORDS_MAX, VOICE_GPU_MODES, VOICE_CORRECTORS } = require('../../state.cjs');
 const { AGY_PERMISSIONS } = require('../../agy-permissions.mjs');
 const { CLAUDE_PERMISSIONS } = require('../../claude-permissions.mjs');
 
-function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeLaunchProject, addProject, getRecentProjects, existsSync, getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals, getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews, removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage, listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel }) {
+const RECENT_ACCESS_TIMEOUT = 1500;
+const RECENT_ACCESS_CONCURRENCY = 4;
+
+async function pathExists(target, access, timeoutMs) {
+  if (typeof target !== 'string' || !target) return false;
+  let timer;
+  try {
+    const check = (async () => { await access(target); return true; })().catch(() => false);
+    return await Promise.race([
+      check,
+      new Promise(resolve => { timer = setTimeout(() => resolve(false), timeoutMs); timer.unref?.(); }),
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+function registerWorkspaceIpc({
+  handle, publicState, dialog, getWindow, t, takeLaunchProject, addProject, getRecentProjects,
+  access = fsp.access, accessTimeout = RECENT_ACCESS_TIMEOUT, accessConcurrency = RECENT_ACCESS_CONCURRENCY,
+  getRecentEntry, forgetRecent, clearHistory, getRecentSSH, forgetRecentSSH, clearSSHHistory, reorderTerminals,
+  getEditorFile, allowEditorClose, confirmTerminalClose, disposeProjectTerminals, findProject, closeProjectPreviews,
+  removeProject, forgetBranch, broadcast, acknowledgeProject, reorderProjects, setProjectImage,
+  listProjectImageCandidates, getSettings, updateStoreSettings, clearRestorePlans, chooseVoiceModel,
+}) {
   // Adds a local folder as a project; an already open folder just returns its id. Its card then offers Claude Code
   // and Codex (new or continuing), so no terminal is opened before one is chosen.
   function addLocalProject(folder, name) {
@@ -22,13 +47,27 @@ function registerWorkspaceIpc({ handle, publicState, dialog, getWindow, t, takeL
     finally { if (ids.length) broadcast(); }
     return ids;
   });
-  const recentProjects = () => getRecentProjects().map(item => ({ ...item, exists: existsSync(item.path) }));
+  async function recentProjects() {
+    const items = getRecentProjects();
+    const results = new Array(items.length);
+    const limit = Math.max(1, accessConcurrency);
+    let next = 0;
+    const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+      while (next < items.length) {
+        const index = next++;
+        const item = items[index];
+        results[index] = { ...item, exists: await pathExists(item.path, access, accessTimeout) };
+      }
+    });
+    await Promise.all(workers);
+    return results;
+  }
   handle('workspace:recent', recentProjects);
   // Only folders already in the history can be reopened this way; anything else goes through the folder picker.
-  handle('workspace:add-recent', folder => {
+  handle('workspace:add-recent', async folder => {
     const entry = getRecentEntry(folder);
     if (!entry) throw new Error('这个项目不在最近列表里，请重新选择文件夹。');
-    if (!existsSync(entry.path)) throw new Error('文件夹已不存在，可以把它从最近列表中删除。');
+    if (!await pathExists(entry.path, access, accessTimeout)) throw new Error('文件夹已不存在，可以把它从最近列表中删除。');
     const id = addLocalProject(entry.path, entry.name); broadcast(); return id;
   });
   handle('workspace:forget-recent', folder => { forgetRecent(folder); return recentProjects(); });

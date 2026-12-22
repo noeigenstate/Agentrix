@@ -8,9 +8,9 @@ const reordered = ['b', 'c', 'a', 'd', 'e', 'f'];
 
 // Execute the real hook and its registered handlers. Only its host (hooks, DOM rectangles,
 // event delivery and animation clock) is simulated; insertion and finish logic come from source.
-function fixture(t, initial = reordered, { deferCommit = false } = {}) {
+function fixture(t, initial = reordered, { deferCommit = false, refuseCapture = false, moveBefore = true } = {}) {
   let workspace = [...initial], hook, cursor = 0, sequence = 0, effects = [], clock = 0, reduced = false, motionChange;
-  let styleWrites = 0, held = 0;
+  let styleWrites = 0, held = 0, flushes = 0, context = '';
   const values = [], dependencies = [], frames = new Map(), timers = new Map(), animations = [];
   const commits = [], pendingCommits = [], captured = new Set();
   const host = () => {
@@ -53,12 +53,12 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
   const inserting = {
     insertBefore(node, before) { put(node, before); node.scrollTop = 0; return node; },
     appendChild(node) { return this.insertBefore(node, null); },
-    moveBefore(node, before) { if (node.parentNode !== this) throw new Error('moveBefore takes only a child already in the page'); put(node, before); },
+    ...moveBefore && { moveBefore(node, before) { if (node.parentNode !== this) throw new Error('moveBefore takes only a child already in the page'); put(node, before); } },
   };
   const grid = { ...host(), __proto__: inserting, scrollLeft: 0, scrollTop: 0, children: Object.values(slots),
     closest: () => area, querySelectorAll: () => order().map(id => slots[id]),
     getBoundingClientRect: () => rect(30, 50, 1224, 572),
-    setPointerCapture: id => captured.add(id), hasPointerCapture: id => captured.has(id), releasePointerCapture: id => captured.delete(id),
+    setPointerCapture: id => { if (refuseCapture) throw new Error('NotFoundError'); captured.add(id); }, hasPointerCapture: id => captured.has(id), releasePointerCapture: id => captured.delete(id),
   };
   const document = host();
   const window = { ...host(), getSelection: () => ({ removeAllRanges() {} }),
@@ -79,7 +79,7 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
     requestAnimationFrame(fn) { const id = ++sequence; frames.set(id, fn); return id; }, cancelAnimationFrame: id => frames.delete(id),
   });
   const { useProjectReorder } = rendererLoader({
-    react, 'react-dom': { flushSync(fn) { fn(); render(); } },
+    react, 'react-dom': { flushSync(fn) { flushes++; fn(); render(); } },
     './motion': { motionReduced: () => reduced, observeMotion(fn) { motionChange = fn; return () => {}; } },
     './held-turns': { holdTurns() { held++; return () => { held--; }; } },
   })('src/features/workspace/useProjectReorder.ts');
@@ -91,7 +91,7 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
   }
   function render() {
     cursor = 0; effects = [];
-    hook = useProjectReorder(true, '', workspace, commit);
+    hook = useProjectReorder(true, context, workspace, commit);
     const pending = effects; effects = [];
     for (const fn of pending) fn();
   }
@@ -112,7 +112,10 @@ function fixture(t, initial = reordered, { deferCommit = false } = {}) {
   const flushPromises = () => new Promise(resolve => setImmediate(resolve));
   const finishLanding = async () => { for (const animation of animations) animation.finish(); await flushPromises(); render(); };
   return {
-    down, activate, frame, finishLanding, grid, slots,
+    down, activate, frame, finishLanding, grid, slots, area,
+    // The grid's search or project changes under a drag: the hook's effect lets the drag go, and the next render shows it.
+    setContext(next) { context = next; render(); render(); },
+    get flushes() { return flushes; },
     // A delivered movement is observed after its display frame; queueMove models coalesced input within one frame.
     move(index, overrides) { document.dispatch('pointermove', { ...point(index), ...overrides }); frame(); },
     queueMove(index, overrides) { document.dispatch('pointermove', { ...point(index), ...overrides }); },
@@ -298,4 +301,44 @@ test('edge auto-scroll has the same speed on remote and high-refresh displays', 
     assert.ok(Math.abs(f.scrollTop - before - 720) < 1e-8, `${hz} Hz`);
     f.cancel('blur');
   }
+});
+
+test('a capture the page refuses ends the press and lets go of the held turns', t => {
+  const f = fixture(t, reordered, { refuseCapture: true }); f.down();
+  assert.equal(f.held, 1, 'held from the press');
+  f.activate();
+  assert.deepEqual([f.held, f.drag, f.captured, f.order], [0, null, 0, reordered]);
+  assert.equal(f.click().prevented, false, 'nothing was dragged, so the click is the owner’s');
+  f.down(); assert.equal(f.held, 1, 'the next press starts afresh'); f.release(2); assert.equal(f.held, 0);
+});
+
+test('without moveBefore the grid keeps the browser’s own moves and a drag still reorders', async t => {
+  const f = fixture(t, reordered, { moveBefore: false }); f.down(); f.activate();
+  assert.equal(Object.hasOwn(f.grid, 'insertBefore'), false, 'insertBefore is not replaced by a call to a method that is not there');
+  f.release(0); f.frame(); await f.finishLanding();
+  assert.deepEqual(f.workspace, original); assert.equal(f.held, 0);
+});
+
+test('a drag the hook’s effect ends is let go without flushSync, and releases the held turns', t => {
+  const f = fixture(t); f.down(); f.activate(); f.move(1);
+  const flushes = f.flushes;
+  f.setContext('search');
+  assert.deepEqual([f.flushes, f.drag, f.held, f.captured], [flushes, null, 0, 0]);
+});
+
+test('an edge-scroll frame reads the page before it writes the scroll, and hit-tests the scrolled slots on the next frame', t => {
+  const f = fixture(t), log = [];
+  let top = 0;
+  const box = f.area.getBoundingClientRect, gridBox = f.grid.getBoundingClientRect;
+  Object.defineProperty(f.area, 'scrollTop', { get() { log.push('read'); return top; }, set(value) { log.push('write'); top = value; } });
+  f.area.getBoundingClientRect = () => { log.push('read'); return box(); };
+  f.grid.getBoundingClientRect = () => { log.push('read'); return gridBox(); };
+  f.down(); f.activate(); f.queueMove(2, { clientY: 630 });
+  for (let i = 0; i < 3; i++) {
+    log.length = 0; f.frame();
+    assert.ok(log.includes('write'), `frame ${i} scrolls`);
+    assert.equal(log.indexOf('read', log.indexOf('write')), -1, `frame ${i}: ${log.join(' ')}`);
+  }
+  assert.ok(top > 0);
+  f.cancel('blur');
 });

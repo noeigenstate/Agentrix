@@ -14,8 +14,16 @@ import { routedLead } from '../../shared/lead-routing-notices.ts';
 import { leadState } from './lead-state.ts';
 
 const agentLabel = (agent: ProjectTerminal['agent']) => adapterOf(agent ?? 'codex')?.manifest.label ?? agent ?? 'codex';
-// A terminal's last worked prompt supplies its finished row when the Agent tab reopens.
-const workedPrompts = new Map<string, { session: string | null; summary: string; text: string }>();
+// A terminal's last worked prompt supplies its finished row when the Agent tab reopens. A closed terminal leaves its own behind,
+// so only the most recently worked WORKED_KEPT terminals keep theirs.
+type Worked = { session: string | null; summary: string; text: string };
+const WORKED_KEPT = 32, workedPrompts = new Map<string, Worked>();
+function rememberWorked(id: string, worked: Worked | null) {
+  workedPrompts.delete(id);
+  if (!worked) return;
+  workedPrompts.set(id, worked);
+  if (workedPrompts.size > WORKED_KEPT) workedPrompts.delete(workedPrompts.keys().next().value!);
+}
 export function useMainTurn(terminal: ProjectTerminal | undefined) {
   if (!terminal?.cliActive) return null;
   const cli = leadState(terminal);
@@ -25,7 +33,7 @@ export function useMainTurn(terminal: ProjectTerminal | undefined) {
   const summary = source ? t('处理后台结果：{summary}', { summary: source.summary }) + (source.count > 1 ? t(' 等 {count} 项', { count: source.count }) : '') : '';
   const current = source ? { session: terminal.sessionId, summary, text: source.text }
     : working ? { session: terminal.sessionId, summary: working.summary, text: working.text } : null;
-  if (activity === 'working') { if (current) workedPrompts.set(terminal.id, current); else workedPrompts.delete(terminal.id); }
+  if (activity === 'working') rememberWorked(terminal.id, current);
   const last = source ? current : workedPrompts.get(terminal.id);
   const ended = !prompts.length && (activity === 'complete' || activity === 'interrupted') && last?.session === terminal.sessionId ? last : null;
   return { terminal, cli, activity, prompts, working, background, summary, ended };
@@ -169,7 +177,7 @@ export function MainModel({ turn, seats = null }: { turn: NonNullable<ReturnType
       t(active ? '处理中' : waiting ? '等待你确认' : prompt.state === 'delivered' ? '已送达' : held), prompt.summary, prompt.text, prompt.at ? elapsedClock(now - prompt.at) : '', prompt.id);
   }
   return <section className="activity-card activity-main agent-team-group" aria-label={t('主模型')}>
-    <h4>{seats?.conductor === false ? t('主模型') : currentLanguage() === 'en' ? t('Agent 面板 · 总指挥') : '总指挥'}</h4>
+    <h4>{seats?.conductor === false ? t('主模型') : currentLanguage() === 'en' ? t('Agent 面板 · 总指挥') : t('总指挥')}</h4>
     <ul className="activity-call-rows">
       <ModelHead agent={agent} name={name} effort={settings?.effort} fast={settings?.fast} ultracode={settings?.ultracode}
         provider={usage?.provider} title={title} rate={usage?.rate} />

@@ -368,3 +368,41 @@ test('an SSH role answers the owner through its room and never opens a control c
   const replies = frames.filter(frame => frame.type === 'room-message');
   assert.deepEqual(replies.map(frame => [frame.kind, frame.replyTo, verifyDispatchFrame(frame, 'room-key')]), [['owner-reply', ownerMessageId, true]]);
 });
+
+test('non-detached launch failure maps both unconfirmed and timeout codes to reason unconfirmed', async t => {
+  const { createRoleTools } = require('../integration/role-tools.cjs');
+  const { writeLeadTurn } = require('../electron/features/agents/lead-runs.cjs');
+  const { updateBootstrapMode, updateBootstrapLead, updateDispatchSeats } = require('../electron/features/terminal-events/bootstrap-file.cjs');
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'agx-launch-unconfirmed-')));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const runtimeDir = path.join(dir, 'runtime'), bootstrap = path.join(runtimeDir, 'pane.json');
+  fs.mkdirSync(runtimeDir, { mode: 0o700 });
+  fs.writeFileSync(bootstrap, JSON.stringify({ format: 'agentrix.bootstrap', version: 1, pipeName: 'unused', projectId: 'pane', sessionKey: 'key', conversationId: randomUUID() }), { mode: 0o600 });
+  const seats = { orchestrator: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'high' }, qa: { agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', readOnly: true } };
+  updateBootstrapMode(bootstrap, true);
+  updateBootstrapLead(bootstrap, { model: 'gpt-6.1-sol', effort: 'high', fast: false, seatsMap: seats });
+  updateDispatchSeats(bootstrap, seats);
+  writeLeadTurn(bootstrap, { spec: { sessionKey: 'key' }, leadTurn: { id: randomUUID(), state: 'owner', inputs: ['m1'] }, ownerInputs: new Map([['m1', { text: 'check', images: [] }]]) });
+  const env = { ...dispatchEnvironment(), AGENTRIX_BOOTSTRAP: bootstrap };
+  for (const [code, expected] of [['unconfirmed', 'unconfirmed'], ['timeout', 'unconfirmed'], ['runtime', 'error']]) {
+    let settle;
+    const roles = createRoleTools({
+      cwd: dir, env, tempRoot: dir,
+      engine: async (args, options) => {
+        if (args[0] === 'wait') return;
+        const id = randomUUID();
+        await options.beforeLaunch?.(id, { cwd: dir, agent: 'codex', model: 'gpt-6.1-sol', effort: 'high', role: '调查', seat: 'qa', title: code, allow: [] });
+        options.onLaunched?.(id);
+        await new Promise(resolve => { settle = resolve; });
+        options.onEvent?.({ v: 1, type: 'dispatch.start-failed', id, at: Date.now(), code, message: `failed:${code}` });
+      },
+    });
+    const started = await roles.tools.start_role({ seat: 'qa', title: `fail-${code}`, brief: 'Check.', readOnly: true });
+    assert.equal(started.state, 'starting', code);
+    settle();
+    let result;
+    for (let i = 0; i < 100 && (result = await roles.tools.role_result({ id: started.id })).state !== 'ended'; i++) await new Promise(resolve => setTimeout(resolve, 2));
+    assert.equal(result.reason, expected, code);
+    assert.equal(result.detail, `failed:${code}`, code);
+  }
+});

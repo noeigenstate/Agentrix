@@ -139,6 +139,25 @@ test('a paged prepend waits for its asynchronous entries and compensates once th
   render(prepended); assert.equal(node.scrollTop, 750);
 });
 
+test('a window grown past 16 at the end keeps its size while the remote page loads, fails, or lands after a new message', async t => {
+  const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
+  const pending = [], node = { scrollTop: 150, scrollHeight: 1000, scrollTo(options) { this.scrollTop = options.top; } };
+  const remote = { hasEarlier: true, loading: false, loadEarlier: () => new Promise(resolve => pending.push(resolve)) };
+  const render = (grouped, stuck = false, options = remote) => harness.render('useVisibleTail', grouped, 'session', { current: node }, stuck, () => {}, options).result;
+  render(blocks(entries(16)), true);
+  for (let count = 17; count <= 40; count++) render(blocks(entries(count)), true);
+  const failing = render(blocks(entries(40))).showEarlier();
+  assert.deepEqual([render(blocks(entries(40)), false, { ...remote, loading: true }).visible.length, pending.length], [40, 1], 'loading keeps the window');
+  pending[0](false); await failing;
+  assert.equal(render(blocks(entries(40))).visible.length, 40, 'a failed page leaves the window as it was');
+  const loading = render(blocks(entries(40))).showEarlier();
+  assert.equal(render(blocks(entries(41)), false, { ...remote, loading: true }).visible.length, 41);
+  pending[1](true); await loading;
+  const older = Array.from({ length: 40 }, (_, n) => ({ id: `old${n}`, role: 'assistant', at: 0 }));
+  const shown = render(blocks([...older, ...entries(41)]));
+  assert.deepEqual([shown.visible.length, shown.visible[0].entry.id], [53, 'old28'], 'the page grows from the window drawn last');
+});
+
 test('back at the end, a window grown past 120 messages shrinks to the opening one', async t => {
   const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
   const node = { scrollTop: 150, scrollHeight: 1000, scrollTo(options) { this.scrollTop = options.top; } }, list = blocks(entries(300));
@@ -148,6 +167,18 @@ test('back at the end, a window grown past 120 messages shrinks to the opening o
   assert.equal(render(true).visible.length, 16, 'at the end the long window goes');
   for (let page = 0; page < 2; page++) await render(false).showEarlier();
   assert.equal(render(true).visible.length, 40, 'a window under the limit stays as the owner left it');
+});
+
+test('following the end, each new message joins below a steady window: nothing above is unmounted until it passes 120, then it shrinks once', t => {
+  const harness = hookHarness('src/features/reading/useVisibleTail.ts'); t.after(() => harness.dispose());
+  const node = { scrollTop: 0, scrollHeight: 1000, scrollTo() {} };
+  const render = (count, key = 'session') => harness.render('useVisibleTail', blocks(entries(count)), key, { current: node }, true, () => {}).result;
+  assert.equal(render(100).visible[0].entry.id, '84');
+  for (let count = 101; count <= 204; count++) assert.equal(render(count).visible[0].entry.id, '84', `message ${count} takes out nothing above`);
+  const compacted = render(205);
+  assert.deepEqual([compacted.visible.length, compacted.visible[0].entry.id], [16, '189'], 'past the high-water mark it goes back to the opening window');
+  assert.equal(render(206).visible[0].entry.id, '189', 'and from there holds still again');
+  assert.equal(render(206, 'other').visible.length, 16, 'another conversation opens with its own window');
 });
 
 test('the top of the window draws what is held here before it asks the remote source', async t => {

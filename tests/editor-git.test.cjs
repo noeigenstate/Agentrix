@@ -59,3 +59,47 @@ test('Git marks come from the diff hunks: added, modified and the edge where lin
   await write('gone.txt', ''); assert.deepEqual(await marks('gone.txt'), [[0, ' git-deleted-before']]);
   assert.deepEqual([...lineMarks(null, 10)], []);
 });
+
+// WCAG contrast of a CSS colour (#rrggbb) over a band (rgb(a) with alpha) laid on a surface.
+const channels = value => value.startsWith('#') ? [1, 3, 5].map(at => parseInt(value.slice(at, at + 2), 16)) : value.match(/[\d.]+/g).map(Number);
+const luminance = rgb => rgb.map(v => v / 255).map(v => v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4).reduce((sum, v, at) => sum + v * [0.2126, 0.7152, 0.0722][at], 0);
+const over = (band, surface) => { const [r, g, b, a] = channels(band), base = channels(surface); return [r, g, b].map((v, at) => v * a + base[at] * (1 - a)); };
+const contrast = (ink, background) => { const [x, y] = [luminance(channels(ink)), luminance(background)].sort((a, b) => b - a); return (x + 0.05) / (y + 0.05); };
+
+test('the line numbers of added and removed lines are 4.5:1 or more on their bands, dark and light', () => {
+  const { readCss } = require('./helpers/css-rules.cjs');
+  const git = readCss('src/features/git/git.css'), themes = readCss('src/shared/styles/themes.css');
+  // Dark: the card inside and outside the workbench; light: the white card.
+  const cases = [['', git, ['#242424', '#262626']], [':root[data-theme="light"] ', themes, ['#ffffff']]];
+  for (const [prefix, bands, surfaces] of cases) for (const kind of ['removed', 'added']) {
+    const ink = git.rule(`${prefix}.git-line-${kind} > span`).color, band = bands.rule(`${prefix}.git-line-${kind}`).background;
+    for (const surface of surfaces) assert.ok(contrast(ink, over(band, surface)) >= 4.5, `${prefix}${kind} ${ink} on ${band} over ${surface}`);
+  }
+});
+
+test('a commit SHA stays one line, cut with an ellipsis', () => {
+  const { readCss, assertRule } = require('./helpers/css-rules.cjs');
+  assertRule(readCss('src/features/git/git.css'), '.git-commit-hash', { 'white-space': 'nowrap', overflow: 'hidden', 'text-overflow': 'ellipsis' });
+});
+
+test('a huge diff is drawn 2000 lines at a time, the rest on request', async t => {
+  const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
+  const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
+  const added = Array.from({ length: 2500 }, (_, at) => `+line ${at}`).join('\n');
+  const output = `diff --git a/a.txt b/a.txt\nindex 1111111..2222222 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1,2500 @@\n-old\n${added}\n@@ -90 +2590 @@\n-x\n+y\n`;
+  stubGlobals(t, { window: { agentrix: { gitDiff: async () => ({ ok: true, value: parseDiff({ repository: true, output }) }) } } });
+  const load = rendererLoader();
+  let changed = Promise.withResolvers();
+  const h = hookHarness('src/features/git/GitDiffView.tsx', { './git-diff': load('src/features/git/git-diff.ts'), './git-status': load('src/features/git/git-status.ts'),
+    './i18n': { t: (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, key) => values[key]) }, '@phosphor-icons/react': new Proxy({}, { get: () => () => null }) }, {},
+  () => { changed.resolve(); changed = Promise.withResolvers(); });
+  t.after(() => h.dispose());
+  const lines = node => !node || typeof node !== 'object' ? 0 : Array.isArray(node) ? node.reduce((sum, child) => sum + lines(child), 0)
+    : typeof node.type === 'function' && node.type.name === 'HunkView' ? lines(node.type(node.props)) : (node.props?.className?.startsWith?.('git-line') ? 1 : 0) + lines(node.props?.children);
+  const more = node => !node || typeof node !== 'object' ? null : Array.isArray(node) ? node.map(more).find(Boolean) : node.props?.className === 'tree-load-more' ? node : more(node.props?.children);
+  const draw = () => h.render('GitDiffView', { projectId: 'p', filePath: 'a.txt', mode: 'worktree', onClose() {}, onOpenFile() {}, onError() {}, onChanged() {} }).result;
+  while (!more(draw())) await changed.promise;
+  assert.deepEqual([lines(draw()), more(draw()).props.children], [2000, '加载更多（2000 / 2503）']);
+  more(draw()).props.onClick();
+  assert.deepEqual([lines(draw()), more(draw())], [2503, undefined]);
+});

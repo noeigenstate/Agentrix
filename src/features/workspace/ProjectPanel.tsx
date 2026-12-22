@@ -13,7 +13,7 @@ import { toggleDictation, useVoice } from '../voice/voice-input';
 import { t } from '../../shared/i18n';
 import { shortcut } from '../shortcuts/shortcuts';
 import { ProjectImageDialog } from './ProjectImageDialog';
-import { skipUnseenOnTab } from './card-tab.ts';
+import { skipUnseenInCard } from './card-tab.ts';
 import { agentShortLabel } from '../../shared/agent-label.ts';
 import { decisionTerminal, revealDecision } from '../../shared/owner-mention.ts';
 
@@ -103,7 +103,7 @@ function isRoundComplete(project: Project) {
 }
 
 export function ProjectPanel({ project, index, hidden, paused = false, focused, navTarget, navPosition, fontSize, activityOpen, installations, onFocus, onAction,
-  onError, onOpenLink, onRevealProject, dragging, dropTarget, roleNotice }: {
+  onError, onOpenLink, onRevealProject, dragging, dropTarget, roleNotice, language, shortcuts }: {
   project: Project; index: number; hidden: boolean; focused: boolean; fontSize: number;
   // Another project is expanded: the card's conversation views stop redrawing and counting until it shows again.
   paused?: boolean;
@@ -123,13 +123,11 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const [imageOpen, setImageOpen] = useState(false);
   const menu = useRef<HTMLDivElement>(null);
   const card = useRef<HTMLElement>(null);
-  // Heard on the document, so a Tab into this card from the one before or after it also passes over what the card hides.
+  // One listener on the page for all small cards, so a Tab into this card from the one before or after it also passes over what the card hides.
   useEffect(() => {
-    const page = card.current?.ownerDocument;
-    if (focused || hidden || !page) return;
-    const onKey = (event: KeyboardEvent) => { if (event.key === 'Tab' && !event.defaultPrevented && card.current) skipUnseenOnTab(card.current); };
-    page.addEventListener('keydown', onKey, true);
-    return () => page.removeEventListener('keydown', onKey, true);
+    const node = card.current;
+    if (focused || hidden || !node) return;
+    return skipUnseenInCard(node);
   }, [focused, hidden]);
   const activeTerminalId = useActiveTerminal(project.id);
   const terminals = visibleTerminals(project.terminals, focused);
@@ -188,7 +186,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
   const nativeTold = useNativeValue(all => !!error && project.terminals.some(terminal => nativeTells(all.get(terminal.id), error)));
   const told = nativeTold || project.terminals.some(terminal => !terminal.sessionId && !terminal.nativeRuntimeSessionId && !terminal.ownerShell && terminal.error === error);
   const showActivity = focused && activityOpen;
-  const recording = useVoice().recording === currentTerminal?.id;
+  // Only which terminal records: a draft or a state that changes as the owner talks renders no card.
+  const recording = useVoice(voice => voice.recording) === currentTerminal?.id;
   return <article ref={card}
     className={`project-panel ${showActivity ? 'has-activity' : ''} ${project.unread && !working ? 'has-unread' : ''} ${freshCompletion ? 'attention-active' : ''} ${working ? 'is-working' : ''} ${roundComplete ? 'round-complete' : ''} ${focused ? 'is-focused' : ''} ${navTarget ? 'is-nav-target' : ''} ${project.error ? 'has-error' : ''} ${dragging ? 'drag-source' : ''} ${dropTarget ? 'drop-target' : ''}`}
     data-project-id={project.id} data-status={working ? 'working' : project.unread ? 'unread' : project.status}
@@ -235,7 +234,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     {imageOpen && <ProjectImageDialog project={project} index={index} onClose={() => setImageOpen(false)} />}
     <ProjectTerminals project={project} visible={!hidden} paused={paused} focused={focused} fontSize={fontSize} activeId={activeTerminalId}
       setActiveId={id => setActiveTerminal(project.id, id)} onExpand={() => onFocus(project.id)} onAction={onAction}
-      onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} />
+      onError={onError} onOpenLink={onOpenLink} roleNotice={roleNotice} language={language} shortcuts={shortcuts} />
     {showActivity && <ActivityPane terminal={currentTerminal} terminals={project.terminals} projectId={project.id}
       installations={project.kind === 'ssh' ? undefined : installations} />}
     {error && !told && <div className="panel-error"><Info size={13} /><span>{t(error)}</span></div>}

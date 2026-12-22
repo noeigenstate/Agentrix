@@ -294,3 +294,58 @@ test('only an explicit project root permits thumbnails on its own UNC share', { 
   assert.equal(await thumbnails.file(file, { projectRoot: root }), 'data:image/png;base64,SHARE'); assert.equal(stats, 1);
   assert.equal(await thumbnails.file('\\\\elsewhere.invalid\\share\\image.png', { projectRoot: root }), values.unavailable); assert.equal(stats, 1);
 });
+
+test('recent cache miss and equal-stat rewrite avoid duplicate header opens and pre-decode fileHash', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-thumb-hash-')), file = path.join(root, 'image.png');
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  const at = new Date();
+  const write = byte => { fs.writeFileSync(file, Buffer.concat([image(8), Buffer.alloc(100, byte)])); fs.utimesSync(file, at, at); };
+  write(1);
+  const initial = fs.statSync(file), stat = fs.promises.stat, open = fs.promises.open;
+  t.mock.method(Date, 'now', () => initial.mtimeMs + 100);
+  t.mock.method(fs.promises, 'stat', async (name, options) => {
+    const value = await stat(name, options);
+    return name === file ? { isFile: () => value.isFile(), size: value.size, mtimeMs: value.mtimeMs, ctimeMs: initial.ctimeMs } : value;
+  });
+  let opens = 0;
+  t.mock.method(fs.promises, 'open', async (...args) => { opens++; return open(...args); });
+  let calls = 0;
+  const thumbnails = new PictureThumbnails(() => `data:image/png;base64,V${++calls}`);
+  assert.equal(await thumbnails.file(file), 'data:image/png;base64,V1');
+  assert.equal(opens, 2, 'single inspect+hash open before decode and one verification open after');
+  opens = 0; write(2);
+  assert.equal(await thumbnails.file(file), 'data:image/png;base64,V2');
+  assert.equal(opens, 2, 'cache mismatch reuses probed header and hash without a duplicate pre-decode hash');
+});
+
+test('a slow large file does not block data thumbnails or small files, while large files obey the byte budget', async t => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-thumb-budget-'));
+  t.after(() => fs.promises.rm(root, { recursive: true, force: true }));
+  const [bigA, bigB, small] = ['big-a.png', 'big-b.png', 'small.png'].map(name => path.join(root, name));
+  const old = new Date(Date.now() - 60000), padded = Buffer.concat([image(8), Buffer.alloc(64 * 1024)]);
+  for (const file of [bigA, bigB]) { fs.writeFileSync(file, padded); fs.utimesSync(file, old, old); }
+  fs.writeFileSync(small, image(8)); fs.utimesSync(small, old, old);
+  const sizes = new Map([[bigA, 20 * 1024 * 1024], [bigB, 20 * 1024 * 1024], [small, 24]]);
+  const realStat = fs.promises.stat;
+  t.mock.method(fs.promises, 'stat', async (name, options) => {
+    const value = await realStat(name, options);
+    return sizes.has(name) ? { ...value, isFile: () => true, size: sizes.get(name), mtimeMs: old.getTime(), ctimeMs: old.getTime() } : value;
+  });
+  const startedA = Promise.withResolvers(), releaseA = Promise.withResolvers(), startedB = Promise.withResolvers();
+  let bStarted = false;
+  const thumbnails = new PictureThumbnails(async file => {
+    if (file === bigA) { startedA.resolve(); await releaseA.promise; return 'data:image/png;base64,BIGA'; }
+    if (file === bigB) { bStarted = true; startedB.resolve(); return 'data:image/png;base64,BIGB'; }
+    return 'data:image/png;base64,SMALL';
+  }, () => 'data:image/png;base64,DATA');
+  const bigAPromise = thumbnails.file(bigA);
+  await startedA.promise;
+  const bigBPromise = thumbnails.file(bigB);
+  const dataUrl = 'data:image/png;base64,' + image(8).toString('base64');
+  assert.equal(await thumbnails.data(dataUrl), 'data:image/png;base64,DATA');
+  assert.equal(await thumbnails.file(small), 'data:image/png;base64,SMALL');
+  assert.equal(bStarted, false, 'second 20 MiB decode waits for the 32 MiB byte budget');
+  releaseA.resolve();
+  await startedB.promise;
+  assert.deepEqual(await Promise.all([bigAPromise, bigBPromise]), ['data:image/png;base64,BIGA', 'data:image/png;base64,BIGB']);
+});

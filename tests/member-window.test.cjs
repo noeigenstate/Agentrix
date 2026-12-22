@@ -345,7 +345,7 @@ test('stages show now, stopped and the end point, a phase entered twice says 第
   assert.equal(fresh.ui.text(fresh.ui.byClass('member-window-counts')[0]), '刚开始');
 });
 
-test('a run minutes old with nothing counted has no 刚开始; its head and its task use one word for one state, and a step and a message one form of the time', async t => {
+test('a run minutes old with nothing counted has no 刚开始; its head says its state once, the title’s tag keeping the time, and a step and a message one form of the time', async t => {
   const startedAt = Date.now() - 367_000, morning = new Date(2026, 0, 5, 7, 2).getTime(), say = step('say', null, { said: '正在核对窗口。', at: morning });
   const fe = speaker('frontend', 'm', '前端'), room = [sent('m', 'frontend'),
     record('talk:m1', morning + 360_000, fe, { kind: 'role-talk', askId: 'm1', from: fe, to: speaker('backend', 'b', '后端'), question: '用哪种颜色？', answer: null })];
@@ -356,8 +356,8 @@ test('a run minutes old with nothing counted has no 刚开始; its head and its 
   };
   const { win, words } = await shown({});
   assert.deepEqual(win.ui.byClass('member-window-counts'), []);
-  assert.deepEqual(words, ['运行中', '运行中']);
-  assert.deepEqual((await shown({ state: 'starting' })).words, ['启动中', '启动中']);
+  assert.deepEqual(words, ['运行中', ''], 'the head says it; the tag beside the title has only its time');
+  assert.deepEqual((await shown({ state: 'starting' })).words, ['启动中', '']);
   const times = win.ui.all(win.ui.byClass('member-window-log')[0]).filter(node => node.type === 'time').map(node => win.ui.text(node));
   assert.deepEqual(times, ['07:02', '07:08']);
 });
@@ -654,6 +654,13 @@ test('a stuck member has one red dot and its reason on the card and in the windo
   assert.deepEqual(calls.splice(0), [['stop', 't1', 'dispatch:s']], 'ending the task only stops it');
   await press(); button('再等等').props.onClick(); await win.redraw();
   assert.deepEqual([calls.splice(0), dialog()], [[['wait', 'p', 's']], undefined], '再等等 asks main to judge it again from now');
+  let release;
+  stop = new Promise(resolve => { release = resolve; });
+  await press(); button('结束并让它接着做').props.onClick(); await win.redraw();
+  shutters.Esc(); await win.redraw();
+  assert.deepEqual([!!dialog(), win.ui.find(node => node.props['aria-label'] === '关闭').props.disabled], [true, true], 'while it runs, Esc and the close button leave it open');
+  release({ ok: true }); await win.redraw();
+  assert.deepEqual([calls.splice(0).length, dialog()], [1, undefined], 'its answer closes it');
   stop = { ok: false, error: '停不下来' };
   await press(); button('结束并让它接着做').props.onClick(); await win.redraw();
   assert.deepEqual([calls.splice(0).map(entry => entry[0]), win.ui.text(win.ui.find(node => node.props.role === 'alert'))], [['resume'], '停不下来'],
