@@ -828,7 +828,8 @@ function SeatPicker({ state, role }: DialogPart & { role: TeamRole }) {
     onPointerDown={event => { if (model) startDrag(event, model, slot); }}
     onClick={event => { if (!dragged.current || event.detail === 0) openMenu(slot, event.currentTarget); }}>
     {model && <i className="seats-mk" data-family={rowFor(catalog, model)?.family ?? agentOfModel(model)} aria-hidden="true" />}
-    <span className="seats-gem-name">{name}</span><span className="seats-gem-summary">{summary}</span><CaretDown size={14} aria-hidden="true" />
+    <span className="seats-gem-words"><span className="seats-gem-name">{name}</span>{summary && <span className="seats-gem-summary">{summary}</span>}</span>
+    <CaretDown size={14} aria-hidden="true" />
   </button>;
 }
 
@@ -940,9 +941,9 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
   const { slotState, stateMark } = seatControls(state);
   const id = role.id, mark = slotState(id), custom = role.source === 'custom';
   const duty = custom ? role.duty : t(role.detail || role.duty);
-  // A defined role shows its permissions where the old output line was. Every card, the lead's included, has the duty and this line on lines
-  // of their own (seats-dialog.css sets how many each takes).
-  const output = role.definition ? accessSummary(role.definition) : role.outputs && t('产出：{outputs}', { outputs: custom ? role.outputs : t(role.outputs) });
+  // The small line under the name: the English name beside a Chinese one, then what the role may change.
+  const english = currentLanguage() === 'zh' ? ROLE_NAMES[id] : undefined, access = accessSummary(roleDefinition(role));
+  const meta = [english, access].filter(Boolean).join(' · ');
   // A specialty is a library writer main derives from Developer; Developer itself sits in the library too.
   const specialties = id === 'developer'
     ? state.draft.roles.filter(item => item.source === 'library' && item.inherits === 'developer' && item.kind === 'author').map(roleName) : [];
@@ -952,20 +953,24 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
   const moreTitle = t('{seat}：角色操作', { seat: roleName(role) });
   return <article className={classes} data-seat={id} data-slot={id} aria-label={roleName(role)}>
     <div className="seats-team-info">
-      <div className="seats-team-name"><RoleIcon id={id} />
-        <h3 title={roleName(role)}>{roleName(role)}</h3>
-        {currentLanguage() === 'zh' && ROLE_NAMES[id] && <span className="seats-role-english" lang="en" title={ROLE_NAMES[id]}>{ROLE_NAMES[id]}</span>}
-        {specialties.length > 0 && <span className="seats-tag" title={specialtyNames} role="group" tabIndex={0}
-          aria-label={`${specialtyCount} · ${specialtyNames}`} data-role-detail>{specialtyCount}</span>}
-        {custom && <span className="seats-tag">{t('项目角色')}</span>}
-        <RetiredTag state={state} role={role} stop />
-        {lead && <span className="seats-tag seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
-        {changed && <span className="seats-chg" title={t('已改')}>●<span className="seats-sr-only">{t('已改')}</span></span>}
+      <div className="seats-team-head"><RoleIcon id={id} />
+        <div className="seats-team-title">
+          <div className="seats-team-name">
+            <h3 title={roleName(role)}>{roleName(role)}</h3>
+            {specialties.length > 0 && <span className="seats-tag" title={specialtyNames} role="group" tabIndex={0}
+              aria-label={`${specialtyCount} · ${specialtyNames}`} data-role-detail>{specialtyCount}</span>}
+            {custom && <span className="seats-tag">{t('项目角色')}</span>}
+            <RetiredTag state={state} role={role} stop />
+            {lead && <span className="seats-tag seats-lead-lock" title={t('总指挥必须保留。')}><LockSimple size={14} aria-hidden="true" /></span>}
+            {changed && <span className="seats-chg" title={t('已改')}>●<span className="seats-sr-only">{t('已改')}</span></span>}
+          </div>
+          <p className="seats-team-meta" title={meta} role="group" tabIndex={0} aria-label={meta} data-role-detail>
+            {english && <><span lang="en">{english}</span> · </>}{access}</p>
+        </div>
       </div>
-      <p title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
-      <div className="seats-team-output">{output && <p title={output} role="group" tabIndex={0} aria-label={output} data-role-detail>{output}</p>}
-        {mark && stateMark(mark)}</div>
+      <p className="seats-team-duty" title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
     </div>
+    {mark && stateMark(mark)}
     {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
     {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
       aria-pressed={!!state.draft.config.conductor}
@@ -985,7 +990,13 @@ function TeamChart({ state }: DialogPart) {
   const changed = changedSeats(enabled.map(role => role.id), working, baseline);
   const conductor = !!state.draft.config.conductor, unavailable = conductor ? '' : ' is-unavailable', empty = team.length === 0;
   const modeNote = empty ? '指挥家模式已关闭：总指挥自己完成所有任务。' : '指挥家模式已关闭：总指挥自己完成所有任务，其余角色不可用。';
-  // Three levels joined by straight centred lines: the owner, the lead's square, then the team's squares under their caption, so no line crosses rows.
+  // A lifted card leaves its slot: the slot keeps the height it had, or a row whose tallest card is lifted would shrink under the pointer.
+  const pickUp = (event: ReactPointerEvent<HTMLDivElement>) => {
+    const slot = (event.target as Element).closest<HTMLElement>('[data-role-slot]');
+    slot?.style.setProperty('--slot-height', `${slot.offsetHeight}px`);
+    onPointerDown(event);
+  };
+  // Three levels joined by straight centred lines: the owner, the lead's card, then the team's cards under their caption, so no line crosses rows.
   return <div className="seats-chart" id="seats-team-panel" role="tabpanel" aria-labelledby="seats-team-tab">
     <div className="seats-owner" data-owner>
       <span className="seats-role-icon"><User size={18} aria-hidden="true" /></span>
@@ -1000,7 +1011,7 @@ function TeamChart({ state }: DialogPart) {
       {!conductor && <p className="seats-mode-note" role="status">{t(modeNote)}</p>}
       {empty ? <p className="seats-team-empty" data-team-empty>{t('团队里还没有成员。点「添加角色」从角色库挑选。')}</p>
         : <div className={`seats-team-grid${unavailable}${drag ? ' is-reordering' : ''}`}
-          aria-disabled={!conductor || undefined} onPointerDown={onPointerDown} onClickCapture={onClickCapture}>
+          aria-disabled={!conductor || undefined} onPointerDown={pickUp} onClickCapture={onClickCapture}>
           {shown.map(role => <div key={role.id} className={`seats-team-slot${drag?.id === role.id ? ' drag-placeholder' : ''}`} data-role-slot={role.id}>
             <TeamCard state={state} role={role} changed={changed.includes(role.id)} /></div>)}
         </div>}

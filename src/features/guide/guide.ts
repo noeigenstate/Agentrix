@@ -4,6 +4,7 @@
 // The first beta of a version has nothing earlier to set apart, so it carries no group and shows one list; a stable release carries none either.
 export const WHATS_NEW: { title: string; text: string; group?: "new"; highlight?: true }[] = [
   { title: "汇报一眼看懂", text: "汇报卡片的大字只显示一句简短结论，细节用正常字号放在下面。", group: "new", highlight: true },
+  { title: "角色卡更紧凑", text: "团队里的角色卡去掉了中间的空隙，权限和强度不再单独占行，一屏能看到更多成员。", group: "new" },
   { title: "切换停止更稳", text: "会话切走再切回能继续用，切换途中点停止后不会再自己重新启动。", group: "new" },
   { title: "历史接得上", text: "Codex 往前翻的位置失效时会自动接上，新消息不会插进旧对话，加载失败也不再反复重试。", group: "new" },
   { title: "长输出更稳", text: "很长的回复结束时不再丢掉开头，命令大量输出时画面更流畅。", group: "new" },

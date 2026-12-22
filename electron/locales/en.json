@@ -2398,7 +2398,6 @@
   "无法读取模型路由状态": "Could not read model routing status",
   "还有 {count} 条": "{count} more",
   "目标、预算、重大决策、最终授权": "Goals, budget, major decisions, and final authorization",
-  "产出：{outputs}": "Outputs · {outputs}",
   "实际模型与设置不一致": "The model used differs from the setting",
   "推断": "Inferred",
   "核对未确认": "Routing unconfirmed",
@@ -4052,5 +4051,7 @@
   "备份与更新": "Backups and updates",
   "旧版本的记忆备份也能恢复，后台备份失败会提示，更新安装没启动成功时可以再试。": "Memory backups from older versions can be restored, a failed background backup is reported, and an update whose installer did not start can be tried again.",
   "文字更好懂": "Plainer wording",
-  "设置、成员和会话里的英文与术语改成了日常说法。": "English terms and jargon in settings, members and conversations now use everyday words in the Chinese interface."
+  "设置、成员和会话里的英文与术语改成了日常说法。": "English terms and jargon in settings, members and conversations now use everyday words in the Chinese interface.",
+  "角色卡更紧凑": "Tighter role cards",
+  "团队里的角色卡去掉了中间的空隙，权限和强度不再单独占行，一屏能看到更多成员。": "Role cards in the team view lose the empty space in the middle, permissions and effort no longer take lines of their own, and more members fit on one screen."
 }

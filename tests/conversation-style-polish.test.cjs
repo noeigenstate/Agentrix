@@ -56,15 +56,15 @@ test('native-panel-shimmer and reading-mark-claude animate only transform/opacit
   assert.deepEqual(motion.rule(':root[data-motion="system"] .reading-status.is-claude .reading-status-mark::before', reduce), { animation: 'none' });
 });
 
-test('settings hints wrap with balance, team cards stay compact with a two-line lead duty, and diagrams cap at max(70vh, 760px)', () => {
+test('settings hints wrap with balance, team cards stay compact with a two-line duty, and diagrams cap at max(70vh, 760px)', () => {
   const settings = readCss('src/features/settings/settings.css');
   assertRule(settings, '.setting-row small', { 'text-wrap': 'balance' });
   assertRule(settings, '.theme-option-text small', { 'text-wrap': 'balance' });
 
   const seats = readCss('src/features/agents/seats-dialog.css');
-  assert.equal(seats.rule('.seats-team-info > .seats-team-name + *'), undefined, 'no auto margin gap between name and duty');
-  assert.ok(Number(seats.rule('.seats-team-card.is-lead .seats-team-info > p')['-webkit-line-clamp']) >= 2);
-  assertRule(seats, '.seats-team-card.is-lead .seats-team-info', { gap: '2px' });
+  assertRule(seats, '.seats-team-duty', { '-webkit-line-clamp': '2' });
+  assert.equal(seats.rule('.seats-team-card')['aspect-ratio'], undefined, 'a card is as high as its words');
+  assert.equal(seats.rule('.seats-team-card.is-lead .seats-team-info'), undefined, 'the lead’s card has the same spacing as the others');
 
   const marks = readCss('src/features/reading/reading-marks.css');
   assertRule(marks, '.reading-code-doc.reading-diagram', { 'max-height': 'max(70vh, 760px)' });

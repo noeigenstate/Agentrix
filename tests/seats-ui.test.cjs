@@ -485,15 +485,18 @@ test('Escape closes the open menu first and then the dialog; the X closes it too
   assert.equal(h.closed.length, 2);
 });
 
-test('the chart joins its levels with centred lines, lays the team out as equal squares in up to three columns and moves the palette into a drawer below 1400 px', () => {
+test('the chart joins its levels with centred lines, lays the team out as cards as high as their words in up to three columns and moves the palette into a drawer below 1400 px', () => {
   const css = readCss('src/features/agents/seats-dialog.css');
-  // Every member's card, the lead's included, is one square of the chart's size; a row holds as many as fit, and the side padding stops it at three.
-  assert.match(css.rule('.seats-chart')['--seat-size'], /^\d+px$/);
-  assertRule(css, '.seats-team-card', { width: 'var(--seat-size)', 'aspect-ratio': '1 / 1', 'min-height': '0' });
-  assertRule(css, '.seats-team-grid', { 'grid-template-columns': 'repeat(auto-fit, var(--seat-size))', 'grid-auto-rows': 'var(--seat-size)', 'justify-content': 'center' });
-  assert.match(css.rule('.seats-team-grid')['padding-inline'], /100% - 3 \* var\(--seat-size\) - 2 \* var\(--seat-gap\)/);
-  assert.ok(!css.blocks.some(({ selector, context }) => context.length && /seats-team-(grid|card)/.test(selector)), 'the squares are the same at every window size');
-  // The team has no box of its own: the caption and the squares sit on the chart.
+  // Every member's card, the lead's included, has the chart's one width, never more than the chart; a row holds as many as fit, three at most.
+  assert.match(css.rule('.seats-chart')['--seat-width'], /^\d+px$/);
+  assertRule(css, '.seats-team-card', { width: 'min(100%, var(--seat-width))' });
+  assertRule(css, '.seats-team-grid', { 'grid-template-columns': 'repeat(auto-fit, min(100%, var(--seat-width)))', 'justify-content': 'center' });
+  assert.match(css.rule('.seats-team-grid')['padding-inline'], /100% - 3 \* var\(--seat-width\) - 2 \* var\(--seat-gap\)/);
+  // Nothing fixes a height, which would leave a blank between short words and the model button.
+  for (const property of ['height', 'min-height', 'aspect-ratio']) assert.equal(css.rule('.seats-team-card')[property], undefined, property);
+  for (const property of ['grid-auto-rows', 'grid-template-rows', 'align-items']) assert.equal(css.rule('.seats-team-grid')[property], undefined, property);
+  assert.ok(!css.blocks.some(({ selector, context }) => context.length && /seats-team-(grid|card)/.test(selector)), 'the cards are the same at every window size');
+  // The team has no box of its own: the caption and the cards sit on the chart.
   for (const property of ['border', 'background', 'padding']) assert.equal(css.rule('.seats-team-group')[property], undefined, property);
   assertRule(css, '.seats-palette', { display: 'none' });
   assertRule(css, '.seats-palette.is-open', { display: 'flex' });
@@ -501,24 +504,38 @@ test('the chart joins its levels with centred lines, lays the team out as equal 
   assertRule(css, '.seats-chart-link', { 'pointer-events': 'none' });
   assert.equal(css.rule('.seats-chart-link::before').inset, '0 50%');
   assert.ok(!css.declarations.some(({ property }) => property === '--bus-inset'), 'no branching bus across rows');
-  // The lead's square is centred on the line and takes its size from the shared rule; a card's name row wraps rather than overflows.
+  // The lead's card is centred on the line and takes its size from the shared rule; a card's name row wraps rather than overflows.
   assertRule(css, '.seats-team-card.is-lead', { 'margin-inline': 'auto' });
   for (const property of ['width', 'height', 'aspect-ratio']) assert.equal(css.rule('.seats-team-card.is-lead')[property], undefined, property);
-  assertRule(css, '.seats-team-card .seats-team-name', { 'flex-wrap': 'wrap' });
-  // The words take the room above the controls and are cut before the square grows, so the model buttons in one row line up at the bottom.
-  assertRule(css, '.seats-team-info', { flex: '1 1 0', 'min-height': '0', overflow: 'clip' });
+  assertRule(css, '.seats-team-title .seats-team-name', { 'flex-wrap': 'wrap' });
+  // The words take the room a taller neighbour leaves, so the model buttons in one row line up at the bottom.
+  assertRule(css, '.seats-team-info', { flex: '1 0 auto' });
   assertRule(css, '.seats-gem', { flex: 'none' });
   assert.deepEqual(css.atRules.filter(rule => rule.startsWith('@keyframes ')), []);
   assert.deepEqual(css.declarations.filter(({ property }) => property === 'animation'), []);
 });
 
-test('the lead’s card keeps its duty and output compact under its name, with at least two lines for its duty', t => {
-  const lead = byAttr(dialogHarness(t, seatsInfo(), { language: 'zh' }).render(), 'data-seat', 'orchestrator');
-  assert.deepEqual(findAll(lead, node => node.type === 'p' && node.props['data-role-detail']).map(textOf), ['任务调度、依赖管理、状态追踪、冲突协调', '产出：任务图、执行状态']);
+test('a card says the English name and the access under its name, then its duty in two lines; the English UI says the access alone', t => {
+  const details = (language, id) => findAll(byAttr(dialogHarness(t, seatsInfo(), { language }).render(), 'data-seat', id),
+    node => node.type === 'p' && node.props['data-role-detail']);
+  const lead = details('zh', 'orchestrator');
+  assert.deepEqual(lead.map(textOf), ['Orchestrator · 只看不改', '任务调度、依赖管理、状态追踪、冲突协调']);
+  for (const line of lead) assert.equal(line.props['aria-label'], textOf(line), 'a focused line shows its whole text');
+  assert.equal(textOf(details('zh', 'developer')[0]), 'Developer · 可改指定范围');
+  assert.equal(textOf(details('en', 'developer')[0]), 'Change given files');
   const css = readCss('src/features/agents/seats-dialog.css');
-  assert.ok(Number(css.rule('.seats-team-card.is-lead .seats-team-info > p')['-webkit-line-clamp']) >= 2);
-  assert.equal(css.rule('.seats-team-info > p')['text-wrap'], 'pretty');
-  assert.equal(css.rule('.seats-team-info > .seats-team-name + *'), undefined);
+  assertRule(css, '.seats-team-duty', { '-webkit-line-clamp': '2', 'text-wrap': 'balance', color: 'var(--text-2)' });
+  assertRule(css, '.seats-team-info [data-role-detail]:focus-visible::after', { inset: 'auto -4px -4px', 'border-color': 'var(--focus-ring)', outline: '1px solid var(--focus-ring)' });
+});
+
+test('the model button puts the settings beside the model and under it only when they do not fit', t => {
+  const gem = byAttr(dialogHarness(t, seatsInfo(), { language: 'zh' }).render(), 'data-pick', 'orchestrator');
+  const words = byAttr(gem, 'className', 'seats-gem-words');
+  assert.deepEqual(findAll(words, node => /^seats-gem-(name|summary)$/.test(node.props.className)).map(node => node.props.className), ['seats-gem-name', 'seats-gem-summary']);
+  const css = readCss('src/features/agents/seats-dialog.css');
+  assertRule(css, '.seats-gem-words', { display: 'flex', 'flex-wrap': 'wrap', 'min-width': '0' });
+  assertRule(css, '.seats-gem-name', { flex: '1 0 auto', 'max-width': '100%' }, 'the name keeps its whole width first');
+  assert.equal(css.rule('.seats-gem').height, undefined);
 });
 
 test('the project and template retain independent unsaved drafts', async t => {
@@ -714,6 +731,14 @@ function teamGrid(h) {
   const pointer = (type, x, y) => h.fire(type, { pointerId: 1, clientX: x, clientY: y, preventDefault() {}, stopPropagation() {} });
   return { ids, press, pointer };
 }
+
+test('a card picked up leaves its slot as high as it was', t => {
+  const h = dialogHarness(t, seatsInfo()), set = [], slot = { offsetHeight: 158, style: { setProperty: (...args) => set.push(args) } };
+  const target = { closest: selector => selector === '[data-role-slot]' ? slot : null };
+  find(h.render(), node => node.props.className?.startsWith('seats-team-grid')).props.onPointerDown({ button: 0, target });
+  assert.deepEqual(set, [['--slot-height', '158px']]);
+  assertRule(readCss('src/features/agents/seats-dialog.css'), '.seats-team-slot.drag-placeholder', { 'min-height': 'var(--slot-height)' });
+});
 
 test('team cards reorder by drag and by the role menu, and the order is saved', async t => {
   const info = { ...seatsInfo(), template: { roles: {}, conductor: true }, config: { roles: {}, conductor: true } };
