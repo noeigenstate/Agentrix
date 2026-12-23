@@ -280,11 +280,15 @@ function createLocationCache(maxSize = 256) {
   }
   function forgetScope(scope) {
     if (!scope || !entries.size) return;
+    const roots = scope.remote ? [] : [scope.cwd];
+    // Git answers with the real folder, whatever link or Windows short name the project was opened under.
+    if (!scope.remote) try { roots.push(fs.realpathSync.native(scope.cwd)); } catch { /* The folder is gone: only its given name is left. */ }
+    const within = target => roots.some(root => isWithinLocal(root, target));
     for (const [key, entry] of [...entries]) {
       const sameProject = scope.projectId != null && entry.projectIds.has(scope.projectId);
       const matchesPath = scope.remote
         ? entry.remote && sameOrWithinRemote(scope.folder, key)
-        : !entry.remote && (isWithinLocal(scope.cwd, key) || Boolean(entry.location.teamDir && isWithinLocal(scope.cwd, entry.location.teamDir)));
+        : !entry.remote && (within(key) || Boolean(entry.location.teamDir && within(entry.location.teamDir)));
       if (sameProject || matchesPath) entries.delete(key);
     }
   }

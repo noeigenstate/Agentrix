@@ -242,6 +242,12 @@ test('releasing a project clears cached subdirectories, external worktrees, and 
   await memory.releaseProject(unnamedParent);
   memory.recordControlFact(unnamedParent, extWt, fact('ext-unnamed-2'));
   assert.equal(mainResolves, 2, 'releaseProject cleared external worktree cache even without project id');
+  // The project may be open under another spelling of its folder (a link, a Windows short name); git answers with the real one.
+  const linked = path.join(root, 'linked');
+  fs.symlinkSync(parent, linked, 'junction');
+  await memory.releaseProject({ kind: 'local', path: linked });
+  memory.recordControlFact(unnamedParent, extWt, fact('ext-unnamed-3'));
+  assert.equal(mainResolves, 3, 'releaseProject through a link to the folder clears the external worktree too');
 
   let sshResolves = 0;
   const sshMemory = fakeMainMemory(userData, { ...dbMod, resolveDbPath(cwd, opts) { sshResolves++; return dbMod.resolveDbPath(cwd, opts); } });
