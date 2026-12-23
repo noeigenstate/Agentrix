@@ -4086,5 +4086,21 @@
   "切换界面语言后，对话和群聊立刻跟着变，英文界面里的角色名和按钮完整显示。": "Conversations and the group chat follow a language change right away, and role names and buttons show in full in English.",
   "排队中：{who} 正在改文件": "Queued: {who} is changing files",
   "无效的补丁。": "Invalid patch.",
-  "文件类型已改变，这一处不能单独处理，请对整个文件一起操作。": "The file type changed, so this part cannot be handled on its own. Use the whole file instead."
+  "文件类型已改变，这一处不能单独处理，请对整个文件一起操作。": "The file type changed, so this part cannot be handled on its own. Use the whole file instead.",
+  "设置打开更快": "Faster settings",
+  "设置各分区约 0.1 秒就显示完整，拉动窗口大小时长对话也不再明显卡顿。": "Settings pages show in full in about 0.1 seconds, and long conversations no longer stutter noticeably as you resize the window.",
+  "按钮不挡字": "Nothing over the text",
+  "分屏右上角的小按钮只在鼠标移到顶边时出现，不再压住对话。": "The small buttons of a split appear only when the pointer is at its top edge, so they no longer cover the conversation.",
+  "查找不遮代码": "Find bar in its own row",
+  "文件内的查找条单独占一行，打开和关闭时正在看的代码不会跳走。": "Find in a file has a row of its own, and opening or closing it leaves the code you are reading in place.",
+  "离开不丢字": "Leaving keeps your typing",
+  "离开文件的一瞬间打的字不会丢，取消关闭窗口后可以接着打字。": "What you type just as you leave a file is not lost, and after cancelling a close you can type on.",
+  "语音随时取消": "Cancel voice any time",
+  "正在识别时按 Esc 或隐藏窗口会立刻取消，文字不再贴进终端。": "Esc or hiding the window cancels a recognition at once, and its text is no longer pasted into the terminal.",
+  "额度持续更新": "Usage keeps updating",
+  "Claude 的配置文件很大，或服务端给出过长的等待时间时，额度也会继续更新。": "Usage keeps updating even when Claude’s settings file is very large or the server asks for an overly long wait.",
+  "历史不漏记录": "Complete chat history",
+  "群聊历史往前翻不再漏掉旧记录，读取失败时可以点按钮重试。": "Going back in the group chat no longer skips old records, and a button lets you retry when reading fails.",
+  "改动显示更准": "More accurate changes",
+  "普通文件和链接互换时，改动能正确显示、暂存和还原，切换项目也不会闪出上一个项目的分支。": "A file that became a link, or the reverse, can be viewed, staged and reverted correctly, and switching projects no longer flashes the last one’s branch."
 }
