@@ -182,8 +182,10 @@ function validDispatch(event) {
     && (event.reason === undefined || line(event.reason, 160));
   if (event.type === 'dispatch-account') return !!dispatchAccount(event);
   if (event.type === 'dispatch-steps') {
-    return number(event.at) && Array.isArray(event.steps) && event.steps.length > 0 && event.steps.length <= STEP_LIMIT
-      && new Set(event.steps.map(step => step?.id)).size === event.steps.length && event.steps.every(validStep);
+    if (!number(event.at) || !Array.isArray(event.steps) || event.steps.length > STEP_LIMIT) return false;
+    const ids = new Set(event.steps.map(step => step?.id));
+    if (ids.size !== event.steps.length || !event.steps.every(validStep)) return false;
+    return validRemovedSteps(event.removed, ids) && (event.steps.length > 0 || (event.removed?.length ?? 0) > 0);
   }
   if (!routing(event)) return false;
   if (event.type === 'dispatch-routing') return true;
@@ -242,10 +244,15 @@ function validStepMemory(step) {
     && safeMemoryLine(value.key, 80) && safeMemoryLine(value.summary, 240);
 }
 
+const COMMAND_STEP_ACTS = new Set(['read', 'search', 'list', 'web', 'edit', 'run', 'check']);
+const validStepCommandAt = step => step.status === 'running' && COMMAND_STEP_ACTS.has(step.act)
+  && number(step.at) && number(step.commandAt) && step.commandAt >= step.at;
+
 function validStep(step) {
   if (!object(step) || !line(step.id, 200) || !number(step.at)) return false;
-  const memory = Object.hasOwn(step, 'memory');
-  if (Object.keys(step).length !== (memory ? 14 : 13) || memory && !validStepMemory(step)) return false;
+  const memory = Object.hasOwn(step, 'memory'), commandAt = Object.hasOwn(step, 'commandAt');
+  if (Object.keys(step).length !== 13 + Number(memory) + Number(commandAt)) return false;
+  if (memory && !validStepMemory(step) || commandAt && !validStepCommandAt(step)) return false;
   if (!Object.hasOwn(STEP_PHASE, step.act) || step.phase !== STEP_PHASE[step.act]) return false;
   const statuses = step.act === 'run' || step.act === 'check' ? ['running', 'ok', 'failed', 'done'] : ['running', 'done', 'failed'];
   if (!statuses.includes(step.status)) return false;
@@ -287,16 +294,35 @@ function admitDispatch(event) {
   return { event: admitted, dropped };
 }
 
+const validRemovedSteps = (removed, stepIds) => removed === undefined
+  || Array.isArray(removed) && removed.length <= STEP_LIMIT && new Set(removed).size === removed.length
+    && removed.every(id => line(id, 200) && !stepIds.has(id));
+
 function admitStepBatch(event) {
   if (!envelope(event) || !Array.isArray(event.steps) || event.steps.length > STEP_LIMIT) return null;
   const dropped = [];
   const steps = event.steps.map((step, index) => {
-    if (!object(step) || !Object.hasOwn(step, 'memory') || validStepMemory(step)) return step;
-    const { memory, ...bare } = step;
-    dropped.push(`steps.${index}.memory`);
-    return bare;
+    if (!object(step)) return step;
+    let next = step;
+    for (const [key, ok] of [['memory', validStepMemory], ['commandAt', validStepCommandAt]]) {
+      if (!Object.hasOwn(next, key) || ok(next)) continue;
+      const { [key]: _invalid, ...rest } = next;
+      next = rest;
+      dropped.push(`steps.${index}.${key}`);
+    }
+    return next;
   });
-  const admitted = { ...event, steps };
+  const ids = new Set(steps.map(step => step?.id));
+  let admitted = { ...event, steps };
+  if (Object.hasOwn(event, 'removed') && !validRemovedSteps(event.removed, ids)) {
+    const kept = [], seen = new Set(), bad = [];
+    if (Array.isArray(event.removed)) event.removed.forEach((id, index) => {
+      if (kept.length < STEP_LIMIT && line(id, 200) && !ids.has(id) && !seen.has(id)) { seen.add(id); kept.push(id); }
+      else bad.push(`removed.${index}`);
+    });
+    if (kept.length) { admitted = { ...admitted, removed: kept }; dropped.push(...bad); }
+    else { delete admitted.removed; dropped.push('removed'); }
+  }
   return dropped.length && validDispatch(admitted) ? { event: admitted, dropped } : null;
 }
 

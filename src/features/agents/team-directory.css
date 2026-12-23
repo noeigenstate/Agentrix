@@ -36,8 +36,9 @@
 /* A stuck member's line is its reason alone, which the owner acts on: it wraps instead of being cut (its red dot says it is stuck). */
 .team-member.is-stuck .team-member-preview { white-space: normal; }
 
-/* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right, three buttons of one height. */
-.settings-dialog.stuck-dialog { width: min(440px, calc(100vw - 32px)); }
+/* The stuck dialog (StuckDialog.tsx), on the shared dialog card: what it is stuck on, then 再等等 left and the two ends right, three buttons of one height
+   and in one row in either language, which sets the width. */
+.settings-dialog.stuck-dialog { width: min(496px, calc(100vw - 32px)); }
 .stuck-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px 16px; margin: 16px 0 0; font-size: var(--fs-ui); line-height: var(--lh-ui); }
 .stuck-facts dt { color: var(--text-2); }
 .stuck-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; color: var(--text-1); }

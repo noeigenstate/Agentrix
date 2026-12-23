@@ -16,7 +16,7 @@ const PROGRESS_FRAMES = ['dispatch-rate', 'dispatch-routing', 'dispatch-account'
 const WAKE_QUEUE_LIMIT = 64, REPLAY_LIMIT = 256, RECEIPT_DAYS = 7 * 86400000;
 // The fields a progress frame's own check reads: its shrunk restore copy still applies as a fact already reported.
 const PROGRESS_FIELDS = { 'dispatch-rate': ['outputTokens', 'activeMs'], 'dispatch-routing': ['model', 'effort', 'fast'],
-  'dispatch-account': ['connection', 'limits'], 'dispatch-steps': ['at', 'steps'] };
+  'dispatch-account': ['connection', 'limits'], 'dispatch-steps': ['at', 'steps', 'removed'] };
 
 class DispatchOutbox {
   constructor({ directory, id, projectId, sessionKey, wake = () => {}, recover = false }) {
@@ -62,7 +62,7 @@ class DispatchOutbox {
   shrink(seq) {
     const name = seq + '.json', bytes = this.replay.get(name), frame = bytes && JSON.parse(bytes), fields = PROGRESS_FIELDS[frame?.type];
     if (!fields) return;
-    const event = { type: frame.type, id: frame.id, ...Object.fromEntries(fields.map(key => [key, frame[key]])) };
+    const event = { type: frame.type, id: frame.id, ...Object.fromEntries(fields.filter(key => frame[key] !== undefined).map(key => [key, frame[key]])) };
     if (event.steps) event.steps = event.steps.slice(-1);
     this.replay.set(name, JSON.stringify(dispatchFrame(event, { projectId: this.projectId, sessionKey: this.sessionKey, seq })));
   }

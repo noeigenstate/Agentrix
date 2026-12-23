@@ -819,9 +819,10 @@ function runView(db, runId) {
   if (typeof runId !== 'string' || !runId) return null;
   const run = db.prepare('SELECT r.*, t.title, t.status AS task_status FROM runs r JOIN tasks t ON t.id=r.task_id WHERE r.id=?').get(runId);
   if (!run) return null;
-  const kept = hasRunSteps(db), steps = kept ? readRunSteps(db, runId) : [];
+  const kept = hasRunSteps(db), ended = run.ended_at != null;
+  const raw = kept ? readRunSteps(db, runId) : [];
+  const steps = ended ? raw.map(step => step.status === 'running' ? { ...step, status: 'done', endedAt: Math.max(run.ended_at, step.at) } : step) : raw;
   const head = kept ? db.prepare('SELECT revision, omitted FROM run_step_heads WHERE run_id=?').get(runId) : null;
-  const ended = run.ended_at != null;
   // Only steps saved by older versions hold an 'ask' step (the retired owner-confirmation wait).
   const asking = steps.some(step => step.act === 'ask' && step.status === 'running');
   const state = ended ? END_STATES[run.end_reason] ?? 'failed'

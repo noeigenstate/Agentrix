@@ -27,6 +27,7 @@ const ROLE_INSTRUCTIONS = 'You run as a dispatched role and no one reads your me
   + 'preambles or progress commentary: start with your tools, and report once, when you hand back.';
 let sharedGuardCache;
 const loadHistoryPages = () => require(path.join(__dirname, 'history-pages.cjs'));
+const loadLiveTurns = () => require(path.join(__dirname, 'live-turns.cjs'));
 
 // What the owner's own session may do without asking (Settings.codexPermissions, and /permissions for one session): what
 // thread/start is given. 'config' gives nothing, so the CLI's own configuration decides. The names are electron/codex-permissions.cjs's
@@ -367,8 +368,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const settle = settleImage && (async (item, mode) => { const later = await settleImage(item, spec, mode); return closed ? null : later; });
       let currentUsage = null;
       function emitEvent(event) { if (event.type === 'usage.updated') currentUsage = event.payload; emit(event); }
-      const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply), receipts = new Map(), finished = new Set();
-      let rpc, child, requests, state = 'stopped', closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
+      const events = createEvents(spec, emitEvent, now, render, translate, settle, emit.captureReply, timers), receipts = new Map(), finished = new Set();
+      let rpc, child, requests, state = 'stopped', stateReason = null, closed = false, sending = Promise.resolve(), origin = 'user', clientMessageId = null;
       let lockKey, active = false, threadResponse, permissionEvidence, accountGeneration = 0, limitsRead = null;
       // reconnecting: this runtime is retiring its own app-server, so its exit is no disconnect. agentsOff: the thread was opened without Codex's own sub-agents.
       let reconnecting = false, reopening = false, agentsOff = false, creatingThread = false;
@@ -376,19 +377,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       let skills = null, skillsRead = null, skillsGeneration = 0, skillsExpireAt = 0;
       let wireCwd = spec.cwd, wireHome, bindRemote, userAgent;
       let accountRead = null, historyPages = null;
-      const liveTurnIds = new Set(), liveItemIds = new Set(), liveClientIds = new Set();
-      let startingPending = false, startingFingerprint = null;
-      const noteLiveTurn = turn => {
-        if (typeof turn?.id === 'string' && turn.id) liveTurnIds.add(turn.id);
-        if (typeof turn?.rootTurnId === 'string' && turn.rootTurnId) liveTurnIds.add(turn.rootTurnId);
-      };
-      const liveState = {
-        turnIds: liveTurnIds, itemIds: liveItemIds, clientIds: liveClientIds,
-        isStarting: () => startingPending, startingFingerprint: () => startingFingerprint, echoFingerprint,
-      };
+      // Only history paging asks what this process ran itself, and a dispatched role never pages history.
+      const live = spec.owner === 'dispatch' ? null : loadLiveTurns().createLiveTurns({ echoFingerprint });
       function getHistoryPages() {
         historyPages ??= loadHistoryPages().createHistoryPages({
-          spec, events, render, translate, live: liveState,
+          spec, events, render, translate, live: live ?? {},
           request: (method, params, deadline) => startupRequest(rpc, method, params, deadline),
           isAvailable: () => !closed && !!rpc && !!events.binding.providerSessionId,
           isClosed: () => closed,
@@ -398,8 +391,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       }
       let catalog = null, changingOptions = Promise.resolve(), manualCommand = null, settingsSeen = null;
       let routing = null, routingGeneration = 0, updatingRoute = null, startingTurn = null, stoppingTurn = null;
-      // Plain stops so far: one covers every input sent before it (interrupt).
-      let stops = 0;
+      // Plain stops so far: one covers every input sent before it (interrupt). sendSeq increments on every new turn/command attempt.
+      let stops = 0, sendSeq = 0;
       // One target probe for this process's CLI home and request. A changed request or a provider close invalidates it.
       let permissionProbe = null, probing = null, timedOutProbes = 0;
       // Whether this thread started with a writable sandbox Codex applied: on local Windows only such a thread has a Windows sandbox to run "ask" in.
@@ -409,13 +402,18 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       const connectionAbort = new AbortController();
       const assertOpen = () => { if (closed) throw Object.assign(new Error('session_closed'), { code: 'closed' }); };
       let executionSeen = false, resetting = null, resetRetry = null, lastReset = null;
+      function clearResetRetry() {
+        if (!resetRetry) return;
+        delete resetRetry.entry.input;
+        resetRetry = null;
+      }
       const turnEntries = new Set();
       const canReset = spec.owner === 'gui' && spec.kind !== 'ssh' && !spec.remote && !!resetAtLimit;
       const setState = (value, reason = null) => {
         // The transport can report the loss before the pending input settles.
         if (value === 'disconnected' && (closed || state === value)) return;
-        state = value;
-        if (value === 'disconnected') stoppingTurn?.reject(new Error('disconnected'));
+        state = value; stateReason = reason;
+        if (value === 'disconnected') { events.clearTimers(); stoppingTurn?.reject(new Error('disconnected')); }
         if (['stopping', 'stopped', 'failed', 'disconnected'].includes(value)) events.publish('context.compacting', { active: false });
         events.publish('session.state', { state, reason });
       };
@@ -451,9 +449,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (!turn || typeof turn.id !== 'string') throw Object.assign(new Error('invalid_turn'), { uncertain: true });
         // The acknowledgement still counts as delivery if the process exited in the same read.
         if (closed || state === 'disconnected') return;
-        noteLiveTurn(raw);
-        startingPending = false; startingFingerprint = null;
-        if (finished.has(turn.id) || active && events.binding.turnId === turn.id) return;
+        live?.settled();
+        if (finished.has(turn.id)) return;
+        if (active && events.binding.turnId === turn.id) { live?.again(raw); return; }
+        live?.begin(raw, clientMessageId, receipts.get(clientMessageId)?.echoFingerprint);
         events.binding.turnId = turn.id; active = true; currentUsage = null; executionSeen = false; events.beginTurn();
         startingTurn?.resolve();
         const entry = receipts.get(clientMessageId);
@@ -472,8 +471,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function sendTurn(params) {
         const requested = tierOfFast(spec.fast), generation = routingGeneration;
         const starting = startingTurn = Promise.withResolvers();
-        startingPending = true;
-        startingFingerprint = receipts.get(params.clientUserMessageId)?.echoFingerprint ?? null;
+        live?.starting(receipts.get(params.clientUserMessageId)?.echoFingerprint);
         try {
           const { result, serviceTier } = await requestWithServiceTier(value => {
             if (generation !== routingGeneration) throw new Error('routing_changed');
@@ -490,7 +488,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           started(result.turn);
         } finally {
           starting.resolve();
-          if (startingTurn === starting) { startingTurn = null; startingPending = false; startingFingerprint = null; }
+          if (startingTurn === starting) { startingTurn = null; live?.settled(); }
         }
       }
       // Steered items can omit clientId. Match within the named turn, in send order for identical inputs, and keep
@@ -563,10 +561,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (['thread/closed', 'thread/unsubscribed'].includes(method) && params.threadId === permissionProbe?.target.thread.id) permissionProbe = null;
         if (params.threadId && params.threadId !== events.binding.providerSessionId) return;
         if (method === 'thread/settings/updated' && params.threadSettings) return settingsUpdated(params);
-        if (method.startsWith('item/')) {
-          if (typeof params.turnId === 'string' && params.turnId) liveTurnIds.add(params.turnId);
-          else if (typeof (params.item?.id ?? params.itemId) === 'string' && (params.item?.id ?? params.itemId)) liveItemIds.add(params.item?.id ?? params.itemId);
-        }
+        if (method.startsWith('item/')) live?.item(params);
         if (active && (method.startsWith('item/') && params.item?.type !== 'userMessage'
           || ['thread/tokenUsage/updated', 'turn/plan/updated', 'turn/diff/updated'].includes(method))) executionSeen = true;
         if (method === 'skills/changed') { ++skillsGeneration; skills = null; skillsRead = null; }
@@ -575,8 +570,10 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           const turn = params.turn, id = turnId(turn);
           if (typeof id !== 'string' || finished.has(id) || id !== events.binding.turnId) return;
           finished.add(id); active = false; requests.cancelAll();
+          live?.finish(id, turn);
           const interrupted = stoppingTurn?.id === id;
           if (interrupted) stoppingTurn.resolve();
+          events.flushUsage();
           const outcome = turnCompletion(interrupted ? { ...turn, status: 'interrupted', error: null } : turn, currentUsage);
           const scope = spec.scopeId || spec.runtimeSessionId, previous = scopes.get(scope);
           const limited = outcome.status === 'failed' && ['usageLimitExceeded', 'rateLimitExceeded'].includes(outcome.terminalReason);
@@ -591,16 +588,19 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             const entry = receipts.get(clientMessageId);
             const safe = !executionSeen && !currentUsage && Array.isArray(turn.items) && turn.items.length === 0 && entry?.input
               && entry.turnId === id && ['queued', 'delivered'].includes(entry.status) && !entry.retried;
-            if (!entry?.retried) void resetLimit(safe ? entry : null, id);
+            if (!entry?.retried) void resetLimit(safe ? entry : null, id, sendSeq);
           }
           releaseTurnInputs(turnEntries, resetRetry?.entry);
         } else if (method === 'serverRequest/resolved') requests.resolved(params.requestId);
         else if (method === 'account/rateLimits/updated') {
           const scope = spec.scopeId || spec.runtimeSessionId;
           events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), params, scope, now())));
-          if (usageAtLimit(params)) void resetLimit(null, events.binding.turnId);
+          if (usageAtLimit(params)) void resetLimit(null, events.binding.turnId, sendSeq);
         } else if (method === 'account/updated') {
           ++accountGeneration;
+          clearResetRetry();
+          resetting = null;
+          lastReset = null;
           catalog = null;
           accountRead = null;
           limitsRead = null;
@@ -613,46 +613,98 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           events.notification(method, params);
         }
       }
-      async function resetLimit(entry, failedTurnId) {
-        if (!canReset || closed || routing) return;
-        if (entry) resetRetry = { entry, turnId: failedTurnId };
-        if (resetting) return;
-        const reused = lastReset?.turnId === failedTurnId && lastReset.result.confirmed;
-        if (reused && !entry) return;
-        const generation = accountGeneration;
-        const task = Promise.resolve().then(() => reused ? lastReset.result : resetAtLimit(spec, { atLimit: true, current: () => !closed && accountGeneration === generation })).then(async result => {
-          if (!result || closed || generation !== accountGeneration) return;
+      async function finishReset(task, result, failedTurnId, failedSeq, generation, reused) {
+        if (!result || closed || generation !== accountGeneration) return;
+        const initialTurnId = resetRetry?.turnId ?? failedTurnId, initialSeq = resetRetry?.turnSeq ?? failedSeq;
+        if (result.confirmed || ['redeemed', 'uncertain'].includes(result.status)) {
+          lastReset = { turnId: initialTurnId, turnSeq: initialSeq, result };
+        }
+        if (result.limits) {
+          const scope = spec.scopeId || spec.runtimeSessionId;
+          events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), result.limits, scope, now())));
+        }
+        let message = resetCreditMessage(result, translate);
+        if (!message) return;
+        if (result.auditFailed) message += translate('自动重置的日志未能保存。');
+        // Serialize retry decision and turn/start with send() so concurrent sends never launch a second turn.
+        const step = sending.catch(() => {}).then(async () => {
+          let switchFailed = false;
+          while (true) {
+            const pending = routing || changingOptions, isRoute = !!routing;
+            try { await pending; } catch { if (isRoute) switchFailed = true; }
+            if (!routing && pending === changingOptions) break;
+          }
+          if (closed || generation !== accountGeneration) return;
           const candidate = resetRetry; resetRetry = null;
-          const retryTurnId = candidate?.turnId ?? failedTurnId;
-          entry = candidate?.entry;
-          lastReset = { turnId: retryTurnId, result };
-          if (result.limits) {
-            const scope = spec.scopeId || spec.runtimeSessionId;
-            events.publish('limits.updated', keepScope(scope, mergeLimits(scopes.get(scope), result.limits, scope, now())));
+          const retryTurnId = candidate?.turnId ?? initialTurnId, retrySeq = candidate?.turnSeq ?? initialSeq;
+          const target = candidate?.entry;
+          lastReset = { turnId: retryTurnId, turnSeq: retrySeq, result };
+          const eligible = () => !switchFailed && result.confirmed && target && !target.retried
+            && ['queued', 'delivered'].includes(target.status)
+            && target.input && retrySeq === sendSeq && events.binding.turnId === retryTurnId
+            && candidate.stop === stops && candidate.routeGen === routingGeneration
+            && !active && !startingTurn && !manualCommand && state === 'idle' && !routing && !closed;
+          let retry = eligible();
+          if (retry && agentsOff !== ownAgentsOff(spec)) {
+            try { await applyMode(); } catch { switchFailed = true; }
+            if (closed || generation !== accountGeneration) {
+              if (target) delete target.input;
+              if (resetting === task) resetting = null;
+              return;
+            }
+            retry = eligible();
           }
-          let message = resetCreditMessage(result, translate);
-          if (!message) return;
-          if (result.auditFailed) message += translate('自动重置的日志未能保存。');
-          const retry = result.confirmed && entry && !entry.retried && ['queued', 'delivered'].includes(entry.status)
-            && events.binding.turnId === retryTurnId && !active && !startingTurn && state === 'idle';
           if (result.confirmed) message += translate(retry ? '正在继续本条消息。' : '现在可以继续发送消息。');
-          if (!reused || retry) events.publish('item.upsert', { kind: 'agent-message', status: 'completed', content: { text: reused ? translate('正在继续本条消息。') : message,
-            resetCredit: { status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, confirmed: !!result.confirmed } } }, { itemId: randomUUID() });
-          if (!retry) return;
-          entry.retried = true; clientMessageId = entry.id; origin = 'user';
-          await sendTurn({ threadId: events.binding.providerSessionId, clientUserMessageId: entry.id, input: entry.input });
-          inputReceipt(entry.id, 'delivered');
-        }).catch(error => {
-          if (!entry?.retried) return;
-          inputReceipt(entry.id, error.uncertain ? 'unknown' : 'rejected');
-          if (!closed) events.publish('error', { code: 'reset_continue_failed', message: translate('自动重置后未能继续本条消息，请核对会话后继续。'), retryable: false, willRetry: false, stage: 'turn' });
-        }).finally(() => {
-          if (entry) delete entry.input;
-          if (resetting === task) {
-            if (resetRetry) delete resetRetry.entry.input;
-            resetting = null; resetRetry = null;
+          if (!reused || retry) {
+            const content = {
+              text: reused ? translate('正在继续本条消息。') : message,
+              resetCredit: { status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, confirmed: !!result.confirmed },
+            };
+            events.publish('item.upsert', { kind: 'agent-message', status: 'completed', content }, { itemId: randomUUID() });
           }
+          if (!retry) {
+            if (target) delete target.input;
+            if (resetting === task) resetting = null;
+            return;
+          }
+          target.retried = true; clientMessageId = target.id; origin = 'user'; ++sendSeq;
+          try {
+            await sendTurn({ threadId: events.binding.providerSessionId, clientUserMessageId: target.id, input: target.input });
+            inputReceipt(target.id, 'delivered');
+          } catch (error) {
+            if (!closed) {
+              inputReceipt(target.id, error.uncertain ? 'unknown' : 'rejected');
+              events.publish('error', {
+                code: 'reset_continue_failed', message: translate('自动重置后未能继续本条消息，请核对会话后继续。'),
+                retryable: false, willRetry: false, stage: 'turn',
+              });
+            }
+          } finally { delete target.input; }
         });
+        sending = step;
+        await step;
+      }
+      async function resetLimit(entry, failedTurnId, failedSeq = sendSeq) {
+        if (!canReset || closed || routing) return;
+        const saveRetry = () => {
+          if (!entry) return;
+          if (resetRetry?.entry && resetRetry.entry !== entry) clearResetRetry();
+          resetRetry = { entry, turnId: failedTurnId, turnSeq: failedSeq, stop: stops, routeGen: routingGeneration };
+        };
+        if (resetting) { saveRetry(); return; }
+        const sameReset = lastReset?.turnId === failedTurnId && lastReset.turnSeq === failedSeq;
+        if (sameReset && !lastReset.result.confirmed && ['redeemed', 'uncertain'].includes(lastReset.result.status)) return;
+        const reused = sameReset && lastReset.result.confirmed;
+        if (reused && !entry) return;
+        saveRetry();
+        const generation = accountGeneration, cached = reused ? lastReset.result : null;
+        const task = Promise.resolve().then(() => {
+          if (closed || accountGeneration !== generation) return null;
+          return cached ?? resetAtLimit(spec, { atLimit: true, current: () => !closed && accountGeneration === generation });
+        })
+          .then(result => finishReset(task, result, failedTurnId, failedSeq, generation, reused))
+          .catch(() => {})
+          .finally(() => { if (resetting === task) { clearResetRetry(); resetting = null; } });
         resetting = task; await task;
       }
       // Give the router each change of identity without announcing another session start.
@@ -922,6 +974,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         notification('turn/completed', { turn: previous });
         if (active || startingTurn) throw error;
         delete entry.turnId;
+        clearResetRetry();
+        ++sendSeq;
         turnEntries.add(entry);
         if (canReset) entry.input = userInput;
         clientMessageId = clientId; origin = 'user';
@@ -971,15 +1025,15 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             if (stop !== stops) throw Object.assign(new Error('stopped'), { code: 'stopped' });
             const steering = active, generation = routingGeneration;
             const entry = receipts.get(clientId); entry.id = clientId; turnEntries.add(entry);
-            liveClientIds.add(clientId);
             if (steering) entry.turnId = events.binding.turnId;
             entry.echoFingerprint = input.roomNote || !input.text.trim() ? echoFingerprint(userInput) : fingerprint;
+            live?.sent(clientId, entry.echoFingerprint, steering);
             if (canReset) entry.input = userInput;
             const base = { threadId: events.binding.providerSessionId, clientUserMessageId: clientId, input: userInput };
             let result, newTurn = !steering;
             try {
               if (steering) result = await rpc.request('turn/steer', { ...base, expectedTurnId: entry.turnId });
-              else { clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
+              else { clearResetRetry(); ++sendSeq; clientMessageId = clientId; origin = 'user'; await sendTurn(base); }
             } catch (error) {
               if (!steering) throw error;
               await fallbackFromSteer(error, entry, clientId, userInput, base, generation, stop);
@@ -1071,7 +1125,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (!routing && threadResponse && model === spec.model && effort === spec.effort && fast === spec.fast && model === threadResponse.model
           && effort === threadResponse.reasoningEffort && fast === fastFromTier(threadResponse.serviceTier)) return optionsSnapshot();
         const generation = ++routingGeneration;
-        if (resetRetry) { delete resetRetry.entry.input; resetRetry = null; }
+        clearResetRetry();
         const task = Promise.all([changingOptions, threadReady, stopForRouting()])
           .then(() => updateRoute({ model, effort, fast }, generation))
           .finally(() => { if (routing === task) routing = null; });
@@ -1182,7 +1236,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (name === 'compact' && argument) throw new Error(translate('这个命令不接受参数。'));
         if (!name && !argument) throw new Error(translate('请输入要运行的命令。'));
         const entry = receipts.get(id); turnEntries.add(entry);
-        clientMessageId = id; origin = 'user'; manualCommand = name || 'shell'; startingPending = true;
+        clearResetRetry(); ++sendSeq;
+        clientMessageId = id; origin = 'user'; manualCommand = name || 'shell'; live?.starting();
         const previousTurn = events.binding.turnId;
         try {
           const params = { threadId: events.binding.providerSessionId };
@@ -1201,11 +1256,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           inputReceipt(id, 'consumed'); return { clientMessageId: id, status: 'consumed' };
         } catch (error) {
           turnEntries.delete(entry);
-          manualCommand = null; startingPending = false; events.publish('context.compacting', { active: false });
+          manualCommand = null; events.publish('context.compacting', { active: false });
           const uncertain = error.uncertain || events.binding.turnId !== previousTurn;
           if (uncertain) { inputReceipt(id, 'unknown'); setState('disconnected', 'input_delivery_unknown'); }
           throw Object.assign(new Error(translate('命令未能确认执行，请查看会话状态。')), { uncertain });
-        }
+        } finally { live?.settled(); }
       }
       // The owner switched this session's mode after its thread opened, in either direction: the app-server is retired and the same
       // thread resumed, which is the only moment Codex takes the own-agents limits. The history stays as the stream already holds
@@ -1222,6 +1277,8 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
             catch (error) { if (!closed) setState('disconnected', 'process_stop_timeout'); throw error; }
             finally { child.dispose?.(); child = null; rpc = null; }
             permissionProbe = null; permissionEvidence = null; timedOutProbes = 0; reconnecting = false;
+            finished.clear();
+            events.clearTimers();
             events.forgetChildren();
             assertOpen();
             await open(true, { providerSessionId: events.binding.providerSessionId });
@@ -1242,6 +1299,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         if (closed || !rpc) return;
         if (options?.keepQueue !== true) {
           ++stops;
+          clearResetRetry();
           if (!active && startingTurn) await startingTurn.promise;
         }
         return stopTurn();
@@ -1250,8 +1308,9 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
       async function shutdown(failure) {
         if (closed) return;
         closed = true; threadKnown(); settingsSeen?.(); connectionAbort.abort();
+        events.clearTimers();
         historyPages?.clear();
-        liveTurnIds.clear(); liveItemIds.clear(); liveClientIds.clear(); startingPending = false; startingFingerprint = null;
+        live?.clear(); clearResetRetry();
         stoppingTurn?.reject(new Error('session_closed'));
         if (!failure) setState('stopping');
         requests?.cancelAll();
@@ -1260,11 +1319,11 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
           try { await rpc.request('turn/interrupt', { threadId: events.binding.providerSessionId, turnId: events.binding.turnId }, 250); } catch {}
         }
         rpc?.close();
-        try { await stopChild(child, { onTreeStopFailure }); }
+        try { if (child) await stopChild(child, { onTreeStopFailure }); }
         finally {
           if (lockKey && occupied.get(lockKey) === spec.runtimeSessionId) occupied.delete(lockKey);
           if (!spec.scopeId) scopes.delete(spec.runtimeSessionId);
-          try { child?.dispose?.(); } finally {
+          try { child?.dispose?.(); child = null; } finally {
             if (failure) setState('failed', typeof failure.code === 'string' ? failure.code : failure.message);
             else setState('stopped');
           }
@@ -1331,6 +1390,7 @@ function createCodexRuntime({ spawnProcess = spawn, resolveExecutable = codexExe
         bindHost: () => bindRemote?.(),
         answer: (id, answer) => requests.answer(id, answer), cancel: id => requests.cancel(id),
         workerIntent: id => requests.workerIntent(id),
+        status: () => ({ state, reason: stateReason, requests: requests?.snapshot() || [] }),
         snapshot: () => ({ ...events.snapshot(), state, requests: requests?.snapshot() || [] }), close: () => shutdown(),
         readLimits, readAccount, commands, models, runOptions, applyRouting, applyMode, activity: events.activity, tokenRate: events.tokenRate,
         shell: async (id, command) => {

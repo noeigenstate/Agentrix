@@ -143,20 +143,172 @@ function memoryScope(project, cwd = project.path, folder) {
   };
 }
 
-function resolveMemoryLocation(storage, userData, scope) {
-  return storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined, create: true });
+function resolveMemoryLocation(storage, userData, scope, create = true) {
+  return storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined, create });
+}
+
+const trimRemoteSlash = value => value.replace(/\/+$/, '');
+function sameOrWithinRemote(parent, candidate) {
+  const base = trimRemoteSlash(parent), target = trimRemoteSlash(candidate);
+  return target === base || target.startsWith(base + '/');
+}
+function isWithinLocal(parent, candidate) {
+  const rest = path.relative(path.resolve(parent), path.resolve(candidate));
+  return !rest.startsWith('..') && !path.isAbsolute(rest);
+}
+function lstatInfo(target) {
+  try { return fs.lstatSync(target, { bigint: true, throwIfNoEntry: false }) ?? null; } catch { return null; }
+}
+function statInfo(target) {
+  try { return fs.statSync(target, { bigint: true, throwIfNoEntry: false }) ?? null; } catch { return null; }
+}
+const fileKind = info => !info ? 'none' : info.isSymbolicLink() ? 'link' : info.isDirectory() ? 'dir' : info.isFile() ? 'file' : 'other';
+// Some network and FAT volumes report no file id. A replaced folder looks the same there, so its location is never cached.
+const dirIdentity = info => info && info.isDirectory() && info.ino ? { dev: info.dev, ino: info.ino } : null;
+const fileStamp = info => info ? { kind: fileKind(info), dev: info.dev, ino: info.ino, size: info.size, mtimeNs: info.mtimeNs, ctimeNs: info.ctimeNs } : null;
+const sameDir = (a, b) => Boolean(a && b && a.dev === b.dev && a.ino === b.ino);
+const sameStamp = (a, b) => !a && !b || Boolean(a && b && a.kind === b.kind && a.dev === b.dev && a.ino === b.ino
+  && a.size === b.size && a.mtimeNs === b.mtimeNs && a.ctimeNs === b.ctimeNs);
+
+function walkAncestors(fromDir, stopDir) {
+  const chain = [];
+  let current = path.resolve(fromDir);
+  const target = path.resolve(stopDir);
+  for (let depth = 0; depth < 128; depth++) {
+    chain.push(current);
+    if (path.relative(current, target) === '') return chain;
+    const parent = path.dirname(current);
+    if (parent === current) return null;
+    current = parent;
+  }
+  return null;
+}
+
+function ancestorChain(fromDir, stopDir) {
+  const direct = walkAncestors(fromDir, stopDir);
+  if (direct) return direct;
+  try { return walkAncestors(fs.realpathSync.native(fromDir), fs.realpathSync.native(stopDir)); } catch { return null; }
+}
+
+function parseGitdirFile(dotGit) {
+  try {
+    const match = /^gitdir:\s*([^\r\n]+)/.exec(fs.readFileSync(dotGit, 'utf8'));
+    return match ? path.resolve(path.dirname(dotGit), match[1].trim()) : null;
+  } catch { return null; }
+}
+
+// Captures cheap stat identities along cwd -> gitRoot -> commonDir so cache hits validate Git layout without spawning git.
+function captureGitWatch(cwd, location, created) {
+  if (!location?.gitRoot || !location.teamDir) return null;
+  const resolvedCwd = path.resolve(cwd), gitRoot = path.resolve(location.gitRoot), commonDir = path.dirname(path.resolve(location.teamDir));
+  const chain = ancestorChain(resolvedCwd, gitRoot);
+  if (!chain) return null;
+  const rawCwd = path.relative(resolvedCwd, chain[0]) ? { dir: resolvedCwd, id: dirIdentity(lstatInfo(resolvedCwd)) } : null;
+  if (rawCwd && !rawCwd.id) return null;
+  const dirs = chain.map(dir => ({ dir, id: dirIdentity(lstatInfo(dir)) }));
+  if (dirs.some(entry => !entry.id)) return null;
+  const nestedGit = chain.slice(0, -1);
+  if (nestedGit.some(dir => lstatInfo(path.join(dir, '.git')))) return null;
+  const dotGit = path.join(gitRoot, '.git'), dotGitStat = lstatInfo(dotGit);
+  if (!dotGitStat || dotGitStat.isSymbolicLink()) return null;
+  const dotGitIsFile = dotGitStat.isFile();
+  if (!dotGitIsFile && !dotGitStat.isDirectory() || dotGitIsFile && dotGitStat.size > 65536) return null;
+  const gitDir = dotGitIsFile ? parseGitdirFile(dotGit) : dotGit;
+  const dotGitId = dotGitIsFile ? null : dirIdentity(dotGitStat);
+  const dotGitStamp = dotGitIsFile ? fileStamp(dotGitStat) : null;
+  const gitDirId = dotGitIsFile ? dirIdentity(lstatInfo(gitDir)) : dotGitId;
+  if (!gitDir || !gitDirId) return null;
+  const headFile = path.join(gitDir, 'HEAD'), commondirFile = path.join(gitDir, 'commondir');
+  const commondirStamp = fileStamp(lstatInfo(commondirFile)), commonId = dirIdentity(statInfo(commonDir));
+  const objectsDir = path.join(commonDir, 'objects');
+  if (!commonId || !statInfo(headFile)?.isFile() || !statInfo(objectsDir)?.isDirectory()) return null;
+  if (!dotGitIsFile && !commondirStamp && !sameDir(dotGitId, commonId)) return null;
+  const dirId = created ? dirIdentity(lstatInfo(location.dir)) : null;
+  if (created && !dirId) return null;
+  const primary = path.resolve(path.basename(commonDir) === '.git' ? path.dirname(commonDir) : gitRoot, '.agentrix');
+  return { rawCwd, dirs, nestedGit, dotGit, dotGitIsFile, dotGitId, dotGitStamp, gitDir, gitDirId, headFile, commondirFile, commondirStamp, commonDir, commonId, objectsDir, primary, dirId };
+}
+
+function isGitWatchValid(watch, location, storage, create) {
+  if (!watch) return false;
+  if (watch.rawCwd && !sameDir(dirIdentity(lstatInfo(watch.rawCwd.dir)), watch.rawCwd.id)) return false;
+  for (const { dir, id } of watch.dirs) if (!sameDir(dirIdentity(lstatInfo(dir)), id)) return false;
+  for (const dir of watch.nestedGit) if (lstatInfo(path.join(dir, '.git'))) return false;
+  if (watch.dotGitIsFile) {
+    if (!sameStamp(fileStamp(lstatInfo(watch.dotGit)), watch.dotGitStamp)) return false;
+    if (!sameDir(dirIdentity(lstatInfo(watch.gitDir)), watch.gitDirId)) return false;
+  } else if (!sameDir(dirIdentity(lstatInfo(watch.dotGit)), watch.dotGitId)) return false;
+  if (!statInfo(watch.headFile)?.isFile() || !statInfo(watch.objectsDir)?.isDirectory()) return false;
+  if (!sameStamp(fileStamp(lstatInfo(watch.commondirFile)), watch.commondirStamp)) return false;
+  if (watch.gitDir !== watch.commonDir && !sameDir(dirIdentity(statInfo(watch.commonDir)), watch.commonId)) return false;
+  if (create && (!watch.dirId || !sameDir(dirIdentity(lstatInfo(location.dir)), watch.dirId))) return false;
+  if (!statInfo(location.dbPath)?.isFile()) {
+    const standalone = lstatInfo(watch.primary);
+    if (standalone && (statInfo(path.join(watch.primary, 'memory.db')) || storage.hasPending(watch.primary))) return false;
+  }
+  return true;
+}
+
+// Shared by the main thread and memory worker so control facts and worker reads/writes agree on repo identity.
+function createLocationCache(maxSize = 256) {
+  const entries = new Map();
+  const keyOf = scope => scope.remote ? scope.folder : path.resolve(scope.cwd);
+  function resolve(storage, userData, scope, create = true) {
+    const key = keyOf(scope), cached = entries.get(key);
+    if (cached) {
+      const valid = scope.remote
+        ? (!create || Boolean(cached.created && statInfo(cached.location.dir)?.isDirectory()))
+        : isGitWatchValid(cached.watch, cached.location, storage, create);
+      if (valid && (!create || cached.created)) {
+        if (scope.projectId != null) cached.projectIds.add(scope.projectId);
+        return cached.location;
+      }
+      if (!valid) entries.delete(key);
+    }
+    const location = resolveMemoryLocation(storage, userData, scope, create);
+    if (location && (scope.remote || location.dir === location.teamDir)) {
+      const watch = scope.remote ? null : captureGitWatch(scope.cwd, location, create);
+      if (scope.remote || watch) {
+        const same = cached && cached.location.dbPath === location.dbPath;
+        const projectIds = same ? cached.projectIds : new Set();
+        if (scope.projectId != null) projectIds.add(scope.projectId);
+        if (!entries.has(key) && entries.size >= maxSize) entries.delete(entries.keys().next().value);
+        entries.set(key, { remote: Boolean(scope.remote), location, created: Boolean(create || same && cached.created), watch, projectIds });
+      }
+    }
+    return location;
+  }
+  function forgetScope(scope) {
+    if (!scope || !entries.size) return;
+    for (const [key, entry] of [...entries]) {
+      const sameProject = scope.projectId != null && entry.projectIds.has(scope.projectId);
+      const matchesPath = scope.remote
+        ? entry.remote && sameOrWithinRemote(scope.folder, key)
+        : !entry.remote && (isWithinLocal(scope.cwd, key) || Boolean(entry.location.teamDir && isWithinLocal(scope.cwd, entry.location.teamDir)));
+      if (sameProject || matchesPath) entries.delete(key);
+    }
+  }
+  function forgetDbPath(dbPath) {
+    for (const [key, entry] of entries) if (entry.location.dbPath === dbPath) entries.delete(key);
+  }
+  return { resolve, forgetScope, forgetDbPath, clear: () => entries.clear() };
 }
 
 function spoolDirectory(scope, { dbPath, dir }) {
   return scope.remote ? path.join(dir, path.basename(dbPath, '.db')) : dir;
 }
 
-function spoolControlFact(userData, scope, fact) {
+function spoolControlFact(userData, scope, fact, locations, storage) {
   try {
-    const location = resolveMemoryLocation(require('./db.cjs'), userData, scope);
+    const dbStorage = storage ?? require('./db.cjs');
+    const location = locations.resolve(dbStorage, userData, scope, true);
     if (!location) return false;
-    const { createMemoryWriter } = require('./write.cjs');
-    return createMemoryWriter(null, { spoolDir: spoolDirectory(scope, location) }).run_fact(fact).spooled === true;
+    const { runFactRow } = require('./write.cjs');
+    if (!runFactRow(fact)) return false;
+    const id = randomUUID();
+    const payload = { id, at: Date.now(), args: [fact] };
+    retryFileOperation(() => dbStorage.spoolWrite(spoolDirectory(scope, location), 'run_fact', payload, id));
+    return true;
   } catch { return false; }
 }
 
@@ -180,8 +332,9 @@ async function commitControlFact(request, report) {
   return false;
 }
 
-function createMainMemory({ userData, report, startWorker, timers }) {
+function createMainMemory({ userData, report, startWorker, timers, storage }) {
   const pending = new Map();
+  const controlLocations = createLocationCache(64);
   const setTimer = timers?.setTimeout ?? setTimeout;
   const clearTimer = timers?.clearTimeout ?? clearTimeout;
   const requestSignal = typeof SharedArrayBuffer === 'function' ? new Int32Array(new SharedArrayBuffer(4)) : null;
@@ -237,6 +390,7 @@ function createMainMemory({ userData, report, startWorker, timers }) {
     return Object.hasOwn(readRunOps, op) || directReads.has(op) ? result.catch(() => unavailable(op)) : result;
   }
   async function close(capMs) {
+    controlLocations.clear();
     if (!worker) return;
     const thread = worker;
     let timeout;
@@ -266,8 +420,11 @@ function createMainMemory({ userData, report, startWorker, timers }) {
     run_id: target.runId, title: target.title, body: receipt.text, occurred_at: receipt.at,
     metadata: { callId: target.callId, runId: target.runId },
   }] });
+  function forgetControlLocation(project) {
+    if (project) controlLocations.forgetScope(memoryScope(project));
+  }
   function recordControlFact(project, cwd, fact) {
-    if (project && spoolControlFact(userData, memoryScope(project, cwd), fact)) {
+    if (project && spoolControlFact(userData, memoryScope(project, cwd), fact, controlLocations, storage)) {
       void openProjectMemory(project, 'control-fact', null, cwd).catch(() => {});
       return true;
     }
@@ -275,14 +432,15 @@ function createMainMemory({ userData, report, startWorker, timers }) {
   }
   // A role's steps go to the memory thread like every other desktop write, so the main thread never opens the database
   // for them. They are a view, not evidence: no durable queue, and a busy, closing or failed host gives null.
-  function appendRunSteps(runId, steps, { project, cwd } = {}) {
+  function appendRunSteps(runId, steps, { project, cwd, removed } = {}) {
     if (project?.kind !== 'local' || closing) return Promise.resolve(null);
-    return openProjectMemory(project, 'run-steps', { runId, steps }, cwd).catch(() => null);
+    return openProjectMemory(project, 'run-steps', { runId, steps, ...(removed?.length && { removed }) }, cwd).catch(() => null);
   }
   // Called when a project leaves the workspace: the memory thread closes its database connections and file watches after the
   // requests that hold them, leaving queued writes on disk. A later request opens the project again. Resolves the number of
   // databases released, or 0 when nothing was open.
   function releaseProject(project) {
+    forgetControlLocation(project);
     if (!project || closing || !worker) return Promise.resolve(0);
     return request('release', null, memoryScope(project)).catch(() => 0);
   }
@@ -304,7 +462,8 @@ function createMemoryRecovery({ rebuildFromBackup, legacySources, onRecovered, r
       onRecovered(dbPath);
       report(recoveredNotice);
       if (result.quarantined) warnReplay(spoolDir);
-    }, () => {
+    }, error => {
+      console.warn(`Memory could not be rebuilt from its backup (${error?.code ?? error?.name ?? 'unknown'}).`);
       state.running = false;
       state.retryAt = Date.now() + REBUILD_DELAYS[Math.min(state.failures, REBUILD_DELAYS.length - 1)];
       state.failures++;
@@ -340,7 +499,8 @@ function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
         apply(db, item.op, { ...item.payload, [storage.replayingHandback]: 'quarantined' });
         return { seq: storage.rememberWrite(db, item.id), applied: true };
       });
-      restored ||= applied;
+      if (!applied) continue;
+      restored = true;
       storage.archiveWrite(spoolDir, filename, seq);
     } catch { /* Leave unproven or unavailable records in quarantine. */ }
   }
@@ -348,7 +508,7 @@ function restoreQuarantinedHandbacks(storage, apply, db, spoolDir) {
 }
 
 function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFromBackup, legacySources, applySpoolOperation, report }) {
-  const locations = new Map(), verified = new Map(), active = new Map(), warned = new Map(), touched = new Set(), retrying = new Set();
+  const locations = createLocationCache(256), verified = new Map(), active = new Map(), warned = new Map(), touched = new Set(), retrying = new Set();
   // Worktrees and subdirectories share the same database. Even a project using only direct reads keeps it open.
   const projectKey = scope => scope.projectId ?? (scope.remote ? scope.folder : scope.cwd);
   const currentProject = state => state.users.get(state.lastWriter) ?? state.users.values().next().value;
@@ -364,9 +524,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   // that folder, or it would keep the database open for good.
   function unnamedWithin(scope, key, user) {
     if (scope.projectId == null || user.scope.projectId != null || !!user.scope.remote !== !!scope.remote) return false;
-    if (scope.remote) return key === scope.folder || key.startsWith(scope.folder.replace(/\/+$/, '') + '/');
-    const rest = path.relative(scope.cwd, key);
-    return !rest.startsWith('..') && !path.isAbsolute(rest);
+    return scope.remote ? sameOrWithinRemote(scope.folder, key) : isWithinLocal(scope.cwd, key);
   }
   function detach(scope) {
     const paths = [], key = projectKey(scope);
@@ -375,6 +533,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
       for (const [other, user] of state.users) if (unnamedWithin(scope, other, user)) left = state.users.delete(other) || left;
       if (left && !state.users.size) paths.push([dbPath, state]);
     }
+    locations.forgetScope(scope);
     return paths;
   }
   function warnReplay(spoolDir, source = path.join(spoolDir, 'pending-writes'), reasons = ['recovery']) {
@@ -388,15 +547,7 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   }
   const recovery = createMemoryRecovery({ rebuildFromBackup, legacySources, report, warnReplay,
     onRecovered(dbPath) { if (active.get(dbPath)?.users.size) backups.markDirty(dbPath); } });
-  function locate(scope) {
-    const key = scope.remote ? scope.folder : scope.cwd;
-    let location = locations.get(key);
-    if (!location) {
-      location = resolveMemoryLocation(storage, userData, scope);
-      if (location && (scope.remote || location.dir === location.teamDir)) locations.set(key, location);
-    }
-    return location;
-  }
+  const locate = (scope, create = true) => locations.resolve(storage, userData, scope, create);
   function checkOncePerBusyOpen(dbPath, db, identity) {
     const checked = verified.get(dbPath);
     if (checked && ['dev', 'ino', 'size', 'mtimeNs', 'ctimeNs'].every(key => checked[key] === identity[key])) return;
@@ -526,12 +677,12 @@ function createMemoryScopeResolver({ userData, storage, dbs, backups, rebuildFro
   function forget(dbPath) {
     const entry = active.get(dbPath);
     if (entry) warned.delete(entry.spoolDir);
-    for (const [key, location] of locations) if (location.dbPath === dbPath) locations.delete(key);
+    locations.forgetDbPath(dbPath);
     for (const set of [touched, retrying]) set.delete(dbPath);
     active.delete(dbPath);
     verified.delete(dbPath);
   }
-  return { open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, detach, forget };
+  return { locate, open, replay, recover, blockForRecovery, recoverHandbacks, sweep, needsRetry, placeOf, idleConnection, markQueued, remember, detach, forget };
 }
 
 function applyBatchAction(storage, applySpoolOperation, db, action, settleMissing) {
@@ -1039,7 +1190,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
     if (!db.available) return unavailable(op);
     // Messages are taken in arrival order and this runs without awaiting, so one run's batches are written in order.
     if (op === 'run-steps') {
-      const result = appendRunSteps(db, data.runId, data.steps);
+      const result = appendRunSteps(db, data.runId, data.steps, data.removed);
       if (result) idle.track(db.dbPath, { written: true });
       return result;
     }
@@ -1095,7 +1246,7 @@ function createMemoryOperations(userData, modules, report, options = {}) {
 
   function directRead(op, data, scope) {
     if (op === 'room-handback') writeQueued(scope, true);
-    const location = storage.resolveDbPath(scope.cwd, { userData, sshFolder: scope.remote ? scope.folder : undefined });
+    const location = resolver.locate(scope, false);
     if (!location) return unavailable(op);
     if (op !== 'room-handback' && queue.queued(spoolDirectory(scope, location))) writeQueued(scope, false);
     if (resolver.blockForRecovery(scope, location)) {

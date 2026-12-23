@@ -1068,7 +1068,7 @@ function sessionView(events, bridge, base = {}) {
     useLeadSpeaker: (projectId, agent, model) => ({ name: '总指挥', detail: model, mark: { agent, model } }) };
   const harness = hookHarness('src/features/native-session/NativeSessionView.tsx', {
     './routing-command.ts': routingCommand,
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './i18n': { t: fill, currentLanguage: () => 'zh' }, './useFittingHint': { fullHintProps: () => ({}), HIDDEN_NOTE: {}, useFittingHint: (box, hints) => hints[0] },
     './action-text': { actionText: tool => `${tool.kind}:${tool.target}` }, './ConversationFeed': feed, './feed-parts': parts,
     // The @ list draws each member's mark.
     './Timeline': { AgentMark() {} },

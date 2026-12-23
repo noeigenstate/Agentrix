@@ -43,17 +43,29 @@ function createNormalizer(emit, clean = value => value, captureReply) {
     const raw = String(value ?? '');
     return clipCleaned(raw, clean(raw), PREVIEW);
   };
-  const output = value => preview(conversationClean(typeof value === 'string' ? value : Array.isArray(value)
-    ? value.map(block => block.type === 'text' ? block.text : block.type === 'image' ? '[Image result]' : '').filter(Boolean).join('\n')
-    : value == null ? '' : JSON.stringify(value)));
+  const cleanObject = value => typeof clean.value === 'function' ? clean.value(value) : value;
+  const cleanUserContent = value => typeof value === 'string' ? clean(value)
+    : Array.isArray(value) ? value.map(block => block && typeof block.text === 'string' ? { ...block, text: clean(block.text) } : block) : value;
+  const output = value => {
+    if (typeof value === 'string') return preview(conversationClean(clean(value)));
+    if (Array.isArray(value)) {
+      const joined = value.map(block => block.type === 'text' ? block.text : block.type === 'image' ? '[Image result]' : '').filter(Boolean).join('\n');
+      return preview(conversationClean(clean(joined)));
+    }
+    if (value == null) return '';
+    const serialized = typeof clean.value === 'function' ? JSON.stringify(clean.value(value)) : clean(JSON.stringify(value));
+    return copyPrefix(conversationClean(serialized), PREVIEW);
+  };
   function toolUsePayload(block) {
     const input = block.input || {}, command = typeof input.command === 'string' ? input.command : null, path = input.file_path || input.path;
     const isFile = ['Edit', 'Write', 'MultiEdit'].includes(block.name);
-    const description = typeof input === 'string' ? input : JSON.stringify(input);
+    const cleanedJson = typeof input !== 'string' && typeof clean.value === 'function';
+    const description = typeof input === 'string' ? input : JSON.stringify(cleanObject(input));
     const changes = isFile && typeof path === 'string'
       ? [{ path: preview(path), kind: block.name === 'Write' ? 'write' : 'edit', diff: preview(input.content ?? `${input.old_string || ''}\n->\n${input.new_string || ''}`) }] : null;
     return { kind: block.name === 'Bash' ? 'command' : isFile ? 'file-change' : 'tool', status: 'in-progress', content: {
-      name: block.name, input: preview(description), ...(command ? { command: preview(command), phrase: commandPhrase(command).phrase ?? null } : {}),
+      name: block.name, input: cleanedJson ? copyPrefix(description, PREVIEW) : preview(description),
+      ...(command ? { command: preview(command), phrase: commandPhrase(command).phrase ?? null } : {}),
       ...(typeof path === 'string' ? { path: preview(path) } : {}), ...(changes ? { changes } : {}),
     } };
   }
@@ -267,8 +279,11 @@ function createNormalizer(emit, clean = value => value, captureReply) {
           content: { ...previous?.content, output: shown, ...exit } }, { itemId: block.tool_use_id });
         tools.delete(block.tool_use_id);
       }
-      const text = claudeText(message);
-      if (text === null) return;
+      const rawText = claudeText(message);
+      if (rawText === null) return;
+      const totalLen = typeof content === 'string' ? content.length
+        : Array.isArray(content) ? content.reduce((sum, block) => sum + (typeof block?.text === 'string' ? block.text.length : 0), 0) : 0;
+      const text = totalLen > 60000 ? claudeText({ ...message, message: { ...message.message, content: cleanUserContent(content) } }) ?? rawText : rawText;
       const images = blocks.filter(block => block.type === 'image' && block.source?.type === 'base64' && /^image\/(?:png|jpeg|webp)$/.test(block.source.media_type)
         && typeof block.source.data === 'string' && block.source.data.length <= 4 * 1024 * 1024).slice(0, 4)
         .map(block => `data:${block.source.media_type};base64,${block.source.data}`);

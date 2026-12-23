@@ -5,11 +5,19 @@ import { applyMotion } from '../../shared/motion';
 import { applyTheme } from '../../shared/themes';
 import { setTerminalRenderer, warmGpuRenderer } from '../terminal/terminal-renderer';
 import { terminalFontFamily } from '../terminal/terminal-font';
+import { warmProjectFrame } from './frame-warmup.ts';
+import { holdTurns } from './held-turns.ts';
 
 // Apply the workspace's appearance to the shared stylesheet and terminal defaults.
 export function useWorkspaceAppearance(workspace: Workspace | null) {
   const settings = workspace?.settings;
   useLayoutEffect(() => { setUserAvatar(settings?.userAvatar ?? ''); }, [settings?.userAvatar]);
+  // The activity pane shown or hidden gives the conversation another width: as the setting changes, only the turns in sight are laid out in that frame, the
+  // others a few in each one after it.
+  useLayoutEffect(() => () => {
+    const shell = document.querySelector<HTMLElement>('.app-shell');
+    if (shell) holdTurns(shell)();
+  }, [settings?.activityPane]);
   useEffect(() => { applyMotion(settings?.focusAnimation || 'smooth'); }, [settings?.focusAnimation]);
   useEffect(() => { applyTheme(settings?.theme); }, [settings?.theme]);
   // The reading view's moving diagrams stay still with the compatible renderer: they read this attribute.
@@ -18,7 +26,7 @@ export function useWorkspaceAppearance(workspace: Workspace | null) {
   useEffect(() => {
     document.documentElement.dataset.terminalFontFamily = terminalFontFamily(settings?.terminalFontFamily, settings?.terminalCjkFontFamily);
   }, [settings?.terminalFontFamily, settings?.terminalCjkFontFamily]);
-  // With the settings in, the GPU renderer's one-time start while the window is idle (terminal-renderer.ts).
+  // With the settings in, the one-time starts while the window is idle: the GPU renderer's (terminal-renderer.ts) and the drawing of a project's frame.
   const loaded = !!settings;
-  useEffect(() => { if (loaded) warmGpuRenderer(); }, [loaded]);
+  useEffect(() => { if (loaded) { warmGpuRenderer(); warmProjectFrame(); } }, [loaded]);
 }

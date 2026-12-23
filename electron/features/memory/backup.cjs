@@ -11,6 +11,7 @@ const {
 } = require('./db.cjs');
 const { applySpoolOperation, createMemoryWriter, repairTimelineRounds, repairClaudeBackfills, repairTranscriptReplies } = require('./write.cjs');
 const { importLegacyProject } = require('./import-legacy.cjs');
+const { processAlive } = require('../team/run-liveness.cjs');
 
 const FORMAT = 'agentrix.memory-backup';
 const CURRENT = 'memory-backup.jsonl';
@@ -117,34 +118,121 @@ function readBackupSync(file, apply) {
   return reader.end();
 }
 
+const WINDOWS_RETRY_CODES = new Set(['EPERM', 'EACCES', 'EBUSY']);
+const WINDOWS_RETRY_BUDGET_MS = 750;
+const UUID_PATTERN = '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}';
+const CONFLICT_QUARANTINE_SUFFIX = new RegExp(`-memory\\.conflicting_record-${UUID_PATTERN}$`, 'i');
+const BACKUP_TEMP = new RegExp(`^memory-backup\\.jsonl\\.(\\d+)-${UUID_PATTERN}\\.tmp(?:\\.previous)?$`, 'i');
+const RETENTION_TEMP = new RegExp(`^\\.retention-state\\.(\\d+)-${UUID_PATTERN}\\.tmp$`, 'i');
+const REBUILD_TEMP = new RegExp(`^memory\\.rebuild-(\\d+)-${UUID_PATTERN}\\.db(?:-wal|-shm)?$`, 'i');
+const activeTemps = new Set();
+const tempTag = () => `${process.pid}-${randomUUID()}`;
+const hashText = value => createHash('sha256').update(value).digest('hex');
+const validStamp = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const shapeKeys = input => Object.fromEntries(Object.entries(input).map(([key, value]) => [key.replace(/[A-Z]/g, c => '_' + c.toLowerCase()), value]));
+
+function runDigest(row) {
+  return {
+    endedAt: row.ended_at ?? null,
+    endReason: row.end_reason ?? null,
+    exitCode: row.exit_code ?? null,
+    providerSessionId: row.provider_session_id ?? null,
+    answerSource: row.answer_source ?? null,
+    answerHash: row.answer_text == null ? null : hashText(row.answer_text),
+    findingsHash: hashText(row.findings_json ?? '[]'),
+  };
+}
+
+function handbackMatchesBackup(row, runs) {
+  const raw = row?.payload?.args?.[0];
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return false;
+  const input = shapeKeys(raw), runId = input.run_id ?? input.id;
+  const stored = typeof runId === 'string' && runId ? runs?.get(runId) : null;
+  if (!stored || stored.endedAt == null) return false;
+  const answer = input.answer_text ?? input.answer ?? null;
+  if (answer != null && typeof answer !== 'string') return false;
+  if (answer == null ? stored.answerHash !== null : stored.answerHash !== hashText(answer)) return false;
+  if (stored.answerSource !== (input.answer_source ?? (answer == null ? 'none' : 'final-text'))) return false;
+  if (stored.endReason !== (input.end_reason ?? input.reason ?? 'unknown')) return false;
+  if (input.exit_code != null && stored.exitCode !== input.exit_code) return false;
+  if (input.provider_session_id != null && stored.providerSessionId !== input.provider_session_id) return false;
+  const ended = validStamp(input.ended_at ?? input.at) ?? validStamp(row.payload?.at);
+  if (ended != null && stored.endedAt !== ended) return false;
+  let findings = input.findings_json ?? input.findings ?? [];
+  if (typeof findings === 'string') { try { findings = JSON.parse(findings); } catch { return false; } }
+  return Array.isArray(findings) && stored.findingsHash === hashText(JSON.stringify(findings));
+}
+
 async function backupWrites(file) {
-  const receipts = new Map();
+  const receipts = new Map(), runs = new Map();
   let writeSeq = 0;
   try {
     const snapshot = await readBackupStream(file, ({ table, row }) => {
+      if (table === 'runs' && typeof row?.id === 'string') { runs.set(row.id, runDigest(row)); return; }
       if (table !== 'memory_writes') return;
       if (typeof row?.id !== 'string' || !Number.isSafeInteger(row.seq) || row.seq < 1) throw invalidBackup();
       receipts.set(row.id, row.seq);
       writeSeq = Math.max(writeSeq, row.seq);
     });
-    return { ...snapshot, receipts, writeSeq };
+    return { ...snapshot, receipts, runs, writeSeq };
   } catch (error) {
     if (['ENOENT', 'ENOTDIR', 'memory.invalid_backup'].includes(error.code) || error instanceof SyntaxError) return null;
     throw error;
   }
 }
 
-async function copyBackup(file, previous, temporary) {
+function createWindowsRetry({ platform = process.platform, budgetMs = WINDOWS_RETRY_BUDGET_MS, signal } = {}) {
+  let remainingMs = Math.max(0, budgetMs);
+  return async function retry(operation) {
+    for (let attempt = 0; ; attempt++) {
+      try { return await operation(); }
+      catch (error) {
+        if (platform !== 'win32' || !WINDOWS_RETRY_CODES.has(error?.code) || signal?.aborted || remainingMs <= 0 || attempt >= 5) throw error;
+        const waitMs = Math.min((attempt + 1) * 50, 250, remainingMs);
+        const started = performance.now();
+        try { await delay(waitMs, undefined, signal ? { signal } : undefined); }
+        catch (abortError) {
+          if (abortError?.name === 'AbortError' || signal?.aborted) throw error;
+          throw abortError;
+        }
+        remainingMs = Math.max(0, remainingMs - Math.max(waitMs, performance.now() - started));
+      }
+    }
+  };
+}
+
+function canSweepTemp(file, pid, isAlive = processAlive) {
+  return !activeTemps.has(file) && (pid === process.pid || isAlive(pid) === false);
+}
+
+async function sweepStaleTemps(dir, pattern, isAlive = processAlive) {
+  let entries;
+  try { entries = await fsp.readdir(dir, { withFileTypes: true }); }
+  catch { return; }
+  for (const entry of entries) {
+    if (!entry.isFile()) continue;
+    const match = pattern.exec(entry.name);
+    if (!match) continue;
+    const file = path.join(dir, entry.name);
+    if (canSweepTemp(file, Number(match[1]), isAlive)) await fsp.rm(file, { force: true }).catch(() => {});
+  }
+}
+
+async function copyBackup(file, previous, temporary, retry = createWindowsRetry()) {
+  activeTemps.add(temporary);
   try {
     await fsp.copyFile(file, temporary, fs.constants.COPYFILE_EXCL);
     const fd = await fsp.open(temporary, 'r+');
     try { await fd.sync(); } finally { await fd.close(); }
-    await fsp.rename(temporary, previous);
+    await retry(() => fsp.rename(temporary, previous));
     syncDirectory(path.dirname(previous));
-  } finally { await fsp.rm(temporary, { force: true }); }
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    activeTemps.delete(temporary);
+  }
 }
 
-async function pruneRecoveryFolder(folder, current, previous, reused, orphaned) {
+async function pruneRecoveryFolder(folder, current, previous, reused, orphaned, retry = createWindowsRetry()) {
   let files;
   try { files = await fsp.readdir(folder, { withFileTypes: true }); }
   catch (error) { if (error.code === 'ENOENT') return; throw error; }
@@ -153,21 +241,29 @@ async function pruneRecoveryFolder(folder, current, previous, reused, orphaned) 
     if (!entry.isFile()) continue;
     const match = /^(\d{16})-\d{13}-\d+-\d{8}-(.+)\.json$/.exec(entry.name);
     if (!match) continue;
-    const [, seq, id] = match;
-    const covered = current.has(id) && previous.has(id);
-    const collision = orphaned && reused.has(Number(seq)) && !current.has(id) && !previous.has(id);
-    if (!covered && !collision) continue;
+    const [, seqText, rawId] = match, fileSeq = Number(seqText);
+    const exactCovered = current.receipts.get(rawId) === fileSeq && previous.receipts.get(rawId) === fileSeq;
+    const quarantinedId = !exactCovered && CONFLICT_QUARANTINE_SUFFIX.test(rawId) ? rawId.replace(CONFLICT_QUARANTINE_SUFFIX, '') : null;
+    const quarantinedCovered = Boolean(quarantinedId && current.receipts.get(quarantinedId) === fileSeq && previous.receipts.get(quarantinedId) === fileSeq);
+    const collision = Boolean(orphaned && reused.has(fileSeq) && !current.receipts.has(rawId) && !previous.receipts.has(rawId));
+    if (!exactCovered && !quarantinedCovered && !collision) continue;
     const file = path.join(folder, entry.name);
     try {
       const row = JSON.parse(await fsp.readFile(file, 'utf8'));
-      if (row?.version !== 1 || row.id !== id) continue;
-      if (covered) await fsp.unlink(file);
-      else {
+      if (exactCovered) {
+        if (row?.version !== 1 || row.id !== rawId || typeof row.op !== 'string' || row.payload?.id !== undefined && row.payload.id !== rawId) continue;
+        await retry(() => fsp.unlink(file));
+      } else if (quarantinedCovered) {
+        if (row?.version !== 1 || row.op !== 'finalizeRun' || row.id !== quarantinedId || row.payload?.id !== quarantinedId) continue;
+        if (!handbackMatchesBackup(row, current.runs) || !handbackMatchesBackup(row, previous.runs)) continue;
+        await retry(() => fsp.unlink(file));
+      } else {
+        if (row?.version !== 1 || row.id !== rawId) continue;
         // A reused sequence proves these are different writes. Keep the unconfirmed file eligible for recovery.
         await fsp.mkdir(orphaned, { recursive: true, mode: 0o700 });
         const target = path.join(orphaned, entry.name);
         if (fs.existsSync(target)) continue;
-        await fsp.rename(file, target);
+        await retry(() => fsp.rename(file, target));
         syncDirectory(orphaned);
       }
       changed = true;
@@ -178,13 +274,13 @@ async function pruneRecoveryFolder(folder, current, previous, reused, orphaned) 
   if (changed) syncDirectory(folder);
 }
 
-async function pruneRecoveryWrites(spoolDir, current, previous) {
-  if (!previous?.size || !current.size) return;
+async function pruneRecoveryWrites(spoolDir, current, previous, retry = createWindowsRetry()) {
+  if (!previous?.receipts?.size || !current?.receipts?.size) return;
   const reused = new Set();
-  for (const [id, seq] of current) if (previous.get(id) === seq) reused.add(seq);
+  for (const [id, seq] of current.receipts) if (previous.receipts.get(id) === seq) reused.add(seq);
   const orphaned = recoveryOrphans(spoolDir);
-  await pruneRecoveryFolder(path.dirname(orphaned), current, previous, reused, orphaned);
-  await pruneRecoveryFolder(orphaned, current, previous, reused, null);
+  await pruneRecoveryFolder(path.dirname(orphaned), current, previous, reused, orphaned, retry);
+  await pruneRecoveryFolder(orphaned, current, previous, reused, null, retry);
 }
 
 // Bounds recovery-writes/ and its orphaned/ folder while exports fail. pending-writes/ and quarantined-writes/ are never touched.
@@ -217,7 +313,7 @@ const totalBytes = files => files.reduce((sum, file) => sum + file.size, 0);
 const overBudget = (files, maxFiles, maxBytes) => files.length > maxFiles || totalBytes(files) > maxBytes;
 
 // Deletes the oldest receipts by sequence down to the low water mark and always keeps the newest ones.
-async function evictOldest(folder, [maxFiles, maxBytes, lowFiles, lowBytes], minRetained) {
+async function evictOldest(folder, [maxFiles, maxBytes, lowFiles, lowBytes], minRetained, retry = createWindowsRetry()) {
   const files = await recoveryFiles(folder);
   if (!overBudget(files, maxFiles, maxBytes)) return { count: 0, upToSeq: 0 };
   const candidates = files.filter(file => RECOVERY_NAME.test(file.name));
@@ -225,7 +321,7 @@ async function evictOldest(folder, [maxFiles, maxBytes, lowFiles, lowBytes], min
   for (const file of candidates.slice(0, Math.max(0, candidates.length - Math.max(1, minRetained)))) {
     if (remaining <= lowFiles && bytes <= lowBytes) break;
     try {
-      await fsp.unlink(path.join(folder, file.name));
+      await retry(() => fsp.unlink(path.join(folder, file.name)));
       count++;
       upToSeq = Math.max(upToSeq, Number(file.name.slice(0, 16)));
     } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -246,28 +342,32 @@ function readRetentionState(spoolDir) {
   }
 }
 
-async function recordEviction(spoolDir, count, upToSeq) {
+async function recordEviction(spoolDir, count, upToSeq, retry) {
   const earlier = readRetentionState(spoolDir);
   await writeRetentionState(spoolDir, { version: 1, evictedCount: (earlier?.evictedCount ?? 0) + count,
-    evictedUpToSeq: Math.max(earlier?.evictedUpToSeq ?? 0, upToSeq), lastEvictedAt: Date.now(), reason: 'backup_failure_budget' });
+    evictedUpToSeq: Math.max(earlier?.evictedUpToSeq ?? 0, upToSeq), lastEvictedAt: Date.now(), reason: 'backup_failure_budget' }, retry);
 }
 
-async function writeRetentionState(spoolDir, state) {
-  const file = retentionFile(spoolDir), temporary = file + '.' + randomUUID() + '.tmp';
+async function writeRetentionState(spoolDir, state, retry = createWindowsRetry()) {
+  const file = retentionFile(spoolDir), temporary = file + '.' + tempTag() + '.tmp';
+  activeTemps.add(temporary);
   try {
     const fd = await fsp.open(temporary, 'wx', 0o600);
     try {
       await fd.writeFile(JSON.stringify(state) + '\n');
       await fd.sync();
     } finally { await fd.close(); }
-    await fsp.rename(temporary, file);
+    await retry(() => fsp.rename(temporary, file));
     syncDirectory(path.dirname(file));
-  } finally { await fsp.rm(temporary, { force: true }); }
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    activeTemps.delete(temporary);
+  }
 }
 
 // Runs under the recovery lock, inside the backup lock when that could be taken. Each stage runs only while the one
 // before left the folder over its limit. Without the backup lock the older backup is not replaced.
-async function trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup) {
+async function trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup, retry = createWindowsRetry()) {
   const folder = path.join(spoolDir, 'recovery-writes'), orphaned = recoveryOrphans(spoolDir);
   const file = path.join(backupDir, CURRENT), previousFile = path.join(backupDir, PREVIOUS);
   const overSoft = async () => overBudget(await recoveryFiles(folder), budget.softMaxFiles, budget.softMaxBytes);
@@ -277,12 +377,12 @@ async function trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, own
   if (afterFailure || await overSoft()) {
     current = await readable(file);
     const previous = current && await readable(previousFile);
-    if (previous) await pruneRecoveryWrites(spoolDir, current.receipts, previous.receipts);
+    if (previous) await pruneRecoveryWrites(spoolDir, current, previous, retry);
   }
   if (current && await overSoft()) {
-    try { if (ownsBackup) await copyBackup(file, previousFile, file + '.' + randomUUID() + '.tmp.previous'); }
+    try { if (ownsBackup) await copyBackup(file, previousFile, file + '.' + tempTag() + '.tmp.previous', retry); }
     catch { /* A read-only or full backup folder keeps its older generation; the valid current backup alone covers the receipts. */ }
-    await pruneRecoveryWrites(spoolDir, current.receipts, current.receipts);
+    await pruneRecoveryWrites(spoolDir, current, current, retry);
   }
   const limits = [
     [folder, [budget.hardMaxFiles, budget.hardMaxBytes, budget.lowWaterFiles, budget.lowWaterBytes]],
@@ -290,15 +390,15 @@ async function trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, own
   ];
   let count = 0, upToSeq = 0;
   for (const [target, marks] of limits) {
-    const evicted = await evictOldest(target, marks, budget.minRetainedFiles);
+    const evicted = await evictOldest(target, marks, budget.minRetainedFiles, retry);
     count += evicted.count;
     upToSeq = Math.max(upToSeq, evicted.upToSeq);
   }
-  if (count) await recordEviction(spoolDir, count, upToSeq);
+  if (count) await recordEviction(spoolDir, count, upToSeq, retry);
 }
 
 // The light check between failed exports: it takes the backup lock only when a folder is over a limit.
-async function enforceRecoveryBudget(db, backupDir, recoveryBudget) {
+async function enforceRecoveryBudget(db, backupDir, recoveryBudget, { retry = createWindowsRetry(), lockSignal } = {}) {
   const spoolDir = recoverySpool(db, backupDir);
   if (!spoolDir) return;
   const budget = { ...RECOVERY_BUDGET, ...recoveryBudget };
@@ -309,8 +409,8 @@ async function enforceRecoveryBudget(db, backupDir, recoveryBudget) {
       || overBudget(orphans, budget.orphanedHardMaxFiles, budget.orphanedHardMaxBytes);
     if (!over) return;
     let unlock;
-    try { unlock = await acquireBackupLock(backupDir); } catch (error) { if (NO_FALLBACK.has(error.code)) throw error; }
-    try { await trimUnderRecoveryLock(spoolDir, backupDir, budget, false, !!unlock); } finally { unlock?.(); }
+    try { unlock = await acquireBackupLock(backupDir, lockSignal); } catch (error) { if (NO_FALLBACK.has(error.code)) throw error; }
+    try { await trimUnderRecoveryLock(spoolDir, backupDir, budget, false, !!unlock, retry, lockSignal); } finally { unlock?.(); }
   } catch (error) {
     // The project folder can be removed while the check runs.
     if (error.code !== 'ENOENT') throw error;
@@ -321,35 +421,39 @@ async function enforceRecoveryBudget(db, backupDir, recoveryBudget) {
 const NO_FALLBACK = new Set(['EBUSY', 'memory_db_self_guard']);
 
 // The recovery lock is always taken after the backup lock and never before it, so the two cannot deadlock.
-const withRecoveryLock = (spoolDir, action) => withBackupLock(path.join(spoolDir, 'recovery-writes'), action);
-const trimUnderRecoveryLock = (spoolDir, backupDir, budget, afterFailure, ownsBackup) =>
-  withRecoveryLock(spoolDir, () => trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup));
+const withRecoveryLock = (spoolDir, action, lockSignal) => withBackupLock(path.join(spoolDir, 'recovery-writes'), action, lockSignal);
+const trimUnderRecoveryLock = (spoolDir, backupDir, budget, afterFailure, ownsBackup, retry, lockSignal) =>
+  withRecoveryLock(spoolDir, () => trimRecoveryWrites(spoolDir, backupDir, budget, afterFailure, ownsBackup, retry), lockSignal);
 
-async function trimAfterFailure(db, backupDir, recoveryBudget, ownsBackup) {
+async function trimAfterFailure(db, backupDir, recoveryBudget, ownsBackup, retry, lockSignal) {
   const spoolDir = recoverySpool(db, backupDir);
   if (!spoolDir) return;
-  try { await trimUnderRecoveryLock(spoolDir, backupDir, { ...RECOVERY_BUDGET, ...recoveryBudget }, true, ownsBackup); }
+  try { await trimUnderRecoveryLock(spoolDir, backupDir, { ...RECOVERY_BUDGET, ...recoveryBudget }, true, ownsBackup, retry, lockSignal); }
   catch { /* The failed export's own error is the one reported. */ }
 }
 
-async function acquireBackupLock(dir) {
+async function acquireBackupLock(dir, signal) {
   const deadline = Date.now() + 15_000;
   for (;;) {
     try { return acquireInitLock(dir, { waitForLock: false }); } catch (error) {
-      if (error.code !== 'EBUSY' || Date.now() >= deadline) throw error;
-      await delay(25);
+      if (error.code !== 'EBUSY' || signal?.aborted || Date.now() >= deadline) throw error;
+      try { await delay(25, undefined, signal ? { signal } : undefined); }
+      catch (abortError) {
+        if (abortError?.name === 'AbortError' || signal?.aborted) throw error;
+        throw abortError;
+      }
     }
   }
 }
 
-async function withBackupLock(dir, action) {
-  const unlock = await acquireBackupLock(dir);
+async function withBackupLock(dir, action, signal) {
+  const unlock = await acquireBackupLock(dir, signal);
   try { return await action(); } finally { unlock(); }
 }
 
 async function writeSnapshotRows(source, write, checkDeadline) {
   let rows = 0, length = 0, chunk = '', writeSeq = 0;
-  const digest = createHash('sha256'), receipts = new Map();
+  const digest = createHash('sha256'), receipts = new Map(), runs = new Map();
   source.exec('BEGIN');
   try {
     for (const record of snapshot(source, checkDeadline)) {
@@ -357,6 +461,7 @@ async function writeSnapshotRows(source, write, checkDeadline) {
       const line = JSON.stringify(record) + '\n';
       digest.update(line);
       if (record.table) rows++;
+      if (record.table === 'runs') runs.set(record.row.id, runDigest(record.row));
       if (record.table === 'memory_writes') {
         receipts.set(record.row.id, record.row.seq);
         writeSeq = Math.max(writeSeq, record.row.seq);
@@ -372,7 +477,7 @@ async function writeSnapshotRows(source, write, checkDeadline) {
   } finally { if (source.isTransaction) source.exec('ROLLBACK'); }
   const sha256 = digest.digest('hex');
   await write(chunk + JSON.stringify({ rows, sha256 }) + '\n');
-  return { rows, sha256, receipts, writeSeq };
+  return { rows, sha256, receipts, runs, writeSeq };
 }
 
 async function writeSnapshot(db, temporary) {
@@ -388,6 +493,7 @@ async function writeSnapshot(db, temporary) {
     pending = Promise.resolve().then(action);
     return Promise.race([pending, deadline]);
   };
+  activeTemps.add(temporary);
   try {
     await io(async () => { fd = await fsp.open(temporary, 'wx', 0o600); });
     const result = await writeSnapshotRows(source, chunk => io(() => fd.writeFile(chunk)), checkDeadline);
@@ -400,45 +506,52 @@ async function writeSnapshot(db, temporary) {
     if (!complete) {
       // A stuck I/O call only owns the temporary file. Release SQLite and the backup lock while it settles.
       void Promise.resolve(pending).catch(() => {}).then(() => fd?.close())
-        .finally(() => fsp.rm(temporary, { force: true })).catch(() => {});
+        .finally(() => fsp.rm(temporary, { force: true }).catch(() => {}))
+        .finally(() => activeTemps.delete(temporary));
     }
     if (source !== db) source.close();
   }
 }
 
-async function writeBackup(db, backupDir, { pruneRecovery, refreshPrevious }) {
+async function writeBackup(db, backupDir, { pruneRecovery, refreshPrevious, retry = createWindowsRetry(), lockSignal }) {
   if (isUnavailable(db) || !backupDir) throw memoryError('memory.backup_unavailable', 'Memory backup has no open database or destination');
   const file = path.join(backupDir, CURRENT), previousFile = path.join(backupDir, PREVIOUS);
-  const temporary = file + '.' + randomUUID() + '.tmp';
+  const temporary = file + '.' + tempTag() + '.tmp';
   const snapshot = await writeSnapshot(db, temporary);
   try {
     const current = await backupWrites(file);
     let previous;
     if (current?.sha256 !== snapshot.sha256) {
       if (current) {
-        await copyBackup(file, previousFile, temporary + '.previous');
+        await copyBackup(file, previousFile, temporary + '.previous', retry);
         previous = current;
       }
-      await fsp.rename(temporary, file);
+      await retry(() => fsp.rename(temporary, file));
       syncDirectory(backupDir);
     }
     if (pruneRecovery || refreshPrevious) previous ??= await backupWrites(previousFile);
     if (refreshPrevious && previous?.sha256 !== snapshot.sha256) {
-      await copyBackup(file, previousFile, temporary + '.previous');
+      await copyBackup(file, previousFile, temporary + '.previous', retry);
       previous = snapshot;
     }
     // A receipt is still needed if recovery has to start from the retained older snapshot.
     const spoolDir = recoverySpool(db, backupDir);
     if (spoolDir) {
       await withRecoveryLock(spoolDir, async () => {
-        if (pruneRecovery) await pruneRecoveryWrites(spoolDir, snapshot.receipts, previous?.receipts);
+        if (pruneRecovery) await pruneRecoveryWrites(spoolDir, snapshot, previous, retry);
         // A trim without the backup lock may have evicted writes newer than this snapshot; their record stays.
         const retention = readRetentionState(spoolDir);
-        if (!retention || retention.evictedUpToSeq <= snapshot.writeSeq) await fsp.rm(retentionFile(spoolDir), { force: true });
-      });
+        if (!retention || retention.evictedUpToSeq <= snapshot.writeSeq) await retry(() => fsp.rm(retentionFile(spoolDir), { force: true }));
+        await sweepStaleTemps(path.join(spoolDir, 'recovery-writes'), RETENTION_TEMP);
+      }, lockSignal);
     }
+    await sweepStaleTemps(backupDir, BACKUP_TEMP);
+    if (db.dbPath && db.dbPath !== ':memory:') await sweepStaleTemps(path.dirname(db.dbPath), REBUILD_TEMP);
     return { file, rows: snapshot.rows, writeSeq: snapshot.writeSeq };
-  } finally { await fsp.rm(temporary, { force: true }); }
+  } finally {
+    await fsp.rm(temporary, { force: true }).catch(() => {});
+    activeTemps.delete(temporary);
+  }
 }
 
 const exportsByDirectory = new Map();
@@ -447,18 +560,22 @@ const exportsByDirectory = new Map();
 // is still bounded under its own lock. A busy lock means another export holds it and bounds the folder itself.
 async function exportLocked(db, backupDir, options, recoveryBudget) {
   let unlock;
-  try { unlock = await acquireBackupLock(backupDir); } catch (error) {
-    if (options.pruneRecovery && !NO_FALLBACK.has(error.code)) await trimAfterFailure(db, backupDir, recoveryBudget, false);
+  try { unlock = await acquireBackupLock(backupDir, options.lockSignal); } catch (error) {
+    if (options.pruneRecovery && !NO_FALLBACK.has(error.code)) await trimAfterFailure(db, backupDir, recoveryBudget, false, options.retry, options.lockSignal);
     throw error;
   }
   try { return await writeBackup(db, backupDir, options); } catch (error) {
-    if (options.pruneRecovery) await trimAfterFailure(db, backupDir, recoveryBudget, true);
+    if (options.pruneRecovery) await trimAfterFailure(db, backupDir, recoveryBudget, true, options.retry, options.lockSignal);
     throw error;
   } finally { unlock(); }
 }
 
-function exportBackupJsonl(db, backupDir = db?.backupDir, { pruneRecovery = true, refreshPrevious = false, recoveryBudget } = {}) {
-  const options = { pruneRecovery, refreshPrevious };
+function exportBackupJsonl(db, backupDir = db?.backupDir, {
+  pruneRecovery = true, refreshPrevious = false, recoveryBudget, platform = process.platform,
+  retryBudgetMs = WINDOWS_RETRY_BUDGET_MS, signal, lockSignal,
+} = {}) {
+  const retry = createWindowsRetry({ platform, budgetMs: retryBudgetMs, signal });
+  const options = { pruneRecovery, refreshPrevious, retry, lockSignal };
   if (!backupDir) return writeBackup(db, backupDir, options);
   const key = path.resolve(backupDir);
   const previous = exportsByDirectory.get(key);
@@ -525,19 +642,60 @@ function restoreRows(db, file) {
   });
 }
 
+async function digestOf(file) {
+  const digest = createHash('sha256');
+  for await (const chunk of fs.createReadStream(file, { highWaterMark: CHUNK_BYTES })) digest.update(chunk);
+  return digest.digest('hex');
+}
+
+// A rebuild that keeps failing comes back here with the same bytes: one saved copy of them is enough.
+async function savedCorruptBackup(file, dir) {
+  const { size } = await fsp.stat(file);
+  let digest = null;
+  for (const name of await fsp.readdir(dir)) {
+    if (!/^corrupt-backup-.*\.jsonl$/.test(name)) continue;
+    const saved = path.join(dir, name);
+    if ((await fsp.stat(saved).catch(() => null))?.size !== size) continue;
+    digest ??= await digestOf(file);
+    if (await digestOf(saved).catch(() => null) === digest) return saved;
+  }
+  return null;
+}
+
+async function preserveCorruptBackup(file, dir) {
+  const existing = await savedCorruptBackup(file, dir);
+  if (existing) return existing;
+  const saved = path.join(dir, `corrupt-backup-${Date.now()}-${randomUUID()}.jsonl`);
+  let fd;
+  try {
+    fd = await fsp.open(saved, 'wx', 0o600);
+    for await (const chunk of fs.createReadStream(file, { highWaterMark: CHUNK_BYTES })) await fd.writeFile(chunk);
+    await fd.sync();
+    await fd.close();
+    fd = null;
+    syncDirectory(dir);
+    return saved;
+  } catch (error) {
+    await fd?.close().catch(() => {});
+    await fsp.rm(saved, { force: true }).catch(() => {});
+    throw error;
+  }
+}
+
 async function restoreBackup(db, dir) {
-  let invalid = 0;
+  let invalid = 0, corruptBackup = null;
   for (const name of [CURRENT, PREVIOUS]) {
+    const file = path.join(dir, name);
     try {
-      const file = path.join(dir, name);
-      return { restoredRows: restoreRows(db, file), usedBackup: file, invalidBackups: invalid };
+      return { restoredRows: restoreRows(db, file), usedBackup: file, invalidBackups: invalid, corruptBackup };
     } catch (error) {
       if (error.code === 'ENOENT') continue;
       if (!(error instanceof SyntaxError) && error.code !== 'memory.invalid_backup' && (error.errcode & 255) !== 19) throw error;
+      if (name === CURRENT) corruptBackup = await preserveCorruptBackup(file, dir);
       invalid++;
     }
   }
-  return { restoredRows: 0, usedBackup: null, invalidBackups: invalid };
+  return { restoredRows: 0, usedBackup: null, invalidBackups: invalid, corruptBackup };
 }
 
 function moveCorrupt(dbPath, temp, backupDir) {
@@ -582,7 +740,9 @@ function publishRebuild(dbPath, temp, backupDir) {
 }
 
 async function rebuild(dbPath, backupDir, legacyOpts, spoolDir) {
-  const temp = path.join(path.dirname(dbPath), 'memory.rebuild-' + randomUUID() + '.db');
+  const temp = path.join(path.dirname(dbPath), 'memory.rebuild-' + tempTag() + '.db');
+  const tempFiles = ['', '-wal', '-shm'].map(suffix => temp + suffix);
+  for (const file of tempFiles) activeTemps.add(file);
   let db;
   try {
     db = openMemoryDb(temp, { backupDir, spoolDir, drain: false });
@@ -612,10 +772,15 @@ async function rebuild(dbPath, backupDir, legacyOpts, spoolDir) {
     // The rebuilt database numbers its writes anew: the record stays until the first export of it succeeds,
     // so a rebuild before that still reports the evictions.
     if (!result.alreadyRecovered && retention) await writeRetentionState(spoolDir, { ...retention, evictedUpToSeq: 0 });
+    await sweepStaleTemps(path.dirname(dbPath), REBUILD_TEMP);
+    await sweepStaleTemps(backupDir, BACKUP_TEMP);
     return { ...initial, ...result, replayed, pendingFailed, quarantined, imported, ...evicted };
   } finally {
     db?.close();
-    for (const suffix of ['', '-wal', '-shm']) await fsp.rm(temp + suffix, { force: true });
+    for (const file of tempFiles) {
+      await fsp.rm(file, { force: true }).catch(() => {});
+      activeTemps.delete(file);
+    }
   }
 }
 
@@ -724,14 +889,41 @@ function watchMemoryWrites({ projects, getDb, backupDirOf, onError, dirty, wrote
   };
 }
 
-// Consecutive export failures back off, and writes meanwhile still bound the recovery folder at most once per debounce period.
-function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget }) {
+// Tracks active Windows retry controllers so exit or close aborts sleeping retries immediately.
+function createRetryGate() {
+  const controllers = new Set(), closed = new AbortController();
+  let immediate = false;
   return {
-    async export(id, state) {
+    lockSignal: closed.signal,
+    setImmediate(value) {
+      immediate = value;
+      if (value) for (const controller of controllers) controller.abort();
+    },
+    dispose() {
+      immediate = true;
+      for (const controller of controllers) controller.abort();
+      closed.abort();
+    },
+    async run(action) {
+      const controller = new AbortController();
+      if (immediate || closed.signal.aborted) controller.abort();
+      controllers.add(controller);
+      try { return await action(controller.signal); }
+      finally { controllers.delete(controller); }
+    },
+  };
+}
+
+// Consecutive export failures back off, and writes meanwhile still bound the recovery folder at most once per debounce period.
+function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget, platform = process.platform, gate }) {
+  return {
+    async export(id, state, lockSignal) {
       try {
         const db = getDb(id);
         if (isUnavailable(db)) throw memoryError('memory.backup_unavailable', 'The project database is unavailable');
-        state.writeSeq = (await exportBackupJsonl(db, backupDirOf(id), { recoveryBudget })).writeSeq;
+        const combinedLock = lockSignal ? AbortSignal.any([gate.lockSignal, lockSignal]) : gate.lockSignal;
+        const result = await gate.run(signal => exportBackupJsonl(db, backupDirOf(id), { recoveryBudget, platform, signal, lockSignal: combinedLock }));
+        state.writeSeq = result.writeSeq;
         state.failures = 0;
         state.retryAt = null;
       } catch (error) {
@@ -745,9 +937,9 @@ function backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, re
       const now = Date.now();
       if (!state.failures || state.trimming || state.trimmedAt != null && now - state.trimmedAt < debounceMs) return;
       state.trimmedAt = now;
-      state.trimming = Promise.resolve().then(() => enforceRecoveryBudget(getDb(id), backupDirOf(id), recoveryBudget))
-        .catch(error => { onError?.(id, error); })
-        .finally(() => { state.trimming = null; });
+      state.trimming = gate.run(signal => enforceRecoveryBudget(getDb(id), backupDirOf(id), recoveryBudget, {
+        retry: createWindowsRetry({ platform, signal }), lockSignal: gate.lockSignal,
+      })).catch(error => { onError?.(id, error); }).finally(() => { state.trimming = null; });
     },
   };
 }
@@ -756,15 +948,16 @@ const projectState = () => ({
   since: null, timer: null, job: null, checkedAt: null, writeSeq: null, loading: null, recheck: false, failures: 0, retryAt: null, trimmedAt: null, trimming: null,
 });
 
-async function settleWithin(work, capMs) {
+async function settleWithin(work, capMs, onTimeout) {
   let timer;
-  try { await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(resolve, Math.max(0, capMs)); })]); }
+  try { await Promise.race([Promise.all(work), new Promise(resolve => { timer = setTimeout(() => { onTimeout?.(); resolve(); }, Math.max(0, capMs)); })]); }
   finally { clearTimeout(timer); }
 }
 
 function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_000, maxDelayMs = 600_000, pollMs = Math.min(debounceMs, maxDelayMs),
   platform = process.platform, maxBackoffMs = Math.max(maxDelayMs, 1_800_000), recoveryBudget }) {
-  const projects = new Map(), retry = backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget });
+  const projects = new Map(), gate = createRetryGate();
+  const retry = backupRetry({ getDb, backupDirOf, onError, debounceMs, maxBackoffMs, recoveryBudget, platform, gate });
   let disposed = false, flushing = false;
   const watcher = watchMemoryWrites({ projects, getDb, backupDirOf, onError, platform, wrote: retry.trim, dirty(id, state, since) {
     retry.trim(id, state);
@@ -774,19 +967,17 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
   }, pollMs: Math.max(1, Math.min(pollMs, maxDelayMs)) });
   const stateOf = id => projects.get(id) ?? projects.set(id, projectState()).get(id);
   function schedule(id, state) {
-    clearTimeout(state.timer);
-    state.timer = null;
+    clearTimeout(state.timer); state.timer = null;
     if (disposed || projects.get(id) !== state || flushing || state.job || state.since == null) return;
     const wait = Math.max(0, Math.min(debounceMs, maxDelayMs - (Date.now() - state.since)), (state.retryAt ?? 0) - Date.now());
     state.timer = setTimeout(() => { state.timer = null; void flush(id, state); }, wait);
     state.timer.unref?.();
   }
-  function flush(id, state) {
-    clearTimeout(state.timer);
-    state.timer = null;
+  function flush(id, state, lockSignal) {
+    clearTimeout(state.timer); state.timer = null;
     if (state.job || state.since == null) return state.job;
     state.since = null;
-    state.job = Promise.resolve().then(() => retry.export(id, state)).finally(() => {
+    state.job = Promise.resolve().then(() => retry.export(id, state, lockSignal)).finally(() => {
       state.job = null;
       if (state.recheck) { state.recheck = false; watcher.check(id, state, Date.now()); }
       if (state.since == null && state.checkedAt == null) projects.delete(id);
@@ -795,9 +986,7 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
     return state.job;
   }
   return {
-    watch(id) {
-      if (!disposed) return watcher.start(id, stateOf(id));
-    },
+    watch(id) { if (!disposed) return watcher.start(id, stateOf(id)); },
     markDirty(id) {
       if (disposed) return;
       const state = stateOf(id);
@@ -805,37 +994,35 @@ function createBackupScheduler({ getDb, backupDirOf, onError, debounceMs = 60_00
       state.since ??= Date.now();
       schedule(id, state);
     },
-    // An exit flushes at once, whatever the backoff.
+    // An exit flushes at once, whatever the backoff, and stops Windows retries immediately.
     async flushAll(capMs = 1500) {
-      flushing = true;
+      const flushLock = new AbortController();
+      flushing = true; gate.setImmediate(true);
       try {
         await settleWithin([...projects].map(async ([id, state]) => {
           if (state.since == null && state.loading) await state.loading;
           if (disposed) return;
           watcher.check(id, state);
-          await flush(id, state);
-        }), capMs);
+          await flush(id, state, flushLock.signal);
+        }), capMs, () => flushLock.abort());
       } finally {
-        flushing = false;
+        flushing = false; gate.setImmediate(disposed);
         for (const [id, state] of projects) schedule(id, state);
       }
     },
-    // Ends one project's watch after its running export and its pending one, as an exit does for every project. A later
-    // watch of the same project finds what changed since the last export from the export's own write number.
     async release(id) {
       const state = projects.get(id);
       if (!state) { watcher.forget(id); return; }
-      await state.loading;
-      await state.job;
+      await state.loading; await state.job; await state.trimming;
+      if (!disposed) watcher.check(id, state);
       await state.trimming;
-      if (state.since != null && !disposed) await flush(id, state);
-      clearTimeout(state.timer);
       watcher.forget(id);
+      if (state.since != null && !disposed) await flush(id, state);
+      clearTimeout(state.timer); state.timer = null;
       if (projects.get(id) === state) projects.delete(id);
     },
     dispose() {
-      disposed = true;
-      watcher.dispose();
+      disposed = true; gate.dispose(); watcher.dispose();
       for (const state of projects.values()) clearTimeout(state.timer);
       projects.clear();
     },

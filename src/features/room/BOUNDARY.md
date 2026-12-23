@@ -6,6 +6,7 @@ It also draws what the room says now (main's `room:entries`): a role at work as 
 A run the lead sent goes to the feed with its run id, when it was sent and whether it waits on the owner, so the feed draws it under the lead's words that sent it, holds one sent in the round the lead still works on until the lead stops (one waiting on the owner never waits), and keeps the working line last.
 The role's name on its own message, its line at work and its 去确认 open the member window on that run by the window event `agentrix:member-window` (`{ projectId, seat, runId, trigger }`); this module never imports the window.
 What the history draws, the live items leave to it (`room-shown.ts`), so one thing said is drawn once. The room's items of an earlier segment (a role's run that ended, its words that call the owner) are drawn in that segment as the live ones are, in main's order above its switch line; a run of it still at work stays live until it ends. Main's pushes since a page was read keep the history's records new: a changed receipt replaces its record and an answer that came joins its segment (`withLive`).
+The views skip the room while its props stay the same, so `RoomHistory`, `RoomGroups` and `RoomLiveSource` hear of a new interface language by themselves (`subscribeLanguage`), and a memoised item takes the language as a prop.
 
 ## Owns
 - `src/features/room/**`

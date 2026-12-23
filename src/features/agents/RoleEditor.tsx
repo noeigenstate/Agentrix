@@ -1,7 +1,7 @@
 import { CaretDown, CaretRight, LockSimple, Warning, X } from '@phosphor-icons/react';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from 'react';
 import type { RoleConfig, RoleDefinition, Seat, SeatMap, SeatModel, TeamRole } from '../../shared/types';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { Select } from '../../shared/Select';
 import { effortWord, fastTiers, fastValue, fastWord, isFast } from '../../shared/fast-mode.ts';
 import { routingRoleName } from '../../shared/routing-command.ts';
@@ -32,8 +32,13 @@ export const definitionOf = (config: RoleConfig, base?: RoleDefinition): RoleDef
 // A team card's short line for the role's permissions.
 export const accessSummary = (definition: RoleDefinition) => accessLabel(definition.access, t);
 
-// A role's definition as the editor starts from it: its own, else its older duty with the access its kind had.
-export const roleDefinition = (role: TeamRole): RoleDefinition => structuredClone(role.definition
+// Main sends a role it ships in both languages (team-roles.cjs). A draft's own role is spread from its parent, so there the English is the parent's.
+type ShippedRole = TeamRole & { definitionEnglish?: RoleDefinition };
+const ownWords = ({ source, definition, definitionEnglish }: ShippedRole) =>
+  source !== 'custom' && currentLanguage() === 'en' && definitionEnglish || definition;
+
+// A role's definition as the editor starts from it: its own in the interface's language, else its older duty with the access its kind had.
+export const roleDefinition = (role: TeamRole): RoleDefinition => structuredClone(ownWords(role)
   ?? { description: role.detail || role.duty, access: role.kind === 'author' ? 'scoped' : 'read' });
 
 // A role's name with only the characters a saved name allows, one space between words (QA / Tester → QA Tester).

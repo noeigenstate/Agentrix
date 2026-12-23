@@ -513,7 +513,7 @@ function createRoleDelivery(deps) {
       if (members && deps.hasRoleNotice?.(id, key)) { end.release?.(true); continue; }
       const result = end.result ?? (!remote && deps.readLeadHandback ? await deps.readLeadHandback(s, project, runId) : null);
       if (changed()) return forward();
-      if (!remote && !result && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) {
+      if (!remote && !result && s.bootstrapFile && (inherited || s.nativeSpec?.leadScope) && !await isLeadRun(s.bootstrapFile, runId)) {
         if (changed()) return forward();
         discardPrevious(id, end);
         continue;
@@ -594,7 +594,7 @@ function createRoleDelivery(deps) {
           forgetSaved(notice);
         }
         if (local) updateAnswers(pending, fresh, false);
-        if (replay && (freshId || notice.retry || members || notice.alone || !local || deps.sessions.get(id) !== s)) {
+        if (replay) {
           // The router remembers a rejected receipt by input id. A replay keeps the run id but needs another input id.
           return holdRetry(id, pending, notice, freshId && !system ? deps.randomUUID() : notice.retry, names);
         }
@@ -681,7 +681,7 @@ function createRoleDelivery(deps) {
         if (!held && remote && pending.directory && runIdPattern.test(event.id)) {
           try { held = readRemoteEnd(pending.directory, event.id + '.json'); } catch (error) { deps.report(error); }
         }
-        if (held?.members || held?.retry || held?.saved) {
+        if (held) {
           if (remote && !held.release) held.release = release;
           else release?.(true);
           return resumeHeld(id, pending, held, !!held.members || deps.sessions.get(id) !== s);
@@ -1105,7 +1105,9 @@ async function sendSwitchHandoff(spec, file) {
   pruneTakeovers();
   const remote = takeovers.get(spec.runtimeSessionId);
   if (!remote) throw new Error('switch_target_exited');
-  await remote.request('write-handoff', { text: fs.readFileSync(file, 'utf8') });
+  const text = await fs.promises.readFile(file, 'utf8');
+  if (remote.closed) throw new Error('switch_target_exited');
+  await remote.request('write-handoff', { text });
 }
 
 async function launchRemote(deps, spec, { signal, readOnly = false, purpose, spawner = false }) {

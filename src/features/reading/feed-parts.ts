@@ -31,4 +31,4 @@ export { isCommandDraft, useCommandPalette } from './useCommandPalette';
 export { commandList, composerAria } from './CommandList';
 export { useMentions } from './useMentions';
 export { MentionPalette, MentionTargets } from './MentionPalette';
-export { canWithdraw, deliveryNote, leadMarked, roomSent, sendToRoom, watchRoomSent, withdrawFromRoom, withReceipts, type MentionTarget } from './room-mentions.ts';
+export { canWithdraw, deliveryNote, leadMarked, markedWords, memberLabel, roomSent, sendToRoom, watchRoomSent, withdrawFromRoom, withReceipts, type MentionTarget } from './room-mentions.ts';

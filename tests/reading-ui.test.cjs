@@ -590,7 +590,7 @@ test('the quote is "<who>: <words>" with no heading line, shows a message’s pi
   assert.match(one, /<button type="button" class="reply-quote-text" title="Go to the original message"><span><b class="reply-quote-who">Me: <\/b>这种好像是没有正确渲染<\/span><\/button>/);
   assert.doesNotMatch(one, /\[Image #25\]/, 'the placeholder is the picture now');
   const pictures = quote([ask('u', '[Image #29]', { images: ['data:image/png;base64,AA'] })]);
-  assert.match(pictures, /<b class="reply-quote-who">Me: <\/b><span class="is-quiet">1 pictures<\/span>/, 'only pictures: their count, never an empty line');
+  assert.match(pictures, /<b class="reply-quote-who">Me: <\/b><span class="is-quiet">1 picture<\/span>/, 'only pictures: their count, never an empty line');
   const many = quote([ask('u', '[Image #26][Image #27][Image #28][Image #29] 间距', { images: ['a', 'b', omitted] })]);
   assert.match(many, /class="reply-quote-row is-many"/);
   assert.equal((many.match(/class="reply-quote-thumb"/g) || []).length, 2, 'the pictures that can be shown are buttons');

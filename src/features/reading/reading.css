@@ -151,11 +151,14 @@
 /* Tool calls: one line that unfolds, so the answers stay in view. */
 
 /* The agent's state, as the last line of the conversation: its mark in the agent's own colour, a wait for you in the warning colour. */
-.reading-status { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: 1.5; color: var(--text-2); min-width: 0; }
+.reading-status { display: flex; align-items: baseline; gap: 8px; margin: 12px 0 6px; font-size: calc(var(--fs-ui) * var(--reading-text)); line-height: 1.5; color: var(--text-2); min-width: 0;
+  overflow-wrap: anywhere; }
 .reading-status > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .reading-status > .text-button { flex: none; }
 .reading-status.is-waiting { color: var(--warning); }
 .reading-status > small { flex: none; font-size: calc(var(--fs-meta) * var(--reading-text)); color: var(--text-3); font-variant-numeric: tabular-nums; }
+/* A whole sentence, which a narrow card wraps. */
+.reading-status > .reading-status-quiet { flex: 0 1 auto; min-width: 0; }
 .reading-status-mark { flex: none; width: 14px; font-style: normal; text-align: center; }
 /* Claude's mark breathes in place with transform and opacity only (composited); with motion off it stays still at ✻. Codex's dot pulses. */
 .reading-status.is-claude .reading-status-mark { color: var(--agent-claude); }
@@ -286,7 +289,9 @@
 .reading-question-input input::placeholder { color: var(--text-2); }
 .reading-question-input .icon-button { flex: none; width: 32px; height: var(--h-control); border-radius: var(--radius-control); }
 .reading-question-input.is-notes { margin-top: 8px; }
-.reading-question-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; margin-top: 12px; }
+.reading-question-actions { container: reading-actions / inline-size; display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-2); margin-top: 12px; }
+/* Smaller where Submit and its refusal in English would not stand side by side: the smallest card's row is 219px. */
+@container reading-actions (max-width: 260px) { .reading-question-actions .button { padding: 0 var(--space-2); font-size: calc(var(--fs-ui) * var(--reading-text)); } }
 .reading-question-actions .button.primary { display: inline-flex; align-items: center; gap: 4px; }
 
 

@@ -85,6 +85,7 @@ function createCliUpdates({ agents, onChange = () => {}, translate: t = fill, en
   let startTimer = null;
   function start() {
     if (offline) return;
+    if (startTimer != null) clearTimeout(startTimer);
     startTimer = setTimer(() => { startTimer = null; void check(); }, CHECK_DELAY_MS);
     startTimer.unref?.();
   }

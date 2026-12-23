@@ -91,6 +91,8 @@ RESUME_UNAVAILABLE_PATTERN = re.compile(r"thread_resume|resume|session.*not foun
 TIMEOUT_PATTERN = re.compile(r"timeout|timed out", re.I)
 PREFIX = "PGW1 "
 REFERENCE_STATE_LOCK = threading.Lock()
+# The files being saved now, by every channel of this connection.
+SAVING, SAVING_LOCK = set(), threading.Lock()
 REFERENCE_LEASE_SECONDS = 10 * 60
 REFERENCE_RETENTION_SECONDS = 30 * 24 * 60 * 60
 LAUNCH_NOTE_FILE = "launch-note.txt"
@@ -1586,10 +1588,19 @@ class Worker:
 
     def directory(self, relative, offset):
         if type(offset) is not int or offset < 0: raise ValueError("无效的目录页码。")
-        with os.scandir(self.resolve(relative)) as iterator:
+        folder = self.resolve(relative)
+        with os.scandir(folder) as iterator:
             entries = [{"name": entry.name, "path": "/".join(filter(None, [relative, entry.name])), "kind": "link" if entry.is_symlink() else "directory" if entry.is_dir() else "file"} for entry in iterator]
         entries.sort(key=lambda entry: (entry["kind"] != "directory", entry["name"].casefold()))
-        return {"path": relative, "entries": entries[offset:offset + 200], "total": len(entries), "nextOffset": offset + 200 if offset + 200 < len(entries) else None}
+        page = entries[offset:offset + 200]
+        # The page brings its rows' size and time, so the desktop asks for no file of it one by one. A link's are its target's, which it still asks for.
+        for entry in page:
+            if entry["kind"] == "link": continue
+            try: info = os.lstat(os.path.join(folder, entry["name"]))
+            except OSError: continue
+            entry["mtimeMs"] = int(info.st_mtime * 1000)
+            if stat.S_ISREG(info.st_mode): entry["size"] = info.st_size
+        return {"path": relative, "entries": page, "total": len(entries), "nextOffset": offset + 200 if offset + 200 < len(entries) else None}
 
     def read(self, relative, offset, length, revision=None):
         if type(offset) is not int or offset < 0 or type(length) is not int or not 0 <= length <= MAX_READ: raise ValueError("无效的文件读取范围。")
@@ -1813,7 +1824,18 @@ class Worker:
         return {"kind": self.text_kind(extension), "revision": match.group(1), "crlf": match.group(4) == "1",
                 "page": {"byteStart": byte_start, "byteEnd": byte_end, "encoding": encoding}}
 
+    # One save of a file at a time. A save the desktop gave up waiting for may still be running: both would pass the revision check and the older text could
+    # land last, so the next one is refused as the desktop refuses it, and holds no thread the other requests need.
     def save_file(self, relative, page_index, revision, data, metadata_only=False):
+        filename = self.resolve(relative)
+        with SAVING_LOCK:
+            if filename in SAVING: raise ValueError("此文件正在保存，请稍候。")
+            SAVING.add(filename)
+        try: return self.save_text(relative, page_index, revision, data, metadata_only)
+        finally:
+            with SAVING_LOCK: SAVING.discard(filename)
+
+    def save_text(self, relative, page_index, revision, data, metadata_only):
         self.check_page_number(page_index)
         content_bytes = base64.b64decode(data, validate=True)
         if len(content_bytes) > 1024 * 1024: raise ValueError("本次编辑内容超过 1 MB，请分段保存。")

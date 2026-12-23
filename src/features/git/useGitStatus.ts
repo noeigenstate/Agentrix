@@ -1,6 +1,12 @@
 import { useEffect, useRef, useState } from 'react';
 import type { GitStatus } from '../../shared/types';
 
+// Whether two reads of the status say the same. Every field but the files' list is a plain value, and so is every field of a file.
+function sameStatus(a: GitStatus | null, b: GitStatus) {
+  const same = <T extends object>(left: T, right: T) => (Object.keys(right) as (keyof T)[]).every(key => key === 'files' || left[key] === right[key]);
+  return !!a && same(a, b) && a.files.length === b.files.length && a.files.every((file, at) => same(file, b.files[at]));
+}
+
 export function useGitStatus(projectId: string, enabled: boolean, revision: number) {
   const [status, setStatus] = useState<GitStatus | null>(null);
   const [error, setError] = useState('');
@@ -21,7 +27,8 @@ export function useGitStatus(projectId: string, enabled: boolean, revision: numb
         // The explorer asks again every few seconds. Where reading the status is slow (a large repository,
         // a remote host), automatic refreshes rest ten times as long as it took; the refresh button still acts at once.
         const took = Date.now() - started;
-        setStatus(result.value); setError(''); retryAt = took > 300 ? Date.now() + Math.min(60000, took * 10) : 0;
+        // A poll that found nothing new keeps the object held, so nothing worked out from it is worked out again.
+        setStatus(held => sameStatus(held, result.value) ? held : result.value); setError(''); retryAt = took > 300 ? Date.now() + Math.min(60000, took * 10) : 0;
       } catch (error) { if (active) { retryAt = Date.now() + 15000; setStatus(null); setError(String(error instanceof Error ? error.message : error)); } }
       finally { running = false; if (active) { setLoading(false); if (queued) { const force = forceQueued; queued = false; forceQueued = false; void refresh(force); } } }
     };

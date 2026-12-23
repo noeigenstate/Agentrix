@@ -11,7 +11,7 @@ The owner's startup sentence comes from `waitedMs` and `ended` (exit code or sig
 A dispatched role's `finish_role` call that completed without an error is also published as `role.handed_back` (`callId`, `tool`) on its turn, for the helper to settle without the turn's last reply.
 A dispatched role's developer instructions end with `ROLE_INSTRUCTIONS`, which turn off the intermediary updates and preambles Codex's own instructions ask for: no one reads a role's messages while it works. An owner's session keeps its own instructions.
 Initialize and thread/resume wait for 120 s of silence (Codex is silent while it backfills its state index: 14.6 to 25.5 s measured, 32 to 43 s on a busier computer); thread/start, history pages, thread/list and thread/read use the shared 30 s silence; control calls keep their short deadline.
-Desktop history replay and older-page loading live in `history-pages.cjs` and load on demand for non-dispatch sessions, staying out of the SSH dispatch bundle.
+Desktop history replay and older-page loading live in `history-pages.cjs` and load on demand for non-dispatch sessions, staying out of the SSH dispatch bundle. `live-turns.cjs` records which turns this process ran itself, so paging leaves them out; it loads with every non-dispatch session and stays out of that bundle too.
 
 ## Owns
 - `electron/features/codex-app-server/**`

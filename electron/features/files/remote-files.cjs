@@ -132,12 +132,35 @@ function withEntryMeta(entry, meta) {
   return enriched;
 }
 
-async function enrichRemoteDirectory(remote, listing) {
+// remote-connection.cjs refuses a request over its limit in these words. The far side's own errors hold file names, so no other words are looked for.
+const REMOTE_BUSY = '远程请求较多，请稍后重试。';
+
+function shouldStopEnrichment(remote, error, controller) {
+  if (remote?.closed || remote?.exited || controller.signal.aborted) return true;
+  if (error?.name === 'AbortError' || error?.code === 'ABORT_ERR' || error?.code === 'ETIMEDOUT') return true;
+  return error?.message === REMOTE_BUSY;
+}
+
+async function enrichRemoteDirectory(remote, listing, options = {}) {
   if (!listing || !Array.isArray(listing.entries) || !listing.entries.length) return listing;
+  if (remote?.closed || remote?.exited) return listing;
+  const budgetMs = Math.max(1, options.budgetMs ?? DIRECTORY_STAT_TIMEOUT_MS);
+  const concurrency = Math.max(1, options.concurrency ?? DIRECTORY_STAT_CONCURRENCY);
   const entries = listing.entries.slice();
-  let cursor = 0;
+  const controller = new AbortController();
+  const deadlineAt = Date.now() + budgetMs;
+  let cursor = 0, stopped = false;
+  const aborted = new Promise((_, reject) => {
+    controller.signal.addEventListener('abort', () => reject(Object.assign(new Error('Remote request cancelled'), { name: 'AbortError' })), { once: true });
+  });
+  aborted.catch(() => {});
+  const timer = setTimeout(() => { stopped = true; controller.abort(); }, budgetMs);
+  timer.unref?.();
   const worker = async () => {
-    while (cursor < entries.length) {
+    while (!stopped && cursor < entries.length) {
+      if (remote?.closed || remote?.exited || controller.signal.aborted) { stopped = true; break; }
+      const remaining = deadlineAt - Date.now();
+      if (remaining <= 0) { stopped = true; controller.abort(); break; }
       const index = cursor++;
       const entry = entries[index];
       if (!entry || typeof entry.path !== 'string' || !entry.path) continue;
@@ -145,14 +168,22 @@ async function enrichRemoteDirectory(remote, listing) {
       const needsTime = entry.mtimeMs === undefined;
       if (!needsSize && !needsTime) continue;
       try {
-        const meta = await remote.request('stat', { path: entry.path }, { timeout: DIRECTORY_STAT_TIMEOUT_MS });
+        const meta = await Promise.race([
+          remote.request('stat', { path: entry.path }, { timeout: remaining, signal: controller.signal }),
+          aborted,
+        ]);
         entries[index] = withEntryMeta(entry, meta);
-      } catch {
+      } catch (error) {
+        if (shouldStopEnrichment(remote, error, controller)) { stopped = true; controller.abort(); break; }
         // Broken or escaping links and minimal mocks keep the base entry fields intact.
       }
     }
   };
-  await Promise.all(Array.from({ length: Math.min(DIRECTORY_STAT_CONCURRENCY, entries.length) }, worker));
+  try {
+    await Promise.all(Array.from({ length: Math.min(concurrency, entries.length) }, worker));
+  } finally {
+    clearTimeout(timer);
+  }
   return { ...listing, entries };
 }
 

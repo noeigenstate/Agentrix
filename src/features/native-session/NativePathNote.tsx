@@ -6,6 +6,7 @@ import { Info, X } from '@phosphor-icons/react';
 import { useState } from 'react';
 import { t } from '../../shared/i18n';
 import { dismissSwitchNote, resolveSwitch, useNativeEntry, useSwitchNoteShown } from './native-store.ts';
+import { itemsInOrder } from './native-model.ts';
 import { isCrossCliSwitch, messageText, reasonWords, switchNote, switchNoteCode, switchTargetWord } from './native-words';
 import { copyNativeText, nativeBridge, type SwitchState } from './native-bridge.ts';
 import './native-session.css';
@@ -42,7 +43,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
       setError(t('无法重试切换，请再试一次。'));
     } finally { setRetrying(null); }
   };
-  const unsent = entry?.model.order.map(id => entry.model.items[id]).filter(item => item.kind === 'user-message' && item.content.unsent === true) ?? [];
+  const unsent = entry && itemsInOrder(entry.model).filter(item => item.kind === 'user-message' && item.content.unsent === true);
   const copy = async (text: string) => {
     const result = await copyNativeText(text).catch(error => ({ ok: false as const, error: error instanceof Error ? error.message : String(error) }));
     setError(result.ok ? null : result.error);
@@ -53,7 +54,7 @@ export function NativePathNote({ terminalId, switchState = null, sessionId = nul
         onClick={() => void retry()}>{t('重试切换')}</button>}
       <button type="button" className="icon-button" title={t('知道了')} aria-label={t('知道了')} onClick={note.dismiss}><X size={13} /></button>
     </div>
-    {unsent.map(item => <details key={item.id} className="native-unsent"><summary>{t('未发送的消息')}</summary>
+    {unsent?.map(item => <details key={item.id} className="native-unsent"><summary>{t('未发送的消息')}</summary>
       <textarea readOnly aria-label={t('未发送的消息')} value={messageText(item)} />
       <button type="button" className="button" onClick={() => void copy(messageText(item))}>{t('复制未发送的消息')}</button>
     </details>)}

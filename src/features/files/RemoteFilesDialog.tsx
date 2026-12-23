@@ -6,6 +6,7 @@ import type { DirectoryListing, FileEntry, FileProgress, Project, Result, Transf
 import { fileIcon, folderIcon } from './file-icons';
 import { t } from '../../shared/i18n';
 import { commandShortcut } from '../../shared/platform';
+import { showModalHeld } from '../workspace/held-turns.ts';
 import {
   carriesFiles, conflictNames, isTextField, localPaths, moveSelection, parentOf, pasteGuard, progressPercent, selectRow, shortcutOf,
   type PendingConflict, type Selection,
@@ -271,7 +272,7 @@ export function RemoteFilesDialog({ project, onClose, onChanged }: { project: Pr
   const progress = useFileProgress(project.id), focus = useShortcutFocus(project.id);
   const drop = useDropAndPaste(paths => void transfers.upload(path, paths), () => void transfers.paste(path),
     () => transfers.setNotice({ text: t('无法读取拖入项目的本地路径。'), error: true }));
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => showModalHeld(dialog.current), []);
   const entries = listing?.entries || [], order = entries.map(entry => entry.path), listed = new Set(order);
   const selected = selection.selected.filter(item => listed.has(item)), chosen = new Set(selected);
   // A conflict asked about the folder left behind is dropped with it.

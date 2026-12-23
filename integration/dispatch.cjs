@@ -1833,17 +1833,18 @@ function fitStep(step) {
   return { ...step, items };
 }
 
-function stepChunks(steps) {
+function stepChunks(steps, removed = []) {
   const chunks = [];
-  let batch = [], bytes = 2;
-  for (const raw of steps) {
-    const step = fitStep(raw), size = Buffer.byteLength(JSON.stringify(step)) + (batch.length ? 1 : 0);
-    if (batch.length && (batch.length >= STEP_FRAME_LIMIT || bytes + size > STEP_FRAME_BYTES)) {
-      chunks.push(batch); batch = []; bytes = 2;
+  let chunk, bytes = 0;
+  const add = (list, value) => {
+    const width = Buffer.byteLength(JSON.stringify(value)) + 1;
+    if (!chunk || chunk[list]?.length >= STEP_FRAME_LIMIT || bytes + width > STEP_FRAME_BYTES) {
+      chunks.push(chunk = { steps: [] }); bytes = 25; // {"steps":[],"removed":[]}
     }
-    batch.push(step); bytes += size;
-  }
-  if (batch.length) chunks.push(batch);
+    (chunk[list] ??= []).push(value); bytes += width;
+  };
+  for (const step of steps) add('steps', fitStep(step));
+  for (const id of removed) add('removed', id);
   return chunks;
 }
 
@@ -1866,9 +1867,9 @@ function createStepTracker({ id, cwd, repo, env = process.env, send, interval = 
       sent.set(step.id, encoded);
       changed.push(step);
     }
-    const active = new Set(fold.steps.map(step => step.id));
-    for (const key of sent.keys()) if (!active.has(key)) sent.delete(key);
-    for (const chunk of stepChunks(changed)) send({ type: 'dispatch-steps', id, steps: chunk, at: now() });
+    const active = new Set(fold.steps.map(step => step.id)), removed = [];
+    for (const key of sent.keys()) if (!active.has(key)) { sent.delete(key); removed.push(key); }
+    for (const chunk of stepChunks(changed, removed)) send({ type: 'dispatch-steps', id, ...chunk, at: now() });
   };
   return {
     accept(event) {
@@ -1885,9 +1886,11 @@ function createStepTracker({ id, cwd, repo, env = process.env, send, interval = 
       if (closed) return;
       closed = true;
       clearTimeout(timer); timer = null;
-      if (!fold.steps.length) return;
-      const endAt = Math.max(at, ...fold.steps.map(step => step.endedAt ?? step.at));
-      fold = foldEvent(fold, { type: 'run.end', at: endAt }, options);
+      if (!fold.steps.length && !sent.size) return;
+      if (fold.steps.length) {
+        const endAt = Math.max(at, ...fold.steps.map(step => step.endedAt ?? step.at));
+        fold = foldEvent(fold, { type: 'run.end', at: endAt }, options);
+      }
       sendDirty();
     },
     dispose() { closed = true; clearTimeout(timer); timer = null; },

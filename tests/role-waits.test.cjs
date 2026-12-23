@@ -43,6 +43,7 @@ function harness(t, { startAt = 0, journal = new Set(), ...overrides } = {}) {
     return id;
   }
   const steps = (id, ...steps) => send(id, 'dispatch-steps', { steps, at });
+  const stepsWithRemoved = (id, list, removed) => send(id, 'dispatch-steps', { steps: list, removed, at });
   const end = id => send(id, 'dispatch-end', { ...route, reason: 'exit', exitCode: 0, endedAt: at, outputTokens: null, activeMs: null });
   async function advance(until) {
     for (;;) {
@@ -54,7 +55,7 @@ function harness(t, { startAt = 0, journal = new Set(), ...overrides } = {}) {
     }
     at = until;
   }
-  return { start, steps, end, advance, timers, notices, reminders, waits, ended, intake, calls, roleWaits };
+  return { start, steps, stepsWithRemoved, end, advance, timers, notices, reminders, waits, ended, intake, calls, roleWaits };
 }
 
 test('a 12-minute wait leaves another role free to finish', async t => {
@@ -334,4 +335,80 @@ test('SSH and inactive roles never start timers, and a settled receipt clears on
   h.start('inspector');
   await h.advance(12 * minute);
   assert.deepEqual([h.timers.size, h.notices], [0, []]);
+});
+
+test('removed step ids stop command timers, expire queued notices and block stale recovery without silencing real long commands', async t => {
+  const h = harness(t), id = h.start();
+  h.steps(id, command({ id: 'gone' }), command({ id: 'still-running' }), command({ id: 'queued' }));
+  await h.advance(4 * minute);
+  // Remove 'gone' via a removed-only frame before its 5-minute reminder; repeating the removal is a no-op.
+  assert.equal(h.stepsWithRemoved(id, [], ['gone']), true);
+  assert.equal(h.stepsWithRemoved(id, [], ['gone']), true);
+  await h.advance(11 * minute);
+  // 'still-running' and 'queued' reminded at 5 and 10 min; 'gone' never did.
+  assert.deepEqual(h.reminders.map(r => r.at), [5 * minute, 5 * minute]);
+  assert.deepEqual(h.notices.map(n => [n.key, n.at, n.expired()]), [
+    [`role-wait:${id}:command:still-running`, 10 * minute, false],
+    [`role-wait:${id}:command:queued`, 10 * minute, false],
+  ]);
+  // Removing 'queued' expires its already-queued lead notice while 'still-running' stays active.
+  h.stepsWithRemoved(id, [], ['queued']);
+  assert.deepEqual(h.notices.map(n => n.expired()), [false, true]);
+
+  // During restart recovery, a live removed id wins over a stale saved runView snapshot.
+  const pending = Promise.withResolvers();
+  const next = harness(t, { startAt: 6 * minute, readRunView: () => pending.promise });
+  const recovered = next.start('builder', randomUUID(), 0);
+  next.stepsWithRemoved(recovered, [], ['stale-cmd']);
+  const advancing = next.advance(12 * minute);
+  pending.resolve({ view: { runId: recovered, steps: [command({ id: 'stale-cmd', at: 0 })] } });
+  await advancing;
+  assert.deepEqual([next.reminders, next.notices], [[], []]);
+});
+
+test('corrected start time, removed-then-reappeared commands, and read/web commands still remind once at ten minutes', async t => {
+  // Out-of-order earlier start time does not expire a queued 10-minute notice or duplicate it.
+  const h = harness(t), id = h.start();
+  h.steps(id, command({ id: 'ooo', at: 1000 }));
+  await h.advance(10 * minute + 1000);
+  assert.deepEqual(h.notices.map(n => n.expired()), [false]);
+  h.steps(id, command({ id: 'ooo', at: 500 }));
+  await h.advance(12 * minute);
+  assert.deepEqual([h.notices.length, h.notices[0].expired()], [1, false]);
+
+  // Removed then reappeared with a later start time expires while gone, then stays active once 10 minutes elapse.
+  const h2 = harness(t), id2 = h2.start();
+  h2.steps(id2, command({ id: 're', at: 1000 }));
+  await h2.advance(10 * minute + 1000);
+  h2.stepsWithRemoved(id2, [], ['re']);
+  assert.equal(h2.notices[0].expired(), true);
+  h2.steps(id2, command({ id: 're', at: 2000 }));
+  await h2.advance(15 * minute);
+  assert.deepEqual([h2.notices.length, h2.notices[0].expired()], [1, false]);
+
+  // When a held notice was discarded while gone (not yet journaled), reappearing sends the 10-minute reminder once.
+  const held = [], journal = new Set();
+  const h3 = harness(t, { journal, wakeLead: (_t, _p, notice) => held.push(notice) });
+  const id3 = h3.start();
+  h3.steps(id3, command({ id: 're2', at: 1000 }));
+  await h3.advance(10 * minute + 1000);
+  h3.stepsWithRemoved(id3, [], ['re2']);
+  assert.equal(held[0].expired(), true);
+  h3.steps(id3, command({ id: 're2', at: 2000 }));
+  await h3.advance(15 * minute);
+  assert.deepEqual([held.length, held[1].expired()], [2, false]);
+
+  // Long commands classified as read/web (carrying commandAt) still remind at 5 and 10 minutes; plain read/web tools do not.
+  const h4 = harness(t), id4 = h4.start();
+  h4.steps(id4,
+    command({ id: 'cat-cmd', act: 'read', phase: 'learn', at: 0, commandAt: minute }),
+    command({ id: 'curl-cmd', act: 'web', phase: 'research', at: 0, commandAt: 0 }),
+    command({ id: 'read-tool', act: 'read', phase: 'learn', at: 0 }),
+    command({ id: 'web-tool', act: 'web', phase: 'research', at: 0 }));
+  await h4.advance(12 * minute);
+  assert.deepEqual(h4.reminders.map(r => r.at).sort((a, b) => a - b), [5 * minute, 6 * minute]);
+  assert.deepEqual(h4.notices.map(n => [n.key, n.at]).sort((a, b) => a[1] - b[1]), [
+    [`role-wait:${id4}:command:curl-cmd`, 10 * minute],
+    [`role-wait:${id4}:command:cat-cmd`, 11 * minute],
+  ]);
 });

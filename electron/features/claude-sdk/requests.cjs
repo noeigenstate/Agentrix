@@ -1,5 +1,5 @@
 const { randomUUID } = require('node:crypto');
-function createRequests({ publish, state, isActive = () => true }) {
+function createRequests({ publish, state, isActive = () => true, clean = null }) {
   const pending = new Map();
   function finish(id, resolution, answer) {
     const item = pending.get(id); if (!item) return false;
@@ -20,7 +20,7 @@ function createRequests({ publish, state, isActive = () => true }) {
         pending.set(requestId, { input, resolve, questions, cleanup: () => signal?.removeEventListener('abort', abort) });
         signal?.addEventListener('abort', abort, { once: true });
         publish('request.opened', { requestId, kind: questions ? 'question' : name === 'Bash' ? 'command' : /Edit|Write/.test(name) ? 'file-change' : 'tool', blocking: true,
-          title: name, preview: JSON.stringify(input).slice(0, 4000), actions: questions ? ['answer', 'deny'] : ['allow', 'deny'],
+          title: name, preview: JSON.stringify(typeof clean?.value === 'function' ? clean.value(input) : input).slice(0, 4000), actions: questions ? ['answer', 'deny'] : ['allow', 'deny'],
           ...(questions ? { questions: questions.map((q, i) => ({ id: String(i), question: q.question, header: q.header, options: q.options, multiSelect: !!q.multiSelect, allowFreeText: true })) } : {}), providerData: { toolUseID: toolUseID || null } });
         state('waiting'); if (signal?.aborted) abort();
       });

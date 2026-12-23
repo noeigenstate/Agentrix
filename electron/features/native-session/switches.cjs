@@ -61,16 +61,25 @@ function createSwitches({
   savePendingLeadSwitch = () => {}, stopSource, restoreSource, disconnectSource,
   retryMs = 1000, maxRetries = 4, handoffTimeoutMs = 15000, prepareHandoffTimeoutMs = 2000, checkTargetTimeoutMs = 15000,
 }) {
-  const entries = new Map(), cleaning = new Set();
+  const entries = new Map(), cleaning = new Set(), pendingCleanups = new Map();
   let changeId = 0, closed = false;
+  function trackCleanup(id, promise) {
+    if (!promise) return;
+    const prior = pendingCleanups.get(id);
+    const tracked = (prior ? Promise.allSettled([prior, promise]) : Promise.resolve(promise)).finally(() => {
+      if (pendingCleanups.get(id) === tracked) pendingCleanups.delete(id);
+    });
+    pendingCleanups.set(id, tracked);
+    return tracked;
+  }
   function clearTimers(entry) {
     clearTimeout(entry.retry); clearTimeout(entry.handoffTimer);
     entry.retry = entry.handoffTimer = null;
   }
   function abort(entry) {
     clearTimers(entry);
-    entry.attempt.abort(changeError());
-    dropWarm(entry);
+    try { entry.attempt?.abort(changeError()); }
+    finally { dropWarm(entry); }
   }
   function remove(entry) {
     if (entries.get(entry.session.spec.terminalId) === entry) entries.delete(entry.session.spec.terminalId);
@@ -82,8 +91,17 @@ function createSwitches({
     if (background && patch.background?.known === background.known && patch.background.count === background.count) patch = { ...patch, background };
     if (Object.entries(patch).every(([key, value]) => entry.state[key] === value)) return;
     entry.state = { ...entry.state, ...patch, revision: (entry.state.revision ?? 0) + 1 };
-    if (fromAgent && fromAgent !== entry.state.toAgent && phase !== 'stable' && entry.state.phase === 'stable') savePendingLeadSwitch(entry.session.spec.terminalId, null);
-    return publish(entry.session, structuredClone(entry.state));
+    let saveError;
+    if (fromAgent && fromAgent !== entry.state.toAgent && phase !== 'stable' && entry.state.phase === 'stable') {
+      try { savePendingLeadSwitch(entry.session.spec.terminalId, null); }
+      catch (error) { saveError = error; }
+    }
+    const published = publish(entry.session, structuredClone(entry.state));
+    if (saveError) {
+      published?.catch?.(() => {});
+      throw saveError;
+    }
+    return published;
   }
   function fail(entry, error) {
     if (closed || entry.cancelled) return;
@@ -267,14 +285,14 @@ function createSwitches({
     refreshIdentity(entry, activity);
     if (ended.has(activity.state)) {
       if (state.fromAgent && !entry.recovery) { fail(entry, new Error('switch_source_ended')); return; }
-      update(entry, { phase: 'stable', requestId: null }); remove(entry); return;
+      try { update(entry, { phase: 'stable', requestId: null }); } finally { remove(entry); } return;
     }
     if (entry.unavailable && session.record) {
       if (activity.state !== 'idle') {
         update(entry, { phase: 'waiting-turn', requestId: null, reason: 'API 路径已不可用，本轮结束后停止会话。' }); return;
       }
       const result = await retire(session, entry.unavailable); clearTimers(entry);
-      update(entry, { phase: 'stable', requestId: null, reason: result?.reason || 'API 路径已不可用，会话已停止。', outcome: 'stopped' }); remove(entry); return;
+      try { update(entry, { phase: 'stable', requestId: null, reason: result?.reason || 'API 路径已不可用，会话已停止。', outcome: 'stopped' }); } finally { remove(entry); } return;
     }
     if (sameLocation(location(session), target) || entry.failed === state.changeId) return;
     const seen = activity.background;
@@ -477,7 +495,7 @@ function createSwitches({
       startChange(entry, session, decision);
     }
     for (const [id, entry] of entries) if (!live.has(id) && !entry.committing) {
-      update(entry, { phase: 'stable', requestId: null }); remove(entry);
+      try { update(entry, { phase: 'stable', requestId: null }); } finally { remove(entry); }
     }
   }
   function retry(entry) {
@@ -498,8 +516,8 @@ function createSwitches({
       const { terminalId: id } = session.spec, prior = entries.get(id);
       if (prior) {
         if (prior.handoff) session.record.handoff = prior.handoff;
-        if (prior.state.fromAgent && prior.state.fromAgent !== prior.state.toAgent) savePendingLeadSwitch(id, null);
-        remove(prior);
+        try { if (prior.state.fromAgent && prior.state.fromAgent !== prior.state.toAgent) savePendingLeadSwitch(id, null); }
+        finally { remove(prior); }
       }
       const target = { ...location(session), ...options };
       const entry = { session, target, routing: true, state: {}, attempt: new AbortController() };
@@ -548,7 +566,7 @@ function createSwitches({
     waiting: () => [...entries.values()].filter(entry => entry.state.phase !== 'stable').length,
     // An owner choice, an unfinished turn or a scheduled retry does not count as an active operation.
     async settled() {
-      for (let tasks; (tasks = [...cleaning, ...[...entries.values()].flatMap(entry => [entry.task, entry.warm?.task])].filter(Boolean)).length;) {
+      for (let tasks; (tasks = [...cleaning, ...pendingCleanups.values(), ...[...entries.values()].flatMap(entry => [entry.task, entry.warm?.task])].filter(Boolean)).length;) {
         await Promise.allSettled(tasks);
       }
     },
@@ -595,17 +613,21 @@ function createSwitches({
     },
     forget(id) {
       const entry = entries.get(id);
-      if (!entry) return;
-      update(entry, { phase: 'stable', requestId: null });
-      remove(entry);
-      // Wait for cancellation to start the close and report any stop error. Pane removal also waits for the exit.
-      if (entry.session.record?.resuming) return Promise.allSettled([entry.cleanup, entry.task]);
-      return entry.cleanup;
+      if (!entry) return pendingCleanups.get(id);
+      let done;
+      try { update(entry, { phase: 'stable', requestId: null }); }
+      finally {
+        remove(entry);
+        // Wait for cancellation to start the close and report any stop error. Pane removal also waits for the exit.
+        done = trackCleanup(id, entry.session.record?.resuming ? Promise.allSettled([entry.cleanup, entry.task]) : entry.cleanup);
+      }
+      return done;
     },
     async close() {
       closed = true;
       for (const entry of entries.values()) abort(entry);
-      await Promise.allSettled([...cleaning, ...[...entries.values()].map(entry => entry.task)]); entries.clear();
+      await Promise.allSettled([...cleaning, ...pendingCleanups.values(), ...[...entries.values()].map(entry => entry.task)]);
+      entries.clear(); pendingCleanups.clear();
     },
   };
 }

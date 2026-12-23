@@ -23,6 +23,13 @@ export const terminalRenderer = () => current;
 // on the GPU; any more draw with the DOM renderer, so no visible terminal loses its context to another.
 const GPU_LIMIT = 12;
 let active = 0;
+// Terminals over the limit, in the order they asked: each takes a place another one leaves. A turn later, so a switch to the DOM renderer, which
+// releases them all at once, starts none.
+const waiting = new Set<() => void>();
+const placeLeft = () => queueMicrotask(() => {
+  const [next] = waiting;
+  if (next && active < GPU_LIMIT) { waiting.delete(next); next(); }
+});
 // The weight chosen for terminal text (Settings, 400 by default). The GPU renderer draws it 50 lighter; see below.
 const chosenWeight = new WeakMap<Terminal, number>(), drawnOnGpu = new WeakSet<Terminal>();
 const weightFor = (terminal: Terminal) => (chosenWeight.get(terminal) ?? 400) - (drawnOnGpu.has(terminal) ? 50 : 0);
@@ -70,11 +77,10 @@ function keepDomRendererGuards(terminal: Terminal) { keepDomSelectionCleared(ter
 
 // Draws a terminal on the GPU until disposed. A lost context (a driver reset, the machine waking from sleep)
 // returns the terminal to the DOM renderer and calls lost, which may try again. Returns null when the GPU
-// renderer is not available (no WebGL, or the limit reached); the terminal then keeps the DOM renderer. Set
+// renderer is not available (no WebGL); the terminal then keeps the DOM renderer. Set
 // before open(), the GPU renderer is the one open() starts with; WebGL that fails to start there calls failed,
 // and open() builds the DOM renderer instead.
 function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => void): IDisposable | null {
-  if (active >= GPU_LIMIT) return null;
   const addon = new WebglAddon();
   active++;
   // WebGL rasterizes glyphs over the transparent background, where their antialiased edges add up to visibly heavier
@@ -83,7 +89,7 @@ function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => v
   drawnOnGpu.add(terminal); terminal.options.fontWeight = weightFor(terminal);
   let released = false;
   const release = () => {
-    if (released) return; released = true; active--; drawnOnGpu.delete(terminal);
+    if (released) return; released = true; active--; drawnOnGpu.delete(terminal); placeLeft();
     try { addon.dispose(); } catch { /* Already gone with its terminal. */ }
     try { terminal.options.fontWeight = weightFor(terminal); keepDomRendererGuards(terminal); } catch { /* Disposed. */ }
   };
@@ -100,23 +106,28 @@ function attachGpuRenderer(terminal: Terminal, lost: () => void, failed: () => v
 }
 
 // The GPU renderer of one terminal, switched on or off as the setting changes. A lost context is tried again a
-// few times, a moment later. Create it and set it before terminal.open(): open() then starts on the renderer
+// few times, a moment later; one that had held for a while (KEPT_MS) counts from the first again, as each wake of the machine from sleep loses it: a window
+// open for days ended with every terminal on the slower DOM renderer. Create it and set it before terminal.open(): open() then starts on the renderer
 // chosen, and answers the terminal owes the shell never wait behind a renderer switch. The scrollbar guard sits
 // in xterm's viewport, which both renderers share.
+const KEPT_MS = 60_000;
 export function gpuRenderer(terminal: Terminal) {
   whenOpen(terminal, () => { keepDomRendererGuards(terminal); keepPausedScroll(terminal); });
-  let gpu: IDisposable | null = null, wanted = false, retries = 0, timer = 0;
+  let gpu: IDisposable | null = null, wanted = false, retries = 0, timer = 0, since = 0;
   const attach = () => {
     timer = 0;
     if (!wanted || gpu) return;
+    if (active >= GPU_LIMIT) { waiting.add(attach); return; }
+    since = Date.now();
     gpu = attachGpuRenderer(terminal, () => {
       gpu = null;
+      if (Date.now() - since >= KEPT_MS) retries = 0;
       if (wanted && retries++ < 3) timer = window.setTimeout(attach, 2000);
     }, () => { gpu = null; });
   };
   return {
-    set(enabled: boolean) { wanted = enabled; clearTimeout(timer); timer = 0; if (enabled) attach(); else { gpu?.dispose(); gpu = null; } },
-    dispose() { wanted = false; clearTimeout(timer); gpu?.dispose(); gpu = null; },
+    set(enabled: boolean) { wanted = enabled; waiting.delete(attach); clearTimeout(timer); timer = 0; if (enabled) attach(); else { gpu?.dispose(); gpu = null; } },
+    dispose() { wanted = false; waiting.delete(attach); clearTimeout(timer); gpu?.dispose(); gpu = null; },
   };
 }
 

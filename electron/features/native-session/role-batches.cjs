@@ -55,9 +55,9 @@ function tailOf(text, limit = TAIL_BYTES) {
 }
 
 // package.json's scripts.test, unless it is npm's placeholder that only fails.
-function testScript(cwd) {
+async function testScript(cwd) {
   try {
-    const script = JSON.parse(fs.readFileSync(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test;
+    const script = JSON.parse(await fs.promises.readFile(path.join(cwd, 'package.json'), 'utf8'))?.scripts?.test;
     return typeof script === 'string' && script.trim() && !/no test specified/.test(script) ? script : null;
   } catch { return null; }
 }
@@ -74,8 +74,8 @@ function stopTree(child) {
 
 // `npm test` in `cwd` once, stopped after timeoutMs or when `signal` aborts: { command, exitCode (null when stopped), ms, tail },
 // or null without a test script.
-function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now, env = process.env, signal } = {}) {
-  if (!cwd || signal?.aborted || !testScript(cwd)) return Promise.resolve(null);
+async function runProjectCheck(cwd, { timeoutMs = AUTO_CHECK_MS, now = Date.now, env = process.env, signal } = {}) {
+  if (!cwd || signal?.aborted || !await testScript(cwd) || signal?.aborted) return null;
   const started = now(), command = 'npm test';
   const childEnv = Object.fromEntries(Object.entries(env).filter(([key]) => !/^AGENTRIX_/i.test(key)));
   return new Promise(resolve => {

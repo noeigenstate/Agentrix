@@ -4,6 +4,7 @@ import { createPortal } from 'react-dom';
 import { Copy, Clipboard, FilePlus, FolderOpen, FolderPlus, PencilSimple, Trash, X, SpinnerGap } from '@phosphor-icons/react';
 import type { FileEntry, FileProgress, Project, Result } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { showModalHeld } from '../workspace/held-turns.ts';
 
 type Edit = { kind: 'file' | 'directory' | 'rename'; directory: string; entry?: FileEntry };
 const parentOf = (value: string) => value.includes('/') ? value.slice(0, value.lastIndexOf('/')) : '';
@@ -23,7 +24,7 @@ function EditDialog({ edit, save, close }: { edit: Edit; save: (name: string) =>
   const input = useRef<HTMLInputElement>(null);
   const [name, setName] = useState(edit.entry?.name || '');
   const [busy, setBusy] = useState(false), [error, setError] = useState('');
-  useEffect(() => { dialog.current?.showModal(); input.current?.select(); }, []);
+  useEffect(() => { const release = showModalHeld(dialog.current); input.current?.select(); return release; }, []);
   const title = edit.kind === 'rename' ? t('重命名') : edit.kind === 'directory' ? t('新建文件夹') : t('新建文件');
   // While the name is being written the dialog stays: Esc, × and 取消 would leave the answer (its error) nowhere to show.
   const cancel = (event: SyntheticEvent) => { if (busy) event.preventDefault(); else close(); };

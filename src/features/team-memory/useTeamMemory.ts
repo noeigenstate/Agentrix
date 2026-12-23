@@ -1,13 +1,13 @@
 // The panel's state: what main last sent, the one action in flight, the one open form and what the owner unfolded.
 // Nothing here guesses a result: after an action the list is read again and shown as main has it, or the failure is shown.
-import { useEffect, useRef, useState } from 'react';
-import { t } from '../../shared/i18n';
+import { useEffect, useRef, useState, type ReactElement } from 'react';
+import { currentLanguage, t } from '../../shared/i18n';
 import type { LockedEntry, MemoryEntry, MemoryReceipt, OwnerRule, TeamMemoryApi } from '../../shared/team-memory-types';
 import { groupEntries, groupRules, parsePaths, refusalText } from './team-memory';
 
 type Loaded = {
   ready: boolean; loading: boolean; entries: MemoryEntry[]; hasMore: boolean; rules: OwnerRule[];
-  // A sentence in place of the lists (an SSH project), or why one of the two reads failed.
+  // Main's reason to show no lists (an SSH project), said in the interface's language as it is drawn; or why one of the two reads failed.
   unavailable: string; entriesError: string; rulesError: string;
 };
 // replace: main answered that confirming this draft replaces an entry the owner locked, and asks for that decision by itself.
@@ -32,11 +32,26 @@ async function read(projectId: string) {
     entries: entries.status === 'fulfilled' && entries.value.available ? entries.value.entries ?? [] : [],
     hasMore: entries.status === 'fulfilled' && entries.value.available && entries.value.has_more === true,
     rules: rules.status === 'fulfilled' && rules.value.available ? rules.value.rules ?? [] : [],
-    unavailable: off.length ? refusalText(off[0]) : '', entriesError: failed(entries), rulesError: failed(rules),
+    unavailable: off.length ? off[0] ?? 'unknown' : '', entriesError: failed(entries), rulesError: failed(rules),
   };
 }
 
-export function useTeamMemory(projectId: string, shown: boolean) {
+// The cards as drawn last. React leaves an element it already has alone, so a card is made anew only when something it shows or acts on changed:
+// anything in `scope` for all of them, the open form only for the card it stands in.
+function useCards(scope: readonly unknown[], form: MemoryForm | null) {
+  const held = useRef({ scope, cards: new Map<string, { form: MemoryForm | null; card: ReactElement }>() });
+  if (scope.some((value, at) => !Object.is(value, held.current.scope[at]))) held.current = { scope, cards: new Map() };
+  const { cards } = held.current;
+  return (id: string, make: () => ReactElement) => {
+    const own = form?.id === id ? form : null, last = cards.get(id);
+    if (last && last.form === own) return last.card;
+    const card = make();
+    cards.set(id, { form: own, card });
+    return card;
+  };
+}
+
+export function useTeamMemory(projectId: string, shown: boolean, seatName: (seat: string) => string) {
   const [data, setData] = useState(START);
   const [busy, setBusy] = useState<{ target: string; action: Action } | null>(null);
   const [failure, setFailure] = useState<{ target: string; message: string } | null>(null);
@@ -101,11 +116,12 @@ export function useTeamMemory(projectId: string, shown: boolean) {
       ? run(id, 'invalidate', api => api.invalidate(projectId, { entryId: id, reason }), t('已作废，这条移到了历史里。'))
       : run(id, 'revoke', api => api.revokeRule(projectId, { ruleId: id, reason }), t('规则已撤销，角色不再读到它。'));
   };
+  const card = useCards([data, busy, failure, folded, projectId, seatName, currentLanguage()], form);
   const entryAction = (action: 'confirm' | 'lock' | 'unlock', done: string) => (entry: MemoryEntry) =>
     run(entry.id, action, api => api[action](projectId, { entryId: entry.id }), done);
 
   return {
-    ...data, groups: groupEntries(data.entries), ruleLines: groupRules(data.rules), busy, failure, notice, form, kind, root,
+    ...data, unavailable: data.unavailable && refusalText(data.unavailable), groups: groupEntries(data.entries), ruleLines: groupRules(data.rules), busy, failure, notice, form, kind, root, card,
     reload, setKind, setForm, submit,
     openForm: (next: MemoryForm) => { setFailure(null); setForm(next); },
     // returnTo: the selector of the control that opened the form, which takes the focus back.

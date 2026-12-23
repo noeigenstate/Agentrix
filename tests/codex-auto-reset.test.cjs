@@ -121,3 +121,131 @@ test('throughput and depleted-credit errors are not included-usage limit evidenc
   assert.equal(usageAtLimit({ ordinaryUsageAllowed: true, rateLimits: { rateLimitReachedType: 'rate_limit_reached' } }), false);
   assert.equal(usageAtLimit({ rateLimits: { rateLimitReachedType: 'workspace_member_usage_limit_reached' } }), true);
 });
+
+test('account switch during an in-flight reset starts a new request and drops stale late limits', async t => {
+  const f = fixture(t);
+  const gate1 = Promise.withResolvers(), gate2 = Promise.withResolvers(), started1 = Promise.withResolvers(), ready = Promise.withResolvers();
+  const seen = [];
+  let account = 1, calls = 0;
+  const limitsFor = (accountId, availableCount, usedPercent) => ({
+    accountId, ordinaryUsageAllowed: true,
+    rateLimits: { primary: { usedPercent, windowDurationMins: 300, resetsAt: Math.floor(Date.now() / 1000) + 3600 } },
+    rateLimitResetCredits: { availableCount },
+  });
+  const service = f.service({
+    read: async () => ({ resets: { left: 0, total: null }, limits: [], at: 1, source: 'Codex', resetQuery: { state: 'ready', at: 1 } }),
+    consume: async ({ claim }) => {
+      const call = ++calls;
+      if (call === 1) {
+        started1.resolve();
+        await gate1.promise;
+        const limits = limitsFor('acc-1', 1, 80);
+        return { status: 'redeemed', outcome: 'reset', remaining: 1, confirmed: true, idempotencyKey: claim('acc-1', limits), limits };
+      }
+      await gate2.promise;
+      const limits = limitsFor('acc-2', 3, 10);
+      return { status: 'redeemed', outcome: 'reset', remaining: 3, confirmed: true, idempotencyKey: claim('acc-2', limits), limits };
+    },
+  });
+  t.after(() => { gate1.resolve(); gate2.resolve(); service.dispose(); });
+  const watcher = service.watch(f.options, value => { seen.push(value); if (value.resetQuery?.state === 'ready') ready.resolve(); });
+  t.after(() => watcher.dispose());
+  await ready.promise;
+
+  const first = service.resetAtLimit(f.options, { atLimit: true, current: () => account === 1 });
+  await started1.promise;
+  account = 2;
+  const second = service.resetAtLimit(f.options, { atLimit: true, current: () => account === 2 });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(calls, 2);
+
+  gate2.resolve();
+  const res2 = await second;
+  assert.equal(res2.status, 'redeemed');
+  assert.equal(res2.remaining, 3);
+  assert.equal(seen.at(-1).resets?.left, 3);
+
+  gate1.resolve();
+  assert.equal((await first).status, 'redeemed');
+  assert.equal(seen.at(-1).resets?.left, 3);
+  assert.equal(seen.some(value => value.resets?.left === 1), false);
+});
+
+test('stale reset returning ineligible neither blocks the new account nor clears its pending entry', async t => {
+  const f = fixture(t);
+  const gate1 = Promise.withResolvers(), gate2 = Promise.withResolvers(), started1 = Promise.withResolvers();
+  let account = 1, calls = 0;
+  const service = f.service({
+    consume: async ({ claim, current }) => {
+      const call = ++calls;
+      if (call === 1) {
+        started1.resolve();
+        await gate1.promise;
+        return current() ? { status: 'redeemed', outcome: 'reset', remaining: 1, confirmed: true } : { status: 'ineligible' };
+      }
+      await gate2.promise;
+      if (!current()) return { status: 'ineligible' };
+      const limits = { accountId: 'acc-2', ordinaryUsageAllowed: true, rateLimitResetCredits: { availableCount: 4 } };
+      return { status: 'redeemed', outcome: 'reset', remaining: 4, confirmed: true, idempotencyKey: claim('acc-2', limits), limits };
+    },
+  });
+  t.after(() => { gate1.resolve(); gate2.resolve(); service.dispose(); });
+
+  const first = service.resetAtLimit(f.options, { atLimit: true, current: () => account === 1 });
+  await started1.promise;
+  account = 2;
+  const second = service.resetAtLimit(f.options, { atLimit: true, current: () => account === 2 });
+  gate1.resolve();
+  assert.equal((await first).status, 'ineligible');
+  assert.equal(calls, 2);
+
+  const secondPeer = service.resetAtLimit(f.options, { atLimit: true, current: () => account === 2 });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(calls, 2);
+
+  gate2.resolve();
+  const [res2, res2b] = await Promise.all([second, secondPeer]);
+  assert.equal(res2.status, 'redeemed');
+  assert.equal(res2.remaining, 4);
+  assert.equal(res2b.status, 'redeemed');
+  assert.equal(res2b.remaining, 4);
+});
+
+test('two concurrent sessions on the same account share one reset and claimReset still prevents double consume', async t => {
+  const f = fixture(t), service = f.service(); t.after(() => service.dispose());
+  const [first, second] = await Promise.all([
+    service.resetAtLimit(f.options, { atLimit: true, current: () => true }),
+    service.resetAtLimit(f.options, { atLimit: true, current: () => true }),
+  ]);
+  assert.equal(first.status, 'redeemed');
+  assert.equal(second.status, 'redeemed');
+  assert.equal(f.rows().filter(row => row.method === 'initialize').length, 1);
+  assert.equal(f.rows().filter(row => row.method.endsWith('/consume')).length, 1);
+
+  let stored, alive = true, calls = 0, consumed = 0;
+  const resetStorage = { read: () => stored, write: value => { stored = structuredClone(value); } };
+  const gate = Promise.withResolvers(), claimed = Promise.withResolvers();
+  const service2 = f.service({
+    resetStorage,
+    consume: async ({ claim }) => {
+      calls++;
+      const key = claim('same-backend-account', { rateLimits: { primary: { resetsAt: Math.floor(Date.now() / 1000) + 3600 } } });
+      if (!key) return { status: 'cooldown' };
+      consumed++;
+      claimed.resolve();
+      await gate.promise;
+      return { status: 'redeemed', outcome: 'reset', remaining: 1, confirmed: true, idempotencyKey: key };
+    },
+  });
+  t.after(() => { gate.resolve(); service2.dispose(); });
+  const a = service2.resetAtLimit(f.options, { atLimit: true, current: () => alive });
+  await claimed.promise;
+  alive = false;
+  const b = service2.resetAtLimit(f.options, { atLimit: true, current: () => true });
+  for (let i = 0; i < 10; i++) await Promise.resolve();
+  assert.equal(calls, 2);
+  assert.equal((await b).status, 'cooldown');
+  gate.resolve();
+  assert.equal((await a).status, 'redeemed');
+  assert.equal(consumed, 1);
+});

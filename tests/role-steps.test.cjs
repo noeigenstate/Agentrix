@@ -281,7 +281,7 @@ test('the feed draws a record step as its sentence and counts it as a project re
     lines(step('long_wait', {}, {}))[0],
     lines(step('reply_owner', {}, {}))[0],
   ], ['Starting roles together', 'Checking editable scope: Button', 'Checking editable scope', 'Waiving the risk check', 'Waiting on a long-running task', 'Replying to the owner']);
-  assert.equal(groupSummary(steps), '2 project record steps');
+  assert.equal(groupSummary(steps), 'Project record steps: 2');
   assert.deepEqual(lines(step('memory_search', { query: 'x' }, { available: false, reason: 'r' })), ['Searching the project record: x, but the project record is unavailable']);
 });
 

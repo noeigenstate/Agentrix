@@ -3,7 +3,7 @@ import { createPortal } from 'react-dom';
 import { Copy, FileText, Quotes } from '@phosphor-icons/react';
 import { t } from '../../shared/i18n';
 import { NativeToast } from '../native-session/NativeToast';
-import { keepsOwnMenu, linkPath, menuPlace, menuText, opensMenu, selectedWithin } from './message-menu';
+import { keepsOwnMenu, linkPath, menuPlace, menuText, onReaderScroll, opensMenu, selectedWithin } from './message-menu';
 import { isGeneratedPicture, isPicture } from './reply-links.ts';
 
 // link: the full path of the file a reply link right-clicked opens, copied by 复制路径 (复制图片路径 for a picture).
@@ -37,10 +37,10 @@ export function MessageMenu({ place, text, who, quote, onCopy, onClose }: {
       event.preventDefault(); event.stopPropagation();
       items[(target + items.length) % items.length].focus();
     };
-    const scrolled = () => onClose();
-    document.addEventListener('pointerdown', away); document.addEventListener('keydown', keys, true); document.addEventListener('scroll', scrolled, true);
+    const stopScroll = onReaderScroll(() => menu.current, onClose);
+    document.addEventListener('pointerdown', away); document.addEventListener('keydown', keys, true);
     return () => {
-      document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', keys, true); document.removeEventListener('scroll', scrolled, true);
+      document.removeEventListener('pointerdown', away); document.removeEventListener('keydown', keys, true); stopScroll();
       if (previous?.isConnected) previous.focus({ preventScroll: true });
     };
   }, []);

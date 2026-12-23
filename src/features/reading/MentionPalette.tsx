@@ -1,5 +1,6 @@
 import { Clock, File, Folder, X } from '@phosphor-icons/react';
 import { mentionHighlights } from './mention-tokens';
+import { memberLabel } from './room-mentions.ts';
 import type { MentionItem, useMentions } from './useMentions';
 import type { RoomMember } from '../../shared/room-types.ts';
 import { MARK_WORDS, memberMark, offlineWords } from '../../shared/member-state.ts';
@@ -30,7 +31,7 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
     return <div {...option} data-state={word} className={`reading-command reading-member is-${mark}`}>
       <div className="reading-member-mark" role="img" aria-label={word} title={word}><AgentMark agent={member.agent} model={member.model} />
         {mark === 'offline' ? <Clock className="reading-member-clock" size={9} weight="bold" /> : <i className="reading-member-dot" />}</div>
-      <span>{member.name}</span>
+      <span>{memberLabel(member, t)}</span>
     </div>;
   }
   const { file } = item, matched = new Set(mentionHighlights(file.path, mentions.query)), Icon = file.kind === 'dir' ? Folder : File;
@@ -43,9 +44,10 @@ function MentionOption({ item, index, mentions }: { item: MentionItem; index: nu
 
 // The members a message will go to, as marks at the start of the box: each one's model logo and name (no "@"), and a button that takes it away.
 export function MentionTargets({ targets, onRemove }: { targets: readonly RoomMember[]; onRemove: (seat: string) => void }) {
-  return <span className="reading-mention-targets" role="group" aria-label={t('发给')}>{targets.map(member => <span key={member.seat} className="reading-mention-target">
-    <AgentMark agent={member.agent} model={member.model} /><span>{member.name}</span>
-    <button type="button" title={t('不发给 {name}', { name: member.name })} aria-label={t('不发给 {name}', { name: member.name })}
+  return <span className="reading-mention-targets" role="group" aria-label={t('发给')}>
+    {targets.map(member => ({ member, name: memberLabel(member, t) })).map(({ member, name }) => <span key={member.seat} className="reading-mention-target">
+    <AgentMark agent={member.agent} model={member.model} /><span>{name}</span>
+    <button type="button" title={t('不发给 {name}', { name })} aria-label={t('不发给 {name}', { name })}
       onMouseDown={event => event.preventDefault()} onClick={() => onRemove(member.seat)}><X size={10} weight="bold" /></button>
   </span>)}</span>;
 }

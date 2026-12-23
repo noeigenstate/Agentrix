@@ -10,7 +10,7 @@ const pictureValues = require('../../picture-values.json');
 // file, a picture of an HTML page, a video to play, a small copy of the image. Cards are asked for only once they
 // scroll into view.
 // A remote image travels over the SSH connection in pieces the size the remote worker reads at once.
-const EXCERPT = 8 * 1024, REMOTE_IMAGE_BYTES = 16 * 1024 * 1024, REMOTE_CHUNK = 256 * 1024, DOCUMENT_BYTES = 2 * 1024 * 1024;
+const EXCERPT = 8 * 1024, REMOTE_IMAGE_BYTES = 16 * 1024 * 1024, REMOTE_CHUNK = 256 * 1024, DOCUMENT_BYTES = 2 * 1024 * 1024, VIDEO_CACHE_LIMIT = 16;
 // A remote image's bytes, read in the pieces the worker reads at once (read(offset, length) gives one as base64), and
 // refused before any is read when it is larger than a remote image card reads.
 async function remoteImageBytes(size, read) {
@@ -72,8 +72,27 @@ async function documentText(previews, project, file) {
 // an image (or null).
 function createFileCards({ previews, capture, shrink = () => null, shrinkBytes = () => null }) {
   const pictures = new Map();
+  const videos = new Map();
   const localPictures = new PictureThumbnails(shrink);
   let queue = Promise.resolve();
+  const videoUrl = (key, targetProject, relative, mime) => {
+    const cached = videos.get(key);
+    if (cached && (!previews.hasUrl || previews.hasUrl(cached.url))) {
+      videos.delete(key);
+      videos.set(key, cached);
+      return cached.url;
+    }
+    if (cached) videos.delete(key);
+    const opened = previews.open(targetProject, relative, 'video', mime);
+    videos.set(key, opened);
+    if (videos.size > VIDEO_CACHE_LIMIT) {
+      const oldest = videos.keys().next().value;
+      const stale = videos.get(oldest);
+      videos.delete(oldest);
+      if (stale?.previewId && (!previews.hasUrl || previews.hasUrl(stale.url))) previews.close?.(stale.previewId);
+    }
+    return opened.url;
+  };
   const picture = (key, project, relative) => {
     if (pictures.has(key)) return pictures.get(key);
     // Allocate the short-lived URL only when capturing, so queued cards cannot expire it.
@@ -112,8 +131,8 @@ function createFileCards({ previews, capture, shrink = () => null, shrinkBytes =
     if (!stat?.file) throw new Error(kind === 'image' ? '找不到这张图片。' : '这个文件没有预览卡片。');
     const read = (offset, length) => connection.request('read', { path: relative, offset, length });
     if (kind === 'markdown') return { kind, path: relative, excerpt: utf8(Buffer.from(await read(0, Math.min(EXCERPT, stat.size)), 'base64')) };
-    if (kind === 'video') return { kind, path: relative, url: previews.open(project, relative, 'video', VIDEO_TYPES[path.extname(relative).toLowerCase()]).url };
     const key = `${project.id}|${relative}|${stat.modifiedAt}|${stat.size}`;
+    if (kind === 'video') return { kind, path: relative, url: videoUrl(`video|${key}`, project, relative, VIDEO_TYPES[path.extname(relative).toLowerCase()]) };
     if (kind === 'html') return { kind, path: relative, picture: await picture(key, project, relative) };
     if (stat.size > REMOTE_IMAGE_BYTES) throw new Error('图片太大，无法预览。');
     return { kind, path: relative, remote: true, picture: await thumbnail(`image|${key}`, async () => shrinkBytes(await remoteImageBytes(stat.size, read))) };
@@ -145,8 +164,9 @@ function createFileCards({ previews, capture, shrink = () => null, shrinkBytes =
     const stat = await fs.stat(absolute);
     if (!stat.isFile()) throw new Error('这个文件没有预览卡片。');
     if (kind === 'markdown') return { kind, path: relative, excerpt: await readExcerpt(absolute, stat.size, EXCERPT) };
-    if (kind === 'video') return { kind, path: openingPath, url: previews.open(previewProject, relative, 'video', VIDEO_TYPES[path.extname(file).toLowerCase()]).url };
-    return { kind, path: openingPath, picture: await picture(`${project.id}|${project.path}|${absolute}|${stat.mtimeMs}|${stat.ctimeMs}|${stat.size}`, previewProject, relative) };
+    const key = `${project.id}|${project.path}|${absolute}|${stat.mtimeMs}|${stat.ctimeMs}|${stat.size}`;
+    if (kind === 'video') return { kind, path: openingPath, url: videoUrl(`video|${key}`, previewProject, relative, VIDEO_TYPES[path.extname(file).toLowerCase()]) };
+    return { kind, path: openingPath, picture: await picture(key, previewProject, relative) };
   };
 }
 

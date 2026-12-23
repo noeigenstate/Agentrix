@@ -23,6 +23,7 @@ export type RunStep = {
   said: string | null;   // say and report: the role's words, redacted, one line, at most textLimit
   detail: string | null; // run and check: the command; web: the query or address; search: the pattern; redacted, at most textLimit
   memory?: { call: 'remember'; key: string; summary: string; updated: boolean } | { call: 'recall'; key: string };
+  commandAt?: number;    // earliest running command start time when a command is displayed under a non-run/check act
 };
 
 export type StepEvent =
@@ -40,6 +41,7 @@ export type FoldOptions = {
 };
 
 export function emptyFold(): StepFold;
+export function evictIndex(steps: readonly RunStep[], allowRunning?: boolean): number;
 export function foldEvent(fold: StepFold, event: StepEvent, options: FoldOptions): StepFold;
 export function foldSteps(events: StepEvent[], options: FoldOptions, fold?: StepFold): StepFold;
 export function stepEvent(event: AgentEvent): StepEvent | null;

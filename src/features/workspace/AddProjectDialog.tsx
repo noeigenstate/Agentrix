@@ -3,6 +3,7 @@ import { ClockCounterClockwise, FolderSimple, Globe, X } from '@phosphor-icons/r
 import type { RecentProject, RecentSSH, Result, SSHInfo } from '../../shared/types';
 import { currentLanguage, t } from '../../shared/i18n';
 import { cliNames } from '../../shared/cli-names';
+import { showModalHeld } from './held-turns.ts';
 
 function openedAt(timestamp: number) {
   if (!timestamp) return '';
@@ -49,8 +50,9 @@ export function AddProjectDialog({ onClose, onAdded, onError }: { onClose: () =>
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   useEffect(() => {
-    dialog.current?.showModal();
+    const release = showModalHeld(dialog.current);
     window.agentrix.getSSHInfo().then(result => { if (result.ok) setInfo(result.value); }).catch(() => {});
+    return release;
   }, []);
   const add = async (request: () => Promise<Result<string | string[]>>) => {
     setBusy(true); setError('');

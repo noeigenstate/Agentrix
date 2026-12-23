@@ -54,9 +54,9 @@ function EditorGutter({ view, text, diff }: { view: EditorView; text: string; di
 
 // The editor shell: gutter, conflict layer and the textarea (children) mount together, so the view
 // hook attaches to the textarea as soon as it exists.
-// conflicts: findConflicts(text), read once by the file view for its status line too.
-export function CodeEditor({ editor, text, diff, conflicts, onResolve, children }: {
-  editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[];
+// conflicts: findConflicts(text), read once by the file view for its status line too. locked: the text cannot be changed now.
+export function CodeEditor({ editor, text, diff, conflicts, locked, onResolve, children }: {
+  editor: RefObject<HTMLTextAreaElement | null>; text: string; diff: GitDiff | null; conflicts: Conflict[]; locked: boolean;
   onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void; children: ReactNode;
 }) {
   const view = useEditorView(editor);
@@ -64,7 +64,7 @@ export function CodeEditor({ editor, text, diff, conflicts, onResolve, children 
   return <div className="file-editor">
     <EditorGutter view={view} text={text} diff={diff} />
     <div className="editor-surface">{find.matches.length > 0 && <FindLayer view={view} text={text} matches={find.matches} current={find.index} editor={editor} />}
-      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} onResolve={onResolve} />}{children}{find.bar}</div>
+      {conflicts.length > 0 && <ConflictLayer view={view} conflicts={conflicts} locked={locked} onResolve={onResolve} />}{children}{find.bar}</div>
   </div>;
 }
 
@@ -95,17 +95,31 @@ function useEditorFind(editor: RefObject<HTMLTextAreaElement | null>, text: stri
   const [open, setOpen] = useState(false), [query, setQuery] = useState(''), [matchCase, setMatchCase] = useState(false), [index, setIndex] = useState(-1);
   const input = useRef<HTMLInputElement>(null), from = useRef(0);
   const matches = useMemo(() => open ? findMatches(text, query, matchCase) : [], [open, text, query, matchCase]);
-  useEffect(() => { setIndex(matchFrom(matches, from.current)); }, [matches]);
-  useEffect(() => {
-    const node = editor.current, match = matches[index];
-    if (!open || !node || !match) return;
+  // Only a search and a step to another match select it. An edit finds the matches anew and leaves the caret where the owner types: selected, a match
+  // was overwritten by the next key. The one at or after the caret is then the next to show (`unseen`).
+  const searched = useRef(''), unseen = useRef(false);
+  const select = (match: Match | undefined) => {
+    const node = editor.current;
+    if (!node || !match) return;
     node.setSelectionRange(match.start, match.end);
     const style = getComputedStyle(node), line = parseFloat(style.lineHeight) || 24, y = (parseFloat(style.paddingTop) || 0) + rowOf(lineStarts(text), match.start) * line;
     if (y < node.scrollTop || y + line > node.scrollTop + node.clientHeight) node.scrollTop = y - node.clientHeight / 2;
     const x = (parseFloat(style.paddingLeft) || 0) + measureWidths(node, [text.slice(text.lastIndexOf('\n', match.start - 1) + 1, match.start)])[0];
     if (x < node.scrollLeft + 24 || x > node.scrollLeft + node.clientWidth - 80) node.scrollLeft = Math.max(0, x - node.clientWidth / 3);
-  }, [index, matches]);
-  const step = (direction: 1 | -1) => { const next = stepMatch(index, matches.length, direction); if (next >= 0) { from.current = matches[next].start; setIndex(next); } };
+  };
+  useEffect(() => {
+    const search = open ? `${matchCase}:${query}` : '', edited = search === searched.current;
+    searched.current = search; unseen.current = edited;
+    if (edited) from.current = editor.current?.selectionStart ?? 0;
+    const next = matchFrom(matches, from.current);
+    setIndex(next);
+    if (!edited) select(matches[next]);
+  }, [matches]);
+  const step = (direction: 1 | -1) => {
+    const next = unseen.current && direction > 0 ? index : stepMatch(index, matches.length, direction);
+    if (next < 0) return;
+    unseen.current = false; from.current = matches[next].start; setIndex(next); select(matches[next]);
+  };
   const show = () => {
     const node = editor.current;
     if (node) {
@@ -164,7 +178,9 @@ function FindLayer({ view, text, matches, current, editor }: { view: EditorView;
   return <div className="find-bands" aria-hidden="true">{bands}</div>;
 }
 
-function ConflictLayer({ view, conflicts, onResolve }: { view: EditorView; conflicts: Conflict[]; onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void }) {
+function ConflictLayer({ view, conflicts, locked, onResolve }: {
+  view: EditorView; conflicts: Conflict[]; locked: boolean; onResolve: (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => void;
+}) {
   const top = (line: number) => view.padding + line * view.line - view.top;
   const shown = conflicts.filter(conflict => top(conflict.end + 1) > -view.line && top(conflict.start) < view.height + view.line);
   const band = (from: number, to: number, className: string) => <i className={className} style={{ top: top(from), height: Math.max(0, to - from) * view.line }} />;
@@ -178,9 +194,9 @@ function ConflictLayer({ view, conflicts, onResolve }: { view: EditorView; confl
       {band(conflict.end, conflict.end + 1, 'conflict-marker incoming')}
     </span>)}</div>
     <div className="conflict-actions">{shown.map(conflict => <div key={conflict.start} role="group" aria-label={t('合并冲突（第 {line} 行）', { line: conflict.start + 1 })} style={{ top: top(conflict.start), height: view.line }}>
-      <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'current')}>{t('保留当前更改')}</button>
-      <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'incoming')}>{t('保留传入的更改')}</button>
-      <button type="button" onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'both')}>{t('保留双方')}</button>
+      <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'current')}>{t('保留当前更改')}</button>
+      <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'incoming')}>{t('保留传入的更改')}</button>
+      <button type="button" disabled={locked} onMouseDown={event => event.preventDefault()} onClick={() => onResolve(conflict, 'both')}>{t('保留双方')}</button>
     </div>)}</div>
   </>;
 }

@@ -1,4 +1,5 @@
 const { randomUUID } = require('node:crypto');
+const { isNativeError, isMap, isSet } = require('node:util/types');
 const { createEventStream } = require('../native-session/events.cjs');
 const { createNormalizer } = require('./normalize.cjs');
 const { TokenRates } = require('../agents/token-rate.cjs');
@@ -22,76 +23,303 @@ const { checkedVersion } = require('./executable.cjs');
 // How long a plan usage read waits for the CLI's answer (local reads the usage URL within 5 s; the channel adds its round trip).
 const PLAN_USAGE_TIMEOUT = 10000, SHELL_DELTA_MS = 50, USAGE_THROTTLE_MS = 750;
 const LIMIT_TERMINALS = new Set(['blocking_limit', 'rapid_refill_breaker', 'api_error']);
-const SECRET_MARKER = '<secret>', PENDING_PLAIN_LIMIT = 4;
+const SECRET_MARKER = '<secret>', PENDING_PLAIN_LIMIT = 4, MAX_TOJSON_DEPTH = 8, SECRET_SYNC_MS = 1000;
 
-// Single-pass secret redactor and streaming splitter. Overlapping secrets always match longest first
-// (leftmost on equal length), so chunked streaming and full-text redaction agree.
-function createSecretCleaner(secrets) {
-  let cachedCount = -1, groups = [];
-  const levels = () => {
-    if (cachedCount === secrets.size && groups.every(([, keys]) => keys.every(key => secrets.has(key)))) return groups;
-    const byLength = new Map();
-    let count = 0;
-    for (const key of secrets) {
-      if (typeof key !== 'string' || !key) continue;
-      const list = byLength.get(key.length) || [];
-      list.push(key);
-      byLength.set(key.length, list);
-      count++;
+function cleanValue(value, clean, seen = null, jsonDepth = 0) {
+  if (typeof value === 'string') return clean(value);
+  if (!value || typeof value !== 'object') return value;
+  if (seen?.has(value)) return seen.get(value);
+  if (typeof value.toJSON === 'function') {
+    if (jsonDepth >= MAX_TOJSON_DEPTH) return null;
+    const map = seen || new WeakMap();
+    map.set(value, null);
+    let json;
+    try { json = value.toJSON(); } catch { return null; }
+    if (json !== value) {
+      const cleaned = cleanValue(json, clean, map, jsonDepth + 1);
+      map.set(value, cleaned);
+      return cleaned;
     }
-    groups = [...byLength.entries()].sort((a, b) => b[0] - a[0]);
-    cachedCount = count;
-    return groups;
+    map.delete(value);
+  }
+  const map = seen || new WeakMap();
+  if (Array.isArray(value)) {
+    const next = new Array(value.length);
+    map.set(value, next);
+    for (let i = 0; i < value.length; i++) next[i] = cleanValue(value[i], clean, map, jsonDepth);
+    return next;
+  }
+  const next = {};
+  map.set(value, next);
+  for (const key in value) {
+    if (!Object.hasOwn(value, key)) continue;
+    const item = value[key];
+    if (item === undefined) continue;
+    const cleanKey = clean(key), cleanItem = cleanValue(item, clean, map, jsonDepth);
+    if (cleanKey === '__proto__') Object.defineProperty(next, cleanKey, { value: cleanItem, enumerable: true, writable: true, configurable: true });
+    else next[cleanKey] = cleanItem;
+  }
+  return next;
+}
+
+function overlapsMarker(token) {
+  if (token.includes(SECRET_MARKER)) return false;
+  if (SECRET_MARKER.includes(token)) return true;
+  for (let i = 1; i < SECRET_MARKER.length && i < token.length; i++) {
+    if (token.endsWith(SECRET_MARKER.slice(0, i)) || token.startsWith(SECRET_MARKER.slice(-i))) return true;
+  }
+  return false;
+}
+
+function orderSecretGroups(byLength, markerOverlap) {
+  const all = [...byLength.entries()].sort((a, b) => b[0] - a[0]);
+  if (!markerOverlap) return all;
+  const superGroups = [], restGroups = [];
+  for (const [length, keys] of all) {
+    const sup = keys.filter(key => key.includes(SECRET_MARKER));
+    const rest = keys.filter(key => !key.includes(SECRET_MARKER));
+    if (sup.length) superGroups.push([length, sup]);
+    if (rest.length) restGroups.push([length, rest]);
+  }
+  return [...superGroups, [SECRET_MARKER.length, [SECRET_MARKER]], ...restGroups];
+}
+
+function buildSecretGroups(secrets) {
+  const plainByLen = new Map(), allByLen = new Map(), seenPlain = new Set(), seenAll = new Set(), rawKeys = [];
+  let plainOverlap = false, allOverlap = false, hasEscaped = false;
+  const addTo = (map, seen, token, onOverlap) => {
+    if (!token || seen.has(token)) return;
+    seen.add(token);
+    if (overlapsMarker(token)) onOverlap();
+    const list = map.get(token.length) || [];
+    list.push(token);
+    map.set(token.length, list);
   };
-  function scan(raw, holdTail) {
-    if (!secrets.size || !raw) return { ready: raw, pending: '' };
-    const matched = [];
-    let bound = raw.length;
-    for (const [length, keys] of levels()) {
-      const next = [];
-      let m = 0, pos = 0;
-      const fillGap = end => {
-        while (pos + length <= end) {
-          let best = -1;
-          for (const key of keys) {
-            const idx = raw.indexOf(key, pos);
-            if (idx >= 0 && idx + length <= end && (best < 0 || idx < best)) best = idx;
-          }
-          if (best < 0) break;
-          next.push([best, best + length]);
-          pos = best + length;
+  for (const key of secrets) {
+    rawKeys.push(key);
+    if (typeof key !== 'string' || !key) continue;
+    addTo(plainByLen, seenPlain, key, () => { plainOverlap = true; });
+    addTo(allByLen, seenAll, key, () => { allOverlap = true; });
+    const escaped = JSON.stringify(key).slice(1, -1);
+    if (escaped !== key) {
+      hasEscaped = true;
+      addTo(allByLen, seenAll, escaped, () => { allOverlap = true; });
+      const doubleEscaped = JSON.stringify(escaped).slice(1, -1);
+      if (doubleEscaped !== escaped) addTo(allByLen, seenAll, doubleEscaped, () => { allOverlap = true; });
+    }
+  }
+  const plainGroups = orderSecretGroups(plainByLen, plainOverlap);
+  const allGroups = hasEscaped ? orderSecretGroups(allByLen, allOverlap) : plainGroups;
+  return { rawKeys, plainGroups, allGroups, hasEscaped };
+}
+
+function scanSecrets(raw, groups, holdTail) {
+  if (!groups.length || !raw) return { ready: raw, pending: '', matched: [], bound: raw ? raw.length : 0 };
+  const matched = [];
+  let bound = raw.length;
+  for (const [length, keys] of groups) {
+    const hasPrev = matched.length > 0, next = hasPrev ? [] : matched;
+    let m = 0, pos = 0;
+    const fillGap = end => {
+      while (pos + length <= end) {
+        let best = -1;
+        for (let i = 0; i < keys.length; i++) {
+          const idx = raw.indexOf(keys[i], pos);
+          if (idx >= 0 && idx + length <= end && (best < 0 || idx < best)) best = idx;
         }
-      };
+        if (best < 0) break;
+        next.push([best, best + length]);
+        pos = best + length;
+      }
+    };
+    if (hasPrev) {
       while (m < matched.length && matched[m][0] < bound) {
         fillGap(matched[m][0]); next.push(matched[m]); pos = matched[m][1]; m++;
       }
-      fillGap(bound);
-      if (holdTail) {
-        let nextBound = bound;
-        const start = Math.max(pos, bound - length + 1);
-        for (const key of keys) {
-          let p = start;
-          while (p < nextBound) {
-            p = raw.indexOf(key[0], p);
-            if (p < 0 || p >= nextBound) break;
-            const uncertain = p + length <= raw.length ? raw.startsWith(key, p) : key.startsWith(raw.slice(p));
-            if (uncertain) { nextBound = p; break; }
-            p++;
-          }
-        }
-        bound = nextBound;
-      }
-      matched.length = 0;
-      for (const span of next) if (span[1] <= bound) matched.push(span);
     }
-    let ready = '', cursor = 0;
-    for (const [start, end] of matched) { ready += raw.slice(cursor, start) + SECRET_MARKER; cursor = end; }
-    return { ready: ready + raw.slice(cursor, bound), pending: raw.slice(bound) };
+    fillGap(bound);
+    if (holdTail) {
+      let nextBound = bound;
+      const start = Math.max(pos, bound - length + 1);
+      for (let i = 0; i < keys.length; i++) {
+        const key = keys[i], first = key[0];
+        let p = start;
+        while (p < nextBound) {
+          p = raw.indexOf(first, p);
+          if (p < 0 || p >= nextBound) break;
+          const uncertain = p + length <= raw.length ? raw.startsWith(key, p) : key.startsWith(raw.slice(p));
+          if (uncertain) { nextBound = p; break; }
+          p++;
+        }
+      }
+      bound = nextBound;
+    }
+    if (hasPrev) {
+      matched.length = 0;
+      for (let i = 0; i < next.length; i++) if (next[i][1] <= bound) matched.push(next[i]);
+    } else if (bound < raw.length && matched.length) {
+      while (matched.length && matched[matched.length - 1][1] > bound) matched.pop();
+    }
   }
-  const clean = value => !secrets.size || typeof value !== 'string' || !value ? value : scan(value, false).ready;
-  clean.split = raw => scan(raw, true);
-  clean.finishPending = (raw, abort = false) => !raw ? '' : abort && raw.length > PENDING_PLAIN_LIMIT ? SECRET_MARKER : clean(raw);
+  if (!matched.length) return { ready: bound === raw.length ? raw : raw.slice(0, bound), pending: bound === raw.length ? '' : raw.slice(bound), matched, bound };
+  let ready = '', cursor = 0;
+  for (const [start, end] of matched) { ready += raw.slice(cursor, start) + SECRET_MARKER; cursor = end; }
+  return { ready: ready + raw.slice(cursor, bound), pending: bound === raw.length ? '' : raw.slice(bound), matched, bound };
+}
+
+function cleanJsonString(raw, fallback, cleanText) {
+  const trimmed = raw.trim();
+  const isContainer = trimmed.startsWith('{') && trimmed.endsWith('}') || trimmed.startsWith('[') && trimmed.endsWith(']');
+  const isString = !isContainer && trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"');
+  if (!isContainer && !isString) return fallback;
+  let parsed;
+  try { parsed = JSON.parse(raw); } catch { return fallback; }
+  if (isString) {
+    if (typeof parsed !== 'string') return fallback;
+    const inner = parsed.trim();
+    if (!(inner.startsWith('{') && inner.endsWith('}') || inner.startsWith('[') && inner.endsWith(']'))) return fallback;
+    const next = cleanText(parsed);
+    return next === parsed ? raw : JSON.stringify(next);
+  }
+  let changed = false;
+  const cleaned = cleanValue(parsed, text => {
+    const next = cleanText(text);
+    if (next !== text) changed = true;
+    return next;
+  });
+  if (!changed) return raw;
+  const serialized = JSON.stringify(cleaned);
+  try { if (JSON.stringify(JSON.parse(fallback)) === serialized) return fallback; } catch {}
+  return serialized;
+}
+
+// Single-pass secret redactor and streaming splitter. Overlapping secrets always match longest first
+// (leftmost on equal length), so chunked streaming and full-text redaction agree.
+function createSecretCleaner(secrets, refresh = null) {
+  let compiled = null;
+  const getCompiled = () => {
+    refresh?.();
+    if (compiled && compiled.rawKeys.length === secrets.size) {
+      let same = true;
+      for (let i = 0; i < compiled.rawKeys.length; i++) if (!secrets.has(compiled.rawKeys[i])) { same = false; break; }
+      if (same) return compiled;
+    }
+    return compiled = buildSecretGroups(secrets);
+  };
+  const pickGroups = (active, raw) => active.hasEscaped && raw.indexOf('\\') >= 0 ? active.allGroups : active.plainGroups;
+  const cleanWith = (value, active) => {
+    if (!active.plainGroups.length || typeof value !== 'string' || !value) return value;
+    const scanned = scanSecrets(value, pickGroups(active, value), false);
+    return scanned.ready === value ? value : cleanJsonString(value, scanned.ready, text => cleanWith(text, active));
+  };
+  const clean = value => typeof value !== 'string' || !value ? value : cleanWith(value, getCompiled());
+  clean.split = raw => !raw ? { ready: raw, pending: '', matched: [], bound: 0 } : scanSecrets(raw, pickGroups(getCompiled(), raw), true);
+  clean.finishPending = (raw, abort = false) => {
+    if (!raw) return '';
+    const active = getCompiled();
+    if (!active.plainGroups.length) return raw;
+    return abort && raw.length > PENDING_PLAIN_LIMIT ? SECRET_MARKER : cleanWith(raw, active);
+  };
+  clean.value = value => {
+    const active = getCompiled();
+    return active.plainGroups.length ? cleanValue(value, text => cleanWith(text, active)) : value;
+  };
   return clean;
+}
+
+function maskUrl(value, visit) {
+  const raw = value.href, cleaned = visit(raw);
+  let copy;
+  try { copy = new URL(cleaned); } catch { return cleaned; }
+  let changed = cleaned !== raw;
+  const cleanPart = text => {
+    if (!text) return text;
+    try {
+      const decoded = decodeURIComponent(text), next = visit(decoded);
+      return next === decoded ? text : next;
+    } catch { return visit(text); }
+  };
+  for (const field of ['username', 'password', 'pathname', 'hash']) {
+    const next = cleanPart(copy[field]);
+    if (next !== copy[field]) { copy[field] = next; changed = true; }
+  }
+  const params = [...copy.searchParams.entries()];
+  if (params.length) {
+    let paramsChanged = false;
+    const nextParams = params.map(([k, v]) => {
+      const nk = visit(k), nv = visit(v);
+      if (nk !== k || nv !== v) paramsChanged = true;
+      return [nk, nv];
+    });
+    if (paramsChanged) {
+      copy.search = '';
+      for (const [k, v] of nextParams) copy.searchParams.append(k, v);
+      changed = true;
+    }
+  }
+  return changed ? copy : value;
+}
+
+// An error with every secret masked in its message, stack, causes and other fields. An error may be frozen and its stack is text
+// already made, so what holds a secret is copied, keeping its class, name, code and cycles; one without any is returned itself.
+function maskError(error, clean) {
+  const copies = new Map();
+  let masked = false;
+  const copyProps = (source, target, keys) => {
+    for (const key of keys) {
+      let item;
+      try { item = source[key]; } catch { continue; }
+      if (item === undefined && !Object.hasOwn(source, key)) continue;
+      const enumerable = Object.prototype.propertyIsEnumerable.call(source, key);
+      Object.defineProperty(target, visit(key), { value: visit(item), enumerable, writable: true, configurable: true });
+    }
+  };
+  const visit = value => {
+    if (typeof value === 'string') {
+      const text = clean(value);
+      if (text !== value) masked = true;
+      return text;
+    }
+    if (!value || typeof value !== 'object') return value;
+    if (copies.has(value)) return copies.get(value);
+    const proto = Object.getPrototypeOf(value), list = Array.isArray(value), plain = proto === null || proto === Object.prototype;
+    if (!list && !plain) {
+      if (value instanceof URL || Object.prototype.toString.call(value) === '[object URL]' && typeof value.href === 'string') {
+        const keys = Reflect.ownKeys(value);
+        let copy = maskUrl(value, visit);
+        if (keys.length && typeof copy === 'object') {
+          if (copy === value) copy = new URL(value.href);
+          copies.set(value, copy);
+          copyProps(value, copy, keys);
+        } else copies.set(value, copy);
+        return copy;
+      }
+      if (isMap(value)) {
+        const copy = proto === Map.prototype ? new Map() : Object.setPrototypeOf(new Map(), proto);
+        copies.set(value, copy);
+        for (const [k, v] of Map.prototype.entries.call(value)) Map.prototype.set.call(copy, visit(k), visit(v));
+        copyProps(value, copy, Reflect.ownKeys(value));
+        return copy;
+      }
+      if (isSet(value)) {
+        const copy = proto === Set.prototype ? new Set() : Object.setPrototypeOf(new Set(), proto);
+        copies.set(value, copy);
+        for (const item of Set.prototype.values.call(value)) Set.prototype.add.call(copy, visit(item));
+        copyProps(value, copy, Reflect.ownKeys(value));
+        return copy;
+      }
+    }
+    const failure = !list && !plain && (isNativeError(value) || typeof value.message === 'string');
+    if (!list && !plain && !failure) return value;
+    const copy = list ? [] : failure ? Object.setPrototypeOf(new Error(), proto) : Object.create(proto);
+    copies.set(value, copy);
+    if (list) { for (const item of value) copy.push(visit(item)); return copy; }
+    // A class may keep these on its prototype (a DOMException does), where a copy cannot read them.
+    copyProps(value, copy, new Set([...Reflect.ownKeys(value), ...failure ? ['name', 'message', 'code', 'stack'] : []]));
+    return copy;
+  };
+  const copy = visit(error);
+  return masked ? copy : error;
 }
 
 // Coalesces !command stdout/stderr bursts into ~50ms incremental deltas with cross-chunk secret redaction.
@@ -149,10 +377,10 @@ function createShellDeltas(itemId, timers, publish, clean) {
 
 // Why this computer's Claude Code cannot run the session, in the words its start says.
 function cliFailure(error) {
-  const message = error.outdated ? 'Claude Code 版本过低，请升级到 2.1.317 或更高'
-    : error.unverified ? 'Claude Code 检查没有通过，无法通过 API 运行'
-      : error.code === 'native_cli_required' ? '未找到原生 Claude Code，无法通过 API 运行' : 'Claude API 会话无法启动。';
-  return error.code === 'native_cli_required' ? Object.assign(new Error(message), { code: error.code, beforeInput: true }) : startupFailure(error);
+  const message = error?.outdated ? 'Claude Code 版本过低，请升级到 2.1.317 或更高'
+    : error?.unverified ? 'Claude Code 检查没有通过，无法通过 API 运行'
+      : error?.code === 'native_cli_required' ? '未找到原生 Claude Code，无法通过 API 运行' : 'Claude API 会话无法启动。';
+  return error?.code === 'native_cli_required' ? Object.assign(new Error(message), { code: error.code, beforeInput: true }) : startupFailure(error);
 }
 async function waitWithin(task, milliseconds) {
   let timer;
@@ -178,7 +406,7 @@ function createClaudeSession(spec, emit, dependencies) {
   const outdated = run => run.keyVersion !== dependencies.credentialVersion?.() || !run.busy && !!run.key !== (dependencies.takesKey?.() ?? !!run.key);
   const stream = createEventStream(spec, emit, now), secrets = new Set();
   const sent = new Map(), results = new Set(), internalIds = new Set();
-  let active, opening, preparing, closing, sdk, executable, version = null, release = false, started = false, closed = false, stopping = false;
+  let active, opening, preparing, closing, sdk, executable, version = null, release = false, starting = false, started = false, closed = false, stopping = false;
   let providerId = spec.providerSessionId || null, state = 'starting', turnId = null;
   let apiObservedAt = null, limits = null, resultCost = 0, observedModel = null;
   let routingGeneration = 0, routing = null;
@@ -201,13 +429,33 @@ function createClaudeSession(spec, emit, dependencies) {
       shellControllers.delete(job);
     }
   }
-  const shells = new Map(), clean = createSecretCleaner(secrets);
+  let secretVersion = null, secretSyncedAt = -Infinity;
+  function syncSecret(force = false) {
+    if (typeof credentials?.read !== 'function') return;
+    const version = dependencies.secretVersion ? dependencies.secretVersion() : dependencies.credentialVersion?.();
+    if (version !== undefined) {
+      if (version === secretVersion) return;
+    } else if (!force && now() - secretSyncedAt < SECRET_SYNC_MS) return;
+    try {
+      const saved = credentials.read();
+      if (saved) secrets.add(saved);
+      if (version !== undefined) secretVersion = version;
+      secretSyncedAt = now();
+    } catch {}
+  }
+  const unlistenSecret = dependencies.onSecret?.(key => { if (typeof key === 'string' && key) secrets.add(key); });
+  const shells = new Map(), clean = createSecretCleaner(secrets, syncSecret);
+  function cleanError(error) {
+    syncSecret(true);
+    return secrets.size ? maskError(error, clean) : error;
+  }
   const cleanAbort = raw => {
+    syncSecret();
     if (!secrets.size || typeof raw !== 'string' || !raw) return raw;
     const { ready, pending } = clean.split(raw);
     return ready + clean.finishPending(pending, true);
   };
-  const rates = new TokenRates('claude'), tally = createTally();
+  const rates = new TokenRates('claude'), tally = createTally(clean);
   let rateUsage = { input: null, cachedInput: null, cacheWrite: null, output: null, reasoning: null, contextWindow: null, costUsdMicros: null, costEstimated: null };
   let lastUsageAt = -Infinity, usageTimer = null, usagePending = false;
   let replaying = false;
@@ -215,7 +463,7 @@ function createClaudeSession(spec, emit, dependencies) {
   const publish = (type, payload, extra) => {
     if (type === 'usage.updated') rateUsage = payload;
     // Only a session that holds a secret has one to mask: without one the payload goes on as it is, never changed here.
-    let cleaned = secrets.size ? JSON.parse(clean(JSON.stringify(payload))) : payload;
+    let cleaned = clean.value(payload);
     if (type === 'item.upsert' && cleaned.kind === 'user-message' && cleaned.content && !cleaned.content.internal
       && internalIds.has(cleaned.content.clientMessageId || extra?.itemId)) {
       cleaned = { ...cleaned, content: { ...cleaned.content, internal: true } };
@@ -223,7 +471,7 @@ function createClaudeSession(spec, emit, dependencies) {
     return stream.publish(type, cleaned, replaying ? { ...extra, silent: true } : extra);
   };
   const setState = (next, reason = null) => { state = next; publish('session.state', { state, reason }); };
-  const requests = createRequests({ publish, isActive: () => turnId !== null, state: next => { if (!closed && !stopping) setState(next); } });
+  const requests = createRequests({ publish, isActive: () => turnId !== null, state: next => { if (!closed && !stopping) setState(next); }, clean });
   const captureReply = emit.captureReply && ((itemId, update) => emit.captureReply(turnId, itemId, update));
   const normalize = createNormalizer(publish, clean, captureReply), policy = createPolicy(spec, audit);
   function publishRouting(run, observed) {
@@ -350,7 +598,9 @@ function createClaudeSession(spec, emit, dependencies) {
   async function stopForRouting(run) {
     const end = run && !run.closing && (run.busy || turnId) ? run.stoppedResult ??= Promise.withResolvers() : null;
     let stopped = false;
-    await waitWithin(Promise.all([interrupt(), end?.promise]).then(() => { stopped = true; }), spec.rpcTimeoutMs || 8000);
+    const task = Promise.all([interrupt(), end?.promise]).then(() => { stopped = true; });
+    task.catch(() => {});
+    await waitWithin(task, spec.rpcTimeoutMs || 8000);
     if (!stopped) throw new Error('interrupt_timeout');
   }
   function unknownInput(ids = sent.keys()) {
@@ -449,7 +699,7 @@ function createClaudeSession(spec, emit, dependencies) {
         }
         if (message.type === 'system' && message.subtype === 'init' && !message.parent_tool_use_id) {
           if (run.key && message.apiKeySource !== 'ANTHROPIC_API_KEY') throw billingIdentityError(message.apiKeySource);
-          run.initialized = true; run.init = initFacts(message); providerId = message.session_id; stream.provider(providerId);
+          run.initialized = true; run.init = initFacts(message, clean); providerId = message.session_id; stream.provider(providerId);
           apiObservedAt = now();
           onSession(providerId);
           observeInit(run, message);
@@ -471,8 +721,9 @@ function createClaudeSession(spec, emit, dependencies) {
           // ordinary transcript filter omits those; retain its reason only for
           // an explicitly observed compact followed by a failed final result.
           if (run.compactionStarted && message.type === 'assistant' && message.error && message.message?.model === '<synthetic>') {
-            run.compactFailure = (Array.isArray(message.message.content) ? message.message.content : [])
-              .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n').slice(0, 2000);
+            // Masked before it is cut: a secret cut short is no longer recognized.
+            run.compactFailure = clean((Array.isArray(message.message.content) ? message.message.content : [])
+              .filter(block => block.type === 'text' && typeof block.text === 'string').map(block => block.text).join('\n')).slice(0, 2000);
           }
         }
         consumed(run, message);
@@ -588,7 +839,7 @@ function createClaudeSession(spec, emit, dependencies) {
     } catch (error) {
       // close()/idle retirement may reject iteration with AbortError. Its accounting was already settled above.
       if (!run.closing) {
-        if (!closed) {
+        if (!closed && !stopping) {
           if (run.interruptedInputs) {
             if (!turnId) begin('automatic', null);
             normalize.flushPending();
@@ -604,7 +855,7 @@ function createClaudeSession(spec, emit, dependencies) {
     } finally {
       run.stoppedResult?.resolve();
       for (const id of run.shellInputs || []) delete shells.get(id)?.reject;
-      publish('context.compacting', { active: false });
+      if (!closed && !stopping && state !== 'stopped') publish('context.compacting', { active: false });
       cancelQuery(run, 'ended');
       if (active === run) active = null;
       if (idle && !closed && !stopping) setState('idle');
@@ -613,8 +864,9 @@ function createClaudeSession(spec, emit, dependencies) {
   // The saved conversation's messages, read where its CLI keeps them (an SSH session's on the server).
   const savedHistory = id => sessionHistory(sdk, spec, id, saved => remoteTranscript(remote.connection, saved, remoteAbort.signal));
   async function resumableHistory(allowFresh) {
-    if (!started || closed || !providerId && !allowFresh) throw new Error('resume_unavailable');
+    if (!started || closed || stopping || !providerId && !allowFresh) throw new Error('resume_unavailable');
     let history = providerId ? await savedHistory(providerId) : [];
+    if (closed || stopping) throw new Error('会话已停止。');
     const unusable = !history || !history.length || history.some(message => message.session_id !== providerId);
     // An SSH conversation the server no longer has (deleted, or another account's) is said once, and the session goes on in a new
     // one; the router then forgets the saved one.
@@ -634,32 +886,40 @@ function createClaudeSession(spec, emit, dependencies) {
       normalize.settleReplay();
     } finally { replaying = previous; }
   }
+  const closeRemote = () => { const current = remote; remote = null; current?.connection.close(); };
   async function start() {
-    if (closed || started) throw new Error('会话已停止。');
+    if (closed || stopping || started || starting) throw new Error('会话已停止。');
+    starting = true;
+    syncSecret(true);
     setState('starting');
     // A close during an await ran its cleanup before this start held the channel: the start ends it and goes no further.
-    const assertOpen = () => { if (closed || stopping) { remote?.connection.close(); throw new Error('会话已停止。'); } };
+    const assertOpen = () => { if (closed || stopping) { closeRemote(); throw new Error('会话已停止。'); } };
     try {
       if (spec.kind === 'ssh') {
         remote = await openRemote(spec, dependencies.launchRemote, remoteAbort.signal);
         assertOpen();
         executable = 'claude';
-      } else executable = await resolveExecutable({ env: spec.env || process.env });
+      } else {
+        executable = await resolveExecutable({ env: spec.env || process.env });
+        assertOpen();
+      }
       root = remote ? remote.root : localRoot();
       ({ version, release } = remote || (executable && executableVersion(executable)) || { version: null, release: false });
       if (!executable) throw Object.assign(new Error('未找到原生 Claude Code，无法通过 API 运行'), { code: 'native_cli_required' });
       sdk = await loadSdk(); assertOpen(); started = true; setState('idle');
       return { runtimeSessionId: spec.runtimeSessionId };
     } catch (error) {
+      // The start's own failure is the one to tell, whatever the channel's close says.
+      try { closeRemote(); } catch { }
       if (stopping || closed) throw new Error('会话已停止。');
-      const failure = spec.kind === 'ssh' ? remoteFailure(error) : cliFailure(error);
-      publish('error', { code: error.outdated ? 'native_cli_outdated' : failure.code, message: failure.message, retryable: false, willRetry: false, stage: 'startup' });
+      const failure = cleanError(spec.kind === 'ssh' ? remoteFailure(error) : cliFailure(error));
+      publish('error', { code: error?.outdated ? 'native_cli_outdated' : failure.code, message: failure.message, retryable: false, willRetry: false, stage: 'startup' });
       setState('failed', failure.code);
       throw failure;
-    }
+    } finally { starting = false; }
   }
   async function createQuery(prepareOnly = false) {
-    if (closed) throw new Error('会话已停止。');
+    if (closed || stopping) throw new Error('会话已停止。');
     // A saved key bills the API. Without one, or while the saved one is refused or cannot pay, the query runs on Claude
     // Code's own sign-in (a Pro or Max plan).
     const key = dependencies.takesKey?.() === false ? null : credentials.read() || null;
@@ -750,6 +1010,7 @@ function createClaudeSession(spec, emit, dependencies) {
   async function panel(command, images, clientMessageId) {
     if (images.length) throw new Error('命令不能附带图片。');
     if (closed || stopping || !started || ['failed', 'stopped'].includes(state)) throw new Error('会话已停止。');
+    syncSecret(true);
     const read = command === 'context' || command === 'status' ? async () => {
       const generation = routingGeneration;
       const context = await (await optionsQuery(true)).query.getContextUsage();
@@ -757,11 +1018,11 @@ function createClaudeSession(spec, emit, dependencies) {
       return context;
     } : null;
     // The question itself may be what creates the query, so what the query tells is read after it: a session with no query is lazy, not disconnected.
-    const local = await panelAnswer(command, { read, tally, summary: usage.summary?.() ?? {}, limits,
+    const local = await panelAnswer(command, { read, tally, summary: usage.summary?.() ?? {}, limits, clean,
       session: () => ({ model: observedModel, effort: spec.effort || null, cwd: spec.cwd || null, sessionId: providerId, init: active?.init,
         connection: active ? connection() : { kind: 'unknown' } }) });
     if (closed || stopping) throw new Error('会话已停止。');
-    return { clientMessageId, status: 'consumed', local: JSON.parse(clean(JSON.stringify(local))) };
+    return { clientMessageId, status: 'consumed', local: clean.value(local) };
   }
   async function send({ clientMessageId, text, images = [], roomNote, internal }, shellContent) {
     if (!shellContent && spec.owner !== 'dispatch' && routingText(text)) throw routingOwned();
@@ -853,6 +1114,7 @@ function createClaudeSession(spec, emit, dependencies) {
     normalize.flushPending();
     remoteAbort.abort();
     closing = (async () => {
+      if (opening) cancelQuery(opening, 'stop');
       await stopShells();
       if (opening) cancelQuery(opening, 'stop');
       if (preparing) await preparing.catch(() => {});
@@ -869,17 +1131,17 @@ function createClaudeSession(spec, emit, dependencies) {
         await waitWithin(result.promise, 750);
       }
       // Full retirement owns cleanup; ordinary Stop still preserves live background work.
-      let backgroundError;
-      try { await stopBackground(); } catch (error) { backgroundError = error; }
+      let failure;
+      try { await stopBackground(); } catch (error) { failure = error; }
       closed = true;
       if (run) cancelQuery(run, 'stop');
       tellConsumed();
       for (const [id, status] of sent) if (status !== 'consumed') receipt(id, status === 'queued' ? 'rejected' : 'unknown');
       if (!disconnected) setState('stopped');
       if (run) await waitWithin(run.task.catch(() => {}), 1500);
-      remote?.connection.close();
-      if (backgroundError) throw backgroundError;
-    })();
+      try { closeRemote(); } catch (error) { failure ??= error; }
+      if (failure) throw cleanError(failure);
+    })().finally(() => unlistenSecret?.());
     return closing;
   }
   async function stopBackground() {
@@ -889,7 +1151,9 @@ function createClaudeSession(spec, emit, dependencies) {
     // to stop them and wait for its receipts before retiring that process. A helper launched by a background Bash is part of that task.
     let timer;
     try {
-      await Promise.race([Promise.all([...run.background.keys()].map(id => run.query.stopTask(id))), new Promise((_, reject) => {
+      const stopAll = Promise.all([...run.background.keys()].map(id => run.query.stopTask(id)));
+      stopAll.catch(() => {});
+      await Promise.race([stopAll, new Promise((_, reject) => {
         timer = setTimeout(() => reject(new Error('background_stop_unconfirmed')), 3000);
       })]);
       const deadline = Date.now() + 3000;
@@ -897,7 +1161,7 @@ function createClaudeSession(spec, emit, dependencies) {
       if (run.background.size) throw new Error('background_stop_unconfirmed');
     } finally { clearTimeout(timer); }
   }
-  const optionsSnapshot = () => ({ model: observedModel, effort: spec.effort || 'high', fast: spec.fast === true });
+  const optionsSnapshot = () => ({ model: observedModel ? clean(String(observedModel)) : null, effort: spec.effort || 'high', fast: spec.fast === true });
   async function optionsQuery(observation = false) {
     if (closed || stopping || !started) throw new Error('会话已停止。');
     if (active?.closing) await active.task;
@@ -916,14 +1180,16 @@ function createClaudeSession(spec, emit, dependencies) {
     } catch { return null; } finally { clearTimeout(timer); }
   }
   async function models() {
-    const run = await optionsQuery();
+    syncSecret(true);
     try {
+      const run = await optionsQuery();
       const rows = (await run.query.supportedModels()).map(row => ({ value: clean(String(row.resolvedModel || row.value)),
         ...(row.resolvedModel && row.value !== row.resolvedModel ? { alias: clean(String(row.value)) } : {}), displayName: clean(String(row.displayName)),
-        description: clean(String(row.description || '')), efforts: row.supportedEffortLevels || [], fast: row.supportsFastMode === true }));
-      if (observedModel && !rows.some(row => row.value === observedModel)) rows.push({ value: observedModel, displayName: observedModel, description: '', efforts: [], fast: false });
+        description: clean(String(row.description || '')), efforts: (row.supportedEffortLevels || []).map(v => typeof v === 'string' ? clean(v) : v), fast: row.supportsFastMode === true }));
+      const current = observedModel ? clean(String(observedModel)) : null;
+      if (current && !rows.some(row => row.value === current)) rows.push({ value: current, displayName: current, description: '', efforts: [], fast: false });
       return [...new Map(rows.map(row => [row.value, row])).values()];
-    } catch (error) { error.message = clean(error.message); throw error; }
+    } catch (error) { throw cleanError(error); }
   }
   function applyRouting({ model, effort, fast }) {
     if (closed || stopping) return Promise.reject(new Error('会话已停止。'));
@@ -984,7 +1250,8 @@ function createClaudeSession(spec, emit, dependencies) {
       if (previous.command !== command) throw new Error('消息标识已用于其他命令。');
       return previous.task;
     }
-    if (state !== 'idle' || shellAbort || closed || preparing || routing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
+    if (closed || stopping) throw new Error('会话已停止。');
+    if (state !== 'idle' || shellAbort || preparing || routing) throw new Error('当前正在工作，请等待空闲后再运行命令。');
     if (shells.size >= 2000) {
       const oldest = [...shells].find(([, entry]) => entry.settled && !entry.reject);
       if (!oldest) throw new Error('会话消息过多，请启动新会话。');
@@ -992,9 +1259,7 @@ function createClaudeSession(spec, emit, dependencies) {
     }
     // A command can run before the first query, or bill the plan while a key is saved: its output hides that key all the same.
     // It needs no key itself, so one that cannot be read must not stop it.
-    let savedKey = null;
-    try { savedKey = credentials?.read(); } catch {}
-    if (savedKey) secrets.add(savedKey);
+    syncSecret(true);
     shellAbort = new AbortController();
     let savedOutput = '', savedExitCode = null, notified = false, abandoned = false;
     const itemId = `shell:${clientMessageId}`, abort = shellAbort;
@@ -1005,7 +1270,6 @@ function createClaudeSession(spec, emit, dependencies) {
       savedOutput = output; savedExitCode = exitCode;
       publish('item.upsert', { kind: 'command', status, content: { command, cwd: spec.cwd, output, exitCode, ...extra } }, { itemId });
     };
-    // Whole sentences, so the translation table holds each notice exactly as it is shown.
     const notSent = '命令已执行，但输出未发送给模型。请检查 API 后重试。';
     const rejected = (error, { completedTurn = false } = {}) => {
       if (!notified) {
@@ -1018,41 +1282,38 @@ function createClaudeSession(spec, emit, dependencies) {
       return new Error(notSent + (detail && detail !== notSent ? '\n' + detail : ''));
     };
     card('running'); setState('running');
-    // The owner's own command: the session's env without the planner's shims (shellEnv), so a typed claude is the real CLI. An SSH
-    // project's runs on the server, in its folder, on the environment the server's Claude Code runs on.
     const run = remote ? remoteShell(remote.connection) : runCommand;
-    const task = run({ cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal, clean,
-      output: chunk => deltas.push(chunk, (full, piece) => { savedOutput = full ?? savedOutput + piece; }) }).then(async result => {
+    const runOpts = { cwd: spec.cwd, env: spec.shellEnv || spec.env || process.env, command, signal: abort.signal, clean,
+      output: chunk => deltas.push(chunk, (full, piece) => { savedOutput = full ?? savedOutput + piece; }) };
+    const task = (() => { try { return Promise.resolve(run(runOpts)); } catch (error) { return Promise.reject(error); } })().then(async result => {
+      syncSecret(true);
       const aborted = result.exitCode === null || abort.signal.aborted;
       deltas.stop({ abort: aborted });
-      job.closed = result.closed;
-      job.returned = true;
+      job.closed = result.closed; job.returned = true;
       void result.closed.then(() => shellControllers.delete(job));
       if (closed || abandoned) return { exitCode: result.exitCode };
       const rawOutput = result.combined ?? result.stdout + result.stderr;
       card(result.exitCode === 0 ? 'completed' : result.exitCode === null ? 'interrupted' : 'failed', aborted ? cleanAbort(rawOutput) : rawOutput, result.exitCode);
       if (!abort.signal.aborted && result.exitCode !== null) {
-        // Terminal success rows omit initial empty lines and trailing whitespace,
-        // while preserving leading spaces; raw streams and card output stay intact.
         const merged = result.exitCode === 0 && typeof result.combined === 'string';
-        const stdout = merged ? result.combined.replace(/^[\r\n]+/, '').trimEnd() : result.stdout, stderr = merged ? '' : result.stderr;
+        const stdout = clean(merged ? result.combined.replace(/^[\r\n]+/, '').trimEnd() : result.stdout);
+        const stderr = clean(merged ? '' : result.stderr);
         const delivery = await send({ clientMessageId, text: '!' + command }, [
-        { type: 'text', text: `<bash-input>${command}</bash-input>\n` },
-        { type: 'text', text: `<bash-stdout>${stdout || (!stderr ? '(Bash completed with no output)' : '')}</bash-stdout><bash-stderr>${stderr}</bash-stderr>` },
+          { type: 'text', text: `<bash-input>${clean(command)}</bash-input>\n` },
+          { type: 'text', text: `<bash-stdout>${stdout || (!stderr ? '(Bash completed with no output)' : '')}</bash-stdout><bash-stderr>${stderr}</bash-stderr>` },
         ]);
         if (delivery.status === 'rejected') throw new Error(notSent);
       }
       return { exitCode: result.exitCode };
     }).catch(error => {
       deltas.stop({ abort: true });
-      if (closed || abandoned) throw error;
+      if (closed || abandoned) throw cleanError(error);
       if (job.returned) throw rejected(error);
       card('failed', cleanAbort(savedOutput));
-      throw error;
+      throw cleanError(error);
     }).finally(() => {
       deltas.stop();
       shells.get(clientMessageId).settled = true;
-      // A command that never started has nothing left to stop: only a returned one stays until its process has closed.
       if (!job.returned) shellControllers.delete(job);
       if (!sent.has(clientMessageId)) delete shells.get(clientMessageId)?.reject;
       if (shellAbort === abort) shellAbort = null;
@@ -1067,22 +1328,24 @@ function createClaudeSession(spec, emit, dependencies) {
     tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
     runOptions, applyRouting, models, planUsage, shell,
     async commands(fallback = []) {
-      if (closed) return [];
-      // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them,
-      // so the list prepares the query that reports them, as the model list does.
-      if (remote && !active && started && !stopping) await optionsQuery(true).catch(() => {});
-      const run = active;
-      if (!run || run.closing) return claudeCommands(null, fallback);
-      let rows;
-      try { rows = await run.query.supportedCommands?.(); } catch { }
-      if (active !== run || run.closing) return claudeCommands(null, fallback);
-      let current = run.commands ?? rows ?? run.slashCommands?.map(name => ({ name }));
-      if (!run.commands && Array.isArray(current) && run.slashCommands) {
-        const names = new Set(run.slashCommands.map(name => String(name).replace(/^\//, '')));
-        current = current.filter(row => row && names.has(String(row.name).replace(/^\//, '')));
-      }
-      return claudeCommands(Array.isArray(current) ? current : null, fallback, run.terminalCommands)
-        .map(row => ({ ...row, description: clean(row.description) }));
+      if (closed || stopping) return [];
+      syncSecret(true);
+      try {
+        // An SSH project's commands are the server's (its project and user command files, its skills): only its CLI can list them,
+        // so the list prepares the query that reports them, as the model list does.
+        if (remote && !active && started && !stopping) await optionsQuery(true).catch(() => {});
+        const run = active;
+        if (!run || run.closing) return claudeCommands(null, fallback, null, clean);
+        let rows;
+        try { rows = await run.query.supportedCommands?.(); } catch { }
+        if (active !== run || run.closing) return claudeCommands(null, fallback, null, clean);
+        let current = run.commands ?? rows ?? run.slashCommands?.map(name => ({ name }));
+        if (!run.commands && Array.isArray(current) && run.slashCommands) {
+          const names = new Set(run.slashCommands.map(name => String(name).replace(/^\//, '')));
+          current = current.filter(row => row && names.has(String(row.name).replace(/^\//, '')));
+        }
+        return claudeCommands(Array.isArray(current) ? current : null, fallback, run.terminalCommands, clean);
+      } catch (error) { throw cleanError(error); }
     },
     // An idle query whose key was cleared or replaced, or whose route changed, ends here, so no automatic turn bills the
     // old credential; the next message opens one with the current credentials (or Claude Code's own sign-in).
@@ -1100,13 +1363,16 @@ function createClaudeSession(spec, emit, dependencies) {
     },
     // The saved conversation drawn from its transcript alone, so the owner reads it without waiting for a CLI to start.
     async replayHistory({ silent = spec.silentReplay === true } = {}) {
+      syncSecret(true);
       replay(await resumableHistory(false), silent);
       return { providerSessionId: providerId };
     },
     async prepareResume({ allowFresh = false, silent = spec.silentReplay === true } = {}) {
+      syncSecret(true);
       // Read the actual persisted chain, then initialize a real resumed CLI with an empty input queue.
       const history = await resumableHistory(allowFresh);
       await prepare(true);
+      if (closed || stopping) throw new Error('会话已停止。');
       replay(history, silent);
       return { providerSessionId: providerId };
     },

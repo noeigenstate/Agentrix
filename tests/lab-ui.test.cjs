@@ -754,7 +754,7 @@ test('English results translate persisted engine errors and sampling explanation
     const out = html(React.createElement(ProjectStep, { projects: [{ id: 'p1', name: 'agentrix' }], projectId: 'p1', preferShortComplex: true,
       panel: { sample: { tasks: [task('t1', 'core')], loading: false, error: null, exhausted: false }, size: 3, range: { min: 1, max: 10, standard: 3 }, onSize() {}, onShuffle() {}, onRetry() {} },
       onProject() {}, onPrefer() {} }));
-    assert.match(out, /Across 2 modules · 40 lines changed/); assert.doesNotMatch(out, /跨 2 个模块/);
+    assert.match(out, /Modules: 2 · lines changed: 40/); assert.doesNotMatch(out, /跨 2 个模块/);
   } finally { applyLanguage('zh'); }
 });
 

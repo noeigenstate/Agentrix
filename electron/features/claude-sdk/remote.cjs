@@ -18,7 +18,7 @@ async function openRemote(spec, launchRemote, signal) {
     launched.root = answer?.root === true;
     launched.version = typeof answer?.version === 'string' ? answer.version : null;
     launched.release = answer?.release === true;
-  } catch (error) { launched.connection.close(); throw error; }
+  } catch (error) { try { launched.connection.close()?.catch?.(() => {}); } catch { } throw error; }
   // The lead's mode is the pane's as its channel last applied it (ssh/routing.cjs), as a local lead's is its bootstrap sidecar's.
   Object.assign(spec, { cwd: launched.cwd, context: launched.context || '', roleServer: launched.roleServer,
     sessionMode: () => launched.connection.appliedRouting?.conductor === true ? 'conductor' : 'native' });
@@ -117,9 +117,12 @@ async function shortPlanUsage(remote, loadSdk) {
   }
 }
 
+const CANCEL_ERROR_NAMES = new Set(['AbortError', 'CancelError', 'CanceledError', 'CancelledError', 'CancellationError']);
 function remoteFailure(error) {
   const message = FAILURES[error?.code] || (typeof error?.message === 'string' && error.message.trim()) || 'Claude API 会话无法启动。';
-  return Object.assign(new Error(message), { code: error?.code || 'ssh_start_failed', beforeInput: true });
+  const failure = Object.assign(new Error(message), { code: error?.code || 'ssh_start_failed', beforeInput: true });
+  if (CANCEL_ERROR_NAMES.has(error?.name)) failure.name = error.name;
+  return failure;
 }
 
 module.exports = { openRemote, checkRemote, remoteTranscript, remoteFailure, remoteClaudeLimits };

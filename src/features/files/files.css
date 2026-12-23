@@ -245,7 +245,8 @@ button.remote-files-name:hover > span { text-decoration: underline; }
 .conflict-marker.incoming { background: #3f8cff5c; }
 .conflict-actions > div { position: absolute; right: 14px; display: flex; align-items: center; gap: 8px; }
 .conflict-actions button { pointer-events: auto; padding: 1px 8px; border: 1px solid var(--border); border-radius: 8px; font-size: 11px; line-height: 1.6; color: var(--text-1); background: var(--bg-input); cursor: pointer; }
-.conflict-actions button:hover { background: var(--bg-hover); }
+.conflict-actions button:hover:not(:disabled) { background: var(--bg-hover); }
+.conflict-actions button:disabled { color: var(--text-disabled); cursor: not-allowed; }
 /* Ctrl+F: the find bar over the editor's top right, and every match marked behind the text, the current one brighter. */
 .find-bands i { position: absolute; border-radius: 2px; background: #ffffff26; }
 .find-bands i.is-current { background: #ffffff59; box-shadow: inset 0 0 0 1px var(--text-1); }

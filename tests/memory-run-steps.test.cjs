@@ -101,6 +101,79 @@ test('past 300 steps the earliest neighbouring learn steps merge into one; with 
   } finally { db.close(); }
 });
 
+test('boundRunSteps skips running steps when merging learn steps and evicting, while still capping total steps at 300', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename);
+  try {
+    startRun(db, 'run-skip-merge');
+    const learn = [
+      step('l0', T, 'read', 'learn', { area: 'a', items: ['0.ts'] }),
+      step('l1', T + 1, 'read', 'learn', { status: 'running', endedAt: null, area: 'a', items: ['1.ts'] }),
+      step('l2', T + 2, 'read', 'learn', { area: 'b', items: ['2.ts'] }),
+      step('l3', T + 3, 'read', 'learn', { area: 'c', items: ['3.ts'] }),
+    ];
+    const runs = Array.from({ length: 298 }, (_, i) => step('c' + i, T + 10 + i, 'run', 'command', { status: 'ok' }));
+    appendRunSteps(db, 'run-skip-merge', [...learn, ...runs]);
+    let view = createMemoryReader(db).runView('run-skip-merge');
+    assert.equal(view.steps.length, 300);
+    assert.deepEqual(view.steps.slice(0, 3).map(item => [item.id, item.status, item.count]), [['l1', 'running', 1], ['l2', 'done', 2], ['c0', 'ok', 1]]);
+    assert.equal(view.omitted, 1, 'l2+l3 merged by 1 and earliest finished l0 evicted, leaving running l1 intact');
+
+    startRun(db, 'run-skip-evict');
+    const active = step('cmd-live', T, 'run', 'command', { status: 'running', endedAt: null });
+    const finished = Array.from({ length: 305 }, (_, i) => step('f' + i, T + 1 + i, 'run', 'command', { status: 'ok' }));
+    appendRunSteps(db, 'run-skip-evict', [active, ...finished]);
+    view = createMemoryReader(db).runView('run-skip-evict');
+    assert.equal(view.steps.length, 300);
+    assert.equal(view.steps[0].id, 'cmd-live');
+    assert.equal(view.steps[0].status, 'running');
+    assert.equal(view.steps[1].id, 'f6');
+    assert.equal(view.omitted, 6);
+
+    // Even when running steps alone exceed 300, total stored steps never exceed 300.
+    startRun(db, 'run-all-running');
+    const allRunning = Array.from({ length: 303 }, (_, i) => step('r' + i, T + i, 'run', 'command', { status: 'running', endedAt: null }));
+    const first = appendRunSteps(db, 'run-all-running', allRunning);
+    view = createMemoryReader(db).runView('run-all-running');
+    assert.equal(view.steps.length, 300);
+    assert.equal(view.omitted, 3);
+    // Re-updating an already evicted step does not churn writes, bump revision or recount omitted.
+    const repeat = appendRunSteps(db, 'run-all-running', [{ ...allRunning[0], detail: 'updated after eviction' }]);
+    const viewAfter = createMemoryReader(db).runView('run-all-running');
+    assert.deepEqual([repeat.revision, viewAfter.omitted, viewAfter.steps.some(item => item.id === 'r0')], [first.revision, 3, false]);
+
+    // Finished eviction follows earliest endedAt, matching run-steps.mjs.
+    startRun(db, 'run-evict-order');
+    const slowEarly = step('slow', T, 'run', 'command', { status: 'ok', endedAt: T + 9000 });
+    const fastLater = Array.from({ length: 300 }, (_, i) => step('fast' + i, T + 10 + i, 'run', 'command', { status: 'ok', endedAt: T + 10 + i }));
+    appendRunSteps(db, 'run-evict-order', [slowEarly, ...fastLater]);
+    view = createMemoryReader(db).runView('run-evict-order');
+    assert.deepEqual([view.steps.length, view.steps[0].id, view.steps[1].id, view.omitted], [300, 'slow', 'fast1', 1]);
+  } finally { db.close(); }
+});
+
+test('runView shows leftover running steps as done with the run end time once the run has ended', t => {
+  const { filename } = location(t);
+  const db = openMemoryDb(filename);
+  try {
+    const writer = startRun(db, 'run-settle');
+    const doneStep = step('s1', T + 1, 'read', 'learn', { endedAt: T + 2 });
+    const runningCmd = step('s2', T + 3, 'run', 'command', { status: 'running', endedAt: null });
+    const skewedCmd = step('s3', T + 100, 'run', 'command', { status: 'running', endedAt: null });
+    appendRunSteps(db, 'run-settle', [doneStep, runningCmd, skewedCmd]);
+    const liveView = createMemoryReader(db).runView('run-settle');
+    assert.deepEqual(liveView.steps.map(item => [item.id, item.status, item.endedAt]), [
+      ['s1', 'done', T + 2], ['s2', 'running', null], ['s3', 'running', null],
+    ]);
+
+    writer.finalizeRun({ run_id: 'run-settle', reason: 'exit', answer_text: 'Done.', ended_at: T + 50 });
+    const endedView = createMemoryReader(db).runView('run-settle');
+    assert.deepEqual(endedView.steps.map(item => [item.id, item.status, item.endedAt]), [
+      ['s1', 'done', T + 2], ['s2', 'done', T + 50], ['s3', 'done', T + 100],
+    ]);
+  } finally { db.close(); }
+});
+
 test('a finished run counts edits and checks from its handback records; old, unstarted and unknown runs say why they have no steps', t => {
   const { filename } = location(t);
   const db = openMemoryDb(filename);
@@ -221,4 +294,10 @@ test('the window reads a run through the main memory host; an SSH project answer
   assert.equal(await read('local', 'no-such-run'), null);
   assert.equal(await read('local', '../bad id'), null);
   assert.deepEqual(await read('remote', 'run-h'), { runId: 'run-h', missing: 'remote' });
+
+  // Main memory forwards optional removed ids to the worker thread, including removed-only batches.
+  assert.ok(await memory.appendRunSteps('run-g', [step('b', T + 1, 'run', 'command', { status: 'running', endedAt: null })], { project: projects.local, cwd }));
+  assert.deepEqual((await read('local', 'run-g')).steps.map(item => item.id), ['a', 'b']);
+  assert.ok(await memory.appendRunSteps('run-g', [], { project: projects.local, cwd, removed: ['b'] }));
+  assert.deepEqual((await read('local', 'run-g')).steps.map(item => item.id), ['a']);
 });

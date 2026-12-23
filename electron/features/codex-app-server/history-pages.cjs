@@ -38,18 +38,43 @@ function itemDropKey(turn, item, index, size) {
   return `anon:${index}:${size}`;
 }
 
-function isLiveTurn(turn, isHead, live, historyTurnIds) {
+const TERMINAL_TURN_STATUS = new Set(['completed', 'failed', 'interrupted']);
+const usedLiveList = usedLive => usedLive?.size ? [...usedLive].sort((a, b) => a - b) : [];
+
+function isLiveTurn(turn, { isHead = false, inLivePrefix = false, usedLive = null, notLoaded = false } = {}, live, historyTurnIds) {
   if (!turn || !live) return false;
-  if (typeof turn.id === 'string' && turn.id && live.turnIds?.has(turn.id)) return true;
   const items = turn.items || [];
-  for (const item of items) {
-    if (typeof item?.id === 'string' && item.id && live.itemIds?.has(item.id)) return true;
-    if (item?.type === 'userMessage' && typeof item.clientId === 'string' && item.clientId && live.clientIds?.has(item.clientId)) return true;
+  const records = typeof turn.id === 'string' && turn.id ? live.turnsById?.(turn.id) : null;
+  if (!notLoaded) {
+    for (const item of items) {
+      if (typeof item?.id === 'string' && item.id && live.itemIds?.has(item.id)) {
+        if (usedLive && records) for (const rec of records) if (rec.itemIds.has(item.id)) usedLive.add(rec.key);
+        return true;
+      }
+      if (item?.type === 'userMessage' && typeof item.clientId === 'string' && item.clientId && live.clientIds?.has(item.clientId)) {
+        if (usedLive && records) for (const rec of records) if (rec.clientIds.has(item.clientId)) usedLive.add(rec.key);
+        return true;
+      }
+    }
   }
-  if (!live.isStarting?.()) return false;
+  if (!notLoaded && inLivePrefix && records?.length) {
+    const nonTerminal = typeof turn.status === 'string' && !!turn.status && !TERMINAL_TURN_STATUS.has(turn.status);
+    const userFps = nonTerminal && live.echoFingerprint
+      ? items.filter(item => item?.type === 'userMessage').map(item => live.echoFingerprint(item.content || []))
+      : [];
+    for (const rec of records) {
+      if (usedLive?.has(rec.key)) continue;
+      if (rec.empty && items.length === 0) { usedLive?.add(rec.key); return true; }
+      if (rec.active && rec.itemIds.size === 0 && nonTerminal && userFps.some(fp => rec.fingerprints.has(fp))) {
+        usedLive?.add(rec.key);
+        return true;
+      }
+    }
+  }
+  if (notLoaded || !isHead || !inLivePrefix || !live.isStarting?.()) return false;
   if (typeof turn.id === 'string' && turn.id && historyTurnIds.has(turn.id)) return false;
-  if (typeof turn.status === 'string' && turn.status && !['completed', 'failed', 'interrupted'].includes(turn.status)) return true;
-  const fp = isHead && live.startingFingerprint?.();
+  if (typeof turn.status === 'string' && turn.status && !TERMINAL_TURN_STATUS.has(turn.status)) return true;
+  const fp = live.startingFingerprint?.();
   if (fp && live.echoFingerprint) {
     for (const item of items) {
       if (item?.type === 'userMessage' && live.echoFingerprint(item.content || []) === fp) return true;
@@ -89,10 +114,17 @@ function matchAnchorTurn(turn, ti, resumed) {
   return { found: true, startTurn: ti + 1, startItem: 0, dropAnchor: true };
 }
 
-function matchTurnOnPage(page, resumed, sawPrior) {
-  const turns = page.data || [], byId = new Map();
+function matchTurnOnPage(page, resumed, sawPrior, scanCtx, notLoaded = false) {
+  const turns = page.data || [], byId = new Map(), liveIdx = new Set();
+  const scanOpts = i => ({ isHead: scanCtx.isHeadPage && i === 0, inLivePrefix: scanCtx.inLivePrefix, usedLive: scanCtx.usedLive, notLoaded });
   for (let i = 0; i < turns.length; i++) {
-    const id = turns[i]?.id;
+    const turn = turns[i];
+    if (scanCtx && isLiveTurn(turn, scanOpts(i), scanCtx.live, scanCtx.historyTurnIds)) {
+      liveIdx.add(i);
+      continue;
+    }
+    if (scanCtx) scanCtx.inLivePrefix = false;
+    const id = turn?.id;
     if (typeof id === 'string' && id && !byId.has(id)) byId.set(id, i);
   }
   if (resumed.anchorTurnId && byId.has(resumed.anchorTurnId)) {
@@ -104,6 +136,7 @@ function matchTurnOnPage(page, resumed, sawPrior) {
   }
   let passedPrior = sawPrior;
   for (let i = 0; i < turns.length; i++) {
+    if (liveIdx.has(i)) continue;
     const id = turns[i]?.id;
     if (typeof id === 'string' && resumed.priorTurnSet.has(id)) passedPrior = true;
     else if (passedPrior) return { found: true, startTurn: i, startItem: 0, dropAnchor: true };
@@ -144,17 +177,18 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     return token;
   }
   function saveOffset(data) {
+    const usedLive = usedLiveList(data.usedLive);
     const key = JSON.stringify([
       'offset', data.rpcCursor, data.limit, data.anchorTurnId, data.anchorItemId, data.intraTurn, data.stopItem,
       data.remainingHeadUnnamed, data.remainingItemIds, data.remainingTurnIds, data.priorTurnIds,
-      data.fallbackNextCursor, data.sawPrior,
+      data.fallbackNextCursor, data.sawPrior, data.inLivePrefix ?? null, usedLive,
     ]);
-    return storeToken(key, { ...data, recover: false, priorTurnSet: new Set(data.priorTurnIds) });
+    return storeToken(key, { ...data, usedLive, recover: false, priorTurnSet: new Set(data.priorTurnIds) });
   }
-  function saveRecovery(rpcCursor, limit, phase) {
-    const normalized = rpcCursor ?? null;
-    const key = JSON.stringify(['recover', normalized, limit, phase]);
-    return storeToken(key, { recover: true, rpcCursor: normalized, limit, phase });
+  function saveRecovery(rpcCursor, limit, phase, inLivePrefix = false, usedLive = null) {
+    const normalized = rpcCursor ?? null, matched = usedLiveList(usedLive);
+    const key = JSON.stringify(['recover', normalized, limit, phase, inLivePrefix, matched]);
+    return storeToken(key, { recover: true, rpcCursor: normalized, limit, phase, inLivePrefix, usedLive: matched });
   }
   function pageCursor(rpcCursor, usedLimit, page, stopTurn, stopItem) {
     const turns = page.data || [];
@@ -209,6 +243,10 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
   }
   async function locateResumedPage(resumed, maxPageLimit, budget) {
     let seekCursor = resumed.rpcCursor, limit = resumed.limit, sawPrior = Boolean(resumed.sawPrior);
+    const scanCtx = {
+      isHeadPage: false, inLivePrefix: resumed.inLivePrefix ?? seekCursor === null,
+      usedLive: new Set(resumed.usedLive || []), live, historyTurnIds,
+    };
     const pageMax = Math.max(maxPageLimit, resumed.limit);
     const visited = new Set(seekCursor ? [seekCursor] : []);
     const checkpoint = resumeLimit => ({
@@ -219,6 +257,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
         remainingHeadUnnamed: resumed.remainingHeadUnnamed, remainingItemIds: resumed.remainingItemIds,
         remainingTurnIds: resumed.remainingTurnIds, priorTurnIds: resumed.priorTurnIds,
         fallbackNextCursor: resumed.fallbackNextCursor, sawPrior,
+        inLivePrefix: scanCtx.inLivePrefix, usedLive: scanCtx.usedLive,
       }),
     });
     while (true) {
@@ -226,7 +265,8 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       const fetched = await requestTurnsPage(seekCursor, limit, pageMax, budget);
       if (isClosed()) throw new Error('session_closed');
       if (fetched.exhausted) return checkpoint(fetched.resumeLimit);
-      const match = matchTurnOnPage(fetched.page, resumed, sawPrior);
+      scanCtx.isHeadPage = seekCursor === null;
+      const match = matchTurnOnPage(fetched.page, resumed, sawPrior, scanCtx, fetched.droppedBytes !== null);
       if (match.found) return { found: true, exhausted: false, cursor: seekCursor, fetched, visited, ...match };
       sawPrior = match.sawPrior;
       const next = fetched.page.nextCursor;
@@ -308,10 +348,19 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       else if (published.has(entry.item)) { rememberDelivered(entry.item.itemId); rememberHistoryTurn(entry.item.turnId); }
     }
   }
-  function recordDroppedTurn(page, cursor, droppedBytes, emitDrop, recovery, state) {
+  function recordDroppedTurn(page, cursor, droppedBytes, emitDrop, recovery, liveScan, state) {
     if (droppedBytes === null || !emitDrop) return;
     const turns = page.data || [];
-    if (turns.length > 0 && turns.every((turn, ti) => isLiveTurn(turn, cursor === null && ti === 0, live, historyTurnIds))) return;
+    if (turns.length > 0) {
+      let allLive = true;
+      for (let ti = 0; ti < turns.length; ti++) {
+        const opts = { isHead: cursor === null && ti === 0, inLivePrefix: liveScan.inLivePrefix, usedLive: liveScan.usedLive, notLoaded: true };
+        if (isLiveTurn(turns[ti], opts, live, historyTurnIds)) continue;
+        liveScan.inLivePrefix = false;
+        allLive = false;
+      }
+      if (allLive) return;
+    }
     const dropKey = turnDropKey(page, cursor, droppedBytes);
     if (recovery) {
       if (deliveredDrops.has(dropKey)) {
@@ -324,11 +373,12 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
     state.delivered.push({ dropKey });
     ++state.visible;
   }
-  function collectPageItems(page, { cursor, startTurn, startItem, recovery }, state) {
+  function collectPageItems(page, { cursor, startTurn, startItem, recovery, liveScan }, state) {
     const turns = page.data || [];
     for (let ti = startTurn; ti < turns.length; ti++) {
       const turn = turns[ti];
-      if (isLiveTurn(turn, cursor === null && ti === 0, live, historyTurnIds)) continue;
+      if (isLiveTurn(turn, { isHead: cursor === null && ti === 0, inLivePrefix: liveScan.inLivePrefix, usedLive: liveScan.usedLive }, live, historyTurnIds)) continue;
+      liveScan.inLivePrefix = false;
       const items = [...(turn.items || [])].reverse();
       for (let ii = ti === startTurn ? startItem : 0; ii < items.length; ii++) {
         const item = items[ii], hasId = typeof item?.id === 'string' && !!item.id;
@@ -401,18 +451,24 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       }
     }
     const state = { collected: [], delivered: [], bytes: 0, visible: 0 };
+    const liveScan = {
+      inLivePrefix: !prefetched && (resumed?.recover ? resumed.inLivePrefix === true : cursor === null),
+      usedLive: new Set(resumed?.recover ? resumed.usedLive || [] : []),
+    };
+    const checkpointCursor = resumeLimit => recovery ? saveRecovery(cursor, resumeLimit, recovery.phase, liveScan.inLivePrefix, liveScan.usedLive) : cursor;
     let nextCursor = null;
     while (state.visible < targetVisible && state.collected.length < maxRaw && state.bytes < HISTORY_MAX_BYTES) {
-      if (!prefetched && budget.remaining <= 0) { nextCursor = recovery ? saveRecovery(cursor, limit, recovery.phase) : cursor; break; }
+      if (!prefetched && budget.remaining <= 0) { nextCursor = checkpointCursor(limit); break; }
       const before = state.collected.length, beforeDelivered = state.delivered.length;
       const emitDrop = prefetched ? dropAnchor : true;
       const fetched = prefetched || await requestTurnsPage(cursor, limit, pageMax, budget);
       prefetched = null;
       if (isClosed()) throw new Error('session_closed');
-      if (fetched.exhausted) { nextCursor = recovery ? saveRecovery(cursor, fetched.resumeLimit, recovery.phase) : cursor; break; }
+      if (fetched.exhausted) { nextCursor = checkpointCursor(fetched.resumeLimit); break; }
       const { page, usedLimit, nextLimit, droppedBytes } = fetched;
-      recordDroppedTurn(page, cursor, droppedBytes, emitDrop, recovery, state);
-      const scan = collectPageItems(page, { cursor, startTurn, startItem, recovery }, state);
+      recordDroppedTurn(page, cursor, droppedBytes, emitDrop, recovery, liveScan, state);
+      const scan = droppedBytes !== null ? { truncated: false, stopTurn: 0, stopItem: 0 }
+        : collectPageItems(page, { cursor, startTurn, startItem, recovery, liveScan }, state);
       if (scan.truncated) {
         if (before > 0) {
           state.collected.length = before; state.delivered.length = beforeDelivered;
@@ -424,6 +480,7 @@ function createHistoryPages({ spec, events, render, translate, live, request, is
       if (!nextCursor) {
         if (recovery?.phase === 'seek') {
           recovery.phase = 'fallback'; cursor = null; cursors = new Set();
+          liveScan.inLivePrefix = true; liveScan.usedLive.clear();
           startTurn = 0; startItem = 0; pageMax = maxPageLimit; limit = maxPageLimit;
           continue;
         }

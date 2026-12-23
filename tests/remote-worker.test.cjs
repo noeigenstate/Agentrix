@@ -5,6 +5,7 @@ const path = require('node:path');
 const { spawnSync } = require('node:child_process');
 const { RemoteConnection } = require('../electron/remote-connection.cjs');
 const { refreshRemoteRouting } = require('../electron/features/ssh/routing.cjs');
+const { enrichRemoteDirectory } = require('../electron/features/files/remote-files.cjs');
 
 function pythonProbe(t, script, timeout = 20_000) {
   const envelope = require('../integration/shims/intercept.cjs').runtimeFiles()['shims/launchers.cjs'];
@@ -460,4 +461,69 @@ test('rejected SSH routing retries back off, report once and stop on replacement
   f.remote.close();
   t.mock.timers.tick(60000);
   assert.equal(f.remote.routingPending, undefined);
+});
+
+test('a save the desktop gave up on cannot land over the next one of the same file', t => {
+  pythonProbe(t, String.raw`
+import base64, os, runpy, sys, tempfile, threading
+module = runpy.run_path(sys.argv[1])
+encode = lambda text: base64.b64encode(text).decode("ascii")
+with tempfile.TemporaryDirectory() as root:
+    worker = module["Worker"](lambda _: None)
+    worker.root = os.path.realpath(root)
+    name = os.path.join(worker.root, "a.txt")
+    with open(name, "wb") as target: target.write(b"orig")
+    revision = worker.preview("a.txt", 0)["revision"]
+    replace, held, go, outcomes = os.replace, threading.Event(), threading.Event(), {}
+    def slow_replace(source, target):
+        if threading.current_thread().name == "stale":
+            held.set(); go.wait(10)
+        return replace(source, target)
+    def save(text, channel=worker):
+        try: channel.save_file("a.txt", 0, revision, encode(text)); outcomes[text] = "saved"
+        except ValueError as error: outcomes[text] = str(error)
+    other = module["Worker"](lambda _: None)
+    other.root = worker.root
+    os.replace = slow_replace
+    try:
+        stale = threading.Thread(target=save, args=(b"stale",), name="stale"); stale.start()
+        assert held.wait(10)
+        save(b"fresh"); save(b"tab", other)
+        with open(os.path.join(root, "b.txt"), "wb") as target: target.write(b"b")
+        worker.save_file("b.txt", 0, worker.preview("b.txt", 0)["revision"], encode(b"free"))
+        go.set(); stale.join(10)
+    finally: os.replace = replace
+    with open(name, "rb") as source: content = source.read()
+    busy = "此文件正在保存，请稍候。"
+    assert content == b"stale" and outcomes == {b"stale": "saved", b"fresh": busy, b"tab": busy}, (content, outcomes)
+    save(b"late")
+    assert outcomes[b"late"] not in ("saved", busy), outcomes
+    worker.save_file("a.txt", 0, worker.preview("a.txt", 0)["revision"], encode(b"next"))
+`);
+});
+
+test('a folder of an SSH project comes with its rows’ size and time, so the desktop asks for no file of it one by one', async t => {
+  const output = pythonProbe(t, String.raw`
+import json, os, runpy, sys, tempfile
+module = runpy.run_path(sys.argv[1])
+with tempfile.TemporaryDirectory() as root:
+    worker = module["Worker"](lambda _: None)
+    worker.root = os.path.realpath(root)
+    os.makedirs(os.path.join(root, "src", "nested"))
+    for index in range(3):
+        name = os.path.join(root, "src", "f%d.txt" % index)
+        with open(name, "wb") as target: target.write(b"x" * index)
+        os.utime(name, (1700000000, 1700000000))
+    listing = worker.directory("src", 0)
+    print(json.dumps([listing, {entry["path"]: worker.metadata(entry["path"]) for entry in listing["entries"]}]))
+`);
+  if (output === null) return;
+  const [listing, asked] = JSON.parse(output), requests = [];
+  const remote = { closed: false, request: async (_op, { path: name }) => { requests.push(name); return asked[name]; } };
+  const { entries } = await enrichRemoteDirectory(remote, listing);
+  assert.deepEqual(requests, [], 'nothing is asked for again');
+  const bare = { ...listing, entries: listing.entries.map(({ name, path: at, kind }) => ({ name, path: at, kind })) };
+  assert.deepEqual(entries, (await enrichRemoteDirectory(remote, bare)).entries, 'and each row is what asking for it answers');
+  assert.equal(requests.length, 4, 'a remote side without them is still asked for each');
+  assert.deepEqual(entries.map(entry => [entry.name, entry.size]), [['nested', undefined], ['f0.txt', 0], ['f1.txt', 1], ['f2.txt', 2]]);
 });

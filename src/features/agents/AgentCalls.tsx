@@ -37,7 +37,9 @@ function Rate({ rate, quiet }: { rate: TokenRate | null | undefined; quiet?: boo
   const partial = rate?.partial ? '\n' + t('（部分记录）') : '';
   const value = rateValue(rate);
   if (rate && value !== null) {
-    const title = t('平均输出速率：最近 {samples} 条回复，共 {tokens} token，用时 {seconds} 秒', { samples: rate.samples, tokens: exactCount(rate.outputTokens), seconds: (rate.activeMs / 1000).toFixed(1) }) + partial;
+    const facts = { samples: rate.samples, tokens: exactCount(rate.outputTokens), seconds: (rate.activeMs / 1000).toFixed(1) };
+    const title = (rate.samples === 1 ? t('平均输出速率：最近 1 条回复，共 {tokens} token，用时 {seconds} 秒', facts)
+      : t('平均输出速率：最近 {samples} 条回复，共 {tokens} token，用时 {seconds} 秒', facts)) + partial;
     return <span className="activity-row-end activity-rate is-live" title={title}>{value} token/s</span>;
   }
   if (rate) return <span className="activity-row-end activity-rate" title={t('还没有完成一条回复，暂时没有速率。') + partial}>{t('等待中')}</span>;

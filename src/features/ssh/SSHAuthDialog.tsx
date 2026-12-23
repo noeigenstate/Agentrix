@@ -2,13 +2,14 @@ import { useEffect, useRef, useState } from 'react';
 import { LockKey, X } from '@phosphor-icons/react';
 import type { SSHAuthPrompt } from '../../shared/types';
 import { t } from '../../shared/i18n';
+import { showModalHeld } from '../workspace/held-turns.ts';
 
 export function SSHAuthDialog({ request }: { request: SSHAuthPrompt }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const [value, setValue] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => showModalHeld(dialog.current), []);
   const answer = async (response: string | null) => {
     setBusy(true);
     try { const result = await window.agentrix.answerSSHAuth(request.id, response); if (!result.ok) { setError(result.error); setBusy(false); } }

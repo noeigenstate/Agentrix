@@ -199,6 +199,18 @@ const codex = [
   { record: { type: 'turn.completed', usage: { output_tokens: 150, reasoning_output_tokens: 30 } } },
 ];
 
+async function cleanFixture(child, finished, server, paths) {
+  try {
+    if (child.exitCode === null && child.signalCode === null) {
+      try { if (child.connected) child.send('SIGTERM'); else child.kill('SIGTERM'); } catch {}
+      await finished;
+    }
+  } finally {
+    server.close();
+    await Promise.allSettled(paths.filter(Boolean).map(target => fs.rm(target, { recursive: true, force: true })));
+  }
+}
+
 // Claude Code itself runs only inside the Virtual Lab (a Claude role elsewhere runs on main's Agent SDK broker), so a Claude
 // fixture runs the helper the way the Lab does unless a test says otherwise.
 async function fixture(t, lines = codex, { agent = 'codex', role = '执行', declaredModel, bootstrap = true, exitCode = 0, holdStderr = false,
@@ -250,29 +262,23 @@ run(process.argv.slice(2), {startTimeout:${timeout},
   Object.assign(env, await environment(directory));
   if (bootstrap) env.AGENTRIX_BOOTSTRAP = config;
   const child = spawn(process.execPath, [runner, ...args], { env, stdio: ['ignore', 'pipe', 'pipe', 'ipc'], windowsHide: true });
-  let stdout = '', stderr = '';
+  let stdout = '', stderr = '', releaseCount = 0;
   // A test that runs the helper again on this fixture passes that run's output here too, so its worker waits the same way.
-  const unlock = () => { if (release) require('node:fs').writeFileSync(release, ''); };
+  const unlock = () => { if (!release) return; releaseCount++; require('node:fs').writeFileSync(release, ''); };
   const releaseOn = text => {
     if (text.includes('[dispatch] failed to start ') || !lab && text.includes('[dispatch] started ')) unlock();
   };
-  if (lab) child.on('message', event => {
-    receive(event);
-    if (event.type === 'dispatch-rate') unlock();
-  });
+  if (lab) child.on('message', event => { receive(event); if (event.type === 'dispatch-rate') unlock(); });
   child.stdout.on('data', chunk => { stdout += chunk.toString(); releaseOn(stdout); }); child.stderr.on('data', chunk => { stderr += chunk.toString(); });
   const finished = once(child, 'close').then(async ([code]) => {
     if (release) await fs.rm(release, { force: true });
     if (captureWakes) for (const line of (await fs.readFile(wakeLog, 'utf8')).trim().split('\n')) receive(...JSON.parse(line));
     return { code, stdout, stderr };
   });
-  t.after(async () => {
-    if (child.exitCode === null) { child.send('SIGTERM'); await finished; }
-    server.close(); await fs.rm(root, { recursive: true, force: true }); if (release) await fs.rm(release, { force: true });
-    await fs.rm(profile, { recursive: true, force: true });
-  });
+  t.after(() => cleanFixture(child, finished, server, [root, release, profile]));
   const waitForStart = () => Promise.race([started.promise, finished.then(result => { throw new Error('Worker exited before start: ' + result.stdout); })]);
-  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, releaseOn, waitForStart,
+  return { child, finished, events, visibility, directory, out, capture, args, stdout: () => stdout, stderr: () => stderr,
+    released: () => releaseCount > 0, releaseCount: () => releaseCount, releaseOn, waitForStart,
     labMeter: async event => { receive(event); return true; } };
 }
 
@@ -704,8 +710,55 @@ test('worker questions and forms receive their protocol refusals and the worker 
   assert.equal(await fs.readFile(f.out, 'utf8'), answer);
 });
 
+function readCaptureSummary(file) {
+  try {
+    const data = JSON.parse(readFileSync(file, 'utf8'));
+    const requests = Array.isArray(data?.requests) ? data.requests : [];
+    const last = requests.at(-1);
+    return {
+      count: requests.length,
+      replies: requests.filter(row => /^request-/.test(String(row?.id ?? ''))).length,
+      last: last ? (last.method ?? `reply:${last.id}`) : null,
+    };
+  } catch (error) {
+    return { error: error.code || error.message };
+  }
+}
+
+function readLogTail(file) {
+  try {
+    const lines = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean);
+    return { lines: lines.length, tail: lines.slice(-3) };
+  } catch (error) {
+    return { error: error.code || error.message };
+  }
+}
+
+function formatApprovalTimeout(state) {
+  const f = state.current;
+  return '[approval-timeout] ' + JSON.stringify({
+    readOnly: state.readOnly,
+    step: state.step,
+    ms: state.startedAt ? Date.now() - state.startedAt : null,
+    released: f?.released?.() ?? null,
+    releaseCount: f?.releaseCount?.() ?? null,
+    child: f?.child ? { pid: f.child.pid, exitCode: f.child.exitCode, signalCode: f.child.signalCode } : null,
+    events: f ? f.events.map(event => event.type) : [],
+    visibility: f ? f.visibility.map(event => event.type) : [],
+    capture: f?.capture ? readCaptureSummary(f.capture) : null,
+    log: f?.out ? readLogTail(f.out + '.log') : null,
+    stdout: f?.stdout?.() ?? '',
+    stderr: f?.stderr?.() ?? '',
+  });
+}
+
 test('Codex 0.170 command and file approvals use raw actions and every path from item/started', { timeout: 15000 }, async t => {
+  const state = { readOnly: null, step: 'init', startedAt: Date.now(), current: null };
+  t.signal.addEventListener('abort', () => {
+    if (!t.passed) t.diagnostic(formatApprovalTimeout(state));
+  }, { once: true });
   for (const readOnly of [true, false]) {
+    state.readOnly = readOnly; state.current = null; state.step = 'creating fixture';
     const f = await fixture(t, cwd => {
       const command = (itemId, params) => ({ request: { method: 'item/commandExecution/requestApproval', params: { itemId, cwd, ...params } } });
       const file = itemId => ({ request: { method: 'item/fileChange/requestApproval', params: { itemId, reason: null, grantRoot: null } } });
@@ -737,9 +790,12 @@ test('Codex 0.170 command and file approvals use raw actions and every path from
         ...move('move-legacy', 'movePath', '../outside.txt'),
         file('missing-file'), { write: 'answer.md', text: 'Done' }];
     }, { readOnly, extra: ['--allow', 'src/**'], version: '0.170.0' });
+    state.current = f; state.step = 'waiting for worker finish';
     const result = await f.finished;
     assert.equal(result.code, 0, result.stdout);
+    state.step = 'reading capture';
     const { requests } = JSON.parse(await fs.readFile(f.capture, 'utf8'));
+    state.step = 'asserting results';
     assert.deepEqual(requests.filter(row => /^request-/.test(row.id)).map(row => row.result.decision), readOnly ? Array(18).fill('decline') : [
       'accept', 'decline', 'decline', 'accept', 'decline', 'accept', 'decline', 'accept', 'decline',
       'accept', 'decline', 'decline', 'accept', 'accept', 'decline', 'decline', 'decline', 'decline',
@@ -749,6 +805,45 @@ test('Codex 0.170 command and file approvals use raw actions and every path from
       'outside_scope', 'outside_worktree', 'outside_worktree', 'invalid_path',
     ]);
   }
+  state.step = 'done';
+});
+
+test('approval timeout diagnostic reports the stopped step, captured progress and helper output', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'agx-approval-diag-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const capture = path.join(dir, 'capture.json'), out = path.join(dir, 'answer.md');
+  await fs.writeFile(capture, JSON.stringify({ requests: [{ id: 1, method: 'turn/start' }, { id: 'request-0', result: { decision: 'decline' } }] }));
+  await fs.writeFile(out + '.log', '{"type":"turn.started"}\n{"type":"request.opened"}\n');
+  const controller = new AbortController(), lines = [];
+  const state = {
+    readOnly: false,
+    step: 'waiting for worker finish',
+    startedAt: Date.now() - 1200,
+    current: {
+      child: { pid: 4242, exitCode: null, signalCode: null },
+      events: [{ type: 'dispatch-start' }],
+      visibility: [{ type: 'dispatch-declared' }],
+      capture, out,
+      stdout: () => '[dispatch] started id codex\n[dispatch] request id req-0 opened\n',
+      stderr: () => 'partial stderr line\n',
+      released: () => true,
+      releaseCount: () => 1,
+    },
+  };
+  controller.signal.addEventListener('abort', () => lines.push(formatApprovalTimeout(state)), { once: true });
+  controller.abort();
+  assert.equal(lines.length, 1);
+  assert.ok(lines[0].startsWith('[approval-timeout] '));
+  const payload = JSON.parse(lines[0].slice('[approval-timeout] '.length));
+  assert.equal(payload.readOnly, false);
+  assert.equal(payload.step, 'waiting for worker finish');
+  assert.equal(payload.released, true);
+  assert.equal(payload.releaseCount, 1);
+  assert.deepEqual(payload.events, ['dispatch-start']);
+  assert.deepEqual(payload.capture, { count: 2, replies: 1, last: 'reply:request-0' });
+  assert.equal(payload.log.lines, 2);
+  assert.match(payload.stdout, /\[dispatch\] started id codex/);
+  assert.equal(payload.stderr, 'partial stderr line\n');
 });
 
 test('a detached Codex role declines ungranted operations immediately and records declined items once', { timeout: 15000 }, async t => {
@@ -1130,18 +1225,37 @@ test('without bootstrap or with a stalled pipe the worker still runs and finishe
   const f = await fixture(t, codex, { bootstrap: false }), result = await f.finished;
   assert.equal(result.code, 0); assert.deepEqual(f.events, []);
   const address = process.platform === 'win32' ? `\\\\.\\pipe\\dispatch-stall-${randomUUID()}` : path.join(os.tmpdir(), `ds-${randomUUID().slice(0, 8)}.sock`);
-  const connections = new Set(), server = net.createServer(socket => { connections.add(socket); socket.resume(); });
+  const connections = new Set(), server = net.createServer(socket => {
+    connections.add(socket);
+    socket.once('close', () => connections.delete(socket));
+    socket.resume();
+  });
   await new Promise(resolve => server.listen(address, resolve));
-  t.after(() => { for (const socket of connections) socket.destroy(); server.close(); });
+  server.unref();
+  const closeStalled = () => {
+    for (const socket of connections) socket.destroy();
+    connections.clear();
+    if (server.listening) server.close();
+    if (process.platform !== 'win32') void fs.rm(address, { force: true }).catch(() => {});
+  };
+  t.signal.addEventListener('abort', closeStalled, { once: true });
+  t.after(closeStalled);
   const { run } = require('../integration/dispatch.cjs');
   const bootstrap = path.join(f.directory, 'stalled.json');
   await fs.writeFile(bootstrap, JSON.stringify({ pipeName: address, sessionKey: 'test', projectId: 'project' }));
   // The stalled pipe is held for a minute, so a worker that waited on it could not finish within the budget, however
   // slow the runner is.
   const began = Date.now();
-  assert.equal(await run(f.args, { env: { ...dispatchEnvironment(), CODEX_HOME: path.join(f.directory, 'codex'), AGENTRIX_BOOTSTRAP: bootstrap, DISPATCH_FIXTURE: path.join(f.directory, 'fixture.json'), DISPATCH_CAPTURE: f.capture },
-    stdout: { write: f.releaseOn }, pipeWakeTimeout: 60000, resolveExecutable: (_, args) => ({ file: process.execPath, args: [worker, ...args] }) }), 0);
-  assert.ok(Date.now() - began < 20000, 'the worker never awaits pipe acknowledgments');
+  try {
+    const env = { ...dispatchEnvironment(), CODEX_HOME: path.join(f.directory, 'codex'), AGENTRIX_BOOTSTRAP: bootstrap,
+      DISPATCH_FIXTURE: path.join(f.directory, 'fixture.json'), DISPATCH_CAPTURE: f.capture };
+    const code = await run(f.args, { env, stdout: { write: f.releaseOn }, pipeWakeTimeout: 60000,
+      resolveExecutable: (_, args) => ({ file: process.execPath, args: [worker, ...args] }) });
+    assert.equal(code, 0);
+    assert.ok(Date.now() - began < 20000, 'the worker never awaits pipe acknowledgments');
+  } finally {
+    closeStalled();
+  }
 });
 
 test('unreadable bootstrap fields warn once while the worker still finishes', async t => {

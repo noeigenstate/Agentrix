@@ -45,3 +45,19 @@ export function holdTurns(shell: HTMLElement) {
     if (!--moving) settle(shell);
   };
 }
+
+// A modal dialog makes the rest of the window inert, and taking it away undoes that: each restyled every element of every conversation on the page (6,000
+// with one long one, 40 to 60 ms in the click's frame). The turns out of sight are held while it shows. For an effect: opens the dialog, returns what lets go.
+// A dialog taken off the page (never closed by the browser) leaves the focus on the page itself, so it goes back to what had it, unless the owner put it
+// elsewhere meanwhile. The focus alone only selects a card's split; it never expands a project.
+export function showModalHeld(dialog: HTMLDialogElement | null) {
+  const shell = dialog?.closest<HTMLElement>('.app-shell');
+  if (!dialog || !shell) { dialog?.showModal(); return; }
+  const opener = document.activeElement as HTMLElement | null, release = holdTurns(shell);
+  dialog.showModal();
+  return () => {
+    release();
+    const at = document.activeElement, left = !at || at === document.body || dialog.contains(at);
+    if (left && opener?.isConnected && opener !== document.body) opener.focus({ preventScroll: true });
+  };
+}

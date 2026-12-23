@@ -29,7 +29,7 @@ function taskNotificationRecord(record) {
 const REMOTE_ID = /^[A-Za-z0-9_-]{1,100}$/, REMOTE_FOLLOWS = 16;
 // An SSH role card asks the server about its helper this often, and ends only after it has been gone this long.
 const REMOTE_DISPATCH_POLL = 3000, REMOTE_DISPATCH_GONE = 5000, DISPATCH_POLL_CONCURRENCY = 4;
-const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000;
+const RECENT_KEEP = 10, RECENT_AGE_MS = 30 * 60 * 1000, EVICT_AGE_MS = 60 * 60 * 1000;
 // After its end a role's row waits for its helper to exit: asked after 1 s, then each wait doubles up to 30 s, 10 min in all.
 const HELPER_EXIT_POLL = 1000, HELPER_EXIT_POLL_MAX = 30_000, HELPER_EXIT_LIMIT = 10 * 60_000;
 const FINISHED_ID_LIMIT = 4096, META_CACHE_LIMIT = 1024, POLL_CACHE_LIMIT = 1024;
@@ -111,7 +111,7 @@ class AgentCalls {
     dispatchReplay = null, dispatchLost = null, readDispatchReceipt = null, remoteDispatch = null, workerAlive = processAlive, roles = () => null, conductor = () => true,
     readDispatchWaiting = null, facts } = {}) {
     this.changed = changed; this.finished = finished; this.local = local; this.folder = null; this.terminalId = terminalId; this.facts = facts;
-    this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set();
+    this.now = now; this.since = since; this.claudeHome = claudeHome; this.finishedIds = new Set(); this.evictedIds = new Set();
     this.dispatchAlive = dispatchAlive; this.clockOffset = 0;
     this.dispatchReplay = dispatchReplay; this.dispatchLost = dispatchLost; this.roles = roles; this.conductor = conductor;
     this.readDispatchReceipt = readDispatchReceipt; this.workerAlive = workerAlive; this.remoteDispatch = remoteDispatch;
@@ -121,7 +121,8 @@ class AgentCalls {
       read: async call => { this.refresh(call.key); await this.work; } });
     this.reset();
   }
-  reset(preserveDispatch = false, preserveSignals = preserveDispatch) {
+  // Without arguments the tracker starts over and forgets which runs ended. reset(false) drops the rows but still refuses those runs.
+  reset(preserveDispatch, preserveSignals = preserveDispatch) {
     this.stopSubagents();
     clearTimeout(this.timer);
     clearTimeout(this.dispatchTimer); this.dispatchTimer = null;
@@ -131,6 +132,10 @@ class AgentCalls {
     this.feeds.reset(preserveDispatch ? keep : null);
     const ids = new Set(retained.map(([, call]) => call.id));
     this.aliases = new Map([...(this.aliases || [])].filter(([, id]) => ids.has(id)));
+    if (preserveDispatch === undefined) {
+      this.evictedIds.clear();
+      for (const id of this.finishedIds) if (!id.startsWith('agent:')) this.finishedIds.delete(id);
+    }
     this.timer = null; this.calls = new Map(retained); this.polls = new Map(); this.meta = new Map(); this.pending = new Set(); this.work = null;
     this.schedule();
     this.watchDispatch();
@@ -265,6 +270,28 @@ class AgentCalls {
       if (entry) this.feeds.retire(entry, false);
     }
   }
+  // Evict oldest retired, invisible calls ended over an hour ago at the 1024 cap so long-lived panes accept new runs.
+  evictRetired() {
+    this.forgetHeld();
+    if (this.calls.size < 1024) return;
+    this.feeds.prune();
+    const now = this.now(), recent = this.recent();
+    const endedAt = call => call.completedAt ?? call.finishedAt;
+    const evictable = [...this.calls.values()].filter(call => {
+      const end = endedAt(call);
+      return call.done && Number.isFinite(end) && now - end > EVICT_AGE_MS
+        && (call.hidden || call.reviewed) && (call.reviewed || call.dispatch && !call.failure)
+        && !call.pendingReview && !recent.has(call) && !this.feeds.owned(call)
+        && (call.dispatch ? (!this.local || call.feedDrained || call.feedExpired) : call.drained && (call.recorded || !call.recordable));
+    }).sort((a, b) => endedAt(a) - endedAt(b));
+    for (const call of evictable) {
+      if (this.calls.size < 1024) break;
+      clearTimeout(call.expiry); clearTimeout(call.startNotice);
+      this.calls.delete(call.key); this.pending.delete(call.key);
+      if (call.dispatch) rememberFinished(this.evictedIds, call.key);
+      else for (const [alias, target] of this.aliases) if (target === call.id) this.aliases.delete(alias);
+    }
+  }
   // A terminal lifecycle hook or an untyped SDK hook can belong to Claude Code's internal helpers.
   // Alone it proves no sub-agent the conversation started, so the call it opens is held: followed and metered, but
   // not listed, counted or recorded until an Agent/Task tool call or a SendMessage of the conversation names it.
@@ -283,7 +310,7 @@ class AgentCalls {
       || signal.at === call.signalAt && (signal.kind === call.signalKind || call.signalKind === 'stop' && signal.kind === 'start'))) return false;
     if (!call) {
       if (signal.kind === 'continue') return false;
-      this.forgetHeld();
+      this.evictRetired();
       if (this.calls.size >= 1024) return false;
       const key = toolUseId && !this.calls.has(toolUseId) ? toolUseId : `subagent:${signal.agentId}`;
       call = this.addSubagent({ key, agentId: signal.agentId, toolUseId, startedAt: signal.at, agentType: signal.agentType });
@@ -406,7 +433,11 @@ class AgentCalls {
     for (const group of groups.values()) group.items.reverse();
     return [...groups.values()];
   }
+  // A run that ended here never starts again, whether or not its row is still held.
+  endedRun(id) { return this.finishedIds.has(id) || this.evictedIds.has(id); }
   startDispatch(event, call) {
+    if (!call && this.endedRun(event.id)) return false;
+    if (!call && this.calls.size >= 1024) this.evictRetired();
     if (call && (!call.starting || call.done) || !call && this.calls.size >= 1024) return false;
     if (call && (call.sourceAgent !== event.agent || call.cwd !== event.cwd)) return false;
     // A delayed start can arrive after the lead conversation has already switched.
@@ -438,8 +469,8 @@ class AgentCalls {
   dispatch(event) {
     const call = this.calls.get(event.id);
     if (event.type === 'dispatch-declared') {
-      if (call || this.finishedIds.has(event.id)) return false;
-      this.forgetHeld();
+      if (call || this.endedRun(event.id)) return false;
+      this.evictRetired();
       if (this.calls.size >= 1024) return false;
       const next = { id: `dispatch:${event.id}`, key: event.id, dispatch: true, sourceAgent: event.agent, agent: dispatchLabel(event.agent),
         model: 'unreported', effort: null, fast: null, requestedModel: event.requested.model, requested: event.requested,
@@ -627,6 +658,7 @@ class AgentCalls {
           }
           continue;
         }
+        if (this.calls.size >= 1024) this.evictRetired();
         if (this.calls.size >= 1024) continue;
         const settings = { model: text(input.model) || 'default', effort: text(input.effort).trim() || null, fast: null };
         const next = this.addSubagent({ key: block.id, toolUseId: block.id, startedAt: time(at), cwd: record.cwd, requested: settings,

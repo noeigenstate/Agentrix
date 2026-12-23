@@ -6,7 +6,7 @@ import { currentLanguage, t } from '../../shared/i18n';
 import { roleCallOf } from '../../shared/role-steps.ts';
 import { memoryNoteOf } from '../../shared/memory-steps.ts';
 import { opensRound, splitQuote, type MessageEntry, type PendingPrompt } from '../reading/feed-parts';
-import { isOver, type NativeItem, type NativeModel } from './native-model.ts';
+import { isOver, itemsInOrder, type NativeItem, type NativeModel } from './native-model.ts';
 import { noticeText } from './native-notices.ts';
 import { changedPaths, commandOf, fieldOf, generatedOf, itemState, messageText, picturesOf, planText, shortPath, toolOf, type StepMark } from './native-words';
 
@@ -128,15 +128,23 @@ function cachedEntry(model: NativeModel, item: NativeItem, own: SentMessage | un
   return entry;
 }
 
+// The entries last made for an order (null for an item that shows none), and what they were made from: while only items changed since, as with each
+// streamed piece, only those items are asked for their entries again, which a long conversation would otherwise pay for all of its items.
+type Read = { list: readonly NativeItem[]; from: readonly unknown[]; entries: readonly (MessageEntry | null)[] };
+const reads = new WeakMap<string[], Read>();
+const NONE_SENT: readonly SentMessage[] = [];
+
 // sent: the messages sent from here, by id: the pictures that went with one (a record that carries none has them here) and when it was sent.
-export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] = []): ConversationEntry[] {
+export function nativeEntries(model: NativeModel, sent: readonly SentMessage[] = NONE_SENT): ConversationEntry[] {
   // A step with no result once its turn is over (the session ended, or is idle with no turn running) is cut off, not running.
   const settled = isOver(model) || model.session?.state === 'idle' && !model.turn.running;
+  const list = itemsInOrder(model), from = [sent, model.receipts, settled, currentLanguage()], last = reads.get(model.order);
+  const known = last?.from.every((value, index) => value === from[index]) ? last : undefined;
   const mine = new Map(sent.map(message => [message.id, message]));
-  return model.order.flatMap(id => {
-    const item = model.items[id];
-    return item.content.discarded === true ? [] : cachedEntry(model, item, mine.get(idOf(item)), settled) ?? [];
-  });
+  const entries = list.map((item, place) => known?.list[place] === item ? known.entries[place]
+    : item.content.discarded === true ? null : cachedEntry(model, item, mine.get(idOf(item)), settled));
+  reads.set(model.order, { list, from, entries });
+  return entries.filter(entry => entry !== null);
 }
 
 export type SentMessage = { id: string; text: string; images?: string[]; at: number };
@@ -145,7 +153,7 @@ export type NativePending = { prompts: PendingPrompt[]; queued: ReadonlySet<stri
 // What the owner sent that the conversation does not show: sent here and not echoed yet (sending), held in the runtime's queue (queued), or
 // refused (lost, never delivered, so the owner may send it again). A receipt of unknown delivery stays "sending": it is neither lost nor resent.
 export function nativePending(model: NativeModel, sent: readonly SentMessage[], discarded: ReadonlySet<string> = new Set()): NativePending {
-  const users = model.order.map(id => model.items[id]).filter(item => item.kind === 'user-message' && !internal(item));
+  const users = itemsInOrder(model).filter(item => item.kind === 'user-message' && !internal(item));
   const prompts = new Map<string, PendingPrompt>(), queued = new Set<string>(), lost = new Set<string>();
   const add = (id: string, prompt: Omit<PendingPrompt, 'id' | 'role'>) => { if (!discarded.has(id)) prompts.set(id, { id, role: 'user', ...prompt }); };
   for (const item of users) {

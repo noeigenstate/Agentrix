@@ -90,6 +90,10 @@ function wrapRemoteClaudeRuntime(spec, emit, createInner, deps = {}) {
       if (disconnected || channel?.closed) { handleChannelExit(); throw new Error(SEND_DISCONNECTED_ERROR); }
       return inner.send(input);
     },
+    status() {
+      const current = inner.status ? inner.status() : inner.snapshot();
+      return !disconnected ? current : { ...current, state: 'disconnected', reason: disconnectReason };
+    },
     snapshot() {
       const snap = inner.snapshot();
       return !disconnected ? snap : {

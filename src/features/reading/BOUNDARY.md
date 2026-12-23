@@ -21,6 +21,8 @@ session, reads no terminal and types into none.
 ## May import
 - `src/shared/**`
 - `electron/features/cli-adapters/registry.mjs` (CLI labels)
+- `electron/features/routing/role-rules.mjs` (validCustomRoleId: a role of the project keeps its own name in the "@" list)
+- `electron/locales/en.json` (quotedSpeaker: the built-in name a quote was taken with, in either language)
 - `electron/picture-values.json` (the picture limits main enforces)
 - `src/features/home/delivery.ts` (withoutDelivery: a reply without the 【交付】 block that closes it)
 - `electron/conversation-blocks.mjs` (the conversation grouping rule the main process and the renderer share)

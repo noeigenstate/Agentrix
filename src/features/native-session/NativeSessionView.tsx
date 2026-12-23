@@ -8,7 +8,7 @@ import { isRoutingCommand } from '../../shared/routing-command.ts';
 import { ArrowDown, CircleNotch, Image as ImageIcon, PaperPlaneRight, Stop } from '@phosphor-icons/react';
 import { adapterOf } from '../../../electron/features/cli-adapters/registry.mjs';
 import { support } from '../../../electron/features/cli-adapters/capabilities.mjs';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { motionReduced } from '../../shared/motion.ts';
 import { fullHintProps, HIDDEN_NOTE, useFittingHint } from '../../shared/useFittingHint';
 import { nextOf, wakeAt } from '../../shared/useNow.ts';
@@ -18,7 +18,8 @@ import { dictateInto, useVoice, voiceBoxChanged } from '../voice/voice-input';
 import { VoiceButton } from '../voice/VoiceButton';
 import { VoiceUndoBar } from '../voice/VoiceUndoBar';
 import { ConversationDecorations, ConversationFeed, RoleStepLabel, latestModel, useLeadSpeaker, type FeedInsert } from '../reading/ConversationFeed';
-import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, MentionPalette, missedWords, MentionTargets, OwnerDecisionLine, pastedPicture,
+import { blocks, commandList, composerAria, isCommandDraft, latestResult, leadMarked, markedWords, memberLabel, MentionPalette, missedWords, MentionTargets,
+  OwnerDecisionLine, pastedPicture,
   PendingPromptEntries, QuoteChip, quoteExcerpt,
   ResultActions, ResultChecks, ResultLead, ResultStatus, sendToRoom, splitQuote, TimelineStep, turnOpen, useCommandPalette, useComposerHistory, useMentions,
   useStickToBottom, useVisibleTail, UserImages, withQuote, WorkingLine, type DeliveryNote, type MentionTarget, type PendingPrompt } from '../reading/feed-parts';
@@ -283,7 +284,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   // A session that failed while its conversation is known goes back into it as one that was cut off does (NativeCutOff).
   const cutOff = isCutOff(model), broken = model.session?.state === 'failed', resumable = cutOff || broken && !!model.conversation;
   // A hidden card keeps the conversation it drew: what comes meanwhile is still heard (the drafts, receipts and notices below), and drawn once it shows.
-  const entries = useHeld(paused, () => withMembers(model, nativeEntries(model, sent).filter(toldOnce(model)), receipts), [model, sent, receipts]);
+  const entries = useHeld(paused, () => withMembers(model, nativeEntries(model, sent).filter(toldOnce(model)), receipts), [model, sent, receipts, currentLanguage()]);
   // So are the messages not in it yet, which the lead's word on the sends and main's copy of the drafts are made from: not again for each streamed piece
   // while hidden, but at once when the card shows or the drafts are handed on: a switch begins (main then takes them, refused ones among them), the session
   // is cut off (what the lead never answered is then in doubt), or the view goes (below).
@@ -580,7 +581,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     discardPrompt, sendNow, showEarlier };
   // Made again only when one of its values changes: every value is listed in the view, in the same order on every render. Once more as the card is hidden, so
   // its working line's clock waits, and then not until it shows.
-  const conversation = useHeld(paused, () => conversationOf(view), Object.values(view));
+  const conversation = useHeld(paused, () => conversationOf(view), [...Object.values(view), currentLanguage()]);
 
   // What a draft says of itself among the unsent ones and in the box alike, until main or the owner settles it: that somebody may have got it already, that
   // nobody can tell whom it was for (in the box an alert, since it is not sent as long as that stands), and how many of its pictures are gone.
@@ -589,13 +590,13 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
   const gone = ({ missing }: Draft) => missing && t('原来的 {count} 张图片没有保留，请重新附图', { count: missing });
   const boxNotes = [unsure(box), gone(box)].filter(Boolean);
   // Whom an unsent draft was for and what goes with its words.
-  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => target.name).join(t('、')) || speaker.name }),
-    draft.images.length > 0 && t('{count} 张图片', { count: draft.images.length }), draft.quote && t('带引用'),
+  const aboutUnsent = (draft: Draft) => [!draft.nobody && t('发给 {names}', { names: draft.targets.map(target => memberLabel(target, t)).join(t('、')) || speaker.name }),
+    draft.images.length > 0 && (draft.images.length === 1 ? t('1 张图片') : t('{count} 张图片', { count: draft.images.length })), draft.quote && t('带引用'),
     unsure(draft)].filter(Boolean).join(' · ');
   // Who refused it and why, in the words a bubble says it in, and what it lacks.
   const whyUnsent = (draft: Draft) => [missedWords(Object.entries(draft.why ?? {}).flatMap(([way, reason]) => {
-    const name = draft.targets.find(target => wayOf(target) === way)?.name ?? (way === LEAD && !draft.targets.length && speaker.name);
-    return name ? [{ name, status: 'failed' as const, reason: toldAtEnd(reason) ? undefined : reason }] : [];
+    const target = draft.targets.find(each => wayOf(each) === way), name = target?.name ?? (way === LEAD && !draft.targets.length && speaker.name);
+    return name ? [{ name, seat: target?.seat, status: 'failed' as const, reason: toldAtEnd(reason) ? undefined : reason }] : [];
   })), whom(draft), gone(draft)].filter(Boolean).join(' · ');
   const endLine = endWords ?? t('这个会话已经结束'), renew = <button type="button" className="button secondary small" disabled={actions.renewing}
     onClick={() => { leaveConversation(terminalId, sessionId)(true); dismissNative(terminalId); }}>{t('开始新的对话')}</button>;
@@ -623,7 +624,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
     {carried.length > 0 && <div className="reading-attachments" role="status"><ImageIcon size={14} />{t('已附加 {count} 张图片，随下一条消息发送', { count: carried.length })}
       <UserImages images={carried} onRemove={index => write({ images: carried.filter((_, at) => at !== index) })} /></div>}
     {unsent.length > 0 && <div className="reading-outbox" role="status"><span>{t('未发送的消息')}</span><ul>{unsent.map(item => {
-      const words = item.text || item.quote?.excerpt, why = whyUnsent(item);
+      const words = item.text || item.quote && markedWords(item.quote.excerpt, speaker.lead, speaker.members), why = whyUnsent(item);
       return <li key={item.id}>
         {words && <span className="reading-notice-text" title={words}>{words}</span>}
         <span>{aboutUnsent(item)}</span>
@@ -631,7 +632,7 @@ export function NativeSession({ terminalId, projectId, entry, autoFocus, switchS
         <div className="reading-notice-actions"><button type="button" className="button small" disabled={!writable} onClick={() => take(item.id)}>{t('取回')}</button></div></li>;
     })}</ul></div>}
     {boxNotes.length > 0 && <div className="reading-attachments" role="status">{boxNotes.map(note => <span key={note as string}>{note}</span>)}</div>}
-    {quote && <QuoteChip quote={quote} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
+    {quote && <QuoteChip quote={quote} lead={speaker.lead} members={speaker.members} onRemove={() => { write({ quote: null }); input.current?.focus(); }} />}
     {commandList(palette)}
     <VoiceUndoBar id={terminalId} />
     <div className="reading-composer">

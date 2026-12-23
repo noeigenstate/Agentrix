@@ -43,12 +43,14 @@ for (const mode of ['long-many', 'long-large', 'long-huge']) test(`long thread $
 
 test('dispatch resumes context without requesting or retaining history', async t => {
   const historyModule = require.resolve('../electron/features/codex-app-server/history-pages.cjs');
-  delete require.cache[historyModule];
+  const liveTurnsModule = require.resolve('../electron/features/codex-app-server/live-turns.cjs');
+  delete require.cache[historyModule]; delete require.cache[liveTurnsModule];
   const f = runtimeFixture(t, 'long-large', 'dispatch'); await f.runtime.resume();
   assert.equal(f.calls().some(call => call.method === 'thread/turns/list' || call.method === 'thread/items/list'), false);
   assert.equal(f.emitted.some(event => event.type === 'item.upsert'), false);
   assert.equal(f.runtime.historyCursor(), null);
   assert.equal(require.cache[historyModule], undefined, 'dispatch resume must not load desktop history-pages.cjs');
+  assert.equal(require.cache[liveTurnsModule], undefined, 'dispatch resume must not load desktop live-turns.cjs');
   assert.ok(Buffer.byteLength(JSON.stringify(f.runtime.threadResponse)) < 4096);
   assert.equal((await f.runtime.send({ clientMessageId: 'worker-new', text: 'Continue' })).status, 'delivered');
 });

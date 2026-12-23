@@ -312,9 +312,10 @@ function createDispatchIntake(deps) {
     if (channel.exited) brokerImages.clear(terminalId);
   }
 
-  function recordRunSteps(terminalId, project, call, steps) {
-    if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length) return false;
-    deps.roleWaits?.observeSteps({ terminalId, project, call, steps });
+  function recordRunSteps(terminalId, project, call, steps, removed) {
+    const gone = Array.isArray(removed) ? removed : [];
+    if (project.kind === 'ssh' || !call?.key || !Array.isArray(steps) || !steps.length && !gone.length) return false;
+    deps.roleWaits?.observeSteps({ terminalId, project, call, steps, ...(gone.length && { removed: gone }) });
     const runId = call.key, cwd = call.cwd || project.path;
     const publish = result => {
       if (!result || result.available === false || !Number.isSafeInteger(result.revision)) return;
@@ -322,7 +323,7 @@ function createDispatchIntake(deps) {
     };
     // The app shell's memory host writes them on its own thread; the main thread never opens the database for steps.
     try {
-      const result = deps.appendRunSteps?.(runId, steps, { project, cwd });
+      const result = deps.appendRunSteps?.(runId, steps, { project, cwd, ...(gone.length && { removed: gone }) });
       if (result?.then) void result.then(publish, () => {});
       else publish(result);
     } catch {}
@@ -511,7 +512,7 @@ function createDispatchIntake(deps) {
     }
     if (event.type === 'dispatch-steps') {
       if (project.kind === 'ssh') return false;
-      return acceptDispatch(s, event, callsOf(s, project), (steps, call) => recordRunSteps(s.terminalId, project, call, steps), admissionKey);
+      return acceptDispatch(s, event, callsOf(s, project), (steps, call, admitted) => recordRunSteps(s.terminalId, project, call, steps, admitted.removed), admissionKey);
     }
     return applyCall(s, project, event, admissionKey, callsOf(s, project), origin ?? originOf(s));
   }

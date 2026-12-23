@@ -104,19 +104,26 @@ test('a huge diff is drawn 2000 lines at a time, the rest on request', async t =
   assert.deepEqual([lines(draw()), more(draw())], [2503, undefined]);
 });
 
-test('a commit’s cut SHA shows whole in its tooltip', async t => {
+test('a commit’s cut SHA shows whole in its tooltip, and its time is written in the interface’s language', async t => {
   const { hookHarness, rendererLoader } = require('./helpers/hook-harness.cjs');
   const { elements, stubGlobals } = require('./helpers/renderer-fixtures.cjs');
   const jsx = require('react/jsx-runtime'), hash = 'a1'.repeat(20);
-  const commit = { hash, parents: [], subject: 's', refs: '', author: 'a', date: 0 }, history = Promise.resolve({ ok: true, value: { commits: [commit], nextOffset: null } });
+  const commit = { hash, parents: [], subject: 's', refs: '', author: 'a', date: new Date(2026, 0, 5, 15, 4, 5).toISOString() };
+  const history = Promise.resolve({ ok: true, value: { commits: [commit], nextOffset: null } });
   stubGlobals(t, { window: { agentrix: { gitFiles: () => new Promise(() => {}), gitHistory: () => history } } }, () => h.dispose());
+  let language = 'zh';
   // Each component is drawn where it stands, on the panel's own hooks.
   const drawn = make => (type, props) => typeof type === 'function' ? type(props) : make(type, props);
   const h = hookHarness('src/features/git/GitPanel.tsx', { 'react/jsx-runtime': { ...jsx, jsx: drawn(jsx.jsx), jsxs: drawn(jsx.jsxs) },
-    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './git-status': rendererLoader()('src/features/git/git-status.ts'), './i18n': { t: text => text } });
+    '@phosphor-icons/react': new Proxy({}, { get: () => () => null }), './git-status': rendererLoader()('src/features/git/git-status.ts'),
+    './i18n': { currentLanguage: () => language, t: text => text } });
   const status = { repository: true, branch: 'main', head: hash, ahead: null, total: 0, files: [] };
   const draw = () => elements(h.render('GitPanel', { projectId: 'p', status, error: '', loading: false, revision: 0 }).result);
   draw(); await history; await null;
   draw().find(node => node.props.className === 'git-commit-row').props.onClick();
   assert.equal(draw().find(node => node.props.className === 'git-commit-hash').props.title, hash);
+  const time = () => draw().find(node => node.type === 'small').props.title;
+  assert.equal(time(), 'a · 2026/1/5 15:04:05');
+  language = 'en';
+  assert.match(time(), /^a · 1\/5\/2026, 3:04:05\sPM$/);
 });

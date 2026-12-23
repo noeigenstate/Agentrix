@@ -402,12 +402,15 @@ class CodexAccountUsage {
     return attempt.key;
   }
   async resetAtLimit(options, { enabled = true, atLimit = false, current = () => true } = {}) {
-    if (!enabled || !atLimit || options.owner !== 'gui' || options.remote || !current() || this.#disposed) return { status: 'ineligible' };
+    const isCurrent = () => !this.#disposed && current();
+    if (!enabled || !atLimit || options.owner !== 'gui' || options.remote || !isCurrent()) return { status: 'ineligible' };
     const scope = this.scopeFor(options);
-    if (scope.reason || await this.scope({ ...options, codexHome: scope.home, cwd: scope.cwd })) return { status: 'ineligible' };
-    if (this.resetPending.has(scope.key)) return this.resetPending.get(scope.key);
+    if (scope.reason || await this.scope({ ...options, codexHome: scope.home, cwd: scope.cwd }) || !isCurrent()) return { status: 'ineligible' };
+    const pending = this.resetPending.get(scope.key);
+    if (pending?.current()) return pending.task;
     const abort = new AbortController(); this.resetAborts.add(abort);
-    const task = this.consume({ ...this.resetClient, ...options, cwd: scope.cwd, codexHome: scope.home, signal: abort.signal, current: () => !this.#disposed && current(),
+    const active = { current: isCurrent, task: null };
+    active.task = this.consume({ ...this.resetClient, ...options, cwd: scope.cwd, codexHome: scope.home, signal: abort.signal, current: isCurrent,
       claim: (accountId, limits) => this.claimReset(accountId, limits),
     }).catch(() => ({ status: 'unavailable' })).then(result => {
       // IDs, paths and backend bodies never enter the local audit or UI.
@@ -419,14 +422,17 @@ class CodexAccountUsage {
           this.audit({ at: this.now(), status: result.status, outcome: result.outcome || null, remaining: result.remaining ?? null, idempotencyKey: result.idempotencyKey });
         } catch { result.auditFailed = true; }
       }
-      if (result.limits) {
+      if (result.limits && isCurrent()) {
         const value = accountResult(result.limits, this.now());
         const entry = this.entries.get(scope.key);
         if (entry) { entry.nextReadAt = this.now() + this.interval; this.#publish(entry, value); }
       }
       return result;
-    }).finally(() => { this.resetPending.delete(scope.key); this.resetAborts.delete(abort); });
-    this.resetPending.set(scope.key, task); return task;
+    }).finally(() => {
+      if (this.resetPending.get(scope.key) === active) this.resetPending.delete(scope.key);
+      this.resetAborts.delete(abort);
+    });
+    this.resetPending.set(scope.key, active); return active.task;
   }
   // The verified scope is the same one used by the terminal reader. Attaching a transport never broadens it.
   attachRuntime(options, runtime) {
@@ -495,7 +501,7 @@ class CodexAccountUsage {
       Date.now() >= Math.max((entry.lastReadAt ?? entry.lastAttemptAt ?? 0) + 5000, entry.retryAt || 0)) this.entries.delete(key);
     let entry = this.entries.get(scope.key);
     if (!entry) {
-      entry = { options: { ...options, codexHome: scope.home, cwd: scope.cwd }, listeners: new Map(), checks: new Map(), failures: 0, generation: 0 };
+      entry = { options: { ...options, codexHome: scope.home, cwd: scope.cwd }, listeners: new Map(), checks: new Map(), waitingChecks: new Set(), failures: 0, generation: 0 };
       this.entries.set(scope.key, entry);
     }
     // Every watcher keeps the last dated observation through loading and failed reads. A session's watcher keeps only
@@ -507,9 +513,12 @@ class CodexAccountUsage {
     entry.retainCache ||= retain;
     listeners.set(deliver, retain);
     // An expired value is not replayed: the refresh below answers, so a read past the interval is that refresh.
-    const fresh = entry.value && Date.now() < entry.nextReadAt;
+    // A read that was cut short leaves its loading value behind: that is no answer, however recent the last one was.
+    const reading = entry.value?.resetQuery.state === 'loading';
+    const fresh = entry.value && !reading && Date.now() < entry.nextReadAt;
+    if (projectCheck && !fresh) entry.waitingChecks.add(deliver);
     if (fresh) deliver(retain ? entry.retained : entry.value);
-    else if (entry.pending) deliver(retain ? retainAccount(entry.retained, loading()) : loading());
+    else if (entry.pending || reading) deliver(retain ? retainAccount(entry.retained, loading()) : loading());
     if (!entry.pending) {
       if (fresh) {
         if (!projectCheck && !entry.timer) this.schedule(entry, entry.nextReadAt);
@@ -532,8 +541,10 @@ class CodexAccountUsage {
       },
       dispose: () => {
         listeners.delete(deliver);
+        entry.waitingChecks.delete(deliver);
         if (entry.listeners.size) return;
-        clearTimeout(entry.timer); entry.timer = null; entry.queued = false;
+        entry.queued = false;
+        if (!entry.waitingChecks.size) { clearTimeout(entry.timer); entry.timer = null; }
         if (entry.checks.size) return;
         if (!entry.retainCache) entry.value = entry.retained = null;
         if (entry.pending) { entry.invalidated = true; entry.abort?.abort(); }
@@ -555,7 +566,7 @@ class CodexAccountUsage {
   #publish(entry, value) {
     // Only a settled read becomes the entry's retained observation: an aborted one must not leave it loading.
     const retained = retainAccount(entry.retained, value);
-    if (value.resetQuery.state !== 'loading') entry.retained = retained;
+    if (value.resetQuery.state !== 'loading') { entry.retained = retained; entry.waitingChecks.clear(); }
     entry.value = value;
     for (const [deliver, retain] of [...entry.listeners, ...entry.checks]) deliver(retain ? retained : value);
   }
@@ -616,7 +627,10 @@ class CodexAccountUsage {
     for (const abort of this.resetAborts) abort.abort(); this.resetAborts.clear();
     for (const project of this.#projects.values()) project.finish(null);
     this.#projects.clear(); this.#projectQueue.length = 0;
-    for (const entry of this.entries.values()) { entry.listeners.clear(); entry.checks.clear(); ++entry.generation; clearTimeout(entry.timer); entry.abort?.abort(); }
+    for (const entry of this.entries.values()) {
+      entry.listeners.clear(); entry.checks.clear(); entry.waitingChecks.clear();
+      ++entry.generation; clearTimeout(entry.timer); entry.abort?.abort();
+    }
     this.entries.clear(); this.runtimes.clear();
   }
 }

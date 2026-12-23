@@ -59,13 +59,27 @@ function workingTime(start, at, waits) {
   return worked + Math.max(0, at - cursor);
 }
 
-function updateCommands(entry, steps, saved = false) {
+// Judge command timing by whether a command is running (commandAt or run/check act), not by display classification alone.
+function commandStart(step) {
+  if (step.status !== 'running' || step.endedAt != null) return null;
+  if (timestamp(step.commandAt)) return step.commandAt;
+  if ((step.act === 'run' || step.act === 'check') && timestamp(step.at)) return step.at;
+  return null;
+}
+
+function updateCommands(entry, steps, removed = [], saved = false) {
   for (const step of steps) {
     if (!step?.id || saved && entry.observed.has(step.id)) continue;
     entry.observed?.add(step.id);
-    if ((step.act === 'run' || step.act === 'check') && step.status === 'running' && step.endedAt == null && timestamp(step.at)) {
-      entry.commands.set(step.id, Math.min(step.at, entry.commands.get(step.id) ?? Infinity));
+    const start = commandStart(step);
+    if (start !== null) {
+      entry.commands.set(step.id, timestamp(step.commandAt) ? start : Math.min(start, entry.commands.get(step.id) ?? Infinity));
     } else entry.commands.delete(step.id);
+  }
+  for (const id of Array.isArray(removed) ? removed : []) {
+    if (typeof id !== 'string' || !id) continue;
+    entry.observed?.add(id);
+    entry.commands.delete(id);
   }
 }
 
@@ -78,7 +92,7 @@ async function restoreCommands(entry, deps) {
   if (!result || result.available === false) return;
   const view = result.view;
   if (view?.runId === runId && view.endedAt != null) return 'ended';
-  if (view?.runId === runId && Array.isArray(view.steps)) updateCommands(entry, view.steps, true);
+  if (view?.runId === runId && Array.isArray(view.steps)) updateCommands(entry, view.steps, [], true);
   entry.observed = null;
 }
 
@@ -119,7 +133,7 @@ async function waitFacts(entry, wait, deps) {
   return `wait ${wait.id} exceeded 1.5 times its ${wait.minutes}-minute estimate, ${process}, ${growth}`;
 }
 
-async function checkTimers(entry, deps, receipt, waits, at) {
+async function checkTimers(entry, deps, receipt, waits, at, now) {
   let next = at + POLL;
   const sendingOrSent = id => entry.sending.has(id) || entry.sent.has(id);
   const due = (id, deadline, text, options) => {
@@ -135,8 +149,17 @@ async function checkTimers(entry, deps, receipt, waits, at) {
     // The wait file has no command IDs. Registration before launch and registration mid-command both cover the overlap.
     if (covered(start)) continue;
     due('worker:' + id, start + 5 * MINUTE, 'A command has run for at least 5 minutes without a registered wait. Register it with long_wait or narrow the scope', { toRole: true });
-    due('command:' + id, start + 10 * MINUTE, 'a command has run for at least 10 minutes without a registered wait',
-      { expired: () => entry.commands.get(id) !== start || covered(start) });
+    const noticeId = 'command:' + id;
+    due(noticeId, start + 10 * MINUTE, 'a command has run for at least 10 minutes without a registered wait', {
+      expired: () => {
+        const current = entry.commands.get(id);
+        const gone = current === undefined || now() < current + 10 * MINUTE || covered(current);
+        if (gone && deps.hasRoleNotice && !deps.hasRoleNotice(entry.terminalId, { id: `role-wait:${entry.runId}:${noticeId}`, kind: 'system' })) {
+          entry.sent.delete(noticeId);
+        }
+        return gone;
+      },
+    });
   }
   const start = receipt.startedAt ?? entry.call.startedAt;
   if (entry.fresh && timestamp(start) && !sendingOrSent('review')) {
@@ -194,14 +217,14 @@ function createRoleWaits(deps) {
       if (!live(entry)) return;
       const at = now(), waits = rememberWaits(entry, rows, at, deps);
       if (!waits) return;
-      next = await checkTimers(entry, deps, receipt, waits, at);
+      next = await checkTimers(entry, deps, receipt, waits, at, now);
     } catch { /* An unreadable receipt or wait list cannot prove that a command is unregistered. */ }
     finally {
       if (!live(entry)) stop(entry);
       else schedule(entry, next == null ? POLL : Math.min(POLL, Math.max(1, next - now())));
     }
   }
-  function observeSteps({ terminalId, project, call, steps = [] }) {
+  function observeSteps({ terminalId, project, call, steps = [], removed = [] }) {
     if (disposed || !terminalId || project?.kind !== 'local' || !call?.key || call.done || call.reviewed || call.unconfirmed && !call.starting) return;
     const runId = call.key, key = `${terminalId}:${runId}`;
     let entry = watches.get(key);
@@ -216,7 +239,7 @@ function createRoleWaits(deps) {
       watches.set(key, entry);
       schedule(entry, 0);
     }
-    updateCommands(entry, steps);
+    updateCommands(entry, steps, removed);
   }
   return {
     observeSteps,

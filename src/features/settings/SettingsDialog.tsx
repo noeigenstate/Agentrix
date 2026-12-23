@@ -14,7 +14,7 @@ import { commandShortcut, isMac } from '../../shared/platform';
 import { TerminalFontSettings } from './TerminalFontSettings';
 import { UserAvatarSetting } from './UserAvatarSetting';
 import { ThemeSetting } from './ThemeSetting';
-import { spread } from '../workspace/held-turns.ts';
+import { showModalHeld, spread } from '../workspace/held-turns.ts';
 import { Select } from '../../shared/Select';
 import { ProjectImagesSettings } from './ProjectImagesSettings';
 import { AboutSettings } from './AboutSettings';
@@ -116,7 +116,7 @@ export function SettingsDialog({ settings, projects = [], projectId, uiZoom, loc
   const current = sections.find(section => section.id === activeSection) || sections[0];
   const choose = (id: string) => { setProjectImages(false); setActiveSection(id); pane.current?.scrollTo({ top: 0 }); };
   useRowsInTurn(pane, current.id);
-  useEffect(() => { dialog.current?.showModal(); }, []);
+  useEffect(() => showModalHeld(dialog.current), []);
   // Up, down, Home and End move between categories while the sidebar has focus.
   const navKeys = (event: React.KeyboardEvent) => {
     const index = sections.indexOf(current), moves: Record<string, number> = { ArrowDown: index + 1, ArrowUp: index - 1, Home: 0, End: sections.length - 1 };

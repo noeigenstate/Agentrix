@@ -804,11 +804,11 @@ function seatControls(state: DialogState) {
     const seat = getSlot(working, slot);
     if (!seat) return null;
     const issues = sameSeat(seat, getSlot(baseline, slot)) ? issuesOf(info, slot) : [];
-    if (issues.length) return { kind: 'warn', short: issueShort(issues[0]), title: issues.map(issueText).join('；') };
+    if (issues.length) return { kind: 'warn', short: issueShort(issues[0]), title: issues.map(issueText).join(t('；')) };
     if (isAvailable(catalog, seat.model)) return null;
     const fallback = fallbackFor({ ...info, catalog }, slot, working), reason = modelRow(catalog, seat.model)?.reason ?? '';
     if (fallback) return { kind: 'warn', short: t('回退 {model}', { model: label(fallback.model) }), title: t('{model}（{reason}）；实际使用 {fallback}', { model: label(seat.model), reason, fallback: label(fallback.model) }) };
-    return { kind: 'warn', short: t('暂不使用'), title: `${label(seat.model)}${reason ? `（${reason}）` : ''}` };
+    return { kind: 'warn', short: t('暂不使用'), title: reason ? t('{model}（{reason}）', { model: label(seat.model), reason }) : label(seat.model) };
   };
   const stateMark = (state: NonNullable<ReturnType<typeof slotState>>) => <span className={`seats-state is-${state.kind}`} title={state.title}>
     {state.kind === 'bad' ? <Prohibit size={14} aria-hidden="true" /> : <Warning size={14} aria-hidden="true" />}<span>{state.short}</span></span>;
@@ -886,7 +886,7 @@ function RoleLibrary({ state }: DialogPart) {
   const matches = (role: TeamRole) => !filter || filter === 'enabled' && role.enabled
     || (filter === 'builtin' ? role.source !== 'custom' : role.source === filter);
   const visible = roles.filter(role => matches(role)
-    && [roleName(role), role.id, role.duty, role.detail, role.definition?.description ?? ''].some(value => value.toLocaleLowerCase().includes(search)));
+    && [roleName(role), role.id, role.duty, role.detail, roleDefinition(role).description].some(value => value.toLocaleLowerCase().includes(search)));
   return <section className="seats-library" id="seats-library-panel" role="tabpanel" aria-labelledby="seats-library-tab">
     <div className="seats-library-tools">
       <div className="seats-library-filters" role="group" aria-label={t('筛选角色')}>
@@ -968,9 +968,11 @@ function TeamCard({ state, role, lead, changed }: DialogPart & { role: TeamRole;
             {english && <><span lang="en">{english}</span> · </>}{access}</p>
         </div>
       </div>
-      <p className="seats-team-duty" title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
+      <div className="seats-team-words">
+        <p className="seats-team-duty" title={duty} role="group" tabIndex={0} aria-label={duty} data-role-detail>{duty}</p>
+        {mark && stateMark(mark)}
+      </div>
     </div>
-    {mark && stateMark(mark)}
     {role.fresh !== role.defaultFresh && <span className="seats-sr-only" data-fresh-override>{t(role.fresh ? '改为新实例' : '改为复用实例')}</span>}
     {lead && <button type="button" className={`seats-btn seats-conductor${state.draft.config.conductor ? ' is-on' : ''}`} data-conductor
       aria-pressed={!!state.draft.config.conductor}
@@ -1088,7 +1090,7 @@ function RoutingStatus({ state }: DialogPart) {
       <span aria-hidden="true">●</span>{t(SCOPE_WORDS[scope])} · {count === 1 ? t('1 处改动未保存') : t('{count} 处改动未保存', { count })}
     </> : <>
       <span aria-hidden="true">✓</span>{t('已保存')}
-      {scope === 'template' && <span>· {t('新项目默认沿用此模板')}</span>}
+      {scope === 'template' && <span className="seats-template-note">· {t('新项目默认沿用此模板')}</span>}
     </>}
   </span>;
 }
@@ -1115,7 +1117,6 @@ function DialogHeader({ state }: DialogPart) {
   const { busy } = state.review;
   const saveLabel = createFile ? '为本项目创建配置' : scope === 'template' ? '保存模板' : '保存路由';
   const createHint = t('创建 .agentrix/routing.json。');
-  const projectScope = t(routing.remote ? '本项目' : '本项目 .agentrix/routing.json');
   // Each scope keeps its own draft: a scope with changes not saved says so on its own button, the one shown or not.
   const unsavedNote = (key: Scope) => unsaved[key] > 0 && <span className="seats-scope-note" data-scope-unsaved={key}>{t('未保存')}</span>;
   return <header className="seats-head">
@@ -1123,17 +1124,17 @@ function DialogHeader({ state }: DialogPart) {
     <div className="seats-sources" role="group" aria-label={t('设置范围')}>
       {projectId && <button type="button" className="seats-btn" data-scope="project" aria-pressed={scope === 'project'}
         data-routing-source={scope === 'project' ? routing.layer : undefined}
-        title={routing.remote ? undefined : routingLayer(routing)} disabled={busy} onClick={() => switchScope('project')}>
-        {projectScope}{routing.remote && <span className="seats-scope-note">{t('SSH（本机设置）')}</span>}{unsavedNote('project')}
+        title={routing.remote ? undefined : `${routingLayer(routing)} · .agentrix/routing.json`} disabled={busy} onClick={() => switchScope('project')}>
+        {t('本项目')}{routing.remote ? <span className="seats-scope-note">{t('SSH（本机设置）')}</span> : <>{' '}<span className="seats-scope-path">.agentrix/routing.json</span></>}{unsavedNote('project')}
       </button>}
       <button type="button" className="seats-btn" data-scope="template" aria-pressed={scope === 'template'}
-        disabled={busy} onClick={() => switchScope('template')}>{t('我的默认模板')}{unsavedNote('template')}</button>
+        title={t('新项目默认沿用此模板')} disabled={busy} onClick={() => switchScope('template')}>{t('我的默认模板')}{unsavedNote('template')}</button>
     </div>
     <div className="seats-head-actions">
       <RoutingStatus state={state} />
-      <button type="button" className="seats-btn" data-reset disabled={busy || !canReset || state.review.visible}
+      <button type="button" className="seats-btn" data-reset title={t('恢复默认')} disabled={busy || !canReset || state.review.visible}
         onClick={() => { state.popup.setMenu(null); state.draft.reset(); }}>
-        <ArrowCounterClockwise size={16} aria-hidden="true" />{t('恢复默认')}
+        <ArrowCounterClockwise size={16} aria-hidden="true" /><span className="seats-reset-word">{t('恢复默认')}</span>
       </button>
       <button type="button" className={`seats-btn${(dirty || saving) && !state.review.visible ? ' is-primary' : ''}`} data-save aria-busy={saving}
         disabled={(!dirty && !createFile) || !!refusal || !!teamError || saving || busy || !mayOverwrite || state.review.visible}

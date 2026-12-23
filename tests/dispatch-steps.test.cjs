@@ -284,6 +284,63 @@ test('dispatch step admission drops invalid memory alone and still rejects inval
   assert.equal(admitDispatch({ ...frame, steps: [requiredInvalid] }), null);
 });
 
+test('dispatch-steps validates optional removed ids, allows removed-only frames, and drops invalid optional removed', () => {
+  const id = randomUUID(), base = { type: 'dispatch-steps', id, at: 2000, steps: [step({ id: 's1' })] };
+  assert.equal(validDispatch(base), true, 'legacy frame without removed still passes');
+  assert.equal(validDispatch({ ...base, removed: ['s2'] }), true);
+  assert.equal(validDispatch({ ...base, steps: [], removed: ['s2'] }), true, 'removed-only frame passes');
+
+  const badRemoved = [
+    { ...base, steps: [], removed: [] },
+    { ...base, removed: 's2' },
+    { ...base, removed: null },
+    { ...base, removed: [123] },
+    { ...base, removed: [''] },
+    { ...base, removed: ['bad\nid'] },
+    { ...base, removed: ['x'.repeat(201)] },
+    { ...base, removed: ['dup', 'dup'] },
+    { ...base, removed: ['s1'] },
+    { ...base, removed: Array.from({ length: 51 }, (_, i) => `r${i}`) },
+  ];
+  for (const frame of badRemoved) assert.equal(validDispatch(frame), false, JSON.stringify(frame).slice(0, 120));
+
+  // Invalid optional removed is dropped when valid steps remain, and rejected when steps is empty.
+  assert.deepEqual(admitDispatch({ ...base, removed: ['bad\nid'] }), { event: base, dropped: ['removed'] });
+  assert.deepEqual(admitDispatch({ ...base, removed: ['s1'] }), { event: base, dropped: ['removed'] });
+  assert.equal(admitDispatch({ ...base, steps: [], removed: ['bad\nid'] }), null);
+
+  // Partially invalid removed keeps the valid entries and drops only the bad ones.
+  assert.deepEqual(admitDispatch({ ...base, removed: ['keep', 's1', 'bad\nid', 'keep'] }), {
+    event: { ...base, removed: ['keep'] }, dropped: ['removed.1', 'removed.2', 'removed.3'],
+  });
+  assert.deepEqual(admitDispatch({ ...base, steps: [], removed: ['keep', 'bad\nid'] }), {
+    event: { ...base, steps: [], removed: ['keep'] }, dropped: ['removed.1'],
+  });
+
+  // Optional commandAt is valid on running command steps and dropped when malformed.
+  const runningCmd = step({ id: 'rc', act: 'read', phase: 'learn', status: 'running', endedAt: null, commandAt: 1000 });
+  assert.equal(validDispatch({ ...base, steps: [runningCmd] }), true);
+  assert.equal(validDispatch({ ...base, steps: [{ ...runningCmd, commandAt: 999 }] }), false);
+  const badCommandAt = step({ id: 'done', commandAt: 1000 });
+  assert.deepEqual(admitDispatch({ ...base, steps: [badCommandAt] }), {
+    event: { ...base, steps: [step({ id: 'done' })] }, dropped: ['steps.0.commandAt'],
+  });
+});
+
+test('DispatchOutbox.shrink keeps removed on dispatch-steps frames so removed-only frames stay valid', t => {
+  const { DispatchOutbox } = require('../integration/dispatch-outbox.cjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agx-outbox-steps-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const id = randomUUID(), outbox = new DispatchOutbox({ directory: dir, id, projectId: 'p', sessionKey: 'k', recover: true });
+  const f1 = outbox.append({ type: 'dispatch-steps', id, at: 1000, steps: [], removed: ['gone-1'] });
+  const f2 = outbox.append({ type: 'dispatch-steps', id, at: 1001, steps: [step({ id: 's1' }), step({ id: 's2' })], removed: ['gone-2'] });
+  outbox.shrink(f1.seq);
+  outbox.shrink(f2.seq);
+  const s1 = JSON.parse(outbox.replay.get('1.json')), s2 = JSON.parse(outbox.replay.get('2.json'));
+  assert.deepEqual([validDispatch(s1), s1.removed], [true, ['gone-1']]);
+  assert.deepEqual([validDispatch(s2), s2.steps.map(x => x.id), s2.removed], [true, ['s2'], ['gone-2']]);
+});
+
 test('steps are throttled at 500ms, idle leaves no timer, and pending steps flush at run end within 16 KiB', t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let clock = 10000;

@@ -89,6 +89,9 @@ h1 { margin: 0; font-size: 21px; font-weight: 600; letter-spacing: -.5px; }
 .danger-text { color: var(--danger-text) !important; }
 .search-input { display: flex; gap: 8px; align-items: center; min-width: 130px; width: clamp(180px, 24vw, 320px); height: 32px; padding: 0 9px; border: 1px solid var(--border); border-radius: 8px; color: var(--text-2); background: var(--bg-input); }
 .search-input:focus-within { border-color: var(--focus-ring); }
+/* The field's focus is one 2px ring on the rounded box: its border and this outline. The shared :focus-visible ring would draw a square one inside. */
+.search-input:has(input:focus-visible) { outline: 1px solid var(--focus-ring); }
+.search-input input:focus-visible { outline: none; }
 .search-input input { flex: 1; min-width: 0; height: 100%; border: 0; outline: none; background: transparent; font-size: 12px; color: var(--text-1); }
 .search-input input::placeholder { color: var(--text-2); }
 /* Narrow and in use, the box gives its shortcut's key cap's room to the words typed. */

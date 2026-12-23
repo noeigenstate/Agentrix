@@ -2,7 +2,7 @@ const { routingCommand } = require('../agents/agent-command.cjs');
 const local = new Set(['compact', 'context', 'clear', 'reset', 'new']);
 const controls = new Set(['clear', 'reset', 'new']);
 const nameOf = value => typeof value === 'string' ? value.replace(/^\//, '') : '';
-function claudeCommands(rows, fallback, terminal) {
+function claudeCommands(rows, fallback, terminal, clean = value => value) {
   const files = new Map(fallback.map(row => [nameOf(row.name), row]));
   const blocked = new Set((terminal || []).map(nameOf));
   const candidates = [...(rows ?? fallback.filter(row => row.view === 'reading' || local.has(nameOf(row.name)))),
@@ -17,7 +17,7 @@ function claudeCommands(rows, fallback, terminal) {
       || row.builtin && /^\(removed\)/i.test(row.description || '')) continue;
     if (!terminal && file?.view === 'terminal' && !local.has(name)) continue;
     const source = row.builtin ? 'builtin' : file?.source || row.source || 'skill';
-    result.set(name, { name: '/' + name, description: String(row.description || file?.description || '').slice(0, 1024),
+    result.set(name, { name: clean('/' + name), description: clean(String(row.description || file?.description || '')).slice(0, 1024),
       source: ['builtin', 'project', 'user', 'skill'].includes(source) ? source : 'skill', view: 'reading' });
   }
   return [...result.values()].slice(0, 300);

@@ -249,7 +249,7 @@ async function runAbruptStreamCase(t, secret, kind, tail, expect) {
     const endIdx = f.events.findIndex(e => e.type === 'session.state' && e.payload.state === terminalState);
     assert.ok(endIdx >= 0 && deltaEntries.every(([i]) => i < endIdx), `${kind} flushes before ${terminalState}`);
     if (terminalState === 'stopped') {
-      assert.deepEqual(f.events.slice(endIdx + 1).filter(e => e.type !== 'context.compacting'), [], `${kind} emits no item after stopped`);
+      assert.deepEqual(f.events.slice(endIdx + 1), [], `${kind} emits no event after stopped`);
     }
   }
   assert.equal(deltaEntries.map(([, e]) => e.payload.text).join(''), expect, `${kind} UI`);
@@ -304,7 +304,7 @@ test('abrupt !command termination flushes <=4 pending chars as text and >4 as <s
         assert.equal(deltas.map(([, e]) => e.payload.text).join(''), expect);
         settleCmd.resolve({ exitCode: null, stdout: 'hi ' + tail, stderr: '', combined: 'hi ' + tail, closed: Promise.resolve() });
         await running;
-        assert.deepEqual(f.events.slice(stopIdx + 1).filter(e => e.type !== 'context.compacting'), []);
+        assert.deepEqual(f.events.slice(stopIdx + 1), []);
       } else {
         if (mode === 'interrupt') { await f.session.interrupt(); await running; }
         else { settleCmd.reject(new Error('boom')); await assert.rejects(running, /boom/); }

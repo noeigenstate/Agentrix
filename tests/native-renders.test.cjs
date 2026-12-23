@@ -176,7 +176,8 @@ test('a new batch keeps every unchanged message of the conversation as the same 
   assert.equal(settled[2].tool.done, true);
 });
 
-test('typing twenty characters in a native session’s box redraws neither the conversation nor the room’s history and live items', async t => {
+// One session's view on its own, over the given events.
+function oneSession(t, events) {
   const run = runtime(), feed = sessionFeed();
   const saved = Object.getOwnPropertyDescriptor(globalThis, 'window');
   Object.defineProperty(globalThis, 'window', { configurable: true, writable: true, value: {} });
@@ -186,14 +187,31 @@ test('typing twenty characters in a native session’s box redraws neither the c
   const hooks = { ...run.hooks, lazy: open => ({ $$typeof: Symbol.for('react.lazy'), open }) };
   const { NativeSession } = sessionModule(hooks, store, feed), { applyEvents, emptyModel } = rendererLoader({}, REAL)('src/features/native-session/native-model.ts');
   const ev = stream('t1', 'rs1');
-  const { model } = applyEvents(emptyModel(), [ev('session.state', { state: 'idle', reason: null }), said(ev, 'u1', 'hello', 'user-message'), said(ev, 'a1', 'hi')]);
+  const { model } = applyEvents(emptyModel(), [ev('session.state', { state: 'idle', reason: null }), ...events(ev)]);
   const props = { terminalId: 't1', projectId: 'p1', entry: { model, dismissed: null, noteDismissed: false, handoff: null }, autoFocus: false,
     handoff: { locked: false, incoming: null, offer() {}, take: () => null }, onError() {}, onOpenLink() {} };
-  const draw = () => {
+  return () => {
     const all = elements(run.render('session', NativeSession, props));
     const lazy = all.filter(element => element.type?.$$typeof === Symbol.for('react.lazy'));
-    return { conversation: all.find(element => element.type === feed.ConversationDecorations.Provider), history: lazy[0], live: lazy[1], box: all.find(element => element.type === 'textarea') };
+    return { conversation: all.find(element => element.type === feed.ConversationDecorations.Provider), history: lazy[0], live: lazy[1], box: all.find(element => element.type === 'textarea'),
+      entries: all.find(element => element.type === feed.ConversationFeed)?.props.entries };
   };
+}
+
+test('a new language writes the conversation again, both ways, and the same one keeps it as drawn', t => {
+  const { t: say, currentLanguage } = words;
+  t.after(() => Object.assign(words, { t: say, currentLanguage }));
+  const speak = language => Object.assign(words, { currentLanguage: () => language, t: (text, values) => `${language}:${fill(text, values)}` });
+  speak('zh');
+  const draw = oneSession(t, ev => [said(ev, 'u1', 'hello', 'user-message'), ev('context.compacted', { trigger: 'manual', preTokens: null, postTokens: null })]);
+  const line = () => draw().entries.find(entry => entry.notice).text;
+  assert.match(line(), /^zh:/);
+  assert.equal(draw().conversation, draw().conversation, 'nothing new: the conversation keeps its element');
+  for (const language of ['en', 'zh']) { speak(language); assert.match(line(), new RegExp(`^${language}:`)); }
+});
+
+test('typing twenty characters in a native session’s box redraws neither the conversation nor the room’s history and live items', async t => {
+  const draw = oneSession(t, ev => [said(ev, 'u1', 'hello', 'user-message'), said(ev, 'a1', 'hi')]);
   const shallowSame = (a, b) => Object.keys(a).length === Object.keys(b).length && Object.keys(a).every(key => Object.is(a[key], b[key]));
   const first = draw();
   assert.ok(first.conversation && first.history && first.live, 'the conversation, the room’s history and its live items are drawn');

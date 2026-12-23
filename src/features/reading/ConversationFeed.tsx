@@ -19,6 +19,7 @@ import { generatedCopies, openReplyLink, replyLinkPath } from './reply-links.ts'
 import { pathTooltip } from './reading-paths';
 import { DeliveryNotes, UserMessage, type MessageEntry } from './PendingPromptEntries';
 import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
+import type { TeamName } from './room-mentions.ts';
 import { MessageCard, type MessageQuoteAction } from './MessageMenu';
 import { AgentMark, AgentTurnItem, stepTime, TimelineStep } from './Timeline';
 import { groupSummary, ImageProgress, RunningStatus, StepState } from './ResultCard';
@@ -212,9 +213,10 @@ const propsMatch = <P extends object, K extends keyof P>(key: K, same: (a: P[K],
 type ToolGroupProps = { entries: ConversationEntry[]; live: boolean; paused: boolean; projectId: string; runs: RoleRuns; onError: (message: string) => void };
 const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, runs, onError }: ToolGroupProps) {
   const running = entries.some(entry => !entry.tool?.done);
-  const [open, setOpen] = useState(false);
+  // Open while its step runs, until the reader folds or unfolds it: from then on it stays as they left it.
+  const [choice, setChoice] = useState<boolean | null>(null);
   const failed = entries.filter(entry => entry.tool?.failed).length;
-  const shown = open || (live && running);
+  const shown = choice ?? (live && running);
   // A picture being generated: Codex reports no progress, so the wait is shown as such, with the time it has taken.
   const drawing = entries.find(entry => !entry.tool?.done && /image_?gen/i.test(`${entry.tool?.tool} ${entry.tool?.target}`));
   // The documents, pages and videos these steps finished writing, each once, and the memory they kept or took back as its lines.
@@ -223,7 +225,7 @@ const ToolGroup = memo(function ToolGroup({ entries, live, paused, projectId, ru
   const edited = useMemo(() => [...new Set(entries.flatMap(entry => entry.tool?.kind === 'edit' ? entry.tool.written?.length ? entry.tool.written : entry.tool.target.split('、') : []))]
     .map(file => file.split(/[\\/]/).pop() || file).filter(Boolean), [entries]);
   return <div data-reading-entry={entries[0]?.id} className={`reading-tools${running ? ' is-running' : ''}${shown ? ' is-open' : ''}${failed ? ' has-failed' : ''}`}>
-    <button type="button" className="reading-tools-head" aria-expanded={shown} onClick={() => setOpen(!open)}>
+    <button type="button" className="reading-tools-head" aria-expanded={shown} onClick={() => setChoice(!shown)}>
       <StepState running={running} failed={failed > 0} unconfirmed={entries.some(entry => unconfirmed(entry.tool))} />
       <span>{groupSummary(entries)}</span>
       {failed > 0 && <em>{t('{count} 个失败', { count: failed })}</em>}
@@ -344,7 +346,7 @@ const Reply = memo(AssistantReply);
 
 // Your message, or a planner's or Agentrix's on your side of the rail.
 const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, enter, onError }: {
-  entry: ConversationEntry; lead: string | null; members: readonly string[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
+  entry: ConversationEntry; lead: string | null; members: readonly TeamName[]; latest: boolean; enter: 'user' | 'reply' | undefined; onError: (message: string) => void;
 }) {
   const speaker = userSpeaker(entry.sender, lead, t), { who } = speaker, planner = speaker.kind === 'planner', text = readable(entry.text || '');
   const mark = planner && speaker.agent ? <AgentMark agent={speaker.agent} model={speaker.model} /> : speaker.kind === 'owner' ? <UserAvatar /> : <Robot size={18} />;
@@ -353,7 +355,7 @@ const UserTurnStep = memo(function UserTurnStep({ entry, lead, members, latest, 
       {entry.answer && <span className="reading-user-label">{planner ? t('{name} 回答了它的问题', { name: who }) : t('你回答了它的问题')}</span>}
       <UserMessage text={text} images={entry.images} imagesOmitted={(entry as MessageEntry).imagesOmitted} rendered={planner}
         to={(entry as MessageEntry).to} lead={speaker.kind === 'owner' ? lead : null} members={members} />
-      {(entry as MessageEntry).deliveries?.length ? <DeliveryNotes deliveries={(entry as MessageEntry).deliveries!} /> : null}</Message>
+      {(entry as MessageEntry).deliveries?.length ? <DeliveryNotes deliveries={(entry as MessageEntry).deliveries!} members={members} /> : null}</Message>
   </TimelineStep>;
 });
 
@@ -498,9 +500,10 @@ function TrailingStatus({ agent, speaking, cli, model, at, running, children }: 
 // Who speaks for the main conversation on a line a view draws after the feed (the working line, a native request card): the lead's role and the model's
 // mark as the feed's own turns name it, never the CLI unless no model is known. lead: the lead's role name (null without a team), whose mark a message
 // to it may begin with; members: the team's names, whose marks may follow the lead's in that message.
+// The names are made anew with the team and with the window's language, which the lead's name is in.
 export function useLeadSpeaker(projectId: string, agent: AgentProvider, model: string | null) {
   const team = useTeam(projectId), lead = leadName(team, t), speaker = speakerOf(lead, model, adapterOf(agent)!.manifest.label);
-  const members = useMemo(() => memberNames(team, t), [team]);
+  const members = useMemo(() => memberNames(team, t), [team, lead]);
   return { ...speaker, lead, members, mark: <AgentMark agent={agent} model={model} /> };
 }
 // What of the feed arrived while it was shown (live-arrival.ts), from the state its last commit left: a render that is thrown away learns nothing.
@@ -540,8 +543,8 @@ export function ConversationFeed({ entries, grouped: given, agent: kind, project
   const pathOf = useSteady((target: string) => replyLinkPath(projectId, target, copies)), report = useSteady(onError);
   const quote = useQuote(decorations?.quote);
   useRailEnd(pathLinks.ref);
-  const team = useTeam(projectId), members = useMemo(() => memberNames(team, t), [team]);
-  const cli = adapterOf(kind)!.manifest.label, lead = leadName(team, t), speaking = role === undefined ? lead : role;
+  const team = useTeam(projectId), lead = leadName(team, t), members = useMemo(() => memberNames(team, t), [team, lead]);
+  const cli = adapterOf(kind)!.manifest.label, speaking = role === undefined ? lead : role;
   const models = useMemo(() => turnModels(turns, model ?? null), [turns, model]);
   const earlier = (decorations?.start ?? 0) > 0 || !!decorations?.hasEarlier;
   const running = !!decorations?.running, roundStart = useMemo(() => main ? roundStartAt(entries) : null, [main, entries]);

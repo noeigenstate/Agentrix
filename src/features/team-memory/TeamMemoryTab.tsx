@@ -31,7 +31,7 @@ function Waiting({ memory, seatName }: Part) {
       <h4 title={group.task ?? undefined}>{group.task === null ? t('不属于任何任务') : group.title ?? t('任务 {id}', { id: group.task.slice(0, 8) })}
         <span className="tm-num">{group.entries.length}</span></h4>
       {group.task === null && <p className="tm-hint">{t('没有检查或审查会替你核实这些，只有你能确认。')}</p>}
-      {group.entries.map(entry => <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault />)}
+      {group.entries.map(entry => memory.card(entry.id, () => <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault />))}
     </div>)}
   </section>;
 }
@@ -50,7 +50,8 @@ function Live({ memory, seatName }: Part) {
         onClick={() => memory.setKind(item)}>{kindWord(item)}<span className="tm-num">{count(live, item)}</span></button>)}
     </div>}
     {!live.length && <p className="tm-empty" data-empty="live">{t('还没有已核实的记忆。草稿通过检查、异构审查或由你确认后，会出现在这里。')}</p>}
-    {shown.map(entry => <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault={!!entry.flags?.length} />)}
+    {shown.map(entry => memory.card(entry.id, () =>
+      <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault={!!entry.flags?.length} />))}
   </section>;
 }
 
@@ -60,7 +61,8 @@ function History({ memory, seatName }: Part) {
     <h3 id="tm-history-title"><button type="button" className="tm-fold" data-history-toggle aria-expanded={open} onClick={() => memory.toggle('history', false)}>
       <Caret size={14} aria-hidden="true" /><span>{t('历史')}</span><span className="tm-num" data-count>{history.length}</span></button></h3>
     {open && !history.length && <p className="tm-empty" data-empty="history">{t('没有作废或被新版本取代的条目。')}</p>}
-    {open && history.map(entry => <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault={false} />)}
+    {open && history.map(entry => memory.card(entry.id, () =>
+      <MemoryEntryCard key={entry.id} entry={entry} memory={memory} seatName={seatName} byDefault={false} />))}
   </section>;
 }
 
@@ -100,7 +102,7 @@ function Lists({ memory, seatName }: Part) {
 export function TeamMemoryTab({ projectId, shown, conductor, seatName, onCount }: {
   projectId: string; shown: boolean; conductor: boolean; seatName: SeatName; onCount: (count: number) => void;
 }) {
-  const memory = useTeamMemory(projectId, shown), { groups, ruleLines, ready, unavailable, notice } = memory;
+  const memory = useTeamMemory(projectId, shown, seatName), { groups, ruleLines, ready, unavailable, notice } = memory;
   const total = groups.drafts + groups.live.length + ruleLines.live.length;
   useEffect(() => { if (ready && !unavailable) onCount(total); }, [ready, unavailable, total]);
   if (!shown) return null;

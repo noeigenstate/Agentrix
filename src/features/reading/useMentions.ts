@@ -1,6 +1,7 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type RefObject } from 'react';
 import type { MentionFile } from '../../shared/types';
 import { conversationIn, type RoomMember } from '../../shared/room-types.ts';
+import { t } from '../../shared/i18n';
 import { onWorkspaceGone } from '../../shared/workspace-gone.ts';
 import { insertMention, mentionToken } from './mention-tokens';
 import { memberMatches, mentionTarget, requestedTargets, ROOM_MENTION_EVENT, roomTalk, splitTargets, withoutMention, type MentionRequest, type MentionTarget } from './room-mentions.ts';
@@ -151,7 +152,7 @@ export function useMentions({ projectId, terminalId, draft, input, disabled, edi
   const files = useMemo(() => searchesFiles && results.key === key ? results.files.filter(file => !prefix || file.path.toLowerCase().startsWith(prefix)) : [],
     [searchesFiles, results, key, prefix]);
   const items = useMemo<MentionItem[]>(() => [
-    ...(listing ? memberMatches(team.members, query, targets) : []).map(match => ({ kind: 'member' as const, ...match })),
+    ...(listing ? memberMatches(team.members, query, targets, t) : []).map(match => ({ kind: 'member' as const, ...match })),
     ...files.map(file => ({ kind: 'file' as const, file })),
   ], [listing, team.members, query, targets, files]);
   // The list is open with members to pick or files being searched: a team with nobody to match (or still being read) draws nothing, and Enter

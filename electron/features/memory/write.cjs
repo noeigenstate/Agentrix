@@ -1441,44 +1441,91 @@ const readRunSteps = (db, runId) => rowStatement(db, 'SELECT * FROM run_steps WH
 function mergedLearn(steps) {
   const statuses = new Set(steps.map(step => step.status)), first = steps[0];
   const status = statuses.has('running') ? 'running' : statuses.has('failed') ? 'failed' : 'done';
-  return { ...first, status, endedAt: status === 'running' ? null : Math.max(...steps.map(step => step.endedAt ?? step.at)),
+  return { ...first, status, endedAt: status === 'running' ? null : Math.max(first.at, ...steps.map(step => step.endedAt ?? step.at)),
     count: steps.reduce((sum, step) => sum + step.count, 0), area: steps.every(step => step.area === first.area) ? first.area : null,
     items: [...new Set(steps.flatMap(step => step.items))].slice(0, STEP_ITEMS), detail: steps.findLast(step => step.detail)?.detail ?? null };
 }
 
-// Over the limit, the earliest neighbouring learn steps merge; when no two learn steps meet, the earliest steps go and are counted.
-function boundRunSteps(db, runId) {
-  const steps = readRunSteps(db, runId), gone = new Set();
-  let excess = steps.length - STEP_LIMIT;
-  for (let from = 0; excess > 0 && from < steps.length; from++) {
+const EVICTED_RUNS = 64, EVICTED_IDS = 4096;
+const evictedSteps = new WeakMap();
+function evictedFor(db, runId) {
+  let runs = evictedSteps.get(db);
+  if (!runs) evictedSteps.set(db, runs = new Map());
+  let ids = runs.get(runId);
+  if (ids) { runs.delete(runId); runs.set(runId, ids); return ids; }
+  if (runs.size >= EVICTED_RUNS) runs.delete(runs.keys().next().value);
+  runs.set(runId, ids = new Set());
+  return ids;
+}
+function rememberEvicted(set, id) {
+  if (set.has(id)) return;
+  if (set.size >= EVICTED_IDS) set.delete(set.values().next().value);
+  set.add(id);
+}
+
+const rowTuple = row => STEP_COLUMNS.map(column => row[column] === undefined ? null : row[column]);
+const sameTuple = (a, b) => a.length === b.length && a.every((value, index) => value === b[index]);
+const tupleStep = row => ({ id: row[1], at: row[2], endedAt: row[3], act: row[4], phase: row[5], status: row[6], count: row[7],
+  area: row[8], phrase: row[9], check: row[10] === null ? null : JSON.parse(row[10]), items: JSON.parse(row[11]),
+  said: row[12], detail: row[13], ...(row[14] && { memory: JSON.parse(row[14]) }) });
+
+// Over the limit, merge earliest neighbouring finished learn steps first, then evict in run-steps.mjs order:
+// earliest finished steps first (preferring non-merging), and earliest running steps only when every step is running.
+function boundSteps(steps) {
+  const list = [...steps], merged = [], dropped = [];
+  let excess = list.length - STEP_LIMIT;
+  for (let from = 0; excess > 0 && from < list.length; from++) {
     let to = from;
-    while (to < steps.length && steps[to].phase === 'learn') to++;
+    while (to < list.length && list[to].phase === 'learn' && list[to].status !== 'running') to++;
     if (to - from >= 2) {
-      const group = steps.slice(from, Math.min(to, from + excess + 1));
-      rowStatement(db, UPSERT_STEP).run(...stepRow(runId, mergedLearn(group)));
-      for (const step of group.slice(1)) gone.add(step.id);
-      excess -= group.length - 1;
+      const count = Math.min(to - from, excess + 1), group = list.slice(from, from + count);
+      list.splice(from, count, mergedLearn(group));
+      for (const step of group.slice(1)) merged.push(step.id);
+      excess -= count - 1;
     }
-    from = Math.max(from, to - 1);
   }
-  const dropped = Math.max(0, excess);
-  for (const step of steps.filter(step => !gone.has(step.id)).slice(0, dropped)) gone.add(step.id);
-  for (const id of gone) removeRunStep(db, runId, id);
-  return dropped;
+  const { evictIndex } = runSteps();
+  while (list.length > STEP_LIMIT) {
+    const pick = evictIndex(list);
+    if (pick < 0) break;
+    dropped.push(list.splice(pick, 1)[0].id);
+  }
+  return { steps: list, merged, dropped };
 }
 
 const removeRunStep = (db, runId, id) => rowStatement(db, 'DELETE FROM run_steps WHERE run_id=? AND id=?').run(runId, id).changes;
 
 function storeRunSteps(db, runId, rows, removed) {
+  const evicted = evictedFor(db, runId);
+  const existing = rowStatement(db, 'SELECT * FROM run_steps WHERE run_id=? ORDER BY at,rowid').all(runId);
+  const before = new Map(), next = new Map();
+  for (const row of existing) {
+    const tuple = rowTuple(row);
+    before.set(row.id, tuple);
+    next.set(row.id, { step: stepOf(row), tuple });
+  }
+  for (const tuple of rows) {
+    if (evicted.has(tuple[1])) continue;
+    next.set(tuple[1], { step: tupleStep(tuple), tuple });
+  }
+  for (const id of removed) next.delete(id);
+  const ordered = [...next.values()].map(entry => entry.step).sort((a, b) => a.at - b.at);
+  const { steps: kept, merged, dropped } = boundSteps(ordered);
+  const keptIds = new Set(kept.map(step => step.id));
   let changed = 0;
-  for (const row of rows) changed += rowStatement(db, UPSERT_STEP).run(...row).changes;
-  for (const id of removed) changed += removeRunStep(db, runId, id);
-  const omitted = changed ? boundRunSteps(db, runId) : 0;
+  for (const id of before.keys()) if (!keptIds.has(id)) changed += removeRunStep(db, runId, id);
+  for (const step of kept) {
+    const prev = before.get(step.id), entry = next.get(step.id);
+    const tuple = entry?.step === step ? entry.tuple : stepRow(runId, step);
+    if (!prev || !sameTuple(prev, tuple)) changed += rowStatement(db, UPSERT_STEP).run(...tuple).changes;
+  }
+  const omitted = changed ? dropped.length : 0;
   const head = changed ? rowStatement(db, `INSERT INTO run_step_heads(run_id,revision,omitted,updated_at) VALUES (?,1,?,?)
     ON CONFLICT(run_id) DO UPDATE SET revision=revision+1,omitted=omitted+excluded.omitted,updated_at=excluded.updated_at RETURNING revision`)
     .get(runId, omitted, Date.now()) : rowStatement(db, 'SELECT revision FROM run_step_heads WHERE run_id=?').get(runId);
+  for (const id of [...merged, ...dropped]) rememberEvicted(evicted, id);
   const live = rowStatement(db, 'SELECT ended_at FROM runs WHERE id=?').get(runId)?.ended_at == null;
-  return { revision: head?.revision ?? 0, current: runSteps().progressOf(readRunSteps(db, runId), { live, failed: false }).current };
+  return { revision: head?.revision ?? 0, current: runSteps().progressOf(kept, { live, failed: false }).current };
 }
 
 // Stores or updates a run's steps by id and drops the ids in removed. Returns { revision, current } (current: the phase

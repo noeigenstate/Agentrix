@@ -8,6 +8,7 @@ const { typedCommand } = require('../../shared/agentrix-shims.cjs');
 const KINDS = { userMessage: 'user-message', agentMessage: 'agent-message', reasoning: 'reasoning-summary', commandExecution: 'command',
   fileChange: 'file-change', mcpToolCall: 'tool', dynamicToolCall: 'tool', plan: 'plan', webSearch: 'web', imageGeneration: 'agent-message' };
 const TEXT_LIMIT = 256 * 1024;
+const USAGE_THROTTLE_MS = 750;
 function detachPrefix(value, limit = TEXT_LIMIT) {
   // A slice can keep the entire provider output alive. Copy the prefix, including any lone surrogate at the cut.
   return Buffer.from(value.slice(0, limit), 'utf16le').toString('utf16le');
@@ -39,6 +40,9 @@ function appendSummary(summaries, index, delta) {
   }
   return chunk;
 }
+// Both sides come from tokenUsage, so their keys always stand in the same order.
+const sameUsage = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+
 function materialize(payload) {
   if (!payload?.content?.summaries) return payload;
   const { summaries, ...content } = payload.content;
@@ -130,18 +134,40 @@ function itemPayload(item, completed, renderImage = () => null, translate = valu
 // renderImage(item, mode) gives what is shown of a generated picture at once; settleImage(item, mode), when given,
 // resolves to what is known later (shown's fields), published under the same item. mode is 'live' for a picture
 // generated in this process; history replayed on resume says 'history' or 'later' (features/generated-images).
-function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply) {
+function createEvents(spec, emit, now, renderImage, translate = value => value, settleImage = null, captureReply, timers = globalThis) {
   const rates = new TokenRates('codex');
   let sequence = 0, dropped = false, compacting = false, turnClientId = null, turnClientItemId = null;
   const events = [], items = new Map(), itemEvents = new Map(), completed = new Set(), children = new Set();
-  const completedSizes = new Map();
-  let completedBytes = 0;
+  const completedSizes = new Map(), activeTools = new Set();
+  let completedBytes = 0, lastUsageAt = -Infinity, usageTimer = null, pendingUsage = null, lastPublishedUsage = null;
   const binding = { connectionEpoch: randomUUID(), providerSessionId: null, turnId: null };
   let cumulative = spec.providerSessionId ? null : { input: 0, cachedInput: 0, cacheWrite: 0, output: 0, reasoning: 0 }, baseline = cumulative;
+  const clearUsageTimer = () => { if (usageTimer) { timers.clearTimeout(usageTimer); usageTimer = null; } };
+  const emitUsage = usage => {
+    clearUsageTimer(); pendingUsage = null; lastUsageAt = now(); lastPublishedUsage = usage;
+    publish('usage.updated', usage);
+  };
+  function flushUsage() {
+    clearUsageTimer();
+    const next = pendingUsage; pendingUsage = null;
+    if (next && !sameUsage(lastPublishedUsage, next)) emitUsage(next);
+  }
+  function scheduleUsage(usage) {
+    if (!pendingUsage && sameUsage(lastPublishedUsage, usage)) return;
+    const elapsed = now() - lastUsageAt;
+    if (elapsed >= USAGE_THROTTLE_MS || elapsed < 0) return emitUsage(usage);
+    pendingUsage = usage;
+    if (usageTimer) return;
+    usageTimer = timers.setTimeout(flushUsage, USAGE_THROTTLE_MS - elapsed);
+    usageTimer.unref?.();
+  }
+  const clearTimers = () => { clearUsageTimer(); pendingUsage = null; };
   function retainItem(event) {
     const { itemId, type, payload } = event;
     itemEvents.set(itemId, event);
     if (type === 'item.upsert') {
+      if (['command', 'tool'].includes(payload.kind) && UNFINISHED.includes(payload.status)) activeTools.add(itemId);
+      else activeTools.delete(itemId);
       items.set(itemId, payload);
       completedBytes -= completedSizes.get(itemId) || 0;
       if (UNFINISHED.includes(payload.status)) completedSizes.delete(itemId);
@@ -201,7 +227,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     }
   }
   function applyDelta(method, params) {
-    if (completed.has(params.itemId) || typeof params.delta !== 'string' || !params.delta) return;
+    if (typeof params.itemId !== 'string' || !params.itemId || completed.has(params.itemId) || typeof params.delta !== 'string' || !params.delta) return;
     const channel = method.includes('outputDelta') ? 'output' : method.includes('reasoning') ? 'reasoning-summary' : method.includes('plan') ? 'plan' : 'text';
     if (channel === 'text') captureReply?.(params.turnId ?? binding.turnId, params.itemId, { text: params.delta });
     const kind = channel === 'output' ? 'command' : channel === 'reasoning-summary' ? 'reasoning-summary' : channel === 'plan' ? 'plan' : 'agent-message';
@@ -223,13 +249,14 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       current.content[field] = before + chunk;
     }
     items.set(params.itemId, current);
+    if (channel === 'output' && UNFINISHED.includes(current.status)) activeTools.add(params.itemId);
     publish('item.delta', { channel, text: chunk, ...(Number.isSafeInteger(params.summaryIndex) ? { index: params.summaryIndex } : {}) }, { itemId: params.itemId });
   }
   function notification(method, params) {
     if (!params.turnId || params.turnId === binding.turnId) rates.nativeCodex(method, params, now());
     if (method === 'item/started' || method === 'item/completed') {
       const item = params.item;
-      if (!item || typeof item.id !== 'string' || completed.has(item.id)) return;
+      if (!item || typeof item.id !== 'string' || !item.id || completed.has(item.id)) return;
       if (item.type === 'contextCompaction') {
         const done = method === 'item/completed';
         compacting = !done;
@@ -269,7 +296,7 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       applyDelta(method, params);
     } else if (method === 'turn/diff/updated') publish('turn.diff', { diff: bounded(params.diff) });
     else if (method === 'turn/plan/updated') publish('plan.updated', { explanation: bounded(params.explanation), steps: (params.plan || []).map(x => ({ step: x.step, status: x.status === 'inProgress' ? 'in-progress' : x.status })) });
-    else if (method === 'thread/tokenUsage/updated') { const usage = tokenUsage(params.tokenUsage, baseline); cumulative = usage; publish('usage.updated', usage); }
+    else if (method === 'thread/tokenUsage/updated') { const usage = tokenUsage(params.tokenUsage, baseline); cumulative = usage; scheduleUsage(usage); }
     else if (method === 'model/rerouted') publish('routing.updated', { declared: { model: null, effort: null, fast: null }, effective: { model: params.toModel ?? null, effort: null, fast: null }, observed: { model: null, effort: null, fast: null }, reason: params.reason ?? null });
     else if (method === 'error') {
       let message = 'Codex 报告了错误';
@@ -287,8 +314,9 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
       publish('error', { code: 'provider_error', message, retryable: !!params.willRetry, willRetry: !!params.willRetry, stage: 'turn' });
     }
   }
-  return { binding, publish, notification, settle, tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
+  return { binding, publish, notification, settle, flushUsage, clearTimers, tokenRate: () => ({ ...rates.snapshot(), model: rates.model }),
     finishTurn(status = 'interrupted', turnItems) {
+      flushUsage();
       if (captureReply && Array.isArray(turnItems)) {
         for (const item of turnItems) if (!completed.has(item?.id)) captureCompletedReply(item, binding.turnId);
       }
@@ -304,11 +332,12 @@ function createEvents(spec, emit, now, renderImage, translate = value => value, 
     },
     beginTurn() {
       dropped = false; compacting = false; baseline = cumulative;
+      clearTimers(); lastUsageAt = -Infinity; lastPublishedUsage = null;
       for (let i = events.length - 1; i >= 0; i--) if (['plan.updated', 'turn.diff'].includes(events[i]?.type)) events.splice(i, 1);
     },
     // The process that ran the sub-agents is gone, and they with it.
     forgetChildren() { children.clear(); },
-    activity: () => ({ known: true, count: children.size + [...items.values()].filter(item => ['command', 'tool'].includes(item.kind) && UNFINISHED.includes(item.status)).length }),
+    activity: () => ({ known: true, count: children.size + activeTools.size }),
     snapshot: () => ({ runtimeSessionId: spec.runtimeSessionId, lastSequence: sequence,
       events: [...events.filter(Boolean), ...[...items].map(([itemId, payload]) => ({ ...itemEvents.get(itemId), type: 'item.upsert', payload: materialize(payload) }))]
         .sort((a, b) => a.sequence - b.sequence).map(x => ({ ...x, replay: true })),

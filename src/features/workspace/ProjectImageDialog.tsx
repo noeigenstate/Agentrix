@@ -3,6 +3,7 @@ import { X } from '@phosphor-icons/react';
 import type { Project, ProjectImageCandidate, ProjectImageMode } from '../../shared/types';
 import { t } from '../../shared/i18n';
 import { AVATAR_MAX_BYTES, AVATAR_TYPES, avatarFromFile } from '../settings/avatar-image';
+import { showModalHeld } from './held-turns.ts';
 import './project-image.css';
 
 const SVG_MAX_BYTES = 100 * 1024;
@@ -50,9 +51,9 @@ export function ProjectImageDialog({ project, index, onClose }: { project: Proje
   };
   const close = () => { request.current++; scanRequest.current++; onClose(); };
   useEffect(() => {
-    dialog.current?.showModal();
+    const release = showModalHeld(dialog.current);
     void scan();
-    return () => { request.current++; scanRequest.current++; };
+    return () => { request.current++; scanRequest.current++; release?.(); };
   }, []);
   useEffect(() => {
     if (dirty.current || savingNow.current) return;

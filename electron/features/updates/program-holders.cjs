@@ -1,5 +1,6 @@
 const { execFile } = require('node:child_process');
 const path = require('node:path');
+const { StringDecoder } = require('node:string_decoder');
 
 const LIST_TIMEOUT_MS = 20_000, END_TIMEOUT_MS = 30_000;
 // Every process with its program file, command line, parent, creation time in full precision (FILETIME ticks, as text because
@@ -50,18 +51,22 @@ function confirmed(targets, rows) {
 // that was listed, so that the number cannot pass to another process between the check and the end.
 function endProcesses(targets, run = execFile, env = process.env) {
   return new Promise(resolve => {
+    const decoder = new StringDecoder('utf8');
     let read = '', answered = false;
-    const child = run('powershell.exe', [...POWERSHELL, END], { windowsHide: true, timeout: END_TIMEOUT_MS,
-      env: { ...env, AGENTRIX_END_PROCESSES: JSON.stringify(targets.map(({ pid }) => pid)) } }, () => resolve());
-    child?.stdin?.on('error', () => {});
-    child?.stdout?.on('data', chunk => {
-      const at = (read += chunk).indexOf('\n');
+    const answer = text => {
+      read += text;
+      const at = read.indexOf('\n');
       if (answered || at < 0) return;
       answered = true;
       let rows = [];
       try { rows = JSON.parse(read.slice(0, at)); } catch {}
       child.stdin.end(`${JSON.stringify(confirmed(targets, rows))}\n`);
-    });
+    };
+    const child = run('powershell.exe', [...POWERSHELL, END], { windowsHide: true, timeout: END_TIMEOUT_MS,
+      env: { ...env, AGENTRIX_END_PROCESSES: JSON.stringify(targets.map(({ pid }) => pid)) } }, () => resolve());
+    child?.stdin?.on('error', () => {});
+    child?.stdout?.on('data', chunk => answer(typeof chunk === 'string' ? chunk : decoder.write(chunk)));
+    child?.stdout?.on('end', () => answer(decoder.end()));
   });
 }
 

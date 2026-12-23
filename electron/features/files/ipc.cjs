@@ -12,12 +12,21 @@ function registerFilesIpc(deps) {
   const { handle, listen, findProject, remoteFor, fileOperations, clipboardWrites, clipboard, affectsEditor, allowEditorClose, dialog, app, getWindow,
     getActiveFileTree, setActiveFileTree, setActiveTerminal, send } = deps;
   const tokens = createRemoteDownloadTokens();
+  const directoryReads = new Map();
+  const cloneListing = listing => listing && Array.isArray(listing.entries) ? { ...listing, entries: listing.entries.slice() } : listing;
   let fileProgress = null;
+  // The same page asked for again while it is being read is read once; one asked for over a new connection never waits for the lost one's answer.
   handle('project:directory', async (id, relativePath = '', offset = 0) => {
-    const project = findProject(id);
-    if (project.kind !== 'ssh') return listDirectory(project, relativePath, offset);
-    const remote = remoteFor(id);
-    return enrichRemoteDirectory(remote, await remote.request('directory', { path: relativePath, offset }));
+    const project = findProject(id), remote = project.kind === 'ssh' ? remoteFor(id) : null;
+    const key = `${project.id}\0${project.kind}\0${project.path}\0${typeof relativePath}:${String(relativePath)}\0${typeof offset}:${String(offset)}`;
+    let read = directoryReads.get(key);
+    if (read?.remote !== remote) {
+      const run = async () => remote ? enrichRemoteDirectory(remote, await remote.request('directory', { path: relativePath, offset }))
+        : listDirectory(project, relativePath, offset);
+      const started = { remote, listing: run().finally(() => { if (directoryReads.get(key) === started) directoryReads.delete(key); }) };
+      directoryReads.set(key, read = started);
+    }
+    return cloneListing(await read.listing);
   });
   handle('project:download-entry', (id, relativePath) => {
     const project = findProject(id);
@@ -37,12 +46,12 @@ function registerFilesIpc(deps) {
   handle('project:rename-entry', async (id, relative, name) => {
     const project = findProject(id);
     if (affectsEditor(id, [relative], project.kind !== 'ssh') && !await allowEditorClose()) throw new Error('已取消重命名。');
-    return fileOperations.rename(project, relative, name);
+    return fileOperations.rename(findProject(id), relative, name);
   });
   handle('project:delete-entries', async (id, paths) => {
     const project = findProject(id);
     if (Array.isArray(paths) && affectsEditor(id, paths, project.kind !== 'ssh') && !await allowEditorClose()) return { deleted: [] };
-    return fileOperations.remove(project, paths);
+    return fileOperations.remove(findProject(id), paths);
   });
   handle('project:copy-entries', (id, paths) => fileOperations.copy(findProject(id), paths));
   handle('project:copy-paths', async (id, paths, format) => {

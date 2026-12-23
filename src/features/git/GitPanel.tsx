@@ -3,12 +3,14 @@ import { ArrowClockwise, CaretDown, CaretRight, GitBranch, SpinnerGap } from '@p
 import type { GitChange, GitCommit, GitCommitFiles, GitHistory, GitStatus } from '../../shared/types';
 import { commitGraph, gitMark } from './git-status';
 import './git.css';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 
 export function GitBadge({ code }: { code: string }) {
   const mark = gitMark(code);
   return <span className={`git-badge git-${mark.tone}`} title={t(mark.title)} aria-hidden="true">{mark.label}</span>;
 }
+// In the interface's language, whatever the system's is.
+const commitTime = (date: string) => new Date(date).toLocaleString(currentLanguage() === 'en' ? 'en-US' : 'zh-CN');
 export type GitOpenMode = 'worktree' | 'staged' | 'untracked' | 'file';
 // A changed file opens as its changes (hunks to keep or revert); a conflicted file opens in the editor.
 function ChangeGroup({ title, files, staged, onOpen }: { title: string; files: GitChange[]; staged?: boolean; onOpen: (path: string, mode: GitOpenMode) => void }) {
@@ -71,13 +73,15 @@ function History({ projectId, status, revision }: { projectId: string; status: G
               {row.incoming && <path d={`M ${row.lane * 12 + 10} 0 V 20`} className={`git-lane-${row.color}`} />}
               <circle cx={row.lane * 12 + 10} cy="20" r="4" className={`git-lane-${row.color}`} />
             </svg>
-            <span className="git-commit-copy"><strong title={commit.subject}>{commit.subject || t('(无提交说明)')}</strong>{commit.refs && <span className="git-refs" title={commit.refs}>{commit.refs}</span>}<small title={`${commit.author} · ${new Date(commit.date).toLocaleString()}`}>{commit.hash.slice(0, 8)} · {commit.author}</small></span>
+            <span className="git-commit-copy"><strong title={commit.subject}>{commit.subject || t('(无提交说明)')}</strong>
+              {commit.refs && <span className="git-refs" title={commit.refs}>{commit.refs}</span>}
+              <small title={`${commit.author} · ${commitTime(commit.date)}`}>{commit.hash.slice(0, 8)} · {commit.author}</small></span>
             {open ? <CaretDown size={11} /> : <CaretRight size={11} />}
           </button>
           {open && <div className="git-commit-expanded" style={{ gridTemplateColumns: `${Math.min(graph.width, 84)}px minmax(0, 1fr)` }}><div className="git-continuation"><svg viewBox={`0 0 ${graph.width} 1`} preserveAspectRatio="none" aria-hidden="true">{row.colors.map((color, index) => <path key={index} d={`M ${index * 12 + 10} 0 V 1`} className={`git-lane-${color}`} vectorEffect="non-scaling-stroke" />)}</svg></div><CommitDetails projectId={projectId} commit={commit} /></div>}
         </div>;
       })}
-    <div className="git-history-pages"><button disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - 40))}>{t('上一页')}</button><span>{Math.floor(offset / 40) + 1}</span><button disabled={data?.nextOffset == null || loading} onClick={() => setOffset(data?.nextOffset || 0)}>{t('下一页')}</button></div>
+    {(offset > 0 || data?.nextOffset != null) && <div className="git-history-pages"><button disabled={!offset || loading} onClick={() => setOffset(Math.max(0, offset - 40))}>{t('上一页')}</button><span>{Math.floor(offset / 40) + 1}</span><button disabled={data?.nextOffset == null || loading} onClick={() => setOffset(data?.nextOffset || 0)}>{t('下一页')}</button></div>}
   </section>;
 }
 export function GitPanel({ projectId, status, error, loading, revision, onRefresh, onOpen }: {

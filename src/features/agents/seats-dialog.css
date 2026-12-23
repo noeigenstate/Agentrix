@@ -126,6 +126,11 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 /* The duty wraps evenly and ends in an ellipsis after two lines. */
 .seats-team-duty { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; min-width: 0; overflow: hidden;
   color: var(--text-2); overflow-wrap: anywhere; text-wrap: balance; }
+/* What a seat runs instead of what was saved shares the duty's line: a row of its own would raise the card, and leave its neighbours an empty line. */
+.seats-team-words { display: flex; align-items: flex-start; gap: 8px; min-width: 0; }
+.seats-team-words > .seats-team-duty { flex: 1; }
+.seats-team-words > .seats-state { flex: none; max-width: 70%; }
+.seats-team-words:has(> .seats-state) > .seats-team-duty { -webkit-line-clamp: 1; text-wrap: wrap; word-break: break-all; }
 /* The full text of a focused line; on a team card it stands over the words, clear of the controls, and carries the duty's focus ring, which it covers. */
 [data-role-detail]:focus-visible::after { content: attr(aria-label); position: absolute; inset: auto 8px 44px; z-index: 2; pointer-events: none;
   padding: 4px 8px; border: 1px solid var(--border-hover); border-radius: 8px; background: var(--bg-menu); color: var(--text-1);
@@ -261,6 +266,15 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
   .seats-palette { position: static; display: flex; width: 288px; background: var(--bg-app); visibility: visible; }
   .seats-palette .seats-palette-close, [data-palette-toggle] { display: none; }
 }
+/* English words are longer: so the header stays one row down to a 1024px window, unsaved changes included, it leaves out what a tooltip also says, first the
+   file's path, then the template's note and the reset button's word (still read out). */
+@media (max-width: 1340px) {
+  .seats-scope-path:lang(en) { display: none; }
+}
+@media (max-width: 1200px) {
+  .seats-template-note:lang(en) { display: none; }
+  .seats-reset-word:lang(en) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+}
 @media (max-width: 940px) {
   .seats-toolbar, .seats-sources { flex-wrap: wrap; }
 }
@@ -275,10 +289,10 @@ body:has(.seats-overlay) .notice-toast { z-index: 401; }
 .seats-library { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px; background: var(--bg-app); }
 .seats-library-tools { margin-bottom: 16px; }
 .seats-library-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(248px, 1fr)); gap: 16px; }
+.seats-library-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(284px, 1fr)); gap: 16px; }
 .seats-library-card { position: relative; display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid var(--border); border-radius: 12px; background: var(--bg-card); }
 .seats-library-card .seats-role-actions { margin-top: auto; gap: 4px; }
-/* A card's buttons share its width: from 1024px the three stay on one line, and buttons that do wrap fill their line, never one left alone. */
+/* A card's buttons share its width: the narrowest card holds the three on one line in either language, and buttons that do wrap fill their line, never one left alone. */
 .seats-library-card .seats-role-actions > .seats-btn { flex: 1 0 auto; padding-inline: 8px; }
 .seats-library-card h3 { min-width: 0; overflow: hidden; font-size: 14px; line-height: 20px; text-overflow: ellipsis; white-space: nowrap; }
 .seats-library-card > p { color: var(--text-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }

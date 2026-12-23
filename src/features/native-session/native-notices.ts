@@ -63,7 +63,7 @@ export function toldOnce(model: NativeModel) {
   const session = model.identity?.runtimeSessionId ?? '', cli = model.identity?.provider ?? '';
   if (model.opening === 'none' && !openings.has(session)) { openings.add(session); toldRules.delete(cli); }
   return (entry: ConversationEntry) => {
-    const item = model.items[entry.id], key = `${session}/${entry.id}`;
+    const item = isNotice(entry) ? model.items[entry.id] : undefined, key = `${session}/${entry.id}`;
     if (item?.kind !== 'host-rules') return true;
     if (!shownRules.has(key)) {
       const path = String(item.content.path ?? '');

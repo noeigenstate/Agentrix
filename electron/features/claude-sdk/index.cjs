@@ -14,7 +14,7 @@ const { CLAUDE_BILLING } = require('../../claude-billing.mjs');
 function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader(), resolveExecutable = resolveClaudeExecutable,
   now = Date.now, timers = globalThis, onCost, onSession, audit, request, inspectCli = inspectClaudeExecutable, initializationTimeoutMs, launchRemote, permissions,
   connectionSpec = () => ({ agent: 'claude', owner: 'gui', cwd: process.cwd(), effort: 'high', fast: true }) } = {}) {
-  const sessions = new Set(), leases = new Map();
+  const sessions = new Set(), leases = new Map(), secretListeners = new Set();
   let credentialVersion = 0;
   // Settings → Claude 计费方式 (native-session/index.cjs sets it): 'subscription' leaves a saved key unused; 'api' or never
   // chosen (null) bills the saved key while it can be used.
@@ -22,7 +22,15 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
   const keyInUse = () => billing !== 'subscription' && credentials.status().saved;
   // What the path is decided from: the key, its limits, billing per project, a card's own rate limit and the CLI.
   const resolver = createResolver({ keySaved: keyInUse, keyVersion: () => credentialVersion, inspectCli, now, timers });
-  const credentials = createCredentials({ file: path.join(directory, 'credentials.json'), safeStorage, onChange: () => { credentialVersion++; resolver.reset(); } });
+  const credentials = createCredentials({ file: path.join(directory, 'credentials.json'), safeStorage, onChange: () => {
+    credentialVersion++;
+    if (secretListeners.size) {
+      let saved = null;
+      try { saved = credentials.read(); } catch {}
+      if (saved) for (const notify of secretListeners) notify(saved);
+    }
+    resolver.reset();
+  } });
   const usage = createUsage({ file: path.join(directory, 'usage.json'), now, timers });
   const ownerFile = path.join(directory, 'owner-sessions.json');
   const owners = readJson(ownerFile, []);
@@ -109,12 +117,15 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
         leases.set(id, owner); leasedId = id;
       }
       const scope = spec.projectId || '', card = spec.terminalId || spec.runtimeSessionId;
-      const route = remote ? { credentialVersion: () => 0, takesKey: () => false, providerReady: () => true, observe: () => {} } : {
-        credentialVersion: () => credentialVersion, takesKey: () => resolver.route() === 'api', keyRefusal: () => nameOf(resolver.keyRefusal()?.reason),
-        providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
-        observe: observation => resolver.observe({ ...observation, scope, card, spec }) };
+      const route = remote
+        ? { credentialVersion: () => 0, secretVersion: () => credentialVersion, takesKey: () => false, providerReady: () => true, observe: () => {} }
+        : { credentialVersion: () => credentialVersion, secretVersion: () => credentialVersion, takesKey: () => resolver.route() === 'api',
+          keyRefusal: () => nameOf(resolver.keyRefusal()?.reason),
+          providerReady: () => decide(apiFacts(scope, card, { running: true }), { trial: spec.apiTrial }).path === 'api',
+          observe: observation => resolver.observe({ ...observation, scope, card, spec }) };
+      const onSecret = listener => { secretListeners.add(listener); return () => secretListeners.delete(listener); };
       const session = createClaudeSession(spec, emit, { loadSdk, resolveExecutable, launchRemote, credentials, usage, now, timers, onCost,
-        generation: resolver.generation, initializationTimeoutMs, permissions, ...route,
+        generation: resolver.generation, initializationTimeoutMs, permissions, onSecret, ...route,
         canContinue: () => spec.owner === 'dispatch' || spec.mayContinue?.() !== false,
         onSession: id => { acquire(id); remember(id); onSession?.(spec, id); }, audit: decision => recordDecision({ runId: spec.runId || null, ...decision }) });
       // A billing refusal or a provider limit held for this project closes the session before it asks the SDK anything.
@@ -127,13 +138,19 @@ function createClaudeRuntime({ directory, safeStorage, loadSdk = createSdkLoader
         const failure = Object.assign(new Error(blocked.message || ''), { code: nameOf(blocked.reason), beforeInput: true });
         await session.close(); throw failure;
       };
-      let closing;
+      let closing, opening = false, opened = false;
       const open = async () => {
+        if (closing || opening || opened) throw new Error('会话已停止。');
         acquire(spec.providerSessionId);
+        opening = true;
         try {
           if (!remote) await refuseHeld();
-          return await session.start();
+          if (closing) throw new Error('会话已停止。');
+          const result = await session.start();
+          opened = true;
+          return result;
         } catch (error) { release(); throw error; }
+        finally { opening = false; }
       };
       const runtime = { ...session, start: open, resume: open,
         close() {

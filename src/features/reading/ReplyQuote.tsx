@@ -8,7 +8,8 @@ import { showPopup } from '../files/file-popup';
 import { placePictures, quoteExcerpt } from './message-quote';
 import { withPictures } from './pasted-pictures';
 import { stepTime } from './Timeline';
-import { leadName, userSpeaker } from './user-speaker.ts';
+import { markedWords, type TeamName } from './room-mentions.ts';
+import { leadName, memberNames, userSpeaker } from './user-speaker.ts';
 import type { LatestResult, RoundAsk } from './result-round';
 import './reading-quote.css';
 
@@ -41,15 +42,16 @@ function Thumbs({ cells }: { cells: string[] }) {
 }
 
 // One message of the quote as "<who>：<words>": its pictures where its "[Image #N]" words stood, and its words (a quote it carried left out), as many as a quote may hold.
-function AskRow({ ask, who, many }: { ask: RoundAsk; who: string; many: boolean }) {
+// lead, members: the team's names, by which the marks the owner's words begin with are shown (null: not the owner's words).
+function AskRow({ ask, who, many, lead, members }: { ask: RoundAsk; who: string; many: boolean; lead: string | null; members: readonly TeamName[] }) {
   const shown = withPictures(ask.text, ask.images), placed = placePictures(shown.text, shown.images, () => true);
-  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = quoteExcerpt(placed.text);
+  const cells = [...shown.images, ...Array<string>(placed.missing).fill('')], words = markedWords(quoteExcerpt(placed.text), lead, members);
   return <div className={`reply-quote-item${many ? ' is-multi' : ''}`} data-ask={ask.id}>
     {many && <span className="reply-quote-meta">{stepTime(ask.at)}{ask.inserted && <em>{t('中途补充')}</em>}</span>}
     <span className={`reply-quote-row${cells.length > 1 ? ' is-many' : ''}`}>
       {cells.length > 0 && <Thumbs cells={cells} />}
       <button type="button" className="reply-quote-text" title={t('跳到原消息')}>
-        <span><b className="reply-quote-who">{who}{t('：')}</b>{words || <span className="is-quiet">{t('{count} 张图片', { count: cells.length })}</span>}</span>
+        <span><b className="reply-quote-who">{who}{t('：')}</b>{words || <span className="is-quiet">{cells.length === 1 ? t('1 张图片') : t('{count} 张图片', { count: cells.length })}</span>}</span>
       </button>
     </span>
   </div>;
@@ -59,7 +61,8 @@ function AskRow({ ask, who, many }: { ask: RoundAsk; who: string; many: boolean 
 // Each line starts with whose it is: 我 for the owner, the lead's or role's name, Agentrix 通知; a quote with any non-owner message has a dashed rule.
 // A click on the words goes back to that message; a click on a picture shows it large.
 export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]; projectId: string }) {
-  const lead = leadName(useTeam(projectId), t), items = useRef<HTMLDivElement>(null), asks = quotedAsks(all), shown = asks.length > 0;
+  const team = useTeam(projectId), lead = leadName(team, t), members = memberNames(team, t);
+  const items = useRef<HTMLDivElement>(null), asks = quotedAsks(all), shown = asks.length > 0;
   const [open, setOpen] = useState(false), [long, setLong] = useState(false);
   // Whether the folded lines hold more than they show is read only right after the browser has laid the quote out: when it first shows, when its width
   // changes, and when its words or pictures change. A render that changes neither reads nothing, so it never makes the page lay itself out again.
@@ -81,7 +84,8 @@ export function ReplyQuote({ asks: all, projectId }: { asks: readonly RoundAsk[]
     jumpTo(event.currentTarget, (target.closest('[data-ask]') as HTMLElement | null)?.dataset.ask ?? asks[0].id);
   };
   return <div className={`reply-quote${owner ? '' : ' is-system'}${open ? ' is-open' : ''}`} onClick={jump}>
-    <div ref={items} className="reply-quote-items">{asks.map((ask, index) => <AskRow key={ask.id} ask={ask} who={names[index]} many={asks.length > 1} />)}</div>
+    <div ref={items} className="reply-quote-items">{asks.map((ask, index) => <AskRow key={ask.id} ask={ask} who={names[index]} many={asks.length > 1}
+      lead={speakers[index].kind === 'owner' ? lead : null} members={members} />)}</div>
     {(long || open) && <button type="button" className="reply-quote-toggle" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? t('收起') : t('展开')}</button>}
   </div>;
 }

@@ -12,7 +12,8 @@ import { dayClock } from '../../shared/time';
 import { UserAvatar } from '../../shared/UserAvatar';
 import { Image as ImageIcon, X } from '@phosphor-icons/react';
 import type { ConversationEntry } from '../../shared/types';
-import { leadingMark, type DeliveryNote, type RoomSent } from './room-mentions.ts';
+import { leadingMark, markedWords, memberLabel, shippedLabel, type DeliveryNote, type RoomSent, type TeamName } from './room-mentions.ts';
+import { quotedSpeaker } from './quoted-speaker.ts';
 import type { RoomDeliveryStatus } from '../../shared/room-types.ts';
 import type { FeedInsert } from './ConversationFeed';
 import './pending-prompts.css';
@@ -58,13 +59,14 @@ const showable = (src: string) => !!src && src !== omittedPicture && src !== una
 // marks of the members (members: the team's names) the same message went to ("@总指挥 @测试 帮我看下"). All are drawn as marks at the start of the
 // words, under the quote; a message of pictures alone shows its marks on a line of their own.
 export function UserMessage({ text, images, imagesOmitted = false, rendered = false, to = [], lead, members }: {
-  text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly string[];
+  text: string; images?: readonly string[]; imagesOmitted?: boolean; rendered?: boolean; to?: readonly string[]; lead?: string | null; members?: readonly TeamName[];
 }) {
   const { quote, who, rest } = splitQuote(text), shown = withPictures(rest, images);
   const marked = leadingMark(placePictures(shown.text, shown.images, showable).text, lead, members);
   const names = [...marked.names, ...to.filter(name => !marked.names.includes(name))], words = marked.rest;
   const marks = names.length > 0 && <><RoomTo names={names} />{words && ' '}</>;
-  return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{who}{t('：')}</cite>}<Markdown text={quote} /></blockquote>}
+  return <>{quote && <blockquote className="reading-user-quote">{who && <cite className="reading-user-quote-who">{quotedSpeaker(who, members, t)}{t('：')}</cite>}
+    <Markdown text={markedWords(quote, lead, members)} /></blockquote>}
     {(words || marks) && <UserText text={words} rendered={rendered} before={marks} />}{shown.images.length > 0 && <UserImages images={shown.images} />}
     {imagesOmitted && !shown.images.length && <small className="reading-user-note" role="note">{t('图片已省略，文字仍然保留。')}</small>}</>;
 }
@@ -92,7 +94,7 @@ export function UserImages({ images, numbers, onRemove }: { images: readonly str
 export function PendingPromptEntries({ prompts, queued = () => false, queuedNote, unconfirmedNote, undelivered = () => false,
   resendBlocked = false, onResend, onDiscard, sendNow = () => false, onSendNow, onOpenTerminal, lead, members, receipts = () => undefined }: {
   prompts: readonly PendingPrompt[]; queued?: (prompt: PendingPrompt) => boolean; queuedNote?: string; unconfirmedNote?: string; lead?: string | null;
-  members?: readonly string[];
+  members?: readonly TeamName[];
   resendBlocked?: boolean; sendNow?: (prompt: PendingPrompt) => boolean; onSendNow?: (prompt: PendingPrompt) => void;
   undelivered?: (prompt: PendingPrompt) => boolean; onResend?: (prompt: PendingPrompt) => void; onDiscard?: (prompt: PendingPrompt) => void;
   onOpenTerminal?: () => void; receipts?: (prompt: PendingPrompt) => Receipts | undefined;
@@ -102,7 +104,7 @@ export function PendingPromptEntries({ prompts, queued = () => false, queuedNote
     return <TimelineStep key={prompt.id} at={prompt.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className={`reading-user reading-pending${prompt.sending && !waiting ? ' is-sending' : ''}${waiting ? ' is-queued' : ''}${lost ? ' is-undelivered' : ''}`}>
       <UserMessage text={prompt.text} images={prompt.images} lead={lead} members={members} />
       {waiting ? <small role="status">{queuedNote ?? t('正在送达，它会在当前这一步完成后读到')}</small> : prompt.sending && <small role="status">{t('发送中')}</small>}
-      {said && <DeliveryNotes deliveries={said} />}
+      {said && <DeliveryNotes deliveries={said} members={members} />}
       {waiting && onSendNow && sendNow(prompt) && <button type="button" className="text-button" onClick={() => onSendNow(prompt)}>{t('打断当前回复并立刻发')}</button>}
       {lost && <div className="reading-undelivered" role="alert"><small>{prompt.undelivered
         ? t(prompt.imageCount ? '未送达：请重新附加图片后发送。' : '未送达：助手没有收到这条消息') : prompt.imageCount
@@ -122,18 +124,24 @@ const DELIVERY_WORDS: Record<RoomDeliveryStatus, string> = { delivered: '已送�
   waiting: '等{name}上线', withdrawn: '已撤回', failed: '未送达', unknown: '送达状态未知' };
 // Why main lets a role called directly only read this time, by main's code.
 const ACCESS_WORDS: Record<NonNullable<DeliveryNote['accessNote']>, string> = { scope_required: '这次只读：没有给它指定可改的文件范围' };
+// The member's name as shown; a note that knows no seat has only the name it came with.
+const noteName = ({ name, seat }: Pick<DeliveryNote, 'name' | 'seat'>) => seat ? memberLabel({ seat, name }, t) : name;
+// The role a receipt queues behind, as shown. A recorded receipt has only its name: one the team (members) shows by main's own word stays as it is.
+const blockerName = ({ blockedBy = '', blockedOwn }: DeliveryNote, members?: readonly TeamName[]) =>
+  blockedOwn || members?.includes(blockedBy.replace(/ #[2-9]$/, '')) ? blockedBy : shippedLabel(blockedBy, t);
 // The words of one receipt. Waiting names the member in its own words, so it never takes the name before them, and says until when main waits (with
 // its day when that is not today); a queued role behind another role's file changes names that role; why the run is read-only follows.
-const deliveryWords = ({ name, status, reason, expiresAt, blockedBy, accessNote }: DeliveryNote, named: boolean) => {
+const deliveryWords = (note: DeliveryNote, named: boolean, members?: readonly TeamName[]) => {
+  const { status, reason, expiresAt, blockedBy, accessNote } = note, name = noteName(note), blocker = blockedBy ? blockerName(note, members) : '';
   const words = status === 'waiting' ? t(reason ? '等{name}上线：{reason}' : DELIVERY_WORDS.waiting, { name, reason: reason ?? '' })
     : status === 'failed' && reason ? t('未送达：{reason}', { reason })
-      : status === 'queued' && blockedBy ? t('排队中：{who}正在改文件', { who: blockedBy }) : t(DELIVERY_WORDS[status]);
+      : status === 'queued' && blocker ? t(/\d$/.test(blocker) ? '排队中：{who} 正在改文件' : '排队中：{who}正在改文件', { who: blocker }) : t(DELIVERY_WORDS[status]);
   const facts = [words, status === 'waiting' && expiresAt ? t('最晚等到 {time}', { time: dayClock(expiresAt, Date.now()) }) : '', accessNote ? t(ACCESS_WORDS[accessNote]) : ''];
   const said = facts.filter(Boolean).join(' · ');
   return named && status !== 'waiting' ? `${name} ${said}` : said;
 };
 // The members a message the lead got as well never reached, by name ("测试 未送达：会话无法恢复"): that message has no bubble of its own to say it.
-export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join('；');
+export const missedWords = (missed: readonly DeliveryNote[]) => missed.map(delivery => deliveryWords(delivery, true)).join(t('；'));
 
 // What the owner can do about a receipt where the message is still in hand: take back a message waiting for an offline member, or send again to the
 // members it never reached. Only a view that can do it passes it.
@@ -146,15 +154,17 @@ export type Receipts = readonly DeliveryNote[] & { withLead?: Pick<ReceiptAction
 // resumed, waiting for an offline member to come online and withdrawn in the quiet status line, and in the warning colour with main's reason when one
 // never arrived; each named when it went to more than one. A waiting message has 撤回 beside it, one that never arrived 重新发送, when the view passes
 // them. A sent bubble and a recorded message share it.
-export function DeliveryNotes({ deliveries, onWithdraw = deliveries.withLead?.onWithdraw, onResend }: { deliveries: Receipts } & ReceiptActions) {
+export function DeliveryNotes({ deliveries, onWithdraw = deliveries.withLead?.onWithdraw, onResend, members }: {
+  deliveries: Receipts; members?: readonly TeamName[];
+} & ReceiptActions) {
   const named = deliveries.length > 1 || !!deliveries.withLead, failed = deliveries.filter(delivery => delivery.status === 'failed');
   const quiet = deliveries.filter(delivery => delivery.status !== 'failed'), waiting = onWithdraw ? deliveries.filter(delivery => delivery.status === 'waiting') : [];
   return <>
-    {quiet.length > 0 && <small role="status">{quiet.map(delivery => deliveryWords(delivery, named)).join('；')}</small>}
+    {quiet.length > 0 && <small role="status">{quiet.map(delivery => deliveryWords(delivery, named, members)).join(t('；'))}</small>}
     {waiting.length > 0 && <div className="reading-receipt-actions">{waiting.map((delivery, index) => <button key={index} type="button" className="text-button"
       onClick={() => onWithdraw!(delivery)}>
-      {named ? t('撤回给{name}的留言', { name: delivery.name }) : t('撤回')}</button>)}</div>}
-    {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join('；')}</small>
+      {named ? t('撤回给{name}的留言', { name: noteName(delivery) }) : t('撤回')}</button>)}</div>}
+    {failed.length > 0 && <div className="reading-undelivered" role="alert"><small>{failed.map(delivery => deliveryWords(delivery, named)).join(t('；'))}</small>
       {onResend && <button type="button" className="text-button" onClick={() => onResend(failed)}>{t('重新发送')}</button>}</div>}
   </>;
 }
@@ -169,7 +179,7 @@ export function RoomSentEntries({ messages, actions }: { messages: readonly Room
     const can = actions ? { onWithdraw: (delivery: DeliveryNote) => actions.withdraw(message, delivery) } : {};
     return <TimelineStep key={message.messageId} at={message.at} kind="user" who={t('你')} mark={<UserAvatar />}>
       <div className={`reading-user reading-pending reading-room-sent${sending ? ' is-sending' : ''}${lost ? ' is-undelivered' : ''}`}>
-        <UserMessage text={message.text} images={message.images} to={message.to} />
+        <UserMessage text={message.text} images={message.images} to={message.to.map((name, index) => noteName({ name, seat: message.seats?.[index] }))} />
         {sending && <small role="status">{t('发送中')}</small>}
         <DeliveryNotes deliveries={message.deliveries} {...can} />
       </div>

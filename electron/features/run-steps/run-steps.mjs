@@ -113,17 +113,20 @@ function inputOf(content) {
 }
 
 // { act, phrase } of an item, or null when it is no step (the brief, thinking, plans, a discarded message). A message
-// still empty is kept hidden (act null): it holds its place in time until its text comes.
+// or command still empty is kept hidden (act null): it holds its place in time until its content comes.
 function actOf(kind, content, path) {
   if (kind === 'agent-message') return content.discarded ? null : { act: text(content.text).trim() ? 'say' : null, phrase: null };
   if (kind === 'file-change') return { act: 'edit', phrase: null };
   if (kind === 'web') return { act: 'web', phrase: null };
   if (kind === 'command') {
-    const phrase = text(content.phrase) || null, act = PHRASE_ACT[phrase] || 'run';
+    const phrase = text(content.phrase).trim() || null;
+    if (!text(content.command).trim() && !phrase) return { act: null, phrase: null };
+    const act = PHRASE_ACT[phrase] || 'run';
     return { act, phrase: act === 'run' || act === 'check' ? phrase : null };
   }
   if (kind !== 'tool') return null;
-  const name = text(content.name) || text(content.tool), bare = name.replace(/^mcp__.*__/, '');
+  const name = (text(content.name) || text(content.tool)).trim(), bare = name.replace(/^mcp__.*__/, '');
+  if (!name) return { act: null, phrase: null };
   const agentrix = !content.server || MEMORY_SERVERS.includes(content.server);
   const agentrixName = agentrix ? AGENTRIX_TOOL.exec(name.toLowerCase())?.[1] : null;
   if (agentrixName === 'finish_role') return { act: 'report', phrase: null };
@@ -158,9 +161,9 @@ function checkOf(phrase, command, output, settings) {
   return { key: settings.shown([phrase, ...targets].join(' ')) || '', ...testCounts(output) };
 }
 
-function statusOf(act, status, exitCode, check) {
+function statusOf(act, status, exitCode, check, isCommand = false) {
   if (RUNNING.has(status)) return 'running';
-  if (act !== 'run' && act !== 'check') return status === 'failed' || status === 'interrupted' ? 'failed' : 'done';
+  if (act !== 'run' && act !== 'check' && !isCommand) return status === 'failed' || status === 'interrupted' ? 'failed' : 'done';
   if (Number.isInteger(exitCode)) return exitCode === 0 && !(check?.failed > 0) ? 'ok' : 'failed';
   if (status === 'failed' || status === 'interrupted' || check?.failed > 0) return 'failed';
   return status === 'completed' ? 'ok' : 'done';
@@ -182,16 +185,36 @@ function itemOf(id, event, settings, current) {
   const input = inputOf(content), paths = pathsOf(event.kind, content, input);
   const found = actOf(event.kind, content, paths[0] || '');
   if (!found) return null;
-  const { act, phrase: rawPhrase } = found, phrase = settings.shown(rawPhrase), domain = act === 'web' ? domainOf(text(input.url)) : null;
-  const check = act === 'check' ? checkOf(phrase, content.command, content.output, settings) : null;
-  const status = statusOf(act, event.status, content.exitCode, check);
+  // A bare follow-up for an already-known command or tool (e.g. completion without rawInput) keeps its known act and detail.
+  const kept = (event.kind === 'command' || event.kind === 'tool') && !found.act && current?.act ? current : null;
+  const act = kept ? kept.act : found.act, phrase = kept ? kept.phrase : settings.shown(found.phrase);
+  const command = kept ? Boolean(kept.command) : event.kind === 'command';
+  const domain = act === 'web' ? domainOf(text(input.url)) : null;
+  const check = act === 'check'
+    ? (kept?.check ? (content.output != null ? { ...kept.check, ...testCounts(content.output) } : kept.check)
+      : checkOf(phrase, content.command, content.output, settings)) : null;
+  const status = statusOf(act, event.status, content.exitCode, check, !act && command);
+  const counts = !act && command && content.output != null ? testCounts(content.output) : null;
   const memory = act === 'tool' && event.status === 'completed' ? stepMemoryOf(content, input, settings.redact) : null;
-  const said = act === 'say' || act === 'report' ? text(content.text) || text(input.answer) || text(input.text) : '';
-  const detail = act === 'run' || act === 'check' ? content.command : act === 'web' ? input.query || input.url : act === 'search' ? input.pattern : '';
+  const said = kept ? kept.said : settings.shown(act === 'say' || act === 'report' ? text(content.text) || text(input.answer) || text(input.text) : '');
+  const detail = kept ? kept.detail : settings.shown(act === 'run' || act === 'check' ? content.command : act === 'web' ? input.query || input.url : act === 'search' ? input.pattern : '');
+  const area = kept ? kept.area : act === 'web' ? settings.shown(domain) : settings.area(paths[0]);
+  const files = kept ? kept.files : (domain ? [domain] : paths.map(baseName)).map(settings.shown).filter(Boolean);
   return { id, at: Math.min(event.at, current?.at ?? Infinity), v: [versionOf(event), rank(event.status)], act, phrase, check, status,
-    endedAt: status === 'running' ? null : versionOf(event), area: act === 'web' ? settings.shown(domain) : settings.area(paths[0]),
-    files: (domain ? [domain] : paths.map(baseName)).map(settings.shown).filter(Boolean), said: settings.shown(said), detail: settings.shown(detail),
-    ...(memory && { memory }) };
+    endedAt: status === 'running' ? null : versionOf(event), area, files, said, detail,
+    ...(command && { command: true }), ...(counts && { counts }), ...(memory && { memory }) };
+}
+
+// Fill an empty hidden item from an older/late content-bearing event while keeping the newer version and status.
+function fillHidden(current, filled) {
+  const check = filled.act === 'check' && current.counts && filled.check.passed === null && filled.check.failed === null
+    ? { ...filled.check, ...current.counts } : filled.check;
+  const commandAct = filled.act === 'run' || filled.act === 'check';
+  const status = current.status === 'running' || current.status === 'failed' ? current.status
+    : commandAct ? (check?.failed > 0 ? 'failed' : current.status)
+    : current.status === 'ok' ? 'done' : current.status;
+  const { counts: _drop, ...item } = filled;
+  return { ...item, at: Math.min(filled.at, current.at), v: current.v, check, status, endedAt: status === 'running' ? null : current.endedAt };
 }
 
 // Items stay ordered by start time, equal times in arrival order.
@@ -207,8 +230,16 @@ function upsert(fold, event, settings) {
   const version = versionOf(event);
   if (!current && fold.floor !== null && version <= fold.floor) return null;
   const newer = !current || version > current.v[0] || version === current.v[0] && rank(event.status) > current.v[1];
-  // An older update arriving late changes nothing but an earlier start.
-  const item = newer ? itemOf(id, event, settings, current) : event.at < current.at ? { ...current, at: event.at } : undefined;
+  let item;
+  if (newer) {
+    item = itemOf(id, event, settings, current);
+  } else if (!current.act) {
+    // A hidden record with no content still accepts content from an older update, keeping the newer status.
+    const filled = itemOf(id, event, settings, current);
+    item = filled?.act ? fillHidden(current, filled) : event.at < current.at ? { ...current, at: event.at } : undefined;
+  } else if (event.at < current.at) {
+    item = { ...current, at: event.at };
+  }
   if (item === undefined || !item && !current) return null;
   if (item && item.at === current?.at) return { items: fold.items.with(index, item), index };
   const rest = current ? fold.items.filter((_, at) => at !== index) : fold.items;
@@ -222,7 +253,7 @@ function shownItems(items, ended) {
   if (ended === null) return items;
   const report = items.some(item => item.act === 'report') ? -1 : items.findLastIndex(item => item.act === 'say');
   return items.map((item, index) => {
-    const settled = item.status === 'running' ? { ...item, status: 'done', endedAt: ended } : item;
+    const settled = item.status === 'running' ? { ...item, status: 'done', endedAt: Math.max(ended, item.at) } : item;
     return index === report ? { ...settled, act: 'report' } : settled;
   });
 }
@@ -230,10 +261,12 @@ function shownItems(items, ended) {
 function stepOf(parts) {
   const first = parts[0], statuses = parts.map(part => part.status);
   const status = parts.length === 1 ? first.status : statuses.includes('running') ? 'running' : statuses.includes('failed') ? 'failed' : 'done';
+  const commandTimes = status === 'running' && first.act !== 'run' && first.act !== 'check'
+    ? parts.filter(part => part.command && part.status === 'running').map(part => part.at) : [];
   return { id: first.id, at: first.at, endedAt: status === 'running' ? null : Math.max(...parts.map(part => part.endedAt ?? part.at)),
     act: first.act, phase: PHASE_OF[first.act], status, count: parts.length, area: first.area, phrase: first.phrase, check: first.check,
     items: unique(parts.flatMap(part => part.files), ITEMS), said: first.said, detail: parts.findLast(part => part.detail)?.detail ?? null,
-    ...(first.memory && { memory: first.memory }) };
+    ...(first.memory && { memory: first.memory }), ...(commandTimes.length && { commandAt: Math.min(...commandTimes) }) };
 }
 
 // Steps from the item at `from` on; the steps before the one holding the item ahead of it are kept as they are.
@@ -250,13 +283,79 @@ function regroup(fold, from) {
   return { ...fold, steps, starts };
 }
 
-// Over the limit, the earliest steps go and are counted; a late update to one of their items is then ignored.
+const mergeable = (a, b) => !!a && !!b && MERGED.has(a.act) && a.act === b.act && a.area === b.area;
+
+function earliestStep(steps, match) {
+  let pick = -1, earliest = Infinity;
+  for (let index = 0; index < steps.length; index++) {
+    const step = steps[index];
+    if (!match(step, index)) continue;
+    const at = step.endedAt ?? step.at;
+    if (at < earliest) { earliest = at; pick = index; }
+  }
+  return pick;
+}
+
+// Pick the earliest-finished step, avoiding pulling mergeable neighbours together when possible
+// (never preferring the newly added tail step over an earlier finished step); only when every step
+// is running does the earliest running step leave.
+function evictIndex(steps, allowRunning = true) {
+  const safe = earliestStep(steps, (step, index) => step.status !== 'running' && index < steps.length - 1
+    && !mergeable(steps[index - 1], steps[index + 1]));
+  if (safe >= 0) return safe;
+  const finished = earliestStep(steps, step => step.status !== 'running');
+  if (finished >= 0 || !allowRunning) return finished;
+  return earliestStep(steps, () => true);
+}
+
+function dropHidden(items, starts, ended, floor, allowRunning = false) {
+  let pick = -1, earliest = Infinity;
+  for (let index = 0; index < items.length; index++) {
+    const item = items[index];
+    if (item.act || !allowRunning && ended === null && item.status === 'running') continue;
+    if (item.v[0] < earliest) { earliest = item.v[0]; pick = index; }
+  }
+  if (pick < 0) return null;
+  return {
+    items: items.filter((_, at) => at !== pick),
+    starts: starts.map(start => start > pick ? start - 1 : start),
+    floor: Math.max(floor ?? -Infinity, items[pick].v[0]),
+  };
+}
+
+// Keep both step and item counts within their limits: earliest finished hidden items and steps leave first,
+// and running items or steps leave only when nothing finished remains.
 function bound(fold, settings) {
   let { items, steps, starts, omitted, floor } = fold;
-  while (steps.length > settings.limit || items.length > settings.itemLimit && steps.length > 1) {
-    const cut = starts[1] ?? items.length;
-    floor = Math.max(floor ?? -Infinity, ...items.slice(0, cut).map(item => item.v[0]));
-    items = items.slice(cut); steps = steps.slice(1); starts = starts.slice(1).map(start => start - cut); omitted++;
+  while (steps.length > settings.limit || items.length > settings.itemLimit) {
+    let pick = -1;
+    if (steps.length > settings.limit) {
+      pick = evictIndex(steps, true);
+    } else {
+      const pruned = dropHidden(items, starts, fold.ended, floor, false);
+      if (pruned) { ({ items, starts, floor } = pruned); continue; }
+      pick = evictIndex(steps, false);
+      if (pick < 0) {
+        const prunedRunning = dropHidden(items, starts, fold.ended, floor, true);
+        if (prunedRunning) { ({ items, starts, floor } = prunedRunning); continue; }
+        pick = evictIndex(steps, true);
+      }
+    }
+    if (pick < 0) break;
+    const mergedNeighbors = mergeable(steps[pick - 1], steps[pick + 1]);
+    const from = pick === 0 ? 0 : starts[pick], to = starts[pick + 1] ?? items.length;
+    let maxV = -Infinity;
+    for (let index = starts[pick]; index < to; index++) if (items[index].act !== null) maxV = Math.max(maxV, items[index].v[0]);
+    const kept = [], dropped = [];
+    items.forEach((item, index) => (index >= from && index < to
+      && (item.act !== null || (fold.ended !== null || item.status !== 'running') && item.v[0] <= maxV)
+      ? dropped : kept).push(item));
+    floor = Math.max(floor ?? -Infinity, ...dropped.map(item => item.v[0]));
+    items = kept;
+    steps = [...steps.slice(0, pick), ...steps.slice(pick + 1)];
+    starts = [...starts.slice(0, pick), ...starts.slice(pick + 1).map(start => start - dropped.length)];
+    omitted++;
+    if (mergedNeighbors) ({ steps, starts } = regroup({ ...fold, items, steps, starts }, starts[pick - 1]));
   }
   return { ...fold, items, steps, starts, omitted, floor };
 }
@@ -342,4 +441,4 @@ function progressOf(steps, { live, failed, result = null }) {
   return { phases, current, stretches, counts: countsOf(steps, result), latest: steps.at(-1)?.id ?? null };
 }
 
-export { PHASES, emptyFold, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf, memoryCallOf, memoryNoteOf };
+export { PHASES, emptyFold, evictIndex, foldEvent, foldSteps, stepEvent, stepsFromEntries, testCounts, progressOf, memoryCallOf, memoryNoteOf };

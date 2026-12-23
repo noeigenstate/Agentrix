@@ -6,11 +6,24 @@
 import { CONVERSATION_LEFT, hearWords, knowTeam, mergeWords, perPerson, ROOM_TOLD, seatOf, type RoomDelivery, type RoomDeliveryStatus,
   type RoomHistoryApi, type RoomMember, type RoomTalkApi, type RoomTold } from '../../shared/room-types.ts';
 import { onWorkspaceGone, showingOf } from '../../shared/workspace-gone.ts';
+import { baseSeatId } from '../../shared/role-steps.ts';
+import { routingRoleName } from '../../shared/routing-command.ts';
+import { validCustomRoleId } from '../../../electron/features/routing/role-rules.mjs';
 
 // The lead is the first member main lists. Its mark carries lead, because main's room refuses the lead's seat: it goes the box's own way.
 export type MemberMatch = { member: RoomMember; lead: boolean };
 export type MentionTarget = RoomMember & { lead?: true };
 export const mentionTarget = ({ member, lead }: MemberMatch): MentionTarget => lead ? { ...member, lead } : member;
+
+// A member's name as the window shows it: a shipped role's in the owner's language, as the member list says it, a role of the project by its own words.
+// Main's name (member.name) stays the one a mark carries and a message is sent with.
+type Translate = (key: string) => string;
+export const memberLabel = ({ seat, name }: Pick<RoomMember, 'seat' | 'name'>, t: Translate) => validCustomRoleId(seat) ? name : routingRoleName(name, t);
+// A shipped role by main's name for it alone, the number of a temporary replica ("开发 #2") kept after it.
+export const shippedLabel = (name: string, t: Translate) => {
+  const [number = ''] = / #[2-9]$/.exec(name) ?? [];
+  return routingRoleName(name.slice(0, name.length - number.length), t) + number;
+};
 
 // Whether the lead is marked, and the roles main's room takes.
 export function splitTargets(targets: readonly MentionTarget[]) {
@@ -25,24 +38,36 @@ const afterMark = (words: string, name: string) => {
   const mark = `@${name}`, next = words.charAt(mark.length);
   return name && words.startsWith(mark) && (!next || /\s/.test(next)) ? words.slice(mark.length).trimStart() : null;
 };
-// The marks the owner's words begin with ("@总指挥 @测试 帮我看下"), drawn as marks: their names and the words after them. They begin with the lead's
-// own mark; the members' marks right after it (members: the team's names) belong to the same send. Any other name, or an "@file" word, stays words.
-export function leadingMark(words: string, lead: string | null | undefined, members: readonly string[] = []): { names: string[]; rest: string } {
-  let rest = lead ? afterMark(words, lead) : null;
+// A name of the team: the one shown, with main's own (sent) where the owner's language says it another way.
+export type TeamName = string | { sent: string; shown: string };
+// The marks the owner's words begin with ("@总指挥 @测试 帮我看下"), drawn as marks: their names as shown and the words after them. They begin with the
+// lead's own mark; the members' marks right after it (members: the team's names, the lead's among them) belong to the same send. A mark is read by the
+// name shown or by main's, which a message is sent with; a word that is one role's shown name and main's name of another is the former.
+// Any other name, or an "@file" word, stays words.
+export function leadingMark(words: string, lead: string | null | undefined, members: readonly TeamName[] = []): { names: string[]; rest: string } {
+  const team = members.map(name => typeof name === 'string' ? { sent: name, shown: name } : name);
+  const spelled = [...team.map(({ shown }) => ({ word: shown, shown })), ...team.map(({ sent, shown }) => ({ word: sent, shown }))];
+  const own = lead ? [lead, ...team.flatMap(({ sent, shown }) => shown === lead ? [sent] : [])] : [];
+  let rest = own.map(word => afterMark(words, word)).find(left => left !== null) ?? null;
   if (rest === null) return { names: [], rest: words };
-  const names = [lead!], longestFirst = [...members].sort((a, b) => b.length - a.length);
-  const next = () => longestFirst.find(name => !names.includes(name) && afterMark(rest!, name) !== null);
-  for (let name = next(); name; name = next()) { rest = afterMark(rest, name)!; names.push(name); }
+  const names = [lead!], longestFirst = spelled.sort((a, b) => b.word.length - a.word.length);
+  const next = () => longestFirst.find(({ word, shown }) => !names.includes(shown) && afterMark(rest!, word) !== null);
+  for (let mark = next(); mark; mark = next()) { rest = afterMark(rest, mark.word)!; names.push(mark.shown); }
   return { names, rest };
 }
+// Quoted words with the marks they begin with by the names shown; all the rest, the space after the marks included, stays as it was said.
+export function markedWords(words: string, lead: string | null | undefined, members?: readonly TeamName[]) {
+  const { names, rest } = leadingMark(words, lead, members), marks = words.slice(0, words.length - rest.length);
+  return names.map(name => `@${name}`).join(' ') + marks.slice(marks.trimEnd().length) + rest;
+}
 
-// A query with a path's characters in it is a file; otherwise the members whose name or seat holds it, in main's order, those already
-// marked left out.
-export function memberMatches(members: readonly RoomMember[], query: string, marked: readonly RoomMember[]): MemberMatch[] {
+// A query with a path's characters in it is a file; otherwise the members whose name (main's or the one shown) or seat holds it, in main's order,
+// those already marked left out.
+export function memberMatches(members: readonly RoomMember[], query: string, marked: readonly RoomMember[], t: Translate = name => name): MemberMatch[] {
   if (/[\\/.]/.test(query)) return [];
   const needle = query.toLowerCase();
   return members.flatMap((member, index) => marked.some(target => target.seat === member.seat)
-    || !member.name.toLowerCase().includes(needle) && !member.seat.toLowerCase().includes(needle) ? [] : [{ member, lead: index === 0 }]);
+    || ![member.name, memberLabel(member, t), member.seat].some(word => word.toLowerCase().includes(needle)) ? [] : [{ member, lead: index === 0 }]);
 }
 
 // The team list beside the conversation asks a message box of its project to mark a member (add), mark or unmark one (toggle), or drop every mark (clear).
@@ -68,10 +93,11 @@ export function withoutMention(draft: string, token: { start: number; end: numbe
 export const roomTalk = () => globalThis.window?.agentrix?.room as Partial<RoomTalkApi> | undefined;
 
 // One member's receipt as a bubble shows it, by name. seat: the member's, for withdrawing and resending; expiresAt: when main stops waiting for an
-// offline member; blockedBy: the name of the role whose file changes it queues behind; accessNote: why the role works read-only this time; resentAs: the
+// offline member; blockedBy: main's name of the role whose file changes it queues behind (blockedOwn: a role of the project, shown by its own words);
+// accessNote: why the role works read-only this time; resentAs: the
 // message that sent it to the member again since; runId: the run main names the member by, while nobody knows its seat. Only main's fields decide it, never its words.
 export type DeliveryNote = { name: string; seat?: string | null; runId?: string; status: RoomDeliveryStatus; reason?: string; expiresAt?: number; blockedBy?: string;
-  accessNote?: RoomDelivery['accessNote']; resentAs?: string };
+  blockedOwn?: true; accessNote?: RoomDelivery['accessNote']; resentAs?: string };
 // The owner's message to members, as its bubble shows it: the names it went to (seats: their seats, in the same order), then each one's receipt. messageId:
 // the id this window gave it, which main's record of it carries too. lead: the lead's own message of the same send, whose bubble draws these receipts; such
 // a message has no bubble of its own.
@@ -85,7 +111,8 @@ export type RoomSent = {
 export const deliveryNote = (delivery: Omit<RoomDelivery, 'target' | 'runId'> & { runId?: string | null }, seat: string | null, nameOf: (seat: string | null) => string): DeliveryNote => {
   const { status, reason, expiresAt, blockedBy, accessNote, resentAs, runId } = delivery;
   return { name: nameOf(seat), seat, ...(seat === null && runId ? { runId } : {}), status, ...(reason ? { reason } : {}), ...(expiresAt ? { expiresAt } : {}),
-    ...(blockedBy ? { blockedBy: blockedBy.name || nameOf(blockedBy.seat) } : {}), ...(accessNote ? { accessNote } : {}), ...(resentAs ? { resentAs } : {}) };
+    ...(blockedBy ? { blockedBy: blockedBy.name || nameOf(blockedBy.seat) } : {}), ...(validCustomRoleId(baseSeatId(blockedBy?.seat)) ? { blockedOwn: true } : {}),
+    ...(accessNote ? { accessNote } : {}), ...(resentAs ? { resentAs } : {}) };
 };
 
 // The bubbles outlive the view that sent them (a split that remounts keeps them), per terminal, the latest fifty, and go when the terminal closes or the

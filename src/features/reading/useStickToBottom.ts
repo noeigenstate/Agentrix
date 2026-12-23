@@ -56,6 +56,9 @@ export function seeEntries(seen: Set<string>, entries: readonly { id: string }[]
   return seen.size === entries.length && entries.every(entry => seen.has(entry.id)) ? seen : new Set(entries.map(entry => entry.id));
 }
 
+// What folds or unfolds words where it stands (展开全文, a card's head, a block's source, the rest of the files); a button that opens a popup is none.
+const FOLDS = '[aria-expanded]:not([aria-haspopup]), [data-code-source], .file-cards-more';
+
 // Explicit 'instant' also overrides a stylesheet's scroll-behavior: smooth.
 export function scrollToLatest(node: HTMLElement, behavior: ScrollBehavior = 'instant') {
   node.scrollTo({ top: node.scrollHeight, behavior });
@@ -86,6 +89,21 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     scroll.previous = { ...now, scrollTop: now.scrollHeight - now.clientHeight };
   }, [container]);
   const toBottom = useCallback((behavior: ScrollBehavior = 'instant') => { update({ stuck: true, unseen: 0 }); pin(behavior); }, [pin, update]);
+  // The reader folds or unfolds something: the view stays on it, where following the end would take what was just opened away. Read in the frame that
+  // draws it, before its new size is reported (pin). Folded, its button stays under the pointer; the end is followed only while it is in view.
+  const heldByFold = useCallback((event: Event) => {
+    const node = container.current, button = (event.target as Element).closest?.(FOLDS);
+    if (!node || !button || !content.current?.contains(button)) return;
+    const top = button.getBoundingClientRect().top, height = node.scrollHeight;
+    requestAnimationFrame(() => {
+      if (container.current !== node) return;
+      const { stuck, unseen } = current.current;
+      const moved = !stuck && button.isConnected && node.scrollHeight < height ? button.getBoundingClientRect().top - top : 0;
+      if (moved) node.scrollTo({ top: node.scrollTop + moved, behavior: 'instant' });
+      const atEnd = bottomDistance(metrics(node)) <= 40;
+      update({ stuck: atEnd, unseen: atEnd ? 0 : unseen });
+    });
+  }, [container, content, update]);
   const holdPosition = useCallback(() => {
     const scroll = motion.current, node = container.current;
     if (scroll.smooth && node) node.scrollTo({ top: node.scrollTop, behavior: 'instant' });
@@ -143,6 +161,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
     node.addEventListener('scrollend', onScrollEnd);
     node.addEventListener('wheel', onWheel, { passive: true });
     node.addEventListener('keydown', onKey);
+    node.addEventListener('click', heldByFold);
     node.addEventListener('pointerdown', onPointer);
     node.addEventListener('touchstart', onTouchStart, { passive: true });
     node.addEventListener('touchmove', onTouchMove, { passive: true });
@@ -158,6 +177,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       node.removeEventListener('scrollend', onScrollEnd);
       node.removeEventListener('wheel', onWheel);
       node.removeEventListener('keydown', onKey);
+      node.removeEventListener('click', heldByFold);
       node.removeEventListener('pointerdown', onPointer);
       node.removeEventListener('touchstart', onTouchStart);
       node.removeEventListener('touchmove', onTouchMove);
@@ -166,7 +186,7 @@ export function useStickToBottom(container: RefObject<HTMLElement | null>, conte
       window.removeEventListener('pointerup', endPointer);
       window.removeEventListener('pointercancel', endPointer);
     };
-  }, [container, content, conversation, pin, update]);
+  }, [container, content, conversation, heldByFold, pin, update]);
 
   // What grows after the first layout is pinned by the ResizeObserver before paint; only the first layout of a conversation's entries pins here,
   // before it is revealed, so a change to the list never forces a layout of its own.

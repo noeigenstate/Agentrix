@@ -584,7 +584,7 @@
         "electron/features/run-steps/run-steps.mjs"
       ],
       "reason": "The writer loads the step rules on demand when it stores a run's steps, so the packaged dispatch helper still loads without them.",
-      "digest": "72a234f4964aef12b69e43997fa37be247923f4572ac92543b0f3fbdca7dd0fb"
+      "digest": "d04061ee0bf226a1b156c039e759b4f19728e94e438c19c3c4270b9d9ffafe80"
     },
     "electron/features/memory/db.cjs": {
       "targets": [
@@ -649,7 +649,7 @@
       "reason": "The packaged runtime root is electron; the shell event formats come from the carried dispatch events module."
     },
     "integration/dispatch.cjs": {
-      "digest": "8e0a26bba90e333854f7a6234ddd883ae364610c0853d525f72942179bc3c52b",
+      "digest": "9e3bd7c725efdcbbb812fe94db430ec6b79e33d578c11b7665e443b406370984",
       "targets": [
         "electron/features/agents/token-rate.cjs",
         "electron/features/agents/agent-settings.cjs",
@@ -712,7 +712,7 @@
       "reason": "App-shell composition root: edits force full coverage, while provider changes do not fan out through the host inputs. The bootstrap dynamically loads the installed intercept module."
     },
     "integration/dispatch-outbox.cjs": {
-      "digest": "4eac1a71faaa204b92f820241fc03633db83e78a605769bca62214d0ac40face",
+      "digest": "c31053cb18274dfa133b67ca5f628156804d755967cd334a9a56a5fc2628d67f",
       "targets": [
         "electron/features/agents/dispatch-events.cjs",
         "electron/features/agents/lead-runs.cjs",
@@ -762,7 +762,7 @@
         "electron/features/ssh/codex-process.cjs"
       ],
       "reason": "An SSH project's plan usage read loads the panel's quota shape, the plan rows' reader, the SDK query helpers and the channel's process seam when the panel asks.",
-      "digest": "1d481a59dd6dc6c9c8ffce62da5d188caf9257e8af08da8dd722acb920c47396"
+      "digest": "526f84248ead284ab0aa97c0f4180e1baf845a85661a710b9d1c69406f2f6564"
     },
     "electron/features/agy-acp/usage-reader.cjs": {
       "targets": [
@@ -773,10 +773,11 @@
     },
     "electron/features/codex-app-server/index.cjs": {
       "targets": [
-        "electron/features/codex-app-server/history-pages.cjs"
+        "electron/features/codex-app-server/history-pages.cjs",
+        "electron/features/codex-app-server/live-turns.cjs"
       ],
-      "reason": "Loads desktop history paging on demand when a non-dispatch session replays or loads older turns, keeping it out of the SSH dispatch runtime.",
-      "digest": "6d26474a6a9bccc6f5a2dac4d47e91a9dc16ce91048623c0c13b592f621f7635"
+      "reason": "Loads desktop history paging and the record of this process's own turns only for non-dispatch sessions, keeping both out of the SSH dispatch runtime.",
+      "digest": "87ae5e8878a5c6fd8fb1dd789775347262753ad8bf7592d56ac4c46d60a8541c"
     }
   },
   "unresolvedImports": {

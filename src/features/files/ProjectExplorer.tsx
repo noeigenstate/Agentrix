@@ -88,31 +88,14 @@ type NodeProps = {
   tabStop: string | null; setTabStop: Dispatch<SetStateAction<string | null>>; first?: boolean; setFilled?: (filled: boolean) => void;
 };
 
-export function TreeNode(props: NodeProps) {
-  const { projectId, entry, depth, expanded, revision, enabled, selectedFile, hideNoise, onToggle, onSelect, selected, choose, contextMenu, reveal } = props;
-  const isDirectory = entry.kind === 'directory';
-  const root = depth < 0;
-  const open = isDirectory && (root || expanded.has(entry.path));
+// What a folder holds, as last read; a read that fails keeps it, beside the error.
+function useListing({ projectId, entry, revision, enabled, onListingChanged }: NodeProps, open: boolean, pages: number) {
   const [listing, setListing] = useState<DirectoryListing | null>(null);
-  const [error, setError] = useState('');
-  const [loading, setLoading] = useState(false);
-  const [pages, setPages] = useState(1);
-  const decoration = props.decorations.get(entry.path);
-  const requestRefresh = useRef<(() => void) | null>(null);
+  const [error, setError] = useState(''), [loading, setLoading] = useState(false), [listedAt, setListedAt] = useState(-1);
+  const requestRefresh = useRef<(() => void) | null>(null), requestMore = useRef<(() => void) | null>(null);
   const lastRevision = useRef(revision), currentRevision = useRef(revision);
   currentRevision.current = revision;
-  const [listedAt, setListedAt] = useState(-1);
-  const listed = useRef<string | null>(null);
-  const row = useRef<HTMLButtonElement>(null);
-  const revealed = reveal?.path === entry.path;
-  const seeking = !!reveal && !reveal.found && open && parentOf(reveal.path) === entry.path && !!listing && listedAt >= reveal.revision
-    && !listing.entries.some(child => child.path === reveal.path);
-  useEffect(() => { if (revealed && !reveal.found) { row.current?.scrollIntoView({ block: 'center' }); props.onRevealed(); } }, [revealed, reveal?.found]);
-  useEffect(() => { if (seeking && !loading && listing!.nextOffset !== null && pages < REVEAL_PAGES) setPages(value => value + 1); }, [seeking, loading, listing, pages]);
-  // A row that goes (deleted, hidden, its folder closed) leaves the stop to the first row, unless another row has taken it.
-  const holdsStop = !root && props.tabStop === entry.path;
-  useEffect(() => holdsStop ? () => props.setTabStop(stop => stop === entry.path ? null : stop) : undefined, [holdsStop]);
-  const wanted = useRef(pages), askedPages = useRef(pages), requestMore = useRef<(() => void) | null>(null);
+  const listed = useRef<string | null>(null), wanted = useRef(pages), askedPages = useRef(pages);
   wanted.current = pages;
 
   // A refresh (the poll, the refresh button, a reveal) or a folder opened again reads the pages shown from the start; loading more reads on from the
@@ -121,6 +104,8 @@ export function TreeNode(props: NodeProps) {
     if (!open || !enabled) return;
     let active = true, running = false, queued = false, fresh = true;
     let entries: FileEntry[] = [], offset: number | null = 0, read = 0;
+    // This read is of the newest revision; a closed row may have been kept from an older one.
+    lastRevision.current = currentRevision.current;
     const refresh = async () => {
       if (!active) return;
       if (running) { queued = true; return; }
@@ -144,7 +129,7 @@ export function TreeNode(props: NodeProps) {
         if (active && result) {
           entries = next; offset = at; read = count;
           const key = listingKey(next);
-          if (listed.current !== null && listed.current !== key) props.onListingChanged();
+          if (listed.current !== null && listed.current !== key) onListingChanged();
           listed.current = key; setListing({ ...result, entries: next }); setListedAt(asked); setError('');
         }
       } catch (err) { fresh = true; if (active) setError(String(err instanceof Error ? err.message : err)); }
@@ -159,17 +144,58 @@ export function TreeNode(props: NodeProps) {
     return () => { active = false; requestRefresh.current = null; requestMore.current = null; };
   }, [projectId, entry.path, open, enabled]);
   useEffect(() => { if (askedPages.current !== pages) { askedPages.current = pages; requestMore.current?.(); } }, [pages]);
+  useEffect(() => { if (lastRevision.current !== revision) { lastRevision.current = revision; requestRefresh.current?.(); } }, [revision]);
+  return { listing, error, loading, listedAt };
+}
+
+// What a row with nothing open below it draws. While all of it stays the same the row keeps its element, and React skips it: in a folder of a
+// thousand files a poll, an arrow key or a click redraws the rows it changes and not every one.
+function rowLook({ projectId, entry, depth, decorations, selected, selectedFile, reveal, tabStop, setTabStop, first, onToggle, onSelect, choose, contextMenu, onRevealed }: NodeProps) {
+  const decoration = decorations.get(entry.path);
+  return [projectId, entry.name, entry.kind, depth, decoration?.code, decoration && gitTitle(decoration.title), selected.has(entry.path),
+    !selected.size && selectedFile === entry.path, reveal?.path === entry.path && reveal, tabStop === entry.path || first && tabStop === null,
+    setTabStop, onToggle, onSelect, choose, contextMenu, onRevealed];
+}
+function useRows(rows: NodeProps[]) {
+  const kept = useRef(new Map<string, { look: unknown[] | null; element: ReactNode }>());
+  const next: typeof kept.current = new Map();
+  for (const row of rows) {
+    const { entry, expanded } = row, last = kept.current.get(entry.path);
+    const look = entry.kind === 'directory' && expanded.has(entry.path) ? null : rowLook(row);
+    const same = look && last?.look && look.every((value, index) => Object.is(value, last.look![index]));
+    next.set(entry.path, same ? last : { look, element: <TreeNode key={entry.path} {...row} /> });
+  }
+  kept.current = next;
+  return [...next.values()].map(row => row.element);
+}
+
+export function TreeNode(props: NodeProps) {
+  const { entry, depth, expanded, selectedFile, hideNoise, onToggle, onSelect, selected, choose, contextMenu, reveal } = props;
+  const isDirectory = entry.kind === 'directory';
+  const root = depth < 0;
+  const open = isDirectory && (root || expanded.has(entry.path));
+  const [pages, setPages] = useState(1);
+  const { listing, error, loading, listedAt } = useListing(props, open, pages);
+  const decoration = props.decorations.get(entry.path);
+  const row = useRef<HTMLButtonElement>(null);
+  const revealed = reveal?.path === entry.path;
+  const seeking = !!reveal && !reveal.found && open && parentOf(reveal.path) === entry.path && !!listing && listedAt >= reveal.revision
+    && !listing.entries.some(child => child.path === reveal.path);
+  useEffect(() => { if (revealed && !reveal.found) { row.current?.scrollIntoView({ block: 'center' }); props.onRevealed(); } }, [revealed, reveal?.found]);
+  useEffect(() => { if (seeking && !loading && listing!.nextOffset !== null && pages < REVEAL_PAGES) setPages(value => value + 1); }, [seeking, loading, listing, pages]);
+  // A row that goes (deleted, hidden, its folder closed) leaves the stop to the first row, unless another row has taken it.
+  const holdsStop = !root && props.tabStop === entry.path;
+  useEffect(() => holdsStop ? () => props.setTabStop(stop => stop === entry.path ? null : stop) : undefined, [holdsStop]);
   // Hiding leaves out caches only: never one that holds a Git change or the open file, so nothing in use disappears.
   const holds = (child: FileEntry, path?: string | null) => path === child.path || !!path?.startsWith(`${child.path}/`);
   const hidden = (child: FileEntry) => hideNoise && isCache(child) && !props.decorations.has(child.path) && !holds(child, selectedFile) && !holds(child, reveal?.path);
   const shown = listing?.entries.filter(child => !hidden(child)) ?? [];
-  const filled = !error && shown.length > 0;
+  const filled = shown.length > 0, rows = useRows(shown.map((child, index) => ({ ...props, entry: child, depth: depth + 1, first: root && index === 0 })));
   useEffect(() => { if (root) props.setFilled?.(filled); }, [root, filled]);
   // Empty only once read to its last page with no row to show: nothing in it at all, or only the caches hidden.
-  const empty = listing && !shown.length && listing.nextOffset === null && (listing.entries.length ? t('缓存和临时文件已隐藏') : t('空文件夹'));
+  const empty = !error && listing && !shown.length && listing.nextOffset === null && (listing.entries.length ? t('缓存和临时文件已隐藏') : t('空文件夹'));
   const unseen = seeking && !loading && listing && (listing.nextOffset === null ? t('这个文件夹里没有 {name}。', { name: reveal.path.split('/').at(-1)! })
     : pages >= REVEAL_PAGES ? t('前 {count} 页里没有 {name}，可继续加载更多。', { count: REVEAL_PAGES, name: reveal.path.split('/').at(-1)! }) : '');
-  useEffect(() => { if (lastRevision.current !== revision) { lastRevision.current = revision; requestRefresh.current?.(); } }, [revision]);
 
   return <div className="tree-node" data-directory-path={isDirectory ? entry.path : undefined}>
     {!root && <button ref={row} className={`tree-row ${selected.has(entry.path) || !selected.size && !isDirectory && selectedFile === entry.path ? 'file-selected' : ''} ${isQuiet(entry) ? 'is-quiet' : ''}${revealed && reveal.found ? ' is-revealed' : ''}`}
@@ -186,8 +212,9 @@ export function TreeNode(props: NodeProps) {
       {loading && !listing && <SpinnerGap size={12} className="loading-spinner" />}
     </button>}
     {open && <div role="group" className="tree-children">
-      {error ? <div className="tree-error" role="status" style={{ marginLeft: indent(depth + 1) + 18 }}>{error}</div> : <>
-        {shown.map((child, index) => <TreeNode key={child.path} {...props} entry={child} depth={depth + 1} first={root && index === 0} />)}
+      {error && <div className="tree-error" role="status" style={{ marginLeft: indent(depth + 1) + 18 }}>{error}</div>}
+      {(!error || listing) && <>
+        {rows}
         {empty && <div className="tree-placeholder" style={{ paddingLeft: indent(depth + 1) + 36 }}>{empty}</div>}
         {/* The project's first read is one quiet 28px row (a folder's own row turns instead); a read again keeps the tree as it is. */}
         {!listing && (root
@@ -278,6 +305,15 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
   }, [reveal]);
   const toggle = (folder: string) => { const next = new Set(expanded); if (next.has(folder)) next.delete(folder); else next.add(folder); onExpandedChange([...next]); };
 
+  // The rows keep these for as long as the project is open; each calls the newest of its kind.
+  const latest = useRef({ toggle, onSelectFile, files }); latest.current = { toggle, onSelectFile, files };
+  const rowActions = useMemo(() => ({
+    onToggle: (path: string) => latest.current.toggle(path), onSelect: (path: string) => latest.current.onSelectFile(path),
+    choose: (entry: FileEntry, event: MouseEvent) => latest.current.files.choose(entry, event),
+    contextMenu: (entry: FileEntry, event: MouseEvent) => latest.current.files.contextMenu(entry, event),
+    onRevealed: () => setReveal(value => value && { ...value, found: true }),
+  }), []);
+
   const openTab = (next: Tab) => { window.agentrix.fileTreeFocus(project.id, false); setTab(next); };
   const filesOpen = tab === 'files', gitOpen = tab === 'git';
   const changes = git.status?.total || 0;
@@ -315,8 +351,9 @@ export function ProjectExplorer({ project, agentPanel, agentRunning, hideNoise, 
         onKeyDownCapture={files.onKeyDown} onClick={files.onBackgroundClick} onContextMenu={files.onBackgroundContextMenu}
         onPointerMove={event => keepTools(tools.current, event)}
         onFocusCapture={() => window.agentrix.fileTreeFocus(project.id, true)} onBlurCapture={event => { if (!(event.relatedTarget instanceof Node) || !event.currentTarget.contains(event.relatedTarget)) window.agentrix.fileTreeFocus(project.id, false); }}>
-        <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1} expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise} onToggle={toggle} onSelect={onSelectFile} selected={files.selected} choose={files.choose} contextMenu={files.contextMenu} decorations={decorations}
-          tabStop={tabStop} setTabStop={setTabStop} setFilled={setFilled} reveal={reveal} onRevealed={() => setReveal(value => value && { ...value, found: true })} onListingChanged={active} />
+        <TreeNode projectId={project.id} entry={{ name: project.name, path: '', kind: 'directory' }} depth={-1}
+          expanded={expanded} revision={revision} enabled={filesOpen} selectedFile={selectedFile} hideNoise={hideNoise}
+          selected={files.selected} decorations={decorations} tabStop={tabStop} setTabStop={setTabStop} setFilled={setFilled} reveal={reveal} onListingChanged={active} {...rowActions} />
       </div>
       {tab === 'agent' && <div className="explorer-agent">{agentPanel}</div>}
       {gitOpen && <GitPanel projectId={project.id} status={git.status} error={git.error} loading={git.loading} revision={gitRevision} onRefresh={() => { git.refresh(); setGitRevision(value => value + 1); }} onOpen={(path, mode) => mode === 'file' ? onSelectFile(path) : onOpenChange(path, mode)} />}

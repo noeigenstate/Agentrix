@@ -52,3 +52,12 @@ export const menuPlace = (x: number, y: number, view: { width: number; height: n
 // The menu key and Shift+F10 open it from the keyboard, as they open any context menu.
 export const opensMenu = (event: { key: string; shiftKey: boolean; ctrlKey: boolean; altKey: boolean; metaKey: boolean }) =>
   event.key === 'ContextMenu' || (event.key === 'F10' && event.shiftKey && !event.ctrlKey && !event.altKey && !event.metaKey);
+
+// A menu placed over the conversation closes as the reader scrolls (a wheel or a finger outside it; a press on a scrollbar is a press outside). The
+// scroll event itself tells nothing of the reader: a reply being written sends one with each piece, in this conversation or in another card.
+export function onReaderScroll(menu: () => Element | null, run: () => void) {
+  const moved = (event: Event) => { if (!menu()?.contains(event.target as Node)) run(); };
+  const names = ['wheel', 'touchmove'];
+  for (const name of names) document.addEventListener(name, moved, { capture: true, passive: true });
+  return () => { for (const name of names) document.removeEventListener(name, moved, true); };
+}

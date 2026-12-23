@@ -6,12 +6,12 @@
 // The roles' talk among themselves is in their member windows (RoomTalk.tsx);
 // only its words that call the owner (@主人) are said here, as the role's own message, and one quiet line when a role woke an idle colleague to ask it.
 // A small card shows only the newest item in progress (room-live.css). Nothing here notifies, expands a project or writes to a terminal.
-import { useEffect, useMemo, useRef, useState, type MouseEvent, type ReactNode } from 'react';
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from 'react';
 import { Bell, Robot } from '@phosphor-icons/react';
 import type { AgentProvider } from '../../shared/agent-events';
 import { deliveryTold, isPerson, isStranger, personOf, ROOM_RETURNED, unlisted, type RoomAgentSpeaker, type RoomHistoryApi, type RoomMember, type RoomReturned } from '../../shared/room-types.ts';
 import type { Phase } from '../../shared/types';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { elapsedClock } from '../../shared/elapsed-clock';
 import { modelName } from '../../shared/model-name.ts';
 import { roleName } from '../../shared/role-steps.ts';
@@ -27,7 +27,7 @@ import { paneKey, roomKey, withoutSent, type LiveBlock, type LiveItem, type RunI
 import { nameOf } from './RoomTalk';
 import { RoomReport } from './RoomReport';
 import { historyShown, subscribeShown } from './room-shown';
-import { owedNow, roomConversation, sameValue, usePaneLive, usePausableStore } from './useRoomLive';
+import { owedNow, roomConversation, sameValue, subscribeLanguage, usePaneLive, usePausableStore } from './useRoomLive';
 import './room-live.css';
 
 type Dispatch = Extract<LiveBlock, { kind: 'dispatch' }>;
@@ -246,7 +246,7 @@ const sendAgain = (item: SayItem, failed: readonly DeliveryNote[], resend: Resen
 // Who refused a message that is drawn elsewhere (useSaidElsewhere), with 重新发送: the message is only quoted, so it is not drawn a second time.
 function RefusedLine({ item, projectId, terminalId, resend }: { item: SayItem; resend: Resend } & Omit<Props, 'onError'>) {
   const team = useTeam(projectId), enter = useInsertEnter(), refused = notesOf(team, refusedBy(item, resend));
-  const words = quoteExcerpt(item.text) || t('{count} 张图片', { count: item.imageCount });
+  const words = quoteExcerpt(item.text) || (item.imageCount === 1 ? t('1 张图片') : t('{count} 张图片', { count: item.imageCount }));
   return <div className="room-live is-say" data-room-entry={item.key} data-enter={enter}><InsertEnter.Provider value={undefined}>
     <TimelineStep at={item.at} kind="user" who={t('你')} mark={<UserAvatar />}><div className="reading-user room-said">
       <UserMessage text={withQuote(words, '')} to={refused.map(({ name }) => name)} />
@@ -283,7 +283,9 @@ function SayEntry({ item, projectId, terminalId, onError, resend }: { item: SayI
 type LiveItemProps = { item: LiveItem; resend?: Resend; paused?: boolean } & Props;
 
 // The item arrives with the motion the feed gave it (InsertEnter), once, on its own box: the steps inside it take none.
-function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal }) {
+// Memoised: a push about one run draws that run again, never the other reports of a long room (useStableItems keeps their items the same objects).
+// language: the one it is drawn in, given only so that a new one draws every item again.
+const LiveItemBody = memo(function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pauseSignal }: LiveItemProps & { pauseSignal?: PauseSignal; language: string }) {
   const enter = useInsertEnter(), current = item.kind === 'run' && item.current;
   // A run the lead passed through answers the owner in the lead's place: its report shows on a small card as the lead's own reply would.
   const answer = item.kind === 'run' && !!item.handback && item.dispatch?.toOwner === true;
@@ -294,10 +296,10 @@ function LiveItemBody({ item, projectId, terminalId, onError, resend, paused, pa
         : <SayEntry item={item} projectId={projectId} terminalId={terminalId} onError={onError} resend={resend} />}
     </InsertEnter.Provider>
   </div>;
-}
+});
 
 export function RoomLiveItem(props: LiveItemProps) {
-  return <LiveItemBody {...props} />;
+  return <LiveItemBody {...props} language={currentLanguage()} />;
 }
 
 const EMPTY_SENT: ReturnType<typeof roomSent> = [];
@@ -307,6 +309,17 @@ function useStable<T>(key: string, value: T): T {
   const held = useRef<{ key: string; value: T }>({ key, value });
   if (held.current.key !== key || !sameValue(held.current.value, value)) held.current = { key, value };
   return held.current.value;
+}
+
+// The items of a pane, each kept as the object it was while it says the same: main's push rebuilds the whole list for one entry.
+function useStableItems(scope: string, items: LiveItem[]): LiveItem[] {
+  const held = useRef<{ scope: string; byKey: ReadonlyMap<string, LiveItem> }>({ scope, byKey: new Map() });
+  return useStable(scope, useMemo(() => {
+    const before = held.current.scope === scope ? held.current.byKey : null;
+    const kept = items.map(item => { const old = before?.get(item.key); return old && sameValue(old, item) ? old : item; });
+    held.current = { scope, byKey: new Map(kept.map(item => [item.key, item])) };
+    return kept;
+  }, [scope, items]));
 }
 
 function useRoomSent(projectId: string, terminalId: string, paused: boolean) {
@@ -324,25 +337,27 @@ function useBuiltInserts(projectId: string, terminalId: string, onError: (messag
   const key = paneKey(projectId, terminalId);
   const above = usePausableStore(subscribeShown, () => historyShown(projectId, terminalId), EMPTY_SHOWN, paused, key);
   const { items: rawItems, elsewhere } = usePaneLive(projectId, terminalId, sent, above, paused);
-  const pauseSignal = usePauseSignal(paused);
+  const pauseSignal = usePauseSignal(paused), language = useSyncExternalStore(subscribeLanguage, currentLanguage, currentLanguage);
   const activeResend = useRef<{ key: string; value: Resend | undefined }>({ key, value: resend });
   if (!paused || activeResend.current.key !== key) activeResend.current = { key, value: resend };
   const shownResend = activeResend.current.value;
-  const items = useStable(key, rawItems);
+  const items = useStableItems(key, rawItems);
   const refused = useStable(key, useMemo(() => shownResend
     ? elsewhere.filter(item => refusedBy(item, shownResend).length > 0) : [], [elsewhere, shownResend]));
   const report = useRef(onError), withdraw = useWithdraw(projectId, terminalId, onError);
   report.current = onError;
+  const tell = useMemo(() => (message: string) => report.current(message), []);
   const actions = useMemo((): SentActions => ({ withdraw: (message, delivery) => { if (canWithdraw()) withdraw(message.messageId, delivery); } }), [withdraw]);
   return useMemo(() => [...withRoomSent(withoutSent(items, sent).map(item => ({ key: item.key, at: item.at, room: true,
     keep: item.kind === 'run' && !!item.dispatch && IN_PROGRESS.has(item.dispatch.state),
     // A run the lead sent goes under the lead's words that sent it, and waits while the lead still works unless it waits on the owner (placeInserts).
     ...(item.kind === 'run' && item.dispatch ? { runId: item.runId, dispatchedAt: item.dispatch.startedAt, urgent: item.question?.block.awaiting === 'owner' } : {}),
-    node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={message => report.current(message)} resend={shownResend} pauseSignal={pauseSignal} /> })),
+    node: <LiveItemBody item={item} projectId={projectId} terminalId={terminalId} onError={tell} resend={shownResend} pauseSignal={pauseSignal}
+      language={language} /> })),
   sent, above, actions),
   ...refused.map(item => ({ key: `refused:${item.key}`, at: item.at, room: true, keep: item.earlier,
     node: <RefusedLine item={item} projectId={projectId} terminalId={terminalId} resend={shownResend!} /> }))],
-  [items, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal]);
+  [items, refused, sent, above, actions, shownResend, projectId, terminalId, pauseSignal, tell, language]);
 }
 
 export function useRoomInserts(projectId: string, terminalId: string, onError: (message: string) => void, resend?: Resend, paused = false): readonly FeedInsert[] {

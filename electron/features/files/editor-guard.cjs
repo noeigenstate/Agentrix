@@ -19,7 +19,12 @@ function createEditorGuard({ getWindow, showWindow, send, randomUUID, dialog, t,
     const timer = setTimeout(() => { if (editorCloseRequest?.id === id) { editorCloseRequest = null; resolve(false); } }, 60000);
     timer.unref?.();
     editorCloseRequest = { id, promise, resolve: accepted => { clearTimeout(timer); editorCloseRequest = null; resolve(accepted); } };
-    send('editor:request-close', id);
+    try {
+      send('editor:request-close', id);
+    } catch (error) {
+      if (editorCloseRequest?.id === id) editorCloseRequest.resolve(false);
+      throw error;
+    }
     return promise;
   }
 

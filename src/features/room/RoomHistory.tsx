@@ -3,9 +3,9 @@
 // (its first page once the view below is shown and has no earlier pages of its own, the next ones by its button or once the owner scrolls up), and holds the view still while a page lands above it. It draws no
 // tool step, result card or notice, writes to no terminal and expands nothing. The room's items of a segment (a role's run that ended, its words calling
 // the owner) are drawn in it as the live conversation draws them, and main's pushes since a page was read keep its records new (withLive).
-import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from 'react';
+import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type RefObject } from 'react';
 import { Question } from '@phosphor-icons/react';
-import { t } from '../../shared/i18n';
+import { currentLanguage, t } from '../../shared/i18n';
 import { roleName } from '../../shared/role-steps.ts';
 import { useTeam } from '../../shared/useSeatNames.ts';
 import { ConversationDecorations, ConversationFeed } from '../reading/ConversationFeed';
@@ -15,7 +15,7 @@ import { ROOM_PAGE, useRoomHistory } from './useRoomHistory';
 import { showInHistory } from './room-shown';
 import { RoomLiveItem } from './RoomLive';
 import type { LiveEntry } from './room-live';
-import { usePaneEntries } from './useRoomLive';
+import { subscribeLanguage, usePaneEntries } from './useRoomLive';
 import './room.css';
 
 // A feed of its own decorations: no live status, result anchor, quote or frame of the conversation below reaches the history.
@@ -50,10 +50,11 @@ function cachedHistoryIds(groups: readonly RoomGroup[], bySegment: Map<string, C
 export const RoomGroups = memo(function RoomGroups({ groups, projectId, terminalId, onError, onOpenLink }: {
   groups: readonly RoomGroup[]; projectId: string; terminalId: string; onError: (message: string) => void; onOpenLink?: (target: string) => void;
 }) {
+  const language = useSyncExternalStore(subscribeLanguage, currentLanguage, currentLanguage);
   const team = useTeam(projectId), lead = roleName(team.names, team.lead ?? undefined, t) ?? t('总指挥');
-  // A member by its seat's name; a run named without its seat is a role, never a guessed one.
+  // A member by its seat's name; a run named without its seat is a role, never a guessed one. A new language makes the records anew, so the feed draws them again.
   const parts = useMemo(() => roomParts(groups, targets => targets.map(target =>
-    'seat' in target ? roleName(team.names, target.seat, t) ?? target.seat : t('角色'))), [groups, team.names]);
+    'seat' in target ? roleName(team.names, target.seat, t) ?? target.seat : t('角色'))), [groups, team.names, language]);
   return <ConversationDecorations.Provider value={READ_ONLY}>
     {parts.map(part => part.kind === 'seam' ? <p key={part.key} className="room-seam" role="separator">{seamWords(part, lead, t)}</p>
       : part.kind === 'room' ? <RoomLiveItem key={part.key} item={part.item} projectId={projectId} terminalId={terminalId} onError={onError} />
@@ -71,6 +72,8 @@ function entryHeight(entry: ResizeObserverEntry | undefined): number | null {
   if (size && typeof (size as ResizeObserverSize).blockSize === 'number') return (size as ResizeObserverSize).blockSize;
   return typeof entry?.contentRect?.height === 'number' ? entry.contentRect.height : null;
 }
+
+const earlierWords = () => t('显示更早的对话');
 
 type KeepPlace = (() => void) & { setPaused: (paused: boolean) => void };
 
@@ -161,6 +164,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
     heldGroups.current = { scope: paneScope, room: room.groups, live, groups: next };
     return next;
   }, [paused, paneScope, room.groups, live]);
+  const earlier = useSyncExternalStore(subscribeLanguage, earlierWords, earlierWords);
   const root = useRef<HTMLDivElement>(null), top = useRef<HTMLSpanElement>(null);
   const reportRef = useRef(onError), openLinkRef = useRef(onOpenLink);
   reportRef.current = onError; openLinkRef.current = onOpenLink;
@@ -206,7 +210,7 @@ export function RoomHistory({ projectId, terminalId, session, scroller, held = f
   }, [projectId, terminalId, shownIds, paused]);
   return <div ref={root} className={`room-history${groups.length ? ' has-history' : ''}`}>
     <span ref={top} className="room-edge" aria-hidden="true" />
-    {!held && (!done || hidden > 0) && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{t('显示更早的对话')}</button>}
+    {!held && (!done || hidden > 0) && pages > 0 && <button type="button" className="text-button reading-earlier" disabled={loading} onClick={reveal}>{earlier}</button>}
     {drawn.length > 0 && <RoomGroups groups={drawn} projectId={projectId} terminalId={terminalId} onError={handleError} onOpenLink={handleOpenLink} />}
   </div>;
 }

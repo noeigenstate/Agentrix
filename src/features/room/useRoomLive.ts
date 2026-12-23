@@ -166,6 +166,15 @@ function closed({ terminalIds }: Gone) {
   wake(removed);
 }
 
+// The conversation views skip the room while its props stay the same, so what it draws hears of a new interface language by itself: applyLanguage
+// (src/shared/i18n.ts) writes each one on <html lang>. For useSyncExternalStore, with currentLanguage as its snapshot.
+export function subscribeLanguage(listener: () => void) {
+  if (typeof MutationObserver === 'undefined') return NOOP_UNSUB;
+  const observer = new MutationObserver(listener);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['lang'] });
+  return () => observer.disconnect();
+}
+
 // Subscribes while active and freezes the last snapshot while paused, reading the latest value immediately on resume.
 export function usePausableStore<T>(subscribe: (listener: () => void) => () => void, read: () => T, empty: T, paused: boolean, key?: string): T {
   const held = useMemo(() => ({ ready: false, value: empty }), [key]);

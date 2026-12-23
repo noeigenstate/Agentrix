@@ -3,6 +3,7 @@ import { DownloadSimple, Keyboard } from '@phosphor-icons/react';
 import { SHORTCUT_ACTIONS, shortcut } from '../shortcuts/shortcuts';
 import { ReleaseNotes } from './ReleaseNotes';
 import { t } from '../../shared/i18n';
+import { showModalHeld } from '../workspace/held-turns.ts';
 import './guide.css';
 
 type Page = { id: string; badge: ReactNode; title: string; body: ReactNode };
@@ -27,7 +28,11 @@ export function UsageGuide({ version, start, onClose, onTour }: { version: strin
   const [index, setIndex] = useState(() => Math.max(0, pages.findIndex(page => page.id === start)));
   const page = pages[index], last = index === pages.length - 1;
   // showModal() focuses the first control, so the primary button takes focus after it opens.
-  useEffect(() => { dialog.current?.showModal(); dialog.current?.querySelector<HTMLElement>('.primary')?.focus(); }, []);
+  useEffect(() => {
+    const release = showModalHeld(dialog.current);
+    dialog.current?.querySelector<HTMLElement>('.primary')?.focus();
+    return release;
+  }, []);
   useEffect(() => {
     const keys = (event: KeyboardEvent) => {
       if (event.key === 'ArrowRight' && !last) setIndex(index + 1);

@@ -42,7 +42,7 @@ test('a quote rendered again with the same words and width reads no height; its 
   const view = hookHarness('src/features/reading/ReplyQuote.tsx', {
     '@phosphor-icons/react': icons, './i18n': { t: text => text }, './useSeatNames.ts': { useTeam: () => null },
     './file-popup': { showPopup: noop }, './message-quote': {}, './pasted-pictures': {}, './Timeline': { stepTime: () => '' },
-    './user-speaker.ts': { leadName: () => '总指挥', userSpeaker: () => ({ kind: 'owner', who: '我' }) },
+    './user-speaker.ts': { leadName: () => '总指挥', memberNames: () => [], userSpeaker: () => ({ kind: 'owner', who: '我' }) },
   }, { useRef: () => ref });
   t.after(() => view.dispose());
   const asks = () => [{ id: 'a', text: '一个很长的问题', at: 1 }, { id: 'b', text: '补充', at: 2 }];

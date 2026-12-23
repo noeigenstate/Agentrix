@@ -130,7 +130,7 @@ function MemberCard({ member, info, now, labels, act, projectId }: {
   const preview = memberPreview(member, info, now), word = t(STATUS_WORDS[member.status]);
   return <Card avatar={memberAvatar(member, info)} status={member.status} unread={member.unread} name={member.name} count={member.active.length} temporary={member.temporary}
     indicator={indicatorOf(memberIndicator(member, now), now)} preview={preview} title={memberTitle(member, info, labels)}
-    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview, stuckTask(member)].filter(Boolean).join('，')}
+    label={[member.name, member.temporary && t('临时'), word, member.unread && t('有新回复'), preview, stuckTask(member)].filter(Boolean).join(t('，'))}
     popup onOpen={onOpen} onMenu={event => act.menu(member, event)} actions={!member.temporary && <MentionButton member={member} act={act} />}>
     {member.active.filter(row => noticeShown(row.terminalId, row.item, now)).map(row =>
       <div key={row.item.id} className="team-member-notice">{lateNotice(row.terminalId, row.item.id, now, row.item.title)}</div>)}
@@ -164,7 +164,7 @@ function LeadCard({ terminal, info, now, onOpen, seat, alone, act }: {
     .filter(Boolean).join(' · '), rate != null && `${rate} token/s`, switching, t('点击回到项目群聊')].filter(Boolean).join('\n');
   const Mark = brandIconOf(terminal?.agent ?? 'claude');
   return <Card avatar={<Mark size={16} />} status={status} name={t('总指挥')} indicator={indicatorOf(indicator, now)} preview={preview} title={title}
-    label={[t('总指挥'), t(STATUS_WORDS[status]), preview, switching].filter(Boolean).join('，')} onOpen={onOpen}
+    label={[t('总指挥'), t(STATUS_WORDS[status]), preview, switching].filter(Boolean).join(t('，'))} onOpen={onOpen}
     onMenu={seat ? event => act.menu(seat, event) : undefined} actions={seat && !alone && <MentionButton member={seat} act={act} />}>
     {switching && <p className="team-member-notice" role="status">{switching}</p>}
   </Card>;

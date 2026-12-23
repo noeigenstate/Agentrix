@@ -1,5 +1,6 @@
 import { commandShortcut } from '../../shared/platform';
-import { lazy, Suspense, useEffect, useMemo, useRef, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ArrowClockwise, CaretLeft, CaretRight, Copy, FileText, FilmStrip, Globe, Image as ImageIcon, MagnifyingGlassMinus, MagnifyingGlassPlus, PencilSimple, SpinnerGap, ChatsCircle, X } from '@phosphor-icons/react';
 import type { FilePageRequest, FilePreview as Preview, GitDiff, Result } from '../../shared/types';
 import { CodeEditor, findConflicts, resolveConflict, type Conflict } from './CodeEditor';
@@ -47,19 +48,49 @@ function fileSize(bytes: number) {
   return `${(bytes / 1024 ** unit).toFixed(unit ? 1 : 0)} ${units[unit]}`;
 }
 
+// The one stretch that differs between two texts: from start to end characters before the end of each.
+function editedPart(from: string, to: string) {
+  let end = 0, start = 0;
+  while (end < Math.min(from.length, to.length) && from[from.length - 1 - end] === to[to.length - 1 - end]) end++;
+  while (start < Math.min(from.length, to.length) - end && from[start] === to[start]) start++;
+  return { start, end };
+}
+
 // Text typed while a save ran, replayed onto the page the save answered with. A host that answers with its fixed page
 // instead of the written range (an SSH worker of an older version) moves text across the page end: an edit in text the
 // page still holds follows onto it; null when the edit lies in text moved to the next page, which the old draft would overwrite.
 const MOVED = '这一段保存后在文件中的位置变了，为避免覆盖，请先复制未保存的修改，再刷新文件。';
+const CHANGED = '文件已被其他程序修改，请刷新后重新编辑，避免覆盖新内容。';
 function rebaseDraft(sent: string, draft: string, saved: string) {
   if (saved === sent) return draft;
-  let end = 0, start = 0, same = 0;
-  while (end < Math.min(sent.length, draft.length) && sent[sent.length - 1 - end] === draft[draft.length - 1 - end]) end++;
-  while (start < Math.min(sent.length, draft.length) - end && sent[start] === draft[start]) start++;
+  const { start, end } = editedPart(sent, draft);
+  let same = 0;
   while (same < Math.min(sent.length, saved.length) && sent[same] === saved[same]) same++;
   const cut = sent.length - end;
   return cut <= same ? saved.slice(0, start) + draft.slice(start, draft.length - end) + saved.slice(cut) : null;
 }
+
+// Where a caret in one text goes in another: outside the stretch that differs it stays at its text; inside it, the nearest there is, never within one character.
+function caretIn(from: string, caret: number, to: string) {
+  const { start, end } = editedPart(from, to);
+  if (caret <= start) return caret;
+  if (caret >= from.length - end) return caret + to.length - from.length;
+  const at = Math.min(caret, to.length - end);
+  return to.codePointAt(at - 1)! > 0xffff ? at - 1 : at;
+}
+
+// The text of a file as the editor holds it, or null for one that has none.
+const editorText = (preview: Preview | null) => preview && 'content' in preview ? preview.content.replace(/\r\n/g, '\n') : null;
+// preview is what the file holds, and null while no text may be typed; draft is what the owner wants in it. Whether something is unsaved is
+// always worked out from the two: a flag, or a comparison made at the last render, is out of date for a key pressed since.
+// Every text put into a box that takes input is drawn at once (flushSync), so a key always falls on the draft. The one exception is held: while an input
+// method composes, its box is left alone and draft stays without the unchosen letters; base is the text it began on, and ended resolves when it is over.
+// turn counts the saves: one whose turn is over ends by itself, and its answer changes nothing here.
+type Session = {
+  live: boolean; preview: Preview | null; draft: string; held: { base: string; ended: Promise<void>; end: () => void } | null;
+  task: Promise<boolean> | null; turn: number; flush: boolean; moved: boolean; resources: Set<string>;
+};
+const unsaved = ({ preview, draft }: Session) => { const saved = editorText(preview); return saved !== null && draft !== saved; };
 
 export function FilePreview({ projectId, filePath, autoSave, onClose, onError, registerGuard, onOpenLink }: {
   // autoSave: edits are written after a short pause in typing, and before leaving the file.
@@ -82,12 +113,27 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const [writing, setWriting] = useState(false);
   const [saveMessage, setSaveMessage] = useState('');
   const guard = useRef<() => Promise<boolean>>(async () => true);
-  const dirtyRef = useRef(false);
   const editor = useRef<HTMLTextAreaElement>(null);
   // A save owns its file/page and revision until it finishes, independently of React rendering.
-  const session = useMemo(() => ({ live: true, preview: null as Preview | null, draft: '',
-    task: null as Promise<boolean> | null, flush: false, moved: false, resources: new Set<string>() }), [key, request]);
+  const session = useMemo<Session>(() => ({
+    live: true, preview: null, draft: '', held: null, task: null, turn: 0, flush: false, moved: false, resources: new Set(),
+  }), [key, request]);
   const sessionRef = useRef(session); sessionRef.current = session;
+  // A new text put into the open editor sends the caret to its end, so its place is noted before and set again once the text is in.
+  const place = useRef<{ next: string; text: string; start: number; end: number; direction: HTMLTextAreaElement['selectionDirection']; top: number; left: number } | null>(null);
+  const replaceDraft = (next: string) => {
+    const node = editor.current;
+    place.current = node && { next, text: node.value, start: node.selectionStart, end: node.selectionEnd, direction: node.selectionDirection, top: node.scrollTop, left: node.scrollLeft };
+    session.draft = next; setDraft(next);
+  };
+  useLayoutEffect(() => {
+    const node = editor.current, was = place.current;
+    if (was?.next !== draft) return;
+    place.current = null;
+    if (!node) return;
+    node.setSelectionRange(caretIn(was.text, was.start, node.value), caretIn(was.text, was.end, node.value), was.direction);
+    node.scrollTop = was.top; node.scrollLeft = was.left;
+  });
   const autoSaveRef = useRef(autoSave); autoSaveRef.current = autoSave;
   const currentSession = () => session.live && sessionRef.current === session;
   const preview = loaded?.key === key && loaded.result.ok ? loaded.result.value : null;
@@ -101,57 +147,94 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   const paged = hasPrevious || hasNext;
   const markdown = preview?.kind === 'markdown';
   const showingText = preview?.kind === 'text' || markdown || (preview?.kind === 'html' && (mode === 'source' || editing));
-  const savedText = useMemo(() => (text || '').replace(/\r\n/g, '\n'), [text]);
-  const dirty = editing && draft !== savedText;
+  const savedText = useMemo(() => editorText(preview), [preview]);
+  const dirty = savedText !== null && draft !== savedText;
   // Git: lines changed in the working tree but not staged, as the Git sidebar lists them (read again after
   // each save), and conflicts left in the text.
   const [diff, setDiff] = useState<GitDiff | null>(null);
   const conflicts = useMemo(() => editing ? findConflicts(draft) : [], [editing, draft]), conflictCount = conflicts.length;
-  dirtyRef.current = dirty;
+
+  // Every change the owner makes to the text. One that arrives while the file is read again is refused: React puts the text shown back.
+  const edit = (value: string) => {
+    if (loading || !session.preview) return;
+    place.current = null; setSaveMessage(''); setDraft(value);
+    if (!session.held) session.draft = value;
+  };
+  const beginComposing = () => {
+    if (session.held || loading || !session.preview) return;
+    let end = () => {};
+    const ended = new Promise<void>(resolve => { end = resolve; });
+    session.held = { base: session.draft, ended, end };
+  };
+  // The chosen word joins the draft. "Don't save" may have changed that meanwhile: a word that has no place in it leaves the text as the owner sees it, unwritten.
+  const endComposing = (value: string) => {
+    const held = session.held;
+    if (!held) return;
+    const next = rebaseDraft(held.base, value, session.draft);
+    session.held = null;
+    if (next !== null && next !== value) replaceDraft(next); else { session.draft = value; setDraft(value); }
+    if (next === null) { session.moved = true; setSaveMessage(t(MOVED)); }
+    // "Don't save" reported the file clean, and the box may have looked unsaved all along.
+    if (unsaved(session)) window.agentrix.editorDirty(true, projectId, filePath);
+    held.end();
+  };
 
   // quiet: an automatic save. The editor stays enabled and keeps its focus, and whatever was typed
   // while the file was being written stays in the editor and follows it in the next serial write.
-  session.draft = draft;
   const save = (quiet = false): Promise<boolean> => {
     if (!currentSession()) return Promise.resolve(false);
+    if (session.held) return session.held.ended.then(() => save(quiet));
     if (session.moved) { setSaveMessage(t(MOVED)); return Promise.resolve(false); }
-    if (!quiet && (session.task || dirtyRef.current)) { session.flush = true; setSaving(true); }
+    if (!quiet && (session.task || unsaved(session))) { session.flush = true; setSaving(true); }
     if (session.task) return session.task;
-    if (!session.preview || !('content' in session.preview) || !editing || !dirtyRef.current) return Promise.resolve(true);
+    if (!unsaved(session)) return Promise.resolve(true);
     setSaveMessage(''); setWriting(true);
+    let running = true;
+    const turn = ++session.turn, owned = () => currentSession() && session.turn === turn;
     const task = (async () => {
-      while (currentSession() && session.preview && 'content' in session.preview) {
-        const base = session.preview, sent = session.draft;
-        const result = await window.agentrix.saveFile(projectId, filePath, base.page.index, base.revision, sent);
-        if (!currentSession()) {
-          if (result.ok && 'previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
-          return false;
+      try {
+        while (owned() && session.preview && 'content' in session.preview) {
+          const base = session.preview, sent = session.draft;
+          const result = await window.agentrix.saveFile(projectId, filePath, base.page.index, base.revision, sent);
+          // The answer waits for the word being chosen: it may change the box, and the next write takes the whole draft.
+          while (owned() && session.held) await session.held.ended;
+          if (!owned()) {
+            if (result.ok && 'previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
+            return false;
+          }
+          if (!result.ok) { setSaveMessage(result.error); return false; }
+          const saved = editorText(result.value), next = saved === null ? null : rebaseDraft(sent, session.draft, saved);
+          if (next === null) {
+            // Until the file is read again, no save writes this draft over the moved text. An answer without text means another program replaced
+            // the file right after this write: the draft stays, and the revision it goes with is out of date, so it is not written over either.
+            if ('previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
+            session.moved = saved !== null; setSaveMessage(t(saved === null ? CHANGED : MOVED)); return false;
+          }
+          session.preview = result.value;
+          if ('previewId' in result.value) session.resources.add(result.value.previewId);
+          if (next === session.draft) setLoaded({ key, result });
+          else flushSync(() => { setLoaded({ key, result }); replaceDraft(next); });
+          if (!unsaved(session)) {
+            window.agentrix.editorDirty(false);
+            setSaveMessage(session.flush ? t('已保存') : t('已自动保存')); return true;
+          }
+          // The next write uses the returned revision, even if a debounce fired during this write.
+          // Disabling auto save leaves newer edits dirty unless an explicit save requested a flush.
+          if (!session.flush && !autoSaveRef.current) return true;
         }
-        if (!result.ok) { setSaveMessage(result.error); return false; }
-        const saved = 'content' in result.value ? result.value.content.replace(/\r\n/g, '\n') : null;
-        const next = saved === null ? session.draft : rebaseDraft(sent, session.draft, saved);
-        if (next === null) {
-          // Until the file is read again, no save writes this draft over the moved text.
-          if ('previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
-          session.moved = true; setSaveMessage(t(MOVED)); return false;
-        }
-        session.preview = result.value;
-        if ('previewId' in result.value) session.resources.add(result.value.previewId);
-        setLoaded({ key, result });
-        if (next !== session.draft) { session.draft = next; setDraft(next); }
-        dirtyRef.current = saved !== null && session.draft !== saved;
-        if (!dirtyRef.current) {
-          window.agentrix.editorDirty(false);
-          setSaveMessage(session.flush ? t('已保存') : t('已自动保存')); return true;
-        }
-        // The next write uses the returned revision, even if a debounce fired during this write.
-        // Disabling auto save leaves newer edits dirty unless an explicit save requested a flush.
-        if (!session.flush && !autoSaveRef.current) return true;
+        return false;
+      } catch (error) {
+        if (owned()) setSaveMessage(String((error as Error).message || error));
+        return false;
+      } finally {
+        // In the same step as the last look at the draft: a save asked for after it starts its own write instead of joining this one.
+        running = false;
+        if (session.turn === turn) { session.task = null; session.flush = false; }
+        if (owned()) { setSaving(false); setWriting(false); }
       }
-      return false;
-    })().catch(error => { if (currentSession()) setSaveMessage(String(error.message || error)); return false; })
-      .finally(() => { session.task = null; session.flush = false; if (currentSession()) { setSaving(false); setWriting(false); } });
-    session.task = task; return task;
+    })();
+    if (running) session.task = task;
+    return task;
   };
   const saveRef = useRef(save); saveRef.current = save;
   // Auto save: one second after the last keystroke, and at once when the window loses focus. A save
@@ -167,40 +250,52 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     window.addEventListener('blur', blur);
     return () => window.removeEventListener('blur', blur);
   }, [autoSave, dirty]);
+  // Every wait below lets the owner type on, so leaving is allowed only by a look at the text with no wait after it.
   guard.current = async () => {
-    if (session.task && !await session.task) return false;
-    if (!currentSession()) return false;
-    if (!dirtyRef.current) return true;
-    // With auto save, leaving the file saves it; the question is asked only when that fails.
-    if (autoSaveRef.current) {
-      const saved = await saveRef.current(true);
+    while (currentSession()) {
+      if (session.held) { await session.held.ended; continue; }
+      if (session.task) { if (!await session.task) return false; continue; }
+      if (!unsaved(session)) return true;
+      // With auto save, leaving the file saves it; the question is asked only when that fails.
+      if (autoSaveRef.current && await saveRef.current(true)) continue;
       if (!currentSession()) return false;
-      if (saved && !dirtyRef.current) return true;
+      const asked = session.draft, result = await window.agentrix.confirmEditorClose(filePath);
+      if (!currentSession() || !result.ok || result.value === 'cancel') return false;
+      if (result.value === 'save') { if (!await saveRef.current()) return false; }
+      else if (session.draft === asked) {
+        // Leaves at once and writes nothing more, even while a write the question's own window blur started still runs.
+        const kept = editorText(session.preview) ?? '';
+        session.turn++; session.task = null; session.flush = false;
+        flushSync(() => { setSaving(false); setWriting(false); setSaveMessage(''); if (session.held) session.draft = kept; else replaceDraft(kept); });
+        window.agentrix.editorDirty(false); return true;
+      }
     }
-    const result = await window.agentrix.confirmEditorClose(filePath);
-    if (!currentSession()) return false;
-    if (!result.ok || result.value === 'cancel') return false;
-    if (result.value === 'save') return saveRef.current();
-    dirtyRef.current = false; window.agentrix.editorDirty(false);
-    session.draft = session.preview && 'content' in session.preview ? session.preview.content.replace(/\r\n/g, '\n') : '';
-    setDraft(session.draft); return true;
+    return false;
   };
   useEffect(() => {
     registerGuard(() => guard.current());
-    const beforeUnload = (event: BeforeUnloadEvent) => { if (dirtyRef.current || sessionRef.current.task) { event.preventDefault(); event.returnValue = ''; } };
+    const beforeUnload = (event: BeforeUnloadEvent) => { if (unsaved(sessionRef.current) || sessionRef.current.task) { event.preventDefault(); event.returnValue = ''; } };
     window.addEventListener('beforeunload', beforeUnload);
     return () => { registerGuard(null); window.agentrix.editorDirty(false); window.removeEventListener('beforeunload', beforeUnload); };
   }, [registerGuard]);
-  useEffect(() => { window.agentrix.editorDirty(dirty || saving || writing, projectId, filePath); }, [dirty, saving, writing, projectId, filePath]);
-  const navigate = async (action: () => void) => { if (await guard.current() && currentSession()) { setEditing(false); setSaveMessage(''); action(); } };
+  // loaded: a finished save reported the file clean, which newer text is not.
+  useEffect(() => { window.agentrix.editorDirty(dirty || saving || writing, projectId, filePath); }, [dirty, saving, writing, loaded, projectId, filePath]);
+  const navigate = async (action: () => void) => {
+    // The guard's answer arrives a step later: text typed since goes through it too.
+    do { if (!await guard.current() || !currentSession()) return; } while (session.held || session.task || unsaved(session));
+    setSaveMessage(''); action();
+  };
   const copyLabel = paged ? t('复制当前页内容') : t('复制文件内容');
-  const reload = () => setRequest({ ...request });
+  const reload = () => setRequest(value => ({ ...value }));
   const goTo = (target: 'previous' | 'next' | 'last' | 'refresh' | number) => void navigate(() => {
     // The guard may have saved a different range while navigation was pending.
     const current = session.preview;
     if (!current || !('page' in current)) return reload();
     const { byteStart, byteEnd, count } = current.page;
-    if (target !== 'refresh') setLoaded(null);
+    // From here on this text takes no input, before React has drawn that.
+    session.preview = null; if (editor.current) editor.current.readOnly = true;
+    // A refresh keeps the editor in place, read-only until the new text is in; another page opens anew.
+    if (target === 'refresh') setLoading(true); else { setEditing(false); setLoaded(null); }
     if (target === 'previous') return setRequest({ key, page: { byteEnd: byteStart } });
     if (target === 'next') return setRequest({ key, page: { byteStart: byteEnd } });
     if (target === 'refresh') return setRequest({ key, page: { byteStart } });
@@ -208,7 +303,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
     setRequest({ key, page: target === 'last' ? { byteEnd: current.size } : Math.min(count, target) - 1 });
   });
   const refresh = () => goTo('refresh');
-  const beginEditing = () => { if (text === null) return; if (!editing) setDraft(savedText); setEditing(true); setMode('source'); setSaveMessage(''); requestAnimationFrame(() => editor.current?.focus()); };
+  const beginEditing = () => { if (text === null) return; setEditing(true); setMode('source'); setSaveMessage(''); requestAnimationFrame(() => editor.current?.focus()); };
 
   useEffect(() => { setImageError(false); setVideoError(false); }, [previewUrl]);
   useEffect(() => {
@@ -226,18 +321,18 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       if (active && result.ok && result.value.repository && !result.value.binary) setDiff(result.value);
     })().catch(() => {});
     return () => { active = false; };
-  }, [projectId, filePath, editing, paged, preview?.revision]);
+  }, [projectId, filePath, editing, paged, loaded]);
   useEffect(() => { if (textPage) setPageInput(String(textPage.index + 1)); }, [textPage?.index]);
   useEffect(() => {
     session.live = true;
-    return () => { session.live = false; for (const id of session.resources) void window.agentrix.closePreview(id).catch(() => {}); session.resources.clear(); };
+    return () => { session.live = false; session.held?.end(); for (const id of session.resources) void window.agentrix.closePreview(id).catch(() => {}); session.resources.clear(); };
   }, [session]);
   useEffect(() => {
     for (const id of session.resources) if (id !== previewId) { session.resources.delete(id); void window.agentrix.closePreview(id).catch(() => {}); }
   }, [session, previewId]);
   useEffect(() => {
     let active = true;
-    setLoading(true); setSaving(false); setWriting(false); setEditing(false);
+    setLoading(true); setSaving(false); setWriting(false); if (text === null) setEditing(false);
     window.agentrix.readFile(projectId, filePath, request.key === key ? request.page : 0).then(result => {
       if (!active) {
         if (result.ok && 'previewId' in result.value) void window.agentrix.closePreview(result.value.previewId).catch(() => {});
@@ -247,12 +342,12 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
       if (result.ok && 'previewId' in result.value) session.resources.add(result.value.previewId);
       setLoaded({ key, result }); setSaveMessage('');
       if (result.ok && 'content' in result.value) {
-        session.draft = result.value.content.replace(/\r\n/g, '\n'); setDraft(session.draft);
+        replaceDraft(editorText(result.value) ?? '');
         const editable = result.value.kind !== 'html' || modeRef.current === 'source';
         setEditing(editable);
         if (editable && result.value.kind !== 'markdown') setMode('source');
       } else setEditing(false);
-    }).catch(err => { if (active) setLoaded({ key, result: { ok: false, error: String(err.message || err) } }); })
+    }).catch(err => { if (active) { setEditing(false); setLoaded({ key, result: { ok: false, error: String(err.message || err) } }); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
   }, [projectId, filePath, key, request]);
@@ -262,17 +357,18 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
 
   // A conflict is resolved only when the user picks a side; it is an ordinary edit (Ctrl+Z undoes it) saved with Ctrl+S.
   const resolve = (conflict: Conflict, choice: 'current' | 'incoming' | 'both') => {
-    const node = editor.current; if (!node) return;
+    const node = editor.current; if (!node || loading || !session.preview) return;
     const { from, to, replacement } = resolveConflict(node.value, conflict, choice);
     node.focus(); node.setSelectionRange(from, to);
-    if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) setDraft(node.value.slice(0, from) + replacement + node.value.slice(to));
+    if (!document.execCommand(replacement ? 'insertText' : 'delete', false, replacement)) edit(node.value.slice(0, from) + replacement + node.value.slice(to));
   };
-  const editorField = <CodeEditor editor={editor} text={draft} diff={diff} conflicts={conflicts} onResolve={resolve}>
-    <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving}
-    onChange={event => { session.draft = event.target.value; dirtyRef.current = session.draft !== savedText; setDraft(session.draft); setSaveMessage(''); }} onFocus={() => { window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
+  const editorField = <CodeEditor editor={editor} text={draft} diff={diff} conflicts={conflicts} locked={loading} onResolve={resolve}>
+    <textarea ref={editor} className="file-text-editor" aria-label={t('文件编辑器')} value={draft} spellCheck={false} wrap="off" disabled={saving} readOnly={loading} aria-busy={loading}
+    onChange={event => edit(event.target.value)} onCompositionStart={beginComposing} onCompositionEnd={event => endComposing(event.currentTarget.value)}
+    onFocus={() => { window.agentrix.terminalFocus(projectId, false); window.agentrix.fileTreeFocus(projectId, false); }}
     onKeyDown={event => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); }
-      else runEditorKey(event.nativeEvent, event.currentTarget, filePath);
+      else if (!loading && session.preview) runEditorKey(event.nativeEvent, event.currentTarget, filePath);
     }} /></CodeEditor>;
   const markdownBody = markdown && previewUrl ? <Suspense fallback={<div className="file-preview-message">{t('正在渲染 Markdown…')}</div>}><MarkdownPreview content={editing ? draft : text || ''} baseUrl={previewUrl} onOpenLink={onOpenLink} /></Suspense> : null;
   let body;
@@ -300,7 +396,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
   else body = <div className="file-preview-message"><FileText size={28} /><p>{preview?.kind === 'unsupported' ? t(preview.reason) : t('无法预览此文件。')}</p></div>;
 
   const status = markdown && mode === 'preview' ? t(dirty ? '预览 · 未保存' : 'Markdown 预览')
-    : editing ? saving ? t('编辑模式 · 保存中…') : autoSave ? t('编辑模式 · 自动保存')
+    : editing ? loading ? t('正在读取文件…') : saving ? t('编辑模式 · 保存中…') : autoSave ? t('编辑模式 · 自动保存')
       : dirty ? t('编辑模式 · 未保存，{key} 保存', { key: commandShortcut('S') }) : t('编辑模式')
       : t(preview?.kind === 'image' ? '图片预览' : preview?.kind === 'video' ? '视频预览' : preview?.kind === 'html' ? '网页预览' : '文本预览');
   return <section className="file-preview" aria-label={t('文件预览')} onKeyDown={event => { if (editing && (event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 's') { event.preventDefault(); event.stopPropagation(); void save(); } }}>
@@ -322,7 +418,7 @@ export function FilePreview({ projectId, filePath, autoSave, onClose, onError, r
         <button className="icon-button" title={t('放大图片')} aria-label={t('放大图片')} onClick={() => changeZoom(.25)}><MagnifyingGlassPlus size={16} /></button>
       </div>}
       {preview?.kind === 'html' && <div className="preview-mode">
-        <button className="preview-option" aria-pressed={mode === 'preview' && !editing} onClick={() => void navigate(() => setMode('preview'))}>{t('页面')}</button>
+        <button className="preview-option" aria-pressed={mode === 'preview' && !editing} onClick={() => void navigate(() => { setEditing(false); setMode('preview'); })}>{t('页面')}</button>
         <button className="preview-option" aria-pressed={mode === 'source' || editing} disabled={loading} onClick={beginEditing}>{t('源码')}</button>
       </div>}
       {markdown && <div className="preview-mode">

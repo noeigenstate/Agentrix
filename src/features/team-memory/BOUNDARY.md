@@ -4,6 +4,7 @@ The owner's view of a project's team memory, drawn as the 团队记忆 tab of th
 It reads and changes memory only through `window.agentrix.teamMemory` (types in `src/shared/team-memory-types.ts`, channels in `electron/preload.cjs`) and shows what main sent back: nothing here decides a state.
 It is drawn with the dialog's own buttons, tags, banners and notice (`seats-btn`, `seats-tag`, `seats-banner`, `seats-notice` in `src/features/agents/seats-dialog.css`) and in its sizes.
 All state is in `useTeamMemory`; every component under the tab is a function of its props.
+A card is drawn again only when its own open form or something in the scope of `useCards` changed; anything new a card shows or acts on joins that scope.
 
 ## Owns
 - `src/features/team-memory/**`

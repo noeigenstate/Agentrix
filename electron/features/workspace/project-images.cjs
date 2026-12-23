@@ -65,16 +65,18 @@ function localImage(root, directory, input) {
   return inside(root, file) ? file : null;
 }
 
-async function listProjectImageCandidates(folder, thumbnail, limits = LIMITS) {
+async function listProjectImageCandidates(folder, thumbnail, limits = LIMITS, { platform = process.platform } = {}) {
   let root;
   try { root = await fs.realpath(folder); if (!(await fs.stat(root)).isDirectory()) return { candidates: [] }; } catch { return { candidates: [] }; }
+  const pathKey = value => (platform === 'win32' ? value.toLowerCase() : value);
   const found = new Map(), visited = new Map();
   let directories = 0, entries = 0, readmes = 0, projects = 0, bytesRead = 0;
 
   async function list(directory) {
-    if (visited.has(directory)) return visited.get(directory);
+    const key = pathKey(directory);
+    if (visited.has(key)) return visited.get(key);
     if (directories >= limits.directories || entries >= limits.entries) return [];
-    visited.set(directory, []);
+    visited.set(key, []);
     const result = [];
     try {
       if ((await fs.lstat(directory)).isSymbolicLink() || !inside(root, await fs.realpath(directory))) return [];
@@ -82,7 +84,7 @@ async function listProjectImageCandidates(folder, thumbnail, limits = LIMITS) {
       const stream = await fs.opendir(directory);
       for await (const entry of stream) { result.push(entry); if (++entries >= limits.entries) break; }
     } catch { return []; }
-    result.sort((a, b) => compare(a.name, b.name)); visited.set(directory, result); return result;
+    result.sort((a, b) => compare(a.name, b.name)); visited.set(key, result); return result;
   }
 
   async function read(file, limit) {
@@ -111,9 +113,9 @@ async function listProjectImageCandidates(folder, thumbnail, limits = LIMITS) {
 
   function add(file, source, rank, variant = 0) {
     if (!file || !IMAGE.test(file) || !inside(root, file) || /(?:^|[-_.])(?:badge|coverage|shields)(?:[-_.]|$)/i.test(path.basename(file))) return;
-    const previous = found.get(file);
-    if (previous) { if (rank < previous.rank) found.set(file, { file, source, rank, variant }); return; }
-    if (found.size < limits.files) found.set(file, { file, source, rank, variant });
+    const key = pathKey(file), previous = found.get(key);
+    if (previous) { if (rank < previous.rank) found.set(key, { file, source, rank, variant }); return; }
+    if (found.size < limits.files) found.set(key, { file, source, rank, variant });
   }
 
   const readText = async file => (await read(file, limits.manifestBytes))?.toString('utf8');

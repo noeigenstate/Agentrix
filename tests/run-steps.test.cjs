@@ -283,3 +283,86 @@ test('high-frequency Agentrix tools map to plain Chinese phrases across CLI pref
   ], options);
   assert.deepEqual(fromEntries.map(step => step.phrase), ['等待耗时任务', 'long_wait']);
 });
+
+test('empty commands wait hidden until filled, and bound never evicts a running command', () => {
+  const start = { ...up('e1', 'command', 'in-progress', { name: 'Bash', input: '{}' }, 2000), received: 2000 };
+  const fill = { ...up('e1', 'command', 'in-progress', { name: 'Bash', command: 'npm run build', phrase: '构建项目' }, 2000), received: 2000 };
+  const doneBare = { ...up('e1', 'command', 'completed', { name: 'Bash', output: 'ok', exitCode: 0 }, 2000), received: 2500 };
+  let fold = foldEvent(emptyFold(), start, options);
+  assert.deepEqual(fold.steps, [], 'an empty command is hidden like an empty agent-message');
+  assert.equal(foldEvent(fold, start, options), fold, 'a repeated empty command changes nothing');
+  fold = foldEvent(fold, fill, options);
+  assert.deepEqual(fold.steps.map(step => [step.id, step.act, step.phrase, step.status]), [['e1', 'check', '构建项目', 'running']]);
+  fold = foldEvent(fold, doneBare, options);
+  assert.deepEqual(fold.steps.map(step => [step.id, step.act, step.phrase, step.status]), [['e1', 'check', '构建项目', 'ok']], 'a bare completion keeps the known command');
+
+  const events = [
+    { ...up('live', 'command', 'in-progress', { command: 'node scripts/watch.cjs', phrase: '运行脚本', exitCode: null }, 3000), received: 3000 },
+    ...Array.from({ length: 8 }, (_, index) => up(`d${index}`, 'command', 'completed', { command: `node scripts/d${index}.cjs`, phrase: '运行脚本', exitCode: 0 }, 3010 + index * 10)),
+    { ...up('live', 'command', 'completed', { command: 'node scripts/watch.cjs', phrase: '运行脚本', exitCode: 0 }, 3000), received: 9000 },
+    up('d8', 'command', 'completed', { command: 'node scripts/d8.cjs', phrase: '运行脚本', exitCode: 0 }, 9010),
+  ];
+  const small = { ...options, limit: 5 };
+  const running = foldSteps(events.slice(0, 9), small);
+  assert.deepEqual([running.steps.length, running.omitted, running.steps[0].id, running.steps[0].status], [5, 4, 'live', 'running']);
+  const whole = foldSteps(events, small);
+  const stepwise = events.reduce((state, event) => JSON.parse(JSON.stringify(foldEvent(state, event, small))), emptyFold());
+  assert.deepEqual(stepwise, whole);
+  assert.deepEqual([whole.steps[0].id, whole.steps[0].status, whole.steps[0].endedAt], ['live', 'ok', 9000], 'a just-finished command stays for the next flush');
+});
+
+test('bound enforces step and item limits in every state without poisoning floor', () => {
+  // Alternating running mergeable reads and finished commands past limit still evict earliest finished steps.
+  const alternating = [];
+  let at = 1000;
+  for (let i = 0; i < 6; i++) {
+    alternating.push(up(`r${i}`, 'tool', 'in-progress', { name: 'Read', path: `src/a/f${i}.ts` }, at++));
+    if (i < 5) alternating.push(up(`c${i}`, 'command', 'completed', { command: `echo ${i}`, phrase: '运行命令', exitCode: 0 }, at++));
+  }
+  const boundedAlt = foldSteps(alternating, { ...options, limit: 5 });
+  assert.ok(boundedAlt.steps.length <= 5 && boundedAlt.omitted >= 1, 'mergeable neighbours do not block finished eviction');
+  assert.ok(!boundedAlt.steps.some(step => step.id === 'c0'), 'earliest finished command evicted first');
+
+  // All-running steps past limit evict the earliest running steps.
+  const allRunning = Array.from({ length: 8 }, (_, i) => up(`run${i}`, 'command', 'in-progress', { command: `sleep ${i}`, phrase: '等待' }, 2000 + i));
+  const boundedRun = foldSteps(allRunning, { ...options, limit: 5 });
+  assert.deepEqual([boundedRun.steps.length, boundedRun.omitted, boundedRun.steps[0].id], [5, 3, 'run3']);
+
+  // Hidden finished items with a skewed future received do not raise floor above normal items, and all-running hidden items stay bounded.
+  const skewed = [
+    { ...up('future', 'command', 'completed', { name: 'Bash' }, 500), received: 999_999 },
+    ...Array.from({ length: 22 }, (_, i) => ({ ...up(`h${i}`, 'command', 'completed', { name: 'Bash' }, 1000 + i), received: 1000 + i })),
+  ];
+  let fold = foldSteps(skewed, { ...options, limit: 5 });
+  assert.ok(fold.items.length <= 20 && fold.floor < 5000);
+  fold = foldEvent(fold, { ...up('real', 'command', 'in-progress', { command: 'sleep 700', phrase: '等待' }, 5000), received: 5000 }, { ...options, limit: 5 });
+  assert.deepEqual(fold.steps.map(step => step.id), ['real']);
+
+  const runningHidden = Array.from({ length: 25 }, (_, i) => up(`rh${i}`, 'command', 'in-progress', { name: 'Bash', input: '{}' }, 3000 + i));
+  assert.equal(foldSteps(runningHidden, { ...options, limit: 5 }).items.length, 20);
+});
+
+test('late filled events populate empty hidden records while keeping newer status, and running commands carry commandAt', () => {
+  const emptyDone = { ...up('c1', 'command', 'completed', { name: 'Bash', output: 'ok', exitCode: 0 }, 1000), received: 1500 };
+  const filledEarlier = { ...up('c1', 'command', 'in-progress', { name: 'Bash', command: 'sleep 700', phrase: '等待' }, 1000), received: 1000 };
+  assert.deepEqual(stepsOf([emptyDone, filledEarlier]), stepsOf([filledEarlier, emptyDone]));
+
+  // Clock skew: newer empty in-progress followed by earlier filled in-progress keeps running and fills command.
+  const skewedEmpty = { ...up('c2', 'command', 'in-progress', { name: 'Bash', input: '{}' }, 5000), received: 1000 };
+  const filledLocal = { ...up('c2', 'command', 'in-progress', { name: 'Bash', command: 'sleep 700', phrase: '等待' }, 1500), received: 1500 };
+  assert.deepEqual(stepsOf([skewedEmpty, filledLocal]).map(s => [s.id, s.at, s.act, s.status, s.detail]), [['c2', 1500, 'run', 'running', 'sleep 700']]);
+
+  // Running commands classified as read/web carry commandAt (using the command's own start time when merged), omitted once done.
+  const merged = stepsOf([
+    up('r0', 'tool', 'completed', { name: 'Read', path: 'package.json' }, 100),
+    up('cat1', 'command', 'in-progress', { command: 'cat foo.txt && sleep 700', phrase: '读取文件' }, 5000),
+    up('curl1', 'command', 'in-progress', { command: 'curl https://example.com', phrase: '访问网络' }, 6000),
+    up('toolRead', 'tool', 'in-progress', { name: 'Read', path: 'src/a/x.ts' }, 7000),
+  ]);
+  assert.deepEqual(merged.map(s => [s.id, s.act, s.at, s.commandAt]), [
+    ['r0', 'read', 100, 5000], ['curl1', 'web', 6000, 6000], ['toolRead', 'read', 7000, undefined],
+  ]);
+  // Settling with an earlier run.end never produces endedAt < at.
+  const ended = stepsOf([up('s1', 'command', 'in-progress', { command: 'sleep 700', phrase: '等待' }, 5000), { type: 'run.end', at: 2000 }]);
+  assert.deepEqual([ended[0].at, ended[0].endedAt], [5000, 5000]);
+});

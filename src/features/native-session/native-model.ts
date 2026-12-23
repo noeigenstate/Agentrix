@@ -131,6 +131,24 @@ function nextItems(items: Items): Items {
   return Object.keys(items).length >= TOP_ITEMS ? flatten(items) : Object.assign(Object.create(below) as Items, items);
 }
 
+// The conversation's items in its order. A look through the layers costs some twenty times a read of a list, so the list read for an order is kept with it:
+// models that share the order and the bottom layer (a streamed piece's do) differ only in the items their tops hold, and only those are looked up again.
+type Ordered = { items: Items; list: readonly NativeItem[]; places: ReadonlyMap<string, number> };
+const ordered = new WeakMap<string[], Ordered>();
+export function itemsInOrder({ order, items }: Pick<NativeModel, 'order' | 'items'>): readonly NativeItem[] {
+  const known = ordered.get(order);
+  if (known?.items === items) return known.list;
+  const below = Object.getPrototypeOf(items) as Items | null, places = known?.places ?? new Map(order.map((id, place) => [id, place]));
+  let list: NativeItem[];
+  if (known && below && below === Object.getPrototypeOf(known.items)) {
+    list = [...known.list];
+    // The tops of both: the model asked about may be the older of the two.
+    for (const id of [...Object.keys(known.items), ...Object.keys(items)]) list[places.get(id)!] = items[id];
+  } else list = order.map(id => items[id]);
+  ordered.set(order, { items, list, places });
+  return list;
+}
+
 function touch(draft: NativeModel, event: AgentEvent, kind: string): NativeItem | null {
   const id = event.itemId;
   if (!id) return null;

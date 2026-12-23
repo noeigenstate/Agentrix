@@ -202,6 +202,8 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
     return () => document.removeEventListener('pointerdown', dismiss);
   }, [menuOpen, showHeaderActions]);
   const action = (callback: () => void) => { setMenuOpen(false); callback(); };
+  // The menu row is gone by the time the dialog closes, so the menu's button takes the focus and gets it back then.
+  const openImage = () => { menu.current?.querySelector('button')?.focus({ preventScroll: true }); setImageOpen(true); };
   // A sentence a pane already tells is not said again under the card: its native view's, or why main holds no session on it, which its conversation says.
   // Only that yes or no is read from the native sessions, so their news renders the card only when it changes the answer.
   const error = project.error;
@@ -245,7 +247,7 @@ export function ProjectPanel({ project, index, hidden, paused = false, focused, 
           {currentTerminal && <button role="menuitem" onClick={() => action(() => void toggleDictation(currentTerminal.id, currentTerminal.sessionId, onError, project.name))}><Microphone size={16} />{recording ? t('结束录音并插入') : t('语音输入')}<span className="menu-shortcut" aria-hidden="true">{shortcut('voice')}</span></button>}
           <button role="menuitem" onClick={() => action(() => void addTerminal())}><Plus size={16} />{t('新建终端并分屏')}<span className="menu-shortcut" aria-hidden="true">{shortcut('newTerminal')}</span></button>
           <button role="menuitem" onClick={() => action(() => onRevealProject(project.id))}><FolderOpen size={16} />{t('打开项目目录')}</button>
-          <button role="menuitem" onClick={() => action(() => setImageOpen(true))}><ImageSquare size={16} />{t('项目图片…')}</button>
+          <button role="menuitem" onClick={() => action(openImage)}><ImageSquare size={16} />{t('项目图片…')}</button>
           {restartable && <button role="menuitem" onClick={() => action(() => { onAction(api.restartProject(project.id)); })}>
             <ArrowCounterClockwise size={16} />{project.kind === 'ssh' ? t('重新连接 SSH') : t('重启当前项目')}</button>}
           <div className="menu-divider" />

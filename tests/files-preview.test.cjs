@@ -1,13 +1,14 @@
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const Module = require('node:module');
 const ts = require('typescript');
 const React = require('react');
 const { rendererLoader } = require('./helpers/hook-harness.cjs');
 const { stubGlobals } = require('./helpers/renderer-fixtures.cjs');
-const { TEXT_PAGE_BYTES: pageBytes } = require('../electron/project-files.cjs');
+const { TEXT_PAGE_BYTES: pageBytes, readProjectFile } = require('../electron/project-files.cjs');
 const { typedPage } = rendererLoader({ '@phosphor-icons/react': {}, './platform': {}, './CodeEditor': {}, './editor-commands': {}, './i18n': {} })('src/features/files/FilePreview.tsx');
 
 function popupModule(bridge) {
@@ -67,6 +68,7 @@ function component(file, name, props, bridge) {
   mod.filename = filename; mod.paths = Module._nodeModulePaths(path.dirname(filename));
   const original = mod.require.bind(mod);
   mod.require = dependency => dependency === 'react' ? hooks
+    : dependency === 'react-dom' ? { flushSync(run) { run(); render(); } }
     : dependency === '@phosphor-icons/react' ? new Proxy({}, { get: () => () => null })
     : dependency.endsWith('/platform') ? { commandShortcut: key => '⌘' + key }
     : dependency === './CodeEditor' ? { CodeEditor() {}, findConflicts: () => [] }
@@ -504,11 +506,88 @@ test('refresh prevents entering Markdown and HTML editors until the new text arr
       ui.update({ filePath: kind === 'markdown' ? 'test.md' : 'test.html' }); await ui.settle();
       button(ui, '刷新文件').props.onClick(); await ui.settle();
       assert.equal(button(ui, label).props.disabled, true);
-      assert.equal(textarea(ui), undefined);
+      assert.ok(elements(ui.tree).every(node => node.type !== 'textarea' || node.props.readOnly), 'no editor takes input');
+      assert.equal(!!textarea(ui), kind === 'markdown', 'an open editor stays, and none opens');
       pending.resolve(preview('new', 'r2', kind)); await ui.settle();
       assert.equal(button(ui, label).props.disabled, false);
+      if (kind === 'markdown') assert.deepEqual([textarea(ui).props.value, textarea(ui).props.readOnly], ['new', false]);
     } finally { ui.restore(); }
   }
+});
+
+// The first read answers with `first`; every later one waits in `reads`. The textarea is bound as the browser holds it: a new value sends the caret to its end.
+async function refreshing(t, first, answer = 'cancel') {
+  const reads = [];
+  const ui = editor(false, {
+    readFile: () => { const pending = deferred(); reads.push(pending); return reads.length === 1 ? Promise.resolve(preview(first)) : pending.promise; },
+    confirmEditorClose: async () => { ui.confirms.push(true); return { ok: true, value: answer }; },
+  });
+  t.after(() => ui.restore()); ui.render(); await ui.settle();
+  let shown = first;
+  const node = { scrollTop: 0, scrollLeft: 0, selectionStart: 0, selectionEnd: 0, selectionDirection: 'none',
+    get value() {
+      const next = textarea(ui)?.props.value ?? shown;
+      if (next !== shown) { shown = next; this.selectionStart = this.selectionEnd = next.length; this.scrollTop = this.scrollLeft = 0; }
+      return next;
+    },
+    setSelectionRange(start, end) { this.selectionStart = start; this.selectionEnd = end; } };
+  textarea(ui).props.ref.current = node;
+  const at = (start, end, top) => Object.assign(node, { selectionStart: start, selectionEnd: end, scrollTop: top, scrollLeft: 3 });
+  const place = () => [node.value, node.selectionStart, node.selectionEnd, node.scrollTop, node.scrollLeft];
+  const refresh = async () => { button(ui, '刷新文件').props.onClick(); await ui.settle(); };
+  return { ui, reads, at, place, refresh };
+}
+
+test('a refresh keeps the editor, read-only until the new text is in, at its line, column and scroll', async t => {
+  const { ui, reads, at, place, refresh } = await refreshing(t, 'one\ntwo\nthree');
+  at(5, 10, 40); await refresh();
+  assert.deepEqual([textarea(ui).props.readOnly, textarea(ui).props.disabled, textarea(ui).props.value], [true, false, 'one\ntwo\nthree']);
+  assert.ok(text(ui).includes('正在读取文件…'));
+  textarea(ui).props.onKeyDown({ key: 'Enter' });
+  reads[1].resolve(preview('one longer\ntwo\nthree', 'r2')); await ui.settle();
+  assert.equal(textarea(ui).props.readOnly, false);
+  assert.deepEqual(place(), ['one longer\ntwo\nthree', 12, 17, 40, 3]);
+  await refresh(); reads[2].resolve(preview('one\nt', 'r3')); await ui.settle();
+  assert.deepEqual(place(), ['one\nt', 5, 5, 40, 3], 'a shorter text: the nearest place there is');
+});
+
+test('a refresh with unsaved edits asks first, and cancel reads nothing and keeps them', async t => {
+  const kept = await refreshing(t, 'one\ntwo');
+  kept.ui.edit('one\ntwo!'); await kept.refresh();
+  assert.deepEqual([kept.reads.length, textarea(kept.ui).props.value, textarea(kept.ui).props.readOnly], [1, 'one\ntwo!', false]);
+});
+
+test('a refresh that discards unsaved edits shows the saved text until the new one is in', async t => {
+  const { ui, reads, at, place, refresh } = await refreshing(t, 'one\ntwo', 'discard');
+  ui.edit('one\ntwo!'); place(); at(5, 5, 20); await refresh();
+  assert.equal(textarea(ui).props.readOnly, true); assert.equal(ui.dirties.at(-1), false);
+  assert.deepEqual(place(), ['one\ntwo', 5, 5, 20, 3]);
+  reads[1].resolve(preview('ONE\nTWO', 'r2')); await ui.settle();
+  assert.deepEqual(place(), ['ONE\nTWO', 5, 5, 20, 3]); assert.equal(ui.saves.length, 0);
+});
+
+test('a refresh that fails shows why with a retry and no editor, and the retry opens it again', async t => {
+  for (const fail of [read => read.resolve({ ok: false, error: 'SSH connection lost' }), read => read.reject(new Error('SSH connection lost'))]) {
+    const { ui, reads, refresh } = await refreshing(t, 'old');
+    await refresh(); fail(reads[1]); await ui.settle();
+    assert.equal(textarea(ui), undefined); assert.ok(text(ui).includes('SSH connection lost'));
+    assert.equal(ui.dirties.at(-1), false, 'nothing counts as unsaved');
+    button(ui, '重试').props.onClick(); await ui.settle();
+    reads[2].resolve(preview('new', 'r2')); await ui.settle();
+    assert.deepEqual([textarea(ui).props.value, textarea(ui).props.readOnly], ['new', false]);
+    ui.restore();
+  }
+});
+
+test('another file opened during a refresh shows only its own text, and the late read of the old one is dropped', async t => {
+  const { ui, reads, refresh } = await refreshing(t, 'old');
+  await refresh(); assert.equal(await ui.guard(), true, 'nothing asks before leaving');
+  textarea(ui).props.ref.current = null; ui.update({ filePath: 'other.txt' }); await ui.settle();
+  assert.equal(textarea(ui), undefined, 'the old text does not stand under the new name');
+  reads[2].resolve(preview('other')); await ui.settle();
+  reads[1].resolve(preview('late', 'r2', 'markdown', 0, 1, 'late-read')); await ui.settle();
+  assert.deepEqual([textarea(ui).props.value, textarea(ui).props.readOnly], ['other', false]);
+  assert.deepEqual(ui.closed, ['late-read']); assert.equal(ui.dirties.at(-1), false);
 });
 
 test('inline HTML preview isolates the frame and the unsaved editor describes Command-S on Mac', async t => {
@@ -573,4 +652,272 @@ test('text files keep refresh and copy while editing; refresh asks first when un
   const beside = find(ui, node => node.type === 'button' && node.props.className === 'text-button' && node.props.children === '刷新文件');
   answer = 'discard'; beside.props.onClick(); await ui.settle();
   assert.equal(ui.confirms.length, 2); assert.equal(reads.length, 2); assert.equal(textarea(ui).props.value, 'v2');
+});
+
+// Keys and input-method commits that land between two steps of a refresh, a page change or a save, before the screen is drawn again.
+// `type` reports whether the text was taken: if not, the editor still shows what it did.
+async function gap(autoSave, answer = 'cancel') {
+  const reads = [];
+  const ui = editor(autoSave, {
+    readFile: (...args) => { const pending = deferred(); reads.push({ ...pending, args }); return pending.promise; },
+    confirmEditorClose: async () => { ui.confirms.push(true); return { ok: true, value: answer }; },
+  });
+  ui.render(); reads[0].resolve(preview('original', 'r1', 'text', 0, 2)); await ui.settle();
+  const steps = async count => { for (let i = 0; i < count; i++) await Promise.resolve(); };
+  const type = value => { textarea(ui).props.onChange({ target: { value } }); ui.render(); return textarea(ui)?.props.value === value; };
+  return { ui, reads, steps, type };
+}
+
+test('text typed after a refresh or page change was asked for is asked about, or not taken at all', async () => {
+  for (const label of ['刷新文件', '下一页']) {
+    const outcomes = new Set();
+    for (let count = 0; count < 6; count++) {
+      const { ui, reads, steps, type } = await gap(false);
+      try {
+        const node = textarea(ui).props.ref.current = { value: 'original', readOnly: false, setSelectionRange() {} };
+        button(ui, label).props.onClick(); if (count) await steps(count);
+        const taken = type('originalX'); outcomes.add(taken); await ui.settle();
+        assert.deepEqual([ui.confirms.length, reads.length], taken ? [1, 1] : [0, 2], `${label} after ${count} steps`);
+        if (taken) assert.equal(textarea(ui).props.value, 'originalX');
+        else assert.equal(node.readOnly, true, 'the box refuses keys before React draws it so');
+      } finally { ui.restore(); }
+    }
+    assert.deepEqual(outcomes, new Set([true, false]), 'both sides of the lock were tried');
+  }
+});
+
+test('text typed as an automatic save or a retried conflict ends is written before the refresh reads, or not taken', async () => {
+  for (const conflict of [false, true]) for (let count = 0; count < 9; count++) {
+    const { ui, reads, steps, type } = await gap(true);
+    try {
+      type('A');
+      if (conflict) { ui.save(); ui.saves[0].resolve({ ok: false, error: 'changed on disk' }); await ui.settle(); }
+      button(ui, '刷新文件').props.onClick(); await ui.settle();
+      ui.saves.at(-1).resolve(preview('A', 'r2', 'text', 0, 2)); if (count) await steps(count);
+      const before = ui.saves.length, taken = type('AB'); await ui.settle();
+      assert.equal(ui.saves.length, before + (taken ? 1 : 0), `conflict ${conflict} after ${count} steps`);
+      if (taken) {
+        assert.deepEqual([ui.saves.at(-1).args.slice(-2), reads.length], [['r2', 'AB'], 1]);
+        ui.saves.at(-1).resolve(preview('AB', 'r3', 'text', 0, 2)); await ui.settle();
+      }
+      assert.deepEqual([reads.length, textarea(ui).props.value], [2, taken ? 'AB' : 'A']);
+    } finally { ui.restore(); }
+  }
+});
+
+test('Ctrl+S or "save" on text typed as a refresh starts writes it first, and a failed write keeps the text and its message', async () => {
+  for (const key of [true, false]) {
+    const { ui, reads, type } = await gap(false, 'save');
+    try {
+      button(ui, '刷新文件').props.onClick(); assert.equal(type('mine'), true);
+      if (key) ui.save();
+      await ui.settle();
+      assert.deepEqual([ui.saves.length, ui.confirms.length, reads.length], [1, key ? 0 : 1, 1]);
+      ui.saves[0].resolve({ ok: false, error: 'disk full' }); await ui.settle();
+      assert.deepEqual([textarea(ui).props.value, reads.length], ['mine', 1]); assert.match(text(ui), /disk full/);
+      const leaving = ui.guard(); await ui.settle();
+      ui.saves[1].resolve(preview('mine', 'r2')); assert.equal(await leaving, true);
+      assert.equal(ui.saves[1].args.at(-1), 'mine');
+    } finally { ui.restore(); }
+  }
+});
+
+test('Ctrl+S on text typed as another save ends starts its own write', async () => {
+  for (let count = 0; count < 6; count++) {
+    const { ui, steps, type } = await gap(false);
+    try {
+      type('A'); ui.save(); ui.saves[0].resolve(preview('A', 'r2')); if (count) await steps(count);
+      assert.equal(type('AB'), true); ui.save(); await ui.settle();
+      assert.deepEqual(ui.saves.at(-1).args.slice(-2), ['r2', 'AB'], `after ${count} steps`);
+      assert.doesNotMatch(text(ui), /已保存/); assert.equal(ui.dirties.at(-1), true);
+    } finally { ui.restore(); }
+  }
+});
+
+test('going back to the earlier text before a finished save is drawn still counts as unsaved', async t => {
+  const { ui, reads, steps, type } = await gap(true); t.after(() => ui.restore());
+  type('A'); button(ui, '刷新文件').props.onClick();
+  ui.saves[0].resolve(preview('A', 'r2')); await steps(1);
+  assert.equal(type('original'), true); await ui.settle();
+  assert.deepEqual([ui.saves[1]?.args.slice(-2), reads.length], [['r2', 'original'], 1]);
+});
+
+test('a save that answers with a re-cut page keeps the caret and scroll, and a key pressed at any step of it lands where it was typed', async t => {
+  const { ui, at, place } = await refreshing(t, 'one\ntwo');
+  ui.edit('one\nwo'); ui.save(); place(); at(4, 4, 20);
+  ui.saves[0].resolve(preview('one\nwo+', 'r2')); await ui.settle();
+  assert.deepEqual(place(), ['one\nwo+', 4, 4, 20, 3]);
+  const boxes = new Set();
+  for (let count = 0; count < 6; count++) {
+    const { ui: late, steps } = await gap(true);
+    try {
+      late.edit('X_Y'); late.tick(); late.saves[0].resolve(preview('X_Y+', 'r2')); if (count) await steps(count);
+      const box = textarea(late).props.value; boxes.add(box);
+      textarea(late).props.onChange({ target: { value: box.replace('Y', 'YZ') } }); await late.settle(); late.tick(); await late.settle();
+      assert.deepEqual([textarea(late).props.value, late.saves[1].args.slice(-2)], ['X_YZ+', ['r2', 'X_YZ+']], `after ${count} steps`);
+    } finally { late.restore(); }
+  }
+  assert.deepEqual(boxes, new Set(['X_Y', 'X_Y+']), 'both sides of the answer were tried');
+});
+
+test('a caret in replaced text is never put inside an emoji', async t => {
+  const { ui, reads, at, place, refresh } = await refreshing(t, 'abcd');
+  at(2, 2, 0); await refresh(); reads[1].resolve(preview('x😀y', 'r2')); await ui.settle();
+  assert.deepEqual(place().slice(0, 3), ['x😀y', 1, 1]);
+});
+
+// Auto save fails, the question opens, its own window blur starts a second write, and the owner picks "don't save" while that one runs.
+async function discarding(t, overrides = {}) {
+  const ui = editor(true, { confirmEditorClose: async () => { ui.confirms.push(true); ui.event('blur'); return { ok: true, value: 'discard' }; }, ...overrides });
+  t.after(() => ui.restore()); ui.render(); await ui.settle(); ui.edit('mine');
+  const refused = async () => { ui.saves[0].resolve({ ok: false, error: 'transient' }); await ui.settle(); };
+  return { ui, refused };
+}
+
+test('"don\'t save" leaves at once however the write under way ends, and writes nothing more', async t => {
+  const ends = [null, save => save.resolve(preview('mine', 'r2', 'markdown', 0, 1, 'late')), save => save.resolve(preview('other program', 'r3')),
+    save => save.resolve({ ok: false, error: 'disk full' }), save => save.reject(new Error('disk full'))];
+  for (const end of ends) {
+    const { ui, refused } = await discarding(t);
+    let left; void ui.guard().then(value => { left = value; }); await refused();
+    assert.deepEqual([left, ui.confirms.length, ui.saves.length], [true, 1, 2], 'the second write has not answered yet');
+    assert.deepEqual([textarea(ui).props.value, textarea(ui).props.disabled, ui.dirties.at(-1)], ['original', false, false]);
+    ui.event('beforeunload', { preventDefault() { assert.fail('the window may close'); } });
+    end?.(ui.saves[1]); await ui.settle(); ui.tick(); ui.event('blur');
+    assert.deepEqual([ui.saves.length, textarea(ui).props.value, ui.dirties.at(-1)], [2, 'original', false]);
+    assert.doesNotMatch(text(ui), /disk full|已自动保存/); assert.deepEqual(ui.closed, end === ends[1] ? ['late'] : []);
+    ui.restore();
+  }
+});
+
+test('after "don\'t save", the late answer of the old write changes neither a refreshed text nor a newer write', async t => {
+  const reads = [];
+  const { ui, refused } = await discarding(t, { readFile: async () => { reads.push(true); return preview('original', `r${reads.length}`); } });
+  button(ui, '刷新文件').props.onClick(); await refused();
+  assert.deepEqual([reads.length, textarea(ui).props.value], [2, 'original'], 'the refresh did not wait');
+  ui.edit('next'); ui.tick();
+  assert.deepEqual(ui.saves[2].args.slice(-2), ['r2', 'next']);
+  ui.saves[1].resolve(preview('mine', 'r9')); await ui.settle();
+  assert.deepEqual([textarea(ui).props.value, ui.dirties.at(-1), ui.saves.length], ['next', true, 3]);
+  const leaving = ui.guard(); ui.edit('next!'); ui.saves[2].resolve(preview('next', 'r3')); await ui.settle();
+  assert.deepEqual(ui.saves[3].args.slice(-2), ['r3', 'next!']);
+  ui.saves[3].resolve(preview('next!', 'r4')); assert.equal(await leaving, true);
+});
+
+test('"don\'t save" and typing on in the same open text: the old write\'s answer does not end or feed the new one', async t => {
+  const { ui, refused } = await discarding(t);
+  const leaving = ui.guard(); await refused(); assert.equal(await leaving, true);
+  ui.edit('next'); ui.tick();
+  assert.deepEqual(ui.saves[2].args.slice(-2), ['r1', 'next'], 'the revision it was read at, so a changed file is refused');
+  ui.saves[1].resolve(preview('mine', 'r2')); await ui.settle(); ui.save();
+  assert.deepEqual([ui.saves.length, textarea(ui).props.value, textarea(ui).props.disabled], [3, 'next', true]);
+  ui.saves[2].resolve({ ok: false, error: 'changed on disk' }); await ui.settle();
+  assert.deepEqual([textarea(ui).props.value, textarea(ui).props.disabled], ['next', false]); assert.match(text(ui), /changed on disk/);
+});
+
+test('"don\'t save" keeps what another program put into the file on disk', async t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'agentrix-discard-')), file = path.join(dir, 'test.txt'), project = { id: 'p', path: dir };
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true })); fs.writeFileSync(file, 'original');
+  const first = await readProjectFile(project, 'test.txt', 0), written = [], under = deferred(), answered = deferred();
+  const { ui } = await discarding(t, { readFile: async () => ({ ok: true, value: first }), saveFile: async (_, name, page, revision, content) => {
+    written.push(content);
+    if (written.length === 1) return { ok: false, error: 'transient' };
+    await under.promise; fs.writeFileSync(file, `${content}\nother program`);
+    const value = await readProjectFile(project, name, { byteStart: 0 }); answered.resolve();
+    return { ok: true, value };
+  } });
+  assert.equal(await ui.guard(), true); assert.equal(fs.readFileSync(file, 'utf8'), 'original', 'left before the write ended');
+  under.resolve(); await answered.promise; await ui.settle(); ui.tick(); await ui.settle();
+  assert.deepEqual([written, fs.readFileSync(file, 'utf8')], [['mine', 'mine'], 'mine\nother program']);
+});
+
+test('a file another program made binary right after a save is reported as changed, not saved, and the text stays', async t => {
+  const answers = [{ kind: 'unsupported', reason: 'binary', name: 'test.txt', path: 'test.txt', size: 4, modifiedAt: 2, revision: 'r3' },
+    { kind: 'image', url: 'project-preview://late/x', previewId: 'late', name: 'test.txt', path: 'test.txt', size: 4, modifiedAt: 2, revision: 'r3' }];
+  for (const value of answers) for (const autoSave of [false, true]) {
+    const ui = editor(autoSave); t.after(() => ui.restore()); ui.render(); await ui.settle();
+    ui.edit('mine'); if (autoSave) ui.tick(); else ui.save();
+    ui.saves[0].resolve({ ok: true, value }); await ui.settle();
+    assert.match(text(ui), /文件已被其他程序修改/); assert.doesNotMatch(text(ui), /已保存|已自动保存/);
+    assert.deepEqual([textarea(ui).props.value, textarea(ui).props.disabled, ui.dirties.at(-1), ui.saves.length], ['mine', false, true, 1]);
+    assert.deepEqual(ui.closed, value.previewId ? ['late'] : []);
+    ui.save(); assert.deepEqual(ui.saves[1].args.slice(-2), ['r1', 'mine'], 'the old revision: the file is not written over');
+    ui.restore();
+  }
+});
+
+// The events of an input method, in the order the browser sends them.
+const compose = {
+  start: ui => { textarea(ui).props.onCompositionStart(); ui.render(); },
+  end: (ui, value) => { ui.edit(value); textarea(ui).props.onCompositionEnd({ currentTarget: { value } }); },
+};
+
+test('"don\'t save" has drawn the saved text by the time it answers, so the next key falls on that and can be saved', async t => {
+  for (const original of ['original', 'abc😀', '', 'a\nb\nc']) {
+    const ui = editor(false, { readFile: async () => preview(original), confirmEditorClose: async () => ({ ok: true, value: 'discard' }) });
+    t.after(() => ui.restore()); ui.render(); await ui.settle(); ui.edit('mine');
+    let box; await ui.guard().then(() => { box = textarea(ui).props.value; });
+    assert.equal(box, original, 'no moment is left in which the old text takes a key');
+    ui.edit(`${box}!`); ui.save(); assert.deepEqual(ui.saves[0].args.slice(-2), ['r1', `${original}!`]); ui.restore();
+  }
+});
+
+test('while an input method composes nothing is written and the box is left alone; Ctrl+S and auto save write once it ends', async t => {
+  for (const autoSave of [true, false]) {
+    const ui = editor(autoSave); t.after(() => ui.restore()); ui.render(); await ui.settle();
+    ui.edit('A'); compose.start(ui); ui.edit('Ani');
+    if (autoSave) { ui.tick(); ui.event('blur'); } else ui.save();
+    await ui.settle();
+    assert.deepEqual([ui.saves.length, textarea(ui).props.value, textarea(ui).props.disabled, ui.dirties.at(-1)], [0, 'Ani', false, true]);
+    let left; void ui.guard().then(value => { left = value; }); await ui.settle(); assert.equal(left, undefined, 'leaving waits for the word');
+    compose.end(ui, 'A你'); await ui.settle();
+    assert.deepEqual(ui.saves.map(save => save.args.slice(-2)), [['r1', 'A你']]);
+    ui.saves[0].resolve(preview('A你', 'r2')); await ui.settle(); assert.equal(left, true); ui.restore();
+  }
+});
+
+test('a cancelled input method word leaves nothing for Ctrl+S to write', async t => {
+  const ui = editor(false); t.after(() => ui.restore()); ui.render(); await ui.settle();
+  compose.start(ui); ui.edit('originalni'); ui.save(); compose.end(ui, 'original'); await ui.settle();
+  assert.deepEqual([ui.saves.length, ui.dirties.at(-1)], [0, false]);
+});
+
+test('a save answered while an input method composes is dealt with when it ends: followed, or kept as seen and not written', async t => {
+  for (const [saved, value, follows] of [['1ab+', '1a你b', '1a你b+'], ['1', '1ab你', null]]) {
+    const ui = editor(); t.after(() => ui.restore()); ui.render(); await ui.settle();
+    ui.edit('1ab'); ui.tick(); compose.start(ui); ui.edit('1abni');
+    ui.saves[0].resolve(preview(saved, 'r2')); await ui.settle(); ui.tick(); await ui.settle();
+    assert.deepEqual([textarea(ui).props.value, ui.saves.length], ['1abni', 1]);
+    compose.end(ui, value); await ui.settle();
+    assert.equal(textarea(ui).props.value, follows ?? value); assert.equal(ui.dirties.at(-1), true);
+    if (follows) assert.deepEqual(ui.saves[1].args.slice(-2), ['r2', follows]);
+    else { ui.save(); await ui.settle(); assert.equal(ui.saves.length, 1); assert.match(text(ui), /位置变了/); }
+    ui.restore();
+  }
+});
+
+test('"don\'t save" while an input method composes leaves at once; its word then joins the saved text, or stays as seen and is not written', async t => {
+  for (const [value, box, dirty] of [['original mine', 'original', false], ['ori你ginal mine', 'ori你ginal', true], ['original mine你', 'original mine你', true]]) {
+    const ui = editor(false, { confirmEditorClose: async () => { compose.start(ui); ui.edit('original mineni'); return { ok: true, value: 'discard' }; } });
+    t.after(() => ui.restore()); ui.render(); await ui.settle(); ui.edit('original mine');
+    assert.equal(await ui.guard(), true); assert.equal(textarea(ui).props.value, 'original mineni', 'the box is not written to');
+    ui.event('beforeunload', { preventDefault() { assert.fail('the window may close'); } });
+    compose.end(ui, value); await ui.settle();
+    assert.deepEqual([textarea(ui).props.value, ui.dirties.at(-1), ui.saves.length], [box, dirty, 0]);
+    assert.equal(text(ui).includes('位置变了'), box.includes('mine'));
+    ui.save(); await ui.settle(); assert.deepEqual(ui.saves.map(save => save.args.at(-1)), box === 'ori你ginal' ? [box] : []); ui.restore();
+  }
+});
+
+test('a file closed in the middle of a word ends every wait for it and writes nothing', async t => {
+  const ui = editor(); t.after(() => ui.restore()); ui.render(); await ui.settle();
+  compose.start(ui); ui.edit('originalni'); const leaving = ui.guard(); ui.event('blur');
+  ui.update({ filePath: 'other.txt' }); assert.equal(await leaving, false); await ui.settle(); assert.equal(ui.saves.length, 0);
+});
+
+test('"don\'t save" that stays on the page clears the message of the failed save', async t => {
+  const { ui, refused } = await discarding(t, { confirmEditorClose: async () => ({ ok: true, value: 'discard' }) });
+  ui.tick(); await refused(); assert.match(text(ui), /transient/);
+  const leaving = ui.guard(); ui.saves[1].resolve({ ok: false, error: 'transient' }); assert.equal(await leaving, true); await ui.settle();
+  assert.doesNotMatch(text(ui), /transient/); assert.equal(textarea(ui).props.value, 'original');
 });

@@ -8,7 +8,7 @@ const noop = () => null;
 const fill = (text, values = {}) => text.replace(/\{(\w+)\}/g, (_, name) => values[name]);
 const icons = new Proxy({}, { get: (cache, name) => cache[name] ??= Object.defineProperty(() => null, 'name', { value: String(name) }) });
 
-function card(t) {
+function panel(t) {
   stubGlobals(t, { window: { agentrix: {} } });
   const view = hookHarness('src/features/workspace/ProjectPanel.tsx', {
     '@phosphor-icons/react': icons,
@@ -19,8 +19,13 @@ function card(t) {
     './i18n': { t: fill }, './time': { relativeTime: () => '', relativeTimeChange: () => null }, './shortcuts': { shortcut: noop }, './ProjectImageDialog': {}, './IconButton': { IconButton: noop },
   });
   t.after(() => view.dispose());
+  return project => elements(view.render('ProjectPanel', { project, hidden: false, focused: false, index: 0, onFocus: noop }).result);
+}
+
+function card(t) {
+  const draw = panel(t);
   return project => {
-    const tree = elements(view.render('ProjectPanel', { project, hidden: false, focused: false, index: 0, onFocus: noop }).result);
+    const tree = draw(project);
     const badge = tree.find(node => typeof node.props.className === 'string' && node.props.className.startsWith('status-badge'));
     const parts = elements(badge.props.children);
     return { text: parts.find(node => node.type === 'span' && typeof node.props.children === 'string').props.children,
@@ -70,4 +75,17 @@ test('a working state with nobody found at work stays 正在处理: the card nev
   assert.match(stale.badge.props.className, /is-working/);
   const rest = read({ ...working([terminal('t1', { lead: 'idle', items: [item('a', { seatName: '开发' })] })]), codexActivity: 'complete' });
   assert.equal(rest.text, '本轮已完成', 'a project that is not working ignores the roles: completion keeps its own words');
+});
+
+test('project images opened from the card menu leave the focus on the menu button, which gets it back on closing', t => {
+  stubGlobals(t, { document: { addEventListener() {}, removeEventListener() {} } });
+  const draw = panel(t), project = { ...working([terminal('t1')]), path: '/p' };
+  const anchor = () => draw(project).find(node => node.props.className === 'panel-menu-anchor');
+  const rows = () => elements(anchor().props.children).filter(node => node.props.role === 'menuitem');
+  let focused = 0;
+  anchor().props.ref.current = { contains: () => true, querySelector: name => name === 'button' ? { focus() { focused++; } } : null };
+  elements(anchor().props.children).find(node => node.props.label === '{name} 的更多操作'.replace('{name}', 'p')).props.onClick();
+  rows().find(node => [node.props.children].flat().includes('项目图片…')).props.onClick();
+  assert.equal(focused, 1);
+  assert.equal(rows().length, 0, 'the menu itself is closed');
 });

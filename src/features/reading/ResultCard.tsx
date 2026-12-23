@@ -14,6 +14,7 @@ import { elapsedClock } from '../../shared/elapsed-clock.ts';
 import { resultActions, type LatestResult, type ResultAction } from './result-round';
 import { PathText } from './PathText';
 import { markdownTitle } from './markdown-escape';
+import { onReaderScroll } from './message-menu.ts';
 import { isTypedCommand } from './pending-prompts.ts';
 import { revealDecision } from '../../shared/owner-mention.ts';
 
@@ -37,8 +38,9 @@ function ResultMenu({ items }: { items: { icon: ReactNode; label: string; run: (
     menu.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
     const outside = (event: PointerEvent) => { const target = event.target as Node; if (!menu.current?.contains(target) && !trigger.current?.contains(target)) setPlace(null); };
     const away = () => setPlace(null);
+    const stopScroll = onReaderScroll(() => menu.current, () => { setPlace(null); trigger.current?.focus({ preventScroll: true }); });
     document.addEventListener('pointerdown', outside, true); addEventListener('resize', away);
-    return () => { document.removeEventListener('pointerdown', outside, true); removeEventListener('resize', away); };
+    return () => { stopScroll(); document.removeEventListener('pointerdown', outside, true); removeEventListener('resize', away); };
   }, [place !== null]);
   const onKeyDown = (event: React.KeyboardEvent) => {
     if (event.key === 'Escape' || event.key === 'Tab') return close();

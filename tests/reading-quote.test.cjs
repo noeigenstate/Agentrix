@@ -141,6 +141,10 @@ test('the quote block is laid out by the Markdown renderer and the chip is one l
   assert.ok(chip.every(node => !node.props.className?.split(' ').includes('reading-quote-action')));
   const text = chip.find(node => node.type === 'span').props;
   assert.deepEqual([text.children, text.title], ['Excerpt important', 'Excerpt important']);
+  const marked = { who: 'Lead', excerpt: '@总指挥 @测试 帮我看下' }, team = { lead: 'Lead', members: [{ sent: '总指挥', shown: 'Lead' }, { sent: '测试', shown: 'QA' }] };
+  const line = elements(quote.QuoteChip({ quote: marked, ...team })).find(node => node.type === 'span').props.children;
+  assert.equal(line, '@Lead @QA 帮我看下', 'the marks a waiting quote begins with are shown by the names of the owner’s language');
+  assert.equal(marked.excerpt, '@总指挥 @测试 帮我看下', 'and the quote itself is sent as it was said');
   const Markdown = () => null, { UserMessage } = rendererLoader({
     '@phosphor-icons/react': icons, './i18n': { t: text => text }, './UserAvatar': {}, './Timeline': {}, './Markdown': { Markdown },
     './file-popup': {}, './message-quote': require('../src/features/reading/message-quote.ts'),
